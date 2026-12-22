@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 use bytesize::ByteSize;
 use schema::declaration::{Platform, World};
+use schema::nix::{NIX_DARWIN, NIXOS};
 use schema::{Interface, Name, ParseError, Retention, TopicName};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
@@ -145,8 +146,8 @@ impl Class {
     /// places its sealed files.
     pub(crate) fn switcher(self) -> Name {
         match self {
-            Class::Nixos => Name::from_static("nixos"),
-            Class::Darwin => Name::from_static("nix-darwin"),
+            Class::Nixos => NIXOS,
+            Class::Darwin => NIX_DARWIN,
         }
     }
 }

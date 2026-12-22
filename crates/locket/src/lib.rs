@@ -112,7 +112,7 @@ pub mod filesystem;
 pub mod sockets;
 mod topic;
 
-pub use declarations::{Declarations, Declared, declarations};
+pub use declarations::{Declarations, Declared, answered, declarations};
 pub use error::{Error, Result};
 pub use topic::{Contents, Database, End, Followed, Pages, Topic, Writer};
 

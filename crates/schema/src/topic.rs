@@ -189,7 +189,7 @@ mod tests {
         let long = format!("{longest}0");
         for name in [
             "locket.status.v1",
-            "locket.build.v0",
+            "locket.thing.v0",
             "verify.proof-request.v10",
             longest.as_str(),
         ] {

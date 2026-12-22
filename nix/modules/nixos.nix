@@ -13,7 +13,7 @@
 # before its credential is there exits and is started again.
 #
 # A counted boot (host.nix) is confirmed by the `nixos` component, which writes
-# /run/locket/confirmed once the database has recorded the host running the system it booted.
+# /run/locket/confirmed once another host of the locket has answered it.
 # locket-boot-check.service, which boot-complete.target requires, waits for the file on a counted
 # boot not yet blessed; unconfirmed within the confirm timeout it fails, and the host reboots, so
 # systemd-boot falls back to the entry before. It exists only where systemd-boot counts boots.

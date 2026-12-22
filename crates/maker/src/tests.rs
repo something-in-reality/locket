@@ -566,6 +566,16 @@ fn a_refused_change_is_made_again_only_for_a_newer_declaration() {
 }
 
 #[test]
+fn a_refusal_is_forgotten_once_the_place_is_empty() {
+    let toy = toy(&[("one", REFUSED)]);
+    toy.run(1, false);
+    let writes = toy.writes.get();
+    toy.account.borrow_mut().clear();
+    toy.run(1, false);
+    assert!(toy.writes.get() > writes);
+}
+
+#[test]
 fn what_drifts_is_made_again_and_nothing_caused_it() {
     let toy = toy(&[("one", 1)]);
     toy.run(1, false);

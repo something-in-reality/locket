@@ -1,6 +1,6 @@
-//! The native component `kernel`: the requests it handles, [`Declare`], [`Declared`] and [`Deploy`],
-//! and its own work. It hands the declarations it stores to the kernel of every other host. On the
-//! database's host it publishes the envelope of each declaration it applies, on the topic of
+//! The native component `kernel`: the requests it handles, [`Declare`], [`Declared`], [`Answered`] and
+//! [`Deploy`], and its own work. It hands the declarations it stores to the kernel of every other host.
+//! On the database's host it publishes the envelope of each declaration it applies, on the topic of
 //! [`Envelope`]. On a host it publishes the kernel's status, including its endpoint's addresses, on
 //! the topic of [`Status`]. It reaches the database as any component does
 //! ([`Database`]).
@@ -13,7 +13,7 @@ use backon::BackoffBuilder as _;
 use futures::StreamExt as _;
 use schema::database::{Followed, Position, Table, Topic};
 use schema::declaration::{Envelope, Signed};
-use schema::kernel::{Declare, Declared, Deploy, Status};
+use schema::kernel::{Answered, Declare, Declared, Deploy, Status};
 use schema::{Caller, Error, Interface, Name, Request, Result, native};
 use tokio::sync::{Notify, watch};
 use tokio::time::MissedTickBehavior;
@@ -29,8 +29,8 @@ use crate::{Database, Message};
 const STATUS: Duration = Duration::from_secs(60);
 
 /// Handles `message`, the values of `request` of `caller` to `kernel`: a [`Declare`]
-/// ([`Inner::declare`]), a [`Deploy`] ([`Inner::deploy`]), or a [`Declared`], once the newest
-/// declaration the kernel stores is not its `after`.
+/// ([`Inner::declare`]), a [`Deploy`] ([`Inner::deploy`]), a [`Declared`], once the newest
+/// declaration the kernel stores is not its `after`, or an [`Answered`] ([`Inner::answered`]).
 ///
 /// # Errors
 ///
@@ -63,6 +63,10 @@ pub(crate) async fn handle(
     if of(Deploy::INTERFACE, Deploy::FUNCTION) {
         let Deploy { envelope, body } = schema::decode(&message.value)?;
         inner.deploy(caller, Signed { envelope, body })?;
+        return Ok(Message::from(schema::encode(&())));
+    }
+    if of(Answered::INTERFACE, Answered::FUNCTION) {
+        inner.answered().await?;
         return Ok(Message::from(schema::encode(&())));
     }
     handed(inner, request, &message)

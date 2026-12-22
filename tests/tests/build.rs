@@ -1,6 +1,6 @@
 //! Building: `builder` builds each app and the system of each host of its platform, a host of another
-//! platform builds its own system, and each build is an event on `locket.build.v1`. A host copies
-//! what it lacks from the builder's store, over a call that carries nix's own protocol.
+//! platform builds its own system. A host copies what it lacks from the builder's store, over a call
+//! that carries nix's own protocol.
 
 use std::assert_matches;
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,18 +9,14 @@ use std::time::Duration;
 
 use manifest::Locket;
 use manifest::test::host;
+use schema::Name;
 use schema::declaration::{Built, Declaration, Platform};
-use schema::nix::Stage::{Done, Fetching};
-use schema::nix::{Build, BuildError, Exited, PublicKey, StorePath, Switch};
+use schema::nix::{PublicKey, StorePath};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path};
-use schema::{Caller, Event as _, Name, Placement, Site};
 use tests::{Exit, Sim, deploy, each_seed, locket, switch};
 
-/// What the names of the links that keep the builder's paths begin with: `builder`'s `BUILT`.
-const BUILT: &str = "built";
-
-/// The directory of locket's garbage-collector roots: `system::store::ROOTS`.
-const ROOTS: &str = "/nix/var/nix/gcroots/locket";
+/// The directory of the builder's garbage-collector roots, in `system::store::ROOTS`.
+const ROOTS: &str = "/nix/var/nix/gcroots/locket/builder";
 
 /// Returns the build of the system of `host` in `declaration`.
 fn system<'a>(declaration: &'a Declaration, host: &Name) -> &'a Built {
@@ -33,22 +29,10 @@ fn site(declaration: &Declaration) -> &Built {
     declaration.components[&SITE].built().expect("an app")
 }
 
-/// Returns each build of `derivation` in the database, in order, with its author.
-async fn builds(sim: &Sim, derivation: &StorePath) -> Vec<(Caller, Build)> {
-    let records = sim.records(&Build::TOPIC).await.into_iter();
-    let builds = records.filter_map(|record| {
-        let record = record.decode::<Build>().ok()?;
-        let build = record.value?;
-        (build.derivation == *derivation).then_some((record.by, build))
-    });
-    builds.collect()
-}
-
-/// Returns the canonical locket with `site` on `laptop`.
-fn on_the_mac() -> Locket {
+/// Returns the canonical locket with the host `name` of `platform`, a machine that a person installs.
+fn with(name: &Name, platform: Platform) -> Locket {
     let mut locket = locket();
-    let site = locket.apps.get_mut(&SITE).expect("the app `site`");
-    site.host = LAPTOP;
+    locket.hosts.insert(name.clone(), host(platform));
     locket
 }
 
@@ -56,73 +40,14 @@ fn on_the_mac() -> Locket {
 fn a_system_is_built_once_by_the_builder_or_by_its_host_of_another_platform() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let builders = [
-            (&CLOUD, "builder", GUEST),
-            (&GUEST, "builder", GUEST),
-            (&LAPTOP, "nix-darwin", LAPTOP),
-        ];
-        for (host, component, builder) in builders {
-            sim.ended::<Switch>(host, 1).await;
+        let builders = [(&CLOUD, GUEST), (&GUEST, GUEST), (&LAPTOP, LAPTOP)];
+        for (host, builder) in builders {
+            assert_matches!(sim.switched(host, 1).await, Ok(_));
             let declaration = sim.declaration();
             let derivation = &system(&declaration, host).derivation.path;
             let built = sim.nix().builds().into_iter();
             let built = built.filter(|(_, built)| built == derivation);
-            assert_eq!(
-                built.collect::<Vec<_>>(),
-                [(builder.clone(), derivation.clone())]
-            );
-            let ready = Build {
-                derivation: derivation.clone(),
-                serial: 1,
-                outcome: Ok(()),
-            };
-            let author = Caller::Component(Placement {
-                component: Name::from_static(component),
-                site: Site::Host(builder),
-            });
-            assert_eq!(builds(&sim, derivation).await, [(author, ready)]);
-        }
-    });
-}
-
-#[test]
-fn an_app_is_a_build_like_any_other() {
-    each_seed(async || {
-        let sim = Sim::new(on_the_mac()).await;
-        let site = site(&sim.declaration()).clone();
-        sim.ended::<Switch>(&LAPTOP, 1).await;
-        assert!(sim.nix().copied(&LAPTOP).contains(&site.path));
-        let derivation = site.derivation.path;
-        let built = sim.nix().builds().into_iter();
-        let built = built.filter(|(_, built)| *built == derivation);
-        assert_eq!(built.collect::<Vec<_>>(), [(GUEST, derivation.clone())]);
-        let builds = builds(&sim, &derivation).await;
-        assert_matches!(&builds[..], [(_, build)] if build.outcome == Ok(()));
-    });
-}
-
-#[test]
-fn a_failed_build_is_published_with_what_nix_wrote() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        for host in [CLOUD, LAPTOP] {
-            let derivation = sim.change(&host).derivation.path;
-            sim.nix().fail(&derivation);
-            let deployed = sim.run(deploy()).await;
-            assert_matches!(deployed.exit, Ok(Exit::Failed));
-            let serial = sim.declaration().serial;
-            let failed = BuildError::Exited(Exited {
-                program: "nix".to_owned(),
-                status: schema::kernel::Exit::Exited(1),
-                output: format!("error: builder for '{derivation}' failed with exit code 1"),
-            });
-            let build = Build {
-                derivation: derivation.clone(),
-                serial,
-                outcome: Err(failed),
-            };
-            assert_eq!(sim.ended::<Build>(&derivation, serial).await, build);
-            sim.change(&host);
+            assert_eq!(built.collect::<Vec<_>>(), [(builder, derivation.clone())]);
         }
     });
 }
@@ -132,7 +57,7 @@ fn a_builder_that_lost_its_store_builds_again() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let derivation = system(&sim.declaration(), &CLOUD).derivation.path.clone();
-        sim.ended::<Build>(&derivation, 1).await;
+        assert_matches!(sim.switched(&CLOUD, 1).await, Ok(_));
         sim.host(&GUEST).lose().await;
         sim.deploy().await;
         let twice = sim
@@ -154,15 +79,16 @@ fn the_builder_keeps_what_the_newest_declaration_names_and_no_more() {
         assert_matches!(switch(&sim, &CLOUD).await, (Ok(Exit::Converged), _));
         let declaration = sim.declaration();
         let kept = [
-            &system(&declaration, &CLOUD).path,
-            &system(&declaration, &GUEST).path,
-            &system(&declaration, &LAPTOP).derivation.path,
-            &site(&declaration).path,
+            ("system cloud", &system(&declaration, &CLOUD).path),
+            ("system guest", &system(&declaration, &GUEST).path),
+            (
+                "derivation laptop",
+                &system(&declaration, &LAPTOP).derivation.path,
+            ),
+            ("app site", &site(&declaration).path),
         ];
-        let link = |path: &StorePath| {
-            let name = PathBuf::from(format!("{BUILT}-{}", path.hash_part()));
-            (name, PathBuf::from(path.as_str()))
-        };
+        let link =
+            |(name, path): (&str, &StorePath)| (PathBuf::from(name), PathBuf::from(path.as_str()));
         let kept: BTreeMap<PathBuf, PathBuf> = kept.into_iter().map(link).collect();
         let links = || sim.host(&GUEST).links(ROOTS);
         sim.until(async || (links() == kept).then_some(())).await;
@@ -173,7 +99,7 @@ fn the_builder_keeps_what_the_newest_declaration_names_and_no_more() {
 fn a_host_copies_each_path_that_it_lacks() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        sim.ended::<Switch>(&CLOUD, 1).await;
+        assert_matches!(sim.switched(&CLOUD, 1).await, Ok(_));
         let site = site(&sim.declaration()).path.clone();
         assert!(sim.nix().holds(&CLOUD, &site));
         let new = sim.change(&CLOUD).path;
@@ -185,20 +111,22 @@ fn a_host_copies_each_path_that_it_lacks() {
     });
 }
 
+// The command runs on `laptop`, whose store has every derivation that it evaluates.
 #[test]
 fn a_deploy_gives_the_builder_the_derivations_it_lacks_and_a_mac_copies_its_own() {
     each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        sim.ended::<Switch>(&LAPTOP, 1).await;
-        let before = [GUEST, LAPTOP].map(|host| sim.nix().copied(&host).len());
-        let new = [CLOUD, LAPTOP].map(|host| sim.change(&host).derivation.path);
+        let studio = Name::from_static("studio");
+        let sim = Sim::new(with(&studio, Platform::Aarch64Darwin)).await;
+        assert_matches!(sim.switched(&studio, 1).await, Ok(_));
+        let before = [&GUEST, &studio].map(|host| sim.nix().copied(host).len());
+        let new = [&CLOUD, &studio].map(|host| sim.change(host).derivation.path);
         sim.deploy().await;
         let copied = |host: &Name, before: usize| {
             let copied = sim.nix().copied(host).split_off(before);
             copied.into_iter().collect::<BTreeSet<_>>()
         };
         assert_eq!(copied(&GUEST, before[0]), new.clone().into());
-        assert_eq!(copied(&LAPTOP, before[1]), [new[1].clone()].into());
+        assert_eq!(copied(&studio, before[1]), [new[1].clone()].into());
     });
 }
 
@@ -233,11 +161,13 @@ fn a_copy_that_is_cut_short_continues_where_it_ended() {
 #[test]
 fn two_hosts_copy_at_once() {
     each_seed(async || {
-        let sim = Sim::new(on_the_mac()).await;
-        for host in [CLOUD, LAPTOP] {
-            sim.ended::<Switch>(&host, 1).await;
+        let other = Name::from_static("other");
+        let sim = Sim::new(with(&other, Platform::Aarch64Linux)).await;
+        let hosts = [&CLOUD, &other];
+        for host in hosts {
+            assert_matches!(sim.switched(host, 1).await, Ok(_));
         }
-        let new = [CLOUD, LAPTOP].map(|host| sim.change(&host));
+        let new = hosts.map(|host| sim.change(host).path);
         sim.nix().hold_copies(&GUEST, 0);
         let both = async {
             sim.until(async || (sim.nix().waiting() == 2).then_some(()))
@@ -246,8 +176,9 @@ fn two_hosts_copy_at_once() {
         };
         let (deployed, ()) = tokio::join!(sim.run(deploy()), both);
         assert_matches!(deployed.exit, Ok(Exit::Converged));
-        assert!(sim.nix().copied(&CLOUD).contains(&new[0].path));
-        assert!(sim.nix().copied(&LAPTOP).contains(&new[1].derivation.path));
+        for (host, path) in hosts.into_iter().zip(&new) {
+            assert!(sim.nix().copied(host).contains(path));
+        }
     });
 }
 
@@ -255,11 +186,8 @@ fn two_hosts_copy_at_once() {
 fn a_host_that_was_away_copies_only_the_newest() {
     each_seed(async || {
         let away = Name::from_static("away");
-        let mut locket = locket();
-        let plain = host(Platform::Aarch64Linux);
-        locket.hosts.insert(away.clone(), plain);
-        let sim = Sim::new(locket).await;
-        sim.ended::<Switch>(&away, 1).await;
+        let sim = Sim::new(with(&away, Platform::Aarch64Linux)).await;
+        assert_matches!(sim.switched(&away, 1).await, Ok(_));
         let before = sim.nix().copied(&away).len();
         sim.host(&away).stop().await;
         let mut newest = None;
@@ -270,8 +198,7 @@ fn a_host_that_was_away_copies_only_the_newest() {
         }
         sim.host(&away).start().await;
         let serial = sim.declaration().serial;
-        let switch = sim.ended::<Switch>(&away, serial).await;
-        assert_eq!(switch.stage, Done(Ok(())));
+        assert_matches!(sim.switched(&away, serial).await, Ok(_));
         let copied = sim.nix().copied(&away).split_off(before);
         assert_eq!(copied, [newest.expect("a system").path]);
     });
@@ -300,7 +227,7 @@ fn a_copy_that_fails_is_attempted_again() {
 fn a_path_that_the_declared_key_did_not_sign_is_not_added() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        sim.ended::<Switch>(&LAPTOP, 1).await;
+        assert_matches!(sim.switched(&LAPTOP, 1).await, Ok(_));
         let site = site(&sim.declaration()).path.clone();
         let key = sim.declaration().builder.key;
         let declare = async |serial: u64, key: PublicKey| {
@@ -315,12 +242,24 @@ fn a_path_that_the_declared_key_did_not_sign_is_not_added() {
         declare(2, PublicKey::of(key.name.clone(), &[7; 32])).await;
         tokio::time::sleep(Duration::from_secs(600)).await;
         assert!(!sim.nix().holds(&LAPTOP, &site));
-        let switch = sim.table::<Switch>().await.remove(&LAPTOP);
-        let switch = switch.expect("a switch");
-        assert_eq!((switch.serial, switch.stage), (2, Fetching));
         declare(3, key).await;
-        let switch = sim.ended::<Switch>(&LAPTOP, 3).await;
-        assert_eq!(switch.stage, Done(Ok(())));
+        assert_matches!(sim.switched(&LAPTOP, 3).await, Ok(_));
         assert!(sim.nix().holds(&LAPTOP, &site));
+    });
+}
+
+#[test]
+fn a_build_that_fails_is_refused_and_no_host_switches_to_it() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        for host in [CLOUD, LAPTOP] {
+            let runs = sim.host(&host).machine().state().current;
+            let new = sim.change(&host);
+            sim.nix().fail(&new.derivation.path);
+            assert_matches!(sim.run(deploy()).await.exit, Ok(Exit::Failed));
+            let serial = sim.declaration().serial;
+            assert_matches!(sim.switched(&host, serial).await, Err(_));
+            assert_eq!(sim.host(&host).machine().state().current, runs);
+        }
     });
 }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use locket::schema;
-use locket::schema::nix::{BuildError, Exited, StorePath, SwitchError};
+use locket::schema::nix::{Exited, StorePath};
 use wasip3::filesystem::types::ErrorCode;
 
 /// An error from running a program or reading nix's output.
@@ -28,7 +28,7 @@ pub enum Error {
     /// attempted again.
     #[error("failed to fetch")]
     Fetch(#[source] Box<Error>),
-    /// The build of a path the host needs failed: the builder published why.
+    /// The builder refused to build a path that the host needs, and published why.
     #[error("the build of `{0}` failed")]
     Unbuilt(StorePath),
     /// A derivation has no output at the path that the declaration names beside it.
@@ -38,6 +38,15 @@ pub enum Error {
     /// builder after it sends the builder the declaration, so the build is attempted again.
     #[error("derivation `{0}` is not in the store yet")]
     Uncopied(StorePath),
+    /// The activation of a system failed: its last lines, or the service manager's result.
+    #[error("activation failed: {0}")]
+    Activation(String),
+    /// The host runs this system instead of the one it was to switch to.
+    #[error("host is running `{0}` instead")]
+    Runs(StorePath),
+    /// The host gave up a system that it tried, for this reason.
+    #[error("{0}")]
+    GivenUp(String),
 }
 
 impl schema::Transient for Error {
@@ -48,9 +57,13 @@ impl schema::Transient for Error {
         match self {
             Error::Locket(error) => error.is_transient(),
             Error::Fetch(_) | Error::Uncopied(_) => true,
-            Error::Exited(_) | Error::Invalid { .. } | Error::Unbuilt(_) | Error::Unnamed(_) => {
-                false
-            }
+            Error::Exited(_)
+            | Error::Invalid { .. }
+            | Error::Unbuilt(_)
+            | Error::Unnamed(_)
+            | Error::Activation(_)
+            | Error::Runs(_)
+            | Error::GivenUp(_) => false,
         }
     }
 }
@@ -98,43 +111,6 @@ pub(crate) fn failed(operation: &'static str, path: impl Into<PathBuf>, code: Er
         path: path.into(),
         code,
     })
-}
-
-impl From<Error> for SwitchError {
-    /// Converts the error of a switch step into the failure that ended the switch.
-    fn from(error: Error) -> SwitchError {
-        match error {
-            Error::Locket(error) => SwitchError::Rejected(error.to_string()),
-            Error::Exited(exited) => SwitchError::Exited(exited),
-            Error::Invalid { what, value } => SwitchError::Unreadable {
-                what: what.to_owned(),
-                printed: value,
-            },
-            Error::Fetch(error) => SwitchError::from(*error),
-            Error::Unbuilt(path) => SwitchError::Unbuilt { path },
-            error @ (Error::Uncopied(_) | Error::Unnamed(_)) => {
-                SwitchError::Rejected(error.to_string())
-            }
-        }
-    }
-}
-
-impl From<Error> for BuildError {
-    /// Converts the error into the failure that ended a build.
-    fn from(error: Error) -> BuildError {
-        match error {
-            error @ (Error::Locket(_)
-            | Error::Unbuilt(_)
-            | Error::Uncopied(_)
-            | Error::Unnamed(_)) => BuildError::Rejected(error.to_string()),
-            Error::Exited(exited) => BuildError::Exited(exited),
-            Error::Invalid { what, value } => BuildError::Unreadable {
-                what: what.to_owned(),
-                printed: value,
-            },
-            Error::Fetch(error) => BuildError::from(*error),
-        }
-    }
 }
 
 /// The result of running a program or reading nix's output.

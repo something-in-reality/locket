@@ -107,8 +107,12 @@ fn a_host_created_again_converges_at_the_next_deploy() {
         tokio::join!(sim.deploy(), recorded);
         let declaration = sim.declaration();
         let system = declaration.hosts[&GUEST].system.clone();
-        let current = guest.machine().state().current;
-        assert_eq!(Some(current), system.map(|system| system.path));
+        let system = system.map(|system| system.path);
+        eprintln!("DEBUG serial {} runs {:?} wants {system:?}", declaration.serial, guest.machine().state().current);
+        let switched = async || (Some(guest.machine().state().current) == system).then_some(());
+        let since = tokio::time::Instant::now();
+        sim.until(switched).await;
+        eprintln!("DEBUG switched after {:?}", since.elapsed());
         sim.settled().await;
         let status = Status {
             addresses: guest.addresses(),

@@ -1,8 +1,7 @@
 //! Displays what the hosts publish on the database. [`Phase`] is a host's progress toward the
-//! declaration, computed from its kernel's status, its switch, the builds and what its makers have
-//! made. `status`
-//! shows it once or on every change. A deploy's [`follow`] shows each change until every host
-//! has finished.
+//! declaration, computed from its kernel's status and from what its makers have made: its system,
+//! its builds, and all else. `status` shows it once or on every change. A deploy's [`follow`] shows
+//! each change until every host has finished.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -13,11 +12,11 @@ use jiff::{SignedDuration, Timestamp};
 use kernel::Database;
 use schema::Name;
 use schema::database::{Followed, Record, Topic};
-use schema::declaration::{Built, Declaration};
+use schema::declaration::Declaration;
 use schema::kernel::{State, Status};
-use schema::nix::{Build, BuildError, Stage, StorePath, Switch, SwitchError};
+use schema::nix::{MAKERS, SYSTEM, StorePath, Systems};
 use schema::service::Failure;
-use schema::thing::{self, Thing};
+use schema::thing::{self, Stage, Thing};
 use tokio::time::Instant;
 
 use crate::Refusal;
@@ -30,25 +29,9 @@ use crate::{Exit, Machine, Operator, key};
 /// boot if it rebooted, is reported as failed.
 pub(crate) const QUIET: Duration = Duration::from_secs(1200);
 
-/// A host's progress toward a declaration, computed from its switch, the builds it needs and
-/// its kernel's status.
+/// A host's progress toward a declaration, computed from its kernel's status and its makers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Phase {
-    /// The build of one of its store paths failed at the declaration's serial.
-    Unbuilt {
-        /// The store path.
-        path: StorePath,
-        /// The error.
-        reason: BuildError,
-    },
-    /// Its switch to the declaration failed.
-    Reverted(SwitchError),
-    /// One of its store paths is not built yet.
-    Building(StorePath),
-    /// It is waiting to fetch its store paths.
-    Fetching,
-    /// Its switch is at the given stage.
-    Switching(Stage),
     /// Its kernel has not published a status.
     Silent,
     /// Its kernel is at a different serial, or has no declaration.
@@ -80,42 +63,29 @@ pub(crate) enum Phase {
 }
 
 impl Phase {
-    /// Returns the phase of the host `name` of `declaration`, from its kernel's `status`, its
-    /// newest `switch`, `builds`, the newest build of each derivation, and `makers`, the newest event
-    /// of each maker by its name.
+    /// Returns the phase of the host `name` of `declaration`, from its kernel's newest `status`
+    /// and `makers`, the newest event of each maker that it runs by the maker's name.
     #[must_use]
     pub(crate) fn of(
         declaration: &Declaration,
         name: &Name,
         status: Option<&Status>,
-        switch: Option<&Switch>,
-        builds: &BTreeMap<StorePath, Build>,
         makers: &BTreeMap<Name, Thing>,
     ) -> Phase {
         let serial = declaration.serial;
-        let outputs: Vec<&Built> = declaration.holds(name).collect();
-        let outcome = |built: &Built| Some(&builds.get(&built.derivation.path)?.outcome);
-        for built in &outputs {
-            let build = builds.get(&built.derivation.path);
-            let build = build.filter(|build| build.serial >= serial);
-            if let Some(Err(reason)) = build.map(|build| &build.outcome) {
-                return Phase::Unbuilt {
-                    path: built.path.clone(),
-                    reason: reason.clone(),
-                };
-            }
-        }
-        let building = (outputs.iter()).find(|built| !matches!(outcome(built), Some(Ok(()))));
-        let switch = switch.filter(|switch| switch.serial >= serial);
-        match (switch.map(|switch| &switch.stage), building) {
-            (Some(Stage::Done(Err(reason))), _) => return Phase::Reverted(reason.clone()),
-            (Some(Stage::Done(Ok(()))), _) => {}
-            (None | Some(Stage::Fetching), Some(built)) => {
-                return Phase::Building(built.path.clone());
-            }
-            (Some(stage), _) => return Phase::Switching(stage.clone()),
-            (None, None) if outputs.is_empty() => {}
-            (None, None) => return Phase::Fetching,
+        let stage = |maker: &Name| {
+            let newest = makers.get(maker)?;
+            (newest.serial >= serial).then(|| newest.stage.clone())
+        };
+        let refused = declaration
+            .makers(name)
+            .find_map(|maker| match stage(maker) {
+                Some(Stage::Refused(_, reason)) => Some((maker.clone(), reason)),
+                _ => None,
+            });
+        // A host whose kernel does not start under a new system says so through its maker alone.
+        if let Some((maker, reason)) = refused {
+            return Phase::Refused { maker, reason };
         }
         let Some(status) = status else {
             return Phase::Silent;
@@ -143,17 +113,10 @@ impl Phase {
             }
         }
         for maker in declaration.makers(name) {
-            let newest = makers.get(maker).filter(|newest| newest.serial >= serial);
-            let failed = match newest.map(|newest| &newest.stage) {
-                Some(thing::Stage::Settled) => continue,
-                Some(thing::Stage::Refused(_, reason)) => {
-                    return Phase::Refused {
-                        maker: maker.clone(),
-                        reason: reason.clone(),
-                    };
-                }
-                Some(thing::Stage::Failing(_, reason)) => Some(reason.clone()),
-                Some(thing::Stage::Making(_)) | None => None,
+            let failed = match stage(maker) {
+                Some(Stage::Settled) => continue,
+                Some(Stage::Failing(_, reason)) => Some(reason),
+                _ => None,
             };
             let maker = maker.clone();
             return Phase::Making { maker, failed };
@@ -166,20 +129,14 @@ impl Phase {
     pub(crate) fn progress(&self) -> Progress {
         match self {
             Phase::Runs => Progress::Done,
-            Phase::Unbuilt { .. }
-            | Phase::Reverted(_)
-            | Phase::Refused { .. }
+            Phase::Refused { .. }
             | Phase::Waiting {
                 state: State::Restarting(_) | State::Failed(_),
                 ..
             } => Progress::Failed,
-            Phase::Silent
-            | Phase::Building(_)
-            | Phase::Fetching
-            | Phase::Switching(_)
-            | Phase::Applying(_)
-            | Phase::Making { .. }
-            | Phase::Waiting { .. } => Progress::Pending,
+            Phase::Silent | Phase::Applying(_) | Phase::Making { .. } | Phase::Waiting { .. } => {
+                Progress::Pending
+            }
         }
     }
 
@@ -187,19 +144,6 @@ impl Phase {
     #[must_use]
     pub(crate) fn line(&self, host: &Name) -> Line {
         match self {
-            Phase::Unbuilt { path, reason } => {
-                Line::error(format!("failed to build `{path}` for {host}: {reason}"))
-            }
-            Phase::Reverted(reason) => Line::error(format!("failed to switch {host}: {reason}")),
-            Phase::Building(path) => Line::status("Building", format!("`{path}` for {host}")),
-            Phase::Fetching => Line::status("Waiting", format!("for {host} to fetch store paths")),
-            Phase::Switching(stage) => match stage {
-                Stage::Fetching => Line::status("Fetching", format!("store paths on {host}")),
-                Stage::Switching => Line::status("Switching", host.to_string()),
-                Stage::Rebooting { .. } => Line::status("Rebooting", host.to_string()),
-                Stage::Confirming => Line::status("Confirming", format!("switch of {host}")),
-                Stage::Done(_) => Line::status("Switched", host.to_string()),
-            },
             Phase::Silent => Line::status("Waiting", format!("for status from {host}")),
             Phase::Applying(Some(serial)) => {
                 Line::status("Waiting", format!("for {host} (at serial {serial})"))
@@ -245,7 +189,7 @@ pub(crate) enum Progress {
     Done,
     /// It is still moving to the declaration.
     Pending,
-    /// A build, its switch or a component failed.
+    /// What one of its makers makes was refused, or a component failed.
     Failed,
 }
 
@@ -316,63 +260,55 @@ impl Following {
     }
 }
 
+/// Returns whether `thing` is of a host's own store and system, which its name alone says enough of.
+pub(crate) fn of_a_host(thing: &Thing) -> bool {
+    MAKERS.contains(&thing.key.maker)
+}
+
 /// Returns the line that shows what its maker does about `thing`: the change, or why it failed. `None`
 /// for a maker itself, and for a thing that does not change.
 pub(crate) fn made(thing: &Thing) -> Option<Line> {
     let at = thing.key.thing.as_ref()?;
     let subject = format!("{} {}: {}", thing.key.maker, at.place, at.name);
+    let state = |state: &str| match of_a_host(thing) {
+        true => String::new(),
+        false => format!(" {state}"),
+    };
     let change = match &thing.stage {
-        thing::Stage::Settled => return None,
-        thing::Stage::Making(change) => change,
-        thing::Stage::Failing(_, reason) => {
+        Stage::Settled => return None,
+        Stage::Making(change) => change,
+        Stage::Failing(_, reason) => {
             return Some(Line::warning(format!("{subject} is tried again: {reason}")));
         }
-        thing::Stage::Refused(_, reason) => {
+        Stage::Refused(_, reason) => {
             return Some(Line::error(format!("{subject} was refused: {reason}")));
         }
     };
     Some(match (&change.from, &change.to) {
+        (Some(_), Some(_)) if of_a_host(thing) => Line::change(Mark::Change, subject),
         (Some(from), Some(to)) if change.replaces => {
             Line::change(Mark::Replace, format!("{subject} {from} -> {to}"))
         }
         (Some(from), Some(to)) => Line::change(Mark::Change, format!("{subject} {from} -> {to}")),
-        (None, Some(to)) => Line::change(Mark::New, format!("{subject} {to}")),
+        (None, Some(to)) => Line::change(Mark::New, format!("{subject}{}", state(to))),
         (_, None) => Line::change(Mark::Remove, subject),
     })
 }
 
-/// Tables of what the hosts publish in the database, kept up to date: each host's status and
-/// newest switch, each derivation's newest build, and the newest event of each maker and of each
-/// thing it makes.
+/// Tables of what the hosts publish in the database, kept up to date: each host's status, and the
+/// newest event of each maker and of each thing it makes.
 #[derive(Debug)]
 pub(crate) struct Tables {
     statuses: Followed<Status, Database>,
-    switches: Followed<Switch, Database>,
-    builds: Followed<Build, Database>,
     things: Followed<Thing, Database>,
 }
 
 impl Tables {
     /// Returns the tables of `database` at the topics' current state.
     pub(crate) async fn read(database: &Database) -> schema::Result<Tables> {
-        let topics = (
-            Topic::from(database.clone()),
-            Topic::from(database.clone()),
-            Topic::from(database.clone()),
-            Topic::from(database.clone()),
-        );
-        let (statuses, switches, builds, things) = tokio::try_join!(
-            topics.0.follow(),
-            topics.1.follow(),
-            topics.2.follow(),
-            topics.3.follow()
-        )?;
-        Ok(Tables {
-            statuses,
-            switches,
-            builds,
-            things,
-        })
+        let topics = (Topic::from(database.clone()), Topic::from(database.clone()));
+        let (statuses, things) = tokio::try_join!(topics.0.follow(), topics.1.follow())?;
+        Ok(Tables { statuses, things })
     }
 
     /// Returns each host's newest status.
@@ -385,25 +321,21 @@ impl Tables {
         statuses.collect()
     }
 
-    /// Returns each host's newest switch.
-    pub(crate) fn switches(&self) -> BTreeMap<Name, Switch> {
-        let switches = self.switches.table().iter();
-        let switches = switches.filter_map(|(_, event)| {
-            let switch = event.value.clone()?;
-            Some((switch.host.clone(), switch))
+    /// Returns the system that each host was last found to run.
+    pub(crate) fn systems(&self) -> BTreeMap<Name, StorePath> {
+        let systems = self.things().filter_map(|thing| {
+            let at = thing.key.thing.as_ref()?;
+            let own = at.name == SYSTEM && at.place == thing.key.host.as_str();
+            let found = thing.found.as_ref().filter(|_| own)?;
+            let systems: Systems = serde_json::from_str(found).ok()?;
+            Some((thing.key.host.clone(), systems.runs))
         });
-        switches.collect()
+        systems.collect()
     }
 
     /// Returns each host of `declaration` with its phase and its status.
     fn phases(&self, declaration: &Declaration) -> BTreeMap<Name, (Phase, Option<Status>)> {
-        let (statuses, switches) = (self.statuses.table(), self.switches.table());
-        let builds: BTreeMap<StorePath, Build> = (self.builds.table().iter())
-            .filter_map(|(_, event)| {
-                let build = event.value.clone()?;
-                Some((build.derivation.clone(), build))
-            })
-            .collect();
+        let statuses = self.statuses.table();
         let mut makers: BTreeMap<Name, BTreeMap<Name, Thing>> = BTreeMap::new();
         for thing in self.things().filter(|thing| thing.key.thing.is_none()) {
             let on = makers.entry(thing.key.host.clone()).or_default();
@@ -413,11 +345,8 @@ impl Tables {
         (declaration.hosts.keys())
             .map(|host| {
                 let status = statuses.get(host).and_then(|event| event.value.clone());
-                let switch = switches.get(host).and_then(|event| event.value.clone());
                 let makers = makers.get(host).unwrap_or(&none);
-                let (status, switch) = (status.as_ref(), switch.as_ref());
-                let phase = Phase::of(declaration, host, status, switch, &builds, makers);
-                let status = status.cloned();
+                let phase = Phase::of(declaration, host, status.as_ref(), makers);
                 (host.clone(), (phase, status))
             })
             .collect()
@@ -429,16 +358,12 @@ impl Tables {
         things.filter_map(|(_, event)| event.value.as_ref())
     }
 
-    /// Returns whether an attempt at `declaration`'s serial was rejected: a build of a store path
-    /// that a host has, a host's switch, or what a maker makes.
+    /// Returns whether something that a maker makes was refused for `declaration`'s serial, such as a
+    /// build or a host's system.
     pub(crate) fn rejected(&self, declaration: &Declaration) -> bool {
         let phases = self.phases(declaration);
-        phases.values().any(|(phase, _)| {
-            matches!(
-                phase,
-                Phase::Unbuilt { .. } | Phase::Reverted(_) | Phase::Refused { .. }
-            )
-        })
+        let mut phases = phases.values();
+        phases.any(|(phase, _)| matches!(phase, Phase::Refused { .. }))
     }
 
     /// Returns once a table has changed, or `false` if the database refuses one. Cancel safe.
@@ -446,8 +371,6 @@ impl Tables {
         tokio::select! {
             biased;
             changed = self.statuses.changed() => changed.is_ok(),
-            changed = self.switches.changed() => changed.is_ok(),
-            changed = self.builds.changed() => changed.is_ok(),
             changed = self.things.changed() => changed.is_ok(),
         }
     }
@@ -701,8 +624,9 @@ mod tests {
     use std::time::Duration;
 
     use schema::kernel::{State, Status};
-    use schema::nix::{Build, BuildError, Stage, Switch, SwitchError};
-    use schema::test::{CLOUD, GUEST};
+    use schema::nix::NIXOS;
+    use schema::test::{CLOUD, GUEST, SITE};
+    use schema::thing::{Change, Key, Stage, Thing, Whose};
 
     use super::{Following, Phase, QUIET, verdict};
     use crate::Exit;
@@ -710,24 +634,27 @@ mod tests {
 
     #[test]
     fn a_failed_host_makes_the_verdict_failed() {
-        let failed = Phase::Reverted(SwitchError::Unconfirmed);
+        let failed = Phase::Refused {
+            maker: NIXOS,
+            reason: "activation failed".to_owned(),
+        };
         let progress = |phases: &[Phase]| phases.iter().map(Phase::progress).collect::<Vec<_>>();
         let verdicts = [
             verdict(progress(&[Phase::Runs, failed.clone()])),
             verdict(progress(&[Phase::Runs, Phase::Runs])),
-            verdict(progress(&[failed, Phase::Fetching])),
+            verdict(progress(&[failed, Phase::Silent])),
         ];
         assert_eq!(verdicts, [Some(Exit::Failed), Some(Exit::Converged), None]);
     }
 
     #[test]
     fn nothing_moving_for_the_quiet_period_is_unfinished() {
-        let phases = BTreeMap::from([(CLOUD, Phase::Fetching), (GUEST, Phase::Runs)]);
+        let phases = BTreeMap::from([(CLOUD, Phase::Silent), (GUEST, Phase::Runs)]);
         let mut following = Following::default();
         let none = BTreeSet::new();
         let shown = following.fold(&phases, &none, Duration::ZERO);
         let lines = vec![
-            Line::status("Waiting", "for cloud to fetch store paths"),
+            Line::status("Waiting", "for status from cloud"),
             Line::status("Deployed", "guest"),
         ];
         assert_eq!(shown, (lines, None));
@@ -739,13 +666,13 @@ mod tests {
 
     #[test]
     fn a_host_that_moves_begins_the_quiet_period_again() {
-        let mut phases = BTreeMap::from([(CLOUD, Phase::Fetching), (GUEST, Phase::Runs)]);
+        let mut phases = BTreeMap::from([(CLOUD, Phase::Silent), (GUEST, Phase::Runs)]);
         let mut following = Following::default();
         let none = BTreeSet::new();
         following.fold(&phases, &none, Duration::ZERO);
-        phases.insert(CLOUD, Phase::Switching(Stage::Switching));
+        phases.insert(CLOUD, Phase::Applying(Some(1)));
         let moved = following.fold(&phases, &none, QUIET);
-        let line = Line::status("Switching", "cloud");
+        let line = Line::status("Waiting", "for cloud (at serial 1)");
         assert_eq!(moved, (vec![line], None));
     }
 
@@ -759,86 +686,72 @@ mod tests {
     }
 
     #[test]
-    fn a_hosts_phase_reads_its_switch_then_builds_then_status() {
-        let declaration = schema::test::declaration();
-        let system = declaration.hosts[&GUEST].system.clone().expect("a system");
-        let derivation = system.derivation.path.clone();
-        let switch = |stage| Switch {
-            host: GUEST,
-            serial: 1,
-            system: Some(system.path.clone()),
-            stage,
-        };
-        let build = |outcome| {
-            let derivation = derivation.clone();
-            let build = Build {
-                derivation: derivation.clone(),
-                serial: 1,
-                outcome,
+    fn a_hosts_phase_reads_a_refusal_then_its_status_then_its_makers() {
+        let mut declaration = schema::test::declaration();
+        let mut maker = declaration.components[&SITE].clone();
+        maker.hosts = vec![GUEST];
+        declaration.components.insert(NIXOS, maker);
+        let made = |serial, stage| {
+            let key = Key {
+                host: GUEST,
+                maker: NIXOS,
+                thing: None,
             };
-            BTreeMap::from([(derivation, build)])
+            let thing = Thing {
+                key,
+                serial,
+                found: None,
+                outputs: BTreeMap::new(),
+                whose: Whose::Ours,
+                stage,
+            };
+            BTreeMap::from([(NIXOS, thing)])
         };
+        let change = Change {
+            from: None,
+            to: None,
+            replaces: false,
+        };
+        let why = "activation failed".to_owned();
         let status = schema::test::status(&declaration, &GUEST);
         let applying = Status {
             serial: None,
             ..status.clone()
         };
-        let loading = Status {
-            components: status
-                .components
-                .keys()
-                .map(|c| (c.clone(), State::Loading))
-                .collect(),
-            ..status.clone()
+        let mut loading = status.clone();
+        loading.components.insert(NIXOS, State::Loading);
+        let of = |status: Option<&Status>, makers: &BTreeMap<_, _>| {
+            Phase::of(&declaration, &GUEST, status, makers)
         };
-        let first = status
-            .components
-            .keys()
-            .next()
-            .expect("a component")
-            .clone();
-        let failed = BuildError::Rejected("refused".into());
-        let (done, none) = (switch(Stage::Done(Ok(()))), BTreeMap::new());
-        let of = |status: Option<&Status>, switch: Option<&Switch>, builds: &BTreeMap<_, _>| {
-            Phase::of(
-                &declaration,
-                &GUEST,
-                status,
-                switch,
-                builds,
-                &BTreeMap::new(),
-            )
-        };
+        let settled = made(1, Stage::Settled);
         let phases = [
-            of(Some(&status), Some(&done), &build(Err(failed.clone()))),
-            of(
-                Some(&status),
-                Some(&switch(Stage::Done(Err(SwitchError::Unconfirmed)))),
-                &none,
-            ),
-            of(Some(&status), Some(&switch(Stage::Confirming)), &none),
-            of(Some(&status), Some(&switch(Stage::Fetching)), &none),
-            of(Some(&status), None, &build(Ok(()))),
-            of(None, Some(&done), &none),
-            of(Some(&applying), Some(&done), &none),
-            of(Some(&loading), Some(&done), &none),
-            of(Some(&status), Some(&done), &none),
+            of(None, &made(1, Stage::Refused(change.clone(), why.clone()))),
+            of(None, &settled),
+            of(Some(&applying), &settled),
+            of(Some(&loading), &settled),
+            of(Some(&status), &BTreeMap::new()),
+            of(Some(&status), &made(0, Stage::Settled)),
+            of(Some(&status), &made(1, Stage::Failing(change, why.clone()))),
+            of(Some(&status), &settled),
         ];
+        let making = |failed| Phase::Making {
+            maker: NIXOS,
+            failed,
+        };
         let expected = [
-            Phase::Unbuilt {
-                path: system.path.clone(),
-                reason: failed,
+            Phase::Refused {
+                maker: NIXOS,
+                reason: why.clone(),
             },
-            Phase::Reverted(SwitchError::Unconfirmed),
-            Phase::Switching(Stage::Confirming),
-            Phase::Building(system.path.clone()),
-            Phase::Fetching,
             Phase::Silent,
             Phase::Applying(None),
             Phase::Waiting {
-                component: first,
+                component: NIXOS,
                 state: State::Loading,
             },
+            making(None),
+            making(None),
+            making(Some(why)),
             Phase::Runs,
         ];
         assert_eq!(phases, expected);

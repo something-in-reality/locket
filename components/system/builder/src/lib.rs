@@ -1,14 +1,12 @@
 //! `builder`: builds each app that the newest declaration names, and the system of each host of its
 //! own platform, and lets each host copy them from its store.
 //!
-//! Its `wasi:cli/run` follows its kernel's declarations ([`system::reconcile`]). For the newest it
-//! finds what it keeps already and the newest event of each build ([`find`]), plans the changes that
-//! are left ([`plan`]), and makes them one at a time ([`make`]).
-//!
-//! A build is ready once nix has realised it, the builder has signed its closure and rooted it
-//! against nix's garbage collector, and `locket.build.v1` says so. A build that failed is published
-//! with its reason, and is left alone until a newer declaration names it. A host of another platform
-//! builds its own system, so the builder keeps that system's derivation for the host to copy. The
+//! It is a [`Maker`] with one place, its own host, and a thing for each path that it keeps there: `app
+//! <name>`, `system <host>`, and `derivation <host>` for a host of another platform, which copies the
+//! derivation and builds its system itself. A thing is found if the builder has a link of its name,
+//! against nix's garbage collector, and it is made once the link leads to the declared path. A build
+//! gets its link once nix has realised it and the builder has signed its closure, so what a host reads
+//! of a thing on `locket.thing.v1` is that the path is ready to copy, or why it was refused. The
 //! collector may delete what the newest declaration does not name.
 //!
 //! The key that signs is the one it derives through `locket:key` for [`SIGNER`], whose public half
@@ -19,60 +17,70 @@
 //! `locket:builder/derivations`, over which a machine that deploys gives it the derivations it
 //! lacks: its own nix copies them from the caller's store, and checks each as any copy does.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
 use bindings::exports::locket::builder::derivations;
 use bindings::exports::locket::builder::store::{self as served, Contents};
 use bindings::exports::wasi::cli::run;
+use locket::Declared;
 use locket::key::derive::{Kind, derive};
-use locket::schema::Report;
 use locket::schema::declaration::System;
-use locket::schema::nix::{Build, PublicKey, SIGNER, StorePath};
+use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
+use locket::schema::{Name, Report};
 use locket::types::Error;
-use locket::{Declared, Topic};
+use maker::{Change, Found, Maker, Permit, Things};
 use system::log::Child;
-use system::{Result, store};
+use system::store;
 use wit_bindgen::StreamReader;
 use zeroize::Zeroizing;
-
-/// What the names of the builder's links in [`ROOTS`](store::ROOTS) begin with. The rest is the
-/// hash part of the path the link keeps.
-const BUILT: &str = "built-";
 
 /// The component: it exports `wasi:cli/run`, `locket:builder/derivations` and
 /// `locket:builder/store`.
 struct Builder;
 
 impl run::Guest for Builder {
-    async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = system::reconcile("building the declaration's paths", round).await;
+    async fn run() -> Result<(), ()> {
+        let Err(error) = maker::run(Builder).await;
         eprintln!("builder stopped: {}", Report::new(&error));
         Err(())
     }
 }
 
-/// Makes what `declared` names, but for what is made already.
-async fn round(declared: Arc<Declared>) -> Result<()> {
-    let wanted = Wanted::of(&declared);
-    let found = find(&wanted).await?;
-    for change in plan(&wanted, &found) {
-        make(&wanted, change).await?;
-    }
-    Ok(())
+/// What a declaration wants of the builder.
+#[derive(Debug, Default)]
+struct Wanted {
+    /// What it keeps, by the name of the thing.
+    keeps: BTreeMap<String, Work>,
+    /// Whether that is all, or only what the envelope of a declaration that it does not read names.
+    all: bool,
 }
 
-/// What the declarations of the builder's host want of it.
-#[derive(Debug, Clone)]
-struct Wanted {
-    /// The serial of the newest declaration.
-    serial: u64,
-    /// What it builds, each once.
-    builds: BTreeSet<System>,
-    /// The derivation of the system of each host that builds its own.
-    derivations: BTreeSet<StorePath>,
-    /// The public key of what it builds.
-    key: PublicKey,
+/// How the builder comes to keep a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Work {
+    /// It builds the system, and signs it with the key of this public half.
+    Build(System, PublicKey),
+    /// A machine that deploys copies the derivation to it.
+    Await(StorePath),
+}
+
+/// One step of a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    /// Does the work, and makes the link of this name.
+    Keep(String, Work),
+    /// Removes the link of this name.
+    Drop(String),
+}
+
+impl Work {
+    /// Returns the path that the builder keeps.
+    fn path(&self) -> &StorePath {
+        match self {
+            Work::Build(system, _) => &system.path,
+            Work::Await(derivation) => derivation,
+        }
+    }
 }
 
 impl Wanted {
@@ -80,115 +88,111 @@ impl Wanted {
     /// declaration it reads gives, and a host that this declaration lacks builds its own system.
     fn of(declared: &Declared) -> Wanted {
         let declaration = &declared.declaration;
-        let mut builds: BTreeSet<System> = system::apps(declared, |_| true).collect();
-        let mut derivations = BTreeSet::new();
-        for (host, system) in &declared.envelope.systems {
+        let build = |system| Work::Build(system, declaration.builder.key.clone());
+        let systems = declared.envelope.systems.iter().map(|(host, system)| {
             if declaration.builds_own(host) {
-                derivations.insert(system.derivation.clone());
+                let derivation = system.derivation.clone();
+                (system::derivation(host), Work::Await(derivation))
             } else {
-                builds.insert(system.clone());
+                (system::system(host), build(system.clone()))
             }
+        });
+        let all = !declared.unread();
+        let apps = declaration.components.iter().filter(|_| all);
+        let apps = apps.filter_map(|(name, component)| {
+            let built = System::from(component.built()?);
+            Some((system::app(name), build(built)))
+        });
+        let keeps = systems.chain(apps).collect();
+        Wanted { keeps, all }
+    }
+}
+
+impl Maker for Builder {
+    const NAME: Name = BUILDER;
+
+    // What it builds may be what repairs the database's host.
+    const WAITS: bool = false;
+
+    type Wanted = Wanted;
+    type State = Kept;
+    type Step = Step;
+
+    async fn wanted(
+        &self,
+        declared: &Declared,
+    ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
+        let host = &declared.declaration.builder.host;
+        Ok([(host.to_string(), Wanted::of(declared))].into())
+    }
+
+    async fn find(&self, _: &str, _: &Wanted) -> locket::schema::Result<Things<Kept>> {
+        let links = store::links(&BUILDER).await?.into_iter();
+        let kept = links.map(|(name, path)| (name, Found::ours(Kept { path })));
+        Ok(kept.collect())
+    }
+
+    /// Returns the derivations to keep, so that the hosts that wait for them build beside the
+    /// builder, then the builds, and then what is no longer kept.
+    fn plan(wanted: &Wanted, found: &Things<Kept>) -> Vec<Change<Step>> {
+        let kept = |name: &str, path: &StorePath| {
+            let state = found.get(name).map(|found| &found.state);
+            state.is_some_and(|kept| kept.path == *path)
+        };
+        let lacking = wanted
+            .keeps
+            .iter()
+            .filter(|(name, work)| !kept(name, work.path()));
+        let (awaited, built): (Vec<_>, Vec<_>) =
+            lacking.partition(|(_, work)| matches!(work, Work::Await(_)));
+        let keeps = awaited.into_iter().chain(built).map(|(name, work)| {
+            let path = work.path().clone();
+            Change::to(
+                name,
+                &Kept { path },
+                vec![Step::Keep(name.clone(), work.clone())],
+            )
+        });
+        let gone = found
+            .keys()
+            .filter(|name| wanted.all && !wanted.keeps.contains_key(*name));
+        let drops = gone.map(|name| Change::delete(name, vec![Step::Drop(name.clone())]));
+        keeps.chain(drops).collect()
+    }
+
+    async fn make(&self, _: &str, step: &Step, _: &Permit) -> locket::schema::Result<()> {
+        match step {
+            Step::Keep(name, work) => keep(name, work).await?,
+            Step::Drop(name) => store::unlink(&BUILDER, name).await?,
         }
-        Wanted {
-            serial: declared.envelope.serial,
-            builds,
-            derivations,
-            key: declaration.builder.key.clone(),
-        }
+        Ok(())
     }
 }
 
-/// What the builder has made.
-#[derive(Debug, Default)]
-struct Found {
-    /// The name of each link of the builder in [`ROOTS`](store::ROOTS) whose path is in the store.
-    links: BTreeSet<String>,
-    /// The newest event of each build, by its derivation.
-    builds: BTreeMap<StorePath, Build>,
-}
-
-/// A change to what the builder has made.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Change {
-    /// Builds a path, and publishes that it is ready or why it failed.
-    Build(System),
-    /// Keeps a derivation for the host that builds it.
-    Keep(StorePath),
-    /// Removes a link, so that nix's garbage collector may delete the path.
-    Drop(String),
-}
-
-/// Returns what the builder has made of `wanted`, and its links to anything else.
-async fn find(wanted: &Wanted) -> Result<Found> {
-    let mut links: BTreeSet<String> = (store::roots().await?.into_iter())
-        .filter(|name| name.starts_with(BUILT))
-        .collect();
-    let paths = wanted.builds.iter().map(|system| &system.path);
-    let paths: Vec<StorePath> = paths.chain(&wanted.derivations).cloned().collect();
-    for lost in store::missing(&paths).await? {
-        links.remove(&link(&lost));
-    }
-    let topic = Topic::<Build>::new();
-    let mut builds = BTreeMap::new();
-    for System { derivation, .. } in &wanted.builds {
-        let newest = topic.get(derivation).await?;
-        let newest = newest.and_then(|event| event.value);
-        builds.extend(newest.map(|build| (derivation.clone(), build)));
-    }
-    Ok(Found { links, builds })
-}
-
-/// Returns what is left to make of `wanted`: the derivations to keep, the builds, and then each link
-/// to drop. A build is made if it is published as ready and kept, or as failed for this serial.
-fn plan(wanted: &Wanted, found: &Found) -> Vec<Change> {
-    let kept = |path: &StorePath| found.links.contains(&link(path));
-    let keeps = wanted.derivations.iter().filter(|path| !kept(path));
-    let builds = wanted.builds.iter().filter(|system| {
-        let newest = found.builds.get(&system.derivation);
-        !newest.is_some_and(|build| match build.outcome {
-            Ok(()) => kept(&system.path),
-            Err(_) => build.serial >= wanted.serial,
-        })
-    });
-    let named = wanted.builds.iter().map(|system| &system.path);
-    let named: BTreeSet<String> = named.chain(&wanted.derivations).map(link).collect();
-    let drops = found.links.difference(&named).cloned();
-    let keeps = keeps.cloned().map(Change::Keep);
-    let builds = builds.cloned().map(Change::Build);
-    keeps.chain(builds).chain(drops.map(Change::Drop)).collect()
-}
-
-/// Makes `change`. A build that failed for good is an event, and no error.
+/// Does `work`, and makes the link `name` lead to its path.
 ///
 /// # Errors
 ///
 /// Returns [`system::Error::Uncopied`] where a derivation is not in the store yet, and the errors of
-/// the database, of nix and of the links.
-async fn make(wanted: &Wanted, change: Change) -> Result<()> {
-    match change {
-        Change::Build(system) => {
-            let signed = async |path: &StorePath| {
-                sign(path, &wanted.key).await?;
-                store::root(&link(path), path).await
-            };
-            match system::build(wanted.serial, &system, signed).await {
-                Ok(()) | Err(system::Error::Unbuilt(_)) => Ok(()),
-                Err(error) => Err(error),
-            }
+/// nix and of the links.
+async fn keep(name: &str, work: &Work) -> system::Result<()> {
+    match work {
+        Work::Build(system, key) => {
+            system::realise(system).await?;
+            sign(&system.path, key).await?;
         }
-        Change::Keep(derivation) => {
-            let lacking = store::missing(std::slice::from_ref(&derivation)).await?;
+        Work::Await(derivation) => {
+            let lacking = store::missing(std::slice::from_ref(derivation)).await?;
             if !lacking.is_empty() {
-                return Err(system::Error::Uncopied(derivation));
+                return Err(system::Error::Uncopied(derivation.clone()));
             }
-            store::root(&link(&derivation), &derivation).await
         }
-        Change::Drop(link) => store::unroot(&link).await,
     }
+    store::link(&BUILDER, name, work.path()).await
 }
 
 /// Signs the closure of `path` with the key whose public half is `key`.
-async fn sign(path: &StorePath, key: &PublicKey) -> Result<()> {
+async fn sign(path: &StorePath, key: &PublicKey) -> system::Result<()> {
     let secret = Zeroizing::new(derive(SIGNER.to_owned(), Kind::Ed25519).await?);
     let secret = secret.as_slice().try_into();
     let secret = secret.map_err(|_| system::Error::Invalid {
@@ -198,25 +202,17 @@ async fn sign(path: &StorePath, key: &PublicKey) -> Result<()> {
     store::sign(path, &key.secret(secret)).await
 }
 
-/// Returns the name of the link that keeps `path`.
-fn link(path: &StorePath) -> String {
-    format!("{BUILT}{}", path.hash_part())
-}
-
 impl served::Guest for Builder {
-    async fn serve(asked: StreamReader<u8>) -> std::result::Result<Contents, Error> {
+    async fn serve(asked: StreamReader<u8>) -> Result<Contents, Error> {
         let (child, answers) = Child::start(store::nix_store(["--serve"]), Some(asked)).await?;
         Ok(contents(child, answers))
     }
 }
 
 impl derivations::Guest for Builder {
-    async fn add(
-        derivations: Vec<String>,
-        answered: StreamReader<u8>,
-    ) -> std::result::Result<Contents, Error> {
+    async fn add(derivations: Vec<String>, answered: StreamReader<u8>) -> Result<Contents, Error> {
         let paths = derivations.iter().map(|path| path.parse::<StorePath>());
-        let paths = paths.collect::<std::result::Result<Vec<_>, _>>()?;
+        let paths = paths.collect::<Result<Vec<_>, _>>()?;
         let (child, asks) = store::copy(&paths, None, answered).await?;
         Ok(contents(child, asks))
     }
@@ -240,98 +236,99 @@ fn contents(child: Child, written: StreamReader<u8>) -> Contents {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::Name;
-    use locket::schema::declaration::Envelope;
-    use locket::schema::nix::BuildError;
+    use std::sync::Arc;
+
+    use locket::schema::declaration::{Envelope, FORMAT};
     use locket::schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, path, root};
 
     use super::*;
 
-    /// Returns the build `name` that a declaration names.
-    fn system(name: &str) -> System {
-        System {
-            path: path(name),
-            derivation: path(&format!("{name}.drv")),
+    /// Returns the canonical declaration, whose envelope has `format`, and where that is a newer one,
+    /// a newer serial.
+    fn declared(format: u32) -> Declared {
+        let mut newest = declaration();
+        newest.serial += u64::from(format != FORMAT);
+        let mut envelope = Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope;
+        envelope.format = format;
+        Declared {
+            envelope,
+            declaration: Arc::new(declaration()),
         }
     }
 
-    /// Returns what a declaration of `serial` wants that names each build of `builds`.
-    fn wanted(serial: u64, builds: &[&str]) -> Wanted {
-        Wanted {
-            serial,
-            builds: builds.iter().map(|name| system(name)).collect(),
-            derivations: BTreeSet::new(),
-            key: declaration().builder.key,
-        }
+    /// Returns the links `kept` as they are found, each by its name.
+    fn found(kept: &[(&str, &StorePath)]) -> Things<Kept> {
+        let kept = kept.iter().map(|&(name, path)| {
+            let path = path.clone();
+            (name.to_owned(), Found::ours(Kept { path }))
+        });
+        kept.collect()
     }
 
-    /// Returns what is found where `events` are the newest builds, each the name, the serial and
-    /// whether it is ready, and the builder has a link to each path of `linked`.
-    fn found(events: &[(&str, u64, bool)], linked: &[&str]) -> Found {
-        let build = |&(name, serial, ready): &(&str, u64, bool)| {
-            let System { derivation, .. } = system(name);
-            let failure = BuildError::Rejected("refused".to_owned());
-            let build = Build {
-                derivation: derivation.clone(),
-                serial,
-                outcome: if ready { Ok(()) } else { Err(failure) },
-            };
-            (derivation, build)
+    /// Returns the name of each thing that is planned, and whether it is dropped.
+    fn planned(wanted: &Wanted, found: &Things<Kept>) -> Vec<(String, bool)> {
+        let changes = Builder::plan(wanted, found).into_iter();
+        changes
+            .map(|change| (change.thing, change.to.is_none()))
+            .collect()
+    }
+
+    #[test]
+    fn the_builder_builds_its_own_platform_and_awaits_the_derivations_of_another() {
+        let declared = declared(FORMAT);
+        let key = &declared.declaration.builder.key;
+        let of = |host: Name| declared.envelope.systems[&host].clone();
+        let site = System {
+            path: path("site"),
+            derivation: path("site.drv"),
         };
-        Found {
-            links: linked.iter().map(|name| link(&path(name))).collect(),
-            builds: events.iter().map(build).collect(),
-        }
-    }
-
-    #[test]
-    fn the_builder_builds_its_own_platform_and_keeps_the_derivations_of_another() {
-        let declaration = declaration();
-        let seed = root(0).child(&LOCKET);
-        let declared = Declared {
-            envelope: Envelope::seal(&declaration, &seed).envelope,
-            declaration: Arc::new(declaration.clone()),
-        };
-        let wanted = Wanted::of(&declared);
-        let of = |host: &Name| declared.envelope.systems[host].clone();
-        let builds = [of(&CLOUD), of(&GUEST), system("site")];
-        assert_eq!(wanted.builds, builds.into());
-        assert_eq!(wanted.derivations, [of(&LAPTOP).derivation].into());
-    }
-
-    #[test]
-    fn a_build_that_is_kept_and_published_is_made() {
-        let wanted = wanted(2, &["app", "system"]);
-        let all = ["app", "system"].map(|name| Change::Build(system(name)));
-        assert_eq!(plan(&wanted, &Found::default()), all);
-        // Nothing says that a path is signed until its build is published.
-        assert_eq!(plan(&wanted, &found(&[], &["app", "system"])), all);
-        // The store lost the paths that were ready.
-        let ready = [("app", 1, true), ("system", 2, true)];
-        assert_eq!(plan(&wanted, &found(&ready, &[])), all);
-        assert_eq!(plan(&wanted, &found(&ready, &["app", "system"])), []);
-    }
-
-    #[test]
-    fn a_failed_build_is_built_again_for_a_newer_declaration_alone() {
-        let failed = found(&[("system", 2, false)], &[]);
-        assert_eq!(plan(&wanted(2, &["system"]), &failed), []);
-        let again = [Change::Build(system("system"))];
-        assert_eq!(plan(&wanted(3, &["system"]), &failed), again);
-    }
-
-    #[test]
-    fn a_link_to_nothing_that_the_newest_declaration_names_is_dropped() {
-        let mut wanted = wanted(2, &["system"]);
-        wanted.derivations.insert(path("mac.drv"));
-        let ready = [("system", 1, true)];
-        let old = found(&ready, &["system", "old"]);
-        let changes = [
-            Change::Keep(path("mac.drv")),
-            Change::Drop(link(&path("old"))),
+        let built = |name: &str, system| (name.to_owned(), Work::Build(system, key.clone()));
+        let awaited = Work::Await(of(LAPTOP).derivation);
+        let expected = [
+            built("app site", site),
+            ("derivation laptop".to_owned(), awaited),
+            built("system cloud", of(CLOUD)),
+            built("system guest", of(GUEST)),
         ];
-        assert_eq!(plan(&wanted, &old), changes);
-        assert_eq!(plan(&wanted, &found(&ready, &["system", "mac.drv"])), []);
+        assert_eq!(Wanted::of(&declared).keeps, expected.into());
+    }
+
+    #[test]
+    fn a_thing_is_kept_again_if_its_link_leads_elsewhere_and_dropped_if_it_is_not_declared() {
+        let wanted = Wanted::of(&declared(FORMAT));
+        let lacking = |names: &[&str]| -> Vec<_> {
+            names.iter().map(|&name| (name.to_owned(), false)).collect()
+        };
+        let all = [
+            "derivation laptop",
+            "app site",
+            "system cloud",
+            "system guest",
+        ];
+        assert_eq!(planned(&wanted, &found(&[])), lacking(&all));
+        let made: Vec<_> = wanted
+            .keeps
+            .iter()
+            .map(|(name, work)| (name.as_str(), work.path()))
+            .collect();
+        assert_eq!(planned(&wanted, &found(&made)), []);
+        let old = path("old");
+        let mut changed = found(&made);
+        changed.extend(found(&[("app site", &old), ("app gone", &old)]));
+        let expected = [
+            ("app site".to_owned(), false),
+            ("app gone".to_owned(), true),
+        ];
+        assert_eq!(planned(&wanted, &changed), expected);
+    }
+
+    #[test]
+    fn a_declaration_that_is_not_read_drops_no_app() {
+        let wanted = Wanted::of(&declared(FORMAT + 1));
+        assert!(!wanted.keeps.contains_key("app site"));
+        let site = path("site");
+        let planned = planned(&wanted, &found(&[("app site", &site)]));
+        assert!(planned.iter().all(|(_, dropped)| !dropped), "{planned:?}");
     }
 }
 

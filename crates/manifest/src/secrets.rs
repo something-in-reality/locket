@@ -7,14 +7,13 @@
 //! `locket.derivedSecrets` is the host's secret of its name, which the key derives
 //! ([`Seed::password`]). The component that switches the host (`Class::switcher`) places each
 //! secret at the path below the host's secrets directory that the host's evaluation names. A
-//! host's files are one item of that component, sealed to the host ([`Secrets`]).
+//! host's file is an item of that component, named by its path and sealed to the host.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use identity::{Locket, Seed};
 use schema::Name;
-use schema::secrets::Secrets;
 use zeroize::Zeroizing;
 
 use crate::{Class, Error, Host, Manifest, Sealed, SecretFile, SecretName, UserName, declare};
@@ -47,8 +46,8 @@ pub enum Source {
 pub(crate) struct Placed {
     /// The component that places the files.
     pub(crate) component: Name,
-    /// The files, and the token files kept fresh.
-    pub(crate) secrets: Secrets,
+    /// The files, by path, with their contents.
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
 }
 
 impl Placed {
@@ -56,7 +55,7 @@ impl Placed {
     pub(crate) fn new(component: Name) -> Placed {
         Placed {
             component,
-            secrets: Secrets::default(),
+            files: BTreeMap::new(),
         }
     }
 }
@@ -220,8 +219,7 @@ pub(crate) fn placed(
         };
         let host = (placed.entry(secret.host.clone()))
             .or_insert_with(|| Placed::new(secret.component.clone()));
-        let files = &mut host.secrets.files;
-        files.insert(secret.path.clone(), value);
+        host.files.insert(secret.path.clone(), value);
     }
     placed
 }

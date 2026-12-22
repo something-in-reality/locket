@@ -5,8 +5,8 @@
 //!   machine, which its host file names, with the relay at `<relay>`.
 //! - `operator declare <serial> <printed>` computes the declaration of `<serial>` from the flake's
 //!   `locket` in the file `<printed>`, signs it, and sends it to the machine's `locketd`.
-//! - `operator follow <serial>` prints each stage that the machine recorded of its switch to the
-//!   declaration of `<serial>`, one to a line, until the switch ends.
+//! - `operator follow <serial>` prints each stage that `nixos` recorded of the machine's system for
+//!   the declaration of `<serial>`, one to a line, until it is settled or refused.
 //!
 //! The release is the directory that `LOCKET_COMPONENTS` names.
 
@@ -23,7 +23,8 @@ use schema::database::{Start, Topic};
 use schema::declaration::Envelope;
 use schema::kernel::Declare;
 use schema::native;
-use schema::nix::{Stage, Switch};
+use schema::nix::{NIXOS, SYSTEM};
+use schema::thing::{At, Key, Stage, Thing};
 use tokio::time::{Instant, sleep};
 
 /// The operator's directory: the key, the relay, and the state of the operator's kernel, which
@@ -92,23 +93,39 @@ async fn declare(serial: u64, printed: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Prints each stage of the machine's switch to the declaration of `serial`, until it ends.
+/// Prints each stage of the machine's system for the declaration of `serial`, until it is settled or
+/// refused.
 async fn follow(serial: u64) -> Result<()> {
     let kernel = operator(&root()?).await?;
     let host = machine()?.host;
+    let key = Key {
+        host: host.clone(),
+        maker: NIXOS,
+        thing: Some(At {
+            place: host.to_string(),
+            name: SYSTEM.to_owned(),
+        }),
+    };
     let database = kernel.database(&native::KERNEL);
-    let mut switches = Topic::<Switch, Database>::from(database).pages(Start::All);
+    let mut pages = Topic::<Thing, Database>::from(database).pages(Start::All);
     loop {
-        for event in switches.next().await?.events {
-            let Some(switch) = event.decode::<Switch>()?.value else {
+        for event in pages.next().await?.events {
+            let Some(thing) = event.decode::<Thing>()?.value else {
                 continue;
             };
-            if switch.host == host && switch.serial == serial {
-                println!("{:?}", switch.stage);
-                if matches!(switch.stage, Stage::Done(_)) {
-                    kernel.stop().await;
-                    return Ok(());
-                }
+            if thing.key != key || thing.serial != serial {
+                continue;
+            }
+            let (stage, ended) = match thing.stage {
+                Stage::Making(_) => ("making".to_owned(), false),
+                Stage::Failing(_, why) => (format!("failing: {why}"), false),
+                Stage::Refused(_, why) => (format!("refused: {why}"), true),
+                Stage::Settled => ("settled".to_owned(), true),
+            };
+            println!("{stage}");
+            if ended {
+                kernel.stop().await;
+                return Ok(());
             }
         }
     }

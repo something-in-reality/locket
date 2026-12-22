@@ -34,7 +34,7 @@ use manifest::{Manifest, Printed, SecretFile, Source};
 use schema::declaration::{self, Component, Declaration, Envelope, Platform};
 use schema::interface::builder::DERIVATIONS;
 use schema::kernel::Status;
-use schema::nix::{Add, Switch};
+use schema::nix::{Add, StorePath};
 use schema::provider::machine;
 use schema::{Name, native};
 use tokio::time::Instant;
@@ -187,7 +187,7 @@ impl Prepared {
 }
 
 /// The state of the locket that a deploy reads before planning: the running declaration, the
-/// serial each responding host has stored, each host's latest status and switch, and whether an
+/// serial each responding host has stored, each host's latest status and system, and whether an
 /// attempt at the running serial was rejected.
 #[derive(Debug)]
 pub(crate) struct Observed {
@@ -197,10 +197,10 @@ pub(crate) struct Observed {
     pub(crate) serials: BTreeMap<Name, Option<u64>>,
     /// Each host's latest status in the database.
     pub(crate) statuses: BTreeMap<Name, Status>,
-    /// Each host's latest switch in the database.
-    pub(crate) switches: BTreeMap<Name, Switch>,
-    /// Whether the database records a rejected attempt at the running declaration's serial: a build
-    /// of a store path that a host has, a host's switch, or what a maker makes.
+    /// The system that each host was last found to run.
+    pub(crate) systems: BTreeMap<Name, StorePath>,
+    /// Whether the database records that something a maker makes was refused for the running
+    /// declaration's serial.
     pub(crate) rejected: bool,
 }
 
@@ -218,13 +218,13 @@ impl Observed {
         let read = running
             .as_ref()
             .filter(|running| running.published.is_some());
-        let (statuses, switches, rejected) = match read {
+        let (statuses, systems, rejected) = match read {
             Some(running) => {
                 let tables = reached(Tables::read(&local.database()))
                     .await
                     .map_err(Refusal::Unreachable)?;
                 let rejected = tables.rejected(&running.declaration);
-                (tables.statuses(), tables.switches(), rejected)
+                (tables.statuses(), tables.systems(), rejected)
             }
             None => (BTreeMap::new(), BTreeMap::new(), false),
         };
@@ -232,7 +232,7 @@ impl Observed {
             running,
             serials,
             statuses,
-            switches,
+            systems,
             rejected,
         })
     }
@@ -736,7 +736,7 @@ mod tests {
                 published: None,
             }),
             statuses: BTreeMap::new(),
-            switches: BTreeMap::new(),
+            systems: BTreeMap::new(),
             rejected: false,
         }
     }

@@ -15,9 +15,11 @@
 //! request that the newer declaration admits is retried until the receiver applies it.
 
 use std::sync::Weak;
+use std::time::Duration;
 
 use identity::EndpointId;
 use net::Incoming;
+use schema::kernel::Declared;
 use schema::wire::{Answer, Request};
 pub(crate) use schema::wire::{Head, Sender};
 use schema::{Error, Result};
@@ -53,6 +55,21 @@ pub(crate) async fn call(
         value: values?,
         streams: answer.streams,
     })
+}
+
+/// The time a kernel is given to answer whether it can be reached ([`answers`]).
+const ANSWER: Duration = Duration::from_secs(30);
+
+/// Sends `head`, a request for the declarations that a kernel stores, to the kernel `peer` on
+/// `endpoint`, and returns whether the peer answers within [`ANSWER`]. A refusal is an answer too:
+/// the request reached the peer, and the peer reached this kernel.
+pub(crate) async fn answers(endpoint: &net::Endpoint, peer: EndpointId, head: Head) -> bool {
+    let request = Request {
+        head,
+        values: schema::encode(&Declared { after: None }),
+    };
+    let sent = endpoint.call(peer, Message::from(schema::encode(&request)));
+    matches!(tokio::time::timeout(ANSWER, sent).await, Ok(Ok(_)))
 }
 
 /// The members of a kernel's locket, as listed by the declaration the kernel applies. The

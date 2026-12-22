@@ -59,7 +59,6 @@ pub mod nix;
 pub mod programs;
 pub mod provider;
 mod report;
-pub mod secrets;
 pub mod service;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
@@ -431,7 +430,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// major version, so an event with a changed shape is published on a new topic. A test next to each
 /// event pins its [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
-    /// The topic, by name and major version, such as `locket.build.v1`.
+    /// The topic, by name and major version, such as `locket.thing.v1`.
     const TOPIC: TopicName;
 
     /// The key under which the topic keeps its latest event: a type written and parsed as a
@@ -497,14 +496,12 @@ mod tests {
         #[test]
         fn each_event_decodes_from_its_encoding_as_itself(
             envelope in any::<Envelope>(),
-            build in any::<nix::Build>(),
-            switch in any::<nix::Switch>(),
+            thing in any::<thing::Thing>(),
             status in any::<kernel::Status>(),
             certificate in any::<certificate::Certificate>(),
         ) {
             round_trips(&envelope)?;
-            round_trips(&build)?;
-            round_trips(&switch)?;
+            round_trips(&thing)?;
             round_trips(&status)?;
             round_trips(&certificate)?;
         }

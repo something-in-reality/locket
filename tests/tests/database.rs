@@ -19,8 +19,8 @@ use schema::database::{
 };
 use schema::declaration::{Envelope, Platform};
 use schema::kernel::Status;
-use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
+use schema::thing::{Key, Stage, Thing, Whose};
 use schema::{Caller, Error, Event as _, Name, OPERATOR, Placement, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, File as ReadFile};
@@ -603,6 +603,22 @@ fn untaken(written: &schema::Result<()>, by: &Placement, topic: &TopicName) -> b
     matches!(written, Err(Error::Reject(reason)) if reason.contains(&refused))
 }
 
+/// Returns the event of a thing that a maker on `host` made.
+fn made(host: Name) -> Thing {
+    Thing {
+        key: Key {
+            host,
+            maker: Name::from_static("nixos"),
+            thing: None,
+        },
+        serial: 1,
+        found: None,
+        outputs: BTreeMap::new(),
+        whose: Whose::Ours,
+        stage: Stage::Settled,
+    }
+}
+
 #[test]
 fn a_hosts_component_writes_its_own_hosts_status_alone() {
     each_seed(async || {
@@ -618,22 +634,13 @@ fn a_hosts_component_writes_its_own_hosts_status_alone() {
 }
 
 #[test]
-fn a_hosts_component_writes_its_own_hosts_switch_alone() {
+fn a_hosts_component_writes_its_own_hosts_things_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = placed("nixos", GUEST);
-        let serial = sim.declaration().serial;
-        let switch = |host: Name| {
-            Put::set(&Switch {
-                host,
-                serial,
-                system: None,
-                stage: Stage::Done(Err(SwitchError::Unconfirmed)),
-            })
-        };
-        let refused = write(&sim, &guest, &Switch::TOPIC, &switch(CLOUD)).await;
-        assert!(untaken(&refused, &guest, &Switch::TOPIC), "{refused:?}");
-        let written = write(&sim, &guest, &Switch::TOPIC, &switch(GUEST)).await;
+        let refused = write(&sim, &guest, &Thing::TOPIC, &Put::set(&made(CLOUD))).await;
+        assert!(untaken(&refused, &guest, &Thing::TOPIC), "{refused:?}");
+        let written = write(&sim, &guest, &Thing::TOPIC, &Put::set(&made(GUEST))).await;
         assert_eq!(written, Ok(()));
     });
 }

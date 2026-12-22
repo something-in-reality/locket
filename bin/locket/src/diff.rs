@@ -2,7 +2,7 @@
 //! locket, and prints what it does ([`diff()`]).
 //!
 //! Observing reads what a deploy reads before it asks for consent, and changes nothing: the
-//! running declaration, the hosts' statuses, switches and certificates, and what each provider reads
+//! running declaration, the hosts' statuses, systems and certificates, and what each provider reads
 //! of its accounts to plan. The [`Observation`] is kept in the locket's state on this machine, from
 //! which `--offline` runs again.
 //!

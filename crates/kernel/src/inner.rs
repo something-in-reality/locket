@@ -14,14 +14,19 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
 use identity::{Credential, EndpointId, Host, Id, Locket, RelayUrl, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Signed, Signer, Source, Unopened};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
-use schema::kernel::{Ended, State, Status};
+use schema::kernel::{Declared, Ended, State, Status};
 use schema::native;
-use schema::{Caller, Error, Interface, Name, OPERATOR, Placement, Result, Site, UserName};
+use schema::{
+    Caller, Error, Interface, Name, OPERATOR, Placement, Request as _, Result, Site, UserName,
+};
 use tokio::sync::{Notify, watch};
 
 use crate::assignment::{Assignment, At};
@@ -37,6 +42,9 @@ use crate::{Builder, Directories, Message, Output, web};
 
 /// A message whose value is the postcard encoding of the tuple of its values.
 type Raw = Message<Vec<u8>>;
+
+/// The wait before a kernel that no other host answers asks them again ([`Inner::answered`]).
+const ASK: Duration = Duration::from_secs(5);
 
 /// The identity of a kernel: the site its components act at, and the seeds of their keys. A
 /// host's kernel uses its host's credential; the operator's kernel uses the locket's key, and the
@@ -699,6 +707,41 @@ impl Inner {
         wire::call(&self.endpoint, peer, request, message).await
     }
 
+    /// Returns once another host that the applied declaration lists has answered the kernel, or at
+    /// once if it lists no other. It asks all of them at once for the declarations they store, and
+    /// again after [`ASK`] while none answers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] if the kernel applies no declaration, or has stopped.
+    pub(crate) async fn answered(&self) -> Result<()> {
+        loop {
+            if self.is_stopped() {
+                return Err(Refused::Stopped.into());
+            }
+            let declaration = self.declaration().ok_or_else(undeclared)?;
+            let hosts = declaration.hosts.iter();
+            let others = hosts.filter(|(name, _)| self.identity.host() != Some(*name));
+            let mut asked: FuturesUnordered<_> = others
+                .map(|(_, host)| {
+                    let kernel = Sender::Component(native::KERNEL);
+                    let (interface, function) = (Declared::INTERFACE, Declared::FUNCTION);
+                    let head = self.head(kernel, native::KERNEL, interface, function);
+                    wire::answers(&self.endpoint, host.id.into(), head)
+                })
+                .collect();
+            if asked.is_empty() {
+                return Ok(());
+            }
+            while let Some(answered) = asked.next().await {
+                if answered {
+                    return Ok(());
+                }
+            }
+            tokio::time::sleep(ASK).await;
+        }
+    }
+
     /// Delivers `message` from `caller` as `request` to its target on this kernel, if the
     /// declaration admits it: to the kernel's own interface, to the native component registered
     /// under the target's name, or to the export of the target's instance.
@@ -959,10 +1002,10 @@ mod tests {
             .expect("the declaration applies");
         let running = async || {
             while kernel.inner.status().components.get(&SITE) != Some(&State::Running) {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(60), running())
+        tokio::time::timeout(Duration::from_secs(60), running())
             .await
             .expect("`site` runs");
         let unfetched = schema::declaration::Built {
@@ -976,7 +1019,7 @@ mod tests {
         kernel
             .declare(Envelope::seal(&second, &locket))
             .expect("the declaration applies");
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let head = (kernel.inner).head(Sender::Component(native::KERNEL), SITE, EXPORT, "call");
         let answered = (kernel.inner)
             .deliver(Caller::Operator, head, Raw::from(Vec::new()))

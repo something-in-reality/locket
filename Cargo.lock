@@ -455,8 +455,8 @@ dependencies = [
 name = "builder"
 version = "2.0.0"
 dependencies = [
- "futures",
  "locket",
+ "maker",
  "system",
  "wasip3",
  "wit-bindgen",
@@ -3274,7 +3274,9 @@ dependencies = [
 name = "nix-darwin"
 version = "2.0.0"
 dependencies = [
+ "futures",
  "locket",
+ "maker",
  "system",
  "wasip3",
  "wit-bindgen",
@@ -3286,6 +3288,7 @@ version = "2.0.0"
 dependencies = [
  "futures",
  "locket",
+ "maker",
  "serde",
  "serde_json",
  "system",
@@ -4913,6 +4916,7 @@ dependencies = [
  "anstream",
  "futures",
  "locket",
+ "maker",
  "postcard",
  "serde",
  "serde_json",

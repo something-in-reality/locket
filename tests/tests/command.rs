@@ -12,7 +12,7 @@ use rand::{RngExt as _, SeedableRng as _};
 use schema::database::Record;
 use schema::declaration::{Envelope, Item};
 use schema::kernel::Status;
-use schema::nix::{StorePath, Switch};
+use schema::nix::StorePath;
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
 use schema::{Event as _, Hostname, Name};
 use serde_json::{Value, json};
@@ -417,7 +417,7 @@ fn status_shows_each_hosts_serial_and_components() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         for host in HOSTS {
-            sim.ended::<Switch>(&host, 1).await;
+            assert_matches!(sim.switched(&host, 1).await, Ok(_));
         }
         let status = Verb::Status {
             watch: false,
@@ -427,9 +427,9 @@ fn status_shows_each_hosts_serial_and_components() {
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             HOST    VERSION  SERIAL  RUNNING
-            cloud   x.y.z    1       5/5
-            guest   x.y.z    1       5/5
-            laptop  x.y.z    1       5/5
+            cloud   x.y.z    1       6/6
+            guest   x.y.z    1       6/6
+            laptop  x.y.z    1       4/4
         "#]]
         .assert_eq(&shown.text.replace(identity::VERSION, "x.y.z"));
     });
@@ -449,8 +449,8 @@ fn a_macs_guest_is_created_when_the_mac_switches_and_then_receives_the_declarati
         let declared = sim.host(&VM).declaration();
         assert_eq!(declared.map(|declaration| declaration.serial), Some(1));
         let placer = &sim.declaration().components[&Name::from_static("nix-darwin")];
-        let Some(Item(sealed)) = placer.sealed.get(schema::secrets::ITEM) else {
-            panic!("the Mac's sealed files are no item: {:?}", placer.sealed);
+        let Some(Item(sealed)) = placer.sealed.get(&format!("{VM}.cred")) else {
+            panic!("the guest's credential is no item: {:?}", placer.sealed);
         };
         assert_eq!(sealed.keys().collect::<Vec<_>>(), [&LAPTOP]);
     });

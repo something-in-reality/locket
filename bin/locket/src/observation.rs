@@ -15,7 +15,7 @@ use schema::certificate::Certificate;
 use schema::database::Topic;
 use schema::declaration::{Declaration, Signed};
 use schema::kernel::Status;
-use schema::nix::{Stage, StorePath, Switch};
+use schema::nix::StorePath;
 use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
 use simulation::Boot;
@@ -37,8 +37,8 @@ pub(crate) struct Observation {
     pub(crate) serials: BTreeMap<Name, Option<u64>>,
     /// Each host's newest status.
     pub(crate) statuses: BTreeMap<Name, Status>,
-    /// Each host's newest switch.
-    pub(crate) switches: BTreeMap<Name, Switch>,
+    /// The system that each host was last found to run.
+    pub(crate) systems: BTreeMap<Name, StorePath>,
     /// Each name that has a certificate.
     pub(crate) certificates: BTreeSet<Hostname>,
     /// What each system of the running declaration boots, by its derivation, where this machine's
@@ -67,8 +67,8 @@ impl Observation {
             Some(_) => certificates(&local.database()).await?,
             None => BTreeSet::new(),
         };
-        let systems = observed.declaration().map(derivations).unwrap_or_default();
-        let boots = systems.into_iter().filter_map(|derivation| {
+        let declared = observed.declaration().map(derivations).unwrap_or_default();
+        let boots = declared.into_iter().filter_map(|derivation| {
             let boot = boots.get(&derivation)?.clone();
             Some((derivation, boot))
         });
@@ -78,19 +78,11 @@ impl Observation {
             running: running.map(|running| running.signed.clone()),
             serials: observed.serials.clone(),
             statuses: observed.statuses.clone(),
-            switches: observed.switches.clone(),
+            systems: observed.systems.clone(),
             certificates,
             boots: boots.collect(),
             reads: local.reads(),
         })
-    }
-
-    /// Returns the system that `host` was observed to run: the one it last switched to, or `None`
-    /// if its newest switch did not succeed or it recorded none.
-    pub(crate) fn system(&self, host: &Name) -> Option<&StorePath> {
-        let switch = self.switches.get(host)?;
-        let switched = matches!(switch.stage, Stage::Done(Ok(())));
-        switch.system.as_ref().filter(|_| switched)
     }
 
     /// Writes the observation to the file `path`, which only its owner can read.

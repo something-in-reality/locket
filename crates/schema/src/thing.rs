@@ -132,7 +132,7 @@ pub enum Stage {
     Making(Change),
     /// The change failed for now, for this reason, and is made again after a wait.
     Failing(Change, String),
-    /// The change is refused, for this reason, and is not made again for this serial.
+    /// The change is refused, for this reason, and the same change is not made again for this serial.
     Refused(Change, String),
 }
 

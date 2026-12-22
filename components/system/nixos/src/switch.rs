@@ -1,52 +1,39 @@
-//! The next step a NixOS host takes toward a system, as a pure function of the stage of the
-//! host's switch to that system and of the observed state of the host.
+//! How a NixOS host switches to a system, as a pure function of what is found of the host
+//! ([`steps`]).
 //!
-//! A switch is tried, confirmed when the database acknowledges `Confirming` while the host is
-//! running the system, and reverted if it is not confirmed. An in-place switch is reverted by a
-//! transient timer; a switch by reboot is reverted by systemd-boot's boot counting, with each
-//! entry the profile installs counted for one boot.
+//! A system is tried, committed to once another host of the locket has answered this one while it
+//! runs the system ([`answered`](locket::answered)), and reverted if none does. So a system that
+//! cuts the host off is not kept, and whether the database can be reached decides nothing. A
+//! system that changes Linux or a filesystem is tried by rebooting into it, and
+//! systemd-boot's boot counting reverts it: each entry the profile installs is counted for one boot.
+//! Any other is tried in place, and a transient timer reverts it.
 //!
-//! 1. `Fetching`: everything the host needs, including its system, is fetched. If the host is
-//!    then running the system, the switch's success is published, unless the host would leave the
-//!    system, because a rollback's timer is running or the profile points to another system; then
-//!    `Confirming` is published. A system that changes Linux or a filesystem
-//!    ([`reboots`](Observed::reboots)) is switched to by rebooting: `Rebooting` is published with
-//!    the boot id the host reboots from, the profile is set, the system's counted boot entry is
-//!    installed, and the host reboots. Any other system is tried in place: the transient timer
-//!    [`TIMER`] is started, whose service [`REVERT`] activates the system the profile points to
-//!    after the [`ConfirmTimeout`], and `Switching` is published.
-//! 2. `Switching`: the system is activated with `switch-to-configuration test` in the transient
-//!    unit [`ACTIVATION`], which keeps running if the kernel restarts. A failed activation is
-//!    reverted immediately. Once the host is running the system, `Confirming` is published.
-//! 3. `Rebooting`: if the boot id is unchanged, the reboot has not happened, and it is performed
-//!    again. If the boot id has changed, either the host is running the system and `Confirming`
-//!    is published, or the boot fell back (as boot counting does for a boot that is never
-//!    confirmed), and the profile is set back to the running system before the switch's failure
-//!    is published.
-//! 4. `Confirming`: for an in-place switch, the rollback's timer is stopped, the profile is set,
-//!    the boot entry is installed, and the switch's success is published. For a switch by reboot,
-//!    the success is published.
+//! - In place: the timer [`TIMER`] is started, whose service [`REVERT`] activates the system that the
+//!   profile names after the [`ConfirmTimeout`]. The system is activated with `switch-to-configuration
+//!   test` in the transient unit [`ACTIVATION`], which keeps running if the kernel restarts. Once the
+//!   host runs it, the timer is stopped, the profile set and the boot entry installed.
+//! - By reboot: the profile is set, the counted boot entry installed, and the host rebooted. A boot
+//!   that is not confirmed falls back, and the profile is then set back to the system that runs.
 //!
-//! In every round, a counted boot that is not yet confirmed is confirmed first: the file
-//! [`CONFIRMED`] is written in [`RUN`], which holds files for the current boot only.
-//! `locket-boot-check.service` waits for the file before `boot-complete.target`, after which
-//! systemd marks the boot as good. If it is not confirmed within its period, the check fails, the
-//! host reboots, and systemd-boot falls back to the previous entry. The boot into a system that a
-//! switch rebooted into is confirmed once the database has acknowledged `Confirming`. Any other
-//! counted boot, such as a host's first boot of a system it switched to in place, is confirmed
-//! once a round has read the database.
+//! The host says itself which system it tries ([`begin`](system::host::begin)), until it has
+//! committed to it or given it up. The file [`TRIED`] in [`RUN`], which holds files for the current
+//! boot only, says that the trial began in this boot. A trial that ended without the host running the
+//! system is given up, which refuses the system until a newer declaration.
 //!
-//! Each step is computed from the observed state, so a component restarted at any step resumes
-//! there. A switch starts in `Fetching`, because the host fetches what the declaration installs on
-//! it whether or not its system changes.
+//! A counted boot is confirmed as a thing of its own, whichever system the host booted: once another
+//! host has answered, the file [`CONFIRMED`] is written in [`RUN`]. `locket-boot-check.service` alone
+//! decides whether the boot is kept. It waits for the file before `boot-complete.target`, after which
+//! systemd marks the boot as good. If the file does not come, the check fails, the host reboots, and
+//! systemd-boot falls back to the previous entry.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::Duration;
 
-use locket::schema::nix::{Stage, StorePath, SwitchError};
-use system::Error;
-use system::host::{Step, Unit};
+use locket::schema::nix::{StorePath, Systems};
+use serde::{Deserialize, Serialize};
+use system::host::Unit;
+use system::{Error, Need};
 
 /// The transient unit of the rollback: its timer, and the service the timer starts to revert.
 pub(crate) const ROLLBACK: &str = "locket-rollback";
@@ -57,7 +44,7 @@ pub(crate) const SWITCH: &str = "locket-switch";
 /// The rollback's timer.
 pub(crate) const TIMER: &str = "locket-rollback.timer";
 
-/// The rollback's service, which activates the system the profile points to.
+/// The rollback's service, which activates the system the profile names.
 pub(crate) const REVERT: &str = "locket-rollback.service";
 
 /// The service that activates the system under the rollback.
@@ -70,11 +57,14 @@ pub(crate) const RUN: &str = "/run/locket";
 /// waits for it.
 pub(crate) const CONFIRMED: &str = "confirmed";
 
+/// The file in [`RUN`] whose existence says that the host began its trial in this boot.
+pub(crate) const TRIED: &str = "tried";
+
 /// The setting that contains the [`ConfirmTimeout`], in seconds. The host's module uses it as the
 /// maximum time `locket-boot-check.service` waits for a counted boot to be confirmed.
 pub(crate) const CONFIRM_TIMEOUT: &str = "confirm-timeout";
 
-/// How long a switch, in place or by reboot, waits for confirmation before it reverts.
+/// How long a switch, in place or by reboot, waits for another host to answer before it reverts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConfirmTimeout(pub(crate) Duration);
 
@@ -89,242 +79,152 @@ impl FromStr for ConfirmTimeout {
     }
 }
 
-/// The assessment of the host's current boot, as printed by `systemd-bless-boot status`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Assessment {
-    /// No boot counting is in effect: the booted entry has no counter.
-    #[default]
-    Clean,
-    /// The boot is counted and not yet marked good or bad.
-    Indeterminate,
-    /// The boot was marked good.
-    Good,
-    /// The boot was marked bad.
-    Bad,
-    /// The booted entry had no tries left.
-    Dirty,
-}
-
-impl FromStr for Assessment {
-    type Err = Error;
-
-    /// Parses the output of `systemd-bless-boot status`.
-    fn from_str(s: &str) -> Result<Assessment, Error> {
-        match s.trim() {
-            "clean" => Ok(Assessment::Clean),
-            "indeterminate" => Ok(Assessment::Indeterminate),
-            "good" => Ok(Assessment::Good),
-            "bad" => Ok(Assessment::Bad),
-            "dirty" => Ok(Assessment::Dirty),
-            other => Err(Error::Invalid {
-                what: "boot assessment",
-                value: other.to_owned(),
-            }),
-        }
+/// Returns whether `status`, the output of `systemd-bless-boot status`, says that the host's boot is
+/// counted, and marked neither good nor bad yet.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] for a status that systemd does not have.
+pub(crate) fn counted(status: &str) -> Result<bool, Error> {
+    match status.trim() {
+        "indeterminate" => Ok(true),
+        "clean" | "good" | "bad" | "dirty" => Ok(false),
+        other => Err(Error::Invalid {
+            what: "boot assessment",
+            value: other.to_owned(),
+        }),
     }
 }
 
-/// The state of the host that a round observes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Observed {
-    /// The system the host is running.
-    pub(crate) current: StorePath,
-    /// The system the profile points to, which the host boots.
-    pub(crate) profile: StorePath,
-    /// The id of the host's current boot, from Linux's `/proc/sys/kernel/random/boot_id`.
-    pub(crate) boot_id: String,
-    /// Whether the store contains the target system and its closure, fetched in this round.
-    pub(crate) fetched: bool,
-    /// Whether the target system boots a different kernel, initrd or command line from the
-    /// running system, or removes or changes one of its mounts.
-    pub(crate) reboots: bool,
-    /// The rollback's timer.
-    pub(crate) timer: Unit,
-    /// The rollback's service, which reverts.
-    pub(crate) revert: Unit,
-    /// The service that activates the system under the rollback.
-    pub(crate) activation: Unit,
-    /// The assessment of the host's current boot.
-    pub(crate) boot: Assessment,
-    /// Whether the current boot is confirmed: the file [`CONFIRMED`] exists in [`RUN`].
+/// What is found of the host's boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Boot {
+    /// Whether it is confirmed, or needs no confirmation.
     pub(crate) confirmed: bool,
 }
 
-/// A step specific to a NixOS host.
+/// What is found of the host's systems, while no unit changes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Host {
+    /// The systems that the host runs, boots and tries.
+    #[serde(flatten)]
+    pub(crate) systems: Systems,
+    /// Whether the host has rebooted since it began the trial.
+    pub(crate) rebooted: bool,
+    /// Whether the rollback's timer is set.
+    pub(crate) reverts: bool,
+    /// Why the activation failed, if its last run did.
+    pub(crate) activation: Option<String>,
+    /// Why the revert failed, if its last run did.
+    pub(crate) revert: Option<String>,
+}
+
+/// A step of a switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Act {
-    /// Resets these units, which an earlier switch left in the failed state.
-    Reset(Vec<&'static str>),
-    /// Starts the rollback's timer.
-    Try,
-    /// Activates the system in [`ACTIVATION`].
-    Activate(StorePath),
-    /// Reverts immediately: starts the rollback's service and stops its timer.
-    Revert,
-    /// Stops the rollback's timer, so the switch no longer reverts.
-    Stop,
-    /// Confirms the host's current counted boot by writing the file [`CONFIRMED`].
+    /// Waits until another host has answered this one.
+    Reach,
+    /// Writes the file [`CONFIRMED`].
     Confirm,
-    /// Sets the profile to `system` and installs its boot entry, then publishes the switch's
-    /// success. If either fails, sets the profile back to `previous` and activates it.
-    Commit {
-        /// The target system.
-        system: StorePath,
-        /// The system the profile points to.
-        previous: StorePath,
-    },
-    /// Sets the profile to `system`, installs its counted boot entry and reboots. If any of these
-    /// fails, sets the profile back to `previous`.
-    Boot {
-        /// The target system.
-        system: StorePath,
-        /// The system the profile points to.
-        previous: StorePath,
-    },
-    /// Sets the profile back to `current`, the system the host is running after its boot fell
-    /// back, and installs its boot entry.
-    Restore {
-        /// The system the host is running.
-        current: StorePath,
-    },
+    /// Stops the rollback's timer.
+    Stop,
+    /// Resets the failed state of these units.
+    Reset(Vec<&'static str>),
+    /// Sets the profile to the system that the host runs, and installs its boot entry.
+    Restore(StorePath),
+    /// Tries the declared system: in place, or by a reboot if it changes Linux or a filesystem.
+    Try(Need),
+    /// Activates the system under the rollback, whose timer is set.
+    Activate(StorePath),
+    /// Sets the profile to the system, installs its boot entry and reboots.
+    Reboot(StorePath),
+    /// Sets the profile to the system that runs, installs its boot entry, and ends the trial.
+    Commit(StorePath),
+    /// Ends the trial of a system that the host has committed to, or no longer tries.
+    End,
+    /// Gives up the trial, for this reason, after undoing what it did.
+    GiveUp(String, Undo),
 }
 
-/// Returns the next step the host takes toward `target`, given the stage of its switch to it
-/// (`None` if no switch has started) and the observed state of the host.
-pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
-    let running = observed.current == *target;
-    let booted_into = running && matches!(stage, Some(Stage::Rebooting { .. }));
-    let unconfirmed = observed.boot == Assessment::Indeterminate && !observed.confirmed;
-    if unconfirmed && !booted_into {
-        return Step::Act(Act::Confirm);
-    }
-    let changing = [&observed.activation, &observed.revert].contains(&&Unit::Active);
-    match stage {
-        Some(Stage::Done(_)) => Step::Wait,
-        _ if changing => Step::Poll,
-        None => Step::Publish(Stage::Fetching),
-        Some(Stage::Fetching) => fetching(observed, running),
-        Some(Stage::Switching) => switching(target, observed, running),
-        Some(Stage::Rebooting { boot_id }) => rebooting(target, observed, running, boot_id),
-        Some(Stage::Confirming) => confirming(target, observed, running),
-    }
+/// What undoes a trial that is given up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Undo {
+    /// Nothing: the host has reverted.
+    Nothing,
+    /// The rollback's service, which the timer would start.
+    Revert,
+    /// Setting the profile back to this system, which the host runs, and installing its boot entry.
+    Install(StorePath),
+    /// The same, and activating the system.
+    Activate(StorePath),
 }
 
-/// Returns the step of a switch whose system is being fetched.
-fn fetching(observed: &Observed, running: bool) -> Step<Act> {
-    let units = [
-        (ACTIVATION, &observed.activation),
-        (REVERT, &observed.revert),
-    ];
-    let failed: Vec<&'static str> = units
-        .into_iter()
-        .filter(|(_, unit)| matches!(unit, Unit::Failed(_)))
-        .map(|(name, _)| name)
-        .collect();
-    if !observed.fetched {
-        Step::Fetch
-    } else if running && observed.timer == Unit::Inactive && observed.profile == observed.current {
-        done(Ok(()))
-    } else if running {
-        Step::Publish(Stage::Confirming)
-    } else if !failed.is_empty() {
-        Step::Act(Act::Reset(failed))
-    } else if observed.reboots {
-        Step::Publish(Stage::Rebooting {
-            boot_id: observed.boot_id.clone(),
-        })
-    } else if observed.timer == Unit::Active {
-        Step::Publish(Stage::Switching)
-    } else {
-        Step::Act(Act::Try)
-    }
+/// Why a trial ended without the host running the system, as no other host answered it.
+const UNCONFIRMED: &str = "switch not confirmed before the timeout; reverted";
+
+/// Returns the steps that switch the host to the system that `need` names, given what is `found`. There
+/// are none if the host runs and boots it, and tries nothing.
+pub(crate) fn steps(need: &Need, found: &Host) -> Vec<Act> {
+    let target = &need.system.path;
+    let Systems {
+        runs, boots, tries, ..
+    } = &found.systems;
+    let (running, booting) = (runs == target, boots == target);
+    let stop = || found.reverts.then_some(Act::Stop);
+    // The timer is stopped once a host has answered, and a timer that has elapsed does not stop.
+    let commit = || {
+        let reached = [Act::Reach].into_iter().chain(stop());
+        reached.chain([Act::Commit(target.clone())]).collect()
+    };
+    let rest = match (running, booting) {
+        _ if tries.as_ref() == Some(target) => {
+            return match tried(target, found, running, booting) {
+                Some(act) => vec![act],
+                None => commit(),
+            };
+        }
+        (true, true) if tries.is_some() => vec![Act::End],
+        (true, true) => vec![],
+        (true, false) => return commit(),
+        (false, _) => {
+            // The profile names the system to revert to, unless a reboot into another was tried.
+            let restores = boots != runs && tries.as_ref() != Some(runs);
+            let restore = restores.then(|| Act::Restore(runs.clone()));
+            let units = [(ACTIVATION, &found.activation), (REVERT, &found.revert)];
+            let failed = units.into_iter().filter(|(_, failure)| failure.is_some());
+            let failed: Vec<&str> = failed.map(|(unit, _)| unit).collect();
+            let reset = (!failed.is_empty()).then_some(Act::Reset(failed));
+            let steps = restore.into_iter().chain(reset);
+            steps.chain([Act::Try(need.clone())]).collect()
+        }
+    };
+    stop().into_iter().chain(rest).collect()
 }
 
-/// Returns the step of a switch in which the host reboots from the boot `boot_id` into the
-/// system `target`.
-fn rebooting(target: &StorePath, observed: &Observed, running: bool, boot_id: &str) -> Step<Act> {
-    if observed.boot_id == boot_id {
-        Step::Act(Act::Boot {
-            system: target.clone(),
-            previous: observed.profile.clone(),
-        })
-    } else if running {
-        Step::Publish(Stage::Confirming)
-    } else if observed.profile != observed.current {
-        Step::Act(Act::Restore {
-            current: observed.current.clone(),
-        })
-    } else {
-        done(Err(SwitchError::Runs {
-            current: observed.current.clone(),
-        }))
+/// Returns the step that continues or ends the trial of `target`, or `None` where the host runs it, so
+/// that it is committed to.
+fn tried(target: &StorePath, found: &Host, running: bool, booting: bool) -> Option<Act> {
+    let undo = match found {
+        Host { rebooted: true, .. } => Undo::Install(found.systems.runs.clone()),
+        Host { reverts: true, .. } => Undo::Revert,
+        _ => Undo::Nothing,
+    };
+    let give_up = |why: String| Some(Act::GiveUp(why, undo));
+    if let Some(why) = &found.revert {
+        return give_up(format!("revert failed: {why}"));
     }
-}
-
-/// Returns the step of a switch whose system `target` is being activated under the rollback.
-fn switching(target: &StorePath, observed: &Observed, running: bool) -> Step<Act> {
-    let trial = observed.timer == Unit::Active;
-    if let Unit::Failed(why) = &observed.activation {
-        return if trial {
-            Step::Act(Act::Revert)
-        } else {
-            failed(
-                SwitchError::Activation {
-                    result: why.clone(),
-                },
-                &observed.revert,
-            )
-        };
+    if let Some(why) = &found.activation {
+        return give_up(Error::Activation(why.clone()).to_string());
     }
-    if let Unit::Failed(why) = &observed.revert {
-        return done(Err(SwitchError::Revert {
-            result: why.clone(),
-        }));
-    }
-    match (trial, running) {
-        (true, true) => Step::Publish(Stage::Confirming),
-        (true, false) => Step::Act(Act::Activate(target.clone())),
-        (false, _) => done(Err(SwitchError::Unconfirmed)),
-    }
-}
-
-/// Returns the step of a switch to `target` after the database has acknowledged that the host is
-/// running it. A host that no longer runs it, as after a boot into it that fell back before it
-/// was confirmed, has its profile set back to the system it runs before the switch fails.
-fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step<Act> {
-    if let Unit::Failed(why) = &observed.revert {
-        return done(Err(SwitchError::Revert {
-            result: why.clone(),
-        }));
-    }
-    match (observed.timer == Unit::Active, running) {
-        (true, true) => Step::Act(Act::Stop),
-        (true, false) => Step::Act(Act::Revert),
-        (false, true) if observed.profile != *target => Step::Act(Act::Commit {
-            system: target.clone(),
-            previous: observed.profile.clone(),
-        }),
-        (false, true) => done(Ok(())),
-        (false, false) if observed.profile != observed.current => Step::Act(Act::Restore {
-            current: observed.current.clone(),
-        }),
-        (false, false) => done(Err(SwitchError::Unconfirmed)),
-    }
-}
-
-/// Returns the step that publishes the switch's outcome.
-fn done(outcome: Result<(), SwitchError>) -> Step<Act> {
-    Step::Publish(Stage::Done(outcome))
-}
-
-/// Returns the step that publishes the switch's failure `error`, or the revert's failure if the
-/// revert also failed.
-fn failed(error: SwitchError, revert: &Unit) -> Step<Act> {
-    match revert {
-        Unit::Failed(why) => done(Err(SwitchError::Revert {
-            result: why.clone(),
-        })),
-        Unit::Inactive | Unit::Active => done(Err(error)),
+    match (running, booting) {
+        (true, true) if found.rebooted => Some(Act::End),
+        (true, _) => None,
+        (false, _) if found.rebooted => {
+            give_up(Error::Runs(found.systems.runs.clone()).to_string())
+        }
+        (false, true) => Some(Act::Reboot(target.clone())),
+        (false, false) if found.reverts => Some(Act::Activate(target.clone())),
+        (false, false) => give_up(UNCONFIRMED.to_owned()),
     }
 }
 
@@ -351,192 +251,165 @@ pub(crate) fn units(shown: &str) -> BTreeMap<String, Unit> {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
-    use locket::schema::test::path;
+    use locket::schema::declaration::System;
+    use locket::schema::test::{declaration, path};
 
     use super::*;
 
-    /// The id of the host's boot at the start of each round.
-    const BOOT: &str = "boot-1";
-
-    /// Returns the target system.
-    fn new() -> StorePath {
-        path("system-new")
-    }
-
-    /// Returns the observed state of a host that runs and boots `system-old`, has the target
-    /// system in its store, and is running none of a switch's units, in an uncounted boot.
-    fn observed() -> Observed {
-        Observed {
-            current: path("system-old"),
-            profile: path("system-old"),
-            boot_id: BOOT.to_owned(),
-            fetched: true,
-            reboots: false,
-            timer: Unit::Inactive,
-            revert: Unit::Inactive,
-            activation: Unit::Inactive,
-            boot: Assessment::Clean,
-            confirmed: false,
+    /// Returns a host that runs `runs`, boots `boots` and tries `tries`, in this boot.
+    fn host(runs: &str, boots: &str, tries: Option<&str>) -> Host {
+        Host {
+            systems: Systems {
+                runs: path(runs),
+                boots: path(boots),
+                tries: tries.map(path),
+                refused: None,
+            },
+            rebooted: false,
+            reverts: false,
+            activation: None,
+            revert: None,
         }
     }
 
+    /// Returns the need of the system `new`.
+    fn new() -> Need {
+        Need {
+            system: System {
+                path: path("new"),
+                derivation: path("new.drv"),
+            },
+            thing: "system guest".to_owned(),
+            own: false,
+            builder: declaration().builder,
+            serial: 1,
+        }
+    }
+
+    /// Returns the steps toward `new`.
+    fn toward_new(found: &Host) -> Vec<Act> {
+        steps(&new(), found)
+    }
+
+    /// Returns the step that gives up for `why`, and undoes the trial with `undo`.
+    fn give_up(why: &str, undo: Undo) -> Vec<Act> {
+        vec![Act::GiveUp(why.to_owned(), undo)]
+    }
+
     #[test]
-    fn a_system_changing_linux_or_a_filesystem_is_booted_into() {
-        let observed = Observed {
-            reboots: true,
-            ..observed()
+    fn a_host_tries_a_system_and_commits_to_it_once_it_runs_it() {
+        assert_eq!(toward_new(&host("old", "old", None)), [Act::Try(new())]);
+        let armed = Host {
+            reverts: true,
+            ..host("old", "old", Some("new"))
         };
-        let rebooting = Rebooting {
-            boot_id: BOOT.to_owned(),
+        assert_eq!(toward_new(&armed), [Act::Activate(path("new"))]);
+        let running = Host {
+            reverts: true,
+            ..host("new", "old", Some("new"))
         };
+        let commit = [Act::Reach, Act::Stop, Act::Commit(path("new"))];
+        assert_eq!(toward_new(&running), commit);
+        let set = host("new", "new", Some("new"));
+        assert_eq!(toward_new(&set), [Act::Reach, Act::Commit(path("new"))]);
+        assert_eq!(toward_new(&host("new", "new", None)), []);
+    }
+
+    #[test]
+    fn a_trial_that_failed_or_was_not_confirmed_is_given_up() {
+        let failed = Host {
+            reverts: true,
+            activation: Some("exit-code".to_owned()),
+            ..host("new", "old", Some("new"))
+        };
+        let why = "activation failed: exit-code";
+        assert_eq!(toward_new(&failed), give_up(why, Undo::Revert));
+        let reverted = host("old", "old", Some("new"));
+        assert_eq!(toward_new(&reverted), give_up(UNCONFIRMED, Undo::Nothing));
+        let stuck = Host {
+            revert: Some("timeout".to_owned()),
+            ..host("new", "old", Some("new"))
+        };
+        let why = "revert failed: timeout";
+        assert_eq!(toward_new(&stuck), give_up(why, Undo::Nothing));
+    }
+
+    #[test]
+    fn a_reboot_that_did_not_happen_is_made_again_and_one_that_fell_back_is_given_up() {
+        let set = host("old", "new", Some("new"));
+        assert_eq!(toward_new(&set), [Act::Reboot(path("new"))]);
+        let fallen = Host {
+            rebooted: true,
+            ..set
+        };
+        let why = Error::Runs(path("old")).to_string();
         assert_eq!(
-            next(&new(), Some(&Fetching), &observed),
-            Step::Publish(rebooting)
+            toward_new(&fallen),
+            give_up(&why, Undo::Install(path("old")))
         );
+        let booted = Host {
+            rebooted: true,
+            ..host("new", "new", Some("new"))
+        };
+        assert_eq!(toward_new(&booted), [Act::End]);
+    }
+
+    // The profile names the system to revert to, so a system that only a trial installed is not left
+    // there, and one that only a trial runs is not put there.
+    #[test]
+    fn a_newer_declaration_replaces_a_trial_and_keeps_the_system_to_revert_to() {
+        let in_place = Host {
+            reverts: true,
+            ..host("tried", "old", Some("tried"))
+        };
+        assert_eq!(toward_new(&in_place), [Act::Stop, Act::Try(new())]);
+        let by_reboot = host("old", "tried", Some("tried"));
+        let restored = [Act::Restore(path("old")), Act::Try(new())];
+        assert_eq!(toward_new(&by_reboot), restored);
+        let back = host("new", "new", Some("tried"));
+        assert_eq!(toward_new(&back), [Act::End]);
     }
 
     #[test]
-    fn any_other_system_is_tried_in_place_under_a_timer() {
-        assert_eq!(
-            next(&new(), Some(&Fetching), &observed()),
-            Step::Act(Act::Try)
-        );
-        let armed = Observed {
-            timer: Unit::Active,
-            ..observed()
+    fn a_host_that_runs_a_system_it_does_not_boot_commits_to_it() {
+        let uninstalled = Host {
+            reverts: true,
+            ..host("new", "old", None)
         };
-        assert_eq!(
-            next(&new(), Some(&Fetching), &armed),
-            Step::Publish(Switching)
-        );
+        let expected = [Act::Reach, Act::Stop, Act::Commit(path("new"))];
+        assert_eq!(toward_new(&uninstalled), expected);
     }
 
     #[test]
-    fn a_host_that_runs_the_system_keeps_it() {
-        let running = Observed {
-            current: new(),
-            profile: new(),
-            ..observed()
+    fn a_failed_unit_is_reset_before_the_next_trial() {
+        let failed = Host {
+            activation: Some("exit-code".to_owned()),
+            ..host("old", "old", None)
         };
-        let step = |observed: &Observed| next(&new(), Some(&Fetching), observed);
-        assert_eq!(step(&running), Step::Publish(Done(Ok(()))));
-        let trial = Observed {
-            timer: Unit::Active,
-            ..running.clone()
-        };
-        assert_eq!(step(&trial), Step::Publish(Confirming));
-        let uninstalled = Observed {
-            profile: path("system-old"),
-            ..running
-        };
-        assert_eq!(step(&uninstalled), Step::Publish(Confirming));
+        let reset = Act::Reset(vec![ACTIVATION]);
+        assert_eq!(toward_new(&failed), [reset, Act::Try(new())]);
     }
 
     #[test]
-    fn a_failed_activation_is_reverted_at_once() {
-        let failed = Observed {
-            timer: Unit::Active,
-            activation: Unit::Failed("exit-code".to_owned()),
-            ..observed()
-        };
-        assert_eq!(
-            next(&new(), Some(&Switching), &failed),
-            Step::Act(Act::Revert)
-        );
-        let reverted = Observed {
-            timer: Unit::Inactive,
-            ..failed
-        };
-        let error = SwitchError::Activation {
-            result: "exit-code".to_owned(),
-        };
-        let published = Step::Publish(Done(Err(error)));
-        assert_eq!(next(&new(), Some(&Switching), &reverted), published);
+    fn units_are_read_from_systemctl() {
+        let shown = "Id=locket-rollback.timer\nActiveState=active\nResult=success\n\n\
+                     Id=locket-switch.service\nActiveState=failed\nResult=exit-code\n\n\
+                     Id=locket-rollback.service\nActiveState=inactive\nResult=success\n";
+        let expected = [
+            (TIMER.to_owned(), Unit::Active),
+            (ACTIVATION.to_owned(), Unit::Failed("exit-code".to_owned())),
+            (REVERT.to_owned(), Unit::Inactive),
+        ];
+        assert_eq!(units(shown), expected.into());
     }
 
     #[test]
-    fn a_reboot_not_yet_taken_is_taken_again() {
-        let rebooting = Rebooting {
-            boot_id: BOOT.to_owned(),
-        };
-        let boot = Step::Act(Act::Boot {
-            system: new(),
-            previous: path("system-old"),
-        });
-        assert_eq!(next(&new(), Some(&rebooting), &observed()), boot);
-    }
-
-    #[test]
-    fn a_fallen_back_boot_restores_the_profile_and_fails() {
-        let rebooting = Rebooting {
-            boot_id: "boot-0".to_owned(),
-        };
-        let fallen = Observed {
-            profile: new(),
-            ..observed()
-        };
-        let restore = Step::Act(Act::Restore {
-            current: path("system-old"),
-        });
-        assert_eq!(next(&new(), Some(&rebooting), &fallen), restore);
-        let runs = SwitchError::Runs {
-            current: path("system-old"),
-        };
-        let published = Step::Publish(Done(Err(runs)));
-        assert_eq!(next(&new(), Some(&rebooting), &observed()), published);
-    }
-
-    #[test]
-    fn a_boot_that_falls_back_after_confirming_restores_the_profile_and_fails() {
-        let fallen = Observed {
-            profile: new(),
-            ..observed()
-        };
-        let restore = Step::Act(Act::Restore {
-            current: path("system-old"),
-        });
-        assert_eq!(next(&new(), Some(&Confirming), &fallen), restore);
-        let published = Step::Publish(Done(Err(SwitchError::Unconfirmed)));
-        assert_eq!(next(&new(), Some(&Confirming), &observed()), published);
-    }
-
-    #[test]
-    fn confirming_in_place_disarms_and_installs_the_entry() {
-        let trial = Observed {
-            current: new(),
-            timer: Unit::Active,
-            ..observed()
-        };
-        assert_eq!(
-            next(&new(), Some(&Confirming), &trial),
-            Step::Act(Act::Stop)
-        );
-        let disarmed = Observed {
-            timer: Unit::Inactive,
-            ..trial
-        };
-        let commit = Step::Act(Act::Commit {
-            system: new(),
-            previous: path("system-old"),
-        });
-        assert_eq!(next(&new(), Some(&Confirming), &disarmed), commit);
-    }
-
-    #[test]
-    fn a_counted_boot_is_confirmed_before_any_step() {
-        let counted = Observed {
-            boot: Assessment::Indeterminate,
-            ..observed()
-        };
-        let rebooting = Rebooting {
-            boot_id: "boot-0".to_owned(),
-        };
-        let stages = [Fetching, Switching, rebooting, Confirming, Done(Ok(()))].map(Some);
-        let steps = [None].into_iter().chain(stages);
-        let steps: Vec<Step<Act>> = steps
-            .map(|stage| next(&new(), stage.as_ref(), &counted))
-            .collect();
-        assert_eq!(steps, [const { Step::Act(Act::Confirm) }; 6]);
+    fn only_a_counted_boot_that_is_not_marked_awaits_confirmation() {
+        let counted = |status| counted(status).ok();
+        assert_eq!(counted("indeterminate\n"), Some(true));
+        for status in ["clean", "good", "bad", "dirty"] {
+            assert_eq!(counted(status), Some(false), "{status}");
+        }
+        assert_eq!(counted("unknown"), None);
     }
 }

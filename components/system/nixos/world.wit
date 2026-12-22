@@ -1,13 +1,12 @@
 package locket:nixos-component;
 
-/// Switches a NixOS host to the declaration: its `run` follows its kernel's declarations through
-/// `locket:kernel/host`, subscribes to the host's switches on `locket.switch.v1` through
-/// `locket:database`, and publishes each switch there; copies what the host holds with nix from the
-/// builder's `locket:builder/store`, once `locket.build.v1` says that it is ready, or builds the
-/// host's own system where the builder is of another platform, and publishes the build there; reads
-/// each system's layout from the store; and tries, confirms, commits or reboots through
-/// `locket:programs/unsafe`. For each declaration it follows, it first opens the host's sealed files
-/// through `locket:key` and writes them to `/run/secrets`; it keeps their token files fresh.
+/// Switches a NixOS host to the declaration. Its `run` follows its kernel's declarations through
+/// `locket:kernel/host`, and publishes what it finds of the host, and what it changes, on
+/// `locket.thing.v1` through `locket:database`. It opens the host's sealed files through `locket:key`
+/// and writes them to `/run/secrets`, where it keeps the token files fresh. It copies with nix from
+/// the builder's `locket:builder/store` what the builder has published that it keeps, or builds the
+/// host's own system where the builder is of another platform. It reads each system's layout from the
+/// store, and tries, confirms, commits or reboots through `locket:programs/unsafe`.
 world nixos {
     import wasi:filesystem/preopens@0.3.2;
     import wasi:config/store@0.2.0-rc.1;

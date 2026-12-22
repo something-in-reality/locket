@@ -412,6 +412,14 @@ impl Machine {
                     })
                     .collect::<String>(),
             ),
+            ("readlink", links) => {
+                let mut read = String::new();
+                for link in links {
+                    let leads = fs_err::read_link(root.join(link.trim_start_matches('/')))?;
+                    read.push_str(&format!("{}\n", leads.display()));
+                }
+                Output::ok(read)
+            }
             ("nix-env", ["--profile", PROFILE, "--set", system]) => {
                 let Ok(system) = system.parse::<StorePath>() else {
                     let message = format!("error: path '{system}' is not in the Nix store");
@@ -477,7 +485,10 @@ impl Machine {
                     "{JOB} = {{\n\tstate = not running\n\tlast exit code = {code}\n}}\n"
                 ))
             }
-            _ => Output::failed("no such program", 127),
+            (program, words) => {
+                let error = format!("error: not modelled: {program} {}", words.join(" "));
+                Output::failed(&error, 127)
+            }
         })
     }
 
@@ -490,7 +501,10 @@ impl Machine {
     ///
     /// Returns the error of a file that cannot be written.
     fn transient(&self, inner: &mut Inner, words: &[&str]) -> io::Result<Output> {
-        let refused = || Ok(Output::failed("systemd-run: an invocation not modelled", 1));
+        let refused = || {
+            let error = format!("error: not modelled: systemd-run {}", words.join(" "));
+            Ok(Output::failed(&error, 1))
+        };
         let [options @ .., switch, action] = words else {
             return refused();
         };

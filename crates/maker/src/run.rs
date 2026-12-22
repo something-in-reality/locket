@@ -337,6 +337,8 @@ impl<M: Maker, W: World> Following<'_, M, W> {
     ) -> Result<()> {
         let cause = pass.cause.as_ref();
         let mut made: Vec<(String, thing::Change)> = Vec::new();
+        // Each thing whose change was refused here, after steps that may have changed what is found.
+        let mut refused = BTreeSet::new();
         loop {
             let mut found = if self.rehearses {
                 self.remembered(place)?
@@ -366,7 +368,12 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                 let newest = self.journal.newest(&key);
                 let newest = newest.filter(|newest| newest.serial == pass.serial);
                 let before = newest.and_then(|newest| match &newest.stage {
-                    Stage::Refused(refused, why) if refused.to == written.to => Some(why.clone()),
+                    Stage::Refused(before, why)
+                        if *before == written
+                            || before.to == written.to && refused.contains(&change.thing) =>
+                    {
+                        Some(why.clone())
+                    }
                     _ => None,
                 });
                 let failing = newest.is_some_and(|newest| {
@@ -379,8 +386,8 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                 let steps = match steps {
                     Ok(steps) => steps,
                     Err(why) => {
-                        let refused = thing(Stage::Refused(written, why));
-                        self.journal.record(refused, cause);
+                        self.journal
+                            .record(thing(Stage::Refused(written, why)), cause);
                         continue;
                     }
                 };
@@ -426,6 +433,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                     Err(Error::Reject(why)) => {
                         self.journal
                             .record(thing(Stage::Refused(written, why)), None);
+                        refused.insert(change.thing);
                         again = true;
                     }
                 }

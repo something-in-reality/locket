@@ -40,6 +40,16 @@ pub fn declarations() -> Declarations {
     }
 }
 
+/// Returns once another host of the locket has answered the component's host, or at once in a locket
+/// of one host: the host can reach another, and can be reached.
+///
+/// # Errors
+///
+/// Returns the kernel's error where it cannot answer.
+pub async fn answered() -> Result<()> {
+    Ok(host::answered().await?)
+}
+
 /// The kernel's answer to `locket:kernel/host`'s `declared`.
 type Stored = schema::Result<Vec<host::Signed>>;
 

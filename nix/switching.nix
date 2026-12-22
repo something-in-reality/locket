@@ -183,7 +183,7 @@ in
 
 
                 def stages(serial: int) -> list[str]:
-                    """Returns each stage recorded of the switch to `serial`, once it ends."""
+                    """Returns each stage recorded of the host's system for `serial`, once it ends."""
                     return machine.succeed(f"operator follow {serial}").splitlines()
 
 
@@ -196,7 +196,7 @@ in
                 with subtest("a system is switched to in place, confirmed and recorded"):
                     before = machine.succeed("systemctl show --property=MainPID locket")
                     declare(1, "next")
-                    t.assertEqual(stages(1), ["Fetching", "Switching", "Confirming", "Done(Ok(()))"])
+                    t.assertEqual(stages(1)[-1], "settled")
                     runs(SYSTEMS["next"])
                     machine.succeed(f"grep -q init={SYSTEMS['next']}/init /boot/loader/entries/*")
                     machine.fail("systemctl is-active locket-rollback.timer")
@@ -208,10 +208,7 @@ in
                     runs(SYSTEMS["next"])
                     machine.fail("systemctl is-active locket-rollback.timer")
                     machine.fail("systemctl cat broken.service")
-                    # The revert's `switch-to-configuration` resets each failed unit, and so the
-                    # activation's, before `nixos` reads why it failed: the reason recorded is not
-                    # `Activation` with the last lines of its output.
-                    t.assertEqual(ended, ["Fetching", "Switching", "Done(Err(Unconfirmed))"])
+                    t.assertTrue(ended[-1].startswith("refused: "), ended)
               '';
           };
         };

@@ -8,14 +8,15 @@
 //! two say: `locket:builder/store` to the builder, and `locket:builder/derivations` from a machine
 //! that deploys.
 //!
-//! A component keeps the paths it needs as links in [`ROOTS`] ([`root`], [`roots`], [`unroot`]),
-//! each named by the component's prefix and the path's hash part.
+//! A maker keeps the paths it needs as links in its own directory of [`ROOTS`] ([`link`], [`links`],
+//! [`unlink`]), each named as the thing whose path it leads to, such as `app site`.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-use locket::Command;
 use locket::filesystem::directory;
+use locket::schema::Name;
 use locket::schema::nix::{PublicKey, StorePath};
+use locket::{Command, Process};
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wasip3::wit_stream;
 use wit_bindgen::StreamReader;
@@ -24,20 +25,20 @@ use crate::error::failed;
 use crate::log::{Child, NIX_OPTIONS, nix, output};
 use crate::{Error, Result};
 
-/// The program that queries the store, answers another store's copy, and adds roots.
+/// The program that queries the store, answers another store's copy.
 pub const NIX_STORE: &str = "nix-store";
 
 /// The most store paths given to one command, which keeps its arguments within the system's limit.
 const BATCH: usize = 1024;
 
-/// The directory of nix's GC roots, which a component that is `root` adds roots to.
-pub const GCROOTS: &str = "/nix/var/nix/gcroots";
+/// The directory of nix's GC roots, which a component that is `root` changes.
+const GCROOTS: &str = "/nix/var/nix/gcroots";
 
-/// The name of the directory in [`GCROOTS`] that contains locket's roots.
-const LOCKET: &str = "locket";
-
-/// The directory of locket's roots, with one link per kept store path.
+/// The directory of locket's roots, with a directory for each maker.
 pub const ROOTS: &str = "/nix/var/nix/gcroots/locket";
+
+/// The program that prints where a link leads.
+pub const READLINK: &str = "readlink";
 
 /// Returns the command that runs [`NIX_STORE`] with `arguments`, with the log written as
 /// `internal-json`, which a [`Child`] reads.
@@ -156,103 +157,74 @@ pub async fn sign(path: &StorePath, secret: &str) -> Result<()> {
     signed
 }
 
-/// Adds `path` as a root, the link `name` in [`ROOTS`], so nix's garbage collector keeps it and
-/// its closure. A derivation is kept as it is, and not built.
+/// Makes the link `name` of `maker` lead to `path`, wherever it led before, so that nix's garbage
+/// collector keeps the path and its closure. A derivation is kept as it is, and not built.
 ///
 /// # Errors
 ///
-/// Returns the error of creating [`ROOTS`] if it does not exist, and the error of
-/// `nix build --out-link`.
-pub async fn root(name: &str, path: &StorePath) -> Result<()> {
-    match directory(GCROOTS)
-        .await?
-        .create_directory_at(LOCKET.to_owned())
-        .await
-    {
-        Ok(()) | Err(ErrorCode::Exist) => {}
-        Err(code) => return Err(failed("make", ROOTS, code)),
-    }
-    let link = format!("{ROOTS}/{name}");
+/// Returns the error of `nix build --out-link`, which creates the directories.
+pub async fn link(maker: &Name, name: &str, path: &StorePath) -> Result<()> {
+    let link = format!("{ROOTS}/{maker}/{name}");
     output(nix(["build", "--out-link", &link, path.as_str()])).await?;
     Ok(())
 }
 
-/// Returns the name of each link in [`ROOTS`], or an empty list if it does not exist.
+/// Returns the path that each link of `maker` leads to, by the link's name.
 ///
 /// # Errors
 ///
-/// Returns the error of reading [`ROOTS`].
-pub async fn roots() -> Result<Vec<String>> {
-    let Some(roots) = opened().await? else {
-        return Ok(Vec::new());
+/// Returns the error of reading the directory or a link, and [`Error::Invalid`] for a link that
+/// leads elsewhere than to a store path.
+pub async fn links(maker: &Name) -> Result<BTreeMap<String, StorePath>> {
+    let Some(directory) = opened(maker).await? else {
+        return Ok(BTreeMap::new());
     };
-    let (listed, end) = roots.read_directory();
+    let (listed, end) = directory.read_directory();
     let listed = listed.collect().await;
-    end.await.map_err(|code| failed("read", ROOTS, code))?;
-    Ok(listed.into_iter().map(|entry| entry.name).collect())
+    let ended = end.await;
+    ended.map_err(|code| failed("read", format!("{ROOTS}/{maker}"), code))?;
+    // nix writes a link beside its place, and moves it there.
+    let listed = listed.into_iter().map(|entry| entry.name);
+    let names: Vec<String> = listed.filter(|name| !name.contains(".tmp-")).collect();
+    if names.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let links = names.iter().map(|name| format!("{ROOTS}/{maker}/{name}"));
+    let printed = Process::output(Command::new(READLINK, links)).await?;
+    Ok(names.into_iter().zip(paths(&printed)?).collect())
 }
 
-/// Removes the link `name` from [`ROOTS`], so nix's garbage collector may delete the path it
-/// kept.
+/// Removes the link `name` of `maker`, if there is one, so that nix's garbage collector may delete
+/// the path it kept.
 ///
 /// # Errors
 ///
-/// Returns the error of removing the link. A missing link is not an error.
-pub async fn unroot(name: &str) -> Result<()> {
-    let Some(roots) = opened().await? else {
+/// Returns the error of removing the link.
+pub async fn unlink(maker: &Name, name: &str) -> Result<()> {
+    let Some(directory) = opened(maker).await? else {
         return Ok(());
     };
-    match roots.unlink_file_at(name.to_owned()).await {
+    match directory.unlink_file_at(name.to_owned()).await {
         Ok(()) | Err(ErrorCode::NoEntry) => Ok(()),
-        Err(code) => Err(failed("remove", format!("{ROOTS}/{name}"), code)),
+        Err(code) => Err(failed("remove", format!("{ROOTS}/{maker}/{name}"), code)),
     }
 }
 
-/// Updates the links in [`ROOTS`] named `<prefix>-<hash part>` to match `kept`. Adds a root
-/// for each path in `kept` that has none, and removes each link with `prefix` that names no
-/// path in `kept`.
-///
-/// # Errors
-///
-/// Returns the first error of [`root`], [`roots`] or [`unroot`].
-pub async fn keep(prefix: &str, kept: &[StorePath]) -> Result<()> {
-    let named = |path: &StorePath| format!("{prefix}-{}", path.hash_part());
-    let rooted = roots().await?;
-    for path in kept {
-        if !rooted.contains(&named(path)) {
-            root(&named(path), path).await?;
-        }
-    }
-    let kept: BTreeSet<String> = kept.iter().map(named).collect();
-    let own = |name: &&String| {
-        name.strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with('-'))
-    };
-    for name in rooted
-        .iter()
-        .filter(own)
-        .filter(|name| !kept.contains(*name))
-    {
-        unroot(name).await?;
-    }
-    Ok(())
-}
-
-/// Opens [`ROOTS`], or returns `None` if it does not exist.
-async fn opened() -> Result<Option<Descriptor>> {
+/// Opens the directory of the links of `maker`, or returns `None` if it does not exist.
+async fn opened(maker: &Name) -> Result<Option<Descriptor>> {
     let opened = directory(GCROOTS)
         .await?
         .open_at(
             PathFlags::empty(),
-            LOCKET.to_owned(),
+            format!("locket/{maker}"),
             OpenFlags::DIRECTORY,
             DescriptorFlags::READ | DescriptorFlags::MUTATE_DIRECTORY,
         )
         .await;
     match opened {
-        Ok(roots) => Ok(Some(roots)),
+        Ok(links) => Ok(Some(links)),
         Err(ErrorCode::NoEntry) => Ok(None),
-        Err(code) => Err(failed("open", ROOTS, code)),
+        Err(code) => Err(failed("open", format!("{ROOTS}/{maker}"), code)),
     }
 }
 

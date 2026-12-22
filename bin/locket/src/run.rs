@@ -191,7 +191,9 @@ impl Change {
             did.extend(operations(&host, &ops, earlier));
         }
         let made = things(&local).await?.split_off(settled);
-        did.extend(made.iter().filter_map(watch::made).filter(|line| {
+        // What a host did to its own system is said by its operations.
+        let made = made.iter().filter(|thing| !watch::of_a_host(thing));
+        did.extend(made.filter_map(watch::made).filter(|line| {
             // A failure that the maker got over is no change.
             matches!(line, Line::Change(..))
         }));
@@ -276,7 +278,7 @@ impl Change {
             let addresses = observed.statuses.get(name).map(|status| &status.addresses);
             let machine = Installed {
                 platform: host.platform,
-                system: observed.system(name).or(declared).cloned(),
+                system: observed.systems.get(name).or(declared).cloned(),
                 addresses: addresses.cloned().unwrap_or_default(),
             };
             (name.clone(), machine)
@@ -392,7 +394,7 @@ impl Change {
                 assumed.push(format!(
                     "{name} did not respond: the diff assumes that it runs"
                 ));
-            } else if observed.system(name) != declared {
+            } else if observed.systems.get(name) != declared {
                 assumed.push(format!(
                     "{name} was not observed to run its declared system: the diff assumes that it \
                      switches to it first"

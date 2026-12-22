@@ -1,14 +1,12 @@
-//! The nix values and topics: a store path, the derivation that builds it, the outcome of a
-//! [`Build`], the [`PublicKey`] that verifies what the builder built, and a host's [`Switch`] to
-//! the declaration.
+//! The nix values: a store path, the derivation that builds it, the [`PublicKey`] that verifies what
+//! the builder built, and what the makers of builds and systems say of what they found ([`Kept`],
+//! [`Systems`]).
 //!
 //! The declaration names each system and app as a store path and its derivation
-//! ([`Built`](crate::declaration::Built)). The builder realises each of its platform, a host of
-//! another platform its own system, and each publishes the [`Build`] on `locket.build.v1`. A host
-//! copies its other store paths from the builder with nix, and publishes its [`Switch`] on
-//! `locket.switch.v1`. Each event carries the serial of the declaration
-//! that specified the work: a build that failed, or a switch that has ended, is not started again
-//! for the same serial.
+//! ([`Built`](crate::declaration::Built)). The [`BUILDER`] keeps the build of each app and of the
+//! system of each host of its platform, and each host's `nixos` or `nix-darwin` the apps that the
+//! host runs, and the system it runs. Each is a [`Thing`](crate::thing::Thing), whose newest event
+//! says what was found of it.
 
 use std::fmt;
 use std::str::FromStr;
@@ -22,7 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::declaration::Platform;
 use crate::kernel::Exit;
-use crate::{Event, Name, ParseError, Result, TopicName};
+use crate::{Name, ParseError, Result};
 
 /// A store path: `/nix/store/<hash part>-<name>`, where the hash part is 32 characters of nix's
 /// base-32 alphabet, and the name is characters of `A-Za-z0-9+-._?=` that does not start with a
@@ -181,19 +179,66 @@ impl fmt::Display for PublicKey {
     }
 }
 
-/// The outcome of a build that the declaration with `serial` names. Published by the host that
-/// built it, whose store has the output: `builder` on the builder, and `nixos` or `nix-darwin` on a
-/// host that builds its own system.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub struct Build {
-    /// The store path of the derivation.
-    pub derivation: StorePath,
-    /// The serial of the declaration.
+/// The component that builds.
+pub const BUILDER: Name = Name::from_static("builder");
+
+/// The component that switches a NixOS host, and places the files of its secrets directory.
+pub const NIXOS: Name = Name::from_static("nixos");
+
+/// The component that switches a Mac, and places the files of its secrets directory.
+pub const NIX_DARWIN: Name = Name::from_static("nix-darwin");
+
+/// The components that make builds and systems.
+pub const MAKERS: [Name; 3] = [BUILDER, NIXOS, NIX_DARWIN];
+
+/// What a maker found of a build, or a derivation, that it keeps in its host's store, as the event of
+/// the thing says it. The builder has signed a build that it keeps, for each host to copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    /// The store path.
+    pub path: StorePath,
+}
+
+/// The name of the thing that is the system of the host that `nixos` or `nix-darwin` runs on.
+pub const SYSTEM: &str = "system";
+
+/// What `nixos` or `nix-darwin` found of its host's system, as the event of the thing [`SYSTEM`]
+/// says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Systems {
+    /// The system that the host runs.
+    pub runs: StorePath,
+    /// The system that the host's profile names, which it boots.
+    pub boots: StorePath,
+    /// The system that the host tries: it began to switch to it, and has neither committed to it nor
+    /// given up.
+    pub tries: Option<StorePath>,
+    /// The system that the host gave up last.
+    pub refused: Option<Refusal>,
+}
+
+/// A system that a host tried and gave up. The host tries it again only for a newer declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    /// The serial of the declaration that named the system.
     pub serial: u64,
-    /// `Ok` once the output is in the store of the event's author. The builder has then signed it for
-    /// each host to copy, and keeps it. Otherwise the reason the build failed.
-    pub outcome: Result<(), BuildError>,
+    /// The system.
+    pub system: StorePath,
+    /// Why the host gave it up.
+    pub why: String,
+}
+
+impl Systems {
+    /// Returns the systems of a host that has switched to `system`.
+    #[must_use]
+    pub fn of(system: &StorePath) -> Systems {
+        Systems {
+            runs: system.clone(),
+            boots: system.clone(),
+            tries: None,
+            refused: None,
+        }
+    }
 }
 
 /// The number of lines of a program's standard error that its failure reports ([`tail`]).
@@ -208,12 +253,11 @@ pub fn tail<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// A program that did not exit with status 0, and the last output it wrote to standard error.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "`{program}` {status}{}",
     if output.is_empty() { String::new() } else { format!(": {output}") }
 )]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Exited {
     /// The program.
     pub program: String,
@@ -221,147 +265,6 @@ pub struct Exited {
     pub status: Exit,
     /// The last lines written to standard error: nix's error messages, and any other lines.
     pub output: String,
-}
-
-/// The reason a build failed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub enum BuildError {
-    /// nix, or a program run by the build, failed.
-    #[error(transparent)]
-    Exited(Exited),
-    /// nix printed output that does not parse.
-    #[error("invalid {what}: `{printed}`")]
-    Unreadable {
-        /// The kind of value expected in the output.
-        what: String,
-        /// The output.
-        printed: String,
-    },
-    /// A request the build sent was rejected, with the handler's report.
-    #[error("{0}")]
-    Rejected(String),
-}
-
-impl Event for Build {
-    const TOPIC: TopicName = TopicName::from_static("locket.build.v1");
-    type Key = StorePath;
-
-    fn key(&self) -> StorePath {
-        self.derivation.clone()
-    }
-}
-
-/// A host's switch to the declaration with `serial`: the host copies its store paths, then
-/// switches to its system. `nixos` and `nix-darwin` publish it at each stage.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub struct Switch {
-    /// The host.
-    pub host: Name,
-    /// The serial of the declaration that the host is switching to.
-    pub serial: u64,
-    /// The system that the host is switching to, or `None` if the declaration does not specify
-    /// one and the host runs its image.
-    pub system: Option<StorePath>,
-    /// The stage of the switch.
-    pub stage: Stage,
-}
-
-/// The stage of a switch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub enum Stage {
-    /// The host is copying its store paths from the builder: its system and each app assigned to it.
-    Fetching,
-    /// The host is activating the system.
-    Switching,
-    /// The host is rebooting into the system, because the system changes Linux or a filesystem.
-    Rebooting {
-        /// The boot that the host is rebooting from: Linux's `/proc/sys/kernel/random/boot_id`.
-        boot_id: String,
-    },
-    /// The host is waiting for the switch to be confirmed, and reverts it if it is not.
-    Confirming,
-    /// The switch ended: `Ok` if the host runs the declaration, otherwise the reason it does not.
-    Done(Result<(), SwitchError>),
-}
-
-/// The reason a switch ended without the host running the new system.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub enum SwitchError {
-    /// A program run by the switch failed.
-    #[error(transparent)]
-    Exited(Exited),
-    /// A program printed output that does not parse.
-    #[error("invalid {what}: `{printed}`")]
-    Unreadable {
-        /// The kind of value expected in the output.
-        what: String,
-        /// The output.
-        printed: String,
-    },
-    /// A request the switch sent was rejected, with the handler's report.
-    #[error("{0}")]
-    Rejected(String),
-    /// The activation of the system failed, and the previous system was restored. Contains
-    /// the result reported by systemd or launchd.
-    #[error("activation failed: {result}")]
-    Activation {
-        /// The result the service manager reported.
-        result: String,
-    },
-    /// The switch was not confirmed within the confirm timeout, and was reverted.
-    #[error("switch not confirmed before the timeout; reverted")]
-    Unconfirmed,
-    /// The host runs `current` instead of the new system: its boot fell back, or it activated
-    /// the system but runs another.
-    #[error("host is running `{current}` instead")]
-    Runs {
-        /// The system that the host runs.
-        current: StorePath,
-    },
-    /// The build of `path`, which the host needs, failed: its [`Build`] has the reason.
-    #[error("the build of `{path}` failed")]
-    Unbuilt {
-        /// The store path.
-        path: StorePath,
-    },
-    /// The revert failed, so the host may run neither system. Contains systemd's result.
-    #[error("revert failed: {result}")]
-    Revert {
-        /// The result the service manager reported.
-        result: String,
-    },
-}
-
-impl Switch {
-    /// Returns the switch as an attempt at its serial.
-    pub fn attempt(&self) -> Attempt {
-        Attempt {
-            serial: self.serial,
-            ended: matches!(self.stage, Stage::Done(_)),
-        }
-    }
-}
-
-impl Event for Switch {
-    const TOPIC: TopicName = TopicName::from_static("locket.switch.v1");
-    type Key = Name;
-
-    fn key(&self) -> Name {
-        self.host.clone()
-    }
-}
-
-/// The last attempt at work specified by a declaration: its serial, and whether it ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Attempt {
-    /// The serial of the declaration that the attempt is for.
-    pub serial: u64,
-    /// Whether the attempt ended, either successfully or rejected.
-    pub ended: bool,
 }
 
 include!(concat!(env!("OUT_DIR"), "/builder/derivations.rs"));
@@ -379,14 +282,9 @@ mod tests {
             StorePath 97b293b607ff250a
             Derivation e70e6298352fed90
             PublicKey e00b0efcb6c36303
-            Build e5fe1ee55c15fa7c
-            Switch ddf7f329a4697ebc
-            Stage 847e11635e809ea7
             Add 34dfdb3d8d7db043
             Serve ae7e02864c3264af
         "#]]
-        .assert_eq(&schemas!(
-            StorePath, Derivation, PublicKey, Build, Switch, Stage, Add, Serve
-        ));
+        .assert_eq(&schemas!(StorePath, Derivation, PublicKey, Add, Serve));
     }
 }

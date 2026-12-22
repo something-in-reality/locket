@@ -29,6 +29,7 @@ use crate::database::{Hash, Put};
 use crate::dns::Record;
 use crate::edge::Destination;
 use crate::interface::programs;
+use crate::nix::MAKERS;
 use crate::{
     Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, Site,
     TopicName, UserName, nix,
@@ -335,6 +336,18 @@ pub struct Host {
     pub egress: BTreeMap<Name, BTreeSet<Destination>>,
     /// The users of the host, each of whom acts for the locket's owner where the host is no edge.
     pub users: BTreeSet<UserName>,
+    /// The files of the host's secrets directory that hold no secret, by path, which `nixos` or
+    /// `nix-darwin` places beside the ones sealed to it.
+    pub files: BTreeMap<String, File>,
+}
+
+/// A file that a component places on a host, whose contents are no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub enum File {
+    /// It holds this text.
+    Text(String),
+    /// It holds a token for this audience, which the component keeps fresh.
+    Token(String),
 }
 
 /// How the edge forwards a public port of a hostname to a port of the host that serves it.
@@ -497,7 +510,8 @@ pub struct Component {
     /// `wasi:http/handler`.
     pub hostnames: Vec<Hostname>,
     /// The items sealed to the component, by name, which it opens through
-    /// `locket:key`.
+    /// `locket:key`. Those of `nixos` and `nix-darwin` are each a file of the host's secrets
+    /// directory, named by its path there.
     pub sealed: BTreeMap<String, Item>,
     /// The component's own topics, each with its retention.
     pub topics: BTreeMap<TopicName, Retention>,
@@ -683,13 +697,12 @@ impl Declaration {
     }
 
     /// Returns each component that `host` runs that makes what is declared: each of the name of a
-    /// vendor of [`accounts`](Declaration::accounts).
+    /// vendor of [`accounts`](Declaration::accounts), and the [`MAKERS`] of builds and systems.
     pub fn makers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
-        let vendors = self.accounts.keys();
-        vendors.filter(move |vendor| {
-            let maker = self.components.get(*vendor);
-            maker.is_some_and(|maker| maker.runs_on(host))
-        })
+        let placed = self.components.iter();
+        let placed = placed.filter(move |(_, component)| component.runs_on(host));
+        let names = placed.map(|(name, _)| name);
+        names.filter(|name| MAKERS.contains(name) || self.accounts.contains_key(*name))
     }
 
     /// Returns each topic with its retention: locket's own, and each component's.
@@ -893,13 +906,10 @@ impl Own {
     }
 }
 
-/// Returns each of locket's own topics. A switch is kept forever, because a host records none after
-/// the one that ended for the newest declaration, however long that declaration runs.
-fn own() -> [Own; 7] {
+/// Returns each of locket's own topics.
+fn own() -> [Own; 5] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
-        Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
-        Own::hosted::<nix::Switch>(Retention::Forever),
         Own::hosted::<crate::kernel::Status>(Retention::Compact),
         Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
         Own::keyed::<crate::service::Failure>(Retention::Period(PERIOD)),
@@ -908,7 +918,7 @@ fn own() -> [Own; 7] {
 }
 
 /// Returns each of locket's own topics with its retention.
-pub fn retention() -> [(TopicName, Retention); 7] {
+pub fn retention() -> [(TopicName, Retention); 5] {
     own().map(|own| (own.topic, own.retention))
 }
 
@@ -1033,8 +1043,8 @@ mod tests {
     use crate::interface::{self, http::HANDLER as HTTP_HANDLER};
     use crate::kernel::Status;
     use crate::native::{DATABASE, KERNEL};
-    use crate::nix::{Build, Switch};
     use crate::test::{CLOUD, GUEST, LAPTOP, LOCKET, SITE, built};
+    use crate::thing::{Key, Stage, Thing, Whose};
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -1392,11 +1402,18 @@ mod tests {
     #[test]
     fn a_topic_keyed_by_host_takes_the_keys_of_the_writers_host_alone() {
         let declaration = crate::test::declaration();
-        let switch = |host: &Name| Switch {
+        let maker = |host: &Name| Key {
             host: host.clone(),
+            maker: nix::BUILDER,
+            thing: None,
+        };
+        let made = |host: &Name| Thing {
+            key: maker(host),
             serial: declaration.serial,
-            system: None,
-            stage: nix::Stage::Fetching,
+            found: None,
+            outputs: BTreeMap::new(),
+            whose: Whose::Ours,
+            stage: Stage::Settled,
         };
         for host in [CLOUD, GUEST, LAPTOP] {
             for key in [CLOUD, GUEST, LAPTOP] {
@@ -1406,8 +1423,8 @@ mod tests {
                         Put::set(&crate::test::status(&declaration, &key)),
                     ),
                     (Status::TOPIC, Put::delete::<Status>(&key)),
-                    (Switch::TOPIC, Put::set(&switch(&key))),
-                    (Switch::TOPIC, Put::delete::<Switch>(&key)),
+                    (Thing::TOPIC, Put::set(&made(&key))),
+                    (Thing::TOPIC, Put::delete::<Thing>(&maker(&key))),
                 ];
                 for (topic, put) in &puts {
                     let taken = takes(&kernel(&host), topic, put);
@@ -1435,29 +1452,13 @@ mod tests {
         }
     }
 
-    // A deploy of a declaration that has run for longer than a period reads how each host's switch
-    // to it ended.
     #[test]
-    fn a_hosts_last_switch_is_kept_however_long_ago_it_ended() {
-        let mut topics = retention().into_iter();
-        let switches = topics.find(|(topic, _)| *topic == Switch::TOPIC);
-        assert_matches!(switches, Some((_, Retention::Forever)));
-    }
-
-    #[test]
-    fn a_build_and_a_certificate_are_written_from_any_site() {
-        let derivation = built("system-cloud-1", Platform::Aarch64Linux).derivation;
-        let build = Put::<()>::set(&Build {
-            derivation: derivation.path,
-            serial: 1,
-            outcome: Ok(()),
-        });
+    fn a_certificate_is_written_from_any_site() {
         let certificate = Put::<()>::set(&Certificate {
             name: crate::test::HOSTNAME,
             chain: String::new(),
         });
         for caller in [kernel(&CLOUD), kernel(&LAPTOP), at_operators_site()] {
-            assert!(takes(&caller, &Build::TOPIC, &build), "{caller}");
             let taken = takes(&caller, &Certificate::TOPIC, &certificate);
             assert!(taken, "{caller}");
         }
@@ -1475,7 +1476,7 @@ mod tests {
     fn a_key_that_does_not_parse_as_its_events_is_written_by_no_host() {
         for (topic, key) in [
             (Status::TOPIC, "not a name"),
-            (Build::TOPIC, "cloud"),
+            (Thing::TOPIC, "cloud"),
             (Certificate::TOPIC, "Not a hostname"),
             (Envelope::TOPIC, "cloud"),
             (Envelope::TOPIC, ""),
@@ -1517,7 +1518,7 @@ mod tests {
     #[test]
     fn the_operator_writes_any_key_and_a_component_any_key_of_a_topic_not_lockets() {
         let notes = TopicName::from_static("site.notes.v1");
-        for (topic, key) in [(Status::TOPIC, "guest"), (Build::TOPIC, "anything")] {
+        for (topic, key) in [(Status::TOPIC, "guest"), (Thing::TOPIC, "anything")] {
             assert!(takes(&Caller::Operator, &topic, &put(Some(key), None)));
         }
         let note = put(Some("cloud"), Some(vec![1]));

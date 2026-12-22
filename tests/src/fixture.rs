@@ -6,7 +6,7 @@ use std::assert_matches;
 use cli::{Exit, Refusal, Verb};
 use manifest::Locket;
 use schema::declaration::{Declaration, Platform};
-use schema::nix::Switch;
+use schema::nix::Systems;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Name, Placement, Site, native};
 use serde_json::json;
@@ -76,12 +76,12 @@ pub async fn hand(sim: &Sim, host: &Name, edit: impl FnOnce(&mut Declaration)) {
 }
 
 /// Changes a module of `host` and deploys. Returns how the deploy ended and, once it has ended,
-/// `host`'s switch to the signed declaration.
-pub async fn switch(sim: &Sim, host: &Name) -> (Result<Exit, Refusal>, Switch) {
+/// what `host` runs under the signed declaration, or why it refused its system.
+pub async fn switch(sim: &Sim, host: &Name) -> (Result<Exit, Refusal>, Result<Systems, String>) {
     sim.change(host);
     let deployed = sim.run(deploy()).await;
-    let switch = sim.ended::<Switch>(host, sim.declaration().serial).await;
-    (deployed.exit, switch)
+    let switched = sim.switched(host, sim.declaration().serial).await;
+    (deployed.exit, switched)
 }
 
 /// Returns the kernel of `host`.

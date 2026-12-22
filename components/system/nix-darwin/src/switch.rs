@@ -1,68 +1,47 @@
-//! The next step a Mac takes toward a system, as a pure function of the stage of its switch to
-//! that system and of the observed state of the Mac.
+//! How a Mac switches to a system, as a pure function of the systems that it runs, boots and tries
+//! ([`next`]).
 //!
-//! A switch does what `darwin-rebuild switch` does, without rollback. In `Fetching`, everything
-//! the Mac needs, including its system, is fetched; then the profile is set to the system and the
-//! launchd job [`LABEL`] is started, which runs the profile's `activate` separately from the
-//! kernel, and the switch is published at `Switching`. In `Switching`, the job's last run is the
-//! switch's, recorded and not remembered: once the job has exited, the outcome is published,
-//! either that the Mac is running the system or the reason it is not. A switch starts in
-//! `Fetching`; if the Mac is already running the system once fetching is done, as on a Mac that
-//! `deploy` installed, the switch publishes that it is running it.
+//! The profile is set to the system, and the launchd job [`LABEL`] started, which runs the profile's
+//! `activate` apart from the kernel, so it survives a reload of the kernel's own job. A Mac tries a
+//! system from before the job starts until the job has ended. A component that finds a trial was
+//! restarted by it, and learns from the Mac how it ended.
 //!
 //! A Mac has no rollback: nix-darwin does not count boots, and nothing reverts an activation. A
-//! failed activation leaves the profile pointing at the new system, and the Mac in whatever state
-//! `activate` left it when it failed. The switch's failure is published with
-//! the job's last lines, and the Mac changes again only on a switch to another system.
+//! failed activation leaves the profile at the new system, and the Mac in whatever state `activate`
+//! left it when it failed. The system is then refused until a newer declaration.
 
-use locket::schema::nix::{Stage, StorePath, SwitchError};
-use system::host::{Step, Unit};
+use locket::schema::nix::{StorePath, Systems};
+use system::Need;
+use system::host::Unit;
 
 /// The label of the launchd job that activates the system the profile points to.
 pub(crate) const LABEL: &str = "org.nixos.locket-activate";
 
-/// The state of the Mac that a round observes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Observed {
-    /// The system the Mac is running.
-    pub(crate) current: StorePath,
-    /// Whether the store contains the target system and its closure, fetched in this round.
-    pub(crate) fetched: bool,
-    /// The activation's job.
-    pub(crate) job: Unit,
-}
-
-/// A step specific to a Mac.
+/// A step of a switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Act {
-    /// Sets the profile to this system and starts the activation's job, after which the switch
-    /// is at `Switching`.
-    Activate(StorePath),
+    /// Activates the declared system.
+    Activate(Need),
+    /// Ends the trial.
+    End,
+    /// Ends the trial of a system that the Mac does not run, which refuses the system: the Mac runs
+    /// this one.
+    Fail(StorePath),
 }
 
-/// Returns the next step the Mac takes toward `target`, given the stage of its switch to it
-/// (`None` if no switch has started) and the observed state of the Mac.
-pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
-    let running = observed.current == *target;
-    match stage {
-        None => Step::Publish(Stage::Fetching),
-        Some(Stage::Fetching) if !observed.fetched => Step::Fetch,
-        Some(Stage::Fetching) if running => Step::Publish(Stage::Done(Ok(()))),
-        Some(Stage::Fetching) if observed.job == Unit::Active => Step::Poll,
-        Some(Stage::Fetching) => Step::Act(Act::Activate(target.clone())),
-        Some(Stage::Done(_)) => Step::Wait,
-        Some(_) => match (&observed.job, running) {
-            (Unit::Active, _) => Step::Poll,
-            (_, true) => Step::Publish(Stage::Done(Ok(()))),
-            (Unit::Failed(why), false) => {
-                Step::Publish(Stage::Done(Err(SwitchError::Activation {
-                    result: why.clone(),
-                })))
-            }
-            (Unit::Inactive, false) => Step::Publish(Stage::Done(Err(SwitchError::Runs {
-                current: observed.current.clone(),
-            }))),
-        },
+/// Returns the step that switches a Mac with `systems` to the system that `need` names, or `None` if it
+/// runs and boots that, and tries nothing.
+pub(crate) fn next(need: &Need, systems: &Systems) -> Option<Act> {
+    let target = &need.system.path;
+    let Systems {
+        runs, boots, tries, ..
+    } = systems;
+    let switched = runs == target && boots == target;
+    match tries {
+        Some(_) if switched => Some(Act::End),
+        Some(tried) if tried == target && boots == target => Some(Act::Fail(runs.clone())),
+        _ if switched => None,
+        _ => Some(Act::Activate(need.clone())),
     }
 }
 
@@ -87,73 +66,67 @@ pub(crate) fn job(printed: &str) -> Unit {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::nix::Stage::{Done, Fetching, Switching};
-    use locket::schema::test::path;
+    use locket::schema::declaration::System;
+    use locket::schema::test::{declaration, path};
 
     use super::*;
 
-    /// Returns the target system.
-    fn new() -> StorePath {
-        path("system-new")
-    }
-
-    /// Returns the observed state of a Mac that is running `system-old` and has the target
-    /// system in its store, where the activation's job is not running.
-    fn observed() -> Observed {
-        Observed {
-            current: path("system-old"),
-            fetched: true,
-            job: Unit::Inactive,
+    /// Returns the need of the system `new`.
+    fn new() -> Need {
+        Need {
+            system: System {
+                path: path("new"),
+                derivation: path("new.drv"),
+            },
+            thing: "derivation laptop".to_owned(),
+            own: true,
+            builder: declaration().builder,
+            serial: 1,
         }
     }
 
-    #[test]
-    fn a_mac_fetches_then_activates_where_it_does_not_run_the_system() {
-        let unfetched = Observed {
-            fetched: false,
-            ..observed()
+    /// Returns the step toward `new` of a Mac that runs `runs`, boots `boots` and tries `tries`.
+    fn toward_new(runs: &str, boots: &str, tries: Option<&str>) -> Option<Act> {
+        let systems = Systems {
+            runs: path(runs),
+            boots: path(boots),
+            tries: tries.map(path),
+            refused: None,
         };
-        assert_eq!(next(&new(), Some(&Fetching), &unfetched), Step::Fetch);
-        assert_eq!(
-            next(&new(), Some(&Fetching), &observed()),
-            Step::Act(Act::Activate(new()))
-        );
-        let running = Observed {
-            current: new(),
-            ..observed()
-        };
-        assert_eq!(
-            next(&new(), Some(&Fetching), &running),
-            Step::Publish(Done(Ok(())))
-        );
+        next(&new(), &systems)
     }
 
     #[test]
-    fn a_switch_at_switching_ends_with_the_jobs_last_run_and_never_starts_it_again() {
-        let runs = SwitchError::Runs {
-            current: path("system-old"),
-        };
-        let ended = Step::Publish(Done(Err(runs)));
-        assert_eq!(next(&new(), Some(&Switching), &observed()), ended);
+    fn a_mac_activates_a_system_once() {
+        let activate = Some(Act::Activate(new()));
+        assert_eq!(toward_new("old", "old", None), activate);
+        assert_eq!(toward_new("new", "new", None), None);
+        // A newer declaration retries what an older one failed to activate.
+        assert_eq!(toward_new("old", "new", None), activate);
+        assert_eq!(toward_new("tried", "tried", Some("tried")), activate);
     }
 
     #[test]
-    fn a_failed_job_ends_the_switch_with_its_last_lines() {
-        let failed = Observed {
-            job: Unit::Failed("error: activation".to_owned()),
-            ..observed()
+    fn a_trial_that_restarted_the_component_ends_as_the_mac_says() {
+        assert_eq!(toward_new("new", "new", Some("new")), Some(Act::End));
+        let failed = Some(Act::Fail(path("old")));
+        assert_eq!(toward_new("old", "new", Some("new")), failed);
+        // It was restarted before it set the profile.
+        let activate = Some(Act::Activate(new()));
+        assert_eq!(toward_new("old", "old", Some("new")), activate);
+    }
+
+    #[test]
+    fn a_job_is_read_from_launchctl() {
+        let read = |state: &str, code: &str| {
+            job(&format!(
+                "system/{LABEL} = {{\n\tstate = {state}\n\tlast exit code = {code}\n}}\n"
+            ))
         };
-        let error = SwitchError::Activation {
-            result: "error: activation".to_owned(),
-        };
-        assert_eq!(
-            next(&new(), Some(&Switching), &failed),
-            Step::Publish(Done(Err(error)))
-        );
-        let running = Observed {
-            job: Unit::Active,
-            ..failed
-        };
-        assert_eq!(next(&new(), Some(&Switching), &running), Step::Poll);
+        assert_eq!(read("running", "(never exited)"), Unit::Active);
+        assert_eq!(read("not running", "(never exited)"), Unit::Inactive);
+        assert_eq!(read("not running", "0"), Unit::Inactive);
+        let failed = Unit::Failed("exit code 1".to_owned());
+        assert_eq!(read("not running", "1"), failed);
     }
 }

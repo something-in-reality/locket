@@ -453,7 +453,7 @@ impl Nix {
                 path,
             ] => Ok(self.sign(machine, path, stdin)),
             ["derivation", "show", derivations @ ..] => Ok(self.show(machine, derivations)),
-            _ => Ok(unmodelled()),
+            _ => Ok(unmodelled("nix", words)),
         }
     }
 
@@ -649,7 +649,7 @@ impl Nix {
             words => words,
         };
         let ["--check-validity", "--print-invalid", words @ ..] = words else {
-            return Output::failed("error: unknown operation", 1);
+            return unmodelled("nix-store", words);
         };
         match store_paths(words) {
             Ok(paths) => {
@@ -732,9 +732,10 @@ fn store_paths(words: &[&str]) -> Result<Vec<StorePath>, Output> {
     parsed.collect()
 }
 
-/// Returns the output of an invocation of nix that the stand-in does not model.
-fn unmodelled() -> Output {
-    Output::failed("error: an invocation of nix not modelled", 1)
+/// Returns the output of `program` run with `words`, which the stand-in does not model.
+fn unmodelled(program: &str, words: &[&str]) -> Output {
+    let error = format!("error: not modelled: {program} {}", words.join(" "));
+    Output::failed(&error, 1)
 }
 
 /// Returns the store path of `name`: `/nix/store/<digest>-<name>`, where the digest is 32

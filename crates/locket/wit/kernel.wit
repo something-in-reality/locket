@@ -26,9 +26,9 @@ interface types {
     }
 }
 
-/// The declarations a kernel stores, which the kernels hand each other. Native in every kernel. A
-/// kernel of each version serves the same functions with the same types, so that a kernel is handed
-/// the declaration that installs its next version.
+/// The declarations a kernel stores, which the kernels hand each other, and whether it reaches another
+/// host. Native in every kernel. A kernel of each version serves the same functions with the same types,
+/// so that a kernel is handed the declaration that installs its next version.
 interface host {
     use types.{error};
 
@@ -91,6 +91,11 @@ interface host {
     /// Returns the declaration the kernel runs, then a newer one whose format it does not read, if
     /// any. With `after`, the digest of a declaration, returns once the newest is another.
     declared: async func(after: option<list<u8>>) -> result<list<signed>, error>;
+
+    /// Returns once another host that the declaration lists has answered this kernel, which asks
+    /// each of them until one does, or at once where the declaration lists no other. So this host
+    /// can reach another, and can be reached.
+    answered: async func() -> result<_, error>;
 }
 
 /// What a user asks of the kernel of their own host, to change the locket. No other host's users

@@ -24,7 +24,8 @@
 //!   loses an answer, is completed by the next. A step may therefore be made twice, and the second
 //!   time changes nothing.
 //! - A change that fails for now ([`Error::Retry`]) is made again after a wait. One that is refused
-//!   ([`Error::Reject`]) is not made again until a newer declaration.
+//!   ([`Error::Reject`]) is not made again until a newer declaration, or until the thing is found
+//!   otherwise, as on a machine that lost its disk.
 //! - What was found of each thing, and what is being done about it, is its newest event on
 //!   [`locket.thing.v1`](Thing), caused by the event that led to it. So the same loop also runs on
 //!   the log alone: where the kernel sets [`REHEARSAL`], it finds what the log says was last found,

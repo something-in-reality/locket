@@ -1,87 +1,166 @@
-//! `nix-darwin`: switches a Mac to the declaration, as `darwin-rebuild switch` does, with no
-//! rollback.
+//! `nix-darwin`: switches a Mac to the system that the declaration configures, as `darwin-rebuild
+//! switch` does, with no rollback, and places the Mac's files, a guest's credential among them, and
+//! its apps.
 //!
-//! Its `wasi:cli/run` follows its kernel's declarations ([`system::reconcile`]). For each
-//! declaration that becomes the newest, it switches the Mac with [`host::switch`] on the
-//! platform `Darwin`. It observes the system the Mac is running and the activation's launchd
-//! job, performs the step returned by `switch::next` through `proc`, and observes again, until
-//! no step remains. It first puts what the declaration installs on the Mac (its system and
-//! each app) in its store ([`system::fetch`]): a copy from the builder, or where the builder is of
-//! another platform, its own build of its system. The activation runs as the launchd
-//! job `LABEL`, which the host's module loads, so it survives a reload of the kernel's own job.
-//! `launchctl kickstart` starts the job and `launchctl print` observes it; the reason for a failed
-//! run is the last lines of the output the job writes. A step that fails permanently fails the
-//! switch, which is published with the last output of the program. A copy that fails is
-//! attempted again after a backoff, with the switch still `Fetching`; a build that failed ends the
-//! switch.
-//!
-//! Each round first places the Mac's sealed files, a guest's credential among them, and their
-//! token files are kept fresh beside the rounds ([`system::secrets`]).
+//! It is a [`Maker`] with one place, its own host, and the things that it shares with `nixos`
+//! ([`system::host`]). It plans how the Mac switches from what the Mac runs ([`switch`]). Beside the
+//! maker, it keeps the Mac's tokens fresh ([`refreshing`]).
 
 mod switch;
 
-use bindings::exports::wasi::cli::run;
-use locket::Command;
-use locket::Process;
-use locket::schema::nix::{Stage, StorePath};
-use system::Result;
-use system::host::{self, Acted, Links, Platform, Step, Unit, taken};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::pin::pin;
+use std::time::Duration;
 
-use crate::switch::{Act, LABEL, Observed};
+use bindings::exports::wasi::cli::run;
+use futures::future::{Either, select};
+use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
+use locket::schema::setting::HOST;
+use locket::schema::{Name, Report, Transient as _};
+use locket::{Command, Declared, Process, setting, sleep};
+use maker::{Change, Maker, Permit, Things};
+use system::files::refreshing;
+use system::host::{self, State, Step, Unit, Wanted};
+use system::{Error, Need, Result};
+
+use crate::switch::{Act, LABEL};
 
 /// The launchd control program.
-pub(crate) const LAUNCHCTL: &str = "launchctl";
+const LAUNCHCTL: &str = "launchctl";
 
 /// The file in [`LOGS`](system::log::LOGS) to which the activation's job writes its standard
 /// output and error.
-pub(crate) const ACTIVATION: &str = "activate.log";
+const ACTIVATION: &str = "activate.log";
+
+/// The wait between two looks at the job while it is changing the Mac.
+const POLL: Duration = Duration::from_secs(5);
 
 /// The component: it exports `wasi:cli/run`.
 struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        host::run("nix-darwin", || Ok(Darwin)).await;
+        let Err(error) = running().await;
+        eprintln!("nix-darwin stopped: {}", Report::new(&error));
         Err(())
     }
 }
 
-/// The nix-darwin platform used by a round to switch a Mac.
-#[derive(Debug)]
-struct Darwin;
+/// Runs the maker, with what runs beside it.
+async fn running() -> locket::Result<Infallible> {
+    let host: Name = setting(HOST)?;
+    let making = pin!(maker::run(Darwin { host: host.clone() }));
+    match select(making, pin!(refreshing(&host))).await {
+        Either::Left((stopped, _)) => stopped,
+        Either::Right((never, _)) => match never {},
+    }
+}
 
-impl Platform for Darwin {
-    type Observed = Observed;
-    type Act = Act;
+/// The maker of a Mac.
+struct Darwin {
+    /// The Mac.
+    host: Name,
+}
 
-    async fn observe(
-        &mut self,
-        _: u64,
-        _: &StorePath,
-        links: Links,
-        fetched: bool,
-    ) -> Result<Observed> {
-        Ok(Observed {
-            current: links.current,
-            fetched,
-            job: job().await?,
-        })
+impl Maker for Darwin {
+    const NAME: Name = NIX_DARWIN;
+
+    // The database may run on a guest of this Mac, or be what a switch repairs.
+    const WAITS: bool = false;
+
+    type Wanted = Wanted;
+    type State = State<Systems>;
+    type Step = Step<Act>;
+
+    async fn wanted(
+        &self,
+        declared: &Declared,
+    ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
+        let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host).await?;
+        Ok([(self.host.to_string(), wanted)].into())
     }
 
-    fn next(system: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
-        switch::next(system, stage, observed)
+    async fn find(
+        &self,
+        _: &str,
+        wanted: &Wanted,
+    ) -> locket::schema::Result<Things<State<Systems>>> {
+        job().await?;
+        let own = [(SYSTEM, host::systems().await?)];
+        Ok(host::find(&NIX_DARWIN, wanted, own).await?)
     }
 
-    /// Performs `act`. Once the activation's job has started, the switch is published at
-    /// `Switching`, so that the job's last run is the switch's from then on.
-    async fn act(&mut self, _: u64, act: Act) -> Result<Acted> {
-        match act {
-            Act::Activate(system) => Ok(match taken(activate(&system).await)? {
-                Acted::Observe => Acted::Publish(Stage::Switching),
-                acted => acted,
-            }),
+    /// Returns the files, the apps, and then the switch, so that a system starts with what it needs.
+    fn plan(wanted: &Wanted, found: &Things<State<Systems>>) -> Vec<Change<Step<Act>>> {
+        let mut changes = host::files(wanted, found);
+        changes.extend(host::apps(wanted, found));
+        let system = found.get(SYSTEM).map(|found| &found.state);
+        let (Some(need), Some(State::Own(systems))) = (&wanted.system, system) else {
+            return changes;
+        };
+        if let Some(act) = switch::next(need, systems) {
+            let begins = matches!(act, Act::Activate(_));
+            let fetch = begins.then(|| Step::Fetch(need.clone()));
+            let steps = fetch.into_iter().chain([Step::Own(act)]).collect();
+            let change = Change::to(SYSTEM, &Systems::of(&need.system.path), steps);
+            changes.push(if begins {
+                host::unless_refused(change, need, systems)
+            } else {
+                change
+            });
         }
+        changes
     }
+
+    async fn make(&self, _: &str, step: &Step<Act>, _: &Permit) -> locket::schema::Result<()> {
+        match host::make(&NIX_DARWIN, step).await? {
+            None => {}
+            Some(Act::Activate(need)) => activate(need).await?,
+            Some(Act::End) => host::end().await?,
+            Some(Act::Fail(runs)) => {
+                let why = job().await?;
+                let why = why.map_or_else(|| Error::Runs(runs.clone()), Error::Activation);
+                return Err(give_up(&why).await.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Sets the profile to the system that `need` names, starts the activation's job, and waits until the
+/// job has ended.
+///
+/// # Errors
+///
+/// Returns [`Error::GivenUp`] with the job's last lines if the job failed, or with the system that the
+/// Mac runs after it if that is another, and the errors of the programs that may pass.
+async fn activate(need: &Need) -> Result<()> {
+    let target = &need.system.path;
+    host::begin(need).await?;
+    let activated = async {
+        Process::output(host::set_profile(target)).await?;
+        Process::output(kickstart()).await?;
+        if let Some(why) = job().await? {
+            return Err(Error::Activation(why));
+        }
+        let runs = host::systems().await?.runs;
+        if runs == *target {
+            Ok(())
+        } else {
+            Err(Error::Runs(runs))
+        }
+    };
+    match activated.await {
+        Ok(()) => host::end().await,
+        Err(error) if error.is_transient() => Err(error),
+        Err(error) => Err(give_up(&error).await),
+    }
+}
+
+/// Ends the trial of a system that the Mac gives up for `why`, and returns the error that says so.
+async fn give_up(why: &Error) -> Error {
+    host::give_up(Report::new(why).to_string()).await
 }
 
 /// Returns the service target of the activation's job in launchd's system domain.
@@ -90,29 +169,21 @@ fn service() -> String {
 }
 
 /// Returns the command that starts the activation's job if it is not running.
-pub(crate) fn kickstart() -> Command {
+fn kickstart() -> Command {
     Command::new(LAUNCHCTL, ["kickstart".to_owned(), service()])
 }
 
-/// Returns the command that describes the activation's job.
-pub(crate) fn print() -> Command {
-    Command::new(LAUNCHCTL, ["print".to_owned(), service()])
-}
-
-/// Sets the profile to `target`, and starts the activation's job.
-async fn activate(target: &StorePath) -> Result<()> {
-    Process::output(host::set_profile(target)).await?;
-    Process::output(kickstart()).await?;
-    Ok(())
-}
-
-/// Returns the state of the activation's job. A failed job carries the last lines of its output,
-/// if it wrote any.
-async fn job() -> Result<Unit> {
-    let printed = Process::output(print()).await?;
-    switch::job(&String::from_utf8_lossy(&printed))
-        .logged(ACTIVATION)
-        .await
+/// Waits until the activation's job is not running, and returns why its last run failed, if it did:
+/// the last lines of its output, or its exit status where it wrote none.
+async fn job() -> Result<Option<String>> {
+    loop {
+        let print = Command::new(LAUNCHCTL, ["print".to_owned(), service()]);
+        let printed = Process::output(print).await?;
+        match switch::job(&String::from_utf8_lossy(&printed)) {
+            Unit::Active => sleep(POLL).await,
+            ended => return ended.failure(ACTIVATION).await,
+        }
+    }
 }
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].

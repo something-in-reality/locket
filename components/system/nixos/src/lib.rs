@@ -1,200 +1,352 @@
-//! `nixos`: switches a NixOS host to the system configured in the declaration, with a rollback
-//! that reverts an unconfirmed switch, and confirms each counted boot of the host.
+//! `nixos`: switches a NixOS host to the system that the declaration configures, reverts a switch
+//! after which no other host answers, and places the host's files and apps.
 //!
-//! Its `wasi:cli/run` follows its kernel's declarations ([`system::reconcile`]). For each
-//! declaration that becomes the newest, it switches the host with [`host::switch`] on the
-//! platform `Nixos`. It observes the host (the systems its links point to, its boot id, the
-//! assessment of its boot and whether the boot is confirmed, the rollback's units, and the
-//! layouts of the running system and the target system), performs the step returned by
-//! `switch::next` through `proc`, and observes again, until no step remains. A step that fails
-//! permanently fails the switch, which is published with the last output of the program, or, for
-//! the activation's unit, the last lines of its file in `/var/log/locket`. A switch
-//! first puts what the declaration installs on the host in its store ([`system::fetch`]): a copy from
-//! the builder, or for a host of another platform, its own build of its system. A copy that fails is
-//! attempted again after a backoff, with the switch still `Fetching`, and a build that failed ends the
-//! switch. A failed confirmation ends the round without publishing anything, so the boot it would have confirmed falls back.
+//! It is a [`Maker`] with one place, its own host. Beside the things that it shares with `nix-darwin`
+//! ([`system::host`]) it has `boot`, the confirmation of the host's boot, and plans how the host
+//! switches from what the host runs ([`switch`]).
 //!
-//! Each round first places the host's sealed files, and their token files are kept fresh beside
-//! the rounds ([`system::secrets`]).
+//! Beside the maker, it keeps the host's tokens fresh ([`refreshing`]) and publishes the failures of
+//! the host's units ([`failures`]).
 //!
-//! Beside the rounds, it publishes the failures of the host's units ([`failures`]).
-//!
-//! Its setting `CONFIRM_TIMEOUT` is the confirm timeout.
+//! Its setting `confirm-timeout` is how long a switch waits for another host's answer.
 
 mod command;
 mod failures;
 mod layout;
 mod switch;
 
+use std::collections::BTreeMap;
+use std::future::pending;
 use std::pin::pin;
+use std::time::Duration;
 
 use bindings::exports::wasi::cli::run;
-use futures::future::select;
-use locket::schema::nix::{STORE, Stage, StorePath, SwitchError};
-use locket::schema::{Report, Transient as _};
-use locket::{Process, setting};
-use system::host::{self, Acted, Links, PROFILE, Platform, Step, taken};
-use system::{Error, Result};
+use futures::future::{Either, select};
+use locket::schema::nix::{NIXOS, STORE, SYSTEM, StorePath, Systems};
+use locket::schema::setting::HOST;
+use locket::schema::{Name, Report, Transient as _};
+use locket::{Declared, Process, setting, sleep};
+use maker::{Change, Maker, Permit, Things};
+use system::files::refreshing;
+use system::host::{self, PROFILE, State, Step, Unit, Wanted};
+use system::{Error, Need, Result};
 
 use crate::command::Checks;
 use crate::layout::Layout;
 use crate::switch::{
-    ACTIVATION, Act, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Observed, REVERT, ROLLBACK, RUN,
-    SWITCH, TIMER,
+    ACTIVATION, Act, Boot, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Host, REVERT, ROLLBACK, RUN,
+    SWITCH, TIMER, TRIED, Undo,
 };
 
-/// The directory of Linux's random number interface.
-const RANDOM: &str = "/proc/sys/kernel/random";
+/// The thing that is the confirmation of the host's boot.
+const BOOT: &str = "boot";
 
-/// The file in [`RANDOM`] that contains the boot id.
-const BOOT_ID: &str = "boot_id";
+/// The wait between two looks at a unit that is changing the host.
+const POLL: Duration = Duration::from_secs(5);
 
 /// The component: it exports `wasi:cli/run`.
 struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        let platform = || {
-            Ok(Nixos {
-                period: setting(CONFIRM_TIMEOUT)?,
-            })
-        };
-        let switching = pin!(host::run("nixos", platform));
-        select(switching, pin!(failures::publishing())).await;
+        let Err(error) = running().await;
+        eprintln!("nixos stopped: {}", Report::new(&error));
         Err(())
     }
 }
 
-/// The NixOS platform used by a round to switch a host, with the rollback's [`ConfirmTimeout`].
+/// Runs the maker, with what runs beside it.
+async fn running() -> locket::Result<std::convert::Infallible> {
+    let nixos = Nixos {
+        host: setting(HOST)?,
+        period: setting(CONFIRM_TIMEOUT)?,
+    };
+    let host = nixos.host.clone();
+    let making = pin!(maker::run(nixos));
+    let (tokens, failures) = (pin!(refreshing(&host)), pin!(failures::publishing()));
+    match select(making, select(tokens, failures)).await {
+        Either::Left((stopped, _)) => stopped,
+        Either::Right((Either::Left((never, _)) | Either::Right((never, _)), _)) => match never {},
+    }
+}
+
+/// The maker of a NixOS host.
 struct Nixos {
-    /// How long a switch waits for its confirmation before it reverts.
+    /// The host.
+    host: Name,
+    /// How long a switch waits for another host's answer before it reverts.
     period: ConfirmTimeout,
 }
 
-impl Platform for Nixos {
-    type Observed = Observed;
-    type Act = Act;
+/// What is found of a thing of a NixOS host's own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Own {
+    /// The system.
+    System(Host),
+    /// The boot.
+    Boot(Boot),
+}
 
-    async fn observe(
-        &mut self,
-        _: u64,
-        system: &StorePath,
-        links: Links,
-        fetched: bool,
-    ) -> Result<Observed> {
-        observe(system, links, fetched).await
+impl Maker for Nixos {
+    const NAME: Name = NIXOS;
+
+    // The database may run on this host, or be what a switch repairs.
+    const WAITS: bool = false;
+
+    type Wanted = Wanted;
+    type State = State<Own>;
+    type Step = Step<Act>;
+
+    async fn wanted(
+        &self,
+        declared: &Declared,
+    ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
+        let wanted = Wanted::of(declared, &NIXOS, &self.host).await?;
+        Ok([(self.host.to_string(), wanted)].into())
     }
 
-    fn next(system: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
-        switch::next(system, stage, observed)
+    async fn find(&self, _: &str, wanted: &Wanted) -> locket::schema::Result<Things<State<Own>>> {
+        let own = [
+            (SYSTEM, Own::System(settled().await?)),
+            (BOOT, Own::Boot(boot().await?)),
+        ];
+        Ok(host::find(&NIXOS, wanted, own).await?)
     }
 
-    async fn act(&mut self, _: u64, act: Act) -> Result<Acted> {
+    /// Returns the files, the confirmation of the boot, the apps, and then the switch, so that a
+    /// system starts with what it needs. What continues a trial comes before the apps, as its timer
+    /// runs, and not before the boot is confirmed.
+    fn plan(wanted: &Wanted, found: &Things<State<Own>>) -> Vec<Change<Step<Act>>> {
+        let own = |name: &str| match &found.get(name)?.state {
+            State::Own(own) => Some(own),
+            _ => None,
+        };
+        let mut changes = host::files(wanted, found);
+        let apps = host::apps(wanted, found);
+        if let Some(Own::Boot(Boot { confirmed: false })) = own(BOOT) {
+            let confirmed = Boot { confirmed: true };
+            let confirm = [Act::Reach, Act::Confirm].map(Step::Own).into();
+            changes.push(Change::to(BOOT, &confirmed, confirm));
+            changes.extend(apps);
+            return changes;
+        }
+        let (Some(need), Some(Own::System(found))) = (&wanted.system, own(SYSTEM)) else {
+            changes.extend(apps);
+            return changes;
+        };
+        let acts = switch::steps(need, found);
+        let begins = acts.iter().any(|act| matches!(act, Act::Try(_)));
+        let fetch = begins.then(|| Step::Fetch(need.clone()));
+        let acts = acts.into_iter().map(Step::Own);
+        let steps: Vec<_> = fetch.into_iter().chain(acts).collect();
+        let to = Systems::of(&need.system.path);
+        let switch = (!steps.is_empty()).then(|| Change::to(SYSTEM, &to, steps));
+        if begins {
+            changes.extend(apps);
+            let switch = switch.map(|switch| host::unless_refused(switch, need, &found.systems));
+            changes.extend(switch);
+        } else {
+            changes.extend(switch);
+            changes.extend(apps);
+        }
+        changes
+    }
+
+    async fn make(&self, _: &str, step: &Step<Act>, _: &Permit) -> locket::schema::Result<()> {
+        let Some(act) = host::make(&NIXOS, step).await? else {
+            return Ok(());
+        };
+        Ok(self.act(act).await?)
+    }
+}
+
+impl Nixos {
+    /// Performs `act`. A trial that fails for good is undone, and given up.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of the programs and files, and [`Error::GivenUp`] for a trial given up.
+    async fn act(&self, act: &Act) -> Result<()> {
         match act {
-            Act::Commit { system, previous } => {
-                let committed = commit(&system, Checks::Run).await;
-                let outcome = undone(committed, &previous, true).await?;
-                Ok(Acted::Publish(Stage::Done(outcome)))
-            }
-            Act::Boot { system, previous } => {
-                match undone(boot(&system).await, &previous, false).await? {
-                    Ok(()) => Ok(Acted::Rebooting),
-                    failed => Ok(Acted::Publish(Stage::Done(failed))),
+            Act::Reach => {
+                let answered = pin!(locket::answered());
+                match select(answered, pin!(sleep(self.period.0))).await {
+                    Either::Left((answered, _)) => Ok(answered?),
+                    Either::Right(_) => Err(transient("no other host of the locket answers")),
                 }
             }
-            Act::Confirm => {
-                locket::filesystem::write(RUN, CONFIRMED, &[]).await?;
-                Ok(Acted::Observe)
+            Act::Confirm => Ok(locket::filesystem::write(RUN, CONFIRMED, &[]).await?),
+            Act::Stop => {
+                // A timer that has elapsed is not loaded, and the host is reverting.
+                let stopped = Process::output(command::stop()).await;
+                stopped.map_err(transient)?;
+                Ok(())
             }
-            Act::Restore { current } => taken(commit(&current, Checks::Skip).await),
-            Act::Reset(units) => taken(Process::output(command::reset(&units)).await),
-            Act::Try => taken(Process::output(command::trial(self.period)).await),
-            Act::Activate(system) => {
-                let activate = command::activate(SWITCH, system.as_str(), Checks::Run);
-                taken(Process::output(activate).await)
+            Act::Reset(units) => ran(command::reset(units)).await,
+            Act::Restore(runs) => install(runs, Checks::Skip).await,
+            Act::Try(need) if reboots(&need.system.path).await? => {
+                begin(need).await?;
+                reboot(&need.system.path).await
             }
-            Act::Revert => taken(revert().await),
-            Act::Stop => taken(Process::output(command::stop()).await),
+            Act::Try(need) => {
+                ran(command::trial(self.period)).await?;
+                begin(need).await?;
+                activate(&need.system.path).await
+            }
+            Act::Activate(target) => activate(target).await,
+            Act::Reboot(target) => reboot(target).await,
+            Act::Commit(target) => {
+                let previous = host::systems().await?.boots;
+                let committed = install(target, Checks::Run).await;
+                undone(committed, Undo::Activate(previous)).await?;
+                host::end().await
+            }
+            Act::End => host::end().await,
+            Act::GiveUp(why, undo) => give_up(why, undo).await,
         }
     }
 }
 
-/// Reverts immediately: starts the rollback's service, then stops its timer.
-async fn revert() -> Result<()> {
-    for command in command::revert() {
-        Process::output(command).await?;
+/// Returns `why` as an error that may pass.
+fn transient(why: impl std::fmt::Display) -> Error {
+    locket::schema::Error::Retry(why.to_string()).into()
+}
+
+/// Runs `command` until it exits.
+async fn ran(command: locket::Command) -> Result<()> {
+    Process::output(command).await?;
+    Ok(())
+}
+
+/// Sets the profile to `system`, and installs its boot entry with `checks`.
+async fn install(system: &StorePath, checks: Checks) -> Result<()> {
+    ran(host::set_profile(system)).await?;
+    ran(command::boot(system, checks)).await
+}
+
+/// Begins the trial of the system that `need` names, in this boot.
+async fn begin(need: &Need) -> Result<()> {
+    locket::filesystem::write(RUN, TRIED, &[]).await?;
+    host::begin(need).await
+}
+
+/// Activates `target` under the rollback, whose timer is set, and waits until the activation has
+/// ended.
+async fn activate(target: &StorePath) -> Result<()> {
+    let activated = async {
+        ran(command::activate(SWITCH, target.as_str(), Checks::Run)).await?;
+        let Host {
+            systems,
+            activation,
+            ..
+        } = settled().await?;
+        match activation {
+            Some(why) => Err(Error::Activation(why)),
+            None if systems.runs != *target => Err(Error::Runs(systems.runs)),
+            None => Ok(()),
+        }
+    };
+    undone(activated.await, Undo::Revert).await
+}
+
+/// Reboots into `target`, and waits for the reboot to end the component.
+async fn reboot(target: &StorePath) -> Result<()> {
+    let runs = host::systems().await?.runs;
+    let rebooting = async {
+        install(target, Checks::Run).await?;
+        ran(command::reboot()).await
+    };
+    undone(rebooting.await, Undo::Install(runs)).await?;
+    pending().await
+}
+
+/// Returns `made`, the result of a step of a trial. If the step failed for good, gives the trial up
+/// with `undo`.
+async fn undone(made: Result<()>, undo: Undo) -> Result<()> {
+    match made {
+        Err(error) if !error.is_transient() => {
+            give_up(&Report::new(&error).to_string(), &undo).await
+        }
+        made => made,
     }
-    Ok(())
 }
 
-/// Sets the profile to `target` and installs its boot entry, with `checks`.
-async fn commit(target: &StorePath, checks: Checks) -> Result<()> {
-    Process::output(host::set_profile(target)).await?;
-    Process::output(command::boot(target, checks)).await?;
-    Ok(())
-}
-
-/// Sets the profile to `target`, installs its boot entry, and reboots the host.
-async fn boot(target: &StorePath) -> Result<()> {
-    commit(target, Checks::Run).await?;
-    Process::output(command::reboot()).await?;
-    Ok(())
-}
-
-/// Returns the outcome of a commit or boot whose result is `ended`. If it failed permanently,
-/// sets the profile back to `previous`, installs its boot entry, and, if `activate` is true,
-/// activates it, skipping `previous`'s checks each time. The outcome is then the reason the commit
-/// or boot failed, or the reason the restore failed if it did.
+/// Undoes the trial with `undo`, and ends it.
 ///
 /// # Errors
 ///
-/// Returns the error of `ended` if it is transient.
-async fn undone(
-    ended: Result<()>,
-    previous: &StorePath,
-    activate: bool,
-) -> Result<Result<(), SwitchError>> {
-    let error = match ended {
-        Ok(()) => return Ok(Ok(())),
-        Err(error) if error.is_transient() => return Err(error),
-        Err(error) => error,
-    };
-    let restored = async {
-        commit(previous, Checks::Skip).await?;
-        if activate {
-            Process::output(command::activate(ROLLBACK, PROFILE, Checks::Skip)).await?;
+/// Returns [`Error::GivenUp`] with `why`, and why the trial could not be undone if it could not. A
+/// failure that may pass leaves the trial, to be given up again.
+async fn give_up(why: &str, undo: &Undo) -> Result<()> {
+    let undone = async {
+        match undo {
+            Undo::Nothing => return Ok(()),
+            Undo::Install(system) => return install(system, Checks::Skip).await,
+            Undo::Revert => {
+                // Either fails if the timer elapses first. Whether the host reverted is found below.
+                for command in command::revert() {
+                    if let Err(error) = ran(command).await {
+                        eprintln!("reverting: {}", Report::new(&error));
+                    }
+                }
+            }
+            Undo::Activate(system) => {
+                install(system, Checks::Skip).await?;
+                ran(command::activate(ROLLBACK, PROFILE, Checks::Skip)).await?;
+            }
         }
-        Ok::<_, Error>(())
+        let found = settled().await?;
+        match found.revert {
+            Some(why) => Err(Error::Activation(why)),
+            None if found.systems.runs != found.systems.boots => {
+                Err(Error::Runs(found.systems.runs))
+            }
+            None => Ok(()),
+        }
     };
-    Ok(Err(match restored.await {
-        Ok(()) => SwitchError::from(error),
-        Err(unrestored) => SwitchError::Revert {
-            result: Report::new(&unrestored).to_string(),
-        },
-    }))
+    let why = match undone.await {
+        Ok(()) => why.to_owned(),
+        Err(error) if error.is_transient() => return Err(error),
+        Err(error) => format!("{why}; revert failed: {}", Report::new(&error)),
+    };
+    Err(host::give_up(why).await)
 }
 
-/// Observes the host: the systems its `links` point to, its boot and whether the boot is
-/// confirmed, the rollback's units, and whether switching to `target` requires a reboot.
-/// `fetched` is whether this round fetched everything the host needs.
-async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Observed> {
-    let Links { current, profile } = links;
-    let shown = Process::output(command::show()).await?;
-    let mut units = switch::units(&String::from_utf8_lossy(&shown));
-    let mut unit = |name: &str| units.remove(name).unwrap_or_default();
-    let (timer, revert, activation) = (unit(TIMER), unit(REVERT), unit(ACTIVATION));
+/// Returns what is found of the host's systems, once no unit is changing them.
+async fn settled() -> Result<Host> {
+    let (timer, revert, activation) = loop {
+        let shown = Process::output(command::show()).await?;
+        let mut units = switch::units(&String::from_utf8_lossy(&shown));
+        let mut unit = |name: &str| units.remove(name).unwrap_or_default();
+        let (timer, revert, activation) = (unit(TIMER), unit(REVERT), unit(ACTIVATION));
+        if ![&revert, &activation].contains(&&Unit::Active) {
+            break (timer, revert, activation);
+        }
+        sleep(POLL).await;
+    };
+    let systems = host::systems().await?;
+    let tried = locket::filesystem::read(RUN, TRIED).await?.is_some();
+    Ok(Host {
+        rebooted: systems.tries.is_some() && !tried,
+        systems,
+        reverts: timer == Unit::Active,
+        activation: activation.failure(&command::log(SWITCH)).await?,
+        // The timer's service writes no file.
+        revert: match revert {
+            Unit::Failed(why) => Some(why),
+            Unit::Inactive | Unit::Active => None,
+        },
+    })
+}
+
+/// Returns whether the host's boot is confirmed, or needs no confirmation.
+async fn boot() -> Result<Boot> {
     let assessment = Process::output(command::assessment()).await?;
-    Ok(Observed {
-        current,
-        profile,
-        boot_id: boot_id().await?,
-        fetched,
-        reboots: reboots(target).await?,
-        timer,
-        revert,
-        activation: activation.logged(&command::log(SWITCH)).await?,
-        boot: String::from_utf8_lossy(&assessment).parse()?,
-        confirmed: locket::filesystem::read(RUN, CONFIRMED).await?.is_some(),
+    let counted = switch::counted(&String::from_utf8_lossy(&assessment))?;
+    let written = locket::filesystem::read(RUN, CONFIRMED).await?.is_some();
+    Ok(Boot {
+        confirmed: !counted || written,
     })
 }
 
@@ -225,21 +377,6 @@ async fn reboots(target: &StorePath) -> Result<bool> {
             value: files.into_owned(),
         }),
     }
-}
-
-/// Returns the id of the host's current boot.
-///
-/// # Errors
-///
-/// Returns [`Error::Invalid`] if the kernel does not provide one.
-async fn boot_id() -> Result<String> {
-    let read = locket::filesystem::read(RANDOM, BOOT_ID).await?;
-    let read = read.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned());
-    read.filter(|boot_id| !boot_id.is_empty())
-        .ok_or_else(|| Error::Invalid {
-            what: "boot id",
-            value: format!("{RANDOM}/{BOOT_ID}"),
-        })
 }
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].

@@ -101,12 +101,12 @@ makes a host, and it recovers a host.
 ## Files and builds
 
 A file in the database is kept as long as its event. A build is not one. The declaration already names
-each build and the event says it is ready, so a host copies it from the builder: nix's own protocol,
+each build and the event says that the builder keeps it, so a host copies it from the builder: nix's own protocol,
 read only, carried by a call to `builder`. The builder keeps what the newest declaration names. A host
 that was away asks only for the newest.
 
 The builder builds each app and the system of each host of its own platform. A host of another
-platform, as a Mac is, builds its own system and publishes the same event. Whoever deploys copies the
+platform, as a Mac is, builds its own system. Whoever deploys copies the
 derivations to the builder, over the same protocol with the sides exchanged, and such a host copies
 its own from there.
 
@@ -158,6 +158,17 @@ The types of record are `A`, `AAAA`, `CNAME`, `MX` and `TXT`.
 The same loop runs on the log alone. Where the kernel sets the setting `rehearsal`, a maker finds what
 the log says was last found, makes nothing, and publishes what it would make. The log says nothing of a
 place that no maker has looked at yet.
+
+## A switch is kept once another host answers
+
+A host that switched, or that booted a new system, keeps it once any other host of the locket has
+answered it, or at once in a locket of one host. `answered` of `locket:kernel/host` says so. Where none
+answers in time, a switch reverts, and a counted boot falls back. The database decides nothing here: a
+host switches while the database's host is away, and publishes what happened once it is back. So a deploy
+can repair the database's host.
+
+The builder and what switches a host publish what they do without waiting for it to be stored. What a
+host gave up is kept on the host too, so it does not try the same system again after a restart.
 
 ## A diff is a test
 

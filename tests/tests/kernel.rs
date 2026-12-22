@@ -13,8 +13,9 @@ use manifest::Locket;
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Ended, State, Status};
 use schema::native::KERNEL;
-use schema::nix::{Serve, Stage, Switch};
+use schema::nix::Serve;
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
+use schema::thing::Thing;
 use schema::{Caller, Event as _, Name, Placement, Site};
 use tests::guests::probe::Print;
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
@@ -689,11 +690,10 @@ fn a_component_restarted_refolds_and_acts_on_the_newest_declaration() {
             serials.push(sim.declaration().serial);
         }
         sim.host(&store).start().await;
-        let switch = sim.ended::<Switch>(&store, serials[1]).await;
-        assert_eq!(switch.stage, Stage::Done(Ok(())));
-        let records = sim.records(&Switch::TOPIC).await.into_iter();
-        let switches = records.filter_map(|record| record.decode::<Switch>().ok()?.value);
-        let first = switches.filter(|switch| switch.host == store && switch.serial == serials[0]);
+        assert_matches!(sim.switched(&store, serials[1]).await, Ok(_));
+        let records = sim.records(&Thing::TOPIC).await.into_iter();
+        let things = records.filter_map(|record| record.decode::<Thing>().ok()?.value);
+        let first = things.filter(|thing| thing.key.host == store && thing.serial == serials[0]);
         assert_eq!(first.count(), 0);
     });
 }

@@ -10,8 +10,9 @@
 
 use locket::Command;
 use locket::schema::nix::StorePath;
-use system::host::{CURRENT, PROFILE, READLINK};
+use system::host::{CURRENT, PROFILE};
 use system::log::LOGS;
+use system::store::READLINK;
 
 use crate::layout::{BOOTSPEC, FSTAB};
 use crate::switch::{ACTIVATION, ConfirmTimeout, REVERT, ROLLBACK, TIMER};

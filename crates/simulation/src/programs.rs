@@ -111,8 +111,11 @@ impl Proc for Programs {
                         serve::serve(nix, &machine, input, &mut output).await?
                     }
                     (program, words) => {
+                        // Only a program that is told to reads its input, which may never end.
                         let mut read = Vec::new();
-                        input.read_to_end(&mut read).await?;
+                        if words.contains(&"/dev/stdin") {
+                            input.read_to_end(&mut read).await?;
+                        }
                         run(&hosts, (&machine, &root), (program, words), read).await?
                     }
                 };
@@ -144,8 +147,8 @@ impl Proc for Programs {
     }
 }
 
-/// Runs `program` with `words` on `machine`, whose store's files are under `root`, once it has read
-/// `stdin`.
+/// Runs `program` with `words` on `machine`, whose store's files are under `root`, with `stdin` as its
+/// input. An invocation that is not modelled fails at once and names its arguments.
 ///
 /// # Errors
 ///

@@ -14,7 +14,7 @@
 //!
 //! A test sends requests as a caller ([`Sim::operator`], [`Sim::component`], [`Sim::user`],
 //! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the database
-//! ([`Sim::records`], [`Sim::table`], [`Sim::ended`]).
+//! ([`Sim::records`], [`Sim::table`], [`Sim::switched`]).
 //!
 //! A workload ([`Workload`]) draws from the seed the changes a person makes to the canonical
 //! locket, for a test to deploy one by one under the schedule of faults ([`Faults`]).
@@ -63,7 +63,8 @@ use schema::certificate::Certificate;
 use schema::database::{Pages, Record, Start, Topic};
 use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, State, Status};
-use schema::nix::{Attempt, Build, Switch};
+use schema::nix::{NIX_DARWIN, NIXOS, SYSTEM, Systems};
+use schema::thing::{At, Key, Stage, Thing};
 use schema::{Caller, Event, Hostname, Name, Placement, Site, TopicName, UserName};
 use schema::{Request, native};
 use simulation::acme::{Directory, First};
@@ -859,28 +860,6 @@ impl User {
 /// The bytes that the socket of a host's kernel keeps in each direction.
 const SOCKET: usize = 64 << 10;
 
-/// An event that records an attempt at finite work required by a declaration.
-pub trait Attempted: Event {
-    /// Returns the event as an attempt at its serial.
-    fn attempt(&self) -> Attempt;
-}
-
-impl Attempted for Switch {
-    fn attempt(&self) -> Attempt {
-        Switch::attempt(self)
-    }
-}
-
-impl Attempted for Build {
-    fn attempt(&self) -> Attempt {
-        // A build is published once it has ended.
-        Attempt {
-            serial: self.serial,
-            ended: true,
-        }
-    }
-}
-
 impl Sim {
     /// Starts the locket `locket`, as [`Builder::start`] does.
     pub async fn new(locket: Locket) -> Sim {
@@ -929,10 +908,6 @@ impl Sim {
     /// Checks each [`Invariant`]. The rules read from the database are checked only if the
     /// operator reads its topics within [`READ`], as it does unless the test left the database's
     /// host stopped or cut off.
-    /// [`Invariant::ActivatedOnce`] attributes each activation by the time of the switch events,
-    /// read on the clock of the database's host, so it is checked where each host that a declaration
-    /// seen applied puts the database on has the same skew: always unless the hosts' clocks are
-    /// skewed, and otherwise where the database did not move.
     ///
     /// # Panics
     ///
@@ -944,30 +919,8 @@ impl Sim {
         let release = simulation::components(self.hosts.release());
         let release = release.expect("the release is read");
         breaches.extend(invariants::panicked(self.hosts.lines(), &release));
-        let read = async {
-            let switches = self.read(&Switch::TOPIC).await?;
-            let certificates = self.read(&Certificate::TOPIC).await?;
-            Some((switches, certificates))
-        };
-        match read.await {
-            Some((switches, certificates)) => {
-                let activations = self.hosts.activations();
-                let databases = invariants::databases(&applied).into_iter();
-                let skews: BTreeSet<i64> = databases.map(|host| self.hosts.skew(&host)).collect();
-                match Vec::from_iter(skews).as_slice() {
-                    skews @ ([] | [_]) => {
-                        let skew = skews.first().copied().unwrap_or_default();
-                        let twice = invariants::activated_twice(&switches, &activations, skew);
-                        breaches.extend(twice);
-                    }
-                    _ => eprintln!(
-                        "note: the database moved to a host whose clock is skewed otherwise, so \
-                         `{:?}`, which compares its times with the simulation's, is not checked",
-                        Invariant::ActivatedOnce
-                    ),
-                }
-                breaches.extend(invariants::authors(&certificates));
-            }
+        match self.read(&Certificate::TOPIC).await {
+            Some(certificates) => breaches.extend(invariants::authors(&certificates)),
             None => eprintln!(
                 "note: the database does not answer, so only `{:?}` and `{:?}` are checked",
                 Invariant::SerialsRise,
@@ -1538,21 +1491,41 @@ impl Sim {
         );
     }
 
-    /// Returns the newest event for `key` once it records an ended attempt at `serial`, such as a
-    /// host's switch, a derivation's build, or a hostname's order.
+    /// Returns what `host` runs once its `nixos` or `nix-darwin` has done all that the declaration of
+    /// `serial` says.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the component refused the host's system.
     ///
     /// # Panics
     ///
     /// Panics with the simulation's state if [`WAIT`] passes first.
-    pub async fn ended<E>(&self, key: &E::Key, serial: u64) -> E
-    where
-        E: Attempted,
-        E::Key: std::str::FromStr + Ord,
-    {
+    pub async fn switched(&self, host: &Name, serial: u64) -> Result<Systems, String> {
+        let key = |maker, thing| Key {
+            host: host.clone(),
+            maker,
+            thing,
+        };
+        let system = At {
+            place: host.to_string(),
+            name: SYSTEM.to_owned(),
+        };
         self.until(async || {
-            let event = self.table::<E>().await.remove(key)?;
-            let attempt = event.attempt();
-            (attempt.serial == serial && attempt.ended).then_some(event)
+            let mut things = self.table::<Thing>().await;
+            let mut makers = [NIXOS, NIX_DARWIN].into_iter();
+            let maker = makers.find(|maker| {
+                let own = things.get(&key(maker.clone(), None));
+                own.is_some_and(|own| {
+                    let ended = matches!(own.stage, Stage::Settled | Stage::Refused(..));
+                    own.serial == serial && ended
+                })
+            })?;
+            let system = things.remove(&key(maker, Some(system.clone())))?;
+            Some(match system.stage {
+                Stage::Refused(_, why) => Err(why),
+                _ => Ok(serde_json::from_str(&system.found?).expect("a host's systems")),
+            })
         })
         .await
     }
