@@ -240,6 +240,7 @@ in
               );
               without = systems.other.config.services.hypervisor.enable;
               module = systems.vm.options ? hypervisor;
+              sshd = systems.vm.config.services.openssh.enable;
             };
           in
           {
@@ -250,6 +251,7 @@ in
                 found = true;
                 without = false;
                 module = true;
+                sshd = false;
               };
             inherit got;
           };
