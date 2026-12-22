@@ -13,7 +13,14 @@ use crate::fixture::Fixture;
 
 /// Each interface that a component on a host calls, as `<caller> <target> <interface>`, with the
 /// topic for an interface of the database.
-const CALLS: [&str; 42] = [
+const CALLS: [&str; 44] = [
+    "builder builder locket:nix/peer@4.1.0",
+    "builder database locket:database/read@3.0.0 locket.build.v3",
+    "builder database locket:database/write@3.0.0 locket.build.v3",
+    "builder kernel locket:kernel/host@3.0.0",
+    "builder kernel locket:kernel/programs@3.0.0",
+    "builder kernel locket:key/derive@1.0.0",
+    "builder kernel wasi:filesystem/preopens@0.3.2",
     "database database locket:database/peer@3.0.0",
     "edge database locket:database/read@3.0.0 locket.certificate.v4",
     "edge database locket:database/write@3.0.0 locket.certificate.v4",
@@ -30,13 +37,7 @@ const CALLS: [&str; 42] = [
     "kernel database locket:database/write@3.0.0 locket.diagnostic.v3",
     "kernel database locket:database/write@3.0.0 locket.status.v5",
     "kernel site wasi:http/handler@0.3.2",
-    "nix database locket:database/read@3.0.0 locket.build.v3",
-    "nix database locket:database/write@3.0.0 locket.build.v3",
-    "nix kernel locket:kernel/host@3.0.0",
-    "nix kernel locket:kernel/programs@3.0.0",
-    "nix kernel locket:key/derive@1.0.0",
-    "nix kernel wasi:filesystem/preopens@0.3.2",
-    "nix nix locket:nix/peer@4.1.0",
+    "nix-darwin builder locket:nix/cache@4.1.0",
     "nix-darwin database locket:database/read@3.0.0 locket.switch.v4",
     "nix-darwin database locket:database/write@3.0.0 locket.switch.v4",
     "nix-darwin kernel locket:kernel/host@3.0.0",
@@ -44,7 +45,7 @@ const CALLS: [&str; 42] = [
     "nix-darwin kernel locket:key/open@1.0.0",
     "nix-darwin kernel locket:key/token@1.0.0",
     "nix-darwin kernel wasi:filesystem/preopens@0.3.2",
-    "nix-darwin nix locket:nix/cache@4.1.0",
+    "nixos builder locket:nix/cache@4.1.0",
     "nixos database locket:database/read@3.0.0 locket.failure.v1",
     "nixos database locket:database/read@3.0.0 locket.switch.v4",
     "nixos database locket:database/write@3.0.0 locket.failure.v1",
@@ -54,7 +55,6 @@ const CALLS: [&str; 42] = [
     "nixos kernel locket:key/open@1.0.0",
     "nixos kernel locket:key/token@1.0.0",
     "nixos kernel wasi:filesystem/preopens@0.3.2",
-    "nixos nix locket:nix/cache@4.1.0",
     "shell kernel locket:kernel/programs@3.0.0",
     "shell kernel locket:key/derive@1.0.0",
     "shell kernel wasi:filesystem/preopens@0.3.2",

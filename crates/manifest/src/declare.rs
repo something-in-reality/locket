@@ -1520,7 +1520,10 @@ mod tests {
             (CLOUDFLARE, (vec![], true)),
             (EDGE, (vec![ARM, EXETER, MAC], true)),
             (GOOGLE_CLOUD, (vec![], true)),
-            (Name::from_static("nix"), (vec![ARM, EXETER, MAC], false)),
+            (
+                Name::from_static("builder"),
+                (vec![ARM, EXETER, MAC], false),
+            ),
             (Name::from_static("nix-darwin"), (vec![MAC], false)),
             (NIXOS, (vec![ARM, EXETER], false)),
             (Name::from_static("shell"), (vec![ARM, EXETER, MAC], false)),

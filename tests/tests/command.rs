@@ -405,19 +405,19 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
         let shown = sim.run(diff()).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
-            warning: `nix` reaches its hosts' programs or files: it can do anything its hosts can
+            warning: `builder` reaches its hosts' programs or files: it can do anything its hosts can
             warning: `nix-darwin` reaches its hosts' programs or files: it can do anything its hosts can
             warning: `nixos` reaches its hosts' programs or files: it can do anything its hosts can
             warning: `shell` reaches its hosts' programs or files: it can do anything its hosts can
             + host cloud: aarch64-linux on google-cloud acme {"machine-type":"c4a-standard-1","zone":"australia-southeast1-b"}
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
+            + component builder: on guest, laptop
             + component cloudflare: at the operator's site
             + component database: on cloud, guest, laptop and at the operator's site
             + component edge: on cloud, guest, laptop and at the operator's site
             + component google-cloud: at the operator's site
             + component kernel: on cloud, guest, laptop and at the operator's site
-            + component nix: on guest, laptop
             + component nix-darwin: on laptop
             + component nixos: on cloud, guest
             + component shell: on cloud, guest, laptop
@@ -433,12 +433,12 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
+            + connections builder: locket:database/read of database for locket.build.v3; locket:database/write of database for locket.build.v3; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of builder; wasi:filesystem/preopens of kernel for /
             + connections cloudflare: wasi:http/client of edge for api.cloudflare.com
             + connections edge: locket:database/read of database for locket.certificate.v4; locket:database/write of database for locket.certificate.v4; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
             + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
-            + connections nix: locket:database/read of database for locket.build.v3; locket:database/write of database for locket.build.v3; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of nix; wasi:filesystem/preopens of kernel for /
-            + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
-            + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v4; locket:database/write of database for locket.failure.v1, locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
+            + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
+            + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v4; locket:database/write of database for locket.failure.v1, locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
             + connections shell: locket:kernel/programs of kernel; locket:key/derive of kernel for ssh-host; wasi:filesystem/preopens of kernel for /, /state
             + connections site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}

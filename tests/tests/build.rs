@@ -1,4 +1,4 @@
-//! Building: `nix` on the first builder of each platform realises what the declaration
+//! Building: `builder` on the first builder of each platform realises what the declaration
 //! specifies, publishes each build on `locket.build.v3`, and serves its store as a binary cache,
 //! signed by its key, to the hosts that fetch from it.
 
@@ -21,18 +21,18 @@ use schema::{Event as _, Name, Placement, Site};
 use tests::{Exit, Sim, deploy, each_seed, locket, switch};
 
 /// The component that builds, as the release names it.
-const NIX: Name = Name::from_static("nix");
+const BUILDER: Name = Name::from_static("builder");
 
-/// The prefix of the nix root links that keep a builder's outputs alive: `nix`'s `BUILT`.
+/// The prefix of the nix root links that keep a builder's outputs alive: `builder`'s `BUILT`.
 const BUILT: &str = "built";
 
 /// The directory of locket's garbage-collector roots: `system::store::ROOTS`.
 const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
-/// Returns `nix` on `host`.
+/// Returns `builder` on `host`.
 fn nix(host: Name) -> Placement {
     Placement {
-        component: NIX,
+        component: BUILDER,
         site: Site::Host(host),
     }
 }
