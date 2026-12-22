@@ -33,6 +33,10 @@ tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 schema = { workspace = true, features = ["test-utils"] }
+# The credential of a host's kernel, and the network in memory it reaches no peer on.
+identity.workspace = true
+net.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 tempfile.workspace = true
 expect-test.workspace = true
 proptest.workspace = true

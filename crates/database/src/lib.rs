@@ -21,7 +21,8 @@
 //!
 //! Where the directory cannot be opened, the log, the component's state and the `retry` that
 //! answers every call say why, and it is opened again after a wait. Where the disk takes no event,
-//! as a full one does, the log says so once until it takes one, and events are read as before.
+//! as a full one does, the log says so once until it takes one, and the database opens and is read
+//! as before.
 
 use std::fmt;
 use std::path::Path;
@@ -87,7 +88,7 @@ struct Shared {
     /// The directory, while it is open.
     open: watch::Sender<Option<Arc<Open>>>,
     state: watch::Sender<State>,
-    /// Whether the disk failed the last append.
+    /// Whether the log says that the disk takes no event, and no append has succeeded since.
     failed: AtomicBool,
 }
 
@@ -109,6 +110,31 @@ impl Open {
         let store = Store::open(directory, time)?;
         let files = Files::open(directory)?;
         Ok(Open { store, files })
+    }
+
+    /// Applies the retention of the topics of `declaration` at `time`, as `by`, and, if `sweep`,
+    /// deletes the files that no event names.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Store::retain`], and the disk's.
+    fn retain(
+        &self,
+        by: &Caller,
+        time: u64,
+        declaration: &Declaration,
+        sweep: bool,
+    ) -> Result<(), Error> {
+        let topics = declaration.topics();
+        let retention = |topic: &TopicName| {
+            let listed = topics.get(topic).copied();
+            listed.unwrap_or(Retention::Forever)
+        };
+        self.store.retain(by, time, retention)?;
+        if sweep {
+            self.files.sweep(time, |hash| self.store.names(hash))?;
+        }
+        Ok(())
     }
 }
 
@@ -176,7 +202,11 @@ impl Shared {
             let puts = filed(puts, message.streams)?;
             let topic = self.owned(&by, &topic)?;
             let appended = self.append(by, &topic, puts, cause).await;
-            self.appended(&appended);
+            match &appended {
+                Ok(_) => self.failed.store(false, Ordering::Relaxed),
+                Err(error @ Error::Io(_)) => self.warn(error),
+                Err(_) => {}
+            }
             Ok(Message::from(schema::encode(&appended?)))
         } else if is::<Next>(&interface, &function) {
             let Next { topic, key, start } = schema::decode(&message.value)?;
@@ -235,18 +265,15 @@ impl Shared {
         }
     }
 
-    /// Logs that the disk failed an append, once until an append succeeds. The writers try again
-    /// without a word, and the status that would say so is an event too.
-    fn appended(&self, appended: &Result<Appended, Error>) {
-        match appended {
-            Ok(_) => self.failed.store(false, Ordering::Relaxed),
-            Err(error @ Error::Io(_)) => {
-                if !self.failed.swap(true, Ordering::Relaxed) {
-                    let report = self.report(error);
-                    tracing::warn!("{report}; no event is kept until the disk takes one");
-                }
-            }
-            Err(_) => {}
+    /// Logs `error`, with which an append or the retention failed while the directory is open: the
+    /// disk's once until an append succeeds. The writers try again without a word, and the status
+    /// that would say so is an event too.
+    fn warn(&self, error: &Error) {
+        let report = self.report(error);
+        if !matches!(error, Error::Io(_)) {
+            tracing::warn!("{report}");
+        } else if !self.failed.swap(true, Ordering::Relaxed) {
+            tracing::warn!("{report}; no event is kept until the disk takes one");
         }
     }
 
@@ -410,9 +437,11 @@ async fn keep(shared: Weak<Shared>) {
                     }
                 }
                 Err(error) => {
-                    let report = shared.report(&error);
-                    tracing::warn!("{report}");
-                    if shared.open.borrow().is_none() {
+                    if shared.open.borrow().is_some() {
+                        shared.warn(&error);
+                    } else {
+                        let report = shared.report(&error);
+                        tracing::warn!("{report}");
                         let restarting = State::Restarting(Ended::State(report));
                         shared.state.send_replace(restarting);
                     }
@@ -433,13 +462,15 @@ async fn keep(shared: Weak<Shared>) {
 }
 
 impl Shared {
-    /// Opens the directory if it is closed, applies the retention of the topics of `declaration` to
-    /// it, as `database` on `host`, and, if `sweep`, deletes the files that no event names. No call
-    /// reads it before the retention is applied.
+    /// Opens the directory if it is closed, and applies the retention of the topics of
+    /// `declaration` to it, as `database` on `host` ([`Open::retain`]). No call reads it before the
+    /// retention is applied or fails: where the disk is full, the events are there to read, and
+    /// some of them are older than their topic keeps.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Open::new`], and the disk's.
+    /// Returns the errors of [`Open::new`], after which the directory is closed, and those of
+    /// [`Open::retain`], after which it is open.
     fn kept(&self, declaration: &Declaration, host: &Name, sweep: bool) -> Result<(), Error> {
         let opened = self.open.borrow().clone();
         let open = match &opened {
@@ -455,26 +486,18 @@ impl Shared {
             component: native::DATABASE,
             site: Site::Host(host.clone()),
         });
-        let time = self.now();
-        let topics = declaration.topics();
-        let retention = |topic: &TopicName| {
-            let listed = topics.get(topic).copied();
-            listed.unwrap_or(Retention::Forever)
-        };
-        open.store.retain(&by, time, retention)?;
-        if sweep {
-            open.files.sweep(time, |hash| open.store.names(hash))?;
-        }
+        let retained = open.retain(&by, self.now(), declaration, sweep);
         if opened.is_none() {
             self.open.send_replace(Some(open));
             self.state.send_replace(State::Running);
         }
-        Ok(())
+        retained
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::io::{self, Read as _, Write as _};
     use std::os::unix::fs::MetadataExt as _;
@@ -487,11 +510,18 @@ mod tests {
     use futures::StreamExt as _;
     use futures::executor::block_on;
     use futures::stream;
+    use identity::{Credential, EndpointId, Names};
+    use kernel::{Directories, Kernel, Native as _};
     use parking_lot::Mutex;
+    use schema::certificate::Certificate;
     use schema::database::{Hash, Put, Record, Start};
-    use schema::{Caller, Retention, TopicName};
+    use schema::declaration::Envelope;
+    use schema::kernel::State;
+    use schema::test::{CLOUD, LOCKET, declaration, root};
+    use schema::{Caller, Event as _, Retention, TopicName, native};
 
-    use super::Open;
+    use super::{Database, Open, RETAIN};
+    use crate::disk::cut;
 
     /// The topic whose events a copy must hold, each with a file.
     const NOTES: TopicName = TopicName::from_static("test.notes.v1");
@@ -634,6 +664,63 @@ mod tests {
             }
             start = Start::After(page.next);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_database_on_a_full_disk_opens_with_an_expired_event_that_it_cannot_remove() {
+        const TOPIC: TopicName = Certificate::TOPIC;
+        let directory = tempfile::tempdir().expect("a directory");
+        let state = directory.path().join("state");
+        let events = state.join(native::DATABASE.as_str());
+        fs::create_dir_all(&events).expect("a directory");
+        let put = Put {
+            key: Some("a".to_owned()),
+            value: Some(vec![1]),
+            file: None,
+            expected: None,
+        };
+        let open = Open::new(&events, 0).expect("opened");
+        let appended = (open.store).append(Caller::Operator, 0, &TOPIC, vec![put], None);
+        appended.expect("appended").expect("no conflict");
+        drop(open);
+
+        // The opening syncs the kernel's directory, the events and its own directory. The removal
+        // of the event is the first write.
+        cut::fail(3);
+        let names = Names {
+            locket: LOCKET,
+            host: CLOUD,
+        };
+        let credential = Credential::new(&root(0), names, None);
+        let id = EndpointId::from(credential.seed().id());
+        let endpoint = net::Network::new(0).endpoint(id, BTreeSet::new());
+        let directories = Directories {
+            root: directory.path().join("root"),
+            state,
+        };
+        let kernel = Kernel::host(credential, endpoint, directories)
+            .native(native::DATABASE, Database::new)
+            .start()
+            .await
+            .expect("the kernel starts");
+        let declared = Envelope::seal(&declaration(), &root(0).child(&LOCKET));
+        kernel.declare(declared).expect("the declaration applies");
+        let database = kernel.native::<Database>(&native::DATABASE);
+        let database = database.expect("registered");
+        let mut state = database.state();
+        let state = state.wait_for(|state| *state != State::Loading).await;
+        assert_eq!(*state.expect("the kernel runs"), State::Running);
+        let values = || {
+            let open = database.shared.open().expect("open");
+            let page = open.store.page(&TOPIC, None, Start::All).expect("a page");
+            let values = page.events.into_iter().map(|event| event.value);
+            values.collect::<Vec<_>>()
+        };
+        assert_eq!(values(), [Some(vec![1])]);
+
+        cut::succeed();
+        tokio::time::sleep(RETAIN).await;
+        assert_eq!(values(), [None], "the event is removed once there is room");
     }
 
     #[test]
