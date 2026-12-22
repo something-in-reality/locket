@@ -1104,7 +1104,7 @@ impl Sim {
                 .path()
                 .join(self.locket.as_str())
                 .join(native::KERNEL.as_str());
-            let bytes = std::fs::read(file.join("declaration")).ok()?;
+            let bytes = std::fs::read(file.join("declarations")).ok()?;
             let kept = schema::decode::<Vec<Signed>>(&bytes).ok()?;
             let mut opened = kept.iter().rev();
             opened.find_map(|signed| signed.open(&id).ok())
