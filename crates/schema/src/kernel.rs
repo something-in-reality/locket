@@ -142,7 +142,7 @@ pub enum Ended {
     /// The instance does not start.
     #[error("failed to instantiate: {0}")]
     Instantiate(String),
-    /// An export does not resolve.
+    /// An export does not resolve, or has a function that no request can call.
     #[error("failed to resolve exports: {0}")]
     Exports(String),
     /// The instance trapped, or its `wasi:cli/run` returned an error.

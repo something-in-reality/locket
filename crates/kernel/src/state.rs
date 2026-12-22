@@ -16,6 +16,7 @@ use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
 use schema::{Interface, Name};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
+use wasmtime::error::Context as _;
 use wasmtime::{ResourceLimiter, bail, format_err};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
@@ -37,9 +38,7 @@ pub struct State {
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
     /// The hooks of `wasi:http/client`.
-    client: web::Client,
-    /// What `locket:kernel/apps` sends a request to an app through.
-    pub(crate) apps: web::Apps,
+    pub(crate) client: web::Client,
     config: WasiConfigVariables,
     /// The signer of `locket:key`: the component's keys.
     pub(crate) signer: Signer,
@@ -50,17 +49,6 @@ pub struct State {
 /// ([`Builder::network`](crate::Builder::network)).
 pub(crate) type Network =
     dyn Fn(&mut Linker<State>, &Interface) -> wasmtime::Result<()> + Send + Sync;
-
-/// An error that prevents an instance's state from being created.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
-    /// The host's root cannot be opened.
-    #[error("failed to open the host's root")]
-    Root(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// The component's state directory cannot be created or opened.
-    #[error("failed to open the state directory")]
-    State(#[source] Box<dyn std::error::Error + Send + Sync>),
-}
 
 impl fmt::Debug for State {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -81,7 +69,7 @@ impl State {
         inner: &Arc<Inner>,
         name: &Name,
         instance: &Instance,
-    ) -> Result<State, Error> {
+    ) -> wasmtime::Result<State> {
         let mut wasi = WasiCtx::builder();
         let lines = Lines {
             output: Arc::clone(&inner.output),
@@ -101,15 +89,14 @@ impl State {
         ));
         if instance.world.is_root() {
             wasi.preopened_dir(&inner.directories.root, "/", FsPerms::ReadWrite)
-                .map_err(|error| Error::Root(error.into()))?;
+                .context("failed to open the host's root")?;
         }
         let own = instance.world.imports(&PREOPENS);
         let state = own.then(|| inner.directories.state.join(name.as_str()));
         if let Some(directory) = &state {
-            std::fs::create_dir_all(directory)
-                .map_err(|error: io::Error| Error::State(error.into()))?;
+            std::fs::create_dir_all(directory).context("failed to create the state directory")?;
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
-                .map_err(|error| Error::State(error.into()))?;
+                .context("failed to open the state directory")?;
         }
         if networked(name, &instance.world) {
             wasi.inherit_network();
@@ -123,9 +110,6 @@ impl State {
             client: web::Client {
                 inner: Arc::downgrade(inner),
                 component: name.clone(),
-            },
-            apps: web::Apps {
-                inner: Arc::downgrade(inner),
             },
             config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
             signer: Signer::of(inner, name),
@@ -219,12 +203,8 @@ pub(crate) fn linker(
         if names::served(&import) {
             continue;
         }
-        link::link(
-            &mut linker,
-            component,
-            &import,
-            inner.imported(name, &import),
-        )?;
+        let target = inner.imported(name, &import);
+        link::link(&mut linker, &import, item.ty, target)?;
     }
     Ok(linker)
 }

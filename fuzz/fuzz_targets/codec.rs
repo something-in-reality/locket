@@ -1,21 +1,20 @@
 //! Decodes arbitrary bytes as the values of a function's parameters, as a kernel decodes a request
 //! from another kernel. The first byte chooses the function from a fixed set whose parameters
-//! cover records, variants, lists, options, results, strings, scalars, streams, and lists of
-//! elements encoded in no bytes. The bytes either are refused or decode, and values of types a
-//! kernel carries decode from their encoding to the same encoding.
+//! cover records, variants, lists, options, results, strings, scalars and streams. The bytes
+//! either are refused or decode, and values decode from their encoding to the same encoding.
 
 #![no_main]
 
 use std::sync::LazyLock;
 
-use kernel::fuzz;
+use futures::stream::{self, StreamExt as _};
 use kernel::fuzz::wasmtime::component::Component;
 use kernel::fuzz::wasmtime::component::types::{ComponentItem, Type};
 use kernel::fuzz::wasmtime::{Config, Engine, Store};
+use kernel::{Message, fuzz};
 use libfuzzer_sys::fuzz_target;
 
-/// A component that imports the functions whose parameters the target decodes. `streams` takes
-/// lists of elements encoded in no bytes, which a kernel does not carry.
+/// A component that imports the functions whose parameters the target decodes.
 const FUNCTIONS: &str = r#"
     (component
       (import "functions" (instance
@@ -47,9 +46,6 @@ const FUNCTIONS: &str = r#"
           (param "s8" s8) (param "u8" u8) (param "s16" s16) (param "u16" u16)
           (param "s32" s32) (param "u32" u32) (param "s64" s64) (param "u64" u64)
           (param "f32" f32) (param "f64" f64)))
-        (export "streams" (func
-          (param "streams" (list (stream u8)))
-          (param "ended" (list (tuple (stream u8) (future (result (error $error'))))))))
         (export "apply" (func
           (param "provision" (option $provision'))
           (param "ended" (tuple (stream u8) (future (result (error $error')))))))))
@@ -57,9 +53,8 @@ const FUNCTIONS: &str = r#"
 "#;
 
 /// The functions of [`FUNCTIONS`], in the order the first byte chooses them.
-const NAMES: [&str; 10] = [
-    "bytes", "text", "records", "variants", "lists", "options", "results", "scalars", "streams",
-    "apply",
+const NAMES: [&str; 9] = [
+    "bytes", "text", "records", "variants", "lists", "options", "results", "scalars", "apply",
 ];
 
 /// An engine whose components pass streams and futures, as a kernel's does.
@@ -94,17 +89,21 @@ fuzz_target!(|bytes: &[u8]| {
     };
     let types = &TYPES[usize::from(choice) % TYPES.len()];
     let mut store = Store::new(&ENGINE, ());
-    let Some(values) = fuzz::decode(&mut store, bytes, types) else {
+    // `apply` takes the most streams: two.
+    let message = Message {
+        value: bytes.to_vec(),
+        streams: vec![stream::empty().boxed(), stream::empty().boxed()],
+    };
+    let Some(values) = fuzz::decode(&mut store, message, types) else {
         return;
     };
-    if !types.iter().all(fuzz::carried) {
-        return;
-    }
-    let encoding = fuzz::encode(&values, types).expect("values decoded are encoded");
-    let again = fuzz::decode(&mut store, &encoding, types);
+    let message = fuzz::encode(&mut store, &values, types).expect("values decoded are encoded");
+    let (value, streams) = (message.value.clone(), message.streams.len());
+    let again = fuzz::decode(&mut store, message, types).expect("values encoded are decoded");
+    let again = fuzz::encode(&mut store, &again, types).expect("values decoded are encoded");
     assert_eq!(
-        again.and_then(|again| fuzz::encode(&again, types)),
-        Some(encoding),
+        (again.value, again.streams.len()),
+        (value, streams),
         "values decode from their encoding to the same encoding"
     );
 });

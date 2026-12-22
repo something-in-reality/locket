@@ -42,9 +42,8 @@ use schema::kernel::{self, Ended};
 use schema::{Error, Interface, Name, Result};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
-use wasmtime::component::types::ComponentItem;
 use wasmtime::component::{Accessor, Func, Instance, InstancePre, Val};
-use wasmtime::{AsContextMut as _, Store, format_err};
+use wasmtime::{AsContextMut, format_err};
 use wasmtime_wasi_http::Error as HttpError;
 use wasmtime_wasi_http::WasiHttpView;
 use wasmtime_wasi_http::handler::{Prepared, Proxy};
@@ -389,10 +388,11 @@ impl Shown {
     }
 }
 
-/// An instance's exports: each function of an exported interface, keyed by the interface and
-/// the function's name, its `wasi:http/handler` and its `wasi:http/client`.
+/// An instance's exports: each function that a request can call, keyed by its interface and its name,
+/// and WASI's, which the kernel calls: `wasi:cli/run`, `wasi:http/handler` and `wasi:http/client`.
 pub(crate) struct Exports {
     funcs: HashMap<(Interface, String), Func>,
+    run: Option<Func>,
     http: Option<Arc<Proxy>>,
     client: Option<Arc<web::Exported>>,
 }
@@ -568,47 +568,51 @@ fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<Path
 }
 
 /// Returns the exports of `instance`, an instance of `component` in `store`. An export that is
-/// not an interface of a package is not one a request can name, and is left out.
+/// not an interface of a package is not one a request can name, and is left out, as is an interface of
+/// types only.
+///
+/// # Errors
+///
+/// Returns an error if an interface other than WASI's three has a function that no request can call
+/// ([`link::functions`]).
 fn exports(
     component: &wasmtime::component::Component,
     instance: Instance,
-    store: &mut Store<State>,
+    mut store: impl AsContextMut<Data: Send>,
 ) -> wasmtime::Result<Exports> {
     let engine = component.engine();
-    let mut funcs = HashMap::new();
-    let (mut http, mut client) = (None, None);
+    let mut exports = Exports {
+        funcs: HashMap::new(),
+        run: None,
+        http: None,
+        client: None,
+    };
     for (name, export) in component.component_type().exports(engine) {
-        let ComponentItem::ComponentInstance(exported) = export.ty else {
-            continue;
-        };
         let Ok(interface) = name.parse::<Interface>() else {
             continue;
         };
-        if interface.eq_ignore_version(&HANDLER) {
-            http = Some(Arc::new(Proxy::P3(Service::new(&mut *store, &instance)?)));
-        }
-        if interface.eq_ignore_version(&CLIENT) {
-            client = Some(Arc::new(web::Exported::new(&mut *store, &instance)?));
-        }
-        let index = component
-            .get_export_index(None, name)
-            .ok_or_else(|| format_err!("no export `{name}`"))?;
-        for (function, item) in exported.exports(engine) {
-            if !matches!(item.ty, ComponentItem::ComponentFunc(_)) {
-                continue;
+        let index = component.get_export_index(None, name);
+        let mut func = |function: &str| {
+            component
+                .get_export_index(index.as_ref(), function)
+                .and_then(|index| instance.get_func(&mut store, index))
+                .ok_or_else(|| format_err!("no function `{interface}/{function}`"))
+        };
+        if interface.eq_ignore_version(&RUN) {
+            exports.run = Some(func("run")?);
+        } else if interface.eq_ignore_version(&HANDLER) {
+            let handler = Service::new(&mut store, &instance)?;
+            exports.http = Some(Arc::new(Proxy::P3(handler)));
+        } else if interface.eq_ignore_version(&CLIENT) {
+            exports.client = Some(Arc::new(web::Exported::new(&mut store, &instance)?));
+        } else if !link::types_only(&export.ty, engine) {
+            for function in link::functions(&interface, export.ty, engine)? {
+                let func = func(&function)?;
+                exports.funcs.insert((interface.clone(), function), func);
             }
-            let func = component
-                .get_export_index(Some(&index), function)
-                .and_then(|index| instance.get_func(&mut *store, index))
-                .ok_or_else(|| format_err!("no function `{interface}/{function}`"))?;
-            funcs.insert((interface.clone(), function.to_owned()), func);
         }
     }
-    Ok(Exports {
-        funcs,
-        http,
-        client,
-    })
+    Ok(exports)
 }
 
 /// Calls `wasi:cli/run` once if the instance exports it, and runs each job received from `jobs`
@@ -624,14 +628,9 @@ async fn serve(
     jobs: &mut mpsc::Receiver<Job>,
 ) -> wasmtime::Result<()> {
     let mut calls: FuturesUnordered<Call<'_>> = FuturesUnordered::new();
-    let run = exports
-        .funcs
-        .iter()
-        .find(|((interface, function), _)| interface.eq_ignore_version(&RUN) && function == "run");
-    let run = run.map(|(_, &run)| run);
     let mut ran = pin!(
         async move {
-            let Some(run) = run else {
+            let Some(run) = exports.run else {
                 return std::future::pending().await;
             };
             let results = accessor.with(|store| run.ty(&store).results().len());
@@ -717,6 +716,7 @@ mod tests {
     use schema::Hostname;
     use schema::declaration::{Component, Instance, Item};
     use schema::test::{CLOUD, GUEST, LAPTOP, SITE, declaration};
+    use wasmtime::component::{Component as Compiled, Linker};
 
     use super::*;
 
@@ -840,5 +840,26 @@ mod tests {
             changes(&BTreeMap::new(), &BTreeMap::from([(&SITE, (&site, None))])),
             vec![Change::Stop(SITE)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_component_with_an_export_that_can_never_answer_does_not_load() {
+        let text = r#"
+            (component
+              (core module $code (func (export "f")))
+              (core instance $code (instantiate $code))
+              (func $f (canon lift (core func $code "f")))
+              (instance $api (export "f" (func $f)))
+              (export "test:a/b" (instance $api)))
+        "#;
+        let engine = engine::engine();
+        let component = Compiled::new(engine, text).expect("the component compiles");
+        let mut store = engine::store((), true);
+        let linker = Linker::new(engine);
+        let instance = linker.instantiate_async(&mut store, &component).await;
+        let instance = instance.expect("the component is instantiated");
+        let refused = exports(&component, instance, &mut store).err();
+        let refused = refused.expect("the export is refused").to_string();
+        assert!(refused.contains("`test:a/b/f`"), "{refused}");
     }
 }

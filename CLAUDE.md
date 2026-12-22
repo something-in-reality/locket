@@ -276,7 +276,8 @@ same style.
   with a `future<result<_, error>>` that reports how it ended), never a `resource`;
   `locket:kernel/apps`, which passes `wasi:http`'s, is the kernel's own, served on the caller's
   host. Each function returns `result<_, error>`, where `error` is `retry(string)` or `reject(string)`:
-  `schema::Error`, which every binding of the WIT takes as the type itself.
+  `schema::Error`, which every binding of the WIT takes as the type itself. A component that imports
+  or exports any other interface but WASI's does not load, and its host's status says why.
 - A component keeps no memory between decisions, but for the wait before `edge` orders a
   certificate again (The edge). A component that acts on events follows a topic
   from `wasi:cli/run`, or reads it by key, folds what it reads, waits until it has read every event

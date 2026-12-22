@@ -12,26 +12,19 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use futures::channel::mpsc;
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use futures::{FutureExt as _, StreamExt as _, stream};
 use schema::Error;
 use schema::kernel::Exit;
 use tokio::sync::oneshot;
 use wasmtime::component::{
-    Destination, FutureAny, FutureConsumer, FutureReader, Lift, Source, StreamConsumer,
+    Destination, FutureAny, FutureConsumer, FutureReader, Lift, Lower, Source, StreamConsumer,
     StreamProducer, StreamReader, StreamResult, Val,
 };
 use wasmtime::{AsContextMut, StoreContextMut, bail};
 
-use futures::stream::BoxStream;
-
-/// The maximum number of bytes in one write into a store.
-pub(crate) const CAPACITY: usize = 64 * 1024;
-
 /// The number of chunks a pipe buffers in flight, in addition to the one each side has.
 const DEPTH: usize = 1;
-
-/// The value of a stream's end, as represented in a store.
-type Ended = Result<(), Error>;
 
 /// What a value that is carried as a stream is, by its type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,86 +102,70 @@ pub(crate) fn into<S: AsContextMut>(
 ) -> wasmtime::Result<Val> {
     if kind == Kind::Exit {
         let exit = async move {
-            let exit = pipe.next().await.unwrap_or_else(|| Err(cut()));
-            let read = |exit: Bytes| schema::decode(&exit).map_err(|_| cut());
-            Ok::<Result<Exit, Error>, wasmtime::Error>(exit.and_then(read))
+            let exit = pipe.next().await.unwrap_or_else(|| Err(cut()))?;
+            schema::decode::<Exit>(&exit).map_err(|_| cut())
         };
-        let exit = FutureReader::new(&mut store, exit)?;
-        return Ok(Val::Future(exit.try_into_future_any(&mut store)?));
+        return resolving(store, exit);
     }
-    let (sender, end) = oneshot::channel();
-    let producer = Producer {
-        pipe,
-        unwritten: Bytes::new(),
-        end: Some(sender),
-    };
-    let stream = StreamReader::new(&mut store, producer)?.try_into_stream_any(&mut store)?;
-    let stream = Val::Stream(stream);
+    let (sender, ended) = oneshot::channel();
+    let end = Some(sender);
+    let stream = StreamReader::new(&mut store, Producer { pipe, end })?;
+    let stream = Val::Stream(stream.try_into_stream_any(&mut store)?);
     if kind == Kind::Bytes {
         return Ok(stream);
     }
-    let end = async move {
-        let unread = "the stream was dropped before its end";
-        let ended = end
-            .await
-            .unwrap_or_else(|_| Err(Error::Retry(unread.into())));
-        Ok::<Ended, wasmtime::Error>(ended)
-    };
-    let end = FutureReader::new(&mut store, end)?.try_into_future_any(&mut store)?;
-    Ok(Val::Tuple(vec![stream, Val::Future(end)]))
+    let end = async move { ended.await.unwrap_or_else(|_| Err(cut())) };
+    Ok(Val::Tuple(vec![stream, resolving(store, end)?]))
 }
 
-/// A stream producer that writes a pipe's bytes into the reader's buffer and, when the pipe
-/// ends, sends how it ended.
+/// Returns a `future<result<T, error>>` of `store` that resolves to `value`.
+///
+/// # Errors
+///
+/// Returns an error if the store has no room for another future.
+fn resolving<T: Lift + Lower + Send + Sync + 'static>(
+    mut store: impl AsContextMut,
+    value: impl Future<Output = Result<T, Error>> + Send + 'static,
+) -> wasmtime::Result<Val> {
+    let value = FutureReader::new(&mut store, value.map(Ok::<_, wasmtime::Error>))?;
+    Ok(Val::Future(value.try_into_future_any(&mut store)?))
+}
+
+/// A stream producer that writes a pipe's bytes and, when the pipe ends, sends how it ended.
 struct Producer {
     pipe: BoxStream<'static, schema::Result<Bytes>>,
-    /// The pipe's bytes that have not been written yet.
-    unwritten: Bytes,
-    end: Option<oneshot::Sender<Ended>>,
-}
-
-impl Producer {
-    /// Sends `ended` and ends the stream.
-    fn end(&mut self, ended: Ended) -> Poll<wasmtime::Result<StreamResult>> {
-        if let Some(end) = self.end.take() {
-            drop(end.send(ended));
-        }
-        Poll::Ready(Ok(StreamResult::Dropped))
-    }
+    end: Option<oneshot::Sender<Result<(), Error>>>,
 }
 
 impl<D> StreamProducer<D> for Producer {
     type Item = u8;
-    type Buffer = Option<u8>;
+    type Buffer = Bytes;
 
     fn poll_produce<'a>(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-        mut store: StoreContextMut<'a, D>,
-        destination: Destination<'a, u8, Self::Buffer>,
+        _: StoreContextMut<'a, D>,
+        mut destination: Destination<'a, u8, Bytes>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
-        if self.unwritten.is_empty() {
+        let ended = loop {
             match self.pipe.poll_next_unpin(cx) {
-                Poll::Ready(Some(Ok(chunk))) => self.unwritten = chunk,
-                Poll::Ready(Some(Err(error))) => return self.end(Err(error)),
-                Poll::Ready(None) => return self.end(Ok(())),
+                // A read that completes with no bytes traps.
+                Poll::Ready(Some(Ok(chunk))) if chunk.is_empty() => {}
+                Poll::Ready(Some(Ok(chunk))) => {
+                    destination.set_buffer(chunk);
+                    return Poll::Ready(Ok(StreamResult::Completed));
+                }
+                Poll::Ready(Some(Err(error))) => break Err(error),
+                Poll::Ready(None) => break Ok(()),
                 Poll::Pending if finish => return Poll::Ready(Ok(StreamResult::Cancelled)),
                 Poll::Pending => return Poll::Pending,
             }
+        };
+        if let Some(end) = self.end.take() {
+            drop(end.send(ended));
         }
-        // A zero-length read checks for readiness, and bytes are available.
-        if destination.remaining(&mut store)? == Some(0) {
-            return Poll::Ready(Ok(StreamResult::Completed));
-        }
-        let mut destination = destination.as_direct(store, CAPACITY);
-        let room = destination.remaining()?;
-        let written = room.len().min(self.unwritten.len());
-        room[..written].copy_from_slice(&self.unwritten[..written]);
-        destination.mark_written(written);
-        let rest = self.unwritten.split_off(written);
-        self.unwritten = rest;
-        Poll::Ready(Ok(StreamResult::Completed))
+        Poll::Ready(Ok(StreamResult::Dropped))
     }
 }
 

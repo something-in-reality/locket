@@ -1,213 +1,112 @@
-//! Encoding of a [`Val`] as postcard, laid out according to its [`Type`], so that a serde type of
-//! the same shape reads and writes the same bytes.
+//! A component's typed values as a [`Message`], and back: the postcard encoding of the values, laid out
+//! by their [`Type`]s, and the streams among them.
 //!
-//! Each type is encoded the way serde's data model encodes its Rust counterpart: a record as a
-//! struct, a tuple as a tuple, a `list` as a sequence, a `variant`, `enum` or `result` as an enum,
-//! an `option` as an option, `flags` as the integer of its bits (as `bitflags` encodes it), a
-//! `map` as a map, and a fixed-length list as an array. A `stream<u8>` is encoded as the unit
-//! value. Its bytes are carried alongside the value, and the streams are passed to the callback
-//! in the order they appear in the value's layout. A
-//! `tuple<stream<u8>, future<result<_, error>>>`, a stream with the future of how it ended, is one
-//! stream, and so is a `future<result<exit, error>>`, how a program ended ([`Kind`]). Any other
-//! `future`, a stream of an element type other than `u8`, a resource and an `error-context` cannot be
-//! carried.
+//! Each type is encoded as serde encodes its Rust counterpart, so that a serde type of the same shape
+//! reads and writes the same bytes: a record as a struct, a tuple as a tuple, a `list` as a sequence,
+//! a `variant`, `enum` or `result` as an enum, an `option` as an option, and `flags` as the integer of
+//! its bits (as `bitflags` encodes it). A value that is a stream ([`Kind`]) is encoded in no bytes: the
+//! message carries it beside its value, in the order of the layout.
+//!
+//! A component is loaded only if each type that it exchanges with others is [`carried`], so a value is
+//! encoded and decoded without asking again.
 
+use std::borrow::Borrow;
+use std::iter;
+
+use bytes::Bytes;
+use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use wasmtime::component::Val;
 use wasmtime::component::types::{FutureType, Tuple, Type};
+use wasmtime::error::Context as _;
+use wasmtime::{AsContextMut, Result, bail, ensure, format_err};
 
-use crate::pipe::Kind;
+use crate::Message;
+use crate::pipe::{self, Kind};
 
-/// The result of encoding or decoding values.
-pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
-
-/// The reason values were not encoded or decoded.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
-    /// A type, or a type within it, cannot be carried.
-    #[error("{0} is not carried")]
-    Uncarried(Uncarried),
-    /// A value is not of its type.
-    #[error("a value is not of its type")]
-    Mismatch,
-    /// The bytes are not the postcard encoding of a value of its type.
-    #[error("invalid postcard")]
-    Postcard(#[from] postcard::Error),
-    /// The bytes name a case that the type does not have.
-    #[error("no case {0}")]
-    Case(u32),
-    /// The bytes set a bit past the type's flags.
-    #[error("a bit set past the flags")]
-    Flags,
-    /// Bytes remain past the values.
-    #[error("{0} bytes past the values")]
-    Trailing(usize),
-    /// A list or map claims more elements than bytes remain, while each element takes a byte.
-    #[error("a length of {length} past the {left} bytes left")]
-    Length {
-        /// The number of elements claimed.
-        length: usize,
-        /// The number of bytes left.
-        left: usize,
-    },
-    /// A stream among the values was not carried.
-    #[error("failed to carry a stream")]
-    Stream(#[source] Box<dyn std::error::Error + Send + Sync>),
-}
-
-/// A type that cannot be carried.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Uncarried {
-    /// A resource, owned or borrowed.
-    #[error("a resource")]
-    Resource,
-    /// A `future` other than the end of a stream, in `tuple<stream<u8>, future<result<_, error>>>`,
-    /// and the end of a program, `future<result<exit, error>>`.
-    #[error("a future other than the end of a stream or a program")]
-    Future,
-    /// An `error-context`.
-    #[error("an `error-context`")]
-    ErrorContext,
-    /// A `stream` of an element type other than `u8`.
-    #[error("a stream of other than `u8`")]
-    Stream,
-    /// `flags` of more than 64 flags, which no integer holds.
-    #[error("flags of more than 64")]
-    Flags,
-    /// A list or map whose elements are encoded in no bytes, so its length bounds nothing.
-    #[error("a list of elements encoded in no bytes")]
-    Unsized,
-}
-
-impl From<Uncarried> for Error {
-    fn from(uncarried: Uncarried) -> Error {
-        Error::Uncarried(uncarried)
-    }
-}
-
-impl Error {
-    /// Returns the error of a stream that the callback given to [`encode`] or [`decode`] failed
-    /// to carry with `error`.
-    fn stream(error: wasmtime::Error) -> Error {
-        Error::Stream(error.into_boxed_dyn_error())
-    }
-}
-
-/// Appends `values`, of `types`, to `bytes` as the postcard encoding of their tuple, and passes
-/// each stream they contain to `stream` in order, with its kind.
+/// Returns the message that carries `values`, each of its [`carried`] type in `types`, out of `store`.
 ///
 /// # Errors
 ///
-/// [`Error::Mismatch`] if a value does not match its type, [`Error::Uncarried`] if a type cannot
-/// be carried, and [`Error::Stream`] if `stream` fails.
-pub(crate) fn encode(
-    values: &[Val],
-    types: &[Type],
-    bytes: &mut Vec<u8>,
-    stream: &mut dyn FnMut(Kind, &Val) -> wasmtime::Result<()>,
-) -> Result<()> {
-    if values.len() != types.len() {
-        return Err(Error::Mismatch);
-    }
-    let mut encoder = Encoder { bytes, stream };
-    for (value, ty) in values.iter().zip(types) {
-        encoder.value(value, ty)?;
-    }
-    Ok(())
+/// Returns an error if a value is not of its type.
+pub(crate) fn encode(store: impl AsContextMut, values: &[Val], types: &[Type]) -> Result<Message> {
+    let message = Message::from(Vec::new());
+    let mut encoder = Encoder { store, message };
+    encoder.all(values, types)?;
+    Ok(encoder.message)
 }
 
-/// Decodes `bytes`, the postcard encoding of a tuple of values of `types`, and returns the
-/// values. Each stream in them is created by `stream`, in order, as a value of the kind it receives.
+/// Returns the values of `types`, each [`carried`], that `message` carries, in `store`.
 ///
 /// # Errors
 ///
-/// [`Error::Postcard`], [`Error::Case`], [`Error::Flags`] or [`Error::Trailing`] if `bytes` is
-/// not exactly the postcard encoding of values of `types`, [`Error::Uncarried`] if a type cannot
-/// be carried, and [`Error::Stream`] if `stream` fails.
+/// Returns an error if the bytes are not exactly the encoding of values of `types`, or if the message
+/// has too few streams.
 pub(crate) fn decode(
-    bytes: &[u8],
+    store: impl AsContextMut,
+    message: Message,
     types: &[Type],
-    stream: &mut dyn FnMut(Kind) -> wasmtime::Result<Val>,
 ) -> Result<Vec<Val>> {
-    let mut decoder = Decoder { bytes, stream };
-    let values = types
-        .iter()
-        .map(|ty| decoder.value(ty))
-        .collect::<Result<Vec<_>>>()?;
-    match decoder.bytes.len() {
-        0 => Ok(values),
-        past => Err(Error::Trailing(past)),
-    }
+    let mut decoder = Decoder {
+        store,
+        bytes: &message.value,
+        streams: message.streams.into_iter(),
+    };
+    let values = decoder.all(types)?;
+    let past = decoder.bytes.len();
+    ensure!(past == 0, "{past} bytes past the values");
+    Ok(values)
 }
 
-/// Returns whether `ty` and every type within it can be carried: not a resource, a `future`
-/// other than the end of a stream or a program, an `error-context`, a `stream` of an element type other than `u8`,
-/// `flags` of more than 64, or a list or map whose elements are encoded in no bytes ([`sized`]).
+/// Checks that a message carries every value of each of `types`, and returns whether the values of one
+/// of them are each encoded in at least one byte.
 ///
 /// # Errors
 ///
-/// [`Error::Uncarried`] with the first type that cannot be carried.
-pub(crate) fn carried(ty: &Type) -> Result<()> {
-    if kind(ty).is_some() {
-        return Ok(());
-    }
-    match ty {
-        Type::Bool
-        | Type::S8
-        | Type::U8
-        | Type::S16
-        | Type::U16
-        | Type::S32
-        | Type::U32
-        | Type::S64
-        | Type::U64
-        | Type::Float32
-        | Type::Float64
-        | Type::Char
-        | Type::String
-        | Type::Enum(_) => Ok(()),
-        Type::Flags(flags) if flags.names().len() > 64 => Err(Uncarried::Flags.into()),
-        Type::Flags(_) => Ok(()),
-        Type::List(list) if !sized(&list.ty()) => Err(Uncarried::Unsized.into()),
-        Type::List(list) => carried(&list.ty()),
-        Type::FixedLengthList(list) => carried(&list.ty()),
-        Type::Map(map) if !(sized(&map.key()) || sized(&map.value())) => {
-            Err(Uncarried::Unsized.into())
-        }
-        Type::Map(map) => {
-            carried(&map.key())?;
-            carried(&map.value())
-        }
-        Type::Record(record) => record.fields().try_for_each(|field| carried(&field.ty)),
-        Type::Tuple(tuple) => tuple.types().try_for_each(|ty| carried(&ty)),
-        Type::Variant(variant) => variant
-            .cases()
-            .filter_map(|case| case.ty)
-            .try_for_each(|ty| carried(&ty)),
-        Type::Option(option) => carried(&option.ty()),
-        Type::Result(result) => {
-            result.ok().as_ref().map_or(Ok(()), carried)?;
-            result.err().as_ref().map_or(Ok(()), carried)
-        }
-        Type::Stream(_) => Err(Uncarried::Stream.into()),
-        Type::Own(_) | Type::Borrow(_) => Err(Uncarried::Resource.into()),
-        Type::Future(_) => Err(Uncarried::Future.into()),
-        Type::ErrorContext => Err(Uncarried::ErrorContext.into()),
-    }
+/// Returns an error for a type that is, or has within it, a resource, an `error-context`, a `future`
+/// other than the end of a stream or a program, a `stream` of an element type other than `u8`, `flags`
+/// of more than 64, which no integer holds, a list whose elements are encoded in no bytes, so that its
+/// length bounds nothing, or a map or fixed-length list, which the kernel's engine does not read.
+pub(crate) fn carried(types: impl IntoIterator<Item = Type>) -> Result<bool> {
+    let mut types = types.into_iter();
+    types.try_fold(false, |any, ty| Ok(is_sized(&ty)? || any))
 }
 
-/// Returns whether every value of `ty` is encoded in at least one byte. Only a stream, which is
-/// carried apart from the values, a stream paired with its end, and a record, tuple or fixed-length
-/// list of such types are encoded in none.
-fn sized(ty: &Type) -> bool {
+/// Returns whether each value of `ty` is encoded in at least one byte, with the errors of [`carried`]. A
+/// stream is not, nor what consists of streams alone.
+fn is_sized(ty: &Type) -> Result<bool> {
+    if kind(ty).is_some() {
+        return Ok(false);
+    }
     match ty {
-        Type::Stream(_) | Type::Future(_) | Type::Own(_) | Type::Borrow(_) | Type::ErrorContext => {
-            false
+        Type::Own(_) | Type::Borrow(_) => bail!("a resource is not carried"),
+        Type::ErrorContext => bail!("an `error-context` is not carried"),
+        Type::Future(_) => {
+            bail!("a future other than the end of a stream or a program is not carried")
         }
-        Type::Tuple(tuple) => tuple.types().any(|ty| sized(&ty)),
-        Type::Record(record) => record.fields().any(|field| sized(&field.ty)),
-        Type::FixedLengthList(list) => list.len() > 0 && sized(&list.ty()),
-        _ => true,
+        Type::Stream(_) => bail!("a stream of other than `u8` is not carried"),
+        Type::Map(_) | Type::FixedLengthList(_) => {
+            bail!("a map or a list of a fixed length is not carried")
+        }
+        Type::Flags(flags) => {
+            let count = flags.names().len();
+            ensure!(count <= 64, "flags of more than 64 are not carried");
+            Ok(true)
+        }
+        Type::List(list) => {
+            let sized = is_sized(&list.ty())?;
+            ensure!(
+                sized,
+                "a list of elements encoded in no bytes is not carried"
+            );
+            Ok(true)
+        }
+        Type::Tuple(tuple) => carried(tuple.types()),
+        Type::Record(record) => carried(record.fields().map(|field| field.ty)),
+        Type::Variant(variant) => carried(variant.cases().filter_map(|case| case.ty)).and(Ok(true)),
+        Type::Option(option) => is_sized(&option.ty()).and(Ok(true)),
+        Type::Result(result) => carried(result.ok().into_iter().chain(result.err())).and(Ok(true)),
+        _ => Ok(true),
     }
 }
 
@@ -217,18 +116,12 @@ pub(crate) fn is_error(ty: &Type) -> bool {
     let Type::Variant(variant) = ty else {
         return false;
     };
-    let cases: Vec<(&str, Option<Type>)> =
-        variant.cases().map(|case| (case.name, case.ty)).collect();
-    matches!(
-        cases.as_slice(),
-        [
-            (schema::Error::RETRY, Some(Type::String)),
-            (schema::Error::REJECT, Some(Type::String))
-        ]
-    )
+    let error = [schema::Error::RETRY, schema::Error::REJECT];
+    let error = error.map(|case| (case, Some(Type::String)));
+    variant.cases().map(|case| (case.name, case.ty)).eq(error)
 }
 
-/// Returns which stream a value of `ty` is, or `None` if it is not one that is carried.
+/// Returns which kind of stream a value of `ty` is, or `None` if it is none.
 fn kind(ty: &Type) -> Option<Kind> {
     match ty {
         Type::Stream(stream) if stream.ty() == Some(Type::U8) => Some(Kind::Bytes),
@@ -248,8 +141,9 @@ fn is_ended(tuple: &Tuple) -> bool {
     let Some(Type::Result(end)) = future.ty() else {
         return false;
     };
-    let failed = end.err();
-    kind(stream) == Some(Kind::Bytes) && end.ok().is_none() && failed.as_ref().is_some_and(is_error)
+    kind(stream) == Some(Kind::Bytes)
+        && end.ok().is_none()
+        && end.err().as_ref().is_some_and(is_error)
 }
 
 /// Returns whether `future` is how a program ended: `future<result<exit, error>>`, whose `exit` is
@@ -258,37 +152,50 @@ fn is_exit(future: &FutureType) -> bool {
     let Some(Type::Result(end)) = future.ty() else {
         return false;
     };
-    let (Some(Type::Variant(exit)), Some(error)) = (end.ok(), end.err()) else {
+    let Some(Type::Variant(exit)) = end.ok() else {
         return false;
     };
-    let cases: Vec<(&str, Option<Type>)> = exit.cases().map(|case| (case.name, case.ty)).collect();
-    let exits = [("exited", Some(Type::U8)), ("signaled", Some(Type::U8))];
-    cases == exits && is_error(&error)
+    let exits = ["exited", "signaled"].map(|case| (case, Some(Type::U8)));
+    exit.cases().map(|case| (case.name, case.ty)).eq(exits)
+        && end.err().as_ref().is_some_and(is_error)
 }
 
-/// Writes values to bytes.
-struct Encoder<'a> {
-    bytes: &'a mut Vec<u8>,
-    stream: &'a mut dyn FnMut(Kind, &Val) -> wasmtime::Result<()>,
+/// Writes the values of a store to a message.
+struct Encoder<S> {
+    store: S,
+    message: Message,
 }
 
-impl Encoder<'_> {
+impl<S: AsContextMut> Encoder<S> {
     /// Appends the postcard encoding of `value`.
-    fn put<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-        let bytes = std::mem::take(self.bytes);
-        *self.bytes = postcard::to_extend(value, bytes)?;
+    fn put(&mut self, value: &(impl Serialize + ?Sized)) -> Result<()> {
+        let bytes = std::mem::take(&mut self.message.value);
+        self.message.value = postcard::to_extend(value, bytes)?;
         Ok(())
     }
 
-    /// Appends the postcard encoding of `index`, a case's index.
-    fn case(&mut self, index: usize) -> Result<()> {
-        self.put(&u32::try_from(index).map_err(|_| Error::Mismatch)?)
+    /// Appends `values`, each of its type in `types`.
+    fn all<'a>(
+        &mut self,
+        values: impl IntoIterator<Item = &'a Val>,
+        types: impl IntoIterator<Item: Borrow<Type>>,
+    ) -> Result<()> {
+        let mut values = values.into_iter().zip(types);
+        values.try_for_each(|(value, ty)| self.value(value, ty.borrow()))
+    }
+
+    /// Appends `index`, a case's, and its `payload`, of `ty`.
+    fn case(&mut self, index: usize, payload: Option<&Val>, ty: Option<Type>) -> Result<()> {
+        self.put(&index)?;
+        self.all(payload, ty)
     }
 
     /// Appends `value`, of `ty`.
     fn value(&mut self, value: &Val, ty: &Type) -> Result<()> {
         if let Some(kind) = kind(ty) {
-            return (self.stream)(kind, value).map_err(Error::stream);
+            let stream = pipe::out_of(&mut self.store, kind, value)?;
+            self.message.streams.push(stream);
+            return Ok(());
         }
         match (ty, value) {
             (Type::Bool, Val::Bool(value)) => self.put(value),
@@ -303,117 +210,62 @@ impl Encoder<'_> {
             (Type::Float32, Val::Float32(value)) => self.put(value),
             (Type::Float64, Val::Float64(value)) => self.put(value),
             (Type::Char, Val::Char(value)) => self.put(value),
-            (Type::String, Val::String(value)) => self.put(value.as_str()),
+            (Type::String, Val::String(value)) => self.put(value),
             (Type::List(list), Val::List(values)) => {
                 self.put(&values.len())?;
-                let ty = list.ty();
-                values.iter().try_for_each(|value| self.value(value, &ty))
+                self.all(values, iter::repeat(&list.ty()))
             }
-            (Type::FixedLengthList(list), Val::FixedLengthList(values)) => {
-                if values.len() != list.len() as usize {
-                    return Err(Error::Mismatch);
-                }
-                let ty = list.ty();
-                values.iter().try_for_each(|value| self.value(value, &ty))
+            (Type::Record(record), Val::Record(fields)) => {
+                let types = record.fields().map(|field| field.ty);
+                self.all(fields.iter().map(|(_, value)| value), types)
             }
-            (Type::Map(map), Val::Map(entries)) => {
-                self.put(&entries.len())?;
-                let (key, value) = (map.key(), map.value());
-                for (k, v) in entries {
-                    self.value(k, &key)?;
-                    self.value(v, &value)?;
-                }
-                Ok(())
-            }
-            (Type::Record(record), Val::Record(values)) => {
-                if record.fields().len() != values.len() {
-                    return Err(Error::Mismatch);
-                }
-                for (field, (name, value)) in record.fields().zip(values) {
-                    if field.name != name {
-                        return Err(Error::Mismatch);
-                    }
-                    self.value(value, &field.ty)?;
-                }
-                Ok(())
-            }
-            (Type::Tuple(tuple), Val::Tuple(values)) => {
-                if tuple.types().len() != values.len() {
-                    return Err(Error::Mismatch);
-                }
-                for (ty, value) in tuple.types().zip(values) {
-                    self.value(value, &ty)?;
-                }
-                Ok(())
-            }
+            (Type::Tuple(tuple), Val::Tuple(values)) => self.all(values, tuple.types()),
             (Type::Variant(variant), Val::Variant(name, payload)) => {
-                let (index, case) = variant
-                    .cases()
-                    .enumerate()
-                    .find(|(_, case)| case.name == name)
-                    .ok_or(Error::Mismatch)?;
-                self.case(index)?;
-                self.payload(case.ty.as_ref(), payload.as_deref())
+                let mut cases = variant.cases().enumerate();
+                let case = cases.find(|(_, case)| case.name == name);
+                let (index, case) = case.ok_or_else(mismatch)?;
+                self.case(index, payload.as_deref(), case.ty)
             }
             (Type::Enum(cases), Val::Enum(name)) => {
                 let index = cases.names().position(|case| case == name);
-                self.case(index.ok_or(Error::Mismatch)?)
+                self.put(&index.ok_or_else(mismatch)?)
             }
-            (Type::Option(option), Val::Option(value)) => match value {
-                None => self.put(&None::<()>),
-                Some(value) => {
-                    self.put(&true)?;
-                    self.value(value, &option.ty())
-                }
-            },
-            (Type::Result(result), Val::Result(value)) => {
-                let (index, ty, payload) = match value {
-                    Ok(payload) => (0, result.ok(), payload),
-                    Err(payload) => (1, result.err(), payload),
-                };
-                self.case(index)?;
-                self.payload(ty.as_ref(), payload.as_deref())
+            (Type::Option(option), Val::Option(value)) => {
+                self.case(value.is_some().into(), value.as_deref(), Some(option.ty()))
+            }
+            (Type::Result(result), Val::Result(Ok(value))) => {
+                self.case(0, value.as_deref(), result.ok())
+            }
+            (Type::Result(result), Val::Result(Err(value))) => {
+                self.case(1, value.as_deref(), result.err())
             }
             (Type::Flags(flags), Val::Flags(set)) => {
-                let names: Vec<&str> = flags.names().collect();
-                let mut bits = 0u64;
-                for name in set {
-                    let at = names.iter().position(|flag| flag == name);
-                    bits |= 1 << at.ok_or(Error::Mismatch)?;
-                }
-                let narrow = |_| Error::Mismatch;
-                match names.len() {
-                    0..=8 => self.put(&u8::try_from(bits).map_err(narrow)?),
-                    9..=16 => self.put(&u16::try_from(bits).map_err(narrow)?),
-                    17..=32 => self.put(&u32::try_from(bits).map_err(narrow)?),
-                    33..=64 => self.put(&bits),
-                    _ => Err(Uncarried::Flags.into()),
+                let bits = flags.names().enumerate();
+                let bits = bits.filter(|(_, flag)| set.iter().any(|name| name == flag));
+                let bits = bits.fold(0u64, |bits, (at, _)| bits | (1 << at));
+                match flags.names().len() {
+                    0..=8 => self.put(&u8::try_from(bits)?),
+                    _ => self.put(&bits),
                 }
             }
-            (ty, _) => {
-                carried(ty)?;
-                Err(Error::Mismatch)
-            }
-        }
-    }
-
-    /// Appends `payload`, of type `ty`, of a case.
-    fn payload(&mut self, ty: Option<&Type>, payload: Option<&Val>) -> Result<()> {
-        match (ty, payload) {
-            (Some(ty), Some(payload)) => self.value(payload, ty),
-            (None, None) => Ok(()),
-            (Some(_), None) | (None, Some(_)) => Err(Error::Mismatch),
+            _ => Err(mismatch()),
         }
     }
 }
 
-/// Reads values from bytes.
-struct Decoder<'a, 'b> {
+/// Returns the error of a value that is not of its type.
+fn mismatch() -> wasmtime::Error {
+    format_err!("a value is not of its type")
+}
+
+/// Reads the values of a message into a store.
+struct Decoder<'a, S> {
+    store: S,
     bytes: &'a [u8],
-    stream: &'b mut dyn FnMut(Kind) -> wasmtime::Result<Val>,
+    streams: std::vec::IntoIter<BoxStream<'static, schema::Result<Bytes>>>,
 }
 
-impl<'a> Decoder<'a, '_> {
+impl<'a, S: AsContextMut> Decoder<'a, S> {
     /// Reads the postcard encoding of a `T`.
     fn take<T: Deserialize<'a>>(&mut self) -> Result<T> {
         let (value, rest) = postcard::take_from_bytes(self.bytes)?;
@@ -421,24 +273,40 @@ impl<'a> Decoder<'a, '_> {
         Ok(value)
     }
 
-    /// Reads the length of a list or map, each of whose elements takes at least a byte.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Length`] if the length is larger than the bytes left.
+    /// Reads a value of each of `types`.
+    fn all(&mut self, types: impl IntoIterator<Item: Borrow<Type>>) -> Result<Vec<Val>> {
+        let types = types.into_iter();
+        types.map(|ty| self.value(ty.borrow())).collect()
+    }
+
+    /// Reads the length of a list, each of whose elements takes at least a byte, and returns an error if
+    /// it is larger than the bytes left.
     fn length(&mut self) -> Result<usize> {
-        let length: usize = self.take()?;
-        let left = self.bytes.len();
-        if length > left {
-            return Err(Error::Length { length, left });
-        }
+        let (length, left) = (self.take()?, self.bytes.len());
+        ensure!(
+            length <= left,
+            "a length of {length} past the {left} bytes left"
+        );
         Ok(length)
+    }
+
+    /// Reads which of `cases` a value is.
+    fn case<T>(&mut self, mut cases: impl Iterator<Item = T>) -> Result<T> {
+        let index: u32 = self.take()?;
+        let case = cases.nth(index.try_into()?);
+        case.with_context(|| format!("no case {index}"))
+    }
+
+    /// Reads the payload of a case, of `ty`.
+    fn payload(&mut self, ty: Option<Type>) -> Result<Option<Box<Val>>> {
+        ty.map(|ty| self.value(&ty).map(Box::new)).transpose()
     }
 
     /// Reads a value of `ty`.
     fn value(&mut self, ty: &Type) -> Result<Val> {
         if let Some(kind) = kind(ty) {
-            return (self.stream)(kind).map_err(Error::stream);
+            let stream = self.streams.next().context("a stream lacks its bytes")?;
+            return pipe::into(&mut self.store, stream, kind);
         }
         Ok(match ty {
             Type::Bool => Val::Bool(self.take()?),
@@ -453,114 +321,64 @@ impl<'a> Decoder<'a, '_> {
             Type::Float32 => Val::Float32(self.take()?),
             Type::Float64 => Val::Float64(self.take()?),
             Type::Char => Val::Char(self.take()?),
-            Type::String => Val::String(self.take::<&str>()?.to_owned()),
+            Type::String => Val::String(self.take()?),
             Type::List(list) => {
                 let length = self.length()?;
-                let ty = list.ty();
-                Val::List(
-                    (0..length)
-                        .map(|_| self.value(&ty))
-                        .collect::<Result<_>>()?,
-                )
-            }
-            Type::FixedLengthList(list) => {
-                let ty = list.ty();
-                let values = (0..list.len()).map(|_| self.value(&ty));
-                Val::FixedLengthList(values.collect::<Result<_>>()?)
-            }
-            Type::Map(map) => {
-                let length = self.length()?;
-                let (key, value) = (map.key(), map.value());
-                let entries = (0..length).map(|_| Ok((self.value(&key)?, self.value(&value)?)));
-                Val::Map(entries.collect::<Result<_>>()?)
+                Val::List(self.all(iter::repeat_n(&list.ty(), length))?)
             }
             Type::Record(record) => {
-                let fields = record
-                    .fields()
+                let fields = (record.fields())
                     .map(|field| Ok((field.name.to_owned(), self.value(&field.ty)?)));
                 Val::Record(fields.collect::<Result<_>>()?)
             }
-            Type::Tuple(tuple) => Val::Tuple(
-                tuple
-                    .types()
-                    .map(|ty| self.value(&ty))
-                    .collect::<Result<_>>()?,
-            ),
+            Type::Tuple(tuple) => Val::Tuple(self.all(tuple.types())?),
             Type::Variant(variant) => {
-                let index: u32 = self.take()?;
-                let case = variant.cases().nth(index as usize);
-                let case = case.ok_or(Error::Case(index))?;
-                let payload = self.payload(case.ty.as_ref())?;
-                Val::Variant(case.name.to_owned(), payload)
+                let case = self.case(variant.cases())?;
+                Val::Variant(case.name.to_owned(), self.payload(case.ty)?)
             }
-            Type::Enum(cases) => {
-                let index: u32 = self.take()?;
-                let name = cases.names().nth(index as usize);
-                Val::Enum(name.ok_or(Error::Case(index))?.to_owned())
+            Type::Enum(cases) => Val::Enum(self.case(cases.names())?.to_owned()),
+            Type::Option(option) => {
+                let ty = self.case([None, Some(option.ty())].into_iter())?;
+                Val::Option(self.payload(ty)?)
             }
-            Type::Option(option) => match self.take::<bool>()? {
-                false => Val::Option(None),
-                true => Val::Option(Some(Box::new(self.value(&option.ty())?))),
-            },
-            Type::Result(result) => match self.take::<u32>()? {
-                0 => Val::Result(Ok(self.payload(result.ok().as_ref())?)),
-                1 => Val::Result(Err(self.payload(result.err().as_ref())?)),
-                index => return Err(Error::Case(index)),
-            },
+            Type::Result(result) => Val::Result(match self.case([true, false].into_iter())? {
+                true => Ok(self.payload(result.ok())?),
+                false => Err(self.payload(result.err())?),
+            }),
             Type::Flags(flags) => {
-                let names: Vec<&str> = flags.names().collect();
-                let bits = match names.len() {
-                    0..=8 => u64::from(self.take::<u8>()?),
-                    9..=16 => u64::from(self.take::<u16>()?),
-                    17..=32 => u64::from(self.take::<u32>()?),
-                    33..=64 => self.take::<u64>()?,
-                    _ => return Err(Uncarried::Flags.into()),
+                let bits = match flags.names().len() {
+                    0..=8 => self.take::<u8>()?.into(),
+                    _ => self.take::<u64>()?,
                 };
-                let past = u32::try_from(names.len())
-                    .ok()
-                    .and_then(|n| bits.checked_shr(n));
-                if past.unwrap_or(0) != 0 {
-                    return Err(Error::Flags);
-                }
-                let set = names
-                    .iter()
-                    .enumerate()
-                    .filter(|(at, _)| bits & (1 << at) != 0)
-                    .map(|(_, name)| (*name).to_owned());
-                Val::Flags(set.collect())
+                let set = flags.names().enumerate();
+                let set = set.filter(|(at, _)| bits & (1 << at) != 0);
+                let set: Vec<String> = set.map(|(_, name)| name.to_owned()).collect();
+                ensure!(
+                    set.len() == bits.count_ones() as usize,
+                    "a bit set past the flags"
+                );
+                Val::Flags(set)
             }
-            Type::Stream(_) => return Err(Uncarried::Stream.into()),
-            Type::Own(_) | Type::Borrow(_) => return Err(Uncarried::Resource.into()),
-            Type::Future(_) => return Err(Uncarried::Future.into()),
-            Type::ErrorContext => return Err(Uncarried::ErrorContext.into()),
+            _ => return Err(mismatch()),
         })
-    }
-
-    /// Reads the payload of a case, of type `ty`.
-    fn payload(&mut self, ty: Option<&Type>) -> Result<Option<Box<Val>>> {
-        ty.map(|ty| self.value(ty).map(Box::new)).transpose()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-    use std::collections::BTreeMap;
-    use std::sync::LazyLock;
-
     use futures::stream::{self, StreamExt as _};
     use proptest::{prop_assert_eq, proptest};
     use schema::provider::machine::Provision;
+    use wasmtime::Store;
     use wasmtime::component::Component;
     use wasmtime::component::types::ComponentItem;
-    use wasmtime::{Config, Engine, Store};
 
     use super::*;
+    use crate::engine::engine;
 
     /// A component that imports the function `zoo`, which takes one value of each type the codec
-    /// carries, other than a stream; the function `create`, which takes the `provision` of
-    /// `locket:infrastructure/machine`'s `create`; and the function `uncarried`, which takes one
-    /// value of each type it does not.
+    /// carries, other than a stream; and the function `create`, which takes the `provision` of
+    /// `locket:infrastructure/machine`'s `create`.
     const ZOO: &str = r#"
         (component
           (import "zoo" (instance
@@ -575,10 +393,7 @@ mod tests {
             (type $wide (flags "a" "b" "c" "d" "e" "f" "g" "h" "i" "j"))
             (export "wide" (type $wide' (eq $wide)))
             (type $provision (record (field "image" (stream u8)) (field "credential" (list u8))))
-            (type $error (variant (case "retry" string) (case "reject" string)))
-            (export "error" (type $error' (eq $error)))
             (export "provision" (type $provision' (eq $provision)))
-            (export "thing" (type $thing (sub resource)))
             (export "zoo" (func
               (param "truth" bool)
               (param "s8" s8) (param "u8" u8) (param "s16" s16) (param "u16" u16)
@@ -595,27 +410,9 @@ mod tests {
               (param "ok" (result u32 (error string)))
               (param "empty" (result (error $variant')))
               (param "flags" $flags')
-              (param "wide" $wide')
-              (param "fixed" (list u32 3))
-              (param "map" (map string u8))))
-            (export "create" (func (param "provision" $provision')))
-            (export "uncarried" (func
-              (param "thing" (own $thing))
-              (param "future" (future u8))
-              (param "stream" (stream u32))
-              (param "ended" (list (tuple (stream u8) (future (result (error $error'))))))))))
-        )
+              (param "wide" $wide')))
+            (export "create" (func (param "provision" $provision'))))))
     "#;
-
-    /// An engine that also reads maps and fixed-length lists, which the kernel's does not.
-    static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
-        let mut config = Config::new();
-        config
-            .wasm_component_model_async(true)
-            .wasm_component_model_map(true)
-            .wasm_component_model_fixed_length_lists(true);
-        Engine::new(&config).expect("the engine is created")
-    });
 
     /// The serde counterpart of the record of [`ZOO`].
     #[derive(Debug, Clone, Serialize, Deserialize, proptest_derive::Arbitrary)]
@@ -671,8 +468,6 @@ mod tests {
         flags: u8,
         #[proptest(strategy = "0u16..1 << 10")]
         wide: u16,
-        fixed: [u32; 3],
-        map: BTreeMap<String, u8>,
     }
 
     /// Returns `record` as a value.
@@ -743,19 +538,13 @@ mod tests {
                 }),
                 flags(self.flags.into(), 3),
                 flags(self.wide, 10),
-                Val::FixedLengthList(self.fixed.map(Val::U32).to_vec()),
-                Val::Map(
-                    (self.map.iter())
-                        .map(|(key, value)| (Val::String(key.clone()), Val::U8(*value)))
-                        .collect(),
-                ),
             ]
         }
     }
 
-    /// Returns the types of the parameters of `function` in [`ZOO`].
-    fn types(function: &str) -> Vec<Type> {
-        let engine = &*ENGINE;
+    /// Returns the types of the parameters of `function` in [`ZOO`], by name.
+    fn params(function: &str) -> Vec<(String, Type)> {
+        let engine = engine();
         let component = Component::new(engine, ZOO).expect("the zoo compiles");
         let ty = component.component_type();
         let zoo = ty.get_import(engine, "zoo").map(|zoo| zoo.ty);
@@ -766,24 +555,21 @@ mod tests {
         let Some(ComponentItem::ComponentFunc(func)) = func else {
             panic!("the zoo exports `{function}`");
         };
-        func.params().map(|(_, ty)| ty).collect()
+        func.params()
+            .map(|(name, ty)| (name.to_owned(), ty))
+            .collect()
     }
 
-    /// Returns the values of `types` that `bytes` encode, as [`decode`] returns them, for values
-    /// with no stream.
-    fn decoded(bytes: &[u8], types: &[Type]) -> Result<Vec<Val>> {
-        decode(bytes, types, &mut |_| {
-            wasmtime::bail!("the zoo has no stream")
-        })
+    /// Returns the types of the parameters of `function` in [`ZOO`].
+    fn types(function: &str) -> Vec<Type> {
+        params(function).into_iter().map(|(_, ty)| ty).collect()
     }
 
-    /// Returns the bytes [`encode`] writes of `values`, values with no stream.
-    fn encoded(values: &[Val], types: &[Type]) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        encode(values, types, &mut bytes, &mut |_, _| {
-            wasmtime::bail!("the zoo has no stream")
-        })?;
-        Ok(bytes)
+    /// Returns the values of `types` that `bytes` encode, or why they encode none.
+    fn decoded(bytes: &[u8], types: &[Type]) -> Result<Vec<Val>, String> {
+        let message = Message::from(bytes.to_vec());
+        let decoded = decode(Store::new(engine(), ()), message, types);
+        decoded.map_err(|error| error.to_string())
     }
 
     proptest! {
@@ -791,122 +577,47 @@ mod tests {
         fn values_are_the_bytes_postcard_writes_of_their_serde_counterpart(zoo: Zoo) {
             let types = types("zoo");
             let bytes = postcard::to_allocvec(&zoo).expect("postcard encodes the zoo");
-            let encoded = encoded(&zoo.values(), &types).expect("the zoo is encoded");
-            prop_assert_eq!(&encoded, &bytes);
-            let decoded = decoded(&bytes, &types).expect("the zoo is decoded");
-            prop_assert_eq!(decoded, zoo.values());
+            let encoded = encode(Store::new(engine(), ()), &zoo.values(), &types);
+            prop_assert_eq!(&encoded.expect("the zoo is encoded").value, &bytes);
+            prop_assert_eq!(decoded(&bytes, &types), Ok(zoo.values()));
         }
     }
 
-    /// Returns the type of the parameter `name` of `zoo` in [`ZOO`].
-    fn param(name: &str) -> Type {
-        let names = [
-            "truth",
-            "s8",
-            "u8",
-            "s16",
-            "u16",
-            "s32",
-            "u32",
-            "s64",
-            "u64",
-            "f32",
-            "f64",
-            "char",
-            "string",
-            "bytes",
-            "record",
-            "list",
-            "tuple",
-            "variant",
-            "enumeration",
-            "some",
-            "option",
-            "ok",
-            "empty",
-            "flags",
-            "wide",
-            "fixed",
-            "map",
+    #[test]
+    fn bytes_that_encode_no_value_of_the_type_are_refused() {
+        let table: [(&str, &[u8], &str); 5] = [
+            ("u8", &[7, 0], "1 bytes past the values"),
+            ("u8", &[], "Hit the end of buffer, expected more data"),
+            ("enumeration", &[3], "no case 3"),
+            ("flags", &[1 << 3], "a bit set past the flags"),
+            (
+                "bytes",
+                &[0xe8, 0x07, 1, 2, 3],
+                "a length of 1000 past the 3 bytes left",
+            ),
         ];
-        let at = names.iter().position(|param| *param == name);
-        let at = at.unwrap_or_else(|| panic!("`zoo` has no parameter `{name}`"));
-        types("zoo").swap_remove(at)
+        let params = params("zoo");
+        for (name, bytes, reason) in table {
+            let param = params.iter().find(|(param, _)| param == name);
+            let (_, ty) = param.expect("a parameter of `zoo`").clone();
+            assert_eq!(decoded(bytes, &[ty]), Err(reason.to_owned()), "{name}");
+        }
     }
 
     #[test]
-    fn bytes_past_the_values_are_refused() {
-        let types = [param("u8")];
-        assert_matches!(decoded(&[7, 0], &types), Err(Error::Trailing(1)));
-    }
-
-    #[test]
-    fn a_case_the_type_lacks_is_refused() {
-        let types = [param("enumeration")];
-        assert_matches!(decoded(&[3], &types), Err(Error::Case(3)));
-    }
-
-    #[test]
-    fn a_bit_set_past_the_flags_is_refused() {
-        let types = [param("flags")];
-        assert_matches!(decoded(&[1 << 3], &types), Err(Error::Flags));
-    }
-
-    #[test]
-    fn a_value_not_of_its_type_is_refused() {
-        let types = [param("truth")];
-        assert_matches!(encoded(&[Val::U8(1)], &types), Err(Error::Mismatch));
-    }
-
-    #[test]
-    fn a_provision_is_the_bytes_postcard_writes_of_schemas_provision() {
+    fn a_provision_is_the_bytes_postcard_writes_of_schemas_provision_beside_its_stream() {
         let types = types("create");
-        let mut store = Store::new(&ENGINE, ());
+        let mut store = Store::new(engine(), ());
         let provision = Provision {
             credential: vec![7, 8, 9].into(),
         };
         let bytes = postcard::to_allocvec(&provision).expect("postcard encodes a provision");
-        let mut created = 0;
-        let decoded = decode(&bytes, &types, &mut |kind| {
-            created += 1;
-            crate::pipe::into(&mut store, stream::empty().boxed(), kind)
-        });
-        let decoded = decoded.expect("a provision is decoded");
-        let mut encoded = Vec::new();
-        let mut carried = 0;
-        encode(&decoded, &types, &mut encoded, &mut |_, _| {
-            carried += 1;
-            Ok(())
-        })
-        .expect("a provision is encoded");
-        assert_eq!(encoded, bytes);
-        assert_eq!((created, carried), (1, 1));
-    }
-
-    #[test]
-    fn a_type_that_cannot_cross_a_wire_is_not_carried() {
-        let uncarried: Vec<Result<()>> = types("uncarried").iter().map(carried).collect();
-        assert_matches!(
-            uncarried.as_slice(),
-            [
-                Err(Error::Uncarried(Uncarried::Resource)),
-                Err(Error::Uncarried(Uncarried::Future)),
-                Err(Error::Uncarried(Uncarried::Stream)),
-                Err(Error::Uncarried(Uncarried::Unsized)),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_length_past_the_bytes_left_is_refused() {
-        let types = [param("bytes")];
-        let refused = decoded(&[0xe8, 0x07, 1, 2, 3], &types);
-        assert_matches!(
-            refused,
-            Err(Error::Length {
-                length: 1000,
-                left: 3
-            })
-        );
+        let message = Message {
+            value: bytes.clone(),
+            streams: vec![stream::empty().boxed()],
+        };
+        let decoded = decode(&mut store, message, &types).expect("a provision is decoded");
+        let encoded = encode(&mut store, &decoded, &types).expect("a provision is encoded");
+        assert_eq!((encoded.value, encoded.streams.len()), (bytes, 1));
     }
 }

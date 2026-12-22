@@ -231,11 +231,6 @@ pub(crate) fn unreachable(error: &schema::Error) -> ErrorCode {
     }
 }
 
-/// What `locket:kernel/apps` reaches of a component's kernel.
-pub(crate) struct Apps {
-    pub(crate) inner: Weak<Inner>,
-}
-
 /// The hooks of a component's imported `wasi:http/client`. Each request is sent as the component
 /// ([`Inner::fetch`]): to the component that answers the import on this kernel, `edge`.
 pub(crate) struct Client {
@@ -294,7 +289,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                     Ok(request) => request,
                     Err(code) => return Ok((Err(code),)),
                 };
-                let inner = accessor.with(|mut store| store.get().apps.inner.clone());
+                let inner = accessor.with(|mut store| store.get().client.inner.clone());
                 let delivered = async {
                     let app: Name = app.parse()?;
                     let inner = inner.upgrade().ok_or(Refused::Stopped)?;
