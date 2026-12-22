@@ -167,12 +167,12 @@ pub enum KeyAction {
     Export,
     /// Restore the key from its 24 words
     Import,
-    /// Write a host's credential to a new file, for a machine you install yourself
+    /// Write a host's credential and first declaration, for a machine you install yourself
     Credential {
         /// The host
         host: Name,
-        /// File to write
-        path: PathBuf,
+        /// Directory to write them to
+        directory: PathBuf,
     },
     /// Print a secret that the key derives for a host, of `locket.derivedSecrets`
     Secret {
@@ -241,8 +241,8 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             action: KeyAction::Import,
         } => key::import(machine).await,
         Verb::Key {
-            action: KeyAction::Credential { host, path },
-        } => key::credential(machine, &within, &host, &path).await,
+            action: KeyAction::Credential { host, directory },
+        } => key::credential(machine, &within, &host, &directory).await,
         Verb::Key {
             action: KeyAction::Secret { host, name },
         } => key::secret(machine, &within, &host, &name, out).await,

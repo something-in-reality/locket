@@ -361,12 +361,12 @@ impl Inner {
         })
     }
 
-    /// Returns the file in which the kernel stores its declaration.
+    /// Returns the file in which the kernel stores its declarations.
     fn stored_file(&self) -> PathBuf {
         self.directories
             .state
             .join(native::KERNEL.as_str())
-            .join("declaration")
+            .join("declarations")
     }
 
     /// Stops the kernel. Each running instance ends, its requests in flight fail with `retry`,
