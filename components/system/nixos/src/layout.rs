@@ -122,3 +122,70 @@ fn mounts(fstab: &[u8]) -> Result<BTreeMap<String, Mount>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the bootspec of a system that boots `kernel` and `initrd` with `parameter`.
+    fn bootspec(kernel: &str, initrd: &str, parameter: &str) -> String {
+        format!(
+            r#"{{
+                "org.nixos.bootspec.v1": {{
+                    "init": "/nix/store/a-nixos/init",
+                    "initrd": "/nix/store/{initrd}/initrd",
+                    "kernel": "/nix/store/{kernel}/Image",
+                    "kernelParams": ["{parameter}", "loglevel=4"],
+                    "label": "NixOS 26.11",
+                    "system": "aarch64-linux",
+                    "toplevel": "/nix/store/a-nixos"
+                }},
+                "org.nixos.specialisation.v1": {{}}
+            }}"#
+        )
+    }
+
+    /// The fstab of a host, as NixOS writes it.
+    const FSTAB: &str = "\
+# This is a generated file.  Do not edit!
+
+# Filesystems.
+/dev/disk/by-label/ESP /boot vfat umask=0077 0 2
+/dev/disk/by-label/persist /persist ext4 x-initrd.mount 0 2
+/persist/nix /nix none bind,x-initrd.mount
+";
+
+    #[test]
+    fn a_host_reboots_into_what_a_switch_in_place_does_not_change() {
+        let layout = |bootspec: &str, fstab: &str| {
+            let fstab = (!fstab.is_empty()).then_some(fstab.as_bytes());
+            let bootspec = (!bootspec.is_empty()).then_some(bootspec.as_bytes());
+            Layout::read(bootspec, fstab).expect("NixOS's own files")
+        };
+        let boots = bootspec("linux", "initrd", "quiet");
+        let runs = layout(&boots, FSTAB);
+        let more = format!("{FSTAB}/persist/srv /srv none bind\n");
+        let less = FSTAB.replace("/dev/disk/by-label/ESP /boot", "# /boot");
+        let other = FSTAB.replace("umask=0077", "umask=0022");
+        for (to, reboots) in [
+            (layout(&boots, FSTAB), false),
+            (layout(&bootspec("linux-2", "initrd", "quiet"), FSTAB), true),
+            (layout(&bootspec("linux", "initrd-2", "quiet"), FSTAB), true),
+            (layout(&bootspec("linux", "initrd", "debug"), FSTAB), true),
+            (layout(&boots, &more), false),
+            (layout(&boots, &less), true),
+            (layout(&boots, &other), true),
+            (layout("", FSTAB), false),
+            (layout(&boots, ""), false),
+        ] {
+            assert_eq!(runs.reboots(&to), reboots, "{to:#?}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_does_not_say_what_it_should_is_refused() {
+        assert!(Layout::read(Some(b"{}"), None).is_err());
+        assert!(Layout::read(Some(b"no json"), None).is_err());
+        assert!(Layout::read(None, Some(b"/dev/vda1 /boot\n")).is_err());
+    }
+}

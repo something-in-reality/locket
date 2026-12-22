@@ -193,3 +193,35 @@ pub async fn last(name: &str) -> Result<String> {
     let written = String::from_utf8_lossy(written.as_deref().unwrap_or_default());
     Ok(tail(written.lines()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::cause;
+
+    #[test]
+    fn a_failures_cause_is_nixs_errors_and_what_other_programs_write() {
+        for (line, expected) in [
+            (
+                r#"@nix {"action":"msg","level":0,"msg":"\u001b[31;1merror:\u001b[0m no such path"}"#,
+                Some("error: no such path"),
+            ),
+            (
+                r#"@nix {"action":"msg","level":1,"msg":"warning: a dirty tree"}"#,
+                None,
+            ),
+            (
+                r#"@nix {"action":"start","id":1,"level":3,"text":"building","type":105}"#,
+                None,
+            ),
+            (r#"@nix {"action":"stop","id":1}"#, None),
+            (
+                "cc: error: no input files",
+                Some("cc: error: no input files"),
+            ),
+            ("@nix but no event", Some("@nix but no event")),
+            ("", None),
+        ] {
+            assert_eq!(cause(line).as_deref(), expected, "{line}");
+        }
+    }
+}
