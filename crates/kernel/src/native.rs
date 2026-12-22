@@ -150,7 +150,8 @@ pub(crate) mod tests {
             (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024)))
           (core instance $memory (instantiate $memory))
           (core func $ping (canon lower (func $echo "ping")
-            (memory $memory "memory") (realloc (func $memory "realloc"))))
+            (memory (core memory $memory "memory"))
+            (realloc (core func $memory "realloc"))))
           (core module $pings
             (import "echo" "ping" (func $ping (param i32)))
             (func $start (call $ping (i32.const 0)))
