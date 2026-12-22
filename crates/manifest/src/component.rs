@@ -39,7 +39,7 @@ mod world;
 /// ```
 ///
 /// `unsafe = true` grants the host: any program, run as the kernel's user, and the host's whole
-/// filesystem at `/`. A world that imports `locket:kernel/proc` requires it. `sockets = true`
+/// filesystem at `/`. A world that imports `locket:kernel/programs` requires it. `sockets = true`
 /// grants the host's network, which only `edge` has. An app with either is refused.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -222,11 +222,11 @@ impl Definition {
     /// # Errors
     ///
     /// Returns [`Error::Refused`] with [`Refusal::Proc`] if its world imports
-    /// `locket:kernel/proc` and it is not granted `unsafe`.
+    /// `locket:kernel/programs` and it is not granted `unsafe`.
     pub fn grants(&self, name: &Name) -> Result<Grants, Error> {
         let grants = &self.component.grants;
         let imports = &self.world.imports;
-        if !grants.r#unsafe && imports.contains(&interface::kernel::PROC) {
+        if !grants.r#unsafe && imports.contains(&interface::kernel::PROGRAMS) {
             return Err(Error::Refused {
                 component: name.clone(),
                 grant: Refusal::Proc,
@@ -598,7 +598,7 @@ mod tests {
     fn a_world_importing_proc_without_unsafe_is_refused() {
         let mut definition = Definition {
             world: World {
-                imports: vec![schema::interface::kernel::PROC],
+                imports: vec![schema::interface::kernel::PROGRAMS],
                 exports: Vec::new(),
             },
             component: Component::without_file(),

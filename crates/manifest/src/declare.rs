@@ -1217,7 +1217,7 @@ mod tests {
             interface::shell::SHELL,
             interface::kernel::APPS,
             interface::kernel::HOST,
-            interface::kernel::PROC,
+            interface::kernel::PROGRAMS,
             interface::database::PEER,
         ];
         for import in internal {

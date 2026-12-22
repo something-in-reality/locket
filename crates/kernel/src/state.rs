@@ -44,7 +44,7 @@ pub struct State {
     principal: Principal,
     /// The signer of `locket:key`: the component's keys.
     pub(crate) signer: Signer,
-    /// The host's programs, which `locket:kernel/proc` runs for a component granted `unsafe`.
+    /// The host's programs, which `locket:kernel/programs` runs for a component granted `unsafe`.
     pub(crate) proc: Arc<dyn Proc>,
     /// The network that serves `wasi:sockets` to the instance, if its grant allows sockets and
     /// the kernel was given one ([`Network`]).
@@ -196,7 +196,7 @@ impl WasiHttpView for State {
 /// [`Network`] for a component with the grant on a kernel given one, and otherwise to
 /// wasmtime-wasi's, which refuse every use without the grant ([`sockets`]), and `wasi:http/client`
 /// to the exporter of `wasi:http/client` on this kernel. `locket:key` and `locket:kernel/apps` are
-/// the kernel's ([`names::served`]), as is `locket:kernel/proc`, which only a component granted
+/// the kernel's ([`names::served`]), as is `locket:kernel/programs`, which only a component granted
 /// `unsafe` links. An import routed to a registered native component is linked by that component.
 /// Any other import is linked to its route.
 ///
@@ -204,7 +204,7 @@ impl WasiHttpView for State {
 ///
 /// Returns an error if an import is not in the component's world, no single component exports
 /// it, or it cannot be defined, and [`proc::Ungranted`] if the component imports
-/// `locket:kernel/proc` without the grant `unsafe`.
+/// `locket:kernel/programs` without the grant `unsafe`.
 pub(crate) fn linker(
     inner: &Arc<Inner>,
     assignment: &Assignment,
@@ -243,7 +243,7 @@ pub(crate) fn linker(
         let Some(import) = import else {
             bail!("`{imported}` is not in its world");
         };
-        if import.eq_ignore_version(&interface::kernel::PROC) && !declared.grants.r#unsafe {
+        if import.eq_ignore_version(&interface::kernel::PROGRAMS) && !declared.grants.r#unsafe {
             return Err(proc::Ungranted.into());
         }
         if names::served(&import) {

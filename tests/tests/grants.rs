@@ -114,8 +114,8 @@ fn an_app_granted_unsafe_by_a_declaration_alone_reads_any_host_path() {
     });
 }
 
-// The files refuse a component that imports `locket:kernel/proc` without `unsafe`, so `shell` is
-// stripped of the grant by a declaration of its own.
+// The files refuse a component that imports `locket:kernel/programs` without `unsafe`, so `shell`
+// is stripped of the grant by a declaration of its own.
 #[test]
 fn a_component_stripped_of_unsafe_by_a_declaration_alone_cannot_link_proc() {
     each_seed(async || {
@@ -126,7 +126,8 @@ fn a_component_stripped_of_unsafe_by_a_declaration_alone_cannot_link_proc() {
         })
         .await;
         let failed = sim.state(&shell, |state| matches!(state, State::Replacing(Some(_))));
-        let unlinked = Ended::Link("`locket:kernel/proc` requires the grant `unsafe`".to_owned());
+        let unlinked =
+            Ended::Link("`locket:kernel/programs` requires the grant `unsafe`".to_owned());
         assert_eq!(failed.await, State::Replacing(Some(unlinked)));
     });
 }

@@ -45,7 +45,7 @@
 //! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's grants.
 //! `wasi:sockets` is a grant, which only `edge` has: an instance with it reaches the host's network
 //! through wasmtime-wasi, or the kernel's [`Network`] where it was given one, and every other
-//! instance is refused every socket. `locket:key` is the kernel's, as is `locket:kernel/proc`,
+//! instance is refused every socket. `locket:key` is the kernel's, as is `locket:kernel/programs`,
 //! which only an instance granted `unsafe` links. An interface routed to a registered native
 //! component is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
 //! target of its route ([`route`]), using only the component's types; a component that imports an
@@ -142,11 +142,10 @@ mod state;
 mod web;
 mod wire;
 
-pub use bindings::proc::Command;
 pub use bindings::types;
 pub use native::{Handle, Native};
 pub use net::Message;
-pub use proc::{Proc, Process, SystemProc};
+pub use proc::{Command, Proc, Process, SystemProc};
 pub use sockets::{Connection, Listener, Network};
 pub use state::State;
 pub use web::{HttpRequest, HttpResponse};

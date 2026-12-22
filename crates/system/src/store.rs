@@ -12,8 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use locket::Command;
 use locket::filesystem::directory;
-use locket::proc::Command;
 use locket::schema::nix::narinfo::{CacheKey, NarInfo};
 use locket::schema::nix::{BATCH, StorePath};
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};

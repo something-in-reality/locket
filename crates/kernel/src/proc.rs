@@ -1,4 +1,4 @@
-//! [`Proc`]: the host's programs, and `locket:kernel/proc`, through which a component granted
+//! [`Proc`]: the host's programs, and `locket:kernel/programs`, through which a component granted
 //! `unsafe` runs any of them. A component that imports it without the grant does not link
 //! ([`Ungranted`]).
 //!
@@ -26,10 +26,22 @@ use tokio_util::io::ReaderStream;
 use wasmtime::AsContextMut;
 use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
 
-use crate::bindings::proc::Command;
 use crate::pipe::WriteConsumer;
 use crate::state::State;
 use crate::{bindings, pipe};
+
+/// A program to run, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// The program, found on the host's path.
+    pub program: String,
+    /// Its arguments, after its name.
+    pub arguments: Vec<String>,
+    /// Its environment, each a variable's name and value.
+    pub environment: Vec<(String, String)>,
+    /// The directory it runs in, or `None` for the kernel's own.
+    pub directory: Option<String>,
+}
 
 /// Runs the host's programs.
 pub trait Proc: Send + Sync + 'static {
@@ -289,37 +301,44 @@ fn exit(status: std::process::ExitStatus) -> io::Result<Exit> {
 /// The return type of `run`.
 type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<Exit>), Error>;
 
-/// The error of linking a component that imports `locket:kernel/proc` without the grant
+/// The error of linking a component that imports `locket:kernel/programs` without the grant
 /// `unsafe`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("`locket:kernel/proc` requires the grant `unsafe`")]
+#[error("`locket:kernel/programs` requires the grant `unsafe`")]
 pub(crate) struct Ungranted;
 
-/// Defines `locket:kernel/proc` in `linker`, backed by the host's programs in each importer's
+/// Defines `locket:kernel/programs` in `linker`, backed by the host's programs in each importer's
 /// [`State`]. Only the linker of a component granted `unsafe` defines it.
 ///
 /// # Errors
 ///
 /// Returns wasmtime's error if `linker` already defines the interface.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    bindings::proc::add_to_linker::<State, Programs>(linker, |state: &mut State| &state.proc)
+    bindings::programs::add_to_linker::<State, Programs>(linker, |state: &mut State| &state.proc)
 }
 
-/// `locket:kernel/proc` as linked by bindgen, backed by the host's programs.
+/// `locket:kernel/programs` as linked by bindgen, backed by the host's programs.
 struct Programs;
 
 impl HasData for Programs {
     type Data<'a> = &'a Arc<dyn Proc>;
 }
 
-impl bindings::proc::Host for &Arc<dyn Proc> {}
+impl bindings::programs::Host for &Arc<dyn Proc> {}
 
-impl<T> bindings::proc::HostWithStore<T> for Programs {
+impl<T> bindings::programs::HostWithStore<T> for Programs {
     async fn run(
         accessor: &Accessor<T, Self>,
-        command: Command,
+        program: String,
+        command: bindings::programs::Command,
         stdin: StreamReader<u8>,
     ) -> wasmtime::Result<Ran> {
+        let command = Command {
+            program,
+            arguments: command.arguments,
+            environment: command.environment,
+            directory: command.directory,
+        };
         let proc = accessor.with(|mut access| Arc::clone(access.get()));
         run(accessor, &*proc, command, stdin)
     }

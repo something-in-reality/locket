@@ -2,7 +2,7 @@ package locket:nix-component;
 
 /// Builds what the declaration assigns to its builder's platforms: its `run` follows its kernel's
 /// declarations through `locket:kernel/host`, realises each store path the builder builds and its
-/// store lacks through `locket:kernel/proc`, roots it, and publishes each build on
+/// store lacks through `locket:kernel/programs`, roots it, and publishes each build on
 /// `locket.build.v3` through `locket:database`. It serves its store as a binary cache through
 /// `locket:nix/cache` to the hosts that fetch from it, each narinfo signed by the key it derives
 /// through `locket:key`, and takes what the operator copies to it through `locket:nix/copy`. What
@@ -14,7 +14,7 @@ world nix {
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
     import locket:kernel/host@3.0.0;
-    import locket:kernel/proc@3.0.0;
+    import locket:kernel/programs@3.0.0;
     import locket:key/derive@1.0.0;
     import locket:nix/peer@4.1.0;
 

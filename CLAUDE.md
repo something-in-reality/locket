@@ -235,7 +235,7 @@ same style.
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:key` | The kernel | Nothing |
 | `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
-| `locket:kernel/proc` | The kernel | `unsafe` |
+| `locket:kernel/programs` | The kernel | `unsafe` |
 | Any other interface | The component that exports it | |
 
 | A world exports | Effect |

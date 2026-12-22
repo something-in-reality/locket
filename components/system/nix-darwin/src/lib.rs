@@ -20,8 +20,8 @@
 mod switch;
 
 use bindings::exports::wasi::cli::run;
+use locket::Command;
 use locket::Process;
-use locket::proc::Command;
 use locket::schema::nix::{Stage, StorePath};
 use system::Result;
 use system::host::{self, Acted, Links, Platform, Step, Unit, taken};
@@ -134,7 +134,7 @@ mod bindings {
             "locket:kernel/host@3.0.0": ::locket::host,
             "locket:key/open@1.0.0": ::locket::key::open,
             "locket:key/token@1.0.0": ::locket::key::token,
-            "locket:kernel/proc@3.0.0": ::locket::proc,
+            "locket:kernel/programs@3.0.0": ::locket::programs,
             "locket:nix/cache@4.1.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

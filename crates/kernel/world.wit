@@ -14,6 +14,6 @@ world kernel {
     export locket:key/derive@1.0.0;
     export locket:key/open@1.0.0;
     export locket:key/token@1.0.0;
-    export locket:kernel/proc@3.0.0;
+    export locket:kernel/programs@3.0.0;
     export locket:kernel/apps@3.0.0;
 }

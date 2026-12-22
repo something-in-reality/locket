@@ -633,7 +633,7 @@ fn associated<'a>(component: &'a Name, item: &'a str) -> [&'a [u8]; 2] {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grants {
-    /// The host: `locket:kernel/proc`, which runs any program as the kernel's user, and
+    /// The host: `locket:kernel/programs`, which runs any program as the kernel's user, and
     /// `wasi:filesystem` of the host's whole filesystem at `/`, read and write.
     pub r#unsafe: bool,
     /// `wasi:sockets`: listening on any port and connecting to any address. Only `edge` has it.

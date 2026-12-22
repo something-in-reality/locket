@@ -23,8 +23,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use locket::Command;
 use locket::Declared;
-use locket::proc::Command;
 use locket::schema::nix::narinfo::CacheKey;
 use locket::schema::nix::{Stage, StorePath, Switch};
 use locket::schema::{Name, Report, Transient as _};

@@ -115,7 +115,7 @@ pub enum Error {
     /// A component's grants or imports are refused: an app is granted `unsafe` or `sockets`,
     /// imports `wasi:http/handler` or one of locket's interfaces other than `locket:database/read`,
     /// `locket:database/write` and `locket:key`, or is granted to write one of locket's topics; or
-    /// a component's world imports `locket:kernel/proc` without the grant `unsafe`.
+    /// a component's world imports `locket:kernel/programs` without the grant `unsafe`.
     #[error("{}", refused(.component, .grant))]
     Refused {
         /// The component.
@@ -349,7 +349,7 @@ pub enum Refusal {
     Unsafe,
     /// The grant `sockets`, the host's network, to an app.
     Sockets,
-    /// An import of `locket:kernel/proc` by a component without the grant `unsafe`.
+    /// An import of `locket:kernel/programs` by a component without the grant `unsafe`.
     Proc,
     /// An app's import of `wasi:http/handler`, as WASI's `middleware` world has, which the kernel
     /// links for no component.
@@ -372,7 +372,9 @@ fn refused(component: &Name, grant: &Refusal) -> String {
             format!("app `{component}` is granted `sockets`, which no app may have")
         }
         Refusal::Proc => {
-            format!("`{component}` imports `locket:kernel/proc`, which requires the grant `unsafe`")
+            format!(
+                "`{component}` imports `locket:kernel/programs`, which requires the grant `unsafe`"
+            )
         }
         Refusal::Handler => {
             format!("app `{component}` imports `wasi:http/handler`, which no component may import")

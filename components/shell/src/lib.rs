@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bindings::exports::locket::shell::shell::Guest as Shell;
 use bindings::exports::wasi::cli::run::Guest as Run;
+use locket::Command;
 use locket::Process;
 use locket::key::derive::{Kind, derive};
-use locket::proc::Command;
 use locket::schema::identity::SSH_HOST;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result, setting};
@@ -215,7 +215,7 @@ mod bindings {
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:key/derive@1.0.0": ::locket::key::derive,
-            "locket:kernel/proc@3.0.0": ::locket::proc,
+            "locket:kernel/programs@3.0.0": ::locket::programs,
             "wasi:cli/run@0.3.2": generate,
             "locket:shell/shell@2.0.0": generate,
         },

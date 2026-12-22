@@ -9,8 +9,8 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+use locket::Command;
 use locket::Process;
-use locket::proc::Command;
 use serde::Deserialize;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult};
 

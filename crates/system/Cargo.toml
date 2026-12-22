@@ -1,6 +1,6 @@
 [package]
 name = "system"
-description = "What the system components share: nix run through locket:kernel/proc, a store path moved between hosts, and a switch"
+description = "What the system components share: nix run through locket:kernel/programs, a store path moved between hosts, and a switch"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -14,7 +14,7 @@ workspace = true
 locket.workspace = true
 # `reconcile` races a round against the next declaration.
 futures.workspace = true
-# The streams of a program `locket:kernel/proc` runs, and the task that collects its standard output.
+# The streams of a program `locket:kernel/programs` runs, and the task that collects its standard output.
 wit-bindgen.workspace = true
 # The filesystem of the roots.
 wasip3.workspace = true

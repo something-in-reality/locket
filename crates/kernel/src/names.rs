@@ -3,13 +3,13 @@
 use schema::{Interface, interface};
 
 /// The interfaces that the kernel serves itself rather than a route, besides every WASI interface:
-/// those of `locket:key`, `locket:kernel/proc`, to an importer granted `unsafe`, and
+/// those of `locket:key`, `locket:kernel/programs`, to an importer granted `unsafe`, and
 /// `locket:kernel/apps`, each to an import of it at its version or an earlier compatible one.
 const SERVED: [Interface; 5] = [
     interface::key::DERIVE,
     interface::key::OPEN,
     interface::key::TOKEN,
-    interface::kernel::PROC,
+    interface::kernel::PROGRAMS,
     interface::kernel::APPS,
 ];
 

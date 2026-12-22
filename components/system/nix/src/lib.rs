@@ -357,7 +357,7 @@ mod bindings {
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,
             "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:kernel/proc@3.0.0": ::locket::proc,
+            "locket:kernel/programs@3.0.0": ::locket::programs,
             "locket:key/derive@1.0.0": ::locket::key::derive,
             "locket:nix/peer@4.1.0": generate,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
