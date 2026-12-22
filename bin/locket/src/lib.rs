@@ -1,15 +1,16 @@
-//! The `locket` command, the operator's interactive interface.
+//! The `locket` command: a caller of the `locketd` on its own machine.
 //!
-//! [`run`] runs the command a person types, [`Arguments`], on a [`Machine`], and returns how it
-//! ended. Everything outside the process belongs to the machine: its programs (`nix`,
-//! `nix-store`), its directories and the key file, the operator's kernel with its network and
-//! clock, and the [`Terminal`]. [`Machine::this`] returns the machine this process runs on.
+//! [`run`] runs what a person types, [`Arguments`], on a [`Machine`], and returns how it ended. The
+//! command evaluates the locket's files with nix into a declaration, runs the change in the simulation
+//! and prints it, asks, and hands the declaration to this machine's `locketd`. The rest is the hosts'
+//! work, which it shows from their events.
 //!
-//! `status` connects to the locket that this machine is a host of, using the
-//! host file installed by its system. Every other command runs in a locket's files: in the
-//! working directory, or the nearest ancestor directory that contains them. `-C` sets the files'
-//! directory, and every command then reads those files. This is how to reach a locket from a
-//! machine that is not a host, or a locket other than the one this machine belongs to.
+//! Everything outside the process belongs to the machine: its programs, its directories, the locket's
+//! key where it has it, its `locketd`, and the [`Terminal`]. [`Machine::this`] is the one that this
+//! process runs on.
+//!
+//! A command that needs the locket's files reads them in the working directory, or in the nearest
+//! directory above it that has a `locket.nix`. `-C` names another.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,39 +20,29 @@ use manifest::{SecretFile, SecretName};
 use schema::Name;
 use schema::kernel::Exit as Ended;
 
-mod action;
+mod change;
 mod deploy;
-mod diff;
 mod error;
-mod expect;
 mod files;
 mod key;
 mod line;
+mod locketd;
+mod log;
 mod login;
 mod machine;
 mod new;
 mod nix;
-mod observation;
-mod operator;
-mod plan;
+mod rehearsal;
 mod release;
-mod run;
 mod simulated;
-mod watch;
+mod story;
 
 pub use crate::error::{Refusal, report};
-pub use crate::machine::{
-    Attached, Connection, Kernels, Local, Machine, OperatorKernel, Terminal, Unset, Writer,
-};
+pub use crate::machine::{Attached, Connection, Kernels, Machine, Terminal, Unset, Writer};
 pub use crate::release::Release;
-pub use crate::simulated::Simulated;
+pub use crate::simulated::{Ran, Simulated};
 
-use crate::deploy::{Consent, deploy};
-use crate::diff::{Options, diff};
-use crate::operator::{Address, Operator, Within};
-use crate::watch::{Shown, status};
-
-/// Deploy and manage the machines of a locket
+/// Run a locket: its machines, its apps and what they need
 #[derive(Debug, Parser)]
 #[command(
     name = "locket",
@@ -71,30 +62,21 @@ pub struct Arguments {
 /// The commands, in the order the help lists them.
 #[derive(Debug, Subcommand)]
 pub enum Verb {
-    /// Deploy the locket
+    /// Show what this change would do
+    Diff,
+    /// Show it, ask, and deploy it
     Deploy {
-        /// Apply the changes without asking
+        /// Deploy without asking
         #[arg(short, long)]
         yes: bool,
     },
-    /// Run a deploy in a simulation and show what it does
-    Diff {
-        /// Fail unless the change does what FILE expects, one expectation a line: a text to appear,
-        /// `never TEXT`, `and nothing else`, or `get URL is STATUS`
-        #[arg(long, value_name = "FILE")]
-        expect: Option<PathBuf>,
-        /// Run from what the last diff observed, and contact no host and no vendor
-        #[arg(long)]
-        offline: bool,
-    },
-    /// Show the state of each host
-    Status {
-        /// Refresh as hosts report, until interrupted
-        #[arg(long)]
-        watch: bool,
-        /// Show each host's system store path
-        #[arg(long)]
-        long: bool,
+    /// Show everything that happened, and why
+    Log {
+        /// Host to show alone
+        host: Option<Name>,
+        /// Show what happens as it does, until interrupted
+        #[arg(short, long)]
+        follow: bool,
     },
     /// Open a shell on a host, or run a program there, as yourself
     Run {
@@ -107,6 +89,21 @@ pub enum Verb {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         program: Vec<String>,
     },
+    /// Encrypt a secret for the locket's hosts
+    Seal {
+        /// Path of the secret, ending in .secret
+        path: SecretFile,
+        /// Encrypt the secret at OLD again as PATH, then remove OLD
+        #[arg(long, value_name = "OLD")]
+        from: Option<PathBuf>,
+    },
+    /// Export, import or derive from the locket's key
+    #[command(subcommand_required = true)]
+    Key {
+        /// The key operation.
+        #[command(subcommand)]
+        action: KeyAction,
+    },
     /// Create a locket or an app
     #[command(args_conflicts_with_subcommands = true)]
     New {
@@ -115,21 +112,6 @@ pub enum Verb {
         /// What is created instead of a locket.
         #[command(subcommand)]
         app: Option<NewApp>,
-    },
-    /// Encrypt a secret under the key
-    Seal {
-        /// Path of the secret, ending in .secret
-        path: SecretFile,
-        /// Re-encrypt the secret at OLD as PATH, then remove OLD
-        #[arg(long, value_name = "OLD")]
-        from: Option<PathBuf>,
-    },
-    /// Export, import or derive from the key
-    #[command(subcommand_required = true)]
-    Key {
-        /// The key operation.
-        #[command(subcommand)]
-        action: KeyAction,
     },
 }
 
@@ -167,68 +149,52 @@ pub enum KeyAction {
     },
 }
 
-/// Runs the command given by `arguments` on `machine`, writing its output to the machine's
-/// terminal.
+/// Runs the command given by `arguments` on `machine`, writing its output to the machine's terminal.
 ///
 /// # Errors
 ///
-/// Returns a [`Refusal`] if the command is rejected before anything outside the locket changes,
-/// and an error if the key, the files, nix, the operator's kernel or the terminal fails.
+/// Returns a [`Refusal`] if the command stops before anything changes, and an error if the files, nix,
+/// the machine's `locketd` or the terminal fails.
 pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit> {
-    let within = Within::new(arguments.directory, &machine.working);
-    let mut out = machine.terminal.out();
-    let out = &mut *out;
+    let within = arguments.directory.as_deref();
     match arguments.verb {
-        Verb::Deploy { yes } => {
-            let consent = if yes { Consent::Yes } else { Consent::Ask };
-            deploy(machine, &within, consent, out).await
-        }
-        Verb::Diff { expect, offline } => {
-            let options = Options { expect, offline };
-            diff(machine, &within, &options, out).await
-        }
-        Verb::Status { watch, long } => {
-            let shown = Shown { long, watch };
-            status(machine, &within, shown, out).await
-        }
+        Verb::Diff => deploy::diff(machine, within).await,
+        Verb::Deploy { yes } => deploy::deploy(machine, within, yes).await,
+        Verb::Log { host, follow } => log::log(machine, host.as_ref(), follow).await,
         Verb::Run {
             recover,
             host,
             program,
-        } => login::run(machine, &within, &host, program, recover).await,
-        Verb::New { name, app: None } => new::locket(machine, &within, name).await,
+        } => login::run(machine, within, &host, program, recover).await,
+        Verb::Seal { path, from } => files::seal(machine, within, &path, from.as_deref()).await,
+        Verb::Key { action } => match action {
+            KeyAction::Export => key::export(machine),
+            KeyAction::Import => key::import(machine).await,
+            KeyAction::Credential { host, to } => {
+                key::credential(machine, within, &host, &to).await
+            }
+            KeyAction::Secret { host, name } => key::secret(machine, within, &host, &name).await,
+        },
+        Verb::New { app: None, name } => new::locket(machine, within, name).await,
         Verb::New {
             app: Some(NewApp::App { name }),
             ..
-        } => new::app(machine, &within, &name).await,
-        Verb::Seal { path, from } => files::seal(machine, &within, &path, from.as_deref()).await,
-        Verb::Key {
-            action: KeyAction::Export,
-        } => key::export(machine, out),
-        Verb::Key {
-            action: KeyAction::Import,
-        } => key::import(machine).await,
-        Verb::Key {
-            action: KeyAction::Credential { host, to },
-        } => key::credential(machine, &within, &host, &to).await,
-        Verb::Key {
-            action: KeyAction::Secret { host, name },
-        } => key::secret(machine, &within, &host, &name, out).await,
+        } => new::app(machine, within, &name).await,
     }
 }
 
 /// How a command ended, as reported by its exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
-    /// Every host runs the declaration and nothing failed.
+    /// It did what it says: after a deploy, every host runs the declaration.
     Converged,
-    /// The command was rejected, or a build, switch or change failed.
+    /// It was refused, or a build, a switch or another change failed.
     Failed,
     /// The command line was rejected.
     Usage,
-    /// Some hosts have not yet finished switching.
+    /// Some hosts do not run the declaration yet.
     Unfinished,
-    /// An interrupt ended the command; the hosts continue.
+    /// An interrupt ended the command. The hosts continue.
     Interrupted,
     /// The program that `run` ran ended.
     Program(Ended),
@@ -257,12 +223,10 @@ impl From<Exit> for ExitCode {
 
 impl From<&anyhow::Error> for Exit {
     /// Returns the exit of a command that failed with `error`: [`Exit::Usage`] if there was no
-    /// terminal to ask for confirmation, [`Exit::Unfinished`] if the database did not respond, and
-    /// [`Exit::Failed`] otherwise.
+    /// terminal to ask for confirmation, and [`Exit::Failed`] otherwise.
     fn from(error: &anyhow::Error) -> Exit {
         match error.downcast_ref::<Refusal>() {
             Some(Refusal::Unasked) => Exit::Usage,
-            Some(Refusal::Unreachable(_)) => Exit::Unfinished,
             _ => Exit::Failed,
         }
     }

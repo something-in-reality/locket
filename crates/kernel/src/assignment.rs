@@ -1,13 +1,11 @@
 //! [`Assignment`]: what a kernel runs, and where a call to each component is delivered.
 //!
-//! A host derives both from the declaration it applies ([`Assignment::of`]). The operator's kernel is
-//! given the components it runs, to which it adds its own ([`Assignment::new`]), and delivers a call
-//! to any other on the host the declaration it applies places that on ([`Assignment::under`]).
+//! A host's kernel derives both from the declaration it applies ([`Assignment::of`]).
 
 use std::collections::BTreeMap;
 
 use schema::declaration::{self, Component, Declaration, Refused};
-use schema::{Interface, Name, native};
+use schema::{Interface, Name};
 
 /// The components a kernel knows, and where each of them runs for it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -35,7 +33,7 @@ impl Assignment {
     /// declaration chooses ([`Declaration::host`]).
     pub(crate) fn of(declaration: &Declaration, host: &Name) -> Assignment {
         let at = declaration.components.keys().map(|target| {
-            let chosen = declaration.host(target, Some(host));
+            let chosen = declaration.host(target, host);
             let at = match chosen.filter(|chosen| declaration.hosts.contains_key(*chosen)) {
                 Some(chosen) if chosen == host => At::Here,
                 Some(chosen) => At::Host(chosen.clone()),
@@ -46,36 +44,6 @@ impl Assignment {
         Assignment {
             at: at.collect(),
             components: declaration.components.clone(),
-        }
-    }
-
-    /// Returns the assignment of the operator's kernel before it applies a declaration: it runs
-    /// `components` and its own component, and no host runs any other native component yet.
-    pub(crate) fn new(components: BTreeMap<Name, Component>) -> Assignment {
-        let natives = native::components(&[], None);
-        let own = components.keys().cloned().chain([native::KERNEL]);
-        let nowhere = natives.keys().map(|name| (name.clone(), At::Nowhere));
-        Assignment {
-            at: nowhere.chain(own.map(|name| (name, At::Here))).collect(),
-            components: natives.into_iter().chain(components).collect(),
-        }
-    }
-
-    /// Returns the assignment of the operator's kernel under `declaration`: it runs the same
-    /// components, and a call to any other of the declaration's is delivered on the host it
-    /// chooses.
-    pub(crate) fn under(&self, declaration: &Declaration) -> Assignment {
-        let at = declaration.components.keys().map(|target| {
-            let host = declaration.host(target, None);
-            let at = host.map_or(At::Nowhere, |host| At::Host(host.clone()));
-            (target.clone(), at)
-        });
-        let here = self.runs().map(|(name, _)| (name.clone(), At::Here));
-        let own = (self.runs()).map(|(name, component)| (name.clone(), component.clone()));
-        let components = declaration.components.clone().into_iter();
-        Assignment {
-            at: at.chain(here).collect(),
-            components: components.chain(own).collect(),
         }
     }
 
@@ -117,7 +85,6 @@ impl Assignment {
 #[cfg(test)]
 mod tests {
     use schema::declaration::{Instance, Source, World};
-    use schema::interface::database::READ;
     use schema::test::{CLOUD, GUEST, SITE, declaration};
 
     use super::*;
@@ -141,7 +108,6 @@ mod tests {
                 memory: Some(1 << 20),
             },
             hosts: hosts.to_vec(),
-            operator: false,
             hostnames: Vec::new(),
             sealed: BTreeMap::new(),
             topics: BTreeMap::new(),
@@ -178,19 +144,6 @@ mod tests {
         ] {
             let assignment = Assignment::of(&calling(&hosts), &host);
             assert_eq!(assignment.answering(&CALL), Some((&CALLEE, &expected)));
-        }
-    }
-
-    #[test]
-    fn the_operator_runs_its_components_and_its_own_and_reaches_each_other_on_its_host() {
-        let assignment = Assignment::new(BTreeMap::from([callee(&[])]));
-        let declared = assignment.under(&calling(&[CLOUD]));
-        for (assignment, database) in [(assignment, At::Nowhere), (declared, At::Host(CLOUD))] {
-            let runs: Vec<_> = assignment.runs().map(|(name, _)| name).collect();
-            assert_eq!(runs, [&CALLEE, &native::KERNEL]);
-            assert_eq!(assignment.answering(&CALL), Some((&CALLEE, &At::Here)));
-            let reached = assignment.answering(&READ);
-            assert_eq!(reached, Some((&native::DATABASE, &database)));
         }
     }
 }

@@ -22,7 +22,7 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use identity::{Format as _, Id, Level, Locket, Sealed, Seed, Signature};
+use identity::{FilesKey, Format as _, Id, Level, Locket, Sealed, Seed, Signature};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -31,10 +31,9 @@ use crate::database::{Hash, Put};
 use crate::dns::Record;
 use crate::edge::Destination;
 use crate::interface::programs;
-use crate::nix::MAKERS;
 use crate::{
-    Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, Site,
-    TopicName, UserName, nix,
+    Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, TopicName,
+    UserName, interface, nix,
 };
 
 /// The format of the [`Declaration`] this crate reads and writes: the `format` of each
@@ -340,6 +339,12 @@ pub struct Host {
     pub buckets: BTreeMap<String, Bucket>,
     /// The users of the host, each of whom acts for the locket's owner where the host is no edge.
     pub users: BTreeSet<UserName>,
+    /// The key of the locket's sealed files, sealed to the host ([`FilesKey::share`]): the encoding of
+    /// an `identity::Sealed`. Only the locket's key makes it, so a later declaration has the same.
+    pub key: Vec<u8>,
+    /// The public key, as a JWK, that verifies the tokens of the host's components: the P-256 key of
+    /// the host's seed. Only the locket's key makes it, so a later declaration has the same.
+    pub tokens: String,
     /// The files of the host's secrets directory that hold no secret, by path, which `nixos` or
     /// `nix-darwin` places beside the ones sealed to it.
     pub files: BTreeMap<String, File>,
@@ -511,15 +516,14 @@ pub struct Bucket {
 }
 
 /// The component that places a host's files, as the vendor of a bucket knows it: by the tokens that
-/// its kernel signs for it, which the vendor exchanges for access to the bucket.
+/// its kernel signs for it with the host's key ([`Host::tokens`]), which the vendor exchanges for access
+/// to the bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Writer {
     /// The issuer of the tokens, an HTTPS URL.
     pub issuer: String,
     /// The subject of the tokens, such as `component:nixos@cloud`.
     pub subject: String,
-    /// The JWK of the key that signs them.
-    pub key: String,
 }
 
 /// Ports of a host, by protocol.
@@ -602,9 +606,6 @@ pub struct Component {
     pub instance: Instance,
     /// The hosts that the component runs on, one instance on each.
     pub hosts: Vec<Name>,
-    /// Whether the component also runs at the operator's site, in the kernel of the command:
-    /// each native component, and each component of the release that the command runs.
-    pub operator: bool,
     /// The hostnames that the component serves: `edge` sends each request for one to its
     /// `wasi:http/handler`.
     pub hostnames: Vec<Hostname>,
@@ -620,14 +621,6 @@ impl Component {
     /// Returns whether the component runs on `host`.
     pub fn runs_on(&self, host: &Name) -> bool {
         self.hosts.contains(host)
-    }
-
-    /// Returns whether the component runs at `site`: on the host, or at the operator's site.
-    pub fn runs_at(&self, site: &Site) -> bool {
-        match site {
-            Site::Host(host) => self.runs_on(host),
-            Site::Operator => self.operator,
-        }
     }
 
     /// Returns the store path and derivation of the component's WebAssembly, if it is an app.
@@ -687,16 +680,62 @@ impl World {
     }
 }
 
-/// An item sealed to a component: for each host it is for, keyed by the host's name, the
-/// encoding of `identity::Sealed` under the host's seed, with the component's name and the item's
-/// name as the two parts of associated data. The component opens it on each of those hosts
-/// through `locket:key`; on any other host it has no item of that name.
+/// An item of a component: the secret that it is on each host it is for, by the host's name. The
+/// component opens it on each of those hosts through `locket:key`; on any other host it has no item of
+/// that name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Item(pub BTreeMap<Name, Vec<u8>>);
+pub struct Item(pub BTreeMap<Name, Secret>);
+
+/// A secret of a component on a host, as a declaration has it. The host opens each with its own seed
+/// and [`Host::key`], and no other key makes one but for [`Secret::Sealed`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub enum Secret {
+    /// A sealed file of the locket's directory.
+    File {
+        /// The file's path in the directory.
+        path: String,
+        /// What the file holds: the encoding of an `identity::Sealed` under the files' key.
+        sealed: Vec<u8>,
+    },
+    /// The private key of this name, which the files' key derives ([`FilesKey::private_key`]).
+    Key(String),
+    /// The host's password of this name ([`Seed::password`]).
+    Password(String),
+    /// A value that the locket's key sealed to the host alone ([`Item::seal`]).
+    Sealed(Vec<u8>),
+}
+
+impl Secret {
+    /// Returns the secret, the item `item` of the component `component` on the host whose seed is
+    /// `host` and whose [`Host::key`] is `key`. It is zeroized when dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`identity::Error::Decode`] if what is sealed is not a sealed value, and
+    /// [`identity::Error::Open`] if it does not open.
+    pub fn open(
+        &self,
+        host: &Seed<identity::Host>,
+        key: &[u8],
+        component: &Name,
+        item: &str,
+    ) -> identity::Result<Zeroizing<Vec<u8>>> {
+        let files = || FilesKey::shared(host, &Sealed::decode(key)?);
+        match self {
+            Secret::File { path, sealed } => files()?.open(path, &Sealed::decode(sealed)?),
+            Secret::Key(name) => {
+                let key = files()?.private_key(name);
+                Ok(Zeroizing::new(key.as_bytes().to_vec()))
+            }
+            Secret::Password(name) => Ok(Zeroizing::new(host.password(name).as_bytes().to_vec())),
+            Secret::Sealed(sealed) => Item::open(host, component, item, sealed),
+        }
+    }
+}
 
 impl Item {
     /// Returns `value`, the item `item` of the component `component`, sealed to the host whose
-    /// seed is `host`: the bytes that an [`Item`] contains for the host.
+    /// seed is `host`: the bytes of a [`Secret::Sealed`].
     ///
     /// # Examples
     ///
@@ -754,14 +793,13 @@ impl Declaration {
         systems.collect()
     }
 
-    /// Returns the host that serves a request for `component` sent from the host `from`, or from
-    /// the operator's site if `from` is `None`: `from` if the component runs there, otherwise the
-    /// component's first host.
+    /// Returns the host that serves a request for `component` sent from the host `from`: `from` if the
+    /// component runs there, otherwise the component's first host.
     ///
     /// Returns `None` for a component that no host runs.
-    pub fn host<'a>(&'a self, component: &Name, from: Option<&'a Name>) -> Option<&'a Name> {
+    pub fn host<'a>(&'a self, component: &Name, from: &'a Name) -> Option<&'a Name> {
         let component = self.components.get(component)?;
-        let here = from.filter(|from| component.runs_on(from));
+        let here = component.runs_on(from).then_some(from);
         here.or(component.hosts.first())
     }
 
@@ -795,13 +833,23 @@ impl Declaration {
             .filter(move |built| seen.insert(&built.path))
     }
 
-    /// Returns each component that `host` runs that makes what is declared: each of the name of a
-    /// vendor of [`accounts`](Declaration::accounts), and the [`MAKERS`] of builds and systems.
+    /// Returns whether nobody has deployed the declaration: it is the locket's first, which each host
+    /// starts from. Nothing outside a host is made from it, and the same files are deployed after it.
+    #[must_use]
+    pub fn undeployed(&self) -> bool {
+        self.serial == 1
+    }
+
+    /// Returns each maker that `host` runs: each component of locket's that exports
+    /// `locket:maker/look`, as every maker does.
     pub fn makers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
-        let placed = self.components.iter();
-        let placed = placed.filter(move |(_, component)| component.runs_on(host));
-        let names = placed.map(|(name, _)| name);
-        names.filter(|name| MAKERS.contains(name) || self.accounts.contains_key(*name))
+        let placed = (self.components.iter())
+            .filter(move |(_, component)| component.runs_on(host) && component.built().is_none());
+        let looks =
+            |component: &Component| component.instance.world.exports(&interface::maker::LOOK);
+        placed
+            .filter(move |(_, component)| looks(component))
+            .map(|(name, _)| name)
     }
 
     /// Returns each topic with its retention: locket's own, and each component's.
@@ -813,9 +861,9 @@ impl Declaration {
 
     /// Checks a call by `caller` of `interface` of the component `target`.
     ///
-    /// The operator, the command, may make any call. A component that the declaration assigns to
-    /// its site may call what its world imports ([`admits`]), and a user whom the declaration gives
-    /// their host ([`Declaration::has`]) whatever `target` exports.
+    /// A component that the declaration assigns to its host may call what its world imports
+    /// ([`admits`]), and a user whom the declaration gives their host ([`Declaration::has`])
+    /// whatever `target` exports. The holder of the locket's key may call what is [`held`].
     ///
     /// # Errors
     ///
@@ -827,10 +875,11 @@ impl Declaration {
         interface: &Interface,
     ) -> Result<(), Refused> {
         match caller {
-            Caller::Operator => Ok(()),
-            Caller::Component(Placement { component, site }) => {
+            Caller::Holder if held(interface) => Ok(()),
+            Caller::Holder => Err(Refused::Unheld(interface.clone())),
+            Caller::Component(Placement { component, host }) => {
                 let placed = self.components.get(component);
-                if !placed.is_some_and(|placed| placed.runs_at(site)) {
+                if !placed.is_some_and(|placed| placed.runs_on(host)) {
                     return Err(Refused::Unplaced);
                 }
                 admits(&self.components, component, target, interface)
@@ -844,8 +893,8 @@ impl Declaration {
 
     /// Returns whether `topic` is `caller`'s, which alone reads and writes it. A component's own
     /// are those that its `component.toml` defines. Those of the namespace `locket` are of each of
-    /// locket's own components, and of no app. The operator and a user, who act for the locket's
-    /// owner, have every topic.
+    /// locket's own components, and of no app. A user, who acts for the locket's owner, has every
+    /// topic.
     #[must_use]
     pub fn owns(&self, caller: &Caller, topic: &TopicName) -> bool {
         let Caller::Component(Placement { component, .. }) = caller else {
@@ -875,6 +924,14 @@ impl Declaration {
     }
 }
 
+/// Returns whether whoever holds the locket's key may call `interface` of any host, whatever
+/// declaration the host has, if any: to log in as `root`, and to hand it its declaration. Every other
+/// call is a host's, or a user's of one.
+pub fn held(interface: &Interface) -> bool {
+    let held = [programs::LOGIN, interface::kernel::HOST];
+    held.iter().any(|held| held.serves(interface))
+}
+
 /// Why a call is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
@@ -892,6 +949,9 @@ pub enum Refused {
     /// The component's world does not import the interface.
     #[error("its world does not import `{0}`")]
     Unimported(Interface),
+    /// The locket's key alone does not admit a call of the interface ([`held`]).
+    #[error("the locket's key does not call `{0}`")]
+    Unheld(Interface),
     /// The world of the component called does not export the interface.
     #[error("`{target}` does not export `{interface}`")]
     Unexported {
@@ -1023,9 +1083,8 @@ pub fn retention() -> [(TopicName, Retention); 5] {
 
 /// Returns whether `topic` takes `put` from `caller`, whose topic it is ([`Declaration::owns`]).
 /// For one of locket's own topics, a value must be the topic's event and the key that event's key.
-/// The operator may write any key. Any other caller may write a key that parses as the event's; in
-/// a topic keyed by host, only one that is its own host's name, or begins with it and `/`, so a
-/// component at the operator's site none. Any other topic takes every put.
+/// A key must parse as the event's, and in a topic keyed by host be the name of the caller's own
+/// host, or begin with it and `/`. Any other topic takes every put.
 pub fn takes<B>(caller: &Caller, topic: &TopicName, put: &Put<B>) -> bool {
     let mut own = own().into_iter();
     let Some(own) = own.find(|own| own.topic == *topic) else {
@@ -1033,10 +1092,8 @@ pub fn takes<B>(caller: &Caller, topic: &TopicName, put: &Put<B>) -> bool {
     };
     let (key, value) = (put.key.as_deref(), put.value.as_deref());
     let writes = |key: &str| {
-        let host = caller.host();
-        *caller == Caller::Operator
-            || own.key.is_some_and(|parses| parses(key))
-                && (!own.hosted || host.is_some_and(|host| hosts(host, key)))
+        own.key.is_some_and(|parses| parses(key))
+            && (!own.hosted || caller.host().is_some_and(|host| hosts(host, key)))
     };
     key.is_some() == own.key.is_some()
         && value.is_none_or(|value| (own.event)(key, value))
@@ -1139,9 +1196,9 @@ mod tests {
 
     use super::*;
     use crate::certificate::Certificate;
-    use crate::interface::{self, http::HANDLER as HTTP_HANDLER};
+    use crate::interface::http::HANDLER as HTTP_HANDLER;
     use crate::kernel::Status;
-    use crate::native::{DATABASE, KERNEL};
+    use crate::native::{DATABASE, KERNEL, UNSAFE};
     use crate::test::{CLOUD, GUEST, LAPTOP, LOCKET, SITE, built};
     use crate::thing::{Key, Stage, Thing, Whose};
 
@@ -1355,28 +1412,23 @@ mod tests {
     }
 
     #[test]
-    fn a_component_calls_from_its_site_what_its_world_imports_of_what_exports_it() {
+    fn a_component_calls_from_its_host_what_its_world_imports_of_what_exports_it() {
         let read = &interface::database::READ;
-        let calls = |declaration: &Declaration, component: Name, site: Site, target: &Name| {
-            let caller = Caller::Component(Placement { component, site });
+        let calls = |declaration: &Declaration, component: Name, host: Name, target: &Name| {
+            let caller = Caller::Component(Placement { component, host });
             declaration.admits(&caller, target, read)
         };
-        let on = Site::Host;
         let lacks = Err(Refused::Unimported(read.clone()));
-        assert_eq!(calls(&declaration(), SITE, on(CLOUD), &DATABASE), lacks);
+        assert_eq!(calls(&declaration(), SITE, CLOUD, &DATABASE), lacks);
         let mut declaration = declaration();
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.instance.world.imports.push(read.clone());
-        assert_eq!(calls(&declaration, SITE, on(CLOUD), &DATABASE), Ok(()));
-        let refused = calls(&declaration, SITE, on(CLOUD), &KERNEL);
+        assert_eq!(calls(&declaration, SITE, CLOUD, &DATABASE), Ok(()));
+        let refused = calls(&declaration, SITE, CLOUD, &KERNEL);
         assert_matches!(refused, Err(Refused::Unexported { target, .. }) if target == KERNEL);
         let absent = Name::from_static("absent");
-        for (component, site) in [
-            (SITE, on(LAPTOP)),
-            (SITE, Site::Operator),
-            (absent, on(CLOUD)),
-        ] {
-            let refused = calls(&declaration, component, site, &DATABASE);
+        for (component, host) in [(SITE, LAPTOP), (absent, CLOUD)] {
+            let refused = calls(&declaration, component, host, &DATABASE);
             assert_eq!(refused, Err(Refused::Unplaced));
         }
     }
@@ -1412,8 +1464,8 @@ mod tests {
         let topics = [notes.clone(), Status::TOPIC];
         site.topics = topics.map(|topic| (topic, Retention::Forever)).into();
         let owns = |component: Name, topic: &TopicName| {
-            let site = Site::Host(CLOUD);
-            let caller = Caller::Component(Placement { component, site });
+            let host = CLOUD;
+            let caller = Caller::Component(Placement { component, host });
             declaration.owns(&caller, topic)
         };
         assert!(owns(SITE, &notes));
@@ -1424,19 +1476,27 @@ mod tests {
             assert!(!owns(lockets, &notes));
         }
         assert!(!owns(name("absent"), &Status::TOPIC));
-        assert!(declaration.owns(&Caller::Operator, &notes));
         assert_eq!(declaration.topics().get(&notes), Some(&Retention::Forever));
     }
 
     #[test]
-    fn the_operator_is_admitted_everywhere() {
+    fn whoever_holds_the_lockets_key_logs_in_and_declares_and_calls_nothing_else() {
         let declaration = declaration();
-        for (target, component) in &declaration.components {
-            let world = &component.instance.world;
-            for interface in world.imports.iter().chain(&world.exports) {
-                let admitted = declaration.admits(&Caller::Operator, target, interface);
-                assert_eq!(admitted, Ok(()));
-            }
+        let admits = |target: Name, interface: Interface| {
+            let admitted = declaration.admits(&Caller::Holder, &target, &interface);
+            admitted.is_ok()
+        };
+        assert!(admits(UNSAFE, programs::LOGIN));
+        assert!(admits(KERNEL, interface::kernel::HOST));
+        for (target, interface) in [
+            (DATABASE, interface::database::READ),
+            (DATABASE, interface::database::WRITE),
+            (KERNEL, interface::kernel::DEPLOY),
+            (UNSAFE, programs::UNSAFE),
+            (KERNEL, interface::key::SEAL),
+            (SITE, HTTP_HANDLER),
+        ] {
+            assert!(!admits(target, interface.clone()), "{interface}");
         }
     }
 
@@ -1446,12 +1506,11 @@ mod tests {
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.hosts = vec![LAPTOP, CLOUD];
         let elsewhere = Name::from_static("elsewhere");
-        assert_eq!(declaration.host(&SITE, Some(&LAPTOP)), Some(&LAPTOP));
-        assert_eq!(declaration.host(&SITE, Some(&GUEST)), Some(&LAPTOP));
-        assert_eq!(declaration.host(&SITE, Some(&elsewhere)), Some(&LAPTOP));
-        assert_eq!(declaration.host(&SITE, None), Some(&LAPTOP));
+        assert_eq!(declaration.host(&SITE, &LAPTOP), Some(&LAPTOP));
+        assert_eq!(declaration.host(&SITE, &GUEST), Some(&LAPTOP));
+        assert_eq!(declaration.host(&SITE, &elsewhere), Some(&LAPTOP));
         let unplaced = Name::from_static("unplaced");
-        assert_eq!(declaration.host(&unplaced, Some(&GUEST)), None);
+        assert_eq!(declaration.host(&unplaced, &GUEST), None);
     }
 
     #[test]
@@ -1484,7 +1543,7 @@ mod tests {
     fn kernel(host: &Name) -> Caller {
         Caller::Component(Placement {
             component: KERNEL,
-            site: Site::Host(host.clone()),
+            host: host.clone(),
         })
     }
 
@@ -1552,23 +1611,15 @@ mod tests {
     }
 
     #[test]
-    fn a_certificate_is_written_from_any_site() {
+    fn a_certificate_is_written_from_any_host() {
         let certificate = Put::<()>::set(&Certificate {
             name: crate::test::HOSTNAME,
             chain: String::new(),
         });
-        for caller in [kernel(&CLOUD), kernel(&LAPTOP), at_operators_site()] {
+        for caller in [kernel(&CLOUD), kernel(&LAPTOP)] {
             let taken = takes(&caller, &Certificate::TOPIC, &certificate);
             assert!(taken, "{caller}");
         }
-    }
-
-    /// Returns the component `kernel` as if it ran at the operator's site.
-    fn at_operators_site() -> Caller {
-        Caller::Component(Placement {
-            component: KERNEL,
-            site: Site::Operator,
-        })
     }
 
     #[test]
@@ -1594,32 +1645,25 @@ mod tests {
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
         let Signed { envelope, .. } = Envelope::seal(&declaration, &canonical());
         let envelope = crate::encode(&envelope);
-        for caller in [kernel(&GUEST), Caller::Operator] {
-            let honest = put(Some("guest"), Some(guest.clone()));
-            assert!(takes(&caller, &Status::TOPIC, &honest), "{caller}");
-            for (topic, refused) in [
-                (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
-                (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
-                (Status::TOPIC, put(Some("guest"), Some(envelope.clone()))),
-                (Envelope::TOPIC, put(Some("guest"), Some(envelope.clone()))),
-            ] {
-                assert!(
-                    !takes(&caller, &topic, &refused),
-                    "{caller}: `{:?}` of `{topic}`",
-                    refused.key,
-                );
-            }
+        let kernel = kernel(&GUEST);
+        let honest = put(Some("guest"), Some(guest.clone()));
+        assert!(takes(&kernel, &Status::TOPIC, &honest));
+        for (topic, refused) in [
+            (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
+            (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
+            (Status::TOPIC, put(Some("guest"), Some(envelope.clone()))),
+            (Envelope::TOPIC, put(Some("guest"), Some(envelope.clone()))),
+        ] {
+            let taken = takes(&kernel, &topic, &refused);
+            assert!(!taken, "`{:?}` of `{topic}`", refused.key);
         }
         let published = put(None, Some(envelope));
-        assert!(takes(&Caller::Operator, &Envelope::TOPIC, &published));
+        assert!(takes(&kernel, &Envelope::TOPIC, &published));
     }
 
     #[test]
-    fn the_operator_writes_any_key_and_a_component_any_key_of_a_topic_not_lockets() {
+    fn a_component_writes_any_key_of_a_topic_not_lockets() {
         let notes = TopicName::from_static("site.notes.v1");
-        for (topic, key) in [(Status::TOPIC, "guest"), (Thing::TOPIC, "anything")] {
-            assert!(takes(&Caller::Operator, &topic, &put(Some(key), None)));
-        }
         let note = put(Some("cloud"), Some(vec![1]));
         assert!(takes(&kernel(&GUEST), &notes, &note));
     }
@@ -1638,15 +1682,6 @@ mod tests {
     }
 
     #[test]
-    fn a_component_at_the_operators_site_writes_no_key_of_a_host() {
-        let declaration = crate::test::declaration();
-        let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
-        let status = put(Some("guest"), Some(guest));
-        assert!(!takes(&at_operators_site(), &Status::TOPIC, &status));
-        assert!(takes(&Caller::Operator, &Status::TOPIC, &status));
-    }
-
-    #[test]
     fn an_item_opens_only_for_its_host_component_and_name() {
         let (cloud, guest) = (canonical().child(&CLOUD), canonical().child(&GUEST));
         let nixos = name("nixos");
@@ -1660,6 +1695,30 @@ mod tests {
         ] {
             let opened = Item::open(host, component, item, &sealed);
             assert_matches!(opened, Err(identity::Error::Open));
+        }
+    }
+
+    #[test]
+    fn a_host_opens_each_secret_with_its_own_seed_and_its_share_of_the_files_key() {
+        let root = crate::test::root(0);
+        let seed = root.child(&LOCKET).child(&CLOUD);
+        let share = &crate::test::declaration().hosts[&CLOUD].key;
+        let path = "accounts/cloudflare/token.secret";
+        let file = Secret::File {
+            path: path.to_owned(),
+            sealed: root.files_key().seal(path, b"re_123").encode(),
+        };
+        let sealed = Secret::Sealed(Item::seal(&seed, &SITE, "item", b"alone"));
+        let password = seed.password("backups");
+        let key = root.files_key().private_key("acme");
+        for (secret, value) in [
+            (file, b"re_123".as_slice()),
+            (sealed, b"alone"),
+            (Secret::Password("backups".to_owned()), password.as_bytes()),
+            (Secret::Key("acme".to_owned()), key.as_bytes()),
+        ] {
+            let opened = secret.open(&seed, share, &SITE, "item");
+            assert_eq!(*opened.expect("it opens"), value);
         }
     }
 
@@ -1712,7 +1771,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "f8fd08c5516e79ad")];
+    const SHAPES: [(u32, &str); 1] = [(1, "d42816c633554fba")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1735,17 +1794,17 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration f8fd08c5516e79ad
-            Host 1b097cdacbf68d6d
+            Declaration d42816c633554fba
+            Host c935fa3b052aa5c1
             Platform 4ca45adfd164c8cd
             Machine 317b7ea56b40e7be
             Ports 74f31a34ee88ce01
             Image eaea7755a2cabb1d
-            Component 072051479e901a9e
+            Component 05ef9f24a7b3640c
             Instance 8c0b801005bcf71a
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
-            Item 4c937fd54c0dc375
+            Item 632e61cb593ae868
             Forward 536f9e577be55cad
             Tls 768569c6ee8816d3
         "#]]

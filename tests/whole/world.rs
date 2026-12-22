@@ -1,0 +1,706 @@
+//! [`World`]: one locket, its machines, its vendors and its network, and everything that a test
+//! does to them or sees of them. All that is locket's own about it stays inside.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use identity::EndpointId;
+use schema::Name;
+use schema::declaration::{Declaration, Envelope, Signed};
+use simulation::acme::{Directory, First};
+use simulation::vendors::{self, Failing, Vendor as _};
+use simulation::{Applied, Hosts, Paused};
+
+use crate::command::Command;
+use crate::files::{App, CLOUD, Files, Host, LAPTOP, SPARE, VM, ZONE};
+use crate::nix::{self, Evaluated};
+use crate::notes::Shown;
+
+/// The time at which a world begins: 2026-01-01T00:00:00Z.
+const EPOCH: Duration = Duration::from_secs(1_767_225_600);
+
+/// Where the clients on the internet are.
+const PHONE: &str = "phone";
+
+/// The address of the clients.
+const PHONES: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+
+/// How long a client waits for an answer.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The machines that a person installs.
+const INSTALLED: [&str; 2] = [LAPTOP, VM];
+
+/// A record of the zone that the owner wrote by hand, before the locket was.
+const BY_HAND: (&str, &str, &str) = ("A", "old.example.org", "192.0.2.1");
+
+/// A locket in its world.
+pub(crate) struct World {
+    /// The seed from which everything random is drawn, and every key derived.
+    pub(crate) seed: u64,
+    /// The command.
+    pub(crate) command: Command,
+    files: Evaluated,
+    /// Each host's configurations that do not build.
+    broken: RefCell<BTreeSet<(String, u32)>>,
+    /// Each declaration that a host has followed, by its serial.
+    declarations: RefCell<BTreeMap<u64, Declaration>>,
+    hosts: Arc<Hosts>,
+    network: net::Network,
+    directory: tempfile::TempDir,
+}
+
+/// What is seen of a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// The declaration that it follows, if it has one: its serial, and the files that it says, but
+    /// for bob's secret.
+    pub(crate) follows: Option<(u64, Files)>,
+    /// The revision of the configuration that it runs: 0 for the system of its image.
+    pub(crate) runs: Option<u32>,
+    /// The revision of the configuration that it keeps, to which it goes back from one that it tries,
+    /// once it is known to.
+    pub(crate) keeps: Option<u32>,
+    /// How often it has booted.
+    pub(crate) boots: u32,
+}
+
+impl Seen {
+    /// Returns the serial of the declaration that the host follows.
+    pub(crate) fn serial(&self) -> Option<u64> {
+        self.follows.as_ref().map(|(serial, _)| *serial)
+    }
+
+    /// Returns what the declaration that this host follows says of `host`.
+    pub(crate) fn declared(&self, host: &str) -> Option<&Host> {
+        self.follows.as_ref()?.1.hosts.get(host)
+    }
+}
+
+/// What a client on the internet is answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// `200 OK`, with a body.
+    Ok(String),
+    /// Another status, with its body.
+    Refused(u16, String),
+    /// No connection, no certificate of that name, or no answer in time.
+    None(String),
+}
+
+impl World {
+    /// Creates the world of `seed`, in which `files` are written, and the machines that a person
+    /// installs run them. No machine of a vendor exists yet.
+    pub(crate) async fn new(seed: u64, files: Files) -> World {
+        database::cut::record();
+        database::cut::succeed();
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().canonicalize().expect("its path");
+        let written = path.join("files");
+        std::fs::create_dir_all(&written).expect("the files' directory");
+        std::fs::write(written.join("locket.nix"), "{ }\n").expect("written");
+        std::fs::write(written.join("flake.nix"), "{ }\n").expect("written");
+        let root = || schema::test::root(seed);
+        root().write_new(path.join("key")).expect("the key");
+        let acme = Directory::new(First::Lasting, &root(), EPOCH);
+        let release = path.join("release");
+        let released = simulation::release(&nix::workspace("target/components"), &release, &acme);
+        released.expect("the release is built");
+        let net = Arc::new(simulation::Net::default());
+        net.place(PHONE, BTreeSet::from([PHONES]));
+        let network = net::Network::new(seed);
+        let secret = files.secret.clone();
+        let files = Files {
+            secret: None,
+            ..files
+        };
+        let files = Evaluated::new(files, path.join("sources"));
+        let hosts = Hosts::new(simulation::Parts {
+            directory: path.clone(),
+            root: root(),
+            locket: nix::NAME.parse().expect("a name"),
+            endpoints: Arc::new(network.clone()),
+            release,
+            seed,
+            clock: Paused::new(EPOCH),
+            skew: Duration::ZERO,
+            nix: simulation::Nix::new(written.clone(), Arc::new(files.clone())),
+            installed: BTreeMap::new(),
+            vendors: Arc::new(simulation::Vendors::new(seed, acme)),
+            net,
+        });
+        let (kind, hostname, content) = BY_HAND;
+        (hosts.vendors().cloudflare.lock()).add(kind, hostname, content, None);
+        let command = Command {
+            hosts: Arc::clone(&hosts),
+            key: path.join("key"),
+            files: written,
+        };
+        let world = World {
+            seed,
+            command,
+            files,
+            broken: RefCell::default(),
+            declarations: RefCell::default(),
+            hosts,
+            network,
+            directory,
+        };
+        let locket = world.hosts.nix().locket();
+        for (vendor, token) in vendors::tokens(&locket) {
+            let path = format!("accounts/{vendor}/token.secret");
+            let sealed = world.command.seal(LAPTOP, &path, &token).await;
+            assert_eq!(sealed.code, 0, "a token is sealed: {sealed:?}");
+        }
+        world.seal(secret).await;
+        for host in INSTALLED {
+            world.install(host).await;
+        }
+        world
+    }
+
+    // The files.
+
+    /// Returns the files.
+    pub(crate) fn files(&self) -> Files {
+        self.files.files().clone()
+    }
+
+    /// Edits the files.
+    pub(crate) async fn edit(&self, edit: impl FnOnce(&mut Files)) {
+        let mut files = self.files();
+        edit(&mut files);
+        self.seal(files.secret.clone()).await;
+        for (system, boot) in nix::systems(&files) {
+            self.hosts.nix().boot(&system, boot);
+        }
+        *self.files.files() = files;
+    }
+
+    /// Writes bob's secret among the files, sealed, or removes it.
+    async fn seal(&self, secret: Option<String>) {
+        if secret == self.files().secret {
+            return;
+        }
+        let file = self.command.files.join(nix::SECRET);
+        drop(std::fs::remove_file(file));
+        if let Some(secret) = &secret {
+            let sealed = self.command.seal(LAPTOP, nix::SECRET, secret).await;
+            assert_eq!(sealed.code, 0, "a secret is sealed: {sealed:?}");
+        }
+        self.files.files().secret = secret;
+    }
+
+    /// Returns how often nix has evaluated the files.
+    pub(crate) fn evaluations(&self) -> usize {
+        self.files.evaluations()
+    }
+
+    // What an owner sees.
+
+    /// Returns what is seen of `host`, or `None` while it is off.
+    pub(crate) fn seen(&self, host: &str) -> Option<Seen> {
+        self.look();
+        let name = name(host);
+        let kernel = self.hosts.kernel(&name)?;
+        let state = self.hosts.machine(&name).state();
+        // A system is kept once its activation is, or once the boot into it is confirmed.
+        let activated = self.hosts.activations().remove(&name).unwrap_or_default();
+        let activated = activated
+            .last()
+            .is_some_and(|(_, last)| *last == state.profile);
+        let kept = (activated || state.confirmed).then_some(&state.profile);
+        Some(Seen {
+            follows: (kernel.declaration())
+                .map(|declaration| (declaration.serial, said(&declaration))),
+            runs: nix::revision(&state.current),
+            keeps: kept.and_then(nix::revision),
+            boots: state.boots,
+        })
+    }
+
+    /// Returns the serial of each declaration that each host has followed since it last lost its
+    /// disk, in order.
+    pub(crate) fn followed(&self) -> BTreeMap<String, Vec<u64>> {
+        self.look();
+        let hosts = self.hosts.applied().into_iter();
+        let hosts = hosts.map(|(host, applied)| {
+            let kept = applied.rsplit(|applied| *applied == Applied::Lost).next();
+            let serials = kept
+                .into_iter()
+                .flatten()
+                .filter_map(|applied| match applied {
+                    Applied::Declaration { serial, .. } => Some(*serial),
+                    Applied::Lost => None,
+                });
+            (host.to_string(), serials.collect())
+        });
+        hosts.collect()
+    }
+
+    /// Looks at each host.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a part of the simulation has failed.
+    pub(crate) fn look(&self) {
+        match self.hosts.tasks().reap() {
+            // The host was turned on while it restarted.
+            Ok(()) | Err(simulation::Error::Running(_)) => {}
+            Err(error) => panic!("the simulation fails: {error}"),
+        }
+        self.hosts.observe();
+        for kernel in self.hosts.running().into_values() {
+            if let Some(declaration) = kernel.declaration() {
+                let mut declarations = self.declarations.borrow_mut();
+                let declarations = declarations.entry(declaration.serial);
+                declarations.or_insert_with(|| (*declaration).clone());
+            }
+        }
+    }
+
+    /// Returns each line that a component wrote on a host, with the component and the host.
+    pub(crate) fn log(&self) -> Vec<String> {
+        let lines = self.hosts.lines().into_iter();
+        let lines = lines.map(|line| format!("{}@{}: {}", line.component, line.host, line.line));
+        lines.collect()
+    }
+
+    /// Returns the contents of the file `path` of `host`, if it is there.
+    pub(crate) fn file(&self, host: &str, path: &str) -> Option<String> {
+        let root = self.hosts.directories(&name(host)).root;
+        std::fs::read_to_string(root.join(path.trim_start_matches('/'))).ok()
+    }
+
+    /// Returns everything made so far, outside the hosts and on them: each thing in the vendors'
+    /// accounts, and the number of writes to them, builds, activations and certificates.
+    pub(crate) fn made(&self) -> Made {
+        let vendors = self.hosts.vendors();
+        let cloudflare = vendors.cloudflare.lock();
+        let google = vendors.google.lock();
+        let hypervisor = self.hosts.hypervisor(&name(LAPTOP));
+        let activations = self.hosts.activations().into_iter();
+        Made {
+            records: cloudflare.things(),
+            machines: google.things(),
+            guests: hypervisor.guests().into_keys().collect(),
+            writes: cloudflare.writes().len() + google.writes().len(),
+            builds: self.hosts.nix().builds().len(),
+            activations: activations.map(|(_, activated)| activated.len()).sum(),
+            certificates: vendors.acme.issued().len(),
+        }
+    }
+
+    /// Returns the record that the owner wrote by hand, as [`Made::records`] names it.
+    pub(crate) fn by_hand() -> String {
+        let (kind, name, content) = BY_HAND;
+        record(kind, name, content)
+    }
+
+    /// Returns the address of the machine in the cloud.
+    pub(crate) fn address(&self) -> String {
+        let addresses = self.hosts.addresses(&name(CLOUD));
+        addresses
+            .first()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+
+    // The internet.
+
+    /// Asks `method` of `https://<host><path>` from the internet.
+    pub(crate) async fn ask(&self, method: http::Method, host: &str, path: &str) -> Answer {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header(http::header::HOST, host)
+            .body(Bytes::new())
+            .expect("a request");
+        let answer = tokio::time::timeout(PATIENCE, self.hosts.fetch(PHONE, request)).await;
+        match answer {
+            Ok(Ok(response)) => {
+                let body = String::from_utf8_lossy(response.body()).into_owned();
+                match response.status() {
+                    http::StatusCode::OK => Answer::Ok(body),
+                    status => Answer::Refused(status.as_u16(), body),
+                }
+            }
+            Ok(Err(error)) => Answer::None(error.to_string()),
+            Err(_) => Answer::None(format!("no answer in {PATIENCE:?}")),
+        }
+    }
+
+    /// Asks the app `app` for `path`.
+    pub(crate) async fn get(&self, app: &str, path: &str) -> Answer {
+        self.ask(http::Method::GET, &App::hostname(app), path).await
+    }
+
+    /// Writes `note` to the app `app`. Returns its position once the app acknowledges it.
+    pub(crate) async fn note(&self, app: &str, note: &str) -> Option<u64> {
+        let (hostname, path) = (App::hostname(app), format!("/{note}"));
+        match self.ask(http::Method::PUT, &hostname, &path).await {
+            Answer::Ok(position) => Some(position.parse().expect("a position")),
+            Answer::Refused(..) | Answer::None(_) => None,
+        }
+    }
+
+    /// Returns what the app `app` shows, if it answers.
+    pub(crate) async fn notes(&self, app: &str) -> Option<Shown> {
+        match self.get(app, "/").await {
+            Answer::Ok(shown) => Some(Shown::read(&shown)),
+            Answer::Refused(..) | Answer::None(_) => None,
+        }
+    }
+
+    /// Makes `hostname`, which no file declares, resolve to the edge, as anyone can who has a zone.
+    pub(crate) fn point(&self, hostname: &str) {
+        let addresses = self.hosts.addresses(&name(CLOUD));
+        self.resolves(hostname, addresses);
+    }
+
+    /// Makes `hostname` resolve to `addresses`, as whoever has its zone can.
+    pub(crate) fn resolves(&self, hostname: &str, addresses: impl IntoIterator<Item = IpAddr>) {
+        let mut dns = self.hosts.vendors().dns.lock();
+        let addresses = addresses.into_iter().collect();
+        dns.names.insert(hostname.to_owned(), addresses);
+    }
+
+    /// Returns the addresses at which the site `hostname` was asked for something, in order.
+    pub(crate) fn asked(&self, hostname: &str) -> Vec<IpAddr> {
+        let dns = self.hosts.vendors().dns.lock();
+        let asked = dns.sent.iter().filter(|(name, _)| name == hostname);
+        asked.map(|(_, address)| address.ip()).collect()
+    }
+
+    /// Puts someone else's alias at `hostname`, or takes it away.
+    pub(crate) fn alias(&self, hostname: &str, there: bool) {
+        let mut cloudflare = self.hosts.vendors().cloudflare.lock();
+        match there {
+            true => cloudflare.add("CNAME", hostname, "elsewhere.example.net", None),
+            false => cloudflare
+                .records
+                .retain(|record| record["name"] != *hostname),
+        }
+    }
+
+    // What goes wrong.
+
+    /// Returns whether the machine `host` exists, on or off.
+    pub(crate) fn exists(&self, host: &str) -> bool {
+        let known = self.followed().contains_key(host);
+        known && (host != SPARE || self.made().guests.contains(&host.to_owned()))
+    }
+
+    /// Returns whether `host` is on.
+    pub(crate) fn runs(&self, host: &str) -> bool {
+        self.hosts.kernel(&name(host)).is_some()
+    }
+
+    /// Turns `host` on. It boots, and forgets what a boot does not keep.
+    pub(crate) async fn start(&self, host: &str) {
+        let started = self.hosts.machine(&name(host)).boot().await;
+        started.unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
+    }
+
+    /// Turns `host` off.
+    pub(crate) async fn stop(&self, host: &str) {
+        self.hosts.stop(&name(host)).await;
+    }
+
+    /// Cuts the power of `host`, once it has made `steps` more steps to put bytes on its disk, or
+    /// after a second. What was not on the disk is gone, but for some first part of it, `torn` in
+    /// 256 of what was written after it. The host stays off.
+    pub(crate) async fn cut_power(&self, host: &str, steps: usize, torn: u8) {
+        let holds = host == CLOUD;
+        if holds {
+            database::cut::fail(steps);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        self.stop(host).await;
+        if holds {
+            database::cut::succeed();
+            let directory = self.database(host);
+            let left = self.directory.path().join("left");
+            database::cut::power(&directory, &left);
+            tear(&directory.join("events"), &left.join("events"), torn);
+            replace(&left, &directory);
+        }
+    }
+
+    /// Takes the disk of `host`, and turns it on with an empty one. A person installs their own
+    /// machines again.
+    pub(crate) async fn lose(&self, host: &str) {
+        let lost = self.hosts.lose(&name(host)).await;
+        lost.unwrap_or_else(|error| panic!("`{host}` does not start again: {error}"));
+        if INSTALLED.contains(&host) {
+            self.stop(host).await;
+            self.install(host).await;
+        }
+    }
+
+    /// Takes the disk of `host`, which starts with its image and its credential alone, and nobody yet
+    /// to tell it what to be.
+    pub(crate) async fn blank(&self, host: &str) {
+        let lost = self.hosts.lose(&name(host)).await;
+        lost.unwrap_or_else(|error| panic!("`{host}` does not start again: {error}"));
+    }
+
+    /// Writes the first files of `host` to its empty disk, as a person who installs it does, and
+    /// turns it on.
+    async fn install(&self, host: &str) {
+        let first = self.directory.path().join("first").join(host);
+        drop(std::fs::remove_dir_all(&first));
+        let written = self.command.credential(host, &first).await;
+        assert_eq!(written.code, 0, "the first files of `{host}`: {written:?}");
+        let state = self.hosts.directories(&name(host)).state.join("kernel");
+        std::fs::create_dir_all(&state).expect("a directory");
+        let copied = std::fs::copy(first.join("declarations"), state.join("declarations"));
+        copied.expect("the first declaration is written");
+        self.start(host).await;
+    }
+
+    /// Copies the database while it runs, a file each second, as a backup does. Returns the copy.
+    pub(crate) async fn back_up(&self) -> PathBuf {
+        let to = self.directory.path().join("backup");
+        drop(std::fs::remove_dir_all(&to));
+        std::fs::create_dir_all(&to).expect("the backup's directory");
+        let from = self.database(CLOUD);
+        for path in files_below(&from) {
+            let file = to.join(path.strip_prefix(&from).expect("below it"));
+            std::fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
+            // A file that is gone by now is one that no event names.
+            drop(std::fs::copy(&path, &file));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        to
+    }
+
+    /// Replaces the disk of the database's host with an empty one that has `backup` on it.
+    pub(crate) async fn restore(&self, backup: &Path) {
+        self.lose(CLOUD).await;
+        self.stop(CLOUD).await;
+        let directory = self.database(CLOUD);
+        replace(backup, &directory);
+        self.start(CLOUD).await;
+    }
+
+    /// Returns the directory of the database on `host`.
+    fn database(&self, host: &str) -> PathBuf {
+        self.hosts.directories(&name(host)).state.join("database")
+    }
+
+    /// Cuts the network between `a` and `b`.
+    pub(crate) fn split(&self, a: &str, b: &str) {
+        self.network.partition(self.id(a), self.id(b));
+    }
+
+    /// Heals the network between `a` and `b`.
+    pub(crate) fn heal(&self, a: &str, b: &str) {
+        self.network.heal(self.id(a), self.id(b));
+    }
+
+    /// Loses `percent` in a hundred messages between hosts, and delays each for up to `delay`.
+    pub(crate) fn weather(&self, percent: u8, delay: Duration) {
+        self.network.loss(f64::from(percent) / 100.0);
+        self.network
+            .delay(Duration::ZERO..delay.max(Duration::from_millis(1)));
+    }
+
+    /// Makes the vendors refuse some requests, lose some answers and take their time, or, if not
+    /// `failing`, work.
+    pub(crate) fn vendors(&self, failing: bool) {
+        let failing = match failing {
+            true => Failing {
+                lost: 10,
+                ..Failing::drawn(self.seed)
+            },
+            false => Failing::default(),
+        };
+        self.hosts.vendors().cloudflare.lock().fail(failing);
+        self.hosts.vendors().google.lock().fail(failing);
+    }
+
+    /// Makes the build of `host`'s configuration at `revision` fail from now on.
+    pub(crate) fn break_build(&self, host: &str, revision: u32) {
+        self.broken.borrow_mut().insert((host.to_owned(), revision));
+        self.hosts.nix().fail(&nix::system(host, revision).1);
+    }
+
+    /// Returns each host's configurations whose build fails.
+    pub(crate) fn broken(&self) -> BTreeSet<(String, u32)> {
+        self.broken.borrow().clone()
+    }
+
+    /// Makes each activation on `host` fail, or, if not `failing`, succeed.
+    pub(crate) fn break_activation(&self, host: &str, failing: bool) {
+        let machine = self.hosts.machine(&name(host));
+        match failing {
+            true => machine.fail(),
+            false => machine.succeed(),
+        }
+    }
+
+    /// Hands `host` the oldest declaration again, as signed as it was.
+    pub(crate) fn replay(&self, host: &str) {
+        let oldest = self.declarations.borrow().values().next().cloned();
+        if let Some(oldest) = oldest {
+            self.hand(host, &oldest, self.seed);
+        }
+    }
+
+    /// Hands `host` a declaration newer than any, which gives mallory an account on each host, and
+    /// which the key of another locket of the same name has signed.
+    pub(crate) fn forge(&self, host: &str) {
+        let newest = self.declarations.borrow().values().last().cloned();
+        if let Some(mut forged) = newest {
+            forged.serial += 1;
+            for host in forged.hosts.values_mut() {
+                host.users.insert("mallory".parse().expect("a user's name"));
+            }
+            self.hand(host, &forged, !self.seed);
+        }
+    }
+
+    /// Hands `host` a declaration that a later version of locket made and the owner signed: in a format
+    /// that no host here reads, with each host's system at `revision`.
+    pub(crate) fn hand_a_later_versions(&self, host: &str, revision: u32) {
+        let newest = self.declarations.borrow().values().last().cloned();
+        let mut newest = newest.expect("a declaration is deployed");
+        newest.serial += 1;
+        for (host, declared) in &mut newest.hosts {
+            let system = declared.system.as_mut().expect("the host has a system");
+            (system.path, system.derivation.path) = nix::system(host.as_str(), revision);
+        }
+        let key = schema::test::root(self.seed).child(&name(nix::NAME));
+        let mut signed = Signed::draft(&newest, None);
+        signed.envelope.format += 1;
+        signed.envelope = signed.envelope.sign(None, &key);
+        let kernel = self.hosts.kernel(&name(host)).expect("the host is on");
+        kernel.declare(signed).expect("the host takes it");
+    }
+
+    /// Hands `host` `declaration`, signed with the key that `seed` derives.
+    fn hand(&self, host: &str, declaration: &Declaration, seed: u64) {
+        let key = schema::test::root(seed).child(&name(nix::NAME));
+        if let Some(kernel) = self.hosts.kernel(&name(host)) {
+            drop(kernel.declare(Envelope::seal(declaration, &key)));
+        }
+    }
+
+    /// Returns the key by which the network knows `host`.
+    fn id(&self, host: &str) -> EndpointId {
+        let locket = schema::test::root(self.seed).child(&name(nix::NAME));
+        EndpointId::from(locket.child(&name(host)).id())
+    }
+}
+
+/// Everything that has been made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Made {
+    /// Each record of the zone.
+    pub(crate) records: Vec<String>,
+    /// Each thing in the cloud's account.
+    pub(crate) machines: Vec<String>,
+    /// Each guest of the laptop.
+    pub(crate) guests: Vec<String>,
+    /// The number of requests to the vendors that write.
+    pub(crate) writes: usize,
+    /// The number of builds.
+    pub(crate) builds: usize,
+    /// The number of systems activated.
+    pub(crate) activations: usize,
+    /// The number of certificates issued.
+    pub(crate) certificates: usize,
+}
+
+/// Returns what `declaration` says of the files, but for bob's secret, which it has sealed.
+fn said(declaration: &Declaration) -> Files {
+    let hosts = declaration.hosts.iter().map(|(name, host)| {
+        let revision = host
+            .system
+            .as_ref()
+            .and_then(|system| nix::revision(&system.path));
+        let host = Host {
+            revision: revision.unwrap_or_default(),
+            users: host.users.iter().map(ToString::to_string).collect(),
+        };
+        (name.to_string(), host)
+    });
+    let apps = declaration.components.iter().filter_map(|(name, app)| {
+        let app = App {
+            revision: nix::revision(&app.built()?.path)?,
+            host: app.hosts.first()?.to_string(),
+        };
+        Some((name.to_string(), app))
+    });
+    let records = (declaration.hosts.values()).flat_map(|host| &host.records);
+    let records = records.flat_map(|(name, records)| {
+        (records.iter()).map(|record| (name.to_string(), record.value.clone()))
+    });
+    Files {
+        hosts: hosts.collect(),
+        apps: apps.collect(),
+        records: records.collect(),
+        secret: None,
+    }
+}
+
+/// Returns a record of the zone, as [`Made::records`] names it.
+pub(crate) fn record(kind: &str, name: &str, content: &str) -> String {
+    format!("record \"{kind}\" \"{name}\" \"{content}\"")
+}
+
+/// Returns the name `name`.
+fn name(name: &str) -> Name {
+    name.parse().expect("a name")
+}
+
+/// Appends to `left` the part `torn` in 256 of what `whole` has after it.
+fn tear(whole: &Path, left: &Path, torn: u8) {
+    let (Ok(whole), Ok(mut kept)) = (std::fs::read(whole), std::fs::read(left)) else {
+        return;
+    };
+    if let Some(after) = whole.strip_prefix(&*kept) {
+        let part = after.len() * usize::from(torn) / 256;
+        kept.extend_from_slice(&after[..part]);
+        std::fs::write(left, kept).expect("written");
+    }
+}
+
+/// Replaces the directory `to` with a copy of `from`.
+fn replace(from: &Path, to: &Path) {
+    drop(std::fs::remove_dir_all(to));
+    std::fs::create_dir_all(to).expect("a directory");
+    for path in files_below(from) {
+        let file = to.join(path.strip_prefix(from).expect("below it"));
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
+        std::fs::copy(&path, &file).expect("copied");
+    }
+}
+
+/// Returns each file below `directory`, in order.
+fn files_below(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut unread = vec![directory.to_owned()];
+    while let Some(directory) = unread.pop() {
+        let entries = std::fs::read_dir(&directory).into_iter().flatten();
+        for entry in entries.flatten() {
+            match entry.path() {
+                path if path.is_dir() => unread.push(path),
+                path => files.push(path),
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Returns a hostname of the zone that no file declares.
+pub(crate) fn stray() -> String {
+    format!("stray.{ZONE}")
+}

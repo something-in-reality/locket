@@ -1,13 +1,9 @@
-//! The values that external services verify for a principal: its P-256 key as a JWK (RFC 7517),
+//! The values that external services verify for a component: a host's P-256 key as a JWK (RFC 7517),
 //! its OIDC ID tokens (RFC 7519, ES256), and its ES256 signatures (RFC 7518 §3.4).
 //!
-//! A principal's P-256 key is the P-256 key of its seed
-//! ([`Seed::p256_key`](crate::Seed::p256_key)): the seed its site's seed derives for the
-//! component ([`Seed::component`](crate::Seed::component)), where a host's seed is the locket's
-//! child by the host's name and the operator's site's the child `operator`. The operator is the
-//! component `kernel` at the operator's site, so its tokens are signed with the key of that
-//! component's seed. The kernel signs with a principal's key on behalf of the component that
-//! requests it; the command computes the public half for any principal from the root key.
+//! A host's P-256 key, that of its seed ([`Seed::p256_key`](crate::Seed::p256_key)), signs the tokens
+//! of every component that runs on it, each with the component as its subject. The locket's key
+//! computes the public half as the host is made, and each declaration has it.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -41,7 +37,7 @@ pub struct Claims {
     /// The issuer: the locket's relay, as returned by [`issuer`].
     #[serde(rename = "iss")]
     pub issuer: String,
-    /// The subject: the principal, as `component:<component>@<host>` or `operator`.
+    /// The subject: the component, as `component:<component>@<host>`.
     #[serde(rename = "sub")]
     pub subject: String,
     /// The intended audience.
@@ -136,7 +132,7 @@ pub fn jwk(key: &SigningKey) -> String {
 /// use identity::{Claims, Root, Seed};
 ///
 /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
-/// let claims = Claims::new("locket".into(), "operator".into(), "sts".into(), 0);
+/// let claims = Claims::new("locket".into(), "component:nixos@vm".into(), "sts".into(), 0);
 /// let token = identity::token(&locket.p256_key(), &claims);
 /// assert_eq!(token.split('.').count(), 3);
 /// # Ok::<(), identity::Error>(())
@@ -180,7 +176,12 @@ mod tests {
     #[test]
     fn a_token_is_es256_valid_an_hour_for_its_audience() {
         let key = fixture::seed::<Component>([7; 32]).p256_key();
-        let claims = Claims::new("locket".into(), "operator".into(), "sts".into(), 1000);
+        let claims = Claims::new(
+            "locket".into(),
+            "component:nixos@vm".into(),
+            "sts".into(),
+            1000,
+        );
         let token = token(&key, &claims);
         let base64 = |text: &str| URL_SAFE_NO_PAD.decode(text).expect("base64url");
         let jwk: Value = serde_json::from_str(&jwk(&key)).expect("a JWK");
@@ -192,8 +193,7 @@ mod tests {
         assert!(public.verify(signed.as_bytes(), &signature).is_ok());
         let (_, payload) = signed.split_once('.').expect("a header and claims");
         let payload: Value = serde_json::from_slice(&base64(payload)).expect("the claims");
-        let expected =
-            json!({ "iss": "locket", "sub": "operator", "aud": "sts", "iat": 1000, "exp": 4600 });
+        let expected = json!({ "iss": "locket", "sub": "component:nixos@vm", "aud": "sts", "iat": 1000, "exp": 4600 });
         assert_eq!(payload, expected);
     }
 

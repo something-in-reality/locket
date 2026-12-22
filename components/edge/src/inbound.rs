@@ -57,7 +57,7 @@ fn accept(port: u16, listener: Listener) {
 ///
 /// # Errors
 ///
-/// Returns the error of a target that cannot be reached, which its host's operator may fix.
+/// Returns the error of a target that cannot be reached, which its host's owner may fix.
 async fn route(port: u16, mut connection: Tcp) -> Result<()> {
     let (Ok(client), Ok(server)) = (connection.peer(), connection.local()) else {
         return Ok(());

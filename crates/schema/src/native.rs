@@ -20,10 +20,10 @@ pub const DATABASE: Name = Name::from_static("database");
 /// host's own login as a user.
 pub const UNSAFE: Name = Name::from_static("unsafe");
 
-/// Returns each native component by name, as a declaration lists it, with its world: `kernel` on
-/// `hosts` and at the operator's site, `unsafe` on `hosts`, and `database` on the host `database`.
+/// Returns each native component by name, as a declaration lists it, with its world: `kernel` and
+/// `unsafe` on `hosts`, and `database` on the host `database`.
 #[must_use]
-pub fn components(hosts: &[Name], database: Option<&Name>) -> BTreeMap<Name, Component> {
+pub fn components(hosts: &[Name], database: &Name) -> BTreeMap<Name, Component> {
     let native = |world: World| Component {
         instance: Instance {
             source: Source::Native,
@@ -32,18 +32,16 @@ pub fn components(hosts: &[Name], database: Option<&Name>) -> BTreeMap<Name, Com
             memory: None,
         },
         hosts: Vec::new(),
-        operator: false,
         hostnames: Vec::new(),
         sealed: BTreeMap::new(),
         topics: BTreeMap::new(),
     };
     let mut kernels = native(kernel());
     kernels.hosts = hosts.to_vec();
-    kernels.operator = true;
     let mut unsafes = native(unsafe_());
     unsafes.hosts = hosts.to_vec();
     let mut databases = native(self::database());
-    databases.hosts = database.cloned().into_iter().collect();
+    databases.hosts = vec![database.clone()];
     BTreeMap::from([(KERNEL, kernels), (DATABASE, databases), (UNSAFE, unsafes)])
 }
 

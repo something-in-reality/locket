@@ -37,7 +37,7 @@ use parking_lot::Mutex;
 use schema::database::{Append, File, Next, Page, Position, Put, ReadFile, Start};
 use schema::declaration::Declaration;
 use schema::kernel::{Ended, State};
-use schema::{Caller, Interface, Name, Placement, Request, Retention, Site, TopicName, native};
+use schema::{Caller, Interface, Placement, Request, Retention, TopicName, native};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -47,6 +47,8 @@ mod error;
 mod files;
 mod store;
 
+#[cfg(any(test, feature = "test-utils"))]
+pub use disk::cut;
 use error::Error;
 use files::{Contents, Files};
 use store::{Appended, Store};
@@ -77,7 +79,7 @@ pub struct Database {
 impl fmt::Debug for Database {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Database")
-            .field("site", self.shared.kernel.site())
+            .field("host", self.shared.kernel.host())
             .finish_non_exhaustive()
     }
 }
@@ -423,13 +425,12 @@ async fn keep(shared: Weak<Shared>) {
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let host = shared.kernel.site().host().cloned();
-        let placed = (declaration.as_deref().zip(host))
-            .filter(|(declaration, host)| declaration.database == *host);
+        let host = shared.kernel.host();
+        let placed = declaration.filter(|declaration| declaration.database == *host);
         let mut wait = RETAIN;
-        if let Some((declaration, host)) = placed {
+        if let Some(declaration) = placed {
             let due = swept.is_none_or(|swept: tokio::time::Instant| swept.elapsed() >= SWEEP);
-            match blocking(|| shared.kept(declaration, &host, due)) {
+            match blocking(|| shared.kept(&declaration, due)) {
                 Ok(()) => {
                     waits = WAITS.build();
                     if due {
@@ -463,15 +464,15 @@ async fn keep(shared: Weak<Shared>) {
 
 impl Shared {
     /// Opens the directory if it is closed, and applies the retention of the topics of
-    /// `declaration` to it, as `database` on `host` ([`Open::retain`]). No call reads it before the
-    /// retention is applied or fails: where the disk is full, the events are there to read, and
-    /// some of them are older than their topic keeps.
+    /// `declaration` to it ([`Open::retain`]). No call reads it before the retention is applied or
+    /// fails: where the disk is full, the events are there to read, and some of them are older than
+    /// their topic keeps.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`Open::new`], after which the directory is closed, and those of
     /// [`Open::retain`], after which it is open.
-    fn kept(&self, declaration: &Declaration, host: &Name, sweep: bool) -> Result<(), Error> {
+    fn kept(&self, declaration: &Declaration, sweep: bool) -> Result<(), Error> {
         let opened = self.open.borrow().clone();
         let open = match &opened {
             Some(open) => Arc::clone(open),
@@ -484,7 +485,7 @@ impl Shared {
         };
         let by = Caller::Component(Placement {
             component: native::DATABASE,
-            site: Site::Host(host.clone()),
+            host: self.kernel.host().clone(),
         });
         let retained = open.retain(&by, self.now(), declaration, sweep);
         if opened.is_none() {
@@ -517,8 +518,8 @@ mod tests {
     use schema::database::{Hash, Put, Record, Start};
     use schema::declaration::Envelope;
     use schema::kernel::State;
-    use schema::test::{CLOUD, LOCKET, declaration, root};
-    use schema::{Caller, Event as _, Retention, TopicName, native};
+    use schema::test::{CLOUD, LOCKET, alice, declaration, root};
+    use schema::{Event as _, Retention, TopicName, native};
 
     use super::{Database, Open, RETAIN};
     use crate::disk::cut;
@@ -567,15 +568,13 @@ mod tests {
             let staged = block_on(staged).expect("staged");
             let file = open.files.keep(&staged).expect("kept");
             let append = |topic: TopicName, put| {
-                let appended = open
-                    .store
-                    .append(Caller::Operator, 0, &topic, vec![put], None);
+                let appended = open.store.append(alice(), 0, &topic, vec![put], None);
                 appended.expect("appended").expect("no conflict");
             };
             append(NOTES, put(note.clone().into_bytes(), Some(file)));
             acknowledged.lock().push(note);
             append(FILLER, put(vec![0; 300 << 10], None));
-            let retained = open.store.retain(&Caller::Operator, 0, retention);
+            let retained = open.store.retain(&alice(), 0, retention);
             retained.expect("retained");
             thread::sleep(Duration::from_millis(2));
         }
@@ -680,7 +679,7 @@ mod tests {
             expected: None,
         };
         let open = Open::new(&events, 0).expect("opened");
-        let appended = (open.store).append(Caller::Operator, 0, &TOPIC, vec![put], None);
+        let appended = (open.store).append(alice(), 0, &TOPIC, vec![put], None);
         appended.expect("appended").expect("no conflict");
         drop(open);
 

@@ -2,8 +2,8 @@
 //!
 //! It is a [`Maker`] whose place is a project, `accounts.google-cloud.<project>`. Its things are the
 //! machines of the hosts whose `machine.google-cloud.account` is the project, on the locket's network
-//! there ([`machine`]), and the buckets that hosts' modules configure in it (`locket.buckets`), with the
-//! pool through which each host writes its own ([`bucket`]). It runs on the builder's host, and calls
+//! there (`machine`), and the buckets that hosts' modules configure in it (`locket.buckets`), with the
+//! pool through which each host writes its own (`bucket`). It runs on the builder's host, and calls
 //! Google's APIs through `wasi:http/client` as the service account whose JSON key the declaration seals to
 //! it, which needs Compute Admin, Storage Admin, Workload Identity Pool Admin and Browser in the project. It
 //! obtains the service account's access token for each step.
@@ -174,7 +174,7 @@ fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
             };
             let made = bucket::Wanted {
                 stored: settings.buckets.as_ref().map(bucket::Stored::from),
-                writer: bucket::Writer::from(&bucket.writer),
+                writer: bucket::Writer::new(&bucket.writer, &host.tokens),
             };
             let project = wanted.entry(bucket.place.clone()).or_default();
             project.buckets.insert(bucket.name.clone(), made);

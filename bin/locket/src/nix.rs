@@ -1,18 +1,9 @@
-//! [`Nix`]: nix, run by the command on its machine through the machine's programs.
-//!
-//! The command uses nix to read what only the locket's files and this machine's store contain:
-//! - the attribute `locket` of the locket's flake, evaluated once ([`Nix::evaluate`]), or only
-//!   the locket's files alone ([`Nix::locket`]);
-//! - each app's flake input, which that evaluation fetched, read from the store ([`Nix::app`]);
-//! - the derivations that the builder's nix copies from this machine's store ([`Nix::serve`]);
-//! - what a system boots, from its derivation, which exists before the system is built
-//!   ([`Nix::boots`]).
-//!
-//! It also realises the base image that the flake specifies for a platform when a machine of that
-//! platform is created ([`Nix::image`]), and instantiates locket's flake templates
-//! ([`Nix::init`]).
+//! [`Nix`]: nix, run by the command through its machine's programs, to read what only the locket's
+//! files and this machine's store hold: the attribute `locket` of the locket's flake, evaluated once
+//! ([`Nix::evaluate`]), or its files alone ([`Nix::locket`]); each app's input, which that evaluation
+//! fetched ([`Nix::app`]); and the derivations that the builder copies ([`Nix::serve`]). It also
+//! instantiates locket's flake templates ([`Nix::init`]).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -21,11 +12,9 @@ use futures::stream::BoxStream;
 use manifest::{Definition, Flake, Input, Locket, Printed};
 use schema::Name;
 use schema::declaration::Built;
-use schema::nix::{Derivation, Exited, StorePath};
+use schema::nix::{Derivation, Exited};
 use schema::programs::Command;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use simulation::Boot;
 use tokio::io::AsyncReadExt as _;
 use unsafe_::Process;
 
@@ -124,34 +113,6 @@ impl Nix<'_> {
         })
     }
 
-    /// Returns what each of `derivations` that builds a NixOS system boots, as the derivation links it
-    /// into the system. One that this machine's store does not have, or that builds none, is left
-    /// out.
-    ///
-    /// # Errors
-    ///
-    /// Returns nix's error, or [`Error::Json`] if nix prints derivations in another format.
-    pub(crate) async fn boots(
-        self,
-        derivations: &BTreeSet<StorePath>,
-    ) -> Result<BTreeMap<StorePath, Boot>, Error> {
-        let stored = |path: &&StorePath| self.machine.path(Path::new(path.as_str())).exists();
-        let stored: BTreeSet<&StorePath> = derivations.iter().filter(stored).collect();
-        if stored.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let shown = ["derivation", "show"].into_iter();
-        let shown = nix(shown.chain(stored.iter().map(|path| path.as_str())));
-        let shown: Derivations = self.json(shown).await?;
-        let boots = stored.into_iter().filter_map(|path| {
-            let name = Path::new(path.as_str()).file_name()?.to_str()?;
-            let derivations = &shown.derivations;
-            let derivation = derivations.get(name).or(derivations.get(path.as_str()))?;
-            Some((path.clone(), derivation.structured_attrs.as_ref()?.boot()?))
-        });
-        Ok(boots.collect())
-    }
-
     /// Serves this machine's store to the nix that writes `asked`, as `nix-store --serve` does,
     /// which reads the store and refuses every write. The stream ends with an error if the program
     /// exits unsuccessfully.
@@ -188,20 +149,20 @@ impl Nix<'_> {
     /// Returns the output of `command`, parsed as JSON.
     async fn json<T: DeserializeOwned>(self, command: Command) -> Result<T, Error> {
         let shown = shown(&command);
-        let (printed, _) = self.run(command).await?;
+        let printed = self.run(command).await?;
         serde_json::from_slice(&printed).map_err(|source| Error::Json {
             command: shown,
             source,
         })
     }
 
-    /// Runs `command` to completion, and returns its standard output and standard error.
+    /// Runs `command` to completion, and returns its standard output.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Run`] if it does not start, and [`Error::Exited`] if it exits
     /// unsuccessfully, with the last lines it wrote to standard error.
-    async fn run(self, command: Command) -> Result<(Vec<u8>, String), Error> {
+    async fn run(self, command: Command) -> Result<Vec<u8>, Error> {
         let shown = shown(&command);
         let failed = |source: io::Error| Error::Run {
             command: shown.clone(),
@@ -224,53 +185,7 @@ impl Nix<'_> {
             }));
         }
         read.map_err(failed)?;
-        Ok((out, String::from_utf8_lossy(&err).into_owned()))
-    }
-}
-
-/// Derivations, by name, as `nix derivation show` prints them.
-#[derive(Debug, Default, Deserialize)]
-struct Derivations {
-    #[serde(default)]
-    derivations: BTreeMap<String, Shown>,
-}
-
-/// A derivation as `nix derivation show` prints it.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Shown {
-    structured_attrs: Option<Attributes>,
-}
-
-/// The attributes with which NixOS builds a system.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Attributes {
-    #[serde(default)]
-    build_command: String,
-    #[serde(default)]
-    kernel_params: Vec<String>,
-}
-
-impl Attributes {
-    /// Returns what the system boots: the targets of the links `kernel` and `initrd` that its build
-    /// writes, and its kernel's parameters. Returns `None` if the build writes no such links, as a
-    /// Mac's does not.
-    fn boot(&self) -> Option<Boot> {
-        let linked = |link: &str| {
-            let mut commands = self.build_command.lines();
-            commands.find_map(
-                |line| match line.split_whitespace().collect::<Vec<_>>().as_slice() {
-                    ["ln", "-s", target, to] if *to == link => Some((*target).to_owned()),
-                    _ => None,
-                },
-            )
-        };
-        Some(Boot {
-            kernel: linked("$out/kernel")?,
-            initrd: linked("$out/initrd")?,
-            kernel_params: self.kernel_params.clone(),
-        })
+        Ok(out)
     }
 }
 
@@ -283,45 +198,4 @@ fn shown(command: &Command) -> String {
 /// Returns the command that runs `nix` with its features and `arguments`.
 fn nix<'a>(arguments: impl IntoIterator<Item = &'a str>) -> Command {
     Command::new("nix", FEATURES.into_iter().chain(arguments))
-}
-
-#[cfg(test)]
-mod tests {
-    use simulation::Boot;
-
-    use super::Attributes;
-
-    /// Returns what a system built by `build` boots.
-    fn boot(build: &str) -> Option<Boot> {
-        let attributes = Attributes {
-            build_command: build.to_owned(),
-            kernel_params: vec!["loglevel=4".to_owned()],
-        };
-        attributes.boot()
-    }
-
-    #[test]
-    fn a_system_boots_what_its_build_links_as_its_kernel_and_initrd() {
-        let build = "mkdir $out
-  ln -s /nix/store/a-linux/Image $out/kernel
-\
-            ln -s /nix/store/a-linux-modules $out/kernel-modules
-\
-            ln -s /nix/store/b-initrd/initrd $out/initrd
-";
-        let expected = Boot {
-            kernel: "/nix/store/a-linux/Image".to_owned(),
-            initrd: "/nix/store/b-initrd/initrd".to_owned(),
-            kernel_params: vec!["loglevel=4".to_owned()],
-        };
-        assert_eq!(boot(build), Some(expected));
-        assert_eq!(
-            boot(
-                "mkdir $out
-ln -s /nix/store/c $out/sw
-"
-            ),
-            None
-        );
-    }
 }

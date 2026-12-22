@@ -1,4 +1,4 @@
-//! A locket in one process: the kernels of its hosts and of the operator ([`Hosts`]), on a network
+//! A locket in one process: the kernels of its hosts ([`Hosts`]), on a network
 //! in memory, with a stand-in for each system outside the locket.
 //!
 //! The kernels, the components and the database are the locket's own. Every other part of a

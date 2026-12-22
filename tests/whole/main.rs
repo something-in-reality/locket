@@ -1,0 +1,58 @@
+//! A whole locket in one process, seen as its owner and its hosts see it: the files, the command,
+//! what a program prints, what a machine runs and what the internet answers.
+//!
+//! | Module | Contents |
+//! |---|---|
+//! | [`files`] | The owner's files: hosts, apps, records, a secret |
+//! | [`world`] | The world they are deployed in, and what goes wrong in it |
+//! | [`guarantees`] | What must hold at any moment, and what must hold in the end, a function each |
+//! | [`days`] | Random days: a sequence of [`steps`] drawn from a seed, checked after each |
+//! | [`stories`] | Whole lives of one thing, written out |
+//! | [`owner`] | What the owner alone decides, and can always do |
+//! | [`walls`] | An app that tries to reach what no app may |
+//! | [`tree`] | What the sources may not hold |
+//!
+//! [`world`], [`command`] and [`nix`] are all that knows how locket is made. `LOCKET_SEEDS` lists
+//! the seeds, `7,8` or `1..200`, and a failure names the one that replays it.
+//!
+//! # What is not covered
+//!
+//! No test here, and no unit test, checks these:
+//!
+//! - A locket with no relay issues no token, and no component's tokens are used at a vendor.
+//! - Clients from the internet use up none of the hosts' connections.
+//! - The diff says what it could not ask of a host and takes from the log.
+//! - A copy to the builder that fails still follows the hosts.
+//! - `run` is called once, and a component reads its settings.
+//! - Conditional appends from two hosts form one history, and a conflict names the newest position.
+//! - A read after the last event waits a minute at most, and is refused once its topic is withdrawn.
+//! - The append of a file takes as long as its bytes flow, and a file is read only through an event
+//!   that its reader may read.
+//! - A copy of a build that is cut short continues where it ended, and a host that was away copies the
+//!   newest alone.
+//! - A changed secret is placed without another start of `nixos`, and a derived one is what
+//!   `locket key secret` prints.
+//! - A name whose records come late is ordered once it resolves.
+//! - What somebody changes by hand at a vendor is changed back without a deploy.
+//! - GitHub's repositories and Google's buckets, and a pool or a writer that is removed and added again.
+//! - What remains of a machine whose instance is gone is deleted.
+//! - Hosts whose clocks differ by minutes, and certificates and tokens over weeks.
+//!
+//! Of these, a unit test checks what is decided, and no test the whole path: the events of a unit that
+//! fails, a switch that a restart of `nixos` interrupts, the words of the plan, the redirect of port
+//! 80, the renewal of a certificate, tokens and their audience, an item that opens for its component
+//! alone, the keys that a host may write, retention, and which changes replace an instance.
+
+mod command;
+mod days;
+mod files;
+mod guarantees;
+mod life;
+mod nix;
+mod notes;
+mod owner;
+mod steps;
+mod stories;
+mod tree;
+mod walls;
+mod world;

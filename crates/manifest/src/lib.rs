@@ -6,11 +6,8 @@
 //! `component.toml`; [`Manifest`] computes from them, as pure functions that return an [`Error`]
 //! for what spans files or the world:
 //!
-//! - [`command`]: the components the operator's kernel runs.
 //! - [`Manifest::secrets`]: the sealed files each host reads.
 //! - [`Manifest::declare`]: the declaration, with each host's machine and buckets.
-//! - [`Locket::continues`]: whether a deploy keeps the database's one history from the
-//!   declaration the hosts run.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +22,7 @@ mod files;
 #[cfg(test)]
 mod fixture;
 mod host_file;
+mod keys;
 mod locket;
 mod running;
 mod secret;
@@ -33,7 +31,7 @@ mod secrets;
 pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Runs};
-pub use declare::{Declared, command};
+pub use declare::Declared;
 pub use error::{Error, Need};
 pub use evaluated::{Bucket, Evaluation, Flake, Image, Input, Printed, Sealed, System};
 pub use files::{Account, Files, accounts};

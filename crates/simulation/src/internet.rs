@@ -31,18 +31,12 @@ use crate::acme::{ACME, Directory};
 use crate::hosts::Hosts;
 use crate::image;
 use crate::tasks::Tasks;
-use crate::vendors::{Cloudflare, Failures, Github, Google, Read, Vendor as _, read};
+use crate::vendors::{Cloudflare, Failures, Github, Google, Vendor as _};
 
 /// The address that a name served by a stand-in resolves to if no other is configured. It is
 /// in TEST-NET-1 (RFC 5737) and is not a local address. The internet's services listen on it, as
 /// on every address no machine of the simulation has.
 pub const SERVICES: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
-
-/// The place of the machine the command runs on.
-pub(crate) const OPERATOR: &str = "operator";
-
-/// The address of the machine the command runs on, in TEST-NET-2.
-pub(crate) const OPERATING: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
 
 /// The place of the internet's services on the network.
 pub(crate) const INTERNET: &str = "internet";
@@ -112,37 +106,6 @@ impl Vendors {
             }),
             acme: Arc::new(acme),
         }
-    }
-
-    /// Returns the vendors' stand-ins, which have the accounts that `locket` configures, contain what
-    /// `reads` read of them, in order, and accept each vendor's token in `tokens`, with the ACME
-    /// directory `acme`; and each URI, without its query, whose response the stand-ins do not model.
-    #[must_use]
-    pub fn observed(
-        acme: Directory,
-        locket: &manifest::Locket,
-        tokens: &BTreeMap<Name, String>,
-        reads: &[Read],
-    ) -> (Vendors, BTreeSet<String>) {
-        let ((mut cloudflare, mut github, mut google), unmodelled) = read::entered(tokens, reads);
-        for (vendor, accounts) in &locket.accounts {
-            for account in accounts.keys() {
-                match vendor.as_str() {
-                    "cloudflare" => cloudflare.open(account),
-                    "github" => github.open(account),
-                    "google-cloud" => google.open(account),
-                    _ => {}
-                }
-            }
-        }
-        let vendors = Vendors {
-            dns: Mutex::default(),
-            cloudflare: Mutex::new(cloudflare),
-            google: Mutex::new(google),
-            github: Mutex::new(github),
-            acme: Arc::new(acme),
-        };
-        (vendors, unmodelled)
     }
 
     /// Returns the addresses `name` resolves to on the internet: those configured for it

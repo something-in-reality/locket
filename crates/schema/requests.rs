@@ -1,12 +1,10 @@
-//! The request type of each function of a WIT interface, as `schema`'s build script and the
-//! tests' build script write them.
+//! The request type of each function of a WIT interface, as the build script writes them.
 //!
 //! A function becomes a struct named after it, with its parameters as fields in order, or a unit
 //! struct if it has none, and an `impl Request` that specifies the interface, the function, and
 //! the `ok` type of its result as the response. A `stream` or a `future` is carried alongside the
 //! value, and is neither a field nor part of a response. A record, variant, enum or flags is the
-//! type that bindgen generates for it, unless [`Types::own`] names another; a type that holds a
-//! stream is carried only as the type [`Types::own`] names, which omits the stream.
+//! type that [`Types::own`] names; one that holds a stream is named by a type that omits it.
 
 use std::fmt::Write as _;
 
@@ -19,11 +17,8 @@ pub(crate) struct Types<'a> {
     pub(crate) request: &'a str,
     /// The type `Interface`.
     pub(crate) interface: &'a str,
-    /// The module in which bindgen generates the types of the WIT, or `None` where each that a request
-    /// carries is one of [`own`](Types::own).
-    pub(crate) bindings: Option<&'a str>,
-    /// The WIT types defined elsewhere, by interface at any version and name, with the Rust type
-    /// of each.
+    /// The records, variants, enums and flags that a request carries, by interface at any version and
+    /// name, with the Rust type of each.
     pub(crate) own: &'a [(&'a str, &'a str, &'a str)],
 }
 
@@ -146,7 +141,10 @@ impl Types<'_> {
                     | TypeDefKind::Variant(_)
                     | TypeDefKind::Enum(_)
                     | TypeDefKind::Flags(_) => {
-                        self.bindings(resolve, def.owner, def.name.as_deref())
+                        panic!(
+                            "`{}` has no Rust type",
+                            def.name.as_deref().unwrap_or_default()
+                        )
                     }
                     other => panic!("a {} is not carried", other.as_str()),
                 }
@@ -158,26 +156,6 @@ impl Types<'_> {
     fn value(&self, resolve: &Resolve, ty: &Type) -> String {
         self.rust(resolve, ty)
             .expect("a stream or a future is carried beside a value, not in one")
-    }
-
-    /// Returns the path of bindgen's type for the type `name` of `owner`.
-    fn bindings(&self, resolve: &Resolve, owner: TypeOwner, name: Option<&str>) -> String {
-        let (TypeOwner::Interface(owner), Some(name)) = (owner, name) else {
-            panic!("a type of no interface is not carried");
-        };
-        let bindings = (self.bindings).unwrap_or_else(|| panic!("`{name}` has no Rust type"));
-        let interface = &resolve.interfaces[owner];
-        let package = &resolve.packages[interface.package.expect("an interface of a package")].name;
-        format!(
-            "{}::{}::{}::{}::{}",
-            bindings,
-            package.namespace.to_snake_case(),
-            package.name.to_snake_case(),
-            (interface.name.as_deref())
-                .expect("a named interface")
-                .to_snake_case(),
-            name.to_upper_camel_case(),
-        )
     }
 }
 

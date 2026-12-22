@@ -188,9 +188,6 @@ pub const NIXOS: Name = Name::from_static("nixos");
 /// The component that switches a Mac, and places the files of its secrets directory.
 pub const NIX_DARWIN: Name = Name::from_static("nix-darwin");
 
-/// The components that make builds and systems.
-pub const MAKERS: [Name; 3] = [BUILDER, NIXOS, NIX_DARWIN];
-
 /// What a maker found of a build, or a derivation, that it keeps in its host's store, as the event of
 /// the thing says it. The builder has signed a build that it keeps, for each host to copy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,11 +3,11 @@
 //! It runs on each Mac, and makes each machine whose `machine.hypervisor.host` is its own, as a
 //! [`Maker`] whose one place is that Mac. The Mac's module installs the program `hypervisor`, which
 //! keeps each guest as a directory and a launchd agent of the Mac's user, and which this component
-//! runs: it lists the guests, defines one, and deletes one ([`guest`]).
+//! runs: it lists the guests, defines one, and deletes one (`guest`).
 //!
 //! A new guest's disk is its platform's image with its host's credential written on it
 //! ([`infrastructure::disk`]), sent to the program as it arrives, as a frame that no cut makes a
-//! smaller disk ([`frame`]). The guest boots, reads its credential, and joins the locket. The image and
+//! smaller disk (`frame`). The guest boots, reads its credential, and joins the locket. The image and
 //! the credential are read only for a guest that does not exist.
 
 use std::collections::BTreeMap;

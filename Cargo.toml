@@ -7,16 +7,13 @@ members = [
   "components/edge",
   "components/infrastructure/*",
   "components/system/*",
-  "tests",
-  "tests/guests/probe",
-  "tests/guests/prover",
-  "tests/guests/run",
-  "tests/guests/verifier",
-  "tests/guests/web",
+  "tests/whole",
+  "tests/guests/intruder",
+  "tests/guests/notes",
 ]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # and a test guest build with `--target wasm32-wasip3`.
-default-members = ["bin/locket", "bin/locketd", "crates/*", "tests"]
+default-members = ["bin/locket", "bin/locketd", "crates/*", "tests/whole"]
 
 [workspace.package]
 edition = "2024"
@@ -179,8 +176,6 @@ webpki-roots = "1"
 instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
 proxy-header = "0.1"
-# A DNS name in Punycode (RFC 5891).
-idna = "1"
 # Every signature and cipher of rustls, rcgen and instant-acme, and the JWT a Google service
 # account's key signs (RS256).
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "alloc"] }

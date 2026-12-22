@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,15 +23,13 @@ const LISTEN: Duration = Duration::from_secs(60);
 /// The invariant of following the declarations: their stream never ends.
 const ENDLESS: &str = "the declarations never end";
 
-/// Runs the component until it may no longer read the declarations: on a host, its loopback
-/// services, the certificates, and, where it is the edge, the public ports and the orders. In the
-/// operator's kernel it only sends requests, through its exports.
+/// Runs the component until it may no longer read the declarations: its loopback services, the
+/// certificates, and, where it is the edge, the public ports and the orders.
 ///
 /// Returns the error of the declarations, so that the kernel restarts the component.
 pub(crate) async fn run() -> Error {
-    let host = match locket::optional_setting::<Name>(setting::HOST) {
-        Ok(Some(host)) => host,
-        Ok(None) => return pending().await,
+    let host = match locket::setting::<Name>(setting::HOST) {
+        Ok(host) => host,
         Err(error) => return error.into(),
     };
     wit_bindgen::spawn_local(loopback());

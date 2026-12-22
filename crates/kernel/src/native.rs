@@ -3,7 +3,7 @@
 //! `Source::Native`.
 //!
 //! The kernel creates each native component as it starts, from the [`Handle`] through which the
-//! component reads the kernel's site, directory, clock and declarations. It handles each admitted
+//! component reads the kernel's host, directory, clock and declarations. It handles each admitted
 //! request whose target is its name ([`Native::handle`]), from a component of this host or another.
 
 use std::any::Any;
@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use schema::declaration::Declaration;
-use schema::{Caller, Interface, Name, Site};
+use schema::{Caller, Interface, Name};
 use tokio::sync::watch;
 use wasmtime_wasi::HostWallClock;
 
@@ -56,7 +56,7 @@ pub(crate) type New = Box<dyn FnOnce(Handle) -> Arc<dyn Native> + Send>;
 /// What a native component has of the kernel that runs it.
 #[derive(Clone)]
 pub struct Handle {
-    site: Site,
+    host: Name,
     directory: PathBuf,
     declarations: watch::Receiver<Option<Arc<Declaration>>>,
     clock: Clock,
@@ -65,7 +65,7 @@ pub struct Handle {
 impl fmt::Debug for Handle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Handle")
-            .field("site", &self.site)
+            .field("host", &self.host)
             .field("directory", &self.directory)
             .finish_non_exhaustive()
     }
@@ -82,16 +82,16 @@ impl Handle {
         name: &Name,
     ) -> Handle {
         Handle {
-            site: identity.site(),
+            host: identity.host().clone(),
             directory: state.join(name.as_str()),
             declarations,
             clock: clock.clone(),
         }
     }
 
-    /// Returns the kernel's site: its host, or the operator's site.
-    pub fn site(&self) -> &Site {
-        &self.site
+    /// Returns the kernel's host.
+    pub fn host(&self) -> &Name {
+        &self.host
     }
 
     /// Returns the component's directory: its name, in the kernel's state directory. The
@@ -179,7 +179,6 @@ pub(crate) mod tests {
                 memory: None,
             },
             hosts: vec![host],
-            operator: false,
             hostnames: Vec::new(),
             sealed: BTreeMap::new(),
             topics: BTreeMap::new(),
@@ -236,7 +235,7 @@ pub(crate) mod tests {
         };
         let from = Caller::Component(schema::Placement {
             component: caller(),
-            site: Site::Host(CLOUD),
+            host: CLOUD,
         });
         assert_eq!(handled(&GUEST), [(from, ECHO, "ping".to_owned())]);
         assert_eq!(handled(&CLOUD), []);

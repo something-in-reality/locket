@@ -1,7 +1,0 @@
-package test:verifier;
-
-/// Imports the prover, which a test calls as this app; runs once.
-world verifier {
-    import verify:prover/prover@1.0.0;
-    export wasi:cli/run@0.3.2;
-}

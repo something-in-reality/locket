@@ -1,67 +1,57 @@
-//! [`Refusal`], an error that stops any command, and [`report`], what the command prints for its
-//! error.
+//! [`Refusal`], an error that stops a command, and [`report`], what the command prints for its error.
 
 use std::fmt::Write as _;
 
-use schema::Name;
-use schema::declaration::Unexported;
-
 use crate::line::Line;
 
-/// An error that stops the command.
+/// Why the command stops.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
-    /// The files do not produce a valid declaration.
+    /// The files do not make a declaration.
     #[error(transparent)]
     Manifest(manifest::Error),
-    /// Nix fails to evaluate the files, or an app's flake.
+    /// Nix fails to evaluate the files.
     #[error("failed to evaluate the locket with nix")]
     Nix(#[source] crate::nix::Error),
-    /// The database does not respond, and no other source shows what is running, or a declaration
-    /// is being published.
-    #[error("the database is unreachable")]
-    Unreachable(#[source] schema::Error),
-    /// Neither any host nor the operator's kernel has a declaration.
-    #[error("no declaration has been published")]
+    /// No directory has a `locket.nix`.
+    #[error("no `locket.nix` in this directory or above it")]
+    Unfound,
+    /// The machine runs no `locketd`.
+    #[error("this machine's `locketd` does not answer")]
+    Locketd(#[source] schema::Error),
+    /// This machine's `locketd` has no declaration.
+    #[error("this machine has no declaration, so it cannot say who may deploy")]
     Undeclared,
-    /// `diff --offline` has no observation of the locket on this machine that this version reads.
-    #[error("the locket was not observed on this machine")]
-    Unobserved,
+    /// Something needs the locket's key, which is not on this machine.
+    #[error("{0} needs the locket's key, which is not on this machine")]
+    Keyless(String),
     /// The deploy would change something, and standard input is not a terminal to ask at.
     #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
     /// The person did not consent.
     #[error("deploy cancelled")]
     Cancelled,
-    /// This machine is not a host of any locket, and `-C` was not given.
-    #[error("this machine is not a host of any locket")]
-    Unfound,
-    /// Another deploy of the locket is running on this machine.
-    #[error("another deploy of `{0}` is running on this machine")]
-    Locked(Name),
-    /// The host has not exactly one component that exports the interface of the command's
-    /// request, so the command sends it to none.
-    #[error(transparent)]
-    Unexported(Box<Unexported>),
-}
-
-impl From<Unexported> for Refusal {
-    fn from(unexported: Unexported) -> Refusal {
-        Refusal::Unexported(Box::new(unexported))
-    }
 }
 
 impl Refusal {
     /// Returns a suggestion for fixing the error, printed after it as `help:`.
     #[must_use]
     pub fn help(&self) -> Option<String> {
-        match self {
-            Refusal::Unasked => Some("pass `--yes` to apply the changes without asking".to_owned()),
-            Refusal::Unfound => Some("pass `-C <DIR>` with the locket's directory".to_owned()),
-            Refusal::Unobserved => Some("run `locket diff` without `--offline`".to_owned()),
-            Refusal::Manifest(error) => error.help(),
-            _ => None,
-        }
+        let help = match self {
+            Refusal::Manifest(error) => return error.help(),
+            Refusal::Unfound => "pass `-C <DIR>` with the locket's directory",
+            Refusal::Locketd(_) => "run the command on a host of the locket",
+            Refusal::Undeclared => {
+                "make a host's first files with `locket key credential <HOST> <DIR>`, where the \
+                 locket's key is"
+            }
+            Refusal::Keyless(_) => {
+                "run the command where the key is, or restore the key with `locket key import`"
+            }
+            Refusal::Unasked => "pass `--yes` to deploy without asking",
+            Refusal::Nix(_) | Refusal::Cancelled => return None,
+        };
+        Some(help.to_owned())
     }
 }
 
@@ -85,7 +75,7 @@ mod tests {
         let error = anyhow::Error::from(Refusal::Unasked).context("failed to deploy");
         let reported = report(&error);
         let expected = "error: failed to deploy: cannot ask for confirmation: standard input is \
-            not a terminal\nhelp: pass `--yes` to apply the changes without asking\n";
+                        not a terminal\nhelp: pass `--yes` to deploy without asking\n";
         assert_eq!(
             anstream::adapter::strip_str(&reported).to_string(),
             expected

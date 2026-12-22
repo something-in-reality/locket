@@ -18,7 +18,7 @@ use crate::level::{Host, Level, Locket};
 /// the endpoint id, so an `Id<L>` and an [`EndpointId`] have the same encoding: the postcard
 /// encoding is the 32 bytes of the key, and decoding rejects bytes that are not an ed25519 public
 /// key. The id of a host or a locket converts into an [`EndpointId`]; the locket's id is the
-/// operator's endpoint. The root does not bind an endpoint. A locket's id verifies the signatures
+/// endpoint of whoever holds the locket's key. The root does not bind an endpoint. A locket's id verifies the signatures
 /// of the locket's seed ([`Id::verify`]).
 ///
 /// # Examples
@@ -125,7 +125,7 @@ impl From<Id<Host>> for EndpointId {
     }
 }
 
-/// Returns the endpoint id that the operator binds with the locket's key.
+/// Returns the endpoint id that whoever holds the locket's key binds.
 impl From<Id<Locket>> for EndpointId {
     fn from(id: Id<Locket>) -> Self {
         id.endpoint_id

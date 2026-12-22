@@ -1,8 +1,8 @@
-//! The native component `kernel`: the requests it handles, [`Declare`], [`Declared`], [`Answered`] and
-//! [`Deploy`], and its own work. It keeps the declarations it stores those of every other host ([`hand`]).
-//! On the database's host it publishes the envelope of each declaration it applies, on the topic of
-//! [`Envelope`]. On a host it publishes the kernel's status, including its endpoint's addresses, on
-//! the topic of [`Status`]. It reaches the database as any component does
+//! The native component `kernel`: the requests it handles, [`Declare`], [`Declared`], [`Answered`],
+//! [`Deploy`], [`Seal`] and [`Reseal`], and its own work. It keeps the declarations it stores those of
+//! every other host ([`hand`]). On the database's host it publishes the envelope of each declaration it
+//! applies, on the topic of [`Envelope`]. On a host it publishes the kernel's status, including its
+//! endpoint's addresses, on the topic of [`Status`]. It reaches the database as any component does
 //! ([`Database`]).
 
 use std::collections::BTreeMap;
@@ -11,9 +11,11 @@ use std::time::Duration;
 
 use backon::BackoffBuilder as _;
 use futures::StreamExt as _;
+use identity::{Format as _, Sealed};
 use schema::database::{Followed, Position, Table, Topic};
 use schema::declaration::{Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Status};
+use schema::key::{Reseal, Seal};
 use schema::{Caller, Error, Interface, Name, Request, Result, native};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -29,8 +31,9 @@ use crate::{Database, Message};
 const STATUS: Duration = Duration::from_secs(60);
 
 /// Handles `message`, the values of `request` of `caller` to `kernel`: a [`Declare`]
-/// ([`Inner::declare`]), a [`Deploy`] ([`Inner::deploy`]), a [`Declared`], once the newest
-/// declaration the kernel stores is not its `after`, or an [`Answered`] ([`Inner::answered`]).
+/// ([`Inner::declare`]), a [`Deploy`] ([`Inner::deploy`]), a [`Seal`] or a [`Reseal`]
+/// ([`Inner::files_key`]), a [`Declared`], once the newest declaration the kernel stores is not its
+/// `after`, or an [`Answered`] ([`Inner::answered`]).
 ///
 /// # Errors
 ///
@@ -68,6 +71,24 @@ pub(crate) async fn handle(
     if of(Answered::INTERFACE, Answered::FUNCTION) {
         inner.answered().await?;
         return Ok(Message::from(schema::encode(&())));
+    }
+    if of(Seal::INTERFACE, Seal::FUNCTION) {
+        let Seal { path, value } = schema::decode(&message.value)?;
+        let sealed = inner.files_key()?.seal(&path, &value);
+        return Ok(Message::from(schema::encode(&sealed.encode())));
+    }
+    if of(Reseal::INTERFACE, Reseal::FUNCTION) {
+        let Reseal {
+            path,
+            source,
+            sealed,
+        } = schema::decode(&message.value)?;
+        let key = inner.files_key()?;
+        let opened = Sealed::decode(&sealed).and_then(|sealed| key.open(&source, &sealed));
+        let opened = opened.map_err(|error| Refused::File(source, error))?;
+        return Ok(Message::from(schema::encode(
+            &key.seal(&path, &opened).encode(),
+        )));
     }
     handed(inner, request, &message)
 }
@@ -128,7 +149,7 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
         let Some(inner) = inner.upgrade().filter(|inner| !inner.is_stopped()) else {
             return;
         };
-        if inner.identity.host().is_none_or(|own| own == host) {
+        if inner.identity.host() == host {
             return;
         }
         let ask = async |interface, function, values: &Vec<u8>| {
@@ -175,7 +196,7 @@ pub(crate) async fn publish_declared(
             };
             let database = stored.applied().map(|declaration| &declaration.database);
             let envelope = stored.envelope().cloned();
-            envelope.filter(|_| database == inner.identity.host())
+            envelope.filter(|_| database == Some(inner.identity.host()))
         };
         let mut retry = None;
         if let Some(envelope) = applied {

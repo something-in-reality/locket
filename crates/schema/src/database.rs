@@ -557,9 +557,10 @@ mod tests {
     use expect_test::expect;
 
     use super::*;
-    use crate::Name;
     use crate::kernel::Status;
+    use crate::native::KERNEL;
     use crate::test::{CLOUD, GUEST, declaration, status};
+    use crate::{Name, Placement};
 
     /// Returns the status event of `host` at `position`, with `value`, or a removal if `value` is
     /// `None`.
@@ -569,7 +570,10 @@ mod tests {
             key: Some(host.to_string()),
             value,
             file: None,
-            by: Caller::Operator,
+            by: Caller::Component(Placement {
+                component: KERNEL,
+                host: host.clone(),
+            }),
             time: 0,
             cause: None,
         }

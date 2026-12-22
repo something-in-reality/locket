@@ -6,13 +6,13 @@
 //! locket's `lib.app`, which resolves its world against the WIT of its locket input.
 
 use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use manifest::Files;
 use schema::Name;
 
 use crate::line::Line;
-use crate::operator::Within;
 use crate::{Exit, Machine, Refusal, key};
 
 /// The flake whose templates `locket new` instantiates.
@@ -20,6 +20,12 @@ const LOCKET: &str = "github:something-in-reality/locket";
 
 /// The line of the template `locket` that names its locket.
 const EXAMPLE: &str = "name = \"example\";";
+
+/// Returns the directory that the command runs in: `within`, or the machine's working directory.
+fn directory(machine: &Machine, within: Option<&Path>) -> Result<PathBuf> {
+    let path = machine.working.join(within.unwrap_or(Path::new("")));
+    std::fs::canonicalize(&path).with_context(|| format!("failed to find `{}`", path.display()))
+}
 
 /// Instantiates the template `locket` in the directory named by `within`, names the locket
 /// `name` or after the directory, creates the key of `machine` if none exists, and writes the
@@ -30,8 +36,12 @@ const EXAMPLE: &str = "name = \"example\";";
 /// Returns an error if the directory's name is not a locket's name and none is given, if nix
 /// fails to instantiate the template, which it refuses over a file that differs, and if the
 /// locket's file cannot be read or written.
-pub(crate) async fn locket(machine: &Machine, within: &Within, name: Option<Name>) -> Result<Exit> {
-    let directory = within.directory()?;
+pub(crate) async fn locket(
+    machine: &Machine,
+    within: Option<&Path>,
+    name: Option<Name>,
+) -> Result<Exit> {
+    let directory = directory(machine, within)?;
     let name = match name {
         Some(name) => name,
         None => {
@@ -59,8 +69,8 @@ pub(crate) async fn locket(machine: &Machine, within: &Within, name: Option<Name
 ///
 /// Returns an error if the directory exists or cannot be created, and if nix fails to
 /// instantiate the template.
-pub(crate) async fn app(machine: &Machine, within: &Within, name: &Name) -> Result<Exit> {
-    let directory = within.directory()?.join(name.as_str());
+pub(crate) async fn app(machine: &Machine, within: Option<&Path>, name: &Name) -> Result<Exit> {
+    let directory = directory(machine, within)?.join(name.as_str());
     std::fs::create_dir(&directory)
         .with_context(|| format!("failed to create `{}`", directory.display()))?;
     let nix = machine.nix();

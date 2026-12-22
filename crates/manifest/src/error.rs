@@ -49,6 +49,9 @@ pub enum Error {
     /// A host lists `root` as a user, whom no one calls as.
     #[error("`{0}` lists `root` as a user")]
     Root(Name),
+    /// What only the locket's key makes is needed, for this reason, and the machine does not have it.
+    #[error("{0}, which takes the locket's key")]
+    Keyless(String),
     /// The files name no host for the database.
     #[error("the locket has no `database`")]
     NoDatabase,
@@ -69,10 +72,6 @@ pub enum Error {
     /// `locket`, whose topics are the release's.
     #[error("app name `{0}` is reserved for locket")]
     Reserved(Name),
-    /// A host has the name of the operator's site, [`OPERATOR`](schema::OPERATOR), which a
-    /// caller's text and the seeds of the operator's components use.
-    #[error("host name `{0}` is reserved for the operator's site")]
-    ReservedHost(Name),
     /// An app's `component.toml` specifies where it runs; for an app, only the locket's file
     /// may specify that.
     #[error("unexpected key `runs` in `component.toml` of app `{0}`")]

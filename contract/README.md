@@ -105,8 +105,14 @@ declaration names the one it was made from. A deploy made from an older one is r
 host it was made on. Two made at the same moment, on hosts that cannot reach each other, end on the
 same one everywhere, and the other's deploy says so.
 
-The locket's own key is a secret like any other. It signs a locket's first declaration and each that
-makes a host, and it recovers a host.
+A host starts from a first declaration, with nobody to ask, and that is number 1 of the locket. No
+account and no guest changes from a host's first files: that waits for a deploy, which shows it first.
+So the first deploy signs number 2, even if the files are the same.
+
+The locket's own key is a secret like any other. It signs a host's first declaration, makes the id of a
+new host and what is sealed to it, and recovers a host. A deploy copies what is sealed to the hosts that
+exist, and a sealed file stays as it is in the files: every host has the key of the files, so
+`locket seal` asks the `locketd` of its own host ([`locket:key/seal`](../crates/locket/wit/deps/key.wit)).
 
 ## Files and builds
 
@@ -158,7 +164,7 @@ says so. None is a secret.
 
 A host's bucket is a thing of its vendor's maker. The declaration names it, as
 `<account>-<locket>-<host>-<bucket>`, and its *writer*: the component of the host whose tokens the vendor
-exchanges for access, with the public key that signs them. The maker makes the bucket and admits that
+exchanges for access. The declaration has the public key by which the host signs them. The maker makes the bucket and admits that
 writer to it alone. Its outputs are the `url` of the bucket and the `audience` of the tokens, from which
 the host writes the files that its programs read. Of a bucket that exists, the maker changes the storage
 class of new objects and the members of the locket's own pool, and nothing else: not how long it keeps an
@@ -190,15 +196,16 @@ host gave up is kept on the host too, so it does not try the same system again a
 
 ## A diff is a test
 
-`locket diff` runs the change in the simulation, from the locket's own files and what was last
-observed of the real one, and prints what it does. With the lines a person expects, the same run is a
-test. The three run the same command, kernels and components, by the same rule. They differ in what lies beyond a kernel: live, the host's clock, programs, network and disk; in a diff or a test,
-stand-ins for them, which `crates/simulation` gives each kernel, and which refuse what the real ones
-refuse.
+`locket diff` runs the change in the simulation: the locket's hosts, in the command's own process, move
+from the declaration that they run to the one that the files make. A test runs the same command,
+kernels and components, by the same rule. They differ in what lies beyond a kernel: live, the
+host's clock, programs, network and disk; in a diff or a test, stand-ins for them, which
+`crates/simulation` gives each kernel, and which refuse what the real ones refuse.
 
-What was last observed is one value, kept on the machine: the running declaration, what each host
-reports, and each answer that a vendor gave a provider. `locket diff --offline` runs from it again and
-contacts nothing. A diff says what it assumed because it was not observed.
+What the change starts from is asked of the real makers, on their hosts
+([`locket:maker/look`](wit/deps/maker.wit)). One that does not answer is taken from its last event, and
+the diff says so. A maker in the simulation makes nothing. It logs what it would make, and the diff is
+those events. `locket deploy` prints the same lines from the same code, and then asks.
 
 ## What must not change
 

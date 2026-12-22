@@ -49,7 +49,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use kernel::{Handle, Message, Native};
 use schema::kernel::{Exit, State};
 use schema::programs::{Command, Login, Run, Size};
-use schema::{Caller, Error, Interface, Request, Site, Transient, declaration};
+use schema::{Caller, Error, Interface, Name, Request, Transient, declaration};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -167,7 +167,7 @@ impl Unsafe {
         let streams = if calls::<Run>(interface, function) {
             let run = message.try_map(|value| schema::decode::<Run>(&value))?;
             let [input] = streams(run.streams)?;
-            local(self.kernel.site(), caller)?;
+            local(self.kernel.host(), caller)?;
             self.run(run.value.command, input)?
         } else if calls::<Login>(interface, function) {
             let login = message.try_map(|value| schema::decode::<Login>(&value))?;
@@ -245,15 +245,13 @@ impl Unsafe {
     /// has no declaration, and [`Refused::Component`] for a component.
     fn user(&self, caller: &Caller) -> Result<String, Refused> {
         let user = match caller {
-            Caller::Operator => return Ok(ROOT.to_owned()),
+            Caller::Holder => return Ok(ROOT.to_owned()),
             Caller::Component(_) => return Err(Refused::Component(caller.clone())),
             Caller::User { user, .. } => user,
         };
-        let Site::Host(host) = self.kernel.site() else {
-            return Err(Refused::Component(caller.clone()));
-        };
         let declaration = self.kernel.declarations().borrow().clone();
         let declaration = declaration.ok_or(Refused::Undeclared)?;
+        let host = self.kernel.host();
         declaration.has(host, user).map_err(Refused::User)?;
         Ok(user.to_string())
     }
@@ -279,15 +277,15 @@ impl Native for Unsafe {
     }
 }
 
-/// Checks that `caller` is a component at `site`, this host's. A component may call
-/// what its world imports on any host, and a host runs nothing as `root` for another.
+/// Checks that `caller` is a component of `host`, this one. A component may call what its world
+/// imports on any host, and a host runs nothing as `root` for another.
 ///
 /// # Errors
 ///
 /// Returns [`Refused::Elsewhere`] if it is not.
-fn local(site: &Site, caller: &Caller) -> Result<(), Refused> {
+fn local(host: &Name, caller: &Caller) -> Result<(), Refused> {
     match caller.placement() {
-        Some(placement) if placement.site == *site => Ok(()),
+        Some(placement) if placement.host == *host => Ok(()),
         _ => Err(Refused::Elsewhere(caller.clone())),
     }
 }
@@ -321,28 +319,27 @@ fn ended(status: BoxFuture<'static, io::Result<Exit>>) -> Stream {
 
 #[cfg(test)]
 mod tests {
-    use schema::{Name, Placement};
+    use schema::Placement;
 
     use super::*;
 
     #[test]
     fn a_host_runs_programs_as_root_for_its_own_components_alone() {
-        let site = |host| Site::Host(Name::from_static(host));
-        let nixos = |site| {
+        let host = Name::from_static;
+        let nixos = |host| {
             Caller::Component(Placement {
                 component: Name::from_static("nixos"),
-                site,
+                host,
             })
         };
         let alice = Caller::User {
             user: "alice".parse().expect("a user's name"),
             host: Name::from_static("cloud"),
         };
-        let runs = |caller| local(&site("cloud"), &caller).is_ok();
-        assert!(runs(nixos(site("cloud"))));
-        assert!(!runs(nixos(site("laptop"))));
-        assert!(!runs(nixos(Site::Operator)));
-        assert!(!runs(Caller::Operator));
+        let runs = |caller| local(&host("cloud"), &caller).is_ok();
+        assert!(runs(nixos(host("cloud"))));
+        assert!(!runs(nixos(host("laptop"))));
+        assert!(!runs(Caller::Holder));
         assert!(!runs(alice));
     }
 }

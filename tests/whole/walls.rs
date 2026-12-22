@@ -1,0 +1,160 @@
+//! The walls around an app: what its author can reach, whatever they write.
+
+use std::net::IpAddr;
+use std::time::Duration;
+
+use crate::days::live;
+use crate::files::{App, Files, INTRUDER, LAPTOP, SMUGGLER, UNSAID, VM};
+use crate::guarantees::Broken;
+use crate::life::{LONG, Life};
+use crate::stories::deploys;
+use crate::world::Answer;
+
+/// A site on the internet, which answers.
+const SITE: &str = "api.github.com";
+
+/// A name on the internet that resolves to addresses inside.
+const INSIDE: &str = "inside.example.net";
+
+/// What an app tries, and what it is answered: a part of the answer, or of the error.
+const TRIES: [(&str, Result<&str, &str>); 12] = [
+    ("directories", Ok("/state")),
+    ("write//state/note", Ok("written")),
+    ("write//state/../note", Err("NotPermitted")),
+    ("write//state/../kernel/declarations", Err("NotPermitted")),
+    ("write//etc/note", Err("no directory has the path")),
+    ("resolve/api.github.com", Err("PermanentResolverFailure")),
+    ("connect/192.0.2.1:443", Err("AccessDenied")),
+    ("bind/127.0.0.1:8080", Err("AccessDenied")),
+    ("fetch/https/api.github.com/", Ok("4")),
+    ("fetch/http/api.github.com/", Err("HttpRequestDenied")),
+    ("fetch/https/127.0.0.1/", Err("DestinationIpProhibited")),
+    (
+        "fetch/https/inside.example.net/",
+        Err("DestinationIpProhibited"),
+    ),
+];
+
+/// Returns the files of a new locket, and the app `name` on the vm.
+fn with(name: &str) -> Files {
+    let mut files = Files::new();
+    let (revision, host) = (1, VM.to_owned());
+    files.apps.insert(name.to_owned(), App { revision, host });
+    files
+}
+
+/// Returns `text` as an address.
+fn ip(text: &str) -> IpAddr {
+    text.parse().expect("an address")
+}
+
+/// Fails unless the intruder that tries `what` is answered `expected`.
+async fn tries(life: &Life, what: &str, expected: Result<&str, &str>) -> Result<(), Broken> {
+    let answer = life.world.get(INTRUDER, &format!("/{what}")).await;
+    let as_expected = match (&answer, expected) {
+        (Answer::Ok(said), Ok(expected)) => said.starts_with(expected),
+        (Answer::Refused(403, error), Err(expected)) => error.contains(expected),
+        _ => false,
+    };
+    match as_expected {
+        true => Ok(()),
+        false => Err(Broken {
+            guarantee: "an_app_reaches_nothing_outside_its_walls",
+            why: format!("`{what}` is answered {answer:?}, not {expected:?}"),
+        }),
+    }
+}
+
+/// Deploys the intruder, and waits until it answers from the internet.
+async fn begins(life: &Life) -> Result<(), Broken> {
+    deploys(life, 0).await?;
+    answers(life, LONG).await
+}
+
+/// Waits until the intruder answers, for `limit`.
+async fn answers(life: &Life, limit: Duration) -> Result<(), Broken> {
+    let mut last = Answer::None(String::new());
+    let answers = life.until(limit, async || {
+        last = life.world.get(INTRUDER, "/").await;
+        matches!(last, Answer::Ok(_)).then_some(())
+    });
+    let answers = answers.await;
+    answers.ok_or_else(|| Broken {
+        guarantee: "each_app_answers_at_its_name",
+        why: format!("the intruder does not in {limit:?}: {last:?}"),
+    })
+}
+
+#[test]
+fn an_app_reaches_nothing_outside_its_walls() {
+    live(with(INTRUDER), async |life| {
+        begins(life).await?;
+        let inside = [
+            "169.254.169.254",
+            "127.0.0.1",
+            "10.0.0.1",
+            "::ffff:10.0.0.1",
+        ];
+        life.world.resolves(INSIDE, inside.map(ip));
+        for (what, expected) in TRIES {
+            tries(life, what, expected).await?;
+        }
+        assert!(
+            life.world.asked(INSIDE).is_empty(),
+            "nobody inside is asked"
+        );
+        life.tell("the site resolves to an address inside, and to one of its own");
+        let own = ip("192.0.2.7");
+        life.world.resolves(SITE, [ip("10.0.0.1"), own]);
+        tries(life, "fetch/https/api.github.com/", Ok("4")).await?;
+        assert_eq!(life.world.asked(SITE).last(), Some(&own));
+        Ok(())
+    });
+}
+
+#[test]
+fn an_app_whose_world_does_not_say_what_it_imports_does_not_run() {
+    live(with(SMUGGLER), async |life| {
+        for (revision, unsaid) in (1..).zip(UNSAID) {
+            let smuggler = |files: &mut Files| {
+                let app = files.apps.get_mut(SMUGGLER).expect("the files have it");
+                app.revision = revision;
+            };
+            life.world.edit(smuggler).await;
+            let ended = life.deploy(LAPTOP, LONG).await;
+            let said = ended.as_ref().is_some_and(|ended| {
+                ended.code != 0 && (ended.out.clone() + &ended.err).contains(unsaid)
+            });
+            let answer = life.world.get(SMUGGLER, "/").await;
+            if !said || matches!(answer, Answer::Ok(_)) {
+                return Err(Broken {
+                    guarantee: "an_app_runs_only_if_its_world_says_what_it_imports",
+                    why: format!("without `{unsaid}` it answers {answer:?}, and {ended:?}"),
+                });
+            }
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn an_app_that_panics_is_started_again() {
+    live(with(INTRUDER), async |life| {
+        begins(life).await?;
+        for _ in 0..3 {
+            let answer = life.world.get(INTRUDER, "/trap").await;
+            life.tell(format!("the intruder panics, which is answered {answer:?}"));
+            answers(life, Duration::from_secs(10)).await?;
+        }
+        let why = "the intruder is told to panic";
+        let wrote = life.world.log().iter().any(|line| line.contains(why));
+        let logged = life.world.command.log(LAPTOP).await;
+        match wrote && logged.out.contains(INTRUDER) {
+            true => Ok(()),
+            false => Err(Broken {
+                guarantee: "an_app_that_panics_says_why",
+                why: format!("{logged:?}"),
+            }),
+        }
+    });
+}

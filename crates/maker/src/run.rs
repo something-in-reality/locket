@@ -36,6 +36,10 @@ const ENDLESS: &str = "the declarations never end";
 /// Why a change that was made is made again.
 const UNCHANGED: &str = "it was made, and is found as it was before";
 
+/// Why nothing [outside](Maker::OUTSIDE) a host changes from a declaration that is
+/// [undeployed](Declaration::undeployed).
+pub(crate) const UNDEPLOYED: &str = "it waits for the first `locket deploy`, which shows it";
+
 /// Makes what the newest declaration says exists, with `maker`, for as long as the component runs: the
 /// whole of its `wasi:cli/run`. A newer declaration ends what an older one began.
 ///
@@ -158,6 +162,8 @@ struct Following<'a, M, W> {
 /// no cause.
 struct Pass {
     serial: u64,
+    /// Whether each change is refused, as nobody was shown it ([`UNDEPLOYED`]).
+    refuses: bool,
     cause: Option<Cause>,
 }
 
@@ -170,6 +176,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
         self.own(serial, Stage::Making);
         let mut pass = Pass {
             serial,
+            refuses: M::OUTSIDE && declared.declaration.undeployed(),
             cause: Some(Cause::Own(self.journal.maker().clone())),
         };
         let mut short = SHORTEST;
@@ -352,10 +359,14 @@ impl<M: Maker, W: World> Following<'_, M, W> {
             } else {
                 self.maker.find(place, wanted).await?
             };
-            let changes = plan::<M>(wanted, &mut found, |name| {
+            let mut changes = plan::<M>(wanted, &mut found, |name| {
                 let newest = self.journal.newest(&self.journal.key(place, name));
                 newest.is_some_and(|newest| newest.whose == Whose::Ours)
             });
+            if pass.refuses {
+                let refused = changes.into_iter().map(|change| change.refused(UNDEPLOYED));
+                changes = refused.collect();
+            }
             self.settle(place, &found, &changes, pass, declared);
             let mut again = false;
             let mut failed = None;

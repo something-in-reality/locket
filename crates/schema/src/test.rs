@@ -4,20 +4,20 @@
 //! and `cloud`, which runs the database and is the edge. The app `site` runs on `cloud` at
 //! `example.org`; `manifest`'s `test::locket` is its file as nix evaluates it. [`declaration`] is
 //! the declaration computed from it without the components of the release, under the root seed of
-//! the simulation with seed 0, as pinned by the crate `tests`. Its native components run on every
-//! host and at the operator's site.
+//! the simulation with seed 0. Its native components run on every host.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Root, Seed};
+use identity::{Format as _, Root, Seed};
 
 use crate::declaration::{
-    Builder, Built, Component, Declaration, Forward, Host, Instance, Platform, Source, Tls, World,
+    Builder, Built, Component, Declaration, Forward, Host, Instance, Platform, Signed, Source, Tls,
+    World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
 use crate::nix::{BASE32, Derivation, PublicKey, SIGNER, StorePath};
-use crate::{Hostname, Name, native};
+use crate::{Caller, Hostname, Name, native};
 
 /// The canonical locket's name.
 pub const LOCKET: Name = Name::from_static("test");
@@ -107,10 +107,14 @@ pub fn built(name: &str, platform: Platform) -> Built {
 #[must_use]
 pub fn declaration() -> Declaration {
     let locket = root(0).child(&LOCKET);
+    let files = root(0).files_key();
     let host = |name: Name, platform: Platform| {
         let system = built(&format!("system-{name}-1"), platform);
+        let seed = locket.child(&name);
         let host = Host {
-            id: locket.child(&name).id(),
+            id: seed.id(),
+            key: files.share(&seed).encode(),
+            tokens: identity::jwk(&seed.p256_key()),
             platform,
             system: Some(system),
             machine: None,
@@ -141,13 +145,12 @@ pub fn declaration() -> Declaration {
             memory: Some(MEMORY),
         },
         hosts: vec![CLOUD],
-        operator: false,
         hostnames: vec![HOSTNAME],
         sealed: BTreeMap::new(),
         topics: BTreeMap::new(),
     };
     components.insert(SITE, site);
-    components.extend(native::components(&every, Some(&CLOUD)));
+    components.extend(native::components(&every, &CLOUD));
     Declaration {
         locket: LOCKET,
         serial: 1,
@@ -160,6 +163,19 @@ pub fn declaration() -> Declaration {
     }
 }
 
+/// Returns the user `alice` of the laptop.
+///
+/// # Panics
+///
+/// Panics if `alice` is not a user's name, which it is.
+#[must_use]
+pub fn alice() -> Caller {
+    Caller::User {
+        user: "alice".parse().expect("a user's name"),
+        host: LAPTOP,
+    }
+}
+
 /// Returns the status of `host` running each component that `declaration` assigns to it.
 #[must_use]
 pub fn status(declaration: &Declaration, host: &Name) -> Status {
@@ -169,6 +185,7 @@ pub fn status(declaration: &Declaration, host: &Name) -> Status {
         host: host.clone(),
         version: identity::VERSION.to_owned(),
         serial: Some(declaration.serial),
+        digest: Some(Signed::draft(declaration, None).envelope.digest),
         components: placed
             .map(|(name, _)| (name.clone(), State::Running))
             .collect(),

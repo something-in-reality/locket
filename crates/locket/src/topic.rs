@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Record, Start};
-use schema::{Caller, Placement, Site, TopicName};
+use schema::{Caller, Placement, TopicName};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamWriter};
 
 use crate::bindings::{wit_future, wit_stream};
@@ -222,19 +222,17 @@ fn page_of(page: read::Page) -> schema::Result<Page> {
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] for an event whose writer is not a valid component and site
+/// Returns [`schema::Error::Reject`] for an event whose writer is not a valid component and host
 /// name, whose file's hash is not 32 bytes, or whose time is before the Unix epoch or out of
 /// range.
 fn record_of(event: types::Event) -> schema::Result<Record> {
     let by = match event.by {
-        types::Caller::Component(placement) => Caller::Component(Placement {
-            component: placement.component.parse()?,
-            site: match placement.site {
-                types::Site::Host(host) => Site::Host(host.parse()?),
-                types::Site::Operator => Site::Operator,
-            },
-        }),
-        types::Caller::Operator => Caller::Operator,
+        types::Caller::Component(types::Placement { component, host }) => {
+            Caller::Component(Placement {
+                component: component.parse()?,
+                host: host.parse()?,
+            })
+        }
         types::Caller::User(types::User { user, host }) => Caller::User {
             user: user.parse()?,
             host: host.parse()?,
@@ -283,16 +281,27 @@ mod tests {
         }
     }
 
+    /// Returns the user `alice` of `laptop`.
+    fn alice() -> types::Caller {
+        types::Caller::User(types::User {
+            user: "alice".to_owned(),
+            host: "laptop".to_owned(),
+        })
+    }
+
     #[test]
     fn an_event_is_read_with_its_writer_file_cause_and_time_in_milliseconds() {
         let hash = Hash::of(b"a");
-        let read = record_of(event(types::Caller::Operator, 2, hash.0.to_vec()));
+        let read = record_of(event(alice(), 2, hash.0.to_vec()));
         let expected = Record {
             position: Position::from(3),
             key: None,
             value: None,
             file: Some(File { hash, size: 1 }),
-            by: Caller::Operator,
+            by: Caller::User {
+                user: "alice".parse().expect("a user"),
+                host: "laptop".parse().expect("a host"),
+            },
             time: 2250,
             cause: Some(Position::from(2)),
         };
@@ -303,13 +312,13 @@ mod tests {
     fn an_event_whose_writer_file_or_time_does_not_parse_is_refused() {
         let unnamed = types::Caller::Component(types::Placement {
             component: "Not a name".to_owned(),
-            site: types::Site::Host("cloud".to_owned()),
+            host: "cloud".to_owned(),
         });
         let hash = || Hash::of(b"a").0.to_vec();
         for event in [
             event(unnamed, 2, hash()),
-            event(types::Caller::Operator, 2, vec![0; 31]),
-            event(types::Caller::Operator, -1, hash()),
+            event(alice(), 2, vec![0; 31]),
+            event(alice(), -1, hash()),
         ] {
             assert_matches!(record_of(event), Err(schema::Error::Reject(_)));
         }

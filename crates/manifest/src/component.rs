@@ -25,7 +25,7 @@ mod world;
 ///
 /// ```toml
 /// memory = "64 MiB"
-/// runs = ["nixos", "darwin", "command"]   # only for a component of locket's release
+/// runs = ["nixos", "darwin"]              # only for a component of locket's release
 ///
 /// [settings]                              # values, each a string
 /// port = "5000"
@@ -80,16 +80,13 @@ impl Runs {
     }
 }
 
-/// Where a component of locket's release runs: on each host of a class, on each that builds, or in
-/// the operator's kernel.
+/// Where a component of locket's release runs: on each host of a class, or on the builder's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Place {
     /// Each host of the class.
     Class(Class),
     /// The builder's host.
     Builder,
-    /// The operator's kernel.
-    Command,
     /// The builder's host, if the locket configures an account in `accounts.<component>`.
     Account,
 }
@@ -97,14 +94,13 @@ pub enum Place {
 impl FromStr for Place {
     type Err = ParseError;
 
-    /// Parses a class, `builder`, `command` or `account`.
+    /// Parses a class, `builder` or `account`.
     fn from_str(text: &str) -> Result<Place, ParseError> {
         match text {
             "builder" => Ok(Place::Builder),
-            "command" => Ok(Place::Command),
             "account" => Ok(Place::Account),
             _ => text.parse().map(Place::Class).map_err(|_| {
-                let expected = "place: `nixos`, `darwin`, `builder`, `command` or `account`";
+                let expected = "place: `nixos`, `darwin`, `builder` or `account`";
                 ParseError::new(expected, text)
             }),
         }
@@ -116,7 +112,6 @@ impl fmt::Display for Place {
         match self {
             Place::Class(class) => class.fmt(f),
             Place::Builder => f.write_str("builder"),
-            Place::Command => f.write_str("command"),
             Place::Account => f.write_str("account"),
         }
     }

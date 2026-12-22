@@ -16,7 +16,8 @@ use crate::*;
 pub(crate) const PRINTED: &str = include_str!("../../../nix/checks/fixture/locket.json");
 
 /// The sealed files the fixture's hosts read, each in the directory of its owner or of a part of
-/// its host. The fixture's modules and users declare them, but its directory contains none.
+/// its host. The fixture's modules and users declare them, but its directory contains none. Each holds
+/// its own path.
 pub(crate) const SEALED: [&str; 4] = [
     "modules/base/host/secrets/sync-key.secret",
     "modules/mail/server/secrets/backup-key.secret",
@@ -47,7 +48,6 @@ pub(crate) const SITE: Name = Name::from_static("site");
 pub(crate) const HOSTNAME: Hostname = Hostname::from_static("example.org");
 
 /// The components of the release, each a directory of `components/`.
-pub(crate) const NIXOS: Name = Name::from_static("nixos");
 pub(crate) const CLOUDFLARE: Name = Name::from_static("cloudflare");
 pub(crate) const GOOGLE_CLOUD: Name = Name::from_static("google-cloud");
 pub(crate) const HYPERVISOR: Name = Name::from_static("hypervisor");
@@ -72,7 +72,10 @@ impl Fixture {
     /// `components/`.
     pub(crate) fn new() -> Fixture {
         let mut printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
-        let mut files = Files::new(printed.locket.clone(), SEALED).expect("its files");
+        let key = schema::test::root(0).files_key();
+        let sealed = SEALED.map(|path| (path.to_owned(), key.seal(path, path.as_bytes())));
+        let sealed = BTreeMap::from(sealed);
+        let mut files = Files::new(printed.locket.clone(), sealed).expect("its files");
         files.locket.relay = Some(Hostname::from_static(RELAY));
         let relaying = schema::test::RELAYING;
         let exeter = printed.hosts.get_mut(&EXETER);
@@ -130,7 +133,7 @@ impl Fixture {
 
     /// Returns the declaration computed from the fixture.
     pub(crate) fn declare(&self) -> Result<Declared, Error> {
-        self.manifest().declare(&self.root, &BTreeMap::new())
+        self.manifest().declare(Some(&self.root), None)
     }
 
     /// Returns the declaration computed from the fixture.

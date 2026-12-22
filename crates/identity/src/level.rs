@@ -46,8 +46,7 @@ pub trait Parent: Level {
     const CONTEXT: &'static str;
 }
 
-/// The root level: the seed of the operator who runs `locket`, from which every locket seed is
-/// derived.
+/// The root level: a person's seed, from which the seed of each of their lockets is derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {}
 

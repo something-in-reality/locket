@@ -1,7 +1,7 @@
 # The tree's crates, each by its directory, and the directories of the crates of the tree it may
 # depend on, as a library or to build: `CLAUDE.md`'s "The tree". nix/gate's step `tree` refuses an
 # arrow cargo's metadata has that this file does not (nix/tree.nix). A directory ending in `/*`
-# lists each crate under it. `tests` joins any crate.
+# lists each crate under it. `tests/whole` joins any crate.
 
 "crates/identity" = []
 "crates/schema" = ["crates/identity"]
@@ -20,5 +20,5 @@
 "components/system/*" = ["crates/locket", "crates/maker", "crates/system"]
 "bin/locket" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel", "crates/unsafe", "crates/manifest", "crates/simulation"]
 "bin/locketd" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel", "crates/database", "crates/unsafe"]
-tests = ["*"]
+"tests/whole" = ["*"]
 "tests/guests/*" = ["crates/locket"]

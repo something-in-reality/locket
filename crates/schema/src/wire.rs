@@ -117,9 +117,12 @@ impl FromStr for Sender {
 }
 
 /// A call that a program of a host makes through its kernel, which adds the user who runs the
-/// program and the component that answers the interface.
+/// program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Call {
+    /// The component that answers it, or `None` for the one that answers the interface, where one
+    /// alone does.
+    pub component: Option<Name>,
     /// The host whose component answers it, or `None` where the declaration places one for this
     /// host.
     pub host: Option<Name>,
@@ -171,7 +174,7 @@ mod tests {
             End 248459019bc76d0f
             Head a7b011d8b04cb042
             Request cc3f92aa0449365f
-            Call 4549dfa1cd9f2c5d
+            Call faaf4fd5f401049a
             Answer abf9e5ecd34c1a43
         "#]]
         .assert_eq(&schemas!(

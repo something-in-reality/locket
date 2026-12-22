@@ -12,10 +12,10 @@ use std::path::Path;
 ///
 /// Returns the disk's error, after which what of them it holds is unknown.
 pub(crate) fn sync(file: &File) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     cut::step()?;
     file.sync_data()?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     cut::synced(file)?;
     Ok(())
 }
@@ -39,10 +39,10 @@ pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
 ///
 /// Returns the disk's error.
 pub(crate) fn list(directory: &Path) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     cut::step()?;
     File::open(directory)?.sync_all()?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     cut::listed(directory)?;
     Ok(())
 }
@@ -50,8 +50,8 @@ pub(crate) fn list(directory: &Path) -> io::Result<()> {
 /// What a power cut leaves: the bytes of each file as it was last synced, under the names its
 /// directory had when it was, from when a test begins to [`record`](cut::record) them. A file it
 /// syncs is open for reading too.
-#[cfg(test)]
-pub(crate) mod cut {
+#[cfg(any(test, feature = "test-utils"))]
+pub mod cut {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::ffi::OsString;
@@ -74,18 +74,20 @@ pub(crate) mod cut {
         static FAILS: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
-    /// Records what this thread syncs from now on, for [`power`].
-    pub(crate) fn record() {
+    /// Forgets what this thread has synced, and records what it syncs from now on, for [`power`].
+    pub fn record() {
+        BYTES.take();
+        NAMES.take();
         RECORDS.set(true);
     }
 
     /// Makes the step after the next `steps` on this thread fail, and each after it.
-    pub(crate) fn fail(steps: usize) {
+    pub fn fail(steps: usize) {
         FAILS.set(Some(steps));
     }
 
     /// Makes no step on this thread fail.
-    pub(crate) fn succeed() {
+    pub fn succeed() {
         FAILS.set(None);
     }
 
@@ -129,7 +131,11 @@ pub(crate) mod cut {
 
     /// Writes to `to` what a power cut now leaves of `directory`: a file that was never synced is
     /// there empty, and a name that its directory did not have when it was synced is not.
-    pub(crate) fn power(directory: &Path, to: &Path) {
+    ///
+    /// # Panics
+    ///
+    /// Panics if this thread does not [record](record) what it syncs, or a file cannot be written.
+    pub fn power(directory: &Path, to: &Path) {
         assert!(RECORDS.get(), "what is synced is recorded");
         fs::create_dir_all(to).expect("a directory");
         let names = NAMES.with_borrow(|listed| listed.get(directory).cloned());

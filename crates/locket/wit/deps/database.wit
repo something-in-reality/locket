@@ -15,19 +15,10 @@ package locket:database@3.0.0;
 interface types {
     use wasi:clocks/system-clock@0.3.2.{instant};
 
-    /// Where a component runs.
-    variant site {
-        /// The host named.
-        host(string),
-        /// The operator's site: the kernel of the command, which runs the components the
-        /// declaration lists there.
-        operator,
-    }
-
-    /// A component at a site.
+    /// A component on a host.
     record placement {
         component: string,
-        site: site,
+        host: string,
     }
 
     /// A user on a host: whatever runs as that user there.
@@ -38,10 +29,8 @@ interface types {
 
     /// Who an event is by.
     variant caller {
-        /// A component, at the site named.
+        /// A component, on the host named.
         component(placement),
-        /// The operator: the command itself.
-        operator,
         /// A user, on the host named.
         user(user),
     }

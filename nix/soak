@@ -1,22 +1,15 @@
 #!/usr/bin/env bash
-# What the gate cannot afford: the tests of `tests` over random seeds, then each fuzz target of
+# What the gate cannot afford: the tests of `whole` over random seeds, then each fuzz target of
 # fuzz/ beyond its corpus.
 #
 #   nix/soak [<rounds>] [<seconds>]
 #
-# Each of <rounds> rounds (10 if not given) spends its seeds where they matter. It runs every test
-# of `tests` but the schedule's with three random seeds in LOCKET_SEEDS, then the tests that run the
-# schedule of faults (`schedule` below) with 1,000 random seeds, in runs of 25 seeds, each well
-# under nextest's limit, with each host's clock skewed (LOCKET_SKEW); then the workload's test
-# (`workload` below), whose seeds cost more, with 100, skewed too. Each of these tests counts the
-# rare states its faults reached and the changes its workload drew (`tests::Reached`) in
-# target/soak/reached; a round in which a state's count, summed over its seeds, is zero fails,
-# since the test no longer reaches it. A state written as `tallied` is only counted, such as a
-# deploy that ended unfinished. A run that fails prints its seeds and ends the soak; each failing
-# test has printed the seed it failed with, which `LOCKET_SEEDS=<seed> nix/cg nextest run -p tests`
-# runs alone, with `LOCKET_SKEW=1` for a schedule or workload test. The output of the last run is
-# in target/soak.log. Then each fuzz target runs for <seconds> (60 if not given; 0 runs none),
-# keeping the inputs it finds in target/fuzz/<target>/ and writing an input that fails it to
+# Each of <rounds> rounds (10 if not given) runs every other test of `whole` with three random seeds,
+# then the random days (`days` below) with 1,000, in runs of 5, each well under nextest's limit. A
+# run that fails prints its seeds and ends the soak; each failing test has printed the seed it failed
+# with, which `LOCKET_SEEDS=<seed> nix/cg nextest run -p whole` runs alone. The output of the last
+# run is in target/soak.log. Then each fuzz target runs for <seconds> (60 if not given; 0 runs
+# none), keeping the inputs it finds in target/fuzz/<target>/ and writing an input that fails it to
 # fuzz/artifacts/<target>/. Exits 1 where a round or a target failed.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
@@ -24,32 +17,22 @@ cd "$top"
 rounds=${1:-10}
 seconds=${2:-60}
 
-# The tests that run the schedule of faults, `tests::Faults`.
-schedule='test(=database::every_acknowledged_append_is_stored_once_in_order)
-  | test(=r#loop::a_run_replays_identically_from_its_seed)
-  | test(=database::conditional_appends_from_three_sites_form_one_history_under_faults)'
+# The tests of random days.
+days='test(/^days::/)'
 seeds=1000
-chunk=25
-
-# The test that deploys a workload's changes under the schedule of faults, `tests::Workload`.
-workload='test(=r#loop::a_locket_converges_once_healed_whatever_changes_were_deployed_under_faults)'
-workloads=100
-workload_chunk=2
-reached="$top/target/soak/reached"
-mkdir -p target/soak
+chunk=5
+mkdir -p target
 
 # Prints <count> random seeds, comma-separated.
 random() {
   od --address-radix=n --read-bytes=$((8 * $1)) --format=u8 /dev/urandom | xargs | tr ' ' ,
 }
 
-# Runs the tests of `tests` that the filter $1 selects with the seeds $2, and with the variables
-# $3 (`NAME=value ...`) set, or ends the soak.
+# Runs the tests of `whole` that the filter $1 selects with the seeds $2, or ends the soak.
 run() {
-  # shellcheck disable=SC2086
-  if ! env ${3-} LOCKET_SEEDS="$2" LOCKET_REACHED="$reached" nix/cg nextest run -p tests --locked \
-    --no-fail-fast -E "$1" >target/soak.log 2>&1; then
-    echo "round $round failed with ${3:+$3 }LOCKET_SEEDS=$2: target/soak.log"
+  if ! LOCKET_SEEDS="$2" nix/cg nextest run -p whole --locked --no-fail-fast -E "$1" \
+    >target/soak.log 2>&1; then
+    echo "round $round failed with LOCKET_SEEDS=$2: target/soak.log"
     exit 1
   fi
 }
@@ -57,23 +40,11 @@ run() {
 for round in $(seq "$rounds"); do
   three=$(random 3)
   echo "round $round of $rounds: every other test with LOCKET_SEEDS=$three"
-  run "not ($schedule | $workload)" "$three"
-  echo "round $round of $rounds: the schedule's tests with $seeds seeds, each host's clock skewed"
-  : >"$reached"
+  run "not $days" "$three"
+  echo "round $round of $rounds: random days with $seeds seeds"
   for _ in $(seq $((seeds / chunk))); do
-    run "$schedule" "$(random "$chunk")" LOCKET_SKEW=1
+    run "$days" "$(random "$chunk")"
   done
-  echo "round $round of $rounds: the workload's test with $workloads seeds, each host's clock skewed"
-  for _ in $(seq $((workloads / workload_chunk))); do
-    run "$workload" "$(random "$workload_chunk")" LOCKET_SKEW=1
-  done
-  counted=$(awk '{ key = $1 " " $2; sum[key] += $3; if ($4 == "tallied") tallied[key] = 1 }
-    END { for (key in sum) print key, sum[key], ((key in tallied) ? "tallied" : "") }' "$reached" | sort)
-  echo "$counted" | sed 's/^/  reached /'
-  if [ -z "$counted" ] || echo "$counted" | awk '$3 == 0 && $4 != "tallied" { found = 1 } END { exit !found }'; then
-    echo "round $round failed: a test never reached a state it counts: $reached"
-    exit 1
-  fi
 done
 if [ "$seconds" -eq 0 ]; then
   exit 0

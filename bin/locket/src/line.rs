@@ -19,8 +19,6 @@ pub(crate) enum Mark {
     Replace,
     /// `-`, red: removed.
     Remove,
-    /// `=`, dimmed: unchanged.
-    Same,
 }
 
 impl Mark {
@@ -31,7 +29,6 @@ impl Mark {
             Mark::Change => ('~', AnsiColor::Yellow.on_default()),
             Mark::Replace => ('±', AnsiColor::Yellow.on_default()),
             Mark::Remove => ('-', AnsiColor::Red.on_default()),
-            Mark::Same => ('=', Style::new().dimmed()),
         }
     }
 }
@@ -104,6 +101,19 @@ impl Line {
     pub(crate) fn change(mark: Mark, text: impl Into<String>) -> Line {
         Line::Change(mark, text.into())
     }
+
+    /// Returns what the line says after its verb, its level or its mark.
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Line::Status(_, text) | Line::Diagnostic(_, text) | Line::Change(_, text) => text,
+        }
+    }
+}
+
+/// Returns `text` dimmed, as what a person reads second.
+pub(crate) fn dimmed(text: impl fmt::Display) -> String {
+    let style = Style::new().dimmed();
+    format!("{style}{text}{style:#}")
 }
 
 impl fmt::Display for Line {
@@ -122,15 +132,6 @@ impl fmt::Display for Line {
                 write!(f, "{style}{glyph}{style:#} {text}")
             }
         }
-    }
-}
-
-/// Returns `<count> <noun>`, with the noun in the plural unless the count is 1.
-#[must_use]
-pub(crate) fn counted(count: usize, noun: &str) -> String {
-    match count {
-        1 => format!("1 {noun}"),
-        _ => format!("{count} {noun}s"),
     }
 }
 

@@ -1,5 +1,5 @@
 memory = "256 MiB"
-runs = ["nixos", "darwin", "command"]
+runs = ["nixos", "darwin"]
 
 [settings]
 # The ACME directory at which the edge orders each certificate.

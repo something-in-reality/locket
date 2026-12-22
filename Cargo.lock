@@ -625,13 +625,13 @@ dependencies = [
  "clap",
  "clap_complete",
  "futures",
- "http",
  "identity",
  "jiff 1.1.0",
  "kernel",
  "manifest",
  "net",
  "parking_lot",
+ "postcard",
  "rpassword",
  "rustix",
  "schema",
@@ -1861,40 +1861,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "guest-probe"
+name = "guest-intruder"
 version = "2.0.0"
 dependencies = [
- "futures",
+ "bytes",
+ "http",
+ "http-body-util",
  "locket",
  "wasip3",
- "wit-bindgen",
 ]
 
 [[package]]
-name = "guest-prover"
+name = "guest-notes"
 version = "2.0.0"
 dependencies = [
- "wit-bindgen",
-]
-
-[[package]]
-name = "guest-run"
-version = "2.0.0"
-dependencies = [
- "wasip3",
-]
-
-[[package]]
-name = "guest-verifier"
-version = "2.0.0"
-dependencies = [
- "wasip3",
-]
-
-[[package]]
-name = "guest-web"
-version = "2.0.0"
-dependencies = [
+ "bytes",
+ "futures",
+ "http",
+ "http-body-util",
+ "locket",
  "wasip3",
 ]
 
@@ -2995,7 +2980,6 @@ version = "2.0.0"
 dependencies = [
  "bytesize",
  "identity",
- "p256",
  "proptest",
  "schema",
  "serde",
@@ -3006,7 +2990,6 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "wit-parser 0.264.0",
- "zeroize",
 ]
 
 [[package]]
@@ -5006,50 +4989,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tests"
-version = "2.0.0"
-dependencies = [
- "anstream",
- "anyhow",
- "aws-lc-rs",
- "base64 0.23.1",
- "bytes",
- "cli",
- "database",
- "expect-test",
- "futures",
- "heck",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "identity",
- "infrastructure",
- "kernel",
- "manifest",
- "net",
- "p256",
- "parking_lot",
- "postcard-schema",
- "proxy-header",
- "rand",
- "rustls",
- "schema",
- "serde",
- "serde_json",
- "simulation",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "wasmtime-wasi",
- "wit-bindgen",
- "wit-parser 0.264.0",
- "x509-parser",
- "zeroize",
-]
-
-[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6092,6 +6031,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "whole"
+version = "2.0.0"
+dependencies = [
+ "bytes",
+ "cli",
+ "database",
+ "futures",
+ "http",
+ "identity",
+ "manifest",
+ "net",
+ "rand",
+ "schema",
+ "serde",
+ "serde_json",
+ "simulation",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

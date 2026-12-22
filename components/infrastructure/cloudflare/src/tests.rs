@@ -107,6 +107,32 @@ fn a_name_that_changes_from_an_alias_to_an_address_loses_the_alias_first() {
 }
 
 #[test]
+fn an_address_at_a_name_that_has_someone_elses_alias_is_refused_in_the_plan() {
+    let zone = Zone {
+        records: [(
+            thing("www.example.org", "A"),
+            set(["192.0.2.1".to_owned()].into()),
+        )]
+        .into(),
+        ..Zone::default()
+    };
+    let alias = State::Records {
+        values: vec!["example.org".to_owned()],
+        ids: vec!["r1".to_owned()],
+    };
+    let refused = |found: Found<State>| {
+        let found = [(thing("www.example.org", "CNAME"), found)].into();
+        let plan = Cloudflare::plan(&zone, &found);
+        let change = plan
+            .iter()
+            .find(|change| change.thing == "record www.example.org A");
+        change.expect("the address").steps.is_err()
+    };
+    assert!(refused(Found::theirs(alias.clone())));
+    assert!(!refused(Found::ours(alias)));
+}
+
+#[test]
 fn a_text_that_someone_else_wrote_is_neither_deleted_nor_written_again() {
     let text = |value: &str| Set {
         kind: Kind::Txt,

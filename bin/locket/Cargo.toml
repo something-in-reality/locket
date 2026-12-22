@@ -1,6 +1,6 @@
 [package]
 name = "cli"
-description = "The `locket` command: the operator's kernel, with a person in front"
+description = "The `locket` command: a caller of its own machine's `locketd`"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -26,9 +26,9 @@ kernel.workspace = true
 # The programs of the machine it runs on: nix.
 unsafe.workspace = true
 manifest.workspace = true
-# The operator's endpoint, which its kernel is built on.
+# Requests over the socket of the machine's `locketd`, and iroh to recover a host.
 net.workspace = true
-# The machine the command runs on in a simulation.
+# The simulation a change runs in.
 simulation.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
@@ -36,7 +36,7 @@ thiserror.workspace = true
 atomic-write-file.workspace = true
 # A request answered `retry`, sent again with backoff.
 backon = { workspace = true, features = ["tokio-sleep"] }
-# The bytes of what a deploy sends, and a machine's image as a stream.
+# The derivations a builder copies, as a stream.
 bytes.workspace = true
 clap.workspace = true
 # The shells' completions, which the command prints under `COMPLETE=<shell>`.
@@ -44,13 +44,12 @@ clap_complete.workspace = true
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true
 futures.workspace = true
-# The times `logs` selects by.
+# The times `log` prints, in the machine's time zone.
 jiff.workspace = true
-# The responses a kernel read, shared with it.
+# The error of an event that does not decode.
+postcard.workspace = true
 parking_lot.workspace = true
-# The URLs and statuses that `diff --expect` names.
-http.workspace = true
-# The files of a simulated run.
+# The simulation's files.
 tempfile.workspace = true
 rpassword.workspace = true
 # The mode and the size of the terminal that `run` hands to a program on a host.

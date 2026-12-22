@@ -65,7 +65,7 @@ pub(crate) const NIX_OPTIONS: [&str; 4] = [
     "internal-json",
 ];
 
-/// Returns the command that runs [`NIX`] with [`NIX_OPTIONS`] and `arguments`.
+/// Returns the command that runs [`NIX`] with `NIX_OPTIONS` and `arguments`.
 pub fn nix(arguments: impl IntoIterator<Item = impl Into<String>>) -> Command {
     let arguments = arguments.into_iter().map(Into::into);
     Command::new(

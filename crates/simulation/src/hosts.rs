@@ -1,5 +1,5 @@
 //! [`Hosts`]: the hosts of a simulation, each a machine running a kernel that can be stopped,
-//! started, lost and recreated, and the operator's kernels beside them.
+//! started, lost and recreated.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -13,13 +13,13 @@ use database::Database;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use http_body_util::Full;
-use identity::{Credential, EndpointId, RelayUrl, Root, SecretKey, Seed};
+use identity::{Credential, EndpointId, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel};
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rustls::pki_types::ServerName;
-use schema::declaration::{Component, Declaration, Platform};
+use schema::declaration::{Declaration, Platform};
 use schema::nix::StorePath;
 use schema::{Interface, Name, native};
 use tokio_rustls::TlsConnector;
@@ -30,7 +30,7 @@ use wasmtime_wasi::HostWallClock as _;
 use crate::clock::Paused;
 use crate::error::{Error, Result};
 use crate::hypervisor::Hypervisor;
-use crate::internet::{Internet, Net, OPERATOR, Reach, Vendors};
+use crate::internet::{Internet, Net, Reach, Vendors};
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
@@ -163,7 +163,7 @@ pub struct Parts {
     pub release: PathBuf,
     /// The seed of every random value.
     pub seed: u64,
-    /// The clock, which the operator and the internet read.
+    /// The clock, which the internet reads.
     pub clock: Paused,
     /// The most that a host's wall clock is ahead of `clock`, or behind it.
     pub skew: Duration,
@@ -218,9 +218,6 @@ impl Hosts {
     /// Panics outside a tokio runtime, or if the internet of `parts` is served already.
     #[must_use]
     pub fn new(parts: Parts) -> Arc<Hosts> {
-        parts
-            .net
-            .place(OPERATOR, BTreeSet::from([crate::internet::OPERATING]));
         let hosts = Arc::new_cyclic(|me: &Weak<Hosts>| Hosts {
             directory: parts.directory,
             root: parts.root,
@@ -255,7 +252,7 @@ impl Hosts {
         &self.locket
     }
 
-    /// Returns the clock, which the operator and the internet read.
+    /// Returns the clock, which the internet reads.
     #[must_use]
     pub fn clock(&self) -> Paused {
         self.clock
@@ -412,30 +409,6 @@ impl Hosts {
     ) -> Result<net::Endpoint> {
         let bound = self.endpoints.bind(key, addresses).await;
         bound.map_err(Error::Endpoint)
-    }
-
-    /// Returns the builder of a kernel of the operator for the locket `locket`, whose seed is
-    /// `seed` and whose relay is `relay`, that runs `components` with its files in `directories`,
-    /// on the simulation's network, clock and internet.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Endpoint`] if its endpoint does not bind.
-    pub async fn operator(
-        &self,
-        (locket, seed): (Name, Seed<identity::Locket>),
-        relay: Option<RelayUrl>,
-        components: BTreeMap<Name, Component>,
-        directories: Directories,
-    ) -> Result<kernel::Builder> {
-        let endpoint = self.endpoint(seed.endpoint_key(), BTreeSet::new()).await?;
-        let builder = Kernel::operator(locket, seed, relay, components, endpoint, directories);
-        Ok(builder
-            .release(&self.release)
-            .clock(self.clock)
-            .seed(self.seed)
-            .network(self.network(OPERATOR))
-            .ordered())
     }
 
     /// Returns the programs of `machine`, which is either a host or the machine the command runs

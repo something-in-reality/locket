@@ -63,7 +63,7 @@ const ASK: Duration = Duration::from_secs(60);
 
 /// Puts the path that `need` names in the host's store, unless it is there. It copies the path with
 /// its closure once the builder has published that it keeps it, and as the database may be away, it
-/// also asks the builder's store every [`ASK`]. A host that builds the path itself copies the
+/// also asks the builder's store every `ASK`. A host that builds the path itself copies the
 /// derivation that way instead.
 ///
 /// # Errors

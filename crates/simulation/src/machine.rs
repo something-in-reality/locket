@@ -9,7 +9,7 @@
 //!
 //! A NixOS machine boots as systemd-boot does: the newest entry that has a try left or is marked
 //! good. The entry of a system is counted for one boot, and marked good once the file that confirms the
-//! boot exists. If the file does not exist after [`CHECK`], the machine boots again.
+//! boot exists. If the file does not exist after `CHECK`, the machine boots again.
 //!
 //! Each change is recorded as an [`Op`]. An
 //! invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
@@ -355,7 +355,7 @@ impl Machine {
         self.inner.lock().failing = false;
     }
 
-    /// Stops the host's kernel, boots the machine ([`Machine::restart`]), and starts the kernel again.
+    /// Stops the host's kernel, boots the machine (`Machine::restart`), and starts the kernel again.
     /// The boot empties `/run`, and on NixOS each path the host's profile does not persist.
     ///
     /// # Errors

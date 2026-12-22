@@ -1,8 +1,7 @@
-//! [`Machine`], the machine the command runs on (everything outside the process), its [`Local`]
-//! kernel, and its [`Terminal`], the part of the machine a person interacts with.
+//! [`Machine`], the machine the command runs on (everything outside the process), the [`Kernels`] it
+//! reaches, and its [`Terminal`], the part of the machine a person interacts with.
 
 use std::any::Any;
-use std::collections::BTreeMap;
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -13,12 +12,9 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _};
-use identity::{Locket, RelayUrl, Seed};
-use kernel::{Directories, Kernel};
+use identity::{RelayUrl, SecretKey};
 use manifest::HostFile;
 use rustix::termios::{self, OptionalActions, Termios};
-use schema::Name;
-use schema::declaration::Component;
 use schema::programs::{Screen, Size};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::signal::unix::{SignalKind, signal};
@@ -26,45 +22,30 @@ use tokio_util::io::ReaderStream;
 use unsafe_::{Proc, SystemProc};
 use zeroize::Zeroizing;
 
-use crate::Refusal;
-use crate::Release;
+use crate::locketd::Locketd;
 use crate::nix::Nix;
+use crate::{Refusal, Release};
 
-/// Creates the operator's kernel: binds its endpoint, and gives it its wall clock, seed and
-/// network. [`Machine::this`] binds an endpoint on iroh; a test gives the kernel its own.
+/// How the command reaches kernels: this machine's own, which it asks everything of, and, to recover a
+/// host, that host's. [`Machine::this`] has the socket of its `locketd`, and iroh.
 pub trait Kernels: Send + Sync {
-    /// Returns the builder of the operator's kernel `kernel`, with its endpoint bound on the
-    /// locket's relay if the locket configures one, which also issues its components' tokens.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the endpoint does not bind.
-    fn bind(&self, kernel: OperatorKernel) -> BoxFuture<'_, Result<kernel::Builder>>;
-}
-
-/// The operator's kernel of a locket, as [`Kernels::bind`] creates it.
-#[derive(Debug)]
-pub struct OperatorKernel {
-    /// The locket's name.
-    pub locket: Name,
-    /// The locket's seed, which the kernel's key is derived from.
-    pub seed: Seed<Locket>,
-    /// The locket's relay, if it configures one.
-    pub relay: Option<RelayUrl>,
-    /// The components the kernel runs.
-    pub components: BTreeMap<Name, Component>,
-    /// The directories the kernel keeps its files in.
-    pub directories: Directories,
-}
-
-/// The kernel of the machine, which calls the locket's components for the machine's users.
-pub trait Local: Send + Sync {
-    /// Connects to the kernel, as the user who runs the command.
+    /// Connects to the machine's own kernel, as the user who runs the command.
     ///
     /// # Errors
     ///
     /// Returns an error if the machine runs no kernel.
-    fn connect(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>>;
+    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>>;
+
+    /// Binds an endpoint with the key `key`, on the locket's relay if it has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint does not bind.
+    fn endpoint(
+        &self,
+        key: SecretKey,
+        relay: Option<RelayUrl>,
+    ) -> BoxFuture<'_, net::Result<net::Endpoint>>;
 }
 
 /// A connection to the kernel of the machine, of bytes in each direction.
@@ -85,15 +66,10 @@ pub struct Machine {
     /// The directory that the machine's paths are under: store paths printed by nix, and the
     /// host file.
     pub root: PathBuf,
-    /// The state directory of the operator's kernels; each locket's state is in
-    /// `<state>/<locket>`.
-    pub state: Result<PathBuf, Unset>,
     /// The release the command is installed with.
     pub release: Result<Release, Unset>,
-    /// Creates the operator's kernel, which provides its endpoint, wall clock, seed and network.
+    /// The kernels that the machine reaches.
     pub kernels: Arc<dyn Kernels>,
-    /// The machine's own kernel.
-    pub local: Arc<dyn Local>,
     /// The terminal a person runs the command from.
     pub terminal: Arc<dyn Terminal>,
 }
@@ -166,11 +142,6 @@ pub enum Unset {
     /// Neither `$LOCKET_KEY_FILE` nor the home directory is known.
     #[error("cannot locate the key: `$LOCKET_KEY_FILE` is not set and there is no home directory")]
     Key,
-    /// Neither `$XDG_STATE_HOME` nor the home directory is known.
-    #[error(
-        "cannot locate the state directory: `$XDG_STATE_HOME` is not set and there is no home directory"
-    )]
-    State,
     /// `LOCKET_COMPONENTS` is not set.
     #[error("`LOCKET_COMPONENTS` is not set")]
     Release,
@@ -178,9 +149,9 @@ pub enum Unset {
 
 impl Machine {
     /// Returns the machine this process runs on: the working directory, `$LOCKET_KEY_FILE` or
-    /// `~/.config/locket/key`, `/`, `$XDG_STATE_HOME` or `~/.local/state`, the release
-    /// named by `LOCKET_COMPONENTS`, the system's programs, a kernel on iroh, the socket of its
-    /// `locketd`, and standard input, output and error. A part that the environment does not configure is [`Unset`].
+    /// `~/.config/locket/key`, `/`, the release named by `LOCKET_COMPONENTS`, the system's programs,
+    /// the socket of its `locketd`, and standard input, output and error. A part that the environment
+    /// does not configure is [`Unset`].
     #[must_use]
     pub fn this() -> Machine {
         Machine {
@@ -188,12 +159,15 @@ impl Machine {
             key: key(),
             proc: Arc::new(SystemProc),
             root: PathBuf::from("/"),
-            state: state(),
             release: release(),
-            kernels: Arc::new(Iroh),
-            local: Arc::new(Socket),
+            kernels: Arc::new(Live),
             terminal: Arc::new(Stdio),
         }
+    }
+
+    /// Returns the machine's own kernel.
+    pub(crate) fn locketd(&self) -> Locketd {
+        Locketd::new(Arc::clone(&self.kernels))
     }
 
     /// Returns nix, run through the machine's programs.
@@ -233,8 +207,8 @@ impl Machine {
         Ok(tokio::task::spawn_blocking(move || terminal.input()).await??)
     }
 
-    /// Returns this machine's host file, which the machine's system installs at
-    /// [`HostFile::PATH`] under the kernel's root. Returns `None` if the machine is not a host.
+    /// Returns this machine's host file, which the machine's system installs at [`HostFile::PATH`], or
+    /// `None` if the machine is not a host.
     ///
     /// # Errors
     ///
@@ -256,7 +230,6 @@ impl std::fmt::Debug for Machine {
             .field("working", &self.working)
             .field("key", &self.key)
             .field("root", &self.root)
-            .field("state", &self.state)
             .field("release", &self.release)
             .finish_non_exhaustive()
     }
@@ -271,17 +244,6 @@ fn key() -> Result<PathBuf, Unset> {
     Ok(home.join(".config/locket/key"))
 }
 
-/// Returns the state directory of the operator's kernels: `locket` in `$XDG_STATE_HOME`, or in
-/// `~/.local/state`.
-fn state() -> Result<PathBuf, Unset> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|directory| directory.is_absolute())
-        .or_else(|| std::env::home_dir().map(|home| home.join(".local/state")))
-        .ok_or(Unset::State)?;
-    Ok(base.join("locket"))
-}
-
 /// Returns the release this build of `locket` is installed with: the directory that
 /// `LOCKET_COMPONENTS` names in the build environment, otherwise in the runtime environment.
 fn release() -> Result<Release, Unset> {
@@ -292,46 +254,25 @@ fn release() -> Result<Release, Unset> {
     Ok(Release { components })
 }
 
-/// The operator's kernel on iroh, with the system's clock, randomness and network.
-struct Iroh;
+/// The kernels as this process reaches them: its machine's on the socket of its `locketd`, and any
+/// other on iroh.
+struct Live;
 
-impl Kernels for Iroh {
-    fn bind(&self, kernel: OperatorKernel) -> BoxFuture<'_, Result<kernel::Builder>> {
-        async move {
-            let OperatorKernel {
-                locket,
-                seed,
-                relay,
-                components,
-                directories,
-            } = kernel;
-            let endpoint = net::Endpoint::builder(seed.endpoint_key())
-                .relay(relay.clone())
-                .bind()
-                .await?;
-            Ok(Kernel::operator(
-                locket,
-                seed,
-                relay,
-                components,
-                endpoint,
-                directories,
-            ))
-        }
-        .boxed()
-    }
-}
-
-/// The socket of the machine's `locketd`.
-struct Socket;
-
-impl Local for Socket {
-    fn connect(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>> {
+impl Kernels for Live {
+    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>> {
         async {
             let socket = tokio::net::UnixStream::connect(net::local::SOCKET).await?;
             Ok(Box::new(socket) as Box<dyn Connection>)
         }
         .boxed()
+    }
+
+    fn endpoint(
+        &self,
+        key: SecretKey,
+        relay: Option<RelayUrl>,
+    ) -> BoxFuture<'_, net::Result<net::Endpoint>> {
+        net::Endpoint::builder(key).relay(relay).bind().boxed()
     }
 }
 

@@ -294,18 +294,8 @@ impl<L: Level> Seed<L> {
     /// under `context` from the level's context, the seed, `material` and a round byte counting
     /// up from 0.
     fn p256(&self, context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
-        (0..=u8::MAX)
-            .find_map(|round| {
-                let round = [round];
-                let parts: Vec<&[u8]> = [L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice()]
-                    .into_iter()
-                    .chain(material.iter().copied())
-                    .chain([round.as_slice()])
-                    .collect();
-                let derived: Zeroizing<[u8; 32]> = derive(context, &parts);
-                p256::ecdsa::SigningKey::from_slice(derived.as_slice()).ok()
-            })
-            .expect("one of 256 derivations is a scalar of the curve")
+        let seed = [L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice()];
+        scalar(context, &[seed.as_slice(), material].concat())
     }
 
     /// Seals `plaintext` under this seed, binding each part of `aad` as associated data.
@@ -361,7 +351,7 @@ impl<L: Level> Seed<L> {
     }
 
     /// Returns the 64-byte AES-256-SIV key of this seed.
-    fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
+    pub(crate) fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
         derive(L::SEALING_KEY, &[self.bytes.as_slice()])
     }
 }
@@ -412,6 +402,19 @@ const EGRESS_TOKEN: &str = "locket 2026-12-20 egress token";
 
 /// The context of a seed's passwords, but for a unit's.
 const PASSWORD: &str = "locket 2026-12-20 host secret";
+
+/// Returns the P-256 key whose secret scalar is the first valid scalar of the curve derived under
+/// `context` from `material` and a round byte counting up from 0.
+pub(crate) fn scalar(context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
+    (0..=u8::MAX)
+        .find_map(|round| {
+            let round = [round];
+            let derived: Zeroizing<[u8; 32]> =
+                derive(context, &[material, &[round.as_slice()]].concat());
+            p256::ecdsa::SigningKey::from_slice(derived.as_slice()).ok()
+        })
+        .expect("one of 256 derivations is a scalar of the curve")
+}
 
 /// What the name of a unit's password begins with ([`egress`]).
 const EGRESS: &str = "egress/";

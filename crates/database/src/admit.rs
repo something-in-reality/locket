@@ -69,8 +69,8 @@ mod tests {
     use std::assert_matches;
 
     use schema::kernel::Status;
-    use schema::test::{CLOUD, GUEST, declaration, status};
-    use schema::{Event as _, Name, Placement, Site, native};
+    use schema::test::{CLOUD, GUEST, alice, declaration, status};
+    use schema::{Event as _, Name, Placement, native};
 
     use super::*;
 
@@ -103,11 +103,11 @@ mod tests {
             (vec![large], Invalid::Value),
             (vec![note(None, Some(()))], Invalid::Removal),
         ] {
-            let refused = append(&Caller::Operator, &NOTES, &batch);
+            let refused = append(&alice(), &NOTES, &batch);
             assert_matches!(refused, Err(Error::Invalid(found)) if found == invalid);
         }
         let batch = [valued(), note(None, None)];
-        assert_matches!(append(&Caller::Operator, &NOTES, &batch), Ok(()));
+        assert_matches!(append(&alice(), &NOTES, &batch), Ok(()));
     }
 
     #[test]
@@ -115,7 +115,7 @@ mod tests {
         let kernel = |host: Name| {
             Caller::Component(Placement {
                 component: native::KERNEL,
-                site: Site::Host(host),
+                host,
             })
         };
         let put = Put::<()>::set(&status(&declaration(), &GUEST));

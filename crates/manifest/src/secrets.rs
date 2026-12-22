@@ -4,17 +4,15 @@
 //! `locket.secrets` is a sealed file: with no owner, the file of a part that the host is,
 //! `modules/<module>/<part>/secrets/<name>.secret`; with an owner, the owner's own file,
 //! `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that name. A secret of
-//! `locket.derivedSecrets` is the host's secret of its name, which the key derives
-//! ([`Seed::password`]). The component that switches the host (`Class::switcher`) places each
-//! secret at the path below the host's secrets directory that the host's evaluation names. A
-//! host's file is an item of that component, named by its path and sealed to the host.
+//! `locket.derivedSecrets` is the host's password of its name, which its own key derives
+//! ([`identity::Seed::password`]). The component that switches the host (`Class::switcher`) places each
+//! secret at the path below the host's secrets directory that the host's evaluation names. Each
+//! is an item of that component, named by its path.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use identity::{Locket, Seed};
 use schema::Name;
-use zeroize::Zeroizing;
 
 use crate::{Class, Error, Host, Manifest, Sealed, SecretFile, SecretName, UserName, declare};
 
@@ -34,30 +32,10 @@ pub struct Secret {
 /// Where the value of a secret that a host reads comes from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
-    /// The sealed file that contains it, which the command opens with the key.
+    /// The sealed file that contains it.
     Sealed(SecretFile),
-    /// The key, which derives the host's secret of this name ([`Seed::password`]).
+    /// The host's own key, which derives its password of this name ([`identity::Seed::password`]).
     Derived(SecretName),
-}
-
-/// The sealed files of a host, and the component on the host that places them, to which they
-/// are sealed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Placed {
-    /// The component that places the files.
-    pub(crate) component: Name,
-    /// The files, by path, with their contents.
-    pub(crate) files: BTreeMap<String, Vec<u8>>,
-}
-
-impl Placed {
-    /// Returns no files, placed by `component`.
-    pub(crate) fn new(component: Name) -> Placed {
-        Placed {
-            component,
-            files: BTreeMap::new(),
-        }
-    }
 }
 
 /// A message about the files for a person to read. A note does not affect the declaration.
@@ -164,7 +142,7 @@ impl Manifest<'_> {
         notes.extend(
             files
                 .sealed
-                .iter()
+                .keys()
                 .filter(|file| !matches!(file, SecretFile::Token { .. }) && !read.contains(file))
                 .map(|file| Note::Unread(file.clone())),
         );
@@ -176,7 +154,7 @@ impl Manifest<'_> {
 /// declared as `host`: the owner's own file where it exists, and otherwise each file of that name
 /// of a part that the host is.
 fn sources<'a>(
-    sealed: &'a BTreeSet<SecretFile>,
+    sealed: &'a BTreeMap<SecretFile, identity::Sealed>,
     host: &Host,
     secret: &SecretName,
     owner: Option<&UserName>,
@@ -185,7 +163,7 @@ fn sources<'a>(
         SecretFile::User { user, name } => owner == Some(user) && name == secret,
         SecretFile::Module { .. } | SecretFile::Token { .. } => false,
     };
-    if let Some(own) = sealed.iter().find(own) {
+    if let Some(own) = sealed.keys().find(own) {
         return vec![own];
     }
     let part = |file: &&SecretFile| match file {
@@ -194,42 +172,22 @@ fn sources<'a>(
         }
         SecretFile::User { .. } | SecretFile::Token { .. } => false,
     };
-    sealed.iter().filter(part).collect()
-}
-
-/// Returns the files of each host that `secrets` lists, by host: each sealed file whose value
-/// `opened` contains, and each derived secret as the host's seed, a child of the locket's seed
-/// `locket`, derives it, at its path, with the component that places it.
-pub(crate) fn placed(
-    secrets: &[Secret],
-    opened: &BTreeMap<SecretFile, Zeroizing<Vec<u8>>>,
-    locket: &Seed<Locket>,
-) -> BTreeMap<Name, Placed> {
-    let mut placed: BTreeMap<Name, Placed> = BTreeMap::new();
-    for secret in secrets {
-        let value = match &secret.source {
-            Source::Sealed(file) => match opened.get(file) {
-                Some(value) => value.to_vec(),
-                None => continue,
-            },
-            Source::Derived(name) => {
-                let derived = locket.child(&secret.host).password(name.as_str());
-                derived.as_bytes().to_vec()
-            }
-        };
-        let host = (placed.entry(secret.host.clone()))
-            .or_insert_with(|| Placed::new(secret.component.clone()));
-        host.files.insert(secret.path.clone(), value);
-    }
-    placed
+    sealed.keys().filter(part).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
 
+    use identity::Sealed;
+
     use crate::fixture::*;
-    use crate::*;
+    use crate::{Error, Note, Secret, SecretFile, SecretName, Source};
+
+    /// Returns what a sealed file holds, whatever it is.
+    fn value() -> Sealed {
+        schema::test::root(0).files_key().seal("", b"value")
+    }
 
     #[test]
     fn an_unowned_secret_is_stored_by_a_part_of_the_host() {
@@ -258,7 +216,7 @@ mod tests {
             let token = |secret: &Secret| secret.host == EXETER && secret.path == "alice/token";
             secrets.into_iter().find(token).map(|secret| secret.source)
         };
-        fixture.files.sealed.insert(part.clone());
+        fixture.files.sealed.insert(part.clone(), value());
         assert_eq!(read(&fixture), Some(Source::Sealed(own.clone())));
         fixture.files.sealed.remove(&own);
         assert_eq!(read(&fixture), Some(Source::Sealed(part)));
@@ -269,7 +227,7 @@ mod tests {
         let mut fixture = Fixture::new();
         let file = |path: &str| path.parse::<SecretFile>().expect("a sealed file");
         let base = file("modules/base/host/secrets/resend-key.secret");
-        fixture.files.sealed.insert(base.clone());
+        fixture.files.sealed.insert(base.clone(), value());
         let resend: SecretName = "resend-key".parse().expect("a secret's name");
         let files = [base, file("modules/mail/server/secrets/resend-key.secret")];
         assert_matches!(
@@ -288,7 +246,7 @@ mod tests {
             .files
             .sealed
             .remove(&file("users/alice/secrets/token.secret"));
-        fixture.files.sealed.insert(unread.clone());
+        fixture.files.sealed.insert(unread.clone(), value());
         let declared = fixture.declare().expect("the fixture's declaration");
         let unsealed = |host| Note::Unsealed {
             host,
@@ -305,7 +263,7 @@ mod tests {
         let token: SecretFile = "accounts/cloudflare/token.secret"
             .parse()
             .expect("a token's file");
-        fixture.files.sealed.insert(token);
+        fixture.files.sealed.insert(token, value());
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
         let tokens = secrets
             .iter()

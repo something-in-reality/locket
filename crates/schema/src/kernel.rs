@@ -67,6 +67,8 @@ pub struct Status {
     pub version: String,
     /// The serial of the declaration that the kernel applies, or `None` if it has none.
     pub serial: Option<u64>,
+    /// The digest of that declaration, which tells it from another of the same serial.
+    pub digest: Option<Vec<u8>>,
     /// The state of each component that the declaration assigns to the host, by name.
     pub components: BTreeMap<Name, State>,
     /// The IP addresses of the kernel's endpoint: the addresses of its interfaces, and the
@@ -162,7 +164,7 @@ mod tests {
             Declare e5e0f45b0bfd7785
             Declared 5fccca861d485b3c
             Deploy 88f04ad78890e1d4
-            Status 0a15dc566e0c9bae
+            Status 6b27a514fe7defb5
             State a7cc398a7e1257cb
         "#]]
         .assert_eq(&schemas!(Declare, Declared, Deploy, Status, State));

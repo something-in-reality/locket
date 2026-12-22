@@ -14,8 +14,8 @@ use wasmtime_wasi_config::WasiConfigVariables;
 use crate::inner::Identity;
 
 /// Returns the settings of an instance created from `instance` on the kernel identified by
-/// `identity`: each of its values, with the locket's name and id and, on a host, the host's name,
-/// its relay, and `state`, the path of the component's directory where it has one.
+/// `identity`: each of its values, with the locket's name and id, the host's name, the
+/// locket's relay, and `state`, the path of the component's directory where it has one.
 pub(crate) fn variables(
     identity: &Identity,
     instance: &Instance,
@@ -27,14 +27,12 @@ pub(crate) fn variables(
     }
     variables.insert(schema::setting::LOCKET, identity.locket_name().as_str());
     variables.insert(schema::setting::LOCKET_ID, identity.locket().to_string());
-    if let Identity::Host(credential) = identity {
-        variables.insert(schema::setting::HOST, credential.names().host.as_str());
-        if let Some(relay) = credential.relay().and_then(|relay| relay.host_str()) {
-            variables.insert(schema::setting::RELAY, relay);
-        }
-        if let Some(state) = state.and_then(Path::to_str) {
-            variables.insert(schema::setting::STATE, state);
-        }
+    variables.insert(schema::setting::HOST, identity.host().as_str());
+    if let Some(relay) = identity.relay().and_then(|relay| relay.host_str()) {
+        variables.insert(schema::setting::RELAY, relay);
+    }
+    if let Some(state) = state.and_then(Path::to_str) {
+        variables.insert(schema::setting::STATE, state);
     }
     variables
 }

@@ -1,14 +1,14 @@
 //! What `nixos` and `nix-darwin` make alike. Each is a [`Maker`](maker::Maker) with one place, the
 //! host it runs on, and these things in it:
 //!
-//! - `file <path>`, each file of the host's secrets directory ([`files`]).
+//! - `file <path>`, each file of the host's secrets directory (`files`).
 //! - `app <name>`, the build of each app that runs on the host, which a link keeps in its store.
 //! - [`SYSTEM`], what the host runs, boots and tries ([`Systems`]). How a host switches is its
 //!   platform's own, planned by the component.
 //!
 //! A switch is not one step: it can restart the component that makes it, or the host, and the
 //! database may be away. So the host itself says what it tries: a switch that begins writes the file
-//! [`TRIAL`] in the component's own directory, and removes it once the host has committed to the
+//! `TRIAL` in the component's own directory, and removes it once the host has committed to the
 //! system. A component that finds the file continues the switch from what the host then runs, or
 //! gives it up, which the file then says, and why. A system that the host gave up is refused until a
 //! newer declaration, whether or not the database ever took the event.

@@ -708,6 +708,7 @@ mod tests {
     use std::assert_matches;
 
     use expect_test::expect;
+    use schema::test::alice;
 
     use super::*;
     use crate::disk::cut;
@@ -724,14 +725,14 @@ mod tests {
         }
     }
 
-    /// Appends `puts` to [`NOTES`] as the operator, at time 1000.
+    /// Appends `puts` to [`NOTES`] at time 1000.
     fn append(store: &Store, puts: Vec<Put>) -> Result<Appended, Error> {
-        store.append(Caller::Operator, 1000, &NOTES, puts, None)
+        store.append(alice(), 1000, &NOTES, puts, None)
     }
 
     /// Applies the retention `retention` to `store` at time 1000.
     fn retain(store: &Store, retention: Retention) -> Result<(), Error> {
-        store.retain(&Caller::Operator, 1000, |_| retention)
+        store.retain(&alice(), 1000, |_| retention)
     }
 
     /// Returns each value that the store in `directory`, opened, holds of [`NOTES`], in order.
@@ -898,11 +899,11 @@ mod tests {
             ..note("a", [1])
         };
         let cause = Some(Position::from(7));
-        let appended = store.append(Caller::Operator, 1000, &NOTES, vec![put], cause);
+        let appended = store.append(alice(), 1000, &NOTES, vec![put], cause);
         assert_matches!(appended, Ok(Ok(_)));
         let file = fs::read(directory.path().join("events")).expect("the file");
         // A change of this is a new `FORMAT`.
-        expect!["b3dca863ef4133650afa52810df2a4a412df530dc31d91a9508e0131ad445c02"]
+        expect!["50daf9614aca844f363e75b32e0e698be82a16c404ab18be5823b76d1e5682f7"]
             .assert_eq(&blake3::hash(&file).to_string());
     }
 

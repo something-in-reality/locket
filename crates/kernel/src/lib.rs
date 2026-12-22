@@ -1,4 +1,4 @@
-//! The kernel: the only native program on a host, and a library used by the command.
+//! The kernel: the only native program on a host.
 //!
 //! A kernel delivers a request from a caller to the component that answers it. A request is a
 //! call of one function of an interface: its values, and a `BoxStream` for each stream among them
@@ -6,11 +6,10 @@
 //! by another kernel reached through the kernel's [`net::Endpoint`]. Every request is admitted by
 //! one rule, the declaration's. A request from a component is admitted if the declaration places
 //! the component where it calls from, its world imports the interface, and the target's exports it
-//! ([`Declaration::admits`]). A request from the locket's key is the operator's, the command's, if
-//! its sender is `kernel`, and is admitted; any other sender there is a component at the operator's
-//! site, admitted like any component. The kernel's endpoint accepts connections only from members:
-//! a host listed in the declaration, or the operator's kernel, which is the only member of a kernel
-//! that has no declaration. A user of the host makes a call through its kernel
+//! ([`Declaration::admits`]). Whoever holds the locket's key may log in to a host, and hand it a
+//! declaration, whatever declaration it has. The kernel's endpoint accepts connections only from
+//! these and the hosts listed in the declaration, and from anyone where it has none, to be handed
+//! one. A user of the host makes a call through its kernel
 //! ([`Kernel::answer`]), which vouches for the users that the declaration gives its host as it does
 //! for its components, for whatever a component exports. The response to a request is the `ok`
 //! value of its function's `result<_, error>`, and the `error` value is the request's error.
@@ -29,12 +28,9 @@
 //! [`Envelope`](schema::declaration::Envelope), which it stores on disk, so a kernel can start
 //! without the database. A declaration's envelope is the same in every version; a kernel stores a
 //! newer declaration whose format it cannot read beside the one it applies, and reports itself
-//! failed until a newer system replaces it; it decides who the kernel admits. A host's kernel ([`Kernel::host`]) also derives what it runs from that
-//! declaration: the components it assigns to the host, each acting as itself there. It publishes
-//! its status. The operator's kernel ([`Kernel::operator`]) runs
-//! the components the command runs and its own component, `kernel`, which is the operator; every
-//! other acts as itself at the operator's site. It sends a request to any other component to the
-//! host the declaration places that on. What a component writes to its standard output and error,
+//! failed until a newer system replaces it. It decides who the kernel admits, and what it runs: the
+//! components it assigns to the host, each acting as itself there. The kernel publishes its status.
+//! What a component writes to its standard output and error,
 //! and why an instance ended, go to this process's standard error, one line each
 //! ([`Builder::output`]).
 //!
@@ -108,9 +104,9 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use identity::{Credential, Host, Locket, RelayUrl, Seed};
+use identity::{Credential, Host};
 use schema::Request;
-use schema::declaration::{Component, Declaration, Signed};
+use schema::declaration::{Declaration, Signed};
 use schema::{Interface, Name, Result, UserName};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::task::AbortOnDropHandle;
@@ -134,7 +130,6 @@ mod names;
 mod native;
 mod own;
 mod pipe;
-mod read;
 mod refused;
 mod setting;
 mod signer;
@@ -147,7 +142,6 @@ mod wire;
 pub use database::Database;
 pub use native::{Handle, Native};
 pub use net::Message;
-pub use read::Read;
 pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
 
@@ -206,27 +200,7 @@ impl Kernel {
         endpoint: net::Endpoint,
         directories: Directories,
     ) -> Builder {
-        Builder::new(Identity::Host(credential), None, endpoint, directories)
-    }
-
-    /// Returns a builder for the operator's kernel of the locket `name`, whose key is `locket`
-    /// and whose relay, if it has one, is `relay`. The kernel runs `components`, the components
-    /// the command runs, each with its settings given as values, and its own component `kernel`,
-    /// whatever declaration it applies. The declarations it applies decide its membership, where a
-    /// request to any other component is sent, and admit the requests of its components. Its own component, `kernel`, acts as the operator,
-    /// and every other acts as itself at the operator's site, with keys derived from the seed of
-    /// the site [`OPERATOR`](schema::OPERATOR). `endpoint` must be bound with the locket's key.
-    pub fn operator(
-        name: Name,
-        locket: Seed<Locket>,
-        relay: Option<RelayUrl>,
-        components: impl IntoIterator<Item = (Name, Component)>,
-        endpoint: net::Endpoint,
-        directories: Directories,
-    ) -> Builder {
-        let identity = Identity::operator(name, locket, relay);
-        let components = components.into_iter().collect();
-        Builder::new(identity, Some(components), endpoint, directories)
+        Builder::new(Identity(credential), endpoint, directories)
     }
 
     /// Hands the kernel `signed`, which it stores and runs if it is newer than the one it stores, and
@@ -320,9 +294,6 @@ impl Kernel {
 #[must_use]
 pub struct Builder {
     identity: Identity,
-    /// The components the operator's kernel runs besides the native ones, or `None` for a host's
-    /// kernel, which derives what it runs from each declaration it applies.
-    operator: Option<BTreeMap<Name, Component>>,
     endpoint: net::Endpoint,
     directories: Directories,
     release: Option<PathBuf>,
@@ -334,8 +305,6 @@ pub struct Builder {
     seed: [u8; 32],
     /// What defines `wasi:sockets` for locket's own components ([`Builder::network`]).
     network: Option<Box<Network>>,
-    /// What each [`Read`] of a component is passed to ([`Builder::reads`]).
-    reads: Option<read::Reads>,
     /// Takes each line the components write.
     output: Output,
     /// Whether the kernel's work runs in the order its runtime polls each task
@@ -356,25 +325,16 @@ impl fmt::Debug for Builder {
 }
 
 impl Builder {
-    /// Returns a builder for the kernel identified by `identity` that runs `operator` and the
-    /// native components registered with it, or what each declaration it applies assigns to its
-    /// host if `operator` is `None`, with a host's defaults.
-    fn new(
-        identity: Identity,
-        operator: Option<BTreeMap<Name, Component>>,
-        endpoint: net::Endpoint,
-        directories: Directories,
-    ) -> Builder {
+    /// Returns a builder for the kernel identified by `identity`, with a host's defaults.
+    fn new(identity: Identity, endpoint: net::Endpoint, directories: Directories) -> Builder {
         Builder {
             identity,
-            operator,
             endpoint,
             directories,
             release: None,
             clock: Clock::new(SystemWall),
             seed: system_seed(),
             network: None,
-            reads: None,
             output: Arc::new(print),
             ordered: false,
             natives: BTreeMap::new(),
@@ -423,16 +383,6 @@ impl Builder {
     ) -> Builder {
         Builder {
             network: Some(Box::new(network)),
-            ..self
-        }
-    }
-
-    /// Passes to `seen` what the kernel's components read from the internet: the response to each
-    /// `GET` request that one sends through `wasi:http/client`. Its body is read whole before the
-    /// component receives it.
-    pub fn reads(self, seen: impl Fn(Read) + Send + Sync + 'static) -> Builder {
-        Builder {
-            reads: Some(read::Reads(Arc::new(seen))),
             ..self
         }
     }
@@ -487,7 +437,8 @@ impl Builder {
         let inner = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
         let database = Database::new(&inner, &schema::native::KERNEL);
-        let mut tasks = vec![
+        let changed = inner.changed.clone();
+        let tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::hand(weak.clone(), inner.watch_stored())),
             tokio::spawn(own::publish_declared(
@@ -495,12 +446,8 @@ impl Builder {
                 database.clone(),
                 inner.watch_stored(),
             )),
+            tokio::spawn(own::publish_status(weak, changed, database)),
         ];
-        // A host's kernel publishes its status.
-        if inner.identity.host().is_some() {
-            let changed = inner.changed.clone();
-            tasks.push(tokio::spawn(own::publish_status(weak, changed, database)));
-        }
         Ok(Kernel {
             inner,
             _tasks: tasks.into_iter().map(AbortOnDropHandle::new).collect(),

@@ -12,7 +12,7 @@ use schema::wire::Call;
 use schema::{Error, Result, UserName, declaration};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::inner::{Inner, sender_at, undeclared};
+use crate::inner::{Inner, sender_on, undeclared};
 use crate::refused::{self, Refused};
 use crate::wire::{Sender, encoded};
 
@@ -48,9 +48,10 @@ impl Inner {
             streams,
         } = message;
         let sender = Sender::User(user);
-        let caller = sender_at(self.identity.site(), &sender)?;
+        let caller = sender_on(self.identity.host(), &sender);
         let declaration = self.declaration().ok_or_else(undeclared)?;
-        let target = declaration::answering(&declaration.components, &call.interface);
+        let answering = || declaration::answering(&declaration.components, &call.interface);
+        let target = call.component.as_ref().or_else(answering);
         let target = target.ok_or_else(|| Refused::Unanswered(call.interface.clone()))?;
         refused::admit(Some(&declaration), &caller, target, &call.interface)?;
         let host = match call.host {
@@ -123,6 +124,7 @@ mod tests {
         let name = user(name);
         tokio::spawn(async move { answering.answer(name, socket).await });
         let call = Call {
+            component: None,
             host,
             interface,
             function: "ping".to_owned(),
@@ -211,10 +213,10 @@ mod tests {
         let cloud = EndpointId::from(locket.child(&CLOUD).id());
         let alice = sent(cloud, "alice").await;
         assert!(refused(&alice, "`cloud` has no user `alice`"), "{alice:?}");
-        let operator = sent(EndpointId::from(locket.id()), "alice").await;
+        let holder = sent(EndpointId::from(locket.id()), "alice").await;
         assert!(
-            refused(&operator, "the operator's site has no user `alice`"),
-            "{operator:?}"
+            refused(&holder, "permission denied to locket-key"),
+            "{holder:?}"
         );
         let handled = &guest.native::<Echo>(&echo()).expect("registered").handled;
         assert_eq!(handled.lock().len(), 1);

@@ -1,0 +1,255 @@
+//! [`Evaluated`]: the owner's files as nix evaluates them, in the JSON that nix prints.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use schema::nix::StorePath;
+use serde_json::{Value, json};
+use simulation::Boot;
+
+use crate::files::{App, BOB, CLOUD, Files, INTRUDER, LAPTOP, SMUGGLER, SPARE, UNSAID, VM, ZONE};
+
+/// The locket's name.
+pub(crate) const NAME: &str = "home";
+
+/// The file of bob's secret, below the locket's directory.
+pub(crate) const SECRET: &str = "users/bob/secrets/token.secret";
+
+/// Where a host finds bob's secret, below `/run/secrets`.
+pub(crate) const PLACED: &str = "bob/token";
+
+/// The locket's directory, as nix evaluates it.
+#[derive(Clone)]
+pub(crate) struct Evaluated(Arc<State>);
+
+struct State {
+    files: Mutex<Files>,
+    /// How often the files have been evaluated.
+    evaluations: AtomicUsize,
+    /// A directory for the sources of the apps.
+    sources: PathBuf,
+}
+
+impl Evaluated {
+    /// Returns `files`, as nix evaluates them, with the sources of its apps below `sources`.
+    pub(crate) fn new(files: Files, sources: PathBuf) -> Evaluated {
+        Evaluated(Arc::new(State {
+            files: Mutex::new(files),
+            evaluations: AtomicUsize::new(0),
+            sources,
+        }))
+    }
+
+    /// Returns the files.
+    pub(crate) fn files(&self) -> MutexGuard<'_, Files> {
+        self.0.files.lock().expect("no test panics while it edits")
+    }
+
+    /// Returns how often the files have been evaluated.
+    pub(crate) fn evaluations(&self) -> usize {
+        self.0.evaluations.load(Ordering::Relaxed)
+    }
+}
+
+/// Returns `workspace/<path>`.
+pub(crate) fn workspace(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path)
+}
+
+/// Returns what nix calls the system of `host` at `revision`: its path and its derivation.
+pub(crate) fn system(host: &str, revision: u32) -> (StorePath, StorePath) {
+    package(&format!("system-{host}-{revision}"))
+}
+
+/// Returns what nix calls the app `app` at `revision`: its path and its derivation.
+pub(crate) fn app(app: &str, revision: u32) -> (StorePath, StorePath) {
+    package(&format!("app-{app}-{revision}"))
+}
+
+/// Returns the path and the derivation of the package `name`.
+fn package(name: &str) -> (StorePath, StorePath) {
+    (path(name), path(&format!("{name}.drv")))
+}
+
+/// Returns the store path of `name`.
+fn path(name: &str) -> StorePath {
+    schema::test::path(name)
+}
+
+/// Returns the guest in `tests/guests` that the app `app` is built from.
+fn guest(app: &str) -> &'static str {
+    match app {
+        INTRUDER | SMUGGLER => "intruder",
+        _ => "notes",
+    }
+}
+
+/// Returns the world of the app `app` at `revision`: its guest's, less what it does not say.
+fn world(app: &str, revision: &str) -> String {
+    let world = workspace(&format!("tests/guests/{}/wit/world.wit", guest(app)));
+    let world = std::fs::read_to_string(world).expect("the guest's world");
+    let mut unsaid = (1_u32..).zip(UNSAID);
+    let unsaid = unsaid.find(|(of, _)| app == SMUGGLER && of.to_string() == revision);
+    let says = |line: &&str| unsaid.is_none_or(|(_, unsaid)| !line.contains(unsaid));
+    world.lines().filter(says).collect::<Vec<_>>().join("\n")
+}
+
+/// Returns the revision of the system or the app at `path`: 0 for an image's system.
+pub(crate) fn revision(path: &StorePath) -> Option<u32> {
+    let name = path.as_str().split_once('-')?.1;
+    name.rsplit_once('-')?.1.parse().ok()
+}
+
+/// Returns what the system of `revision` boots: up to the third, what the image boots.
+pub(crate) fn boots(revision: u32) -> Boot {
+    match revision / 4 {
+        0 => Boot::default(),
+        linux => Boot {
+            kernel: format!("/nix/store/a-linux-{linux}/bzImage"),
+            ..Boot::default()
+        },
+    }
+}
+
+/// Returns the nix platform of `host`.
+fn platform(host: &str) -> &'static str {
+    match host {
+        LAPTOP => "aarch64-darwin",
+        _ => "aarch64-linux",
+    }
+}
+
+/// Returns `locket.nix` of `files`, as nix prints it.
+fn locket(files: &Files) -> Value {
+    let hosts = files.hosts.iter().map(|(name, host)| {
+        let machine = match name.as_str() {
+            CLOUD => json!({ "google-cloud": {
+                "account": "acme",
+                "zone": "australia-southeast1-b",
+                "machine-type": "c4a-standard-1",
+            } }),
+            SPARE => json!({ "hypervisor": {
+                "host": LAPTOP, "memory": "4GiB", "disk": "20GiB",
+            } }),
+            _ => Value::Null,
+        };
+        let host = json!({
+            "platform": platform(name),
+            "machine": machine,
+            "modules": ["base"],
+            "users": host.users,
+        });
+        (name.clone(), host)
+    });
+    let apps = files.apps.iter().map(|(name, app)| {
+        let app = json!({ "host": app.host, "hostnames": [App::hostname(name)] });
+        (name.clone(), app)
+    });
+    json!({
+        "name": NAME,
+        "relay": null,
+        "builder": VM,
+        "database": CLOUD,
+        "edge": CLOUD,
+        "hosts": hosts.collect::<serde_json::Map<_, _>>(),
+        "apps": apps.collect::<serde_json::Map<_, _>>(),
+        "accounts": {
+            "cloudflare": { ZONE: {} },
+            "google-cloud": { "acme": {} },
+        },
+    })
+}
+
+/// Returns what `nix eval` prints of `files`.
+fn printed(files: &Files) -> Value {
+    let system = |(path, derivation)| json!({ "path": path, "derivation": derivation });
+    let hosts = files.hosts.iter().map(|(name, host)| {
+        let records = (files.records.iter())
+            .filter(|_| name == CLOUD)
+            .map(|(name, text)| (name.clone(), json!([{ "type": "TXT", "value": text }])));
+        let secret = files.secret.is_some() && host.users.contains(BOB);
+        let secrets = match secret {
+            true => json!({ "token": { "owner": BOB, "path": PLACED } }),
+            false => json!({}),
+        };
+        let evaluated = json!({
+            "system": system(self::system(name, host.revision)),
+            "platform": platform(name),
+            "hostnames": records.collect::<serde_json::Map<_, _>>(),
+            "serve": {},
+            "egress": {},
+            "secrets": secrets,
+            "derived": {},
+            "buckets": {},
+            "firewall": { "tcp": [], "udp": [] },
+        });
+        (name.clone(), evaluated)
+    });
+    let apps = files.apps.iter().map(|(name, app)| {
+        let input = json!({
+            "source": path(&format!("source-{name}-{}", app.revision)),
+            "package": system(self::app(name, app.revision)),
+            "platform": platform(VM),
+        });
+        (name.clone(), input)
+    });
+    let images = simulation::published().into_iter();
+    let images = images.map(|(platform, image)| (platform.to_string(), json!(image)));
+    json!({
+        "locket": locket(files),
+        "hosts": hosts.collect::<serde_json::Map<_, _>>(),
+        "apps": apps.collect::<serde_json::Map<_, _>>(),
+        "images": images.collect::<serde_json::Map<_, _>>(),
+    })
+}
+
+/// Returns the value that `json`, which nix prints, is read as.
+fn read<T: serde::de::DeserializeOwned>(json: Value) -> T {
+    serde_json::from_value(json).expect("what nix prints")
+}
+
+impl simulation::Files for Evaluated {
+    fn locket(&self) -> manifest::Locket {
+        read(locket(&self.files()))
+    }
+
+    fn printed(&self) -> Result<manifest::Printed, String> {
+        self.0.evaluations.fetch_add(1, Ordering::Relaxed);
+        Ok(read(printed(&self.files())))
+    }
+
+    /// Returns the source of an app: its guest, with the settings that make it the app at its
+    /// revision.
+    fn source(&self, source: &StorePath) -> PathBuf {
+        let (_, name) = source.as_str().split_once("-source-").expect("a source");
+        let (app, revision) = name.rsplit_once('-').expect("an app and its revision");
+        let directory = self.0.sources.join(name);
+        std::fs::create_dir_all(&directory).expect("the source's directory");
+        let topic = App::topic(app);
+        let component = format!(
+            "memory = \"64 MiB\"\n\n[settings]\nrelease = \"{revision}\"\ntopic = \"{topic}\"\n\n\
+             [topics.\"{topic}\"]\nretention = \"forever\"\n"
+        );
+        std::fs::write(directory.join("world.wit"), world(app, revision)).expect("the app's world");
+        std::fs::write(directory.join("component.toml"), component).expect("the app's file");
+        directory
+    }
+
+    fn component(&self, built: &StorePath) -> PathBuf {
+        let (_, name) = built.as_str().split_once("-app-").expect("an app");
+        let (app, _) = name.rsplit_once('-').expect("an app and its revision");
+        let built = format!("target/wasm32-wasip3/release/guest_{}.wasm", guest(app));
+        workspace(&built)
+    }
+}
+
+/// The systems of every host in `files`, with what each boots.
+pub(crate) fn systems(files: &Files) -> BTreeMap<StorePath, Boot> {
+    let systems = files.hosts.iter();
+    let systems = systems.map(|(name, host)| (system(name, host.revision).0, boots(host.revision)));
+    systems.collect()
+}

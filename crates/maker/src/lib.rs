@@ -27,9 +27,9 @@
 //!   ([`Error::Reject`]) is not made again until a newer declaration, or until the thing is found
 //!   otherwise, as on a machine that lost its disk.
 //! - What was found of each thing, and what is being done about it, is its newest event on
-//!   [`locket.thing.v1`](Thing), caused by the event that led to it. So the same loop also runs on
-//!   the log alone: where the kernel sets [`REHEARSAL`], it finds what the log says was last found,
-//!   and makes nothing, but publishes what it would make. That is `locket diff`.
+//!   [`locket.thing.v1`](locket::schema::thing::Thing), caused by the event that led to it. So the
+//!   same loop also runs on the log alone: where the kernel sets [`REHEARSAL`], it finds what the log
+//!   says was last found, and makes nothing, but publishes what it would make. That is `locket diff`.
 //! - What others need to know of a thing and only its place can say, such as a machine's address, is an
 //!   [output](Found::output) of it, which its event carries. It is known once the thing exists, so one
 //!   who needs it waits for the event.
@@ -115,6 +115,12 @@ pub trait Maker {
     /// publishes what it did once the database answers.
     const WAITS: bool = true;
 
+    /// Whether what it makes lies outside its own host, as an account of a vendor's or a guest does.
+    /// Nothing of it changes from a declaration that nobody has deployed
+    /// ([`undeployed`](locket::schema::declaration::Declaration::undeployed)): each change is refused
+    /// until a deploy, which shows it. A host's own system and files wait for nobody.
+    const OUTSIDE: bool = true;
+
     /// What is wanted in a place. The default is nothing, which is wanted of a place that the
     /// declaration no longer has: what the locket made there is deleted.
     type Wanted: Default;
@@ -172,7 +178,7 @@ pub type Things<T> = BTreeMap<String, Found<T>>;
 pub struct Found<T> {
     /// What it is.
     pub state: T,
-    /// What others need to know of it, by name ([`Thing::outputs`]).
+    /// What others need to know of it, by name ([`Thing::outputs`](locket::schema::thing::Thing::outputs)).
     pub outputs: BTreeMap<String, String>,
     /// Whose it is, as far as the place says.
     pub whose: Whose,

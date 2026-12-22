@@ -48,8 +48,9 @@ const CONNECTIONS: usize = 64;
 type Stream = Compat<yamux::Stream>;
 
 /// Makes the call `request` on `connection`, a connection to the kernel of the program's host, as the
-/// user who runs the program, and returns its answer ([`call`]). The component of `host` answers
-/// it, or, where `host` is `None`, the one that the declaration places for this host.
+/// user who runs the program, and returns its answer ([`call`]). The component `component` of `host`
+/// answers it: where they are `None`, the one component that users are connected to for the
+/// interface, on the host that the declaration places it on for this host.
 ///
 /// # Errors
 ///
@@ -58,6 +59,7 @@ type Stream = Compat<yamux::Stream>;
 /// declaration does not connect the user for the call.
 pub async fn request<C, R>(
     connection: C,
+    component: Option<&Name>,
     host: Option<&Name>,
     request: Message<R>,
 ) -> schema::Result<Message<R::Response>>
@@ -67,6 +69,7 @@ where
 {
     let request = request.map(|value| {
         schema::encode(&Call {
+            component: component.cloned(),
             host: host.cloned(),
             interface: R::INTERFACE,
             function: R::FUNCTION.to_owned(),

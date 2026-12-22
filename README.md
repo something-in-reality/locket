@@ -3,8 +3,8 @@
 Locket runs a set of machines as one system.
 
 You describe all of it in one directory: the machines, and what runs on them.
-You sign that description with one key. Every machine runs the same program, `locketd`, which
-runs exactly what the newest signed description specifies.
+You deploy it from any of your machines, which signs it. Every machine runs the same program,
+`locketd`, which runs exactly what the newest signed description specifies.
 
 ## Concepts
 
@@ -36,9 +36,21 @@ derived from it.
   confirmed.
 - One host, the *edge*, faces the internet: it serves your apps' *hostnames* over HTTPS, and
   obtains their certificates.
-- A *provider* manages one vendor *account* to match your files, and changes only resources it
-  created.
-- You, the *operator*, run everything through one command, `locket`.
+- A *maker* keeps what is at a vendor as your files say, and changes only what it made itself.
+
+## The command
+
+| | |
+|---|---|
+| `locket diff` | What this change would do: your locket runs it in a simulation |
+| `locket deploy` | Shows it, asks, and signs it. Your machines do the rest |
+| `locket log [host]` | Everything that happened, and why |
+| `locket run <host>` | A shell. With a program after it, that program |
+| `locket seal <path>` | Encrypts a secret for your machines |
+| `locket key` | Prints, restores or uses your key |
+| `locket new app <name>` | A new app's own repository, ready to build |
+
+It runs on any of your machines, as you. Only a new machine needs your key.
 
 ## Layout
 

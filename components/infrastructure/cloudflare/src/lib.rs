@@ -12,7 +12,7 @@
 //! | `bot-management` | The fields of the bot management that its file configures | The zone's |
 //!
 //! Each hostname that an app or a module serves points at the public addresses of the edge, which
-//! [`edge`] reads from what its kernel publishes. A module's own records are the declaration's. A
+//! `edge` reads from what its kernel publishes. A module's own records are the declaration's. A
 //! record is made in the zone with the longest name that its own ends with.
 
 mod client;
@@ -34,7 +34,7 @@ use locket::schema::edge::Table;
 use locket::schema::setting::LOCKET_ID;
 use locket::schema::{Error, Name, Report, Result};
 use locket::{Declared, setting};
-use maker::{Change, Found, Maker, Permit, Things, changed};
+use maker::{Change, Found, Maker, Permit, Things, Whose, changed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -156,7 +156,13 @@ impl Maker for Cloudflare {
             }
             let steps = records(&missing, state(thing), &zone.mark);
             let wanted = json!({ "values": set.values });
-            (!steps.is_empty()).then(|| Change::to(thing, &wanted, steps))
+            let change = (!steps.is_empty()).then(|| Change::to(thing, &wanted, steps))?;
+            Some(match excluding(set, found) {
+                Some(other) => change.refused(format!(
+                    "`{other}` is not this locket's, and a name has either an alias or addresses"
+                )),
+                None => change,
+            })
         });
         let settings = zone.settings.settings.iter().filter_map(|(id, value)| {
             let wanted = Map::from_iter([("value".to_owned(), value.clone())]);
@@ -219,6 +225,21 @@ fn records(set: &Set, found: Option<&State>, mark: &str) -> Vec<Write> {
     }
     writes.extend(unwanted.map(|id| delete(id)));
     writes
+}
+
+/// Returns someone else's records beside which Cloudflare takes none of `set`, if there are any: a name
+/// has either an alias or addresses.
+fn excluding(set: &Set, found: &Things<State>) -> Option<String> {
+    let kinds = match set.kind {
+        Kind::Cname => &[Kind::A, Kind::Aaaa][..],
+        Kind::A | Kind::Aaaa => &[Kind::Cname],
+        Kind::Mx | Kind::Txt => &[],
+    };
+    let mut names = kinds.iter().map(|kind| thing(&set.name, kind.as_str()));
+    names.find(|name| {
+        let found = found.get(name);
+        found.is_some_and(|found| found.whose == Whose::Theirs)
+    })
 }
 
 /// Returns the change of the fields of `thing` to `wanted`, one write of those that differ to `path`,

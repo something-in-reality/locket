@@ -1,9 +1,10 @@
-//! A locket's directory: the locket as nix evaluates it, and the names of the sealed files; and the
-//! accounts the locket configures.
+//! A locket's directory: the locket as nix evaluates it, and the sealed files; and the accounts the
+//! locket configures.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use identity::Sealed;
 use schema::Name;
 
 use crate::{At, Error, Locket, SecretFile};
@@ -13,8 +14,8 @@ use crate::{At, Error, Locket, SecretFile};
 pub struct Files {
     /// The locket.
     pub locket: Locket,
-    /// Each sealed file.
-    pub sealed: BTreeSet<SecretFile>,
+    /// What each sealed file holds.
+    pub sealed: BTreeMap<SecretFile, Sealed>,
 }
 
 /// A vendor's account, `accounts.<vendor>.<account>`.
@@ -39,23 +40,17 @@ impl Files {
     /// The file of a locket.
     pub const LOCKET: &'static str = "locket.nix";
 
-    /// The directory that contains each vendor's sealed token.
-    pub const ACCOUNTS: &'static str = "accounts";
-
-    /// Returns the files of a locket's directory: `locket`, as nix evaluates it, and `sealed`, the
-    /// path of each sealed file.
+    /// Returns the files of a locket's directory: `locket`, as nix evaluates it, and `sealed`, what
+    /// each sealed file holds, by its path.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Parse`] for a sealed file at a path where no sealed file belongs.
-    pub fn new<'a>(
-        locket: Locket,
-        sealed: impl IntoIterator<Item = &'a str>,
-    ) -> Result<Files, Error> {
+    pub fn new(locket: Locket, sealed: BTreeMap<String, Sealed>) -> Result<Files, Error> {
         let sealed = sealed
             .into_iter()
-            .map(str::parse)
-            .collect::<Result<_, _>>()?;
+            .map(|(path, sealed)| Ok((path.parse()?, sealed)))
+            .collect::<Result<_, Error>>()?;
         Ok(Files { locket, sealed })
     }
 }

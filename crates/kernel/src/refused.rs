@@ -2,9 +2,9 @@
 //! ([`admit`]).
 
 use identity::EndpointId;
-use schema::declaration::{self, Declaration, Envelope, Signer, Unopened};
+use schema::declaration::{self, Declaration, Envelope, Signer, Unopened, held};
 use schema::kernel::State;
-use schema::{Caller, Interface, Name, Transient, UserName};
+use schema::{Caller, Interface, Name, Transient};
 
 /// Why a kernel does not deliver or answer a request: a decision of its admission or of its
 /// routing by the declaration it applies, the state of the kernel or of the target's
@@ -24,9 +24,6 @@ pub(crate) enum Refused {
     /// The sending peer is not a member of the locket that the kernel's declaration describes.
     #[error("`{0}` is not a member")]
     Stranger(EndpointId),
-    /// The operator's kernel sends a request of a user, and the operator's site has none.
-    #[error("the operator's site has no user `{0}`")]
-    Userless(UserName),
     /// The declaration does not admit the caller's call.
     #[error("permission denied to {caller}")]
     Denied {
@@ -96,7 +93,10 @@ pub(crate) enum Refused {
         /// Who deployed it, if not the holder of the locket's key.
         signer: Option<Signer>,
     },
-    /// An item sealed to the component does not open under its site's seed.
+    /// A sealed file of the locket's directory, at this path, does not open.
+    #[error("failed to open `{0}`")]
+    File(String, #[source] identity::Error),
+    /// An item of the component does not open.
     #[error("failed to open item `{item}`")]
     Sealed {
         /// The item's name.
@@ -156,12 +156,12 @@ fn why(state: &State) -> String {
 }
 
 /// Admits a call by `caller` of `interface` of `target` by `declaration`, the one the kernel
-/// applies: the operator's, the command's, always, and any other as the declaration does
-/// ([`Declaration::admits`]).
+/// applies ([`Declaration::admits`]). What the holder of the locket's key may call needs none
+/// ([`held`]).
 ///
 /// # Errors
 ///
-/// Returns [`Refused::Undeclared`] for the call of another where the kernel has no declaration, and
+/// Returns [`Refused::Undeclared`] where the kernel has no declaration to admit a call by, and
 /// [`Refused::Denied`] for one that the declaration does not admit.
 pub(crate) fn admit(
     declaration: Option<&Declaration>,
@@ -169,7 +169,7 @@ pub(crate) fn admit(
     target: &Name,
     interface: &Interface,
 ) -> Result<(), Refused> {
-    if *caller == Caller::Operator {
+    if *caller == Caller::Holder && held(interface) {
         return Ok(());
     }
     let declaration = declaration.ok_or(Refused::Undeclared)?;
@@ -184,11 +184,12 @@ pub(crate) fn admit(
 mod tests {
     use std::assert_matches;
 
+    use schema::Placement;
     use schema::interface::database::READ;
+    use schema::interface::programs::LOGIN;
     use schema::kernel::Ended;
-    use schema::native::{DATABASE as DATABASE_COMPONENT, KERNEL};
+    use schema::native::{DATABASE as DATABASE_COMPONENT, KERNEL, UNSAFE};
     use schema::test::{CLOUD, SITE, declaration};
-    use schema::{Placement, Site};
 
     use super::*;
 
@@ -196,15 +197,16 @@ mod tests {
     fn on_cloud(component: Name) -> Caller {
         Caller::Component(Placement {
             component,
-            site: Site::Host(CLOUD),
+            host: CLOUD,
         })
     }
 
     #[test]
-    fn the_operator_is_admitted_with_no_declaration() {
-        let database = DATABASE_COMPONENT;
-        let admitted = admit(None, &Caller::Operator, &database, &READ);
+    fn whoever_holds_the_lockets_key_logs_in_to_a_host_with_no_declaration() {
+        let admitted = admit(None, &Caller::Holder, &UNSAFE, &LOGIN);
         assert_matches!(admitted, Ok(()));
+        let refused = admit(None, &Caller::Holder, &DATABASE_COMPONENT, &READ);
+        assert_matches!(refused, Err(Refused::Undeclared));
     }
 
     #[test]

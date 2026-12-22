@@ -76,12 +76,13 @@ pub(crate) struct Writer {
     pub(crate) key: String,
 }
 
-impl From<&declaration::Writer> for Writer {
-    fn from(writer: &declaration::Writer) -> Writer {
+impl Writer {
+    /// Returns `writer`, whose host signs its tokens with the key of the JWK `key`.
+    pub(crate) fn new(writer: &declaration::Writer, key: &str) -> Writer {
         Writer {
             issuer: writer.issuer.clone(),
             subject: writer.subject.clone(),
-            key: writer.key.clone(),
+            key: key.to_owned(),
         }
     }
 }
@@ -596,11 +597,11 @@ mod tests {
     fn writer(host: &str) -> Writer {
         let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
         let name: Name = host.parse().expect("a name");
-        Writer::from(&declaration::Writer {
+        let writer = declaration::Writer {
             issuer: "https://relay.example.org".to_owned(),
             subject: format!("component:nixos@{host}"),
-            key: jwk(&root.child(&name).p256_key()),
-        })
+        };
+        Writer::new(&writer, &jwk(&root.child(&name).p256_key()))
     }
 
     /// Returns [`BACKUP`] as the declaration wants it, in the storage class `class`.

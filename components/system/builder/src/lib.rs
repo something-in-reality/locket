@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 
 use bindings::exports::locket::builder::derivations;
 use bindings::exports::locket::builder::store::{self as served, Contents};
+use bindings::exports::locket::maker::look;
 use bindings::exports::wasi::cli::run;
 use locket::Declared;
 use locket::key::derive::{Kind, derive};
@@ -43,6 +44,12 @@ impl run::Guest for Builder {
         let Err(error) = maker::run(Builder).await;
         eprintln!("builder stopped: {}", Report::new(&error));
         Err(())
+    }
+}
+
+impl look::Guest for Builder {
+    async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>, Error> {
+        maker::look(Builder, declaration).await
     }
 }
 
@@ -113,6 +120,7 @@ impl Maker for Builder {
 
     // What it builds may be what repairs the database's host.
     const WAITS: bool = false;
+    const OUTSIDE: bool = false;
 
     type Wanted = Wanted;
     type State = Kept;

@@ -1,14 +1,12 @@
-//! `locket:key`: each component's tokens, signed with its own P-256 key ([`Signer`]).
-//! Each key is derived from the component's seed, a child of the seed of its kernel's site: its
-//! host, or the operator's site. A secret of a name ([`Seed::derive`]) is derived from the same
-//! seed, and is all of it a component receives. An item the declaration seals to the component at
-//! the kernel's site is opened with the site's seed ([`Signer::open`]).
+//! `locket:key`: each component's tokens, signed with its host's P-256 key ([`Signer`]), whose public
+//! half the declaration has. A secret of a name ([`Seed::derive`]) is derived from the component's
+//! seed, a child of its host's, and is all of it a component receives. The host opens each item that
+//! the declaration gives the component there ([`Signer::open`]).
 
 use std::sync::{Arc, Weak};
 
 use identity::{Claims, Component, Kind, Seed};
 use schema::Name;
-use schema::declaration::Item;
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
@@ -18,11 +16,10 @@ use crate::inner::Inner;
 use crate::refused::Refused;
 use crate::state::State;
 
-/// The keys and claims a component signs with: its seed, from which the P-256 key for its tokens
-/// and its named secrets are derived; the tokens' issuer; and the component, as a
-/// caller is written, which is the tokens' subject.
-/// The service that accepts a token decides what its subject reaches.
-/// It also opens the items sealed to the component at its kernel's site.
+/// The keys and claims of a component: its host's key, which signs its tokens; its own seed, from
+/// which its named secrets are derived; the tokens' issuer; and the component, as a caller is written,
+/// which is the tokens' subject. The service that accepts a token decides what its subject reaches.
+/// It also opens the items that the declaration gives the component on its host.
 pub(crate) struct Signer {
     key: Arc<p256::ecdsa::SigningKey>,
     seed: Arc<Seed<Component>>,
@@ -32,9 +29,9 @@ pub(crate) struct Signer {
     subject: String,
     /// The kernel's clock, whose wall time is a token's issue time.
     clock: Clock,
-    /// The kernel, whose declaration and site's seed open an item.
+    /// The kernel, whose declaration and host's seed open an item.
     kernel: Weak<Inner>,
-    /// The component's name, under which its items are sealed.
+    /// The component's name, by which the declaration gives it items.
     component: Name,
 }
 
@@ -43,10 +40,9 @@ impl Signer {
     /// at the kernel's wall time.
     pub(crate) fn of(inner: &Arc<Inner>, name: &Name) -> Signer {
         let identity = &inner.identity;
-        let seed = identity.seed().component(name);
         Signer {
-            key: Arc::new(seed.p256_key()),
-            seed: Arc::new(seed),
+            key: Arc::new(identity.seed().p256_key()),
+            seed: Arc::new(identity.seed().component(name)),
             issuer: identity.relay().map(::identity::issuer),
             subject: identity.caller(name).to_string(),
             clock: inner.clock.clone(),
@@ -55,25 +51,24 @@ impl Signer {
         }
     }
 
-    /// Returns the item `item` that the kernel's declaration seals to the component at the
-    /// kernel's site, opened with the site's seed, or `None` if it seals no item of that name to
-    /// it there.
+    /// Returns the item `item` that the kernel's declaration gives the component on the kernel's host,
+    /// opened, or `None` if it gives it no item of that name there.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Retry`] while the kernel has no declaration or has stopped, and
-    /// [`Error::Reject`] if the item does not open under the site's seed.
+    /// [`Error::Reject`] if the item does not open.
     pub(crate) fn open(&self, item: &str) -> schema::Result<Option<Vec<u8>>> {
         let kernel = self.kernel.upgrade().ok_or(Refused::Stopped)?;
         let declaration = kernel.declaration().ok_or(Refused::Undeclared)?;
-        let site = kernel.identity.site();
-        let sealed = (declaration.components.get(&self.component))
+        let host = kernel.identity.host();
+        let secret = (declaration.components.get(&self.component))
             .and_then(|component| component.sealed.get(item))
-            .and_then(|sealed| sealed.0.get(site.name()));
-        let Some(sealed) = sealed else {
+            .and_then(|item| item.0.get(host));
+        let (Some(secret), Some(declared)) = (secret, declaration.hosts.get(host)) else {
             return Ok(None);
         };
-        let opened = Item::open(kernel.identity.seed(), &self.component, item, sealed);
+        let opened = secret.open(kernel.identity.seed(), &declared.key, &self.component, item);
         let opened = opened.map_err(|source| Refused::Sealed {
             item: item.to_owned(),
             source,
@@ -151,15 +146,14 @@ impl<T> token::HostWithStore<T> for Served {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
-    use identity::RelayUrl;
-    use schema::test::{LOCKET, root};
-    use schema::{Caller, OPERATOR, Placement, Site, native};
+    use identity::{Credential, EndpointId, Names, RelayUrl};
+    use schema::test::{CLOUD, LOCKET, root};
 
     use super::*;
-    use crate::Kernel;
+    use crate::{Directories, Kernel};
 
     /// The wall clock of the kernels of these tests: a fixed time, in seconds since the epoch.
     struct Fixed;
@@ -177,61 +171,38 @@ mod tests {
         }
     }
 
-    /// A component the command runs.
+    /// A component.
     const PROVIDER: Name = Name::from_static("cloudflare");
 
-    /// Starts the operator's kernel of the canonical locket, with the relay `relay`, in
-    /// `directory`, and returns it.
-    async fn operators(relay: &RelayUrl, directory: &tempfile::TempDir) -> Kernel {
-        let relay = Some(relay.clone());
-        crate::fixture::operator(directory.path(), relay, BTreeMap::new())
-            .clock(Fixed)
-            .start()
-            .await
-            .expect("the kernel starts")
-    }
-
-    /// Returns the locket's relay in these tests.
-    fn relay() -> RelayUrl {
-        "https://relay.example.org".parse().expect("a relay")
-    }
-
     #[tokio::test(start_paused = true)]
-    async fn a_component_the_command_runs_acts_at_the_operators_site() {
+    async fn a_components_token_is_signed_by_its_host_and_its_secrets_are_of_its_own_seed() {
         let directory = tempfile::tempdir().expect("a directory");
-        let kernel = operators(&relay(), &directory).await;
+        let relay: RelayUrl = "https://relay.example.org".parse().expect("a relay");
+        let names = Names {
+            locket: LOCKET,
+            host: CLOUD,
+        };
+        let credential = Credential::new(&root(0), names, Some(relay.clone()));
+        let endpoint = EndpointId::from(credential.seed().id());
+        let endpoint = net::Network::new(0).endpoint(endpoint, BTreeSet::new());
+        let directories = Directories {
+            root: directory.path().join("root"),
+            state: directory.path().join("state"),
+        };
+        let kernel = Kernel::host(credential, endpoint, directories).clock(Fixed);
+        let kernel = kernel.start().await.expect("the kernel starts");
         let signer = Signer::of(&kernel.inner, &PROVIDER);
-        let caller = Caller::Component(Placement {
-            component: PROVIDER,
-            site: Site::Operator,
-        });
-        assert_eq!(kernel.inner.identity.caller(&PROVIDER), caller);
-        let kernels = kernel.inner.identity.caller(&native::KERNEL);
-        assert_eq!(kernels, Caller::Operator);
-        let key = root(0)
-            .child(&LOCKET)
-            .child(&OPERATOR)
-            .component(&PROVIDER)
-            .p256_key();
+        let host = root(0).child(&LOCKET).child(&CLOUD);
         let claims = Claims::new(
-            identity::issuer(&relay()),
-            caller.to_string(),
+            identity::issuer(&relay),
+            "component:cloudflare@cloud".to_owned(),
             "https://example.org".to_owned(),
             NOW,
         );
         let issued = signer.token("https://example.org");
-        assert_eq!(issued, Ok(identity::token(&key, &claims)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_seed_of_an_operator_component_is_a_child_of_operator() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let kernel = operators(&relay(), &directory).await;
-        let signer = Signer::of(&kernel.inner, &PROVIDER);
-        let locket = root(0).child(&LOCKET);
-        let seed = locket.child(&OPERATOR).component(&PROVIDER);
-        assert_eq!(signer.seed.id(), seed.id());
+        assert_eq!(issued, Ok(identity::token(&host.p256_key(), &claims)));
         let derived = signer.seed.derive("named", Kind::Ed25519);
-        assert_eq!(*derived, *seed.derive("named", Kind::Ed25519));
+        let expected = host.component(&PROVIDER).derive("named", Kind::Ed25519);
+        assert_eq!(*derived, *expected);
     }
 }

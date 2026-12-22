@@ -4,8 +4,8 @@
 //! - `interface.rs`: a module for each package of the root, with each of its interfaces as a
 //!   constant `Interface`, as a world names it with its version.
 //! - `<package>/<interface>.rs`: the request type of each function of the interfaces of the
-//!   packages of [`REQUESTS`], as [`requests`] writes them, in the module `<interface>_requests`,
-//!   whose items are re-exported by the module that includes the file.
+//!   packages of [`REQUESTS`], or of its one interface, as [`requests`] writes them, in the module
+//!   `<interface>_requests`, whose items are re-exported by the module that includes the file.
 //! - `native.rs`: for each native component of [`NATIVE`], a function that returns the world its
 //!   `world.wit` declares.
 //! - `error.rs`: the names of the cases of `error` of `locket:kernel/types`, which must be
@@ -22,8 +22,11 @@ use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, WorldId};
 mod requests;
 mod world;
 
-/// The packages of the root whose functions are requests that the crate carries.
-const REQUESTS: [&str; 5] = ["kernel", "database", "maker", "programs", "builder"];
+/// The packages of the root, and the one interface of a package, whose functions are requests that the
+/// crate carries.
+const REQUESTS: [&str; 6] = [
+    "kernel", "database", "key/seal", "maker", "programs", "builder",
+];
 
 /// The function of each native component, and the crate directory that holds its `world.wit`.
 const NATIVE: [(&str, &str); 3] = [
@@ -37,7 +40,6 @@ const NATIVE: [(&str, &str); 3] = [
 const TYPES: requests::Types<'static> = requests::Types {
     request: "crate::Request",
     interface: "crate::Interface",
-    bindings: None,
     own: &[
         (
             "locket:kernel/host",
@@ -100,14 +102,21 @@ fn main() {
     write(&out.join("error.rs"), &error(&resolve));
 
     for (_, package) in &resolve.packages {
-        if package.name.namespace != "locket" || !REQUESTS.contains(&package.name.name.as_str()) {
+        let within = &package.name.name;
+        let carried = |interface: &str| {
+            REQUESTS.contains(&within.as_str())
+                || REQUESTS.contains(&format!("{within}/{interface}").as_str())
+        };
+        if package.name.namespace != "locket"
+            || !package.interfaces.keys().any(|name| carried(name))
+        {
             continue;
         }
-        let directory = out.join(&package.name.name);
+        let directory = out.join(within);
         std::fs::create_dir_all(&directory)
             .unwrap_or_else(|error| panic!("failed to create `{}`: {error}", directory.display()));
         for (name, interface) in &package.interfaces {
-            if passes_resource(&resolve, *interface) {
+            if !carried(name) || passes_resource(&resolve, *interface) {
                 continue;
             }
             let module = format!("{}_requests", name.to_snake_case());

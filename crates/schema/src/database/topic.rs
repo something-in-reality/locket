@@ -372,9 +372,8 @@ mod tests {
     use futures::executor::block_on;
 
     use super::*;
-    use crate::Caller;
     use crate::kernel::Status;
-    use crate::test::{CLOUD, GUEST, declaration, status};
+    use crate::test::{CLOUD, GUEST, alice, declaration, status};
 
     /// The events of one topic in memory, without files, a page for each. A read past the last
     /// waits forever, and one from a position past the last is refused. Clones share it.
@@ -434,7 +433,7 @@ mod tests {
                     key: put.key,
                     value: put.value,
                     file: None,
-                    by: Caller::Operator,
+                    by: alice(),
                     time: 0,
                     cause,
                 });

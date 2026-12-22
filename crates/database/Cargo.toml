@@ -7,6 +7,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# What a power cut leaves of the directory (`cut`), for tests.
+test-utils = []
+
 [lints]
 workspace = true
 

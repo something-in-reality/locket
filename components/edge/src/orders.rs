@@ -278,7 +278,8 @@ enum Unordered {
 #[cfg(test)]
 mod tests {
     use locket::schema::database::{Page, Record};
-    use locket::schema::{Caller, encode};
+    use locket::schema::edge::EDGE;
+    use locket::schema::{Caller, Name, Placement, encode};
 
     use super::*;
     use crate::certificates::tests::{chain, key};
@@ -296,7 +297,10 @@ mod tests {
             key: Some(NAME.to_string()),
             value: Some(encode(&certificate)),
             file: None,
-            by: Caller::Operator,
+            by: Caller::Component(Placement {
+                component: EDGE,
+                host: Name::from_static("cloud"),
+            }),
             time: 0,
             cause: None,
         };

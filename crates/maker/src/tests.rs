@@ -477,11 +477,11 @@ proptest! {
         failures in [answers(), answers()],
     ) {
         let toy = Toy {
-            wanted: [(1, first), (2, second)].into(),
+            wanted: [(2, first), (3, second)].into(),
             account: RefCell::new(account),
             ..Toy::default()
         };
-        for (serial, failures) in (1..).zip(failures) {
+        for (serial, failures) in (2..).zip(failures) {
             let before = toy.account.borrow().clone();
             *toy.answers.borrow_mut() = failures;
             toy.converge(serial);
@@ -492,13 +492,13 @@ proptest! {
     #[test]
     fn a_second_run_changes_and_publishes_nothing(wanted in wanted(), account in account()) {
         let toy = Toy {
-            wanted: [(1, wanted)].into(),
+            wanted: [(2, wanted)].into(),
             account: RefCell::new(account),
             ..Toy::default()
         };
-        toy.run(1, false);
+        toy.run(2, false);
         let (writes, log) = (toy.writes.get(), toy.log.borrow().clone());
-        toy.run(1, false);
+        toy.run(2, false);
         prop_assert_eq!(toy.writes.get(), writes);
         // The maker says that it looks, and that nothing is left.
         let more = toy.log.borrow()[log.len()..].to_vec();
@@ -513,11 +513,11 @@ proptest! {
         events in 0..60_usize,
     ) {
         let calm = Toy {
-            wanted: [(1, first), (2, second)].into(),
+            wanted: [(2, first), (3, second)].into(),
             account: RefCell::new(account),
             ..Toy::default()
         };
-        calm.run(1, false);
+        calm.run(2, false);
         let restored = Toy {
             wanted: calm.wanted.clone(),
             account: calm.account.clone(),
@@ -527,8 +527,8 @@ proptest! {
             restored: Cell::new(Some(events)),
             ..Toy::default()
         };
-        calm.run(2, false);
-        restored.run(2, false);
+        calm.run(3, false);
+        restored.run(3, false);
         prop_assert_eq!(restored.restored.get(), None);
         prop_assert_eq!(restored.newest(), calm.newest());
         prop_assert_eq!(restored.writes.get(), calm.writes.get());
@@ -541,11 +541,11 @@ proptest! {
         account in account(),
     ) {
         let toy = Toy {
-            wanted: [(1, wanted.clone())].into(),
+            wanted: [(2, wanted.clone())].into(),
             account: RefCell::new(account.clone()),
             ..Toy::default()
         };
-        let looked = looked(&toy, &Toy::declared(1), &LAPTOP).now_or_never();
+        let looked = looked(&toy, &Toy::declared(2), &LAPTOP).now_or_never();
         let looked = looked.expect("a look waits for nothing").expect("a look");
         let there = wanted.keys().filter_map(|place| account.get(place)).map(BTreeMap::len);
         prop_assert_eq!(looked.len(), there.sum::<usize>());
@@ -557,10 +557,10 @@ proptest! {
     #[test]
     fn a_plan_of_what_was_just_made_is_empty(wanted in btree_map(name(), 0..REFUSED, 0..4)) {
         let toy = Toy {
-            wanted: [(1, [("here".to_owned(), wanted.clone())].into())].into(),
+            wanted: [(2, [("here".to_owned(), wanted.clone())].into())].into(),
             ..Toy::default()
         };
-        toy.run(1, false);
+        toy.run(2, false);
         let account = toy.account.borrow();
         let found = account.get("here").cloned().unwrap_or_default();
         prop_assert!(Toy::plan(&wanted, &found).is_empty());
@@ -574,19 +574,19 @@ proptest! {
     ) {
         let looked: Vec<String> = first.keys().cloned().collect();
         let real = Toy {
-            wanted: [(1, first), (2, second)].into(),
+            wanted: [(2, first), (3, second)].into(),
             account: RefCell::new(account),
             ..Toy::default()
         };
-        real.run(1, false);
+        real.run(2, false);
         let rehearsed = Toy {
             wanted: real.wanted.clone(),
             log: real.log.clone(),
             ..Toy::default()
         };
         let known = real.log.borrow().len();
-        rehearsed.run(2, true);
-        real.run(2, false);
+        rehearsed.run(3, true);
+        real.run(3, false);
         prop_assert_eq!(rehearsed.writes.get(), 0);
         prop_assert!(rehearsed.account.borrow().is_empty());
         // The log says nothing of a place that no declaration had, whatever is there.
@@ -613,11 +613,11 @@ proptest! {
         account in account(),
     ) {
         let toy = Toy {
-            wanted: [(1, wanted)].into(),
+            wanted: [(2, wanted)].into(),
             account: RefCell::new(account),
             ..Toy::default()
         };
-        toy.run(1, false);
+        toy.run(2, false);
         let log = toy.log.borrow();
         prop_assert_eq!(&log[0].key.thing, &None);
         for (place, written) in log.iter().enumerate().skip(1) {
@@ -634,7 +634,7 @@ proptest! {
     }
 }
 
-/// Returns a toy that wants `wanted` of the place `here`, for serials 1 and 2.
+/// Returns a toy that wants `wanted` of the place `here`, for serials 1 to 3.
 fn toy(wanted: &[(&str, u8)]) -> Toy {
     let wanted: Numbers = wanted
         .iter()
@@ -642,7 +642,7 @@ fn toy(wanted: &[(&str, u8)]) -> Toy {
         .collect();
     let places: Places<u8> = [("here".to_owned(), wanted)].into();
     Toy {
-        wanted: [(1, places.clone()), (2, places)].into(),
+        wanted: [1, 2, 3].map(|serial| (serial, places.clone())).into(),
         ..Toy::default()
     }
 }
@@ -650,11 +650,11 @@ fn toy(wanted: &[(&str, u8)]) -> Toy {
 #[test]
 fn a_refused_change_is_made_again_only_for_a_newer_declaration() {
     let toy = toy(&[("one", REFUSED), ("two", 2)]);
-    toy.run(1, false);
-    let writes = toy.writes.get();
-    toy.run(1, false);
-    assert_eq!(toy.writes.get(), writes);
     toy.run(2, false);
+    let writes = toy.writes.get();
+    toy.run(2, false);
+    assert_eq!(toy.writes.get(), writes);
+    toy.run(3, false);
     assert_eq!(toy.writes.get(), writes + 1);
     let newest = toy.newest();
     let own = newest
@@ -710,19 +710,47 @@ fn a_place_that_refuses_once_to_be_read_is_said_to_and_read_again_soon() {
 }
 
 #[test]
+fn nothing_changes_from_the_first_declaration_and_the_next_one_changes_it() {
+    let toy = toy(&[("changed", 2), ("made", 1)]);
+    let there = |value| Found::ours(Number { value: Some(value) });
+    let numbers = [
+        ("changed".to_owned(), there(1)),
+        ("deleted".to_owned(), there(1)),
+    ];
+    (toy.account.borrow_mut()).insert("here".to_owned(), numbers.into());
+    toy.run(1, false);
+    assert_eq!(toy.writes.get(), 0);
+    let newest = toy.newest();
+    let refused = newest.iter().filter_map(|(key, thing)| {
+        let refused =
+            matches!(&thing.stage, Stage::Refused(_, why) if why == crate::run::UNDEPLOYED);
+        refused.then(|| key.thing.as_ref().map(|at| at.name.as_str()))
+    });
+    let refused: Vec<_> = refused.flatten().collect();
+    assert_eq!(refused, ["changed", "deleted", "made"]);
+    toy.run(2, false);
+    let account = toy.account.borrow();
+    let values = account["here"].iter();
+    let values: Vec<_> = values
+        .map(|(name, it)| (name.as_str(), it.state.value))
+        .collect();
+    assert_eq!(values, [("changed", Some(2)), ("made", Some(1))]);
+}
+
+#[test]
 fn a_refusal_is_forgotten_once_the_place_is_empty() {
     let toy = toy(&[("one", REFUSED)]);
-    toy.run(1, false);
+    toy.run(2, false);
     let writes = toy.writes.get();
     toy.account.borrow_mut().clear();
-    toy.run(1, false);
+    toy.run(2, false);
     assert!(toy.writes.get() > writes);
 }
 
 #[test]
 fn what_drifts_is_made_again_and_nothing_caused_it() {
     let toy = toy(&[("one", 1)]);
-    toy.run(1, false);
+    toy.run(2, false);
     let known = toy.log.borrow().len();
     toy.account
         .borrow_mut()
@@ -730,7 +758,7 @@ fn what_drifts_is_made_again_and_nothing_caused_it() {
         .expect("the place")
         .clear();
     // The look after the first pass, which a run begins with.
-    toy.run(1, false);
+    toy.run(2, false);
     let account = toy.account.borrow();
     assert_eq!(account["here"]["one"].state.value, Some(1));
     let log = toy.log.borrow();
@@ -745,7 +773,7 @@ fn what_drifts_is_made_again_and_nothing_caused_it() {
 fn what_changes_while_a_maker_waits_is_made_at_once_and_caused_by_the_event() {
     let toy = toy(&[("one", 1)]);
     toy.emptied.set(Some(Position::from(77)));
-    toy.run(1, false);
+    toy.run(2, false);
     let account = toy.account.borrow();
     assert_eq!(account["here"]["one"].state.value, Some(1));
     let log = toy.log.borrow();
@@ -762,7 +790,7 @@ fn what_changes_while_a_maker_waits_is_made_at_once_and_caused_by_the_event() {
 fn a_maker_that_waits_says_all_of_it_again_to_an_empty_database_and_its_own_event_last() {
     let toy = toy(&[("one", 1), ("two", 2)]);
     toy.restored.set(Some(0));
-    toy.run(1, false);
+    toy.run(2, false);
     let log = toy.log.borrow();
     let things = log.iter().map(|written| {
         let thing = written.thing.as_ref().expect("nothing is removed");
@@ -775,7 +803,7 @@ fn a_maker_that_waits_says_all_of_it_again_to_an_empty_database_and_its_own_even
 #[test]
 fn a_removal_that_is_not_sent_outlives_what_the_database_still_holds() {
     let toy = toy(&[("one", 1)]);
-    toy.run(1, false);
+    toy.run(2, false);
     let own = Key {
         host: LAPTOP,
         maker: Toy::NAME,
@@ -803,7 +831,7 @@ fn a_thing_that_nothing_marks_is_deleted_only_once_a_declaration_has_wanted_it()
     let one: Numbers = [("one".to_owned(), 1)].into();
     let place = |wanted: Numbers| -> Places<u8> { [(UNMARKED.to_owned(), wanted)].into() };
     let toy = Toy {
-        wanted: [(1, place(one)), (2, place(Numbers::new()))].into(),
+        wanted: [(2, place(one)), (3, place(Numbers::new()))].into(),
         ..Toy::default()
     };
     let by_hand = |value| Found::unmarked(Number { value: Some(value) });
@@ -814,9 +842,9 @@ fn a_thing_that_nothing_marks_is_deleted_only_once_a_declaration_has_wanted_it()
     toy.account
         .borrow_mut()
         .insert(UNMARKED.to_owned(), numbers.into());
-    toy.run(1, false);
-    assert_eq!(toy.writes.get(), 0);
     toy.run(2, false);
+    assert_eq!(toy.writes.get(), 0);
+    toy.run(3, false);
     let account = toy.account.borrow();
     assert_eq!(account[UNMARKED].keys().collect::<Vec<_>>(), ["two"]);
 }

@@ -10,6 +10,6 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 iroh = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = "(package(net) & test(/^iroh::tests::/)) | (binary_id(tests::main) & test(/^kernel::.*iroh/))"
+filter = "package(net) & test(/^iroh::tests::/)"
 test-group = "iroh"
 priority = 100

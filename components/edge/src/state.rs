@@ -18,7 +18,7 @@ use rustls::sign::CertifiedKey;
 /// The declaration the component serves, with this host's name.
 #[derive(Debug)]
 pub(crate) struct Served {
-    /// This host. The operator's kernel serves no declaration.
+    /// This host.
     pub(crate) host: Name,
     /// The newest declaration.
     pub(crate) declaration: Arc<Declaration>,

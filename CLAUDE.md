@@ -20,7 +20,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | database | Topics of keyed events, each with a file of any size or none, on one host | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events say who wrote them, and each component reaches its own topics |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
 | system | `builder` builds; `nixos` and `nix-darwin` copy its builds and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a build server, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
-| infrastructure | `plan` and `apply` for one vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created and what the locket configures of each account |
+| infrastructure | A maker for each vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | The diff shows what each changes, and none changes what it did not make, nor what the locket does not configure |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, by the same rule as locket's own |
 | command (`locket`) | Evaluates, plans, asks, hands the declaration to its own host, which signs it, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything, by whoever has a login, with one exit code |
 
@@ -57,8 +57,8 @@ special case. Derive state instead of storing it. Use the established names of t
 invent new ones.
 
 The design's nouns are ten: *key, declaration, host, component, event, file, edge, module,
-provider, app*. A component runs under the kernel; an app is a component a person
-writes; a provider is a component that manages a vendor's accounts. A module is plain NixOS or
+maker, app*. A component runs under the kernel; an app is a component a person
+writes; a maker is a component that makes what the declaration says is there. A module is plain NixOS or
 nix-darwin configuration of a host's own software (Stalwart, the nix daemon, systemd units), which
 locket serves through narrow interfaces (secrets, `locket.serve`, `locket.egress`) and never runs
 inside. Everything else is ordinary English (Voice, below).
@@ -78,16 +78,14 @@ files ──nix──▶ evaluation ──manifest──▶ declaration ──ho
 
 1. Nix evaluates the files once.
 2. `manifest`, a pure function, computes the declaration from nix's output, or returns an error.
-3. The command shows what will change and each provider's plan. Nothing outside the locket
-   changes until a person approves.
-4. Providers create the buckets.
-5. The command gives the declaration to the kernel of its own host, which signs it with the host's
+3. The command simulates the change and shows it. Nothing changes until a person approves.
+4. The command gives the declaration to the kernel of its own host, which signs it with the host's
    key, runs it, and hands it to every other host. No host needs the database for it.
-6. The builder builds what each host of its platform needs, and a host of another platform its own
+5. The builder builds what each host of its platform needs, and a host of another platform its own
    system. Each host copies what it lacks from the builder and switches to its system. Each kernel loads the components assigned to its host.
-7. Makers make what the declaration configures at each vendor: machines, records and accounts. A new
+6. Makers make what the declaration configures at each vendor: machines, buckets, records and accounts. A new
    machine joins, and is a host from then on.
-8. Every step is recorded as an event. The command follows the events until every host runs the
+7. Every step is recorded as an event. The command follows the events until every host runs the
    declaration.
 
 ## The locket's files
@@ -191,23 +189,21 @@ A locket is a directory that is also a standard flake.
 path and its derivation), machine, what its modules serve and what its units reach (egress); the
 database's host, the builder with the public key of what it builds, and the
 edge; each component with its instance (what each of its instances is created from: its source,
-world, settings and memory), its hosts, whether it runs at the operator's site, its hostnames, its
-items, and its topics with their retention. The components at the operator's site
-are those the command runs, listed by the rule that chooses them, and the native components; the
-vendor tokens the command gives its own kernel are in no declaration.
+world, settings and memory), its hosts, its hostnames, its items, and its topics with their
+retention.
 
-- It is a function of the files and of the resources that exist. A declaration equal to the one
-  running is not signed again, unless a maker refused something of it, or the database's records of it
-  do not say what the hosts run: its host lost its disk and the records with it, or a host was created
-  again. Then it is signed again as the next serial, at which each maker attempts it again. A locket's
-  first declaration has serial 1.
+- It is a function of the files and of the declaration before it, whose keys and sealed values it
+  keeps. A locket's first declaration has serial 1: each host starts from it, and nobody has deployed
+  it. Files that make the declaration that runs already are deployed again only if that is the first
+  one, or a maker refused a change at its serial, or finds something else than when it settled, as on a
+  host that lost its disk. They are signed as the next one, at which each maker tries again.
 - A declaration is signed as its *envelope*: the serial, the digest of the declaration it was made
   from, each host's system, the format of the body (the declaration's encoding), the body's BLAKE3
   hash, who deployed it, and the signature of these. The envelope's layout never changes, and a test
   pins its bytes, so a kernel of any version verifies any envelope and learns each host's system from
   it.
 - The host a person deploys from signs for them, with its own key (`locket:kernel/deploy`). The
-  locket's key signs a first declaration, and one that makes a host. A kernel accepts a declaration
+  locket's key signs a host's first declaration alone. A kernel accepts a declaration
   that the locket's key signed, or a host that has the user in the declaration before it. That is one
   check, `Envelope::verify`.
 - Declarations have one order, by serial and then by digest, and a kernel moves only to a newer one.
@@ -223,14 +219,19 @@ vendor tokens the command gives its own kernel are in no declaration.
   `nix-darwin` installs the system the envelope names, which the builder of the declaration it runs
   builds. That is how version N installs N+1.
 - A component learns the declarations from its own kernel, through `locket:kernel/host`.
-- The declaration determines which component answers each import, and every placement. The kernel,
-  the command and `database` each read these from the declaration, through `schema`: the command
-  sends to a host's one exporter of an interface, and a component that imports an interface it
-  exports names the host in its request's first value. An export answers an import of the same
-  interface at its version or an earlier compatible one, by Cargo's caret rule, so a component built
-  against an earlier minor version of an interface runs on.
-- A setting is a plain value; an item is sealed to each host of its component that reads it, and
-  the component opens it through `locket:key`.
+- The declaration determines which component answers each import, and every placement. The kernel and
+  `database` each read these from the declaration, through `schema`: a user's call goes to the one
+  component that answers the interface or to the one that it names, and a component that imports an
+  interface it exports names the host in its request's first value. An export answers an import of
+  the same interface at its version or an earlier compatible one, by Cargo's caret rule, so a
+  component built against an earlier minor version of an interface runs on.
+- A setting is a plain value. An item is a secret of a component on one host, which the component opens
+  through `locket:key`: a value sealed to the host, one of the files' secrets, a key, or a password
+  (`declaration::Secret`). A sealed file is in the declaration as it is in the files, and every host has
+  the key that opens it, sealed to it. So a deploy opens no secret, and `locket seal` asks `locketd`.
+  What only the locket's key makes is a new host's id and what is sealed to it. A deploy copies these
+  from the declaration before for each host that has them, and refuses a new host where the machine
+  does not have the key.
 
 ## Components and worlds
 
@@ -304,16 +305,15 @@ It guarantees that a component reaches nothing outside its world, that no caller
 a component that fails is restarted, and that the host runs exactly what the newest signed
 declaration specifies.
 
-- A caller is a component on a host or at the operator's site, a user on a host, or the *operator*:
-  the command itself. The kernel identifies the caller of every request, and `database` records the
-  caller as the writer of every event. A request from the locket's key is the operator's if
-  its sender is `kernel`, and otherwise its sender's at the operator's site, written
-  `component:<component>@operator`; no host is named `operator`.
+- A caller is a component on a host, a user on a host, or whoever holds the locket's key. The kernel
+  identifies the caller of every request, and `database` records the caller as the writer of every
+  event. The locket's key may do two things, on a host with any declaration or none
+  (`schema::declaration::held`): log in, and hand the host a declaration.
 - A host's kernel vouches for its components and for its users. A program of the host calls through
   the Unix socket of its `locketd`, `/var/run/locket.sock`, which every user may open: the operating
   system says which user runs the program, so a user has no key. A user that the file lists for a host
   acts for the locket's owner, and may call any interface that a component exports, such as reading the
-  database or logging in.
+  database, logging in, deploying or sealing a file.
 - `unsafe`, on every host, is the way into a machine. `login` of `locket:programs/login` runs a program, or
   a shell, on a terminal or without one, as the user who calls: `alice@laptop` is `alice` on each host
   that lists `alice`, and is refused by any other. It has no login code. It runs the system's own:
@@ -330,14 +330,14 @@ declaration specifies.
   signs with ed25519 (each endpoint, the envelope, each build) and RustCrypto's `p256` (tokens,
   certificate keys), and encrypts with `aes-siv`. The host has one clock, and
   `wasi:clocks`, the database's timestamps and token times all read it.
-- `locket:key` answers `token(audience)` with a token signed by the key derived for the
-  caller, issued by the locket's relay. A component has a private key
+- `locket:key` answers `token(audience)` with a token of the caller, signed by its host's key and
+  issued by the locket's relay. A component has a private key
   only where a format it writes needs one: `derive(purpose)` returns the key derived for the caller
   and a typed purpose, the key that signs each build, or a unit's token at the edge's
-  proxy. It answers `open(name)` with the item the declaration seals to the caller at its site,
-  opened with the site's seed. Each key derives from the caller's seed, which its
-  site's seed derives for its name (`Seed::component`), where a host's seed is the locket's child by
-  the host's name and the operator's site's the child `operator`.
+  proxy. It answers `open(name)` with the item the declaration gives the caller on its host, opened by
+  the host. Each key derives from the caller's seed, which its
+  host's seed derives for its name (`Seed::component`), where a host's seed is the locket's child by
+  the host's name.
 - A component's source is native, the release (installed with the package), or a store path its
   host fetches. A component whose file has not arrived yet is waiting, not failed.
 - Each component runs as one long-lived instance per host with bounded memory. An instance is
@@ -348,7 +348,7 @@ declaration specifies.
 - What a component writes to its standard output and error, and why an instance of it ended, go to
   the kernel's own standard error, each line as `<component>: <line>`: on NixOS the journal keeps
   them, on a Mac `/Library/Logs/locket.log`. A line is not an event. Why a component is not running
-  is in its host's status, which `locket status` shows.
+  is in its host's status, which is an event, and `locket log` shows it.
 - The set of running instances is a diff: the instances the declaration lists against the
   instances running, as changes to start, replace, cancel or stop.
 - Each kernel has one iroh endpoint, keyed by its host. It keeps one connection to another, and sends
@@ -362,14 +362,14 @@ declaration specifies.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key.
   Connections are accepted only from members, and each member may hold a bounded number of
   connections. A host with no declaration accepts any endpoint, which may only hand it one. A
-  component's request, a native component's included, is admitted by its world. The operator's
-  request is always admitted, and a declaration by its signature.
+  component's request, a native component's included, is admitted by its world, and a declaration by its
+  signature.
 - The kernel is itself a component: it serves `locket:kernel/host` (a declaration handed over, and the
   declarations it stores) and, to its own host's users, `locket:kernel/deploy`; and, on a host,
   publishes `locket.status.v1`, and on the database's host `locket.declaration.v1`, to `database`,
-  admitted like any component's requests. It knows the other native
-  components only as `schema::native` lists them, which places `database` and `unsafe` and gives each
-  its world; `locketd`, the command and the tests register them by name.
+  admitted like any component's requests. It knows the other native components only as
+  `schema::native` lists them, which places `database` and `unsafe` and gives each its world;
+  `locketd` and the simulation register them by name.
 - The kernel knows nothing of vendors or of what a topic contains, and of nix only which hosts
   build a platform: a request to a component on another host goes to a host that builds the
   sender's platform where one runs it (`Declaration::host`). WIT is the boundary
@@ -437,8 +437,12 @@ Everything that a declaration names is a *thing* that a *maker* makes, by one lo
 A maker finds what there is, plans the changes with a pure function, and gives the steps of each. The
 loop publishes each change on `locket.thing.v1`, makes it, and looks again. A step that fails for now is
 made again after a wait. One that is refused waits for a newer declaration, or until the thing is found
-otherwise, as on a machine that lost its disk. The maker's own event says
-that a declaration is `settled` or that something was `refused`, which is what a deploy follows.
+otherwise, as on a machine that lost its disk. The maker's own event says that a declaration is
+`settled` or that something was `refused`, which is what a deploy follows.
+
+No account and no guest changes from a host's first files: that waits for a deploy, which shows it
+first. A maker of what lies outside its own host (`Maker::OUTSIDE`), which is each but `builder`, `nixos`
+and `nix-darwin`, refuses every change at serial 1. It still finds what is there, and says so.
 
 `builder`, `nixos` and `nix-darwin` do not wait for the database (`Maker::WAITS`), because what they
 make may be what repairs its host. They publish what they did once it answers.
@@ -466,7 +470,7 @@ derivation of a system that it does not build, and that host copies it from ther
 
 **Failures.** systemd records each failure of a unit in the host's journal. Once a minute `nixos` reads the
 records after the last it published, and publishes the newest of each unit with their count, so a unit
-that fails over and over takes one event a minute. `locket status` shows those of the last day.
+that fails over and over takes one event a minute.
 
 **Switching.** The things of `nixos` are its host's: `system`, `app <name>`, `file <path>` and `boot`.
 It finds from the host itself what the host runs and boots. It fetches the declared system, and
@@ -485,8 +489,9 @@ component that starts again goes on from there, and tries a system that it gave 
 declaration. The unit that activates a system writes its output to `/var/log/locket`, from which a
 failed activation's last lines are read.
 
-**The edge.** `edge` is the only component with sockets, on every host and in the operator's kernel.
-On the host that the file names as the edge it listens on port 80, which redirects to HTTPS, and on each port of the declaration's
+**The edge.** `edge` is the only component with sockets, on every host.
+On the host that the file names as the edge it listens on port 80, which redirects to HTTPS, and on
+each port of the declaration's
 table (`schema::edge::Table`): 443 for each app's hostname, and each public port a module serves
 through `locket.serve`, as `terminate` (TLS ends at the edge), `passthrough` (routed by SNI) or
 `raw` (bytes untouched, for STARTTLS). It ends TLS for an app's hostname and sends each request
@@ -528,67 +533,55 @@ for the database, which may be on it. One that exists is adopted by its label, o
 its name, and is changed in place where its vendor can; its disk is never written again. A machine that
 no file configures is deleted, with its disk, and the command names it in its question first.
 
-**Providers.** A *provider* is a component for one vendor; each request names one of the vendor's
-*accounts*. The interface `locket:infrastructure/bucket` has the shape of a plan: `plan` returns the changes, computed by one diff of the configured
-resources against the existing ones; `apply` plans again and makes one change that a person
-approved, or leaves it if the account changed since the plan, and a change the account refuses is an
-error. A request the vendor refused before acting on it, for its rate or as unavailable, is sent
-again after the vendor's `Retry-After` or a backoff, for up to a minute; no other request is sent
-again, since the vendor may have acted on it. A provider has only what it needs to reach its vendor:
-`wasi:http` and its token. It records the locket as the *owner* of each machine,
-record and bucket it creates, and changes none it does not own; of an account, it changes what the
-account's settings configure. A bucket's access is federated where the
-vendor supports it: the vendor exchanges the token of the component that writes the bucket, issued
-by the locket's relay, and admits that component's key only for its own subject, so no vendor key is
-stored and no writer reaches another's bucket.
+**Vendors.** The maker of a vendor is the component of the vendor's name, and each account is one of its
+places. It has only what it needs to reach the vendor: `wasi:http` and its token. A request the vendor
+refused before acting on it, for its rate or as unavailable, is sent again after the vendor's
+`Retry-After` or a backoff, for up to a minute; no other request is sent again, since the vendor may
+have acted on it. The maker marks each machine, record and bucket that it creates as the locket's, and
+changes none without the mark; of an account, it changes what the account's settings configure. A
+bucket's access is federated: the vendor exchanges the token of the component that writes the bucket,
+issued by the locket's relay, and admits its host's key only for its own subject, so no vendor key is
+stored and no other host reaches the bucket.
 
 ## The command
 
-The operator runs `locket` on any machine. It runs a kernel in its own process, keyed with the
-locket's key, which every host accepts; that kernel runs each provider and `edge`. The components
-its kernel runs act as themselves at the operator's site, bound by their worlds; only the command itself, through its kernel's own component
-`kernel`, is the operator. Only the command reads the key and decrypts account tokens. Each
-subcommand decrypts only what it uses.
+`locket` is a caller of the `locketd` on its own machine, as the user who types it. It runs no kernel
+of its own but in the simulation, and does four things: it evaluates the files with nix into a
+declaration, simulates the change and prints it, asks, and hands the declaration to `locketd`.
+Everything after that is the hosts' work, so closing the terminal changes nothing for them.
 
-The subcommands are `deploy`, `diff`, `status`, `run`, `new`, `seal` and `key`.
-The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished and 130
-when interrupted. `run` ends with the code of the program it ran.
+The commands are `diff`, `deploy`, `log`, `run`, `seal`, `key` and `new`. The exit code is 0 when what
+was asked is done, 1 when it is refused or fails, 2 for a usage error, 75 when a host does not run the
+declaration yet, and 130 when interrupted. `run` ends with the code of the program it ran.
 
-- `locket run <host> [program]` runs a program, or a shell, on a host as the user who types it. It asks
-  the `locketd` of its own machine, so it needs no key, and that kernel keeps the connection to the
-  host for the next. On a terminal, the program has one of its own. `--recover` calls the host itself
-  with the locket's key, as `root`.
-- The declaration is computed before the operator's kernel starts, so an error at that stage
-  changes nothing; the buckets' access and the serial are added once the providers and the
-  hosts answer.
-- A deploy acts in a fixed sequence: the buckets are created; the declaration is signed, and sent to
-  each host; and the derivations are copied to the builder, whose machine may only then exist. A host
-  that never ran is sent the declaration for as long as making its machine takes. Then the hosts are
-  followed. A failed action stops no other. A failed copy to the builder fails the deploy, and the
-  hosts that accepted the declaration are still followed.
-- `diff` runs a deploy of the files in the simulation, inside the command's own process, and prints
-  what it does; with `--expect FILE` the same run is a test, which fails where a line of the file is
-  not met. It starts from an *observation*: the running declaration, the hosts' serials, statuses,
-  systems and certificates, and each response a provider read from its vendor to plan, which the
-  operator's kernel passes on (`Builder::reads`). The stand-ins answer from those responses, each host
-  starts on the system it was observed to run, and the person's own key opens what is sealed. The run
-  is a function of the files, the observation and one seed; the observation is one value, kept in the
-  locket's state on the machine, from which `--offline` runs again. It reaches nothing outside the
-  process, and its hosts' files are in a temporary directory that is removed when it ends.
-- A diff says what it assumed: a switch happens *if it builds and activates*, a certificate comes *if
-  the CA issues it*, a host that did not respond is warned about, and an app that is not built on the
-  machine does not run its code. A diff evaluates only the files, since the running declaration needs
-  no nix; what the old and the new systems boot, which decides whether a host restarts, comes from
-  their derivations, read by one `nix derivation show`. A stand-in that is kinder than its vendor
-  makes a diff lie, so a rule the vendor documents is one the stand-in has.
-- The plan a person consents to is the providers' own, asked again by `deploy`: a provider applies
-  only the exact change it plans again from the vendor's answers. A diff computes that plan too, and
-  warns where the run's differs, which only a mistake of a stand-in causes.
-- Each host that is sent a declaration responds with its addresses, which is how the command learns the
-  address of an edge that a person installed.
-- A failed build fails the deploy, and no host switches to a system that did not build. A deploy ends converged, or unfinished
-  when no host has changed for twenty minutes, which is twice the time a switch waits for
-  confirmation.
+- A diff is the simulation. `diff` and `deploy` read one `Plan` and print it with the same code: how the
+  files' declaration differs from the one that runs, and what each maker does about it. The hosts of the
+  simulation move from one declaration to the other, on the kernels, the components and the database of
+  a release, in the command's own process. The simulation is a function of the two declarations, of what
+  the makers find and of one seed, so the same change prints the same diff. It reaches nothing outside
+  the process, and its hosts' files are in a temporary directory that is removed when it ends.
+- What a run starts from is asked of the hosts: each maker finds what is there now for the new
+  declaration (`locket:maker/look`), and what does not answer is taken from its last event, which the
+  diff says. A maker in the simulation finds what was found, and logs what it would make instead of
+  making it (`maker`'s setting `rehearsal`).
+- No key of the locket's is in the simulation. A made-up one takes its place, with which each host's id
+  and each sealed value is made again.
+- Where the change does not run in the simulation, `diff` fails, and `deploy` says so, shows how the
+  declarations differ, and still asks: a deploy may be what repairs the locket.
+- `deploy` follows the events until each host runs the declaration, and says why one does not. The hosts
+  take the declaration from each other, so a database that does not answer delays what the person is
+  shown and nothing else. A deploy that is overtaken by another says by whose, and fails. One in which no host says anything for
+  twenty minutes, which is twice the time that a switch waits for its confirmation, is unfinished.
+- The builder's nix copies each derivation from the store of the machine that deploys. A builder that
+  does not answer first, as where this deploy makes it, is asked again while the hosts are followed.
+- `log` prints the events, newest last. Each is a line: when, on which host, and what. A line that a
+  program writes is not an event, and is read with `run`.
+- `run <host> [program]` runs a program, or a shell, on a host. On a terminal, the program has one of its
+  own. `--recover` calls the host itself with the locket's key, as `root`.
+- `seal` encrypts a file for every host, through `locketd`, and `new` makes the files of a locket or of an
+  app's own repository.
+- `diff`, `deploy`, `log`, `run` and `seal` work on a machine that does not have the locket's key.
+  `key`, `new` and a deploy with a new host need it, and say so in one sentence.
 - A machine that no component makes, a Mac among them, is one a person installs:
   `locket key credential <host> <directory>` writes its first files. `locket.cred`, its
   credential, goes on its ESP or, on a Mac, at `/Library/Application Support/locket/locket`.
@@ -604,7 +597,7 @@ crates/{identity, schema, locket, net, kernel, database, unsafe, manifest, simul
 components/edge
 components/system/{builder, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud, hypervisor}
-tests  tests/guests/*  fuzz/  nix/
+tests/whole  tests/guests/*  fuzz/  nix/
 ```
 
 Binaries are in `bin/`; the libraries they link, and the libraries the components share
@@ -636,8 +629,8 @@ peer. A type that postcard decodes needs none.
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
 | `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `kernel`, `unsafe`, `manifest`, `simulation` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` and `unsafe` | `identity`, `schema`, `net`, `kernel`, `database`, `unsafe` |
-| `tests` | The tests that involve more than one component, over `simulation` and the command | Any |
-| `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
+| `tests/whole` | A whole locket in one process, over `simulation` and the command, as its owner sees it | Any |
+| `tests/guests/*` | The apps that the tests deploy, built by `tests/guests/build` | `locket` |
 
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is wrong.
   An item that is public only for a test is a defect. The kernel's builder's `clock`, `seed`,
@@ -645,8 +638,7 @@ peer. A type that postcard decodes needs none.
   clock, randomness, network and scheduling, and a host its programs and operating system. Nor is a
   crate's `fuzz` module, which exists only under `cfg(fuzzing)`, as cargo-fuzz builds it, and
   exposes a private decoder to its fuzz target. The simulation reads the file in which a kernel
-  stores its declarations, and assembles the operator's kernel from public items as the command
-  does.
+  stores its declarations.
 - When a crate needs something from the rest of the system, it defines a trait of its own, and
   `kernel` implements it. `kernel` contains no component logic. The one exception: a native
   component implements `kernel::Native`, and its program registers it by name, as a tower
@@ -660,17 +652,13 @@ peer. A type that postcard decodes needs none.
   written by hand only in WIT and in wit-bindgen's `with`, whose keys must carry one and which the
   compiler checks against the WIT. wasmtime's `bindgen!` takes its keys without one.
 - No interface type is written by hand: use `wit-bindgen` in a component, wasmtime's `bindgen!` in a
-  native crate, and `schema`'s build script for request types. Where a native crate's types must
-  derive `postcard_schema::Schema` (a request's), it uses `wit-bindgen` instead, with
-  `additional_derives_ignore` for the types `Schema` cannot cover (`wasi:sockets`' IPv6 address), as
-  `tests` does.
+  native crate, and `schema`'s build script for request types.
 - A type belongs in `schema` only if it is signed, logged, or sent between two crates or hosts, or
   if it is part of the database's API used by both kernels and components: the operations, the typed
   topic and pages built on them, and their fold. It may also hold a pure function of those
   types that two crates must agree on, such as `edge::Table`.
-- No code refers to a specific other component by name, except a vendor's provider, which is the
-  component of the vendor's name and must export the interface of the request; the command finds
-  any other component by the interface it exports. A `match` on a caller decides nothing
+- No code refers to a specific other component by name, except a vendor's maker, which is the
+  component of the vendor's name; the command finds any component by the interface it exports. A `match` on a caller decides nothing
   beyond what the declaration and the kernel's admission already decide.
 
 ## Changing it
@@ -695,7 +683,7 @@ peer. A type that postcard decodes needs none.
   the database records is a typed value. Only the command uses `anyhow`.
 - The locket's file is nix; other configuration is TOML; the wire format and the store use
   postcard. JSON is used only for what nix or a vendor speaks: a vendor's options reach its
-  provider as the JSON nix emitted, opaque bytes on the wire that only the provider reads, and
+  maker as the JSON nix emitted, opaque bytes on the wire that only the maker reads, and
   JSON is otherwise never on a wire or in a store; an in-memory `serde_json::Value` that diffs
   values generically is allowed.
 - No `unsafe` except in generated bindings and the launcher's declarations of libc's `signal` and
@@ -726,32 +714,25 @@ diagnostics, and the standard library's documentation.
   | `` `{0}` has no build `` | `` the build of `{0}` failed `` |
 
 **Tests.**
-- Tests run in-process only. `tests::Sim` is a locket in one process, the hosts and stand-ins of
-  `crates/simulation` with the command beside them: a test gives it the locket
-  as nix evaluates `locket.nix`, a typed value (the canonical one is `manifest::test::locket`),
-  as it gives a host's evaluation, and the `Sim` starts with the command's own deploy. Nix, each
-  machine, the internet, each vendor and ACME are typed stand-ins that are always present; a test
-  changes their state and inspects what they did. A vendor's stand-in fails as the vendor does
-  where a test sets it to (`tests::vendors::Failing`): it refuses requests for their rate (429,
-  with `Retry-After` where the vendor sends one) or as unavailable (503), pages its listings,
-  leaves Compute Engine's operations running for some polls, and loses the answer to a write it
-  acted on (502).
-- Time is the kernel's clock over tokio's paused clock, and every key, address, fault and delay
-  is derived from one seed. A test sleeps to let time pass and never advances the clock
-  directly. Each test runs with several seeds, and a failure reports the seed that reproduces it.
-  The exceptions run iroh on loopback in real time, once: `net`'s tests of its iroh endpoint, and
-  `kernel::a_message_and_its_streams_cross_iroh_whole` (`tests::in_real_time`).
-- A skewed simulation (`Builder::skewed`, or any while `LOCKET_SKEW` is set) offsets each host's
-  wall clock by up to five minutes either way; the operator and the vendors keep the simulation's.
-- A test that runs the schedule of faults (`tests::Faults`) partitions sites, the operator's
-  among them, stops hosts, and delays and drops messages, then heals everything and checks what
-  its name states. It counts the rare states its faults reached (`tests::Reached`). The
-  workload's test (`tests::Workload`) deploys changes drawn from the seed under the schedule, each
-  one a person makes to the files, then heals everything, and the locket must converge.
-- A test changes things the way a person does: by changing that value or a file, then
-  deploying. A test signs a declaration that no files produce only when its name explains what
-  the files cannot express. A stand-in rejects what the real system would reject: a call it does
-  not model, or a token or signature that does not verify.
+- Tests run in-process only. `tests/whole` is a locket in one process: the hosts and stand-ins of
+  `crates/simulation`, with the command beside them. Nix, each machine, the internet, each vendor and
+  ACME are typed stand-ins that are always present. A vendor's stand-in fails as the vendor does where
+  a test sets it to (`simulation::vendors::Failing`): it refuses requests for their rate (429, with
+  `Retry-After` where the vendor sends one) or as unavailable (503), pages its listings, leaves
+  Compute Engine's operations running for some polls, and loses the answer to a write it acted on
+  (502). It rejects what the vendor would reject: a call it does not model, or a token or signature
+  that does not verify.
+- A test of `tests/whole` does what a person does and sees what they see: it edits the files, types the
+  command, turns a machine off, cuts a network, and looks at what the machines run and the internet
+  answers. Only `world.rs`, `command.rs` and `nix.rs` know how locket is made.
+- What must hold is written once, as a function (`guarantees.rs`): some at any moment, some once
+  everything works again. A random day (`days.rs`) draws from its seed what the owner does and what
+  goes wrong, and checks them after each step and at the end. A story (`stories.rs`) is a life written
+  out, for what a day seldom reaches.
+- Time is the kernel's clock over tokio's paused clock, and every key, address, fault and delay is
+  derived from one seed. A test sleeps to let time pass and never advances the clock directly. Each runs
+  with several seeds, and a failure prints what happened and the seed that runs it again. The exception
+  is `net`'s tests of its iroh endpoint, which run on loopback in real time, once.
 - Pure logic is unit tested against the canonical locket's values in `schema::test` and
   `manifest::test`; the manifest's own tests use its fixture, `crate::fixture`.
 - Each test checks one rule of the design, and its name states that rule. Tests assert typed
@@ -767,16 +748,15 @@ diagnostics, and the standard library's documentation.
   merge without a gate of their own. A checkpoint (a push, a release, the re-bootstrap) runs
   `--full` once; a checkpoint that fails is bisected by the branches merged since the last one.
 - `nix run .#gate` proves a batch, one gate at a time per machine: `fmt`, `tree`, `wasm`, `clippy`,
-  `test`, `doc`, with the tests of `tests` for one seed. A step other than `fmt` whose inputs (the files it reads,
+  `test`, `doc`, with the tests of `tests/whole` for one seed. A step other than `fmt` whose inputs (the files it reads,
   the dev shell, the seeds) are those of its last pass in the worktree prints `cached`.
   `--from <step>` resumes, `--only <step>` runs one; logs are in `target/gate/`.
 - `nix run .#gate -- --full` runs every test for every seed; `fuzz`, each fuzz target over its
   corpus; and `nix flake check`, the full proof and CI's: the package, the launcher's lint, the
   image on Linux, the app template and the nix checks.
 - `nix/soak [<rounds>] [<seconds>]` runs what the gate cannot afford: each round, the tests of
-  `tests` over three random seeds, the schedule's tests over 1,000 and the workload's over 100,
-  both with skewed clocks, failing where they never reached a state they count; it prints the
-  seeds of a run that fails. Then each fuzz target runs beyond its corpus.
+  `tests/whole` over three random seeds and its random days over 1,000; it prints the seeds of a run
+  that fails. Then each fuzz target runs beyond its corpus.
 - `nix build .#default` builds the package (`locket`, `locketd`, the release).
 - `nix build .#switching` boots the image as a real machine, switches it, and reverts a switch whose
   activation fails. Run it before a release and after a change to switching; the gate does not.

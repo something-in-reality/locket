@@ -216,7 +216,7 @@ fn networked(instance: &Instance) -> bool {
 }
 
 /// Returns the randomness seed of a new instance of the component `name` on the kernel `inner`,
-/// derived from the kernel's seed, the kernel's name, the component's name and the number of
+/// derived from the kernel's seed, its host's name, the component's name and the number of
 /// instances the kernel created before it. No two instances of a kernel draw the same randomness:
 /// neither a replacement and the instance it replaces nor two that follow a trap.
 fn randomness(inner: &Inner, name: &Name) -> [u8; 32] {
@@ -225,7 +225,7 @@ fn randomness(inner: &Inner, name: &Name) -> [u8; 32] {
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut hasher = blake3::Hasher::new_derive_key("locket 2026-12-11 component randomness");
     hasher.update(&inner.seed);
-    hasher.update(inner.identity.name().as_bytes());
+    hasher.update(inner.identity.host().as_bytes());
     hasher.update(&[0]);
     hasher.update(name.as_bytes());
     hasher.update(&instance.to_le_bytes());
@@ -357,9 +357,7 @@ impl AsyncWrite for Writer {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use schema::test::SITE;
+    use schema::test::{CLOUD, SITE};
     use wasmtime::ResourceLimiter as _;
 
     use super::{ELEMENT, Memory, randomness};
@@ -367,7 +365,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn no_two_instances_of_a_component_on_a_kernel_draw_the_same_randomness() {
         let directory = tempfile::tempdir().expect("a directory");
-        let kernel = crate::fixture::operator(directory.path(), None, BTreeMap::new())
+        let network = net::Network::new(0);
+        let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
             .seed(7)
             .start()
             .await

@@ -7,7 +7,7 @@
 #   nix/gate [--full] [--from <step> | --only <step>] [<nextest argument>...]
 #
 # Without a tier, the gate is the inner loop, which a branch runs on its own head: each step but
-# `fuzz` and `flake`, with the tests of the crate `tests` for one seed. `--full`, which runs once
+# `fuzz` and `flake`, with the tests of the crate `whole` for one seed. `--full`, which runs once
 # before a checkpoint (a push, a release, the re-bootstrap), runs them for each seed, 1, 2 and 3,
 # and adds `fuzz` and `flake`.
 #
@@ -15,12 +15,12 @@
 #           runs, and names each file it changed.
 #   tree    Each crate's dependencies on the tree, as cargo's metadata lists them, against
 #           nix/tree.toml (nix/tree.nix); then no symbolic link in the sources, so every generator
-#           reads the one WIT root, and no locket interface written by name (tests/tests/tree.rs).
+#           reads the one WIT root, and no locket interface written by name (tests/whole/tree.rs).
 #   wasm    The components for wasm32-wasip3 as a release builds them, into
 #           target/wasm32-wasip3/release where the tests load them from, and each component laid
 #           out as a release holds it (nix/scripts/component.sh) in target/components/<name>/,
-#           where a `locket` built in the dev shell reads them; then the guests the runtime's and the
-#           database's tests run (tests/guests/build).
+#           where a `locket` built in the dev shell reads them; then the apps that the tests deploy
+#           (tests/guests/build).
 #   clippy  Clippy with warnings denied, on the `locket` binary as it is released and on the
 #           workspace.
 #   test    The workspace's tests, with the arguments given to `cargo nextest run`, which reads
@@ -184,7 +184,7 @@ step_tree() {
     printf 'arrows nix/tree.toml does not list:\n%s\n' "$refused"
     return 1
   fi
-  nix/cg test --workspace --test main --locked -- tree::
+  nix/cg test -p whole --test whole --locked -- tree::
 }
 
 step_wasm() {
@@ -206,7 +206,7 @@ step_clippy() {
   return "$failed"
 }
 
-# The tests of `tests` run for one seed, or with `--full` for the seeds they choose themselves.
+# The tests of `whole` run for one seed, or with `--full` for the seeds they choose themselves.
 step_test() {
   if [ "$tier" = one ]; then
     LOCKET_SEEDS=1 nix/cg nextest run --workspace --locked --no-fail-fast "$@" || return

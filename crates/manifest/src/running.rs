@@ -1,5 +1,4 @@
-//! [`Locket::continues`]: the files checked against the declaration the hosts run, before a deploy
-//! changes anything.
+//! [`Locket::continues`]: the files checked against the declaration the hosts run.
 
 use schema::declaration::Declaration;
 
@@ -12,7 +11,7 @@ impl Locket {
     /// # Errors
     ///
     /// Returns [`Error::Moved`] for another host for the database than the running declaration's.
-    pub fn continues(&self, running: Option<&Declaration>) -> Result<(), Error> {
+    pub(crate) fn continues(&self, running: Option<&Declaration>) -> Result<(), Error> {
         match (running, &self.database) {
             (Some(running), Some(host)) if running.database != *host => Err(Error::Moved {
                 from: running.database.clone(),

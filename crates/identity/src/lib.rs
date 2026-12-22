@@ -16,9 +16,10 @@
 //! external services verify ([`Seed::p256_key`], [`token()`]), and an AES-256-SIV sealing key.
 //! Anyone who can derive a seed can open what is sealed to it, so authority flows down the
 //! hierarchy. The endpoint key of the locket seed signs bytes ([`Seed::sign`]), and the locket's
-//! id verifies them ([`Id::verify`]).
+//! id verifies them ([`Id::verify`]). The root seed's sealing key alone seals the files of a locket's
+//! directory, and is shared with each host ([`FilesKey`]).
 //!
-//! No key is generated on a host and no key is copied between hosts. A host stores one
+//! No key is generated on a host, and only the files' key is on more than one. A host stores one
 //! [`Credential`]: its seed, the names of its locket and host, the locket's id, and the relay. The
 //! host derives the seed of each of its components from it ([`Seed::component`]).
 //!
@@ -58,6 +59,7 @@
 mod credential;
 mod encoding;
 mod error;
+mod files;
 #[cfg(test)]
 mod fixture;
 mod id;
@@ -71,6 +73,7 @@ mod token;
 pub use credential::{Credential, Names};
 pub use encoding::Format;
 pub use error::{Error, Mnemonic, Result};
+pub use files::FilesKey;
 pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
 pub use level::{Component, Host, Level, Locket, Parent, Root};

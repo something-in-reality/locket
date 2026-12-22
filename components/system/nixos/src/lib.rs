@@ -3,10 +3,10 @@
 //!
 //! It is a [`Maker`] with one place, its own host. Beside the things that it shares with `nix-darwin`
 //! ([`system::host`]) it has `boot`, the confirmation of the host's boot, and plans how the host
-//! switches from what the host runs ([`switch`]).
+//! switches from what the host runs (`switch`).
 //!
 //! Beside the maker, it keeps the host's tokens fresh ([`refreshing`]) and publishes the failures of
-//! the host's units ([`failures`]).
+//! the host's units (`failures`).
 //!
 //! Its setting `confirm-timeout` is how long a switch waits for another host's answer.
 
@@ -20,6 +20,7 @@ use std::future::pending;
 use std::pin::pin;
 use std::time::Duration;
 
+use bindings::exports::locket::maker::look;
 use bindings::exports::wasi::cli::run;
 use futures::future::{Either, select};
 use locket::schema::nix::{NIXOS, STORE, SYSTEM, StorePath, Systems};
@@ -55,12 +56,15 @@ impl run::Guest for Component {
     }
 }
 
+impl look::Guest for Component {
+    async fn look(declaration: Vec<u8>) -> locket::schema::Result<Vec<Vec<u8>>> {
+        maker::look(Nixos::here()?, declaration).await
+    }
+}
+
 /// Runs the maker, with what runs beside it.
 async fn running() -> locket::Result<std::convert::Infallible> {
-    let nixos = Nixos {
-        host: setting(HOST)?,
-        period: setting(CONFIRM_TIMEOUT)?,
-    };
+    let nixos = Nixos::here()?;
     let host = nixos.host.clone();
     let making = pin!(maker::run(nixos));
     let (tokens, failures) = (pin!(refreshing(&host)), pin!(failures::publishing()));
@@ -78,6 +82,20 @@ struct Nixos {
     period: ConfirmTimeout,
 }
 
+impl Nixos {
+    /// Returns the maker of the host that the component runs on.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a setting that is not there.
+    fn here() -> locket::Result<Nixos> {
+        Ok(Nixos {
+            host: setting(HOST)?,
+            period: setting(CONFIRM_TIMEOUT)?,
+        })
+    }
+}
+
 /// What is found of a thing of a NixOS host's own.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
@@ -93,6 +111,7 @@ impl Maker for Nixos {
 
     // The database may run on this host, or be what a switch repairs.
     const WAITS: bool = false;
+    const OUTSIDE: bool = false;
 
     type Wanted = Wanted;
     type State = State<Own>;

@@ -3,7 +3,7 @@
 //! its apps.
 //!
 //! It is a [`Maker`] with one place, its own host, and the things that it shares with `nixos`
-//! ([`system::host`]). It plans how the Mac switches from what the Mac runs ([`switch`]). Beside the
+//! ([`system::host`]). It plans how the Mac switches from what the Mac runs (`switch`). Beside the
 //! maker, it keeps the Mac's tokens fresh ([`refreshing`]).
 
 mod switch;
@@ -13,6 +13,7 @@ use std::convert::Infallible;
 use std::pin::pin;
 use std::time::Duration;
 
+use bindings::exports::locket::maker::look;
 use bindings::exports::wasi::cli::run;
 use futures::future::{Either, select};
 use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
@@ -47,6 +48,18 @@ impl run::Guest for Component {
     }
 }
 
+impl look::Guest for Component {
+    async fn look(declaration: Vec<u8>) -> locket::schema::Result<Vec<Vec<u8>>> {
+        maker::look(
+            Darwin {
+                host: setting(HOST)?,
+            },
+            declaration,
+        )
+        .await
+    }
+}
+
 /// Runs the maker, with what runs beside it.
 async fn running() -> locket::Result<Infallible> {
     let host: Name = setting(HOST)?;
@@ -68,6 +81,7 @@ impl Maker for Darwin {
 
     // The database may run on a guest of this Mac, or be what a switch repairs.
     const WAITS: bool = false;
+    const OUTSIDE: bool = false;
 
     type Wanted = Wanted;
     type State = State<Systems>;

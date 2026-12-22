@@ -714,7 +714,7 @@ async fn send(
 #[cfg(test)]
 mod tests {
     use schema::Hostname;
-    use schema::declaration::{Component, Instance, Item};
+    use schema::declaration::{Component, Instance, Item, Secret};
     use schema::test::{CLOUD, GUEST, LAPTOP, SITE, declaration};
     use wasmtime::component::{Component as Compiled, Linker};
 
@@ -762,7 +762,8 @@ mod tests {
     #[test]
     fn a_component_whose_hosts_hostnames_or_items_change_keeps_its_instance() {
         let running = site();
-        let item = Item(BTreeMap::from([(CLOUD, b"sealed".to_vec())]));
+        let sealed = Secret::Sealed(b"sealed".to_vec());
+        let item = Item(BTreeMap::from([(CLOUD, sealed)]));
         let declared = Component {
             hosts: vec![CLOUD, GUEST, LAPTOP],
             hostnames: vec![Hostname::from_static("www.example.org")],
