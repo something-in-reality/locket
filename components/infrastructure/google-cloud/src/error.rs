@@ -38,6 +38,23 @@ pub(crate) enum Error {
         #[source]
         source: url::ParseError,
     },
+    /// A machine's stopped instance did not start, for example because its zone lacks the capacity now.
+    #[error("the machine of `{host}` does not start")]
+    Start {
+        /// The machine's host.
+        host: String,
+        /// Why.
+        #[source]
+        source: Box<Error>,
+    },
+    /// Compute Engine did not list what the project has in a zone or region.
+    #[error("Compute Engine did not list all of `{scope}`: {why}")]
+    Unlisted {
+        /// The zone, the region or the list, as Compute Engine names it.
+        scope: String,
+        /// Its warning.
+        why: String,
+    },
     /// A long-running operation finished with errors.
     #[error("operation failed: {0}")]
     Operation(String),
@@ -106,14 +123,18 @@ pub(crate) enum Error {
 
 impl Transient for Error {
     /// Returns whether the project may answer later: a request that failed transiently, an
-    /// upload whose chunk was stored only in part, or an address or bucket that does not exist
-    /// yet.
+    /// upload whose chunk was stored only in part, a list that lacks a zone or region, or an
+    /// address or bucket that does not exist yet. A machine that does not start, for whatever
+    /// reason, is started again, because its host is off until it does.
     fn is_transient(&self) -> bool {
         match self {
             Error::Infrastructure(error) => error.is_transient(),
             Error::Image { source, .. } => source.is_transient(),
             Error::Open(error) => error.is_transient(),
-            Error::Partial { .. } | Error::Unaddressed { .. } => true,
+            Error::Start { .. }
+            | Error::Unlisted { .. }
+            | Error::Partial { .. }
+            | Error::Unaddressed { .. } => true,
             Error::Key(_)
             | Error::Pem(_)
             | Error::Rsa(_)

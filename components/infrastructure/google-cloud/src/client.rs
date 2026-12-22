@@ -156,7 +156,7 @@ impl Client {
     }
 
     /// Returns the URL of the project's aggregated list of `collection` in Compute Engine's API,
-    /// which lists what it can of a scope that fails.
+    /// which says of each scope that it cannot list that it is missing ([`Page::into_items`]).
     pub(crate) fn aggregated(&self, collection: &str) -> String {
         self.compute(&format!(
             "aggregated/{collection}?returnPartialSuccess=true"
@@ -281,7 +281,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Url`] if `url` is not a URL, and the errors of [`Client::call`].
+    /// Returns [`Error::Url`] if `url` is not a URL, [`Error::Unlisted`] if the list lacks items that the
+    /// project may have, and the errors of [`Client::call`].
     pub(crate) async fn list<I: Items>(&self, url: &str) -> Result<Vec<I::Item>> {
         let mut items = Vec::new();
         let mut token: Option<String> = None;
@@ -294,8 +295,11 @@ impl Client {
                 next.query_pairs_mut().append_pair("pageToken", token);
             }
             let page: Page<I> = self.call(Method::GET, next.as_str(), Bytes::new()).await?;
-            items.extend(page.items.into_items());
-            token = page.next_page_token.filter(|token| !token.is_empty());
+            token = page
+                .next_page_token
+                .clone()
+                .filter(|token| !token.is_empty());
+            items.extend(page.into_items()?);
             if token.is_none() {
                 return Ok(items);
             }

@@ -6,8 +6,10 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use infrastructure::http::{Answer, Means, Reason};
-use serde::de::{self, DeserializeOwned, IgnoredAny};
+use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer};
+
+use crate::error::{Error, Result};
 
 /// A service account's key, in the JSON format Google writes.
 #[derive(Deserialize)]
@@ -104,8 +106,52 @@ pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Page<I> {
     #[serde(default, alias = "workloadIdentityPoolProviders")]
-    pub(crate) items: I,
+    items: I,
     pub(crate) next_page_token: Option<String>,
+    warning: Option<Warning>,
+    /// The scopes that the list lacks.
+    #[serde(default)]
+    unreachables: Vec<String>,
+}
+
+impl<I: Items> Page<I> {
+    /// Returns the items, in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unlisted`] if the page lacks items that the project may have, so that none is
+    /// taken for absent.
+    pub(crate) fn into_items(self) -> Result<Vec<I::Item>> {
+        if let Some(scope) = self.unreachables.into_iter().next() {
+            let why = "it is unreachable".to_owned();
+            return Err(Error::Unlisted { scope, why });
+        }
+        whole("the project", self.warning)?;
+        self.items.into_items()
+    }
+}
+
+/// Compute Engine's warning about a list, or about one scope of an aggregated list.
+#[derive(Debug, Deserialize)]
+struct Warning {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    message: String,
+}
+
+/// The code of the warning that a list or a scope is empty, as most scopes are.
+const EMPTY: &str = "NO_RESULTS_ON_PAGE";
+
+/// Returns an error if `warning`, about the list of `scope`, says anything but that it is empty.
+fn whole(scope: &str, warning: Option<Warning>) -> Result<()> {
+    match warning {
+        Some(Warning { code, message }) if code != EMPTY => Err(Error::Unlisted {
+            scope: scope.to_owned(),
+            why: format!("{code}: {message}"),
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// The items of a page of a list: a list, or the lists of the scopes of an aggregated list.
@@ -114,14 +160,18 @@ pub(crate) trait Items: Default + DeserializeOwned {
     type Item;
 
     /// Returns the items, in order.
-    fn into_items(self) -> Vec<Self::Item>;
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unlisted`] if they lack a scope's.
+    fn into_items(self) -> Result<Vec<Self::Item>>;
 }
 
 impl<T: DeserializeOwned> Items for Vec<T> {
     type Item = T;
 
-    fn into_items(self) -> Vec<T> {
-        self
+    fn into_items(self) -> Result<Vec<T>> {
+        Ok(self)
     }
 }
 
@@ -131,15 +181,23 @@ pub(crate) type Aggregated<T> = BTreeMap<String, Scope<T>>;
 impl<T: DeserializeOwned> Items for Aggregated<T> {
     type Item = T;
 
-    fn into_items(self) -> Vec<T> {
-        self.into_values().flat_map(|scope| scope.0).collect()
+    fn into_items(self) -> Result<Vec<T>> {
+        let mut all = Vec::new();
+        for (name, Scope { items, warning }) in self {
+            whole(&name, warning)?;
+            all.extend(items);
+        }
+        Ok(all)
     }
 }
 
 /// The items of one scope of an aggregated list: the list its object names for the collection,
-/// beside a `warning` where the scope has none.
+/// or a `warning` that says why it lists none.
 #[derive(Debug)]
-pub(crate) struct Scope<T>(Vec<T>);
+pub(crate) struct Scope<T> {
+    items: Vec<T>,
+    warning: Option<Warning>,
+}
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Scope<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Scope<T>, D::Error> {
@@ -154,15 +212,15 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Scope<T> {
             }
 
             fn visit_map<A: de::MapAccess<'de>>(self, mut fields: A) -> Result<Scope<T>, A::Error> {
-                let mut items = Vec::new();
+                let (mut items, mut warning) = (Vec::new(), None);
                 while let Some(field) = fields.next_key::<String>()? {
                     if field == "warning" {
-                        fields.next_value::<IgnoredAny>()?;
+                        warning = fields.next_value()?;
                     } else {
                         items.extend(fields.next_value::<Vec<T>>()?);
                     }
                 }
-                Ok(Scope(items))
+                Ok(Scope { items, warning })
             }
         }
 
@@ -290,4 +348,51 @@ pub(crate) struct Bucket {
     pub(crate) storage_class: String,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use locket::schema::Transient as _;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// Returns the names of the instances that `answer`, a page of their aggregated list, lists.
+    fn listed(answer: Value) -> Result<Vec<String>> {
+        let page: Page<Aggregated<Instance>> = serde_json::from_value(answer).expect("a page");
+        let instances = page.into_items()?;
+        Ok(instances
+            .into_iter()
+            .map(|instance| instance.name)
+            .collect())
+    }
+
+    #[test]
+    fn a_list_that_lacks_a_zone_is_no_answer() {
+        let answer = |code: &str| {
+            json!({
+                "items": {
+                    "zones/europe-west1-b": { "warning": { "code": code, "message": "none" } },
+                    "zones/us-central1-a": {
+                        "instances": [{ "name": "test-forge", "zone": "z", "machineType": "t" }],
+                    },
+                },
+            })
+        };
+        let empty = listed(answer("NO_RESULTS_ON_PAGE"));
+        assert_eq!(empty.expect("every zone"), ["test-forge"]);
+
+        let error = listed(answer("UNREACHABLE")).expect_err("a zone is missing");
+        assert_matches!(&error, Error::Unlisted { scope, .. } if scope == "zones/europe-west1-b");
+        assert!(error.is_transient());
+
+        let without = json!({ "items": {}, "unreachables": ["zones/europe-west1-b"] });
+        assert!(
+            listed(without)
+                .expect_err("a zone is missing")
+                .is_transient()
+        );
+    }
 }

@@ -93,11 +93,12 @@ impl Making<'_> {
                     .await;
                 // A zone may lack the type. The instance then runs with the one it has.
                 let started = self.post(&format!("{instance}/start"), &Value::Null).await;
-                retyped.and(started)
+                starting(host, started).and(retyped)
             }
             Step::Start { host, zone } => {
                 let instance = self.instance(host, zone.as_str());
-                self.post(&format!("{instance}/start"), &Value::Null).await
+                let started = self.post(&format!("{instance}/start"), &Value::Null).await;
+                starting(host, started)
             }
             Step::Resize { host, zone, gib } => {
                 let disk = format!("zones/{zone}/disks/{}/resize", self.locket.machine(host));
@@ -303,6 +304,14 @@ impl Making<'_> {
     }
 }
 
+/// Returns `started`, the result of starting the instance of `host`, with its error as one of starting.
+fn starting(host: &str, started: Result<()>) -> Result<()> {
+    started.map_err(|error| Error::Start {
+        host: host.to_owned(),
+        source: Box::new(error),
+    })
+}
+
 /// An archive that is uploaded as it is written.
 struct Staged {
     upload: Upload,
@@ -336,5 +345,21 @@ impl Staged {
     async fn finish(self) -> Result<()> {
         let rest = self.archive.finish().map_err(Error::Archive)?;
         self.upload.finish(rest).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use locket::schema::Transient as _;
+
+    use super::*;
+
+    #[test]
+    fn a_machine_that_does_not_start_is_started_again() {
+        let failure = "ZONE_RESOURCE_POOL_EXHAUSTED: the zone lacks the resources".to_owned();
+        let error = Error::Operation(failure);
+        assert!(!error.is_transient());
+        let error = starting("forge", Err(error)).expect_err("it does not start");
+        assert!(error.is_transient());
     }
 }
