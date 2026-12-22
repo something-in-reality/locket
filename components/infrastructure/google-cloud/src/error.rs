@@ -94,6 +94,11 @@ pub(crate) enum Error {
     /// A machine's platform is one Compute Engine does not run.
     #[error("platform `{0}` does not run on Compute Engine")]
     Platform(Platform),
+    /// A bucket that no file configures still has objects.
+    #[error(
+        "the bucket still has objects: empty it, or configure it again, and run `locket deploy`"
+    )]
+    Full(#[source] infrastructure::Error),
     /// A writer's key is not a JWK.
     #[error("invalid JWK for a writer's key")]
     Jwk(#[source] serde_json::Error),
@@ -121,6 +126,7 @@ impl Transient for Error {
             | Error::Project { .. }
             | Error::Archive(_)
             | Error::Platform(_)
+            | Error::Full(_)
             | Error::Jwk(_) => false,
         }
     }

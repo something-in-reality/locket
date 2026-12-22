@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aws_lc_rs::digest;
 use bytes::Bytes;
-use http::Method;
+use http::{Method, StatusCode};
 use infrastructure::http::json;
 use locket::schema::declaration;
 use maker::{Change, Found, Things};
@@ -531,9 +531,17 @@ impl Making<'_> {
                     .await
             }
             Step::Delete { bucket } => {
-                client
-                    .remove(self.permit, &format!("{STORAGE}b/{bucket}"))
-                    .await
+                let url = format!("{STORAGE}b/{bucket}");
+                let removed = client.remove(self.permit, &url).await;
+                removed.map_err(|error| match error {
+                    Error::Infrastructure(
+                        full @ infrastructure::Error::Status {
+                            status: StatusCode::CONFLICT,
+                            ..
+                        },
+                    ) => Error::Full(full),
+                    error => error,
+                })
             }
             Step::Admit { bucket, writer } => {
                 let (url, body) = (pool.provider(bucket), body(bucket, writer)?);

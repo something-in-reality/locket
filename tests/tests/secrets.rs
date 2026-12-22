@@ -380,7 +380,10 @@ fn a_bucket_that_exists_keeps_its_objects_retention_soft_delete_versions_and_a_s
         let shown = sim.run(Verb::Deploy { yes: true }).await;
         assert_matches!(shown.exit, Ok(Exit::Failed));
         let refused = thing().await.expect("the bucket's event");
-        assert_matches!(refused.stage, Stage::Refused(..));
+        let Stage::Refused(_, why) = refused.stage else {
+            panic!("{refused:?}");
+        };
+        assert!(why.starts_with("the bucket still has objects: "), "{why}");
         assert_eq!(kept(), before);
         assert_eq!(members(), granted);
     });
