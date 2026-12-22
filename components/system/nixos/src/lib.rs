@@ -249,7 +249,9 @@ mod bindings {
         world: "locket:nixos-component/nixos",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:database/database@2.0.0": ::locket::database,
+            "locket:database/types@3.0.0": ::locket::database::types,
+            "locket:database/read@3.0.0": ::locket::database::read,
+            "locket:database/write@3.0.0": ::locket::database::write,
             "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:kernel/proc@3.0.0": ::locket::proc,

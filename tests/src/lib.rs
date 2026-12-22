@@ -977,13 +977,12 @@ impl Client {
     pub async fn publish(&self, declare: &Declare) -> Result<Offset, database::Error> {
         let body = Bytes::from(declare.body.clone());
         let put = Put {
-            topic: Envelope::TOPIC,
             key: None,
             value: Some(schema::encode(&declare.envelope)),
             body: Some(futures::StreamExt::boxed(futures::stream::iter([Ok(body)]))),
             expected: None,
         };
-        let appended = self.database.append(vec![put]).await?;
+        let appended = self.database.append(&Envelope::TOPIC, vec![put]).await?;
         appended.map_err(|conflict| schema::database::Error::Conflict(conflict).into())
     }
 }

@@ -10,7 +10,7 @@
 //! re-exports.
 //!
 //! [`database`], [`proc`], [`identity`], [`types`] and [`config`] are the wit-bindgen bindings
-//! of `locket:database/database`, `locket:kernel/proc`, `locket:kernel/identity`,
+//! of `locket:database`, `locket:kernel/proc`, `locket:kernel/identity`,
 //! `locket:kernel/types` and `wasi:config/store`. A component's own bindings refer to them with
 //! wit-bindgen's `with` option, so its exports use their types.
 //!
@@ -66,7 +66,8 @@ mod bindings {
             package locket:guest;
 
             world guest {
-                import locket:database/database@2.0.0;
+                import locket:database/read@3.0.0;
+                import locket:database/write@3.0.0;
                 import locket:kernel/proc@3.0.0;
                 import locket:kernel/identity@3.0.0;
                 import locket:kernel/host@3.0.0;
@@ -83,7 +84,7 @@ mod bindings {
     });
 }
 
-pub use bindings::locket::database::database;
+pub use bindings::locket::database;
 pub use bindings::locket::kernel::{host, identity, proc};
 
 /// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`

@@ -36,29 +36,35 @@ fn database(resolve: &Resolve, name: &str) -> Interface {
 }
 
 /// Returns the connections that say what the declaration of 2.0.0 says of `component`: each
-/// import to each component that exports it, and each grant as names.
+/// import to each component that exports it, for every name, or, for an interface of the database,
+/// for the topics that the component's grants let it read or write.
 fn translated(
     declaration: &Declaration,
     component: &Name,
     [read, write]: &[Interface; 2],
 ) -> Connections {
     let own = &declaration.components[component].instance;
+    let topics = |import: &Interface| -> Option<Vec<Names>> {
+        let how = match import {
+            import if import == read => Mode::Read,
+            import if import == write => Mode::Write,
+            _ => return None,
+        };
+        let topics = own.grants.topics.keys();
+        let topics = topics.filter(|topic| own.grants.uses(topic, how));
+        let names = topics.map(|topic| topic.to_string().parse().expect("names"));
+        Some(names.collect())
+    };
     let mut connections = Connections::default();
     for import in &own.world.imports {
+        let names = topics(import).unwrap_or_else(|| vec![Names::ALL]);
         for (target, exporter) in &declaration.components {
             let world = &exporter.instance.world;
             // An interface its exporter also imports is one between its own instances.
             let peers = world.imports.iter().any(|at| at.eq_ignore_version(import));
             if world.exports(import) && (target == component || !peers) {
-                connections = connections.with(import.clone(), target.clone(), [Names::ALL]);
+                connections = connections.with(import.clone(), target.clone(), names.clone());
             }
-        }
-    }
-    for (topic, mode) in &own.grants.topics {
-        let names = || [topic.to_string().parse().expect("names")];
-        connections = connections.with(read.clone(), DATABASE, names());
-        if *mode == Mode::Write {
-            connections = connections.with(write.clone(), DATABASE, names());
         }
     }
     connections
@@ -88,6 +94,9 @@ fn connections_admit_exactly_what_routes_and_grants_did() {
             for (target, interface) in
                 targets.flat_map(|target| interfaces.iter().map(move |at| (target, *at)))
             {
+                if database.contains(interface) {
+                    continue;
+                }
                 let before = declaration.admits(&caller, target, interface);
                 let now = connections.admits(interface, target, None).is_ok();
                 assert_eq!(now, before, "{caller} calls {interface} of {target}");
@@ -96,7 +105,8 @@ fn connections_admit_exactly_what_routes_and_grants_did() {
             }
             for topic in declaration.topics.keys() {
                 for (interface, mode) in database.iter().zip([Mode::Read, Mode::Write]) {
-                    let before = declaration.uses(&placement, topic, mode);
+                    let before = declaration.admits(&caller, &DATABASE, interface)
+                        && declaration.uses(&placement, topic, mode);
                     let name = topic.to_string();
                     let now = connections
                         .admits(interface, &DATABASE, Some(&name))

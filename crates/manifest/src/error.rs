@@ -114,7 +114,7 @@ pub enum Error {
     DefinedTwice(TopicName),
     /// A component's grants or imports are refused: an app is granted `unsafe` or `sockets`,
     /// imports `wasi:http/handler` or one of locket's interfaces other than
-    /// `locket:database/database` and `locket:kernel/identity`, or is granted to write one of
+    /// `locket:database/read`, `locket:database/write` and `locket:kernel/identity`, or is granted to write one of
     /// locket's topics; or a component's world imports `locket:kernel/proc` without the grant
     /// `unsafe`.
     #[error("{}", refused(.component, .grant))]
@@ -355,7 +355,7 @@ pub enum Refusal {
     /// An app's import of `wasi:http/handler`, as WASI's `middleware` world has, which the kernel
     /// links for no component.
     Handler,
-    /// An app's import of one of locket's interfaces other than `locket:database/database` and
+    /// An app's import of one of locket's interfaces other than `locket:database/read`, `locket:database/write` and
     /// `locket:kernel/identity`.
     Import(Interface),
     /// An app's export of one of locket's interfaces, which would receive requests meant for a

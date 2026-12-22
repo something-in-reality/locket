@@ -51,7 +51,8 @@ impl Peers for Handle {
 }
 
 /// The functions of `locket:database/peer` between members. An author's operation is forwarded
-/// to the primary as the function of `locket:database/database` it is ([`Forwarded`]).
+/// to the primary as the function of `locket:database/read` or `locket:database/write` it is
+/// ([`Forwarded`]).
 pub(crate) mod function {
     /// The events after an offset, then each batch appended, to a follower from the primary.
     pub(crate) const FOLLOW: &str = "follow";
@@ -61,8 +62,8 @@ pub(crate) mod function {
     pub(crate) const OFFSET: &str = "offset";
 }
 
-/// An author's operation, forwarded to the primary: the request `R` of `locket:database/database`
-/// and its author. An append's bodies are the message's streams, in the order of the puts that
+/// An author's operation, forwarded to the primary: the request `R` of `locket:database/read` or
+/// `locket:database/write`, and its author. An append's bodies are the message's streams, in the order of the puts that
 /// carry one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Forwarded<R> {
@@ -262,7 +263,6 @@ mod tests {
             time: 1_767_225_600_000,
         };
         let put = Put {
-            topic: topic.clone(),
             key: Some("cloud".to_owned()),
             value: Some(vec![1, 2]),
             body: Some(()),
@@ -300,7 +300,10 @@ mod tests {
                 "append",
                 bytes(&Forwarded {
                     author: author.clone(),
-                    request: Append { batch: vec![put] },
+                    request: Append {
+                        topic: topic.to_string(),
+                        puts: vec![put],
+                    },
                 }),
             ),
             (
@@ -318,7 +321,10 @@ mod tests {
                 "read",
                 bytes(&Forwarded {
                     author,
-                    request: Read { hash },
+                    request: Read {
+                        topic: topic.to_string(),
+                        hash,
+                    },
                 }),
             ),
             ("answer", bytes(&Answer::Ok(()))),
@@ -371,9 +377,9 @@ mod tests {
             follow [020103]
             fetch [0be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad9]
             offset []
-            append [00056e69786f730005636c6f756401106c6f636b65742e7374617475732e76350105636c6f75640102010201010102]
+            append [00056e69786f730005636c6f7564106c6f636b65742e7374617475732e7635010105636c6f75640102010201010102]
             subscribe [01106c6f636b65742e7374617475732e76350105636c6f75640202]
-            read [00056e69786f730005636c6f75640be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad9]
+            read [00056e69786f730005636c6f7564106c6f636b65742e7374617475732e76350be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad9]
             answer [00]
             answer offset [0002]
             delivery item [0000106c6f636b65742e7374617475732e7635020105636c6f756401020102010be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad90400056e69786f730005636c6f756480d0eab6b733]

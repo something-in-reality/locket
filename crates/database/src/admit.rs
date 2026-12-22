@@ -34,16 +34,17 @@ pub enum Invalid {
     Removal,
 }
 
-/// Returns whether `declaration` lets `author` append `batch`.
+/// Returns whether `declaration` lets `author` append `batch` to `topic`.
 ///
 /// # Errors
 ///
 /// Returns [`Refused::Invalid`] for a batch past a limit or a removal with a body ([`Invalid`]); and
-/// [`Refused::Denied`] for a put to a topic the author may not write, or of a key or value the
-/// topic's event type does not let it write.
+/// [`Refused::Denied`] for a topic the author may not write, or a put of a key or value the topic's
+/// event type does not let it write.
 pub(crate) fn append<B>(
     declaration: &Declaration,
     author: &Principal,
+    topic: &TopicName,
     batch: &[Put<B>],
 ) -> Result<()> {
     if batch.is_empty() || batch.len() > BATCH {
@@ -65,15 +66,15 @@ pub(crate) fn append<B>(
         if put.value.is_none() && put.body.is_some() {
             return Err(Refused::Invalid(Invalid::Removal).into());
         }
-        let denied = || Refused::Denied {
+    }
+    let written = (batch.iter()).all(|put| declaration.writes(author, topic, put));
+    if !written || !declaration.grants(author, topic, Mode::Write) {
+        return Err(Refused::Denied {
             author: author.clone(),
-            topic: put.topic.clone(),
+            topic: topic.clone(),
             how: Mode::Write,
-        };
-        if !declaration.grants(author, &put.topic, Mode::Write) || !declaration.writes(author, put)
-        {
-            return Err(denied().into());
         }
+        .into());
     }
     Ok(())
 }
@@ -104,22 +105,21 @@ pub(crate) fn subscribe(
     Ok(())
 }
 
-/// Returns whether `declaration` lets `author` read the body `hash`, which retained events of
-/// `naming` name.
+/// Returns whether `declaration` lets `author` read, as a body of `topic`, the body `hash`, which
+/// retained events of `naming` name.
 ///
 /// # Errors
 ///
-/// Returns [`Refused::Unnamed`] if the author may read none of the topics.
+/// Returns [`Refused::Unnamed`] if the author may not read the topic, or no event of it names the
+/// body.
 pub(crate) fn read(
     declaration: &Declaration,
     author: &Principal,
+    topic: &TopicName,
     hash: &Hash,
     naming: &BTreeSet<TopicName>,
 ) -> Result<()> {
-    let readable = naming
-        .iter()
-        .any(|topic| declaration.grants(author, topic, Mode::Read));
-    if readable {
+    if naming.contains(topic) && declaration.grants(author, topic, Mode::Read) {
         Ok(())
     } else {
         Err(Refused::Unnamed(*hash).into())
@@ -157,7 +157,6 @@ mod tests {
 
     fn note(value: Option<Vec<u8>>, body: Option<()>) -> Put<()> {
         Put {
-            topic: NOTES,
             key: Some("a".into()),
             value,
             body,
@@ -186,19 +185,27 @@ mod tests {
             (vec![large], Invalid::Value),
             (vec![removal], Invalid::Removal),
         ] {
-            let refused = append(&declaration, operator, &batch);
+            let refused = append(&declaration, operator, &NOTES, &batch);
             assert!(
                 matches!(refused, Err(Error::Refused(Refused::Invalid(found))) if found == invalid),
                 "{refused:?}"
             );
         }
-        assert!(append(&declaration, operator, &[valued(), note(None, None)]).is_ok());
+        assert!(
+            append(
+                &declaration,
+                operator,
+                &NOTES,
+                &[valued(), note(None, None)]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn a_reader_may_not_write_and_a_host_writes_only_its_own_status() {
         let declaration = granted();
-        let refused = append(&declaration, &site(), &[note(Some(vec![1]), None)]);
+        let refused = append(&declaration, &site(), &NOTES, &[note(Some(vec![1]), None)]);
         assert!(matches!(
             refused,
             Err(Error::Refused(Refused::Denied {
@@ -215,15 +222,23 @@ mod tests {
         };
         let guest = status(&declaration, &GUEST);
         let put = Put::<()>::set(&guest);
-        assert!(append(&declaration, &kernel(GUEST), std::slice::from_ref(&put)).is_ok());
-        let refused = append(&declaration, &kernel(CLOUD), &[put]);
+        assert!(
+            append(
+                &declaration,
+                &kernel(GUEST),
+                &Status::TOPIC,
+                std::slice::from_ref(&put)
+            )
+            .is_ok()
+        );
+        let refused = append(&declaration, &kernel(CLOUD), &Status::TOPIC, &[put]);
         assert!(
             matches!(refused, Err(Error::Refused(Refused::Denied { topic, .. })) if topic == Status::TOPIC)
         );
     }
 
     #[test]
-    fn a_body_is_read_through_any_topic_that_names_it() {
+    fn a_body_is_read_through_a_topic_that_names_it() {
         let declaration = granted();
         let body = Body {
             hash: Hash::of(b"body"),
@@ -231,11 +246,13 @@ mod tests {
         };
         let other = TopicName::from_static("test.other.v1");
         let unread = BTreeSet::from([other.clone()]);
-        let refused = read(&declaration, &site(), &body.hash, &unread);
-        assert!(
-            matches!(refused, Err(Error::Refused(Refused::Unnamed(hash))) if hash == body.hash)
-        );
-        let named = BTreeSet::from([other, NOTES]);
-        assert!(read(&declaration, &site(), &body.hash, &named).is_ok());
+        let named = BTreeSet::from([other.clone(), NOTES]);
+        for (topic, naming) in [(&NOTES, &unread), (&other, &named)] {
+            let refused = read(&declaration, &site(), topic, &body.hash, naming);
+            assert!(
+                matches!(refused, Err(Error::Refused(Refused::Unnamed(hash))) if hash == body.hash)
+            );
+        }
+        assert!(read(&declaration, &site(), &NOTES, &body.hash, &named).is_ok());
     }
 }

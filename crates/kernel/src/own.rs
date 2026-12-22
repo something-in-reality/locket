@@ -17,7 +17,7 @@ use schema::database::{
 };
 use schema::declaration::{Envelope, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Status, host};
-use schema::{Error, Name, Request, Result, TopicName, native};
+use schema::{Error, Event as _, Name, Request, Result, TopicName, native};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
@@ -72,17 +72,17 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
 }
 
 /// Returns the database as the kernel `inner` reaches it: each operation a request of
-/// `locket:database/database` through the route of its own component, `kernel`, which the kernel
-/// admits as it admits any component's.
+/// `locket:database/read` or `locket:database/write` through the route of its own component,
+/// `kernel`, which the kernel admits as it admits any component's.
 pub(crate) fn database(inner: &Inner) -> Routed {
-    inner.route(&native::KERNEL, &Append::INTERFACE)
+    inner.route(&native::KERNEL, &Subscribe::INTERFACE)
 }
 
 impl Routed {
-    /// Sends `request` through the route and returns the response.
+    /// Sends `request` through the route of its interface and returns the response.
     async fn request<R: Request>(&self, request: Message<R>) -> Result<Message<R::Response>> {
         let request = request.map(|value| schema::encode(&value));
-        let response = self.call(R::FUNCTION, request).await?;
+        let response = self.to(R::INTERFACE).call(R::FUNCTION, request).await?;
         Ok(response.try_map(|value| schema::decode(&value))?)
     }
 }
@@ -105,14 +105,18 @@ impl schema::database::Database for Routed {
 
     async fn append(
         &self,
-        batch: Vec<Put<Self::Contents>>,
+        topic: &TopicName,
+        puts: Vec<Put<Self::Contents>>,
     ) -> Result<std::result::Result<Offset, Conflict>> {
         let mut streams = Vec::new();
-        let batch = (batch.into_iter())
+        let puts = (puts.into_iter())
             .map(|put| put.map_body(|body| streams.push(body)))
             .collect();
         let request = Message {
-            value: Append { batch },
+            value: Append {
+                topic: topic.to_string(),
+                puts,
+            },
             streams,
         };
         Ok(self.request(request).await?.value)
@@ -133,9 +137,12 @@ impl schema::database::Database for Routed {
         Ok(net::unframed(stream(response)?))
     }
 
-    async fn read(&self, hash: &Hash) -> Result<Self::Contents> {
-        let response = self.request(Message::from(Read { hash: *hash })).await?;
-        stream(response)
+    async fn read(&self, topic: &TopicName, hash: &Hash) -> Result<Self::Contents> {
+        let request = Read {
+            topic: topic.to_string(),
+            hash: *hash,
+        };
+        stream(self.request(Message::from(request)).await?)
     }
 
     fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error) {
@@ -242,9 +249,13 @@ async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) -> Result<
     Ok(())
 }
 
-/// Returns the body whose hash is `hash`, read whole from `database`.
+/// Returns the body of a published declaration whose hash is `hash`, read whole from `database`.
 async fn contents(database: &Routed, hash: &Hash) -> Result<Vec<u8>> {
-    let chunks: Vec<Bytes> = database.read(hash).await?.try_collect().await?;
+    let chunks: Vec<Bytes> = database
+        .read(&Envelope::TOPIC, hash)
+        .await?
+        .try_collect()
+        .await?;
     Ok(chunks.concat())
 }
 
@@ -386,7 +397,6 @@ pub(crate) async fn publish_diagnostics(
 mod tests {
     use std::assert_matches;
 
-    use schema::Event as _;
     use schema::test::{CLOUD, LOCKET, declaration, root};
 
     use super::*;
@@ -503,7 +513,8 @@ mod tests {
             line: "a line".to_owned(),
             lost: 0,
         };
-        let appended = routed.append(vec![Put::publish(&line)]).await;
+        let puts = vec![Put::publish(&line)];
+        let appended = routed.append(&Diagnostic::TOPIC, puts).await;
         assert_matches!(appended, Err(Error::Retry(_)));
         let subscribed = routed
             .subscribe(&Envelope::TOPIC, None, Start::Newest)

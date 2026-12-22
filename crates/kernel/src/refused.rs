@@ -169,7 +169,7 @@ pub(crate) fn admit(
 mod tests {
     use std::assert_matches;
 
-    use schema::interface::database::DATABASE;
+    use schema::interface::database::READ;
     use schema::kernel::Ended;
     use schema::native::{DATABASE as DATABASE_COMPONENT, KERNEL};
     use schema::test::{CLOUD, SITE, declaration};
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn the_operator_is_admitted_with_no_declaration() {
         let database = DATABASE_COMPONENT;
-        let admitted = admit(None, &Principal::Operator, &database, &DATABASE);
+        let admitted = admit(None, &Principal::Operator, &database, &READ);
         assert_matches!(admitted, Ok(()));
     }
 
@@ -196,7 +196,7 @@ mod tests {
     fn a_component_is_refused_for_now_until_its_kernel_has_a_declaration() {
         let kernel = on_cloud(KERNEL);
         let database = DATABASE_COMPONENT;
-        let refused = admit(None, &kernel, &database, &DATABASE);
+        let refused = admit(None, &kernel, &database, &READ);
         assert_matches!(&refused, Err(Refused::Undeclared));
         assert!(refused.is_err_and(|refused| refused.is_transient()));
     }
@@ -249,8 +249,8 @@ mod tests {
         let refusals = [
             Refused::Unhandled {
                 component: KERNEL,
-                interface: DATABASE,
-                function: "append".to_owned(),
+                interface: READ,
+                function: "subscribe".to_owned(),
             },
             Refused::Older {
                 serial: 1,
@@ -268,11 +268,8 @@ mod tests {
         let declaration = declaration();
         let kernel = on_cloud(KERNEL);
         let database = DATABASE_COMPONENT;
-        assert_matches!(
-            admit(Some(&declaration), &kernel, &database, &DATABASE),
-            Ok(())
-        );
-        let refused = admit(Some(&declaration), &kernel, &SITE, &DATABASE);
+        assert_matches!(admit(Some(&declaration), &kernel, &database, &READ), Ok(()));
+        let refused = admit(Some(&declaration), &kernel, &SITE, &READ);
         assert_matches!(&refused, Err(Refused::Denied { .. }));
         assert!(refused.is_err_and(|refused| !refused.is_transient()));
     }

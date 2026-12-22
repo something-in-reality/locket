@@ -303,7 +303,7 @@ impl Store {
         Ok(answer)
     }
 
-    /// Appends `batch` by `author` under `epoch` at `time`, at the offsets after the last, if
+    /// Appends `batch` to `topic` by `author` under `epoch` at `time`, at the offsets after the last, if
     /// every put's condition holds and the store keeps every body it names. In a topic `topics`
     /// compacts, each event deletes the older event of its key.
     ///
@@ -317,10 +317,11 @@ impl Store {
         epoch: Epoch,
         author: &Principal,
         time: u64,
+        topic: &TopicName,
         batch: &[Put<Body>],
         topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<Appended> {
-        self.write(|change| change.append(epoch, author, time, batch, topics))
+        self.write(|change| change.append(epoch, author, time, topic, batch, topics))
     }
 
     /// Holds each body of `hashes` for a day from `time`, unless an event names it.
@@ -795,13 +796,14 @@ impl<'a> Change<'a> {
         Ok(())
     }
 
-    /// Appends `batch` by `author` under `epoch` at `time` if every condition holds and the store
+    /// Appends `batch` to `topic` by `author` under `epoch` at `time` if every condition holds and the store
     /// keeps every body.
     fn append(
         &mut self,
         epoch: Epoch,
         author: &Principal,
         time: u64,
+        topic: &TopicName,
         batch: &[Put<Body>],
         topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<Appended> {
@@ -809,7 +811,7 @@ impl<'a> Change<'a> {
             let Some(expected) = put.expected else {
                 continue;
             };
-            let newest = self.store.valued(&put.topic, put.key.as_deref())?;
+            let newest = self.store.valued(topic, put.key.as_deref())?;
             if Expected::of(newest) != expected {
                 let index = u32::try_from(index).expect("a batch has at most 256 puts");
                 return Ok(Err(Conflict { index, newest }));
@@ -832,7 +834,7 @@ impl<'a> Change<'a> {
                 time,
             };
             let offset = self.offset().next();
-            self.put(&put.topic, offset, stored, at + 1 == batch.len(), topics)?;
+            self.put(topic, offset, stored, at + 1 == batch.len(), topics)?;
         }
         Ok(Ok(first))
     }
@@ -1107,12 +1109,12 @@ mod tests {
             Opened { store, directory }
         }
 
-        /// Appends `batch` at `time`, to topics that keep every event.
+        /// Appends `batch` to [`NOTES`] at `time`, where topics keep every event.
         fn append(&self, time: u64, batch: &[Put<Body>]) -> Appended {
             let author = Principal::Operator;
             let topics = BTreeMap::new();
             self.store
-                .append(Epoch(1), &author, time, batch, &topics)
+                .append(Epoch(1), &author, time, &NOTES, batch, &topics)
                 .expect("appended")
         }
 
@@ -1168,7 +1170,6 @@ mod tests {
 
     fn note(key: &str, value: Option<u8>) -> Put<Body> {
         Put {
-            topic: NOTES,
             key: Some(key.to_owned()),
             value: value.map(|value| vec![value]),
             body: None,
@@ -1256,10 +1257,14 @@ mod tests {
         let topics = BTreeMap::from([(NOTES, Retention::Compact)]);
         let author = Principal::Operator;
         let batch = [note("a", Some(1)), note("b", Some(1))];
-        let appended = opened.store.append(Epoch(1), &author, 0, &batch, &topics);
+        let appended = opened
+            .store
+            .append(Epoch(1), &author, 0, &NOTES, &batch, &topics);
         appended.expect("appended").expect("no conflict");
         let batch = [note("a", Some(2)), note("b", None)];
-        let appended = opened.store.append(Epoch(1), &author, 0, &batch, &topics);
+        let appended = opened
+            .store
+            .append(Epoch(1), &author, 0, &NOTES, &batch, &topics);
         appended.expect("appended").expect("no conflict");
         let kept = vec![
             (Some("a".to_owned()), Some(vec![2]), None),
@@ -1281,6 +1286,7 @@ mod tests {
                 Epoch(1),
                 &Principal::Operator,
                 0,
+                &NOTES,
                 std::slice::from_ref(&named),
                 &BTreeMap::new()
             ),
@@ -1358,7 +1364,7 @@ mod tests {
             let batch = [note("a", Some(value))];
             opened
                 .store
-                .append(Epoch(epoch), &author, 0, &batch, &topics)
+                .append(Epoch(epoch), &author, 0, &NOTES, &batch, &topics)
         };
         for (epoch, value) in [(2, 1), (2, 2), (5, 3), (5, 4)] {
             append(epoch, value)

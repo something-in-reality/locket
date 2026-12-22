@@ -83,7 +83,6 @@ fn line(text: &str) -> Diagnostic {
 /// Returns a put of `value` as the newest value of `key` on [`NOTES`].
 fn note(key: &str, value: Option<Vec<u8>>) -> Put<Contents> {
     Put {
-        topic: NOTES,
         key: Some(key.to_owned()),
         value,
         body: None,
@@ -493,7 +492,7 @@ fn a_conflict_names_the_keys_newest_offset() {
         let sim = Sim::new(locket()).await;
         let log = sim.operator().database();
         let put = || note("a", Some(vec![1]));
-        let append = async |put| log.append(vec![put]).await.expect("appended");
+        let append = async |put| log.append(&NOTES, vec![put]).await.expect("appended");
         let read = append(put()).await.expect("no conflict");
         let newer = append(put()).await.expect("no conflict");
         let stale = append(put().expected(Expected::Newest(read))).await;
@@ -512,7 +511,7 @@ fn a_subscription_after_an_offset_begins_with_the_events_after_it() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let log = sim.operator().database();
-        let append = async |put| log.append(vec![put]).await.expect("appended");
+        let append = async |put| log.append(&NOTES, vec![put]).await.expect("appended");
         let first = append(note("a", Some(vec![1]))).await.expect("no conflict");
         let second = append(note("b", Some(vec![2]))).await.expect("no conflict");
         let items = log.subscribe(&NOTES, None, Start::After(first)).await;
@@ -530,14 +529,14 @@ fn a_batch_is_appended_whole_or_not_at_all() {
         let sim = Sim::new(locket()).await;
         let log = sim.operator().database();
         let b = || note("b", Some(vec![1]));
-        let appended = log.append(vec![b()]).await.expect("appended");
+        let appended = log.append(&NOTES, vec![b()]).await.expect("appended");
         appended.expect("no conflict");
         let before = sim.records(&NOTES).await;
         let batch = log
-            .append(vec![
-                note("a", Some(vec![1])),
-                b().expected(Expected::Absent),
-            ])
+            .append(
+                &NOTES,
+                vec![note("a", Some(vec![1])), b().expected(Expected::Absent)],
+            )
             .await;
         assert_matches!(batch, Ok(Err(Conflict { index: 1, .. })));
         assert_eq!(sim.records(&NOTES).await, before);
@@ -583,7 +582,7 @@ fn a_topic_is_read_and_written_only_as_granted() {
             );
             let author = schema::Principal::Component(probe.clone());
             let log = sim.component(&probe).database();
-            match log.append(vec![note("a", Some(vec![1]))]).await {
+            match log.append(&NOTES, vec![note("a", Some(vec![1]))]).await {
                 Ok(_) => assert!(writes, "{name} wrote"),
                 Err(database::Error::Refused(database::Refused::Denied {
                     author: denied,
@@ -617,7 +616,7 @@ fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
         let sim = Sim::new(locket()).await;
         let log = sim.operator().database();
         let (one, two) = (note("a", Some(vec![1])), note("a", Some(vec![2])));
-        let appended = log.append(vec![one, two]).await.expect("appended");
+        let appended = log.append(&NOTES, vec![one, two]).await.expect("appended");
         appended.expect("no conflict");
         let newest = async || {
             let items = Subscription::new(&log, &NOTES, Some("a"), Start::Newest).await;
@@ -627,7 +626,10 @@ fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
             table.get("a").map(|record| record.value)
         };
         assert_eq!(newest().await, Some(Some(2)));
-        let removed = log.append(vec![note("a", None)]).await.expect("appended");
+        let removed = log
+            .append(&NOTES, vec![note("a", None)])
+            .await
+            .expect("appended");
         removed.expect("no conflict");
         assert_eq!(newest().await, None);
         let values: Vec<_> = notes(&sim)
@@ -656,14 +658,14 @@ fn an_event_with_no_key_has_none() {
 fn offsets_are_one_sequence_across_topics() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let other = Put {
-            topic: OTHER,
-            ..note("a", Some(vec![1]))
-        };
         let log = sim.operator().database();
-        let puts = vec![note("a", Some(vec![1])), other, note("a", Some(vec![1]))];
-        let first = log.append(puts).await;
-        let first = first.expect("appended").expect("no conflict");
+        let append = async |topic: &TopicName| {
+            let appended = log.append(topic, vec![note("a", Some(vec![1]))]).await;
+            appended.expect("appended").expect("no conflict")
+        };
+        let first = append(&NOTES).await;
+        append(&OTHER).await;
+        append(&NOTES).await;
         let offsets = async |topic: &TopicName| {
             let records = sim.records(topic).await.into_iter();
             records.map(|record| record.offset).collect::<Vec<_>>()
@@ -685,12 +687,12 @@ fn each_event_is_stamped_with_its_author_and_the_databases_time() {
         let log = sim.component(&writer).database();
         let primary = sim.host(&CLOUD);
         let before = primary.now().as_millis();
-        let appended = log.append(vec![note("a", Some(vec![1]))]).await;
+        let appended = log.append(&NOTES, vec![note("a", Some(vec![1]))]).await;
         appended.expect("appended").expect("no conflict");
         let after = primary.now().as_millis();
         tokio::time::sleep(Duration::from_secs(60)).await;
         let appended = log
-            .append(vec![note("a", Some(vec![1]))])
+            .append(&NOTES, vec![note("a", Some(vec![1]))])
             .await
             .expect("appended");
         appended.expect("no conflict");
@@ -713,7 +715,7 @@ fn a_subscription_yields_the_stored_events_then_a_bookmark_then_each_batch() {
         let sim = Sim::new(locket()).await;
         let log = sim.operator().database();
         let put = || note("a", Some(vec![1]));
-        let appended = log.append(vec![put(), put()]).await;
+        let appended = log.append(&NOTES, vec![put(), put()]).await;
         let appended = appended.expect("appended").expect("no conflict");
         let items = log.subscribe(&NOTES, None, Start::All).await;
         let mut items = items.expect("admitted");
@@ -723,7 +725,7 @@ fn a_subscription_yields_the_stored_events_then_a_bookmark_then_each_batch() {
         };
         let first = [offset().await, offset().await, offset().await];
         assert_eq!(first, [Ok(appended), Ok(appended.next()), Err(true)]);
-        let appended = log.append(vec![put()]).await;
+        let appended = log.append(&NOTES, vec![put()]).await;
         let appended = appended.expect("appended").expect("no conflict");
         assert_eq!([offset().await, offset().await], [Ok(appended), Err(true)]);
     });
@@ -737,7 +739,7 @@ fn a_subscription_yields_a_backlog_of_many_pages_in_order_then_a_bookmark() {
         let mut appended = Vec::new();
         for _ in 0..4 {
             let batch = (0..200).map(|_| note("a", Some(vec![1]))).collect();
-            let first = log.append(batch).await.expect("appended");
+            let first = log.append(&NOTES, batch).await.expect("appended");
             let first = u64::from(first.expect("no conflict"));
             appended.extend((first..first + 200).map(Offset::from));
         }
@@ -771,7 +773,7 @@ fn a_backlog_read_while_its_key_is_rewritten_folds_to_the_value_at_the_first_boo
             .await;
         let log = sim.operator().database();
         let appended = async |batch: Vec<Put<Contents>>| {
-            let appended = log.append(batch).await.expect("appended");
+            let appended = log.append(&NOTES, batch).await.expect("appended");
             appended.expect("no conflict")
         };
         for batch in 0..8 {
@@ -827,7 +829,7 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
                 }
                 let key = ["a", "b", "c"][usize::try_from(append % 3).expect("small")];
                 let value = (append % 4 != 3).then(|| vec![u8::try_from(append).expect("small")]);
-                let appended = log.append(vec![note(key, value)]).await;
+                let appended = log.append(&NOTES, vec![note(key, value)]).await;
                 newest = Some(appended.expect("appended").expect("no conflict"));
                 tokio::time::sleep(BETWEEN).await;
             }
@@ -882,7 +884,7 @@ fn an_append_is_folded_once_the_table_reaches_its_offset() {
         let notes = Subscription::new(&log, &NOTES, None, Start::Newest).await;
         let mut notes = notes.expect("admitted");
         let mut table = Table::<u8>::default();
-        let appended = log.append(vec![note("a", Some(vec![7]))]).await;
+        let appended = log.append(&NOTES, vec![note("a", Some(vec![7]))]).await;
         let appended = appended.expect("appended").expect("no conflict");
         notes.reach(&mut table, appended).await.expect("admitted");
         let folded = table.get("a").map(|record| (record.offset, record.value));
@@ -899,10 +901,10 @@ fn a_period_topic_drops_events_older_than_its_period_and_removes_their_keys() {
             .start()
             .await;
         let log = sim.operator().database();
-        let old = log.append(vec![note("old", Some(vec![1]))]).await;
+        let old = log.append(&NOTES, vec![note("old", Some(vec![1]))]).await;
         old.expect("appended").expect("no conflict");
         tokio::time::sleep(Duration::from_secs(200)).await;
-        let new = log.append(vec![note("new", Some(vec![1]))]).await;
+        let new = log.append(&NOTES, vec![note("new", Some(vec![1]))]).await;
         new.expect("appended").expect("no conflict");
         tokio::time::sleep(Duration::from_secs(220)).await;
         let kept = [
@@ -972,32 +974,32 @@ fn sent(put: &Put<()>) -> Put<Contents> {
     put.clone().map_body(|()| contents(b""))
 }
 
-/// Asserts that the database appends `put` with `author` as its author.
-async fn written(sim: &Sim, author: &Placement, put: Put<()>) {
+/// Asserts that the database appends `put` to `topic` with `author` as its author.
+async fn written(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
     let appended = sim
         .component(author)
         .database()
-        .append(vec![sent(&put)])
+        .append(topic, vec![sent(&put)])
         .await;
     assert_matches!(appended, Ok(Ok(_)), "{author:?} writes `{:?}`", put.key);
 }
 
-/// Asserts that the database refuses `put` from `author`, whose grant lets it write the topic,
+/// Asserts that the database refuses `put` to `topic` from `author`, whose grant lets it write the topic,
 /// because the topic's event type does not let its host write the key, or it has no host.
-async fn denied(sim: &Sim, author: &Placement, put: Put<()>) {
+async fn denied(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
     let principal = schema::Principal::Component(author.clone());
     match sim
         .component(author)
         .database()
-        .append(vec![sent(&put)])
+        .append(topic, vec![sent(&put)])
         .await
     {
         Err(database::Error::Refused(database::Refused::Denied {
             author: denied,
-            topic,
+            topic: named,
             how: Mode::Write,
         })) => {
-            assert_eq!((&denied, topic), (&principal, put.topic));
+            assert_eq!((&denied, &named), (&principal, topic));
         }
         appended => panic!("{principal} wrote `{:?}`: {appended:?}", put.key),
     }
@@ -1010,8 +1012,8 @@ fn a_hosts_component_cannot_write_another_hosts_status() {
         let guest = kernel(GUEST);
         let declaration = sim.declaration();
         let status = |host: &Name| Put::set(&schema::test::status(&declaration, host));
-        denied(&sim, &guest, status(&CLOUD)).await;
-        written(&sim, &guest, status(&GUEST)).await;
+        denied(&sim, &guest, &Status::TOPIC, status(&CLOUD)).await;
+        written(&sim, &guest, &Status::TOPIC, status(&GUEST)).await;
     });
 }
 
@@ -1029,8 +1031,8 @@ fn a_hosts_component_cannot_write_another_hosts_switch() {
                 stage: Stage::Done(Err(SwitchError::Unconfirmed)),
             })
         };
-        denied(&sim, &guest, switch(CLOUD)).await;
-        written(&sim, &guest, switch(GUEST)).await;
+        denied(&sim, &guest, &Switch::TOPIC, switch(CLOUD)).await;
+        written(&sim, &guest, &Switch::TOPIC, switch(GUEST)).await;
     });
 }
 
@@ -1046,8 +1048,8 @@ fn a_builder_of_another_platform_cannot_record_a_build() {
             serial: declaration.serial,
             stage: BuildStage::Done(Err(BuildError::Rejected(String::from("forged")))),
         });
-        denied(&sim, &laptop, build.clone()).await;
-        written(&sim, &guest, build).await;
+        denied(&sim, &laptop, &Build::TOPIC, build.clone()).await;
+        written(&sim, &guest, &Build::TOPIC, build).await;
     });
 }
 
@@ -1060,8 +1062,8 @@ fn a_host_that_is_not_the_orderer_cannot_publish_a_certificate() {
             name: HOSTNAME,
             chain: String::from("-----BEGIN CERTIFICATE-----"),
         });
-        denied(&sim, &guest, certificate.clone()).await;
-        written(&sim, &cloud, certificate).await;
+        denied(&sim, &guest, &Certificate::TOPIC, certificate.clone()).await;
+        written(&sim, &cloud, &Certificate::TOPIC, certificate).await;
     });
 }
 
@@ -1098,7 +1100,7 @@ fn a_component_at_the_operators_site_writes_no_key_of_lockets_topics() {
             name: HOSTNAME,
             chain: String::from("-----BEGIN CERTIFICATE-----"),
         });
-        denied(&sim, &operators_edge(), certificate).await;
+        denied(&sim, &operators_edge(), &Certificate::TOPIC, certificate).await;
     });
 }
 
@@ -1167,6 +1169,7 @@ fn attach(key: &str, body: &[u8]) -> Append {
 /// Returns the probe's request to read the body of `bytes`.
 fn read(bytes: &[u8]) -> Read {
     Read {
+        topic: NOTES.to_string(),
         hash: Hash::of(bytes).0.to_vec(),
     }
 }
@@ -1300,7 +1303,7 @@ fn a_body_appends_however_long_its_transfer_takes_while_its_bytes_keep_flowing()
             body: Some(chunks.boxed()),
             ..note("a", Some(vec![1]))
         };
-        let appended = sim.operator().database().append(vec![put]).await;
+        let appended = sim.operator().database().append(&NOTES, vec![put]).await;
         assert_matches!(appended, Ok(Ok(_)), "a body sent over 90 seconds appends");
     });
 }
@@ -1317,7 +1320,7 @@ fn a_body_is_read_only_through_an_event_its_reader_may_read() {
         assert_matches!(unnamed, Ok(Err(_)));
         let operator = sim.operator().database();
         let read = operator
-            .read(&Hash::of(OLD))
+            .read(&NOTES, &Hash::of(OLD))
             .await
             .expect("the operator reads every topic");
         let bytes: Vec<Bytes> = read.map(|chunk| chunk.expect("whole")).collect().await;

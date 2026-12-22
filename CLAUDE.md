@@ -264,7 +264,7 @@ same style.
 - `unsafe` is the grant of the host, as `sockets` is the grant of the network: a component with it
   runs any program as the kernel's user, root, and reads and writes every file. Only the
   release's system components and `shell` have it; an app has neither. Nor does an app import any
-  of locket's interfaces but `locket:database/database` and `locket:kernel/identity`, export any
+  of locket's interfaces but `locket:database/read`, `locket:database/write` and `locket:kernel/identity`, export any
   of them, or write any of locket's topics. The command sends a request to the one component of
   a host that exports its interface, and to none where several do.
 

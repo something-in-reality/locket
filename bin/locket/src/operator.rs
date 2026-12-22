@@ -28,7 +28,7 @@ use manifest::HostFile;
 use schema::database::{Database as _, Expected, Offset, Topic};
 use schema::declaration::{Component, Declaration, Envelope, Signed};
 use schema::kernel::{Declare, Declared};
-use schema::{Name, Principal, Transient as _};
+use schema::{Event as _, Name, Principal, Transient as _};
 use schema::{Request, native};
 
 use crate::Refusal;
@@ -413,7 +413,7 @@ pub(crate) async fn published(local: &Local) -> std::result::Result<Published, d
         });
     };
     let read = async {
-        let contents = database.read(&body.hash).await?;
+        let contents = database.read(&Envelope::TOPIC, &body.hash).await?;
         let chunks: Vec<Bytes> = contents
             .try_collect()
             .await

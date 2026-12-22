@@ -69,9 +69,9 @@ interface probe {
     /// or the database's error.
     append: async func(topic: string, key: string, value: list<u8>, body: option<body>) -> result<result<u64, error>, error>;
 
-    /// The read of the body `hash` through the crate `locket`'s `Database`, collected to its end
+    /// The read of the body `hash` of `topic` through the crate `locket`'s `Database`, collected to its end
     /// by its `Contents`: its bytes, or how they ended.
-    read: async func(hash: list<u8>) -> result<result<list<u8>, error>, error>;
+    read: async func(topic: string, hash: list<u8>) -> result<result<list<u8>, error>, error>;
 
     /// The table the crate `locket` folds of a `newest` subscription to `locket.certificate.v4`,
     /// through `locket:database`, once its bookmark is at `offset`: each key that binds a value,
@@ -91,7 +91,8 @@ world guest {
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
     import locket:kernel/identity@3.0.0;
-    import locket:database/database@2.0.0;
+    import locket:database/read@3.0.0;
+    import locket:database/write@3.0.0;
 
     export probe;
 }

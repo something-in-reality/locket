@@ -78,7 +78,7 @@ impl Member {
         Ok(followers)
     }
 
-    /// Appends `batch` by `author`: stores its bodies, notifying `stored` as their parts are
+    /// Appends `batch` to `topic` by `author`: stores its bodies, notifying `stored` as their parts are
     /// stored ([`Bodies::stage`]), holds them, and appends its events. Only a batch with a body
     /// reaches the place the declaration keeps bodies in.
     ///
@@ -88,11 +88,12 @@ impl Member {
     pub(crate) async fn append(
         &self,
         author: Principal,
+        topic: &TopicName,
         batch: Vec<Put<Contents>>,
         stored: &watch::Sender<()>,
     ) -> Result<Appended> {
         let declaration = self.declaration()?;
-        admit::append(&declaration, &author, &batch)?;
+        admit::append(&declaration, &author, topic, &batch)?;
         let bodied = batch.iter().any(|put| put.body.is_some());
         let place = (bodied.then(|| self.bodies.place(&declaration, &self.kernel))).transpose()?;
         let mut staged: Vec<Staged> = Vec::new();
@@ -121,7 +122,7 @@ impl Member {
             }
         }
         let topics = &declaration.topics;
-        self.write(|store| store.append(self.epoch, &author, self.now(), &puts, topics))
+        self.write(|store| store.append(self.epoch, &author, self.now(), topic, &puts, topics))
     }
 
     /// Subscribes `author` to `topic`, or its key `key`, from `start`.
@@ -154,16 +155,22 @@ impl Member {
         Ok(Items::new(receiver, task))
     }
 
-    /// Returns the body `hash` to `author`, verified as it is read.
+    /// Returns the body `hash`, which an event of `topic` names, to `author`, verified as it is
+    /// read.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`admit::read`], and [`Refused::Unnamed`] where the store does not
     /// hold the body.
-    pub(crate) async fn read(&self, author: Principal, hash: Hash) -> Result<Contents> {
+    pub(crate) async fn read(
+        &self,
+        author: Principal,
+        topic: &TopicName,
+        hash: Hash,
+    ) -> Result<Contents> {
         let declaration = self.declaration()?;
         let naming = crate::blocking(|| self.store.naming(&hash))?;
-        admit::read(&declaration, &author, &hash, &naming)?;
+        admit::read(&declaration, &author, topic, &hash, &naming)?;
         self.give(hash).await
     }
 

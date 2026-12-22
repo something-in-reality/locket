@@ -46,32 +46,20 @@ const TYPES: requests::Types<'static> = requests::Types {
             "provision",
             "crate::provider::machine::Provision",
         ),
+        ("locket:database/types", "offset", "crate::database::Offset"),
+        ("locket:database/types", "hash", "crate::database::Hash"),
+        ("locket:database/read", "start", "crate::database::Start"),
+        ("locket:database/write", "put", "crate::database::Put<()>"),
         (
-            "locket:database/database",
-            "put",
-            "crate::database::Put<()>",
-        ),
-        (
-            "locket:database/database",
-            "offset",
-            "crate::database::Offset",
-        ),
-        (
-            "locket:database/database",
+            "locket:database/write",
             "conflict",
             "crate::database::Conflict",
         ),
         (
-            "locket:database/database",
-            "start",
-            "crate::database::Start",
-        ),
-        (
-            "locket:database/database",
+            "locket:database/write",
             "expected",
             "crate::database::Expected",
         ),
-        ("locket:database/database", "hash", "crate::database::Hash"),
         ("locket:nix/cache", "store-path", "crate::nix::StorePath"),
     ],
 };

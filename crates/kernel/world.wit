@@ -6,7 +6,8 @@ package locket:kernel-component;
 /// granted `unsafe` the host's programs, and sends each request a component of its host makes
 /// through `locket:kernel/apps` to the app's `wasi:http/handler`.
 world kernel {
-    import locket:database/database@2.0.0;
+    import locket:database/read@3.0.0;
+    import locket:database/write@3.0.0;
     import wasi:http/handler@0.3.2;
 
     export locket:kernel/host@3.0.0;

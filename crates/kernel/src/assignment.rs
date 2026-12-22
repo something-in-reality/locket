@@ -122,7 +122,7 @@ impl Assignment {
 #[cfg(test)]
 mod tests {
     use schema::declaration::{Instance, Source, World};
-    use schema::interface::database::DATABASE;
+    use schema::interface::database::READ;
     use schema::test::{CLOUD, GUEST, SITE, declaration};
 
     use super::*;
@@ -150,7 +150,7 @@ mod tests {
     /// Returns `caller`, which imports [`CALL`] and `locket:database`, on `hosts`.
     fn caller(hosts: &[Name]) -> (Name, Component) {
         let world = World {
-            imports: vec![CALL, DATABASE],
+            imports: vec![CALL, READ],
             exports: Vec::new(),
         };
         (Name::from_static("caller"), component(world, hosts))
@@ -250,9 +250,7 @@ mod tests {
         assert_eq!(names, expected);
         let called = assignment.route(&caller(&[]).0, &CALL).expect("a route");
         assert_eq!((called.target.as_str(), &called.at), ("callee", &At::Here));
-        let stored = assignment
-            .route(&caller(&[]).0, &DATABASE)
-            .expect("a route");
+        let stored = assignment.route(&caller(&[]).0, &READ).expect("a route");
         assert_eq!((&stored.target, &stored.at), (&native::DATABASE, &At::Here));
     }
 

@@ -862,14 +862,14 @@ impl Declaration {
         }
     }
 
-    /// Returns whether `principal` may append `put`, given that it has a grant for the put's
+    /// Returns whether `principal` may append `put` to `topic`, given that it has a grant for the
     /// topic. For one of locket's own topics, a put's value must be the topic's event and its key
     /// the event's key, and a removal has no value; the operator may write any key, a component
     /// on a host only a key that its host may write under the rule of the topic's event
     /// ([`Event::writes`]), and a component at the operator's site none. A put to any other
     /// topic is allowed.
-    pub fn writes<B>(&self, principal: &Principal, put: &Put<B>) -> bool {
-        writes(self, principal, put)
+    pub fn writes<B>(&self, principal: &Principal, topic: &TopicName, put: &Put<B>) -> bool {
+        writes(self, principal, topic, put)
     }
 }
 
@@ -950,13 +950,18 @@ pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `declaration` allows `put` by `principal`. For one of locket's own topics, the
+/// Returns whether `declaration` allows `put` to `topic` by `principal`. For one of locket's own topics, the
 /// topic's [`Own::writes`] decides for the operator and for a component on a host, by its host;
 /// a component at the operator's site has no host, so it writes none of their keys. A put to any
 /// other topic is allowed.
-fn writes<B>(declaration: &Declaration, principal: &Principal, put: &Put<B>) -> bool {
+fn writes<B>(
+    declaration: &Declaration,
+    principal: &Principal,
+    topic: &TopicName,
+    put: &Put<B>,
+) -> bool {
     let mut own = own().into_iter();
-    let Some(own) = own.find(|own| own.topic == put.topic) else {
+    let Some(own) = own.find(|own| own.topic == *topic) else {
         return true;
     };
     let host = match principal {
@@ -1263,7 +1268,7 @@ mod tests {
     #[test]
     fn a_route_binds_an_import_to_its_one_exporter() {
         let mut declaration = declaration();
-        let database = &interface::database::DATABASE;
+        let database = &interface::database::READ;
         let routed = |declaration: &Declaration, component: &Name| -> Option<Name> {
             route(&declaration.components, component, database).cloned()
         };
@@ -1323,7 +1328,7 @@ mod tests {
     #[test]
     fn a_component_is_admitted_by_its_import_at_its_site_to_a_component_that_exports_it() {
         let mut declaration = declaration();
-        let database = &interface::database::DATABASE;
+        let database = &interface::database::READ;
         let at = |site: Name| {
             Principal::Component(Placement {
                 component: SITE,
@@ -1361,7 +1366,7 @@ mod tests {
         };
         assert!(!declaration.admits(&on_cloud(SITE), &DATABASE, peer));
         assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, peer));
-        let database = &interface::database::DATABASE;
+        let database = &interface::database::READ;
         assert!(declaration.admits(&on_cloud(KERNEL), &DATABASE, database));
     }
 
@@ -1467,11 +1472,9 @@ mod tests {
         })
     }
 
-    /// Returns the put of `value` as `key` of `topic`, or the removal of `key` if `value` is
-    /// `None`.
-    fn put(topic: &TopicName, key: Option<&str>, value: Option<Vec<u8>>) -> Put<()> {
+    /// Returns the put of `value` as `key`, or the removal of `key` if `value` is `None`.
+    fn put(key: Option<&str>, value: Option<Vec<u8>>) -> Put<()> {
         Put {
-            topic: topic.clone(),
             key: key.map(str::to_owned),
             value,
             body: None,
@@ -1490,15 +1493,18 @@ mod tests {
         };
         for host in [CLOUD, GUEST, LAPTOP] {
             for key in [CLOUD, GUEST, LAPTOP] {
-                let puts: [Put<()>; 4] = [
-                    Put::set(&crate::test::status(&declaration, &key)),
-                    Put::delete::<Status>(&key),
-                    Put::set(&switch(&key)),
-                    Put::delete::<Switch>(&key),
+                let puts: [(TopicName, Put<()>); 4] = [
+                    (
+                        Status::TOPIC,
+                        Put::set(&crate::test::status(&declaration, &key)),
+                    ),
+                    (Status::TOPIC, Put::delete::<Status>(&key)),
+                    (Switch::TOPIC, Put::set(&switch(&key))),
+                    (Switch::TOPIC, Put::delete::<Switch>(&key)),
                 ];
-                for put in puts {
-                    let writes = declaration.writes(&kernel(&host), &put);
-                    assert_eq!(writes, host == key, "{host}: `{key}` of `{}`", put.topic);
+                for (topic, put) in &puts {
+                    let writes = declaration.writes(&kernel(&host), topic, put);
+                    assert_eq!(writes, host == key, "{host}: `{key}` of `{topic}`");
                 }
             }
         }
@@ -1529,7 +1535,7 @@ mod tests {
                 serial: declaration.serial,
                 stage: nix::BuildStage::Building,
             };
-            declaration.writes(&kernel(host), &Put::<()>::set(&build))
+            declaration.writes(&kernel(host), &Build::TOPIC, &Put::<()>::set(&build))
         };
         for (host, key, written) in [
             (GUEST, &linux, true),
@@ -1562,11 +1568,11 @@ mod tests {
             (Diagnostic::TOPIC, ""),
         ] {
             assert!(
-                !declaration.writes(&kernel(&CLOUD), &put(&topic, Some(key), None)),
+                !declaration.writes(&kernel(&CLOUD), &topic, &put(Some(key), None)),
                 "`{key}` of `{topic}`"
             );
         }
-        assert!(declaration.writes(&kernel(&CLOUD), &put(&Diagnostic::TOPIC, None, None)));
+        assert!(declaration.writes(&kernel(&CLOUD), &Diagnostic::TOPIC, &put(None, None)));
     }
 
     #[test]
@@ -1579,24 +1585,26 @@ mod tests {
             lost: 0,
         });
         for principal in [kernel(&GUEST), Principal::Operator] {
-            let honest = put(&Status::TOPIC, Some("guest"), Some(guest.clone()));
-            assert!(declaration.writes(&principal, &honest), "{principal}");
-            for refused in [
-                put(&Status::TOPIC, Some("cloud"), Some(guest.clone())),
-                put(&Status::TOPIC, Some("guest"), Some(vec![0xff])),
-                put(&Status::TOPIC, Some("guest"), Some(line.clone())),
-                put(&Diagnostic::TOPIC, Some("guest"), Some(line.clone())),
+            let honest = put(Some("guest"), Some(guest.clone()));
+            assert!(
+                declaration.writes(&principal, &Status::TOPIC, &honest),
+                "{principal}"
+            );
+            for (topic, refused) in [
+                (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
+                (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
+                (Status::TOPIC, put(Some("guest"), Some(line.clone()))),
+                (Diagnostic::TOPIC, put(Some("guest"), Some(line.clone()))),
             ] {
                 assert!(
-                    !declaration.writes(&principal, &refused),
-                    "{principal}: `{:?}` of `{}`",
+                    !declaration.writes(&principal, &topic, &refused),
+                    "{principal}: `{:?}` of `{topic}`",
                     refused.key,
-                    refused.topic
                 );
             }
         }
-        let published = put(&Diagnostic::TOPIC, None, Some(line));
-        assert!(declaration.writes(&kernel(&GUEST), &published));
+        let published = put(None, Some(line));
+        assert!(declaration.writes(&kernel(&GUEST), &Diagnostic::TOPIC, &published));
     }
 
     #[test]
@@ -1604,10 +1612,10 @@ mod tests {
         let declaration = crate::test::declaration();
         let notes = TopicName::from_static("site.notes.v1");
         for (topic, key) in [(Status::TOPIC, "guest"), (Build::TOPIC, "anything")] {
-            assert!(declaration.writes(&Principal::Operator, &put(&topic, Some(key), None)));
+            assert!(declaration.writes(&Principal::Operator, &topic, &put(Some(key), None)));
         }
-        let note = put(&notes, Some("cloud"), Some(vec![1]));
-        assert!(declaration.writes(&kernel(&GUEST), &note));
+        let note = put(Some("cloud"), Some(vec![1]));
+        assert!(declaration.writes(&kernel(&GUEST), &notes, &note));
     }
 
     #[test]
@@ -1615,10 +1623,13 @@ mod tests {
         let declaration = crate::test::declaration();
         let Signed { envelope, .. } =
             Envelope::seal(&declaration, &crate::test::root(0).child(&LOCKET));
-        let published = put(&Envelope::TOPIC, None, Some(crate::encode(&envelope)));
-        assert!(declaration.writes(&Principal::Operator, &published));
+        let (topic, published) = (Envelope::TOPIC, put(None, Some(crate::encode(&envelope))));
+        assert!(declaration.writes(&Principal::Operator, &topic, &published));
         for host in [CLOUD, GUEST, LAPTOP] {
-            assert!(!declaration.writes(&kernel(&host), &published), "{host}");
+            assert!(
+                !declaration.writes(&kernel(&host), &topic, &published),
+                "{host}"
+            );
         }
     }
 
@@ -1630,20 +1641,19 @@ mod tests {
             site: Site::Operator,
         });
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
-        for put in [
-            put(&Status::TOPIC, Some("guest"), Some(guest)),
-            put(&Diagnostic::TOPIC, None, None),
-            put(&Envelope::TOPIC, None, None),
+        for (topic, put) in [
+            (Status::TOPIC, put(Some("guest"), Some(guest))),
+            (Diagnostic::TOPIC, put(None, None)),
+            (Envelope::TOPIC, put(None, None)),
         ] {
-            assert!(!declaration.writes(&operators, &put), "`{}`", put.topic);
+            assert!(!declaration.writes(&operators, &topic, &put), "`{topic}`");
             assert!(
-                declaration.writes(&Principal::Operator, &put),
-                "`{}`",
-                put.topic
+                declaration.writes(&Principal::Operator, &topic, &put),
+                "`{topic}`"
             );
         }
         let notes = TopicName::from_static("site.notes.v1");
-        assert!(declaration.writes(&operators, &put(&notes, Some("a"), Some(vec![1]))));
+        assert!(declaration.writes(&operators, &notes, &put(Some("a"), Some(vec![1]))));
     }
 
     #[test]

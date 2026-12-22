@@ -13,7 +13,7 @@ use schema::{ParseError, Placement, Principal, Site, TopicName};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamWriter};
 
 use crate::bindings::{wit_future, wit_stream};
-use crate::database as wit;
+use crate::database::{read, types, write};
 use crate::{Error, Result};
 
 /// The topic of `E`, accessed by the component through `locket:database`.
@@ -43,30 +43,30 @@ impl schema::database::Database for Database {
     type Items = Items;
     type Contents = Contents;
 
-    /// Appends `batch` through `locket:database`.
+    /// Appends `puts` to `topic` through `locket:database`.
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the component has no grant to write a put's topic,
-    /// may not write a put's key, or a put exceeds the database's limits. Returns
+    /// Returns [`schema::Error::Reject`] if the component has no grant to write the topic, may
+    /// not write a put's key, or a put exceeds the database's limits. Returns
     /// [`schema::Error::Retry`] if the primary did not answer, in which case the batch may still
     /// have been appended, or if it refused the batch by an older declaration than the one stored
     /// on the component's host.
     async fn append(
         &self,
-        batch: Vec<Put<Contents>>,
+        topic: &TopicName,
+        puts: Vec<Put<Contents>>,
     ) -> schema::Result<std::result::Result<Offset, Conflict>> {
-        let batch = batch.into_iter().map(|put| wit::Put {
-            topic: put.topic.to_string(),
+        let puts = puts.into_iter().map(|put| write::Put {
             key: put.key,
             value: put.value,
             body: put.body.map(Contents::into_parts),
             expected: put.expected.map(|expected| match expected {
-                Expected::Absent => wit::Expected::Absent,
-                Expected::Newest(offset) => wit::Expected::Newest(offset.into()),
+                Expected::Absent => write::Expected::Absent,
+                Expected::Newest(offset) => write::Expected::Newest(offset.into()),
             }),
         });
-        let appended = wit::append(batch.collect()).await?;
+        let appended = write::append(topic.to_string(), puts.collect()).await?;
         Ok(appended.map(Offset::from).map_err(|conflict| Conflict {
             index: conflict.index,
             newest: conflict.newest.map(Offset::from),
@@ -86,15 +86,15 @@ impl schema::database::Database for Database {
         start: Start,
     ) -> schema::Result<Items> {
         let start = match start {
-            Start::All => wit::Start::All,
-            Start::Newest => wit::Start::Newest,
-            Start::After(offset) => wit::Start::After(offset.into()),
+            Start::All => read::Start::All,
+            Start::Newest => read::Start::Newest,
+            Start::After(offset) => read::Start::After(offset.into()),
         };
         let key = key.map(str::to_owned);
-        let (items, end) = wit::subscribe(topic.to_string(), key, start).await?;
+        let (items, end) = read::subscribe(topic.to_string(), key, start).await?;
         Ok(Items {
             topic: topic.clone(),
-            read: Some(read(items)),
+            read: Some(next(items)),
             end: Some(Box::pin(end.into_future())),
         })
     }
@@ -103,9 +103,10 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if no event the component may read names the body.
-    async fn read(&self, hash: &Hash) -> schema::Result<Contents> {
-        let (stream, end) = wit::read(hash.0.to_vec()).await?;
+    /// Returns [`schema::Error::Reject`] if the component has no grant to read the topic, or no
+    /// event of it names the body.
+    async fn read(&self, topic: &TopicName, hash: &Hash) -> schema::Result<Contents> {
+        let (stream, end) = read::read(topic.to_string(), hash.0.to_vec()).await?;
         Ok(Contents { stream, end })
     }
 
@@ -218,10 +219,10 @@ pub struct Items {
 
 /// The read of a stream's next item, which returns the stream and the item, or `None` at the end
 /// of the stream.
-type Read = Pin<Box<dyn Future<Output = (StreamReader<wit::Item>, Option<wit::Item>)> + Send>>;
+type Read = Pin<Box<dyn Future<Output = (StreamReader<read::Item>, Option<read::Item>)> + Send>>;
 
 /// Returns the read of the next item of `items`.
-fn read(mut items: StreamReader<wit::Item>) -> Read {
+fn next(mut items: StreamReader<read::Item>) -> Read {
     Box::pin(async move {
         let item = items.next().await;
         (items, item)
@@ -245,7 +246,7 @@ impl Stream for Items {
             let (items, item) = ready!(reading.as_mut().poll(cx));
             this.read = None;
             if let Some(item) = item {
-                this.read = Some(read(items));
+                this.read = Some(next(items));
                 return Poll::Ready(Some(item_of(&this.topic, item)));
             }
         }
@@ -267,20 +268,20 @@ impl Stream for Items {
 /// Returns [`schema::Error::Reject`] for an event whose author is not a valid component and site
 /// name, whose body's hash is not 32 bytes, or whose time is before the Unix epoch or out of
 /// range.
-fn item_of(topic: &TopicName, item: wit::Item) -> schema::Result<Item> {
+fn item_of(topic: &TopicName, item: read::Item) -> schema::Result<Item> {
     let event = match item {
-        wit::Item::Bookmark(offset) => return Ok(Item::Bookmark(offset.into())),
-        wit::Item::Event(event) => event,
+        read::Item::Bookmark(offset) => return Ok(Item::Bookmark(offset.into())),
+        read::Item::Event(event) => event,
     };
     let author = match event.author {
-        wit::Principal::Component(placement) => Principal::Component(Placement {
+        types::Principal::Component(placement) => Principal::Component(Placement {
             component: placement.component.parse()?,
             site: match placement.site {
-                wit::Site::Host(host) => Site::Host(host.parse()?),
-                wit::Site::Operator => Site::Operator,
+                types::Site::Host(host) => Site::Host(host.parse()?),
+                types::Site::Operator => Site::Operator,
             },
         }),
-        wit::Principal::Operator => Principal::Operator,
+        types::Principal::Operator => Principal::Operator,
     };
     let body = match event.body {
         Some(body) => Some(Body {
@@ -317,12 +318,12 @@ mod tests {
     use super::*;
 
     /// Returns an event by `author` at `seconds`, as yielded by `locket:database`.
-    fn event(author: wit::Principal, seconds: i64, hash: Vec<u8>) -> wit::Item {
-        wit::Item::Event(wit::Event {
+    fn event(author: types::Principal, seconds: i64, hash: Vec<u8>) -> read::Item {
+        read::Item::Event(types::Event {
             offset: 3,
             key: None,
             value: None,
-            body: Some(wit::Body { hash, size: 1 }),
+            body: Some(types::Body { hash, size: 1 }),
             author,
             time: Instant {
                 seconds,
@@ -336,7 +337,7 @@ mod tests {
         let hash = Hash::of(b"a");
         let read = item_of(
             &Status::TOPIC,
-            event(wit::Principal::Operator, 2, hash.0.to_vec()),
+            event(types::Principal::Operator, 2, hash.0.to_vec()),
         );
         let read = read.expect("an event");
         let Item::Event(record) = read else {
@@ -351,21 +352,24 @@ mod tests {
 
     #[test]
     fn an_event_whose_author_body_or_time_does_not_parse_is_refused() {
-        let unnamed = wit::Principal::Component(wit::Placement {
+        let unnamed = types::Principal::Component(types::Placement {
             component: "Not a name".to_owned(),
-            site: wit::Site::Host("cloud".to_owned()),
+            site: types::Site::Host("cloud".to_owned()),
         });
         let hash = || Hash::of(b"a").0.to_vec();
         let refused = [
             item_of(&Status::TOPIC, event(unnamed, 2, hash())),
             item_of(
                 &Status::TOPIC,
-                event(wit::Principal::Operator, 2, vec![0; 31]),
+                event(types::Principal::Operator, 2, vec![0; 31]),
             ),
-            item_of(&Status::TOPIC, event(wit::Principal::Operator, -1, hash())),
             item_of(
                 &Status::TOPIC,
-                event(wit::Principal::Operator, i64::MAX, hash()),
+                event(types::Principal::Operator, -1, hash()),
+            ),
+            item_of(
+                &Status::TOPIC,
+                event(types::Principal::Operator, i64::MAX, hash()),
             ),
         ];
         for read in refused {

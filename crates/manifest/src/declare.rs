@@ -768,7 +768,11 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
 
 /// The interfaces of locket that an app may import, besides those the kernel serves under a
 /// grant: the database, and the identity of its caller.
-const OPEN: [Interface; 2] = [interface::database::DATABASE, interface::kernel::IDENTITY];
+const OPEN: [Interface; 3] = [
+    interface::database::READ,
+    interface::database::WRITE,
+    interface::kernel::IDENTITY,
+];
 
 /// Returns what the files refuse the app that `definition` defines: the grants `unsafe` and
 /// `sockets`, which no app has; an import of `wasi:http/handler`, which the kernel links for no
@@ -1225,7 +1229,11 @@ mod tests {
         }
         let mut fixture = Fixture::new();
         let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        let open = [interface::database::DATABASE, interface::kernel::IDENTITY];
+        let open = [
+            interface::database::READ,
+            interface::database::WRITE,
+            interface::kernel::IDENTITY,
+        ];
         (flake.definition.world.imports).extend(open);
         assert_matches!(fixture.declare(), Ok(_));
     }

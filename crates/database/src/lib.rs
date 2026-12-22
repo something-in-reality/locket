@@ -373,11 +373,14 @@ mod tests {
             lost: 0,
         });
         let appended = client
-            .append(vec![put.body(body())])
+            .append(&Diagnostic::TOPIC, vec![put.body(body())])
             .await
             .expect("appended");
         let bodied = appended.expect("no conflict");
-        let read = client.read(&Hash::of(b"body")).await.expect("named");
+        let read = client
+            .read(&Diagnostic::TOPIC, &Hash::of(b"body"))
+            .await
+            .expect("named");
         let read: Vec<Bytes> = read.map(|chunk| chunk.expect("whole")).collect().await;
         assert_eq!(read.concat(), b"body");
         let mut items = client
@@ -408,7 +411,8 @@ mod tests {
         chunks.unbounded_send(first).expect("the body is read");
         let put = Put::publish(&line("with a body")).body(body.boxed());
         let client = database.client(Principal::Operator);
-        let appending = tokio::spawn(async move { client.append(vec![put]).await });
+        let appending =
+            tokio::spawn(async move { client.append(&Diagnostic::TOPIC, vec![put]).await });
         tokio::time::sleep(Duration::from_secs(1)).await;
         let mut demoted = declaration();
         demoted.serial += 1;
@@ -440,7 +444,8 @@ mod tests {
             .declare(signed(&declaration()))
             .expect("the declaration applies");
         let client = database.client(Principal::Operator);
-        let append = |text: &str| client.append(vec![Put::publish(&line(text))]);
+        let topic = Diagnostic::TOPIC;
+        let append = |text: &str| client.append(&topic, vec![Put::publish(&line(text))]);
         let before = append("before").await.expect("appended");
         let member = database.shared.member().expect("the primary");
         member.store.poisoned.store(true, SeqCst);
@@ -478,7 +483,7 @@ mod tests {
                 version: version.to_owned(),
                 ..schema::test::status(&declaration(), &LAPTOP)
             };
-            let appended = client.append(vec![Put::set(&status)]).await;
+            let appended = client.append(&Status::TOPIC, vec![Put::set(&status)]).await;
             appended.expect("appended").expect("no conflict")
         };
         append("1").await;
@@ -542,7 +547,9 @@ mod tests {
         }
         let append = async |text: &str| {
             let client = primary.client(Principal::Operator);
-            let appended = client.append(vec![Put::publish(&line(text))]).await;
+            let appended = client
+                .append(&Diagnostic::TOPIC, vec![Put::publish(&line(text))])
+                .await;
             appended.expect("appended").expect("no conflict")
         };
         let before = append("before the move").await;
@@ -618,10 +625,12 @@ mod tests {
             .expect("the declaration applies");
         let client = database.client(Principal::Operator);
         let put = || Put::publish(&line("a line"));
-        let appended = client.append(vec![put()]).await;
+        let appended = client.append(&Diagnostic::TOPIC, vec![put()]).await;
         assert!(matches!(appended, Ok(Ok(_))), "{appended:?}");
         let body = futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
-        let appended = client.append(vec![put().body(body)]).await;
+        let appended = client
+            .append(&Diagnostic::TOPIC, vec![put().body(body)])
+            .await;
         assert!(
             matches!(&appended, Err(error @ Error::Store(_)) if !schema::Transient::is_transient(error)),
             "{appended:?}"
@@ -764,7 +773,10 @@ mod tests {
         let body = futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
         let put = Put::publish(&line("with a body")).body(body);
         let client = primary.client(Principal::Operator);
-        let appended = client.append(vec![put]).await.expect("appended");
+        let appended = client
+            .append(&Diagnostic::TOPIC, vec![put])
+            .await
+            .expect("appended");
         appended.expect("no conflict");
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(filling.full.load(SeqCst), 0, "the disk refused two writes");

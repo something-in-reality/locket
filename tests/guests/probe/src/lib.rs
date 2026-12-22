@@ -233,9 +233,7 @@ impl Guest for Probe {
         use ::locket::schema::database::{Database as _, Put};
         use ::locket::{Contents, Database};
 
-        let topic = topic
-            .parse()
-            .map_err(|error| Error::Reject(format!("{error}")))?;
+        let topic = topic.parse()?;
         let (contents, write) = match body {
             Some(Body { bytes, finished }) => {
                 let (contents, mut writer) = Contents::writer();
@@ -249,7 +247,6 @@ impl Guest for Probe {
             None => (None, None),
         };
         let put = Put {
-            topic,
             key: Some(key),
             value: Some(value),
             body: contents,
@@ -260,18 +257,19 @@ impl Guest for Probe {
                 write.await;
             }
         };
-        let (appended, ()) = futures::join!(Database.append(vec![put]), write);
+        let (appended, ()) = futures::join!(Database.append(&topic, vec![put]), write);
         let conflicted = |_| Error::Reject("an unconditional append conflicted".to_owned());
         Ok(appended.and_then(|appended| appended.map(u64::from).map_err(conflicted)))
     }
 
-    async fn read(hash: Vec<u8>) -> Result<Result<Vec<u8>, Error>, Error> {
+    async fn read(topic: String, hash: Vec<u8>) -> Result<Result<Vec<u8>, Error>, Error> {
         use ::locket::Database;
         use ::locket::schema::database::{Database as _, Hash};
 
+        let topic = topic.parse()?;
         let hash = <[u8; 32]>::try_from(hash)
             .map_err(|_| Error::Reject("a hash is 32 bytes".to_owned()))?;
-        let read = async { Database.read(&Hash(hash)).await?.collect().await };
+        let read = async { Database.read(&topic, &Hash(hash)).await?.collect().await };
         Ok(read.await.map_err(Error::from))
     }
 

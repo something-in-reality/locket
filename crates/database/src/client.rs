@@ -120,10 +120,15 @@ impl schema::database::Database for Client {
 
     async fn append(
         &self,
+        topic: &TopicName,
         batch: Vec<Put<Contents>>,
     ) -> Result<std::result::Result<Offset, Conflict>> {
-        let (shared, author, serial) =
-            (Arc::clone(&self.shared), self.author.clone(), self.serial());
+        let (shared, author, serial, topic) = (
+            Arc::clone(&self.shared),
+            self.author.clone(),
+            self.serial(),
+            topic.clone(),
+        );
         let (progress, progressed) = watch::channel(());
         let batch = (batch.into_iter())
             .map(|put| put.map_body(|contents| flowing(contents, progress.clone())))
@@ -131,8 +136,10 @@ impl schema::database::Database for Client {
         let appended: BoxFuture<'static, _> = Box::pin(async move {
             let appended = async {
                 match local(&shared).await {
-                    Some(member) => member.append(author, batch, &progress).await,
-                    None => forward_append(&shared, &author, batch, serial, &progress).await,
+                    Some(member) => member.append(author, &topic, batch, &progress).await,
+                    None => {
+                        forward_append(&shared, &author, &topic, batch, serial, &progress).await
+                    }
                 }
             };
             tokio::select! {
@@ -159,18 +166,19 @@ impl schema::database::Database for Client {
         subscribed.await
     }
 
-    async fn read(&self, hash: &Hash) -> Result<Contents> {
-        let (shared, author, serial, hash) = (
+    async fn read(&self, topic: &TopicName, hash: &Hash) -> Result<Contents> {
+        let (shared, author, serial, topic, hash) = (
             Arc::clone(&self.shared),
             self.author.clone(),
             self.serial(),
+            topic.clone(),
             *hash,
         );
         let read: BoxFuture<'static, _> = Box::pin(async move {
             let read = async {
                 match local(&shared).await {
-                    Some(member) => member.read(author, hash).await,
-                    None => forward_read(&shared, &author, hash, serial).await,
+                    Some(member) => member.read(author, &topic, hash).await,
+                    None => forward_read(&shared, &author, &topic, hash, serial).await,
                 }
             };
             tokio::time::timeout(FORWARDED, read)
@@ -239,13 +247,14 @@ fn primary(shared: &Shared) -> Result<Name> {
     Ok(declaration.database.clone())
 }
 
-/// Forwards `batch` by `author` to the primary, notifying `stored` as it reports each part of
+/// Forwards the append of `batch` to `topic` by `author` to the primary, notifying `stored` as it reports each part of
 /// the bodies stored, and returns its answer, as the instance holding the declaration of `serial`
 /// returns it. A failure to reach the primary is not tried again: the batch may have been
 /// appended.
 async fn forward_append(
     shared: &Shared,
     author: &Principal,
+    topic: &TopicName,
     batch: Vec<Put<Contents>>,
     serial: Option<u64>,
     stored: &watch::Sender<()>,
@@ -253,7 +262,7 @@ async fn forward_append(
     let declaration = shared
         .declaration()
         .ok_or_else(|| Error::unavailable(Unanswered::Undeclared))?;
-    crate::admit::append(&declaration, author, &batch)?;
+    crate::admit::append(&declaration, author, topic, &batch)?;
     let primary = declaration.database.clone();
     let mut streams = Vec::new();
     let puts = batch
@@ -266,7 +275,10 @@ async fn forward_append(
         .collect();
     let append = Forwarded {
         author: author.clone(),
-        request: Append { batch: puts },
+        request: Append {
+            topic: topic.to_string(),
+            puts,
+        },
     };
     let response = shared
         .kernel
@@ -288,11 +300,12 @@ async fn forward_append(
     Err(Error::unavailable(Unanswered::Unfinished))
 }
 
-/// Forwards the read of the body `hash` by `author` to the primary, again after each of [`WAITS`]
+/// Forwards the read of the body `hash` of `topic` by `author` to the primary, again after each of [`WAITS`]
 /// until it answers, and returns the body, verified again as it is read here.
 async fn forward_read(
     shared: &Shared,
     author: &Principal,
+    topic: &TopicName,
     hash: Hash,
     serial: Option<u64>,
 ) -> Result<Contents> {
@@ -300,7 +313,10 @@ async fn forward_read(
         let primary = primary(shared)?;
         let read = Forwarded {
             author: author.clone(),
-            request: Read { hash },
+            request: Read {
+                topic: topic.to_string(),
+                hash,
+            },
         };
         let response = shared
             .kernel

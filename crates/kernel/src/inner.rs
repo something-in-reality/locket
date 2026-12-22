@@ -857,6 +857,14 @@ pub(crate) struct Routed {
 }
 
 impl Routed {
+    /// Returns the target of the import `interface` of the same component.
+    pub(crate) fn to(&self, interface: Interface) -> Routed {
+        Routed {
+            interface,
+            ..self.clone()
+        }
+    }
+
     /// Sends `message`, a request to `function`, to the target of the route, and returns the
     /// response.
     ///
@@ -945,7 +953,7 @@ mod tests {
         assert_matches!(absent, Err(Refused::Absent(target)) if target == SITE);
         let database = native::DATABASE;
         let unregistered = (kernel.inner)
-            .jobs(&database, &schema::interface::database::DATABASE)
+            .jobs(&database, &schema::interface::database::READ)
             .map(drop);
         assert_matches!(
             unregistered,

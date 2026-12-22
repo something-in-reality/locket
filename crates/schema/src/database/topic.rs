@@ -119,7 +119,7 @@ impl<E: Event, D: Database> Topic<E, D> {
         E::Key: fmt::Display,
     {
         let put = Put::set(event).expected(expected);
-        self.database.append(vec![put]).await
+        self.database.append(&E::TOPIC, vec![put]).await
     }
 
     /// Publishes `event` on a topic whose events have no key, and returns its offset.
@@ -151,10 +151,10 @@ impl<E: Event, D: Database> Topic<E, D> {
     ///
     /// # Errors
     ///
-    /// Returns the database's error if it refuses the read: where no event the author may read
-    /// names the body.
+    /// Returns the database's error if it refuses the read: where no event of the topic names the
+    /// body.
     pub async fn read(&self, body: &Body) -> Result<D::Contents, D::Error> {
-        self.database.read(&body.hash).await
+        self.database.read(&E::TOPIC, &body.hash).await
     }
 
     /// Subscribes to the topic from `start`, and returns once the database admits the
@@ -186,7 +186,7 @@ impl<E: Event, D: Database> Topic<E, D> {
 
     /// Appends `put`, which has no condition, and returns its offset.
     async fn put(&self, put: Put<D::Contents>) -> Result<Offset, D::Error> {
-        let appended = self.database.append(vec![put]).await?;
+        let appended = self.database.append(&E::TOPIC, vec![put]).await?;
         appended.map_err(|conflict| Error::Conflict(conflict).into())
     }
 
@@ -449,16 +449,20 @@ mod tests {
         type Items = BoxStream<'static, Result<Item, Error>>;
         type Contents = ();
 
-        async fn append(&self, batch: Vec<Put<()>>) -> Result<Result<Offset, Conflict>, Error> {
+        async fn append(
+            &self,
+            topic: &TopicName,
+            puts: Vec<Put<()>>,
+        ) -> Result<Result<Offset, Conflict>, Error> {
             let mut events = self.events.lock().expect("unpoisoned");
             let end = |events: &Vec<Record>| {
                 Offset::from(u64::try_from(events.len()).expect("few")).next()
             };
             let first = end(&events);
-            for put in batch {
+            for put in puts {
                 let offset = end(&events);
                 events.push(Record {
-                    topic: put.topic,
+                    topic: topic.clone(),
                     offset,
                     key: put.key,
                     value: put.value,
@@ -488,7 +492,7 @@ mod tests {
             Ok(stream::iter(items.into_iter().map(Ok)).boxed())
         }
 
-        async fn read(&self, _: &Hash) -> Result<(), Error> {
+        async fn read(&self, _: &TopicName, _: &Hash) -> Result<(), Error> {
             Ok(())
         }
 
@@ -511,7 +515,11 @@ mod tests {
         type Items = BoxStream<'static, Result<Item, crate::Error>>;
         type Contents = ();
 
-        async fn append(&self, _: Vec<Put<()>>) -> crate::Result<Result<Offset, Conflict>> {
+        async fn append(
+            &self,
+            _: &TopicName,
+            _: Vec<Put<()>>,
+        ) -> crate::Result<Result<Offset, Conflict>> {
             Err(crate::Error::Reject("the database is read only".to_owned()))
         }
 
@@ -527,7 +535,7 @@ mod tests {
             Ok(stream::iter(items.into_iter().map(Ok).chain([Err(moved)])).boxed())
         }
 
-        async fn read(&self, _: &Hash) -> crate::Result<()> {
+        async fn read(&self, _: &TopicName, _: &Hash) -> crate::Result<()> {
             Ok(())
         }
 
@@ -572,13 +580,13 @@ mod tests {
         let topic = Topic::<Status, Memory>::new();
         block_on(async {
             let put = Put {
-                topic: Status::TOPIC,
                 key: Some(CLOUD.to_string()),
                 value: Some(vec![0xff]),
                 body: None,
                 expected: None,
             };
-            let appended = topic.database.append(vec![put]).await.expect("appended");
+            let appended = topic.database.append(&Status::TOPIC, vec![put]).await;
+            let appended = appended.expect("appended");
             appended.expect("unconditional");
             assert_matches!(topic.get(&CLOUD).await, Err(Error::Decode(_)));
         });

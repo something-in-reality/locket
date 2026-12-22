@@ -525,14 +525,14 @@ impl Deploy<'_> {
             let put = || {
                 let body = Bytes::from(current.signed.body.clone());
                 Put {
-                    topic: Envelope::TOPIC,
                     key: None,
                     value: Some(schema::encode(&current.signed.envelope)),
                     body: Some(stream::iter([Ok(body)]).boxed()),
                     expected: Some(at),
                 }
             };
-            let appended = || database.append(vec![put()]);
+            let topic = Envelope::TOPIC;
+            let appended = || database.append(&topic, vec![put()]);
             match retried(REACH, database::Error::is_transient, appended).await {
                 Ok(Ok(_)) => return Ok(Outcome::Published(current.declaration.serial)),
                 Ok(Err(_)) => expected = read().await?,

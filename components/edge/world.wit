@@ -19,7 +19,8 @@ world edge {
     import wasi:config/store@0.2.0-rc.1;
     import wasi:filesystem/types@0.3.2;
     import wasi:filesystem/preopens@0.3.2;
-    import locket:database/database@2.0.0;
+    import locket:database/read@3.0.0;
+    import locket:database/write@3.0.0;
     import locket:kernel/host@3.0.0;
     import locket:kernel/identity@3.0.0;
     import locket:edge/edge@2.0.0;

@@ -1,8 +1,8 @@
-//! The database as a native component ([`kernel::Native`]): `locket:database/database`, linked
-//! into an instance that imports it, where each call goes through a [`Client`] of the instance's
+//! The database as a native component ([`kernel::Native`]): `locket:database/read` and
+//! `locket:database/write`, linked into an instance that imports them, where each call goes through a [`Client`] of the instance's
 //! principal, so its appends are authored by the component and its reads admitted by the
 //! component's grants; and the requests sent to `database`: those of `locket:database/peer` from
-//! another instance, and those of `locket:database/database`, the operations of their sender.
+//! another instance, and those of the other two, the operations of their sender.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -32,7 +32,8 @@ mod generated {
             package local:database;
 
             world database {
-                import locket:database/database@2.0.0;
+                import locket:database/read@3.0.0;
+                import locket:database/write@3.0.0;
             }
         ",
         imports: { default: trappable },
@@ -40,20 +41,24 @@ mod generated {
     });
 }
 
-use generated::locket::database::database as wit;
+use generated::locket::database::{read, types, write};
 
 impl kernel::Native for Database {
     fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()> {
-        let mut linked = linker.instance(&interface::database::DATABASE)?;
+        let mut linked = linker.instance(&interface::database::WRITE)?;
         let shared = Arc::clone(&self.shared);
-        linked.func_wrap_concurrent("append", move |accessor, (batch,): (Vec<wit::Put>,)| {
-            let client = client(&shared, accessor);
-            Box::pin(async move { Ok((append(accessor, client, batch).await?,)) })
-        })?;
+        linked.func_wrap_concurrent(
+            "append",
+            move |accessor, (topic, puts): (String, Vec<write::Put>)| {
+                let client = client(&shared, accessor);
+                Box::pin(async move { Ok((append(accessor, client, topic, puts).await?,)) })
+            },
+        )?;
+        let mut linked = linker.instance(&interface::database::READ)?;
         let shared = Arc::clone(&self.shared);
         linked.func_wrap_concurrent(
             "subscribe",
-            move |accessor, (topic, key, start): (String, Option<String>, wit::Start)| {
+            move |accessor, (topic, key, start): (String, Option<String>, read::Start)| {
                 let client = client(&shared, accessor);
                 Box::pin(
                     async move { Ok((subscribe(accessor, client, topic, key, start).await?,)) },
@@ -61,9 +66,9 @@ impl kernel::Native for Database {
             },
         )?;
         let shared = Arc::clone(&self.shared);
-        linked.func_wrap_concurrent("read", move |accessor, (hash,): (Vec<u8>,)| {
+        linked.func_wrap_concurrent("read", move |accessor, (topic, hash): (String, Vec<u8>)| {
             let client = client(&shared, accessor);
-            Box::pin(async move { Ok((read(accessor, client, hash).await?,)) })
+            Box::pin(async move { Ok((contents(accessor, client, topic, hash).await?,)) })
         })
     }
 
@@ -79,7 +84,9 @@ impl kernel::Native for Database {
         Box::pin(async move {
             if interface::database::PEER.serves(&interface) {
                 serve::handle(&database.shared, &from, &function, message).await
-            } else if interface::database::DATABASE.serves(&interface) {
+            } else if interface::database::READ.serves(&interface)
+                || interface::database::WRITE.serves(&interface)
+            {
                 serve::operation(&database.client(from), &function, message).await
             } else {
                 Err(Error::Reject(format!(
@@ -115,15 +122,16 @@ type Answer<T> = wasmtime::Result<schema::Result<T>>;
 /// A body's bytes and the future of their end, as the WIT carries them.
 type Contents = kernel::types::Contents;
 
-/// `append`, as `client` appends `batch`, whose bodies are of the instance `accessor` calls from.
+/// `append`, as `client` appends `batch` to `topic`, whose bodies are of the instance `accessor`
+/// calls from.
 async fn append(
     accessor: &Accessor<State>,
     client: Client,
-    batch: Vec<wit::Put>,
-) -> Answer<Result<u64, wit::Conflict>> {
-    let topics: Result<Vec<TopicName>, _> = batch.iter().map(|put| put.topic.parse()).collect();
-    let topics = match topics {
-        Ok(topics) => topics,
+    topic: String,
+    batch: Vec<write::Put>,
+) -> Answer<Result<u64, write::Conflict>> {
+    let topic = match topic.parse::<TopicName>() {
+        Ok(topic) => topic,
         Err(error) => {
             for (mut stream, mut end) in batch.into_iter().filter_map(|put| put.body) {
                 stream.close_with(accessor)?;
@@ -133,7 +141,7 @@ async fn append(
         }
     };
     let mut puts = Vec::with_capacity(batch.len());
-    for (put, topic) in batch.into_iter().zip(topics) {
+    for put in batch {
         let body = match put.body {
             Some(contents) => {
                 Some(accessor.with(|mut store| kernel::types::bytes(&mut store, contents))?)
@@ -141,20 +149,19 @@ async fn append(
             None => None,
         };
         puts.push(Put {
-            topic,
             key: put.key,
             value: put.value,
             body,
             expected: put.expected.map(|expected| match expected {
-                wit::Expected::Absent => Expected::Absent,
-                wit::Expected::Newest(offset) => Expected::Newest(Offset::from(offset)),
+                write::Expected::Absent => Expected::Absent,
+                write::Expected::Newest(offset) => Expected::Newest(Offset::from(offset)),
             }),
         });
     }
-    let appended = schema::database::Database::append(&client, puts).await;
+    let appended = schema::database::Database::append(&client, &topic, puts).await;
     Ok(appended
         .map(|appended| {
-            appended.map(u64::from).map_err(|conflict| wit::Conflict {
+            appended.map(u64::from).map_err(|conflict| write::Conflict {
                 index: conflict.index,
                 newest: conflict.newest.map(u64::from),
             })
@@ -169,16 +176,16 @@ async fn subscribe(
     client: Client,
     topic: String,
     key: Option<String>,
-    start: wit::Start,
-) -> Answer<(StreamReader<wit::Item>, FutureReader<Result<(), Error>>)> {
+    start: read::Start,
+) -> Answer<(StreamReader<read::Item>, FutureReader<Result<(), Error>>)> {
     let topic = match topic.parse::<TopicName>() {
         Ok(topic) => topic,
         Err(error) => return Ok(Err(Error::from(error))),
     };
     let start = match start {
-        wit::Start::All => Start::All,
-        wit::Start::Newest => Start::Newest,
-        wit::Start::After(offset) => Start::After(Offset::from(offset)),
+        read::Start::All => Start::All,
+        read::Start::Newest => Start::Newest,
+        read::Start::After(offset) => Start::After(Offset::from(offset)),
     };
     let subscribed = schema::database::Database::subscribe(&client, &topic, key.as_deref(), start);
     let items = match subscribed.await {
@@ -201,13 +208,21 @@ async fn subscribe(
     })
 }
 
-/// `read`, as `client` reads the body `hash`, as contents of the instance `accessor` calls from.
-async fn read(accessor: &Accessor<State>, client: Client, hash: Vec<u8>) -> Answer<Contents> {
-    let hash = match Hash::try_from(&hash[..]) {
-        Ok(hash) => hash,
+/// `read`, as `client` reads the body `hash` of `topic`, as contents of the instance `accessor`
+/// calls from.
+async fn contents(
+    accessor: &Accessor<State>,
+    client: Client,
+    topic: String,
+    hash: Vec<u8>,
+) -> Answer<Contents> {
+    let named =
+        (topic.parse::<TopicName>()).and_then(|topic| Ok((topic, Hash::try_from(&hash[..])?)));
+    let (topic, hash) = match named {
+        Ok(named) => named,
         Err(error) => return Ok(Err(Error::from(error))),
     };
-    let contents = match schema::database::Database::read(&client, &hash).await {
+    let contents = match schema::database::Database::read(&client, &topic, &hash).await {
         Ok(contents) => contents,
         Err(error) => return Ok(Err(Error::from(error))),
     };
@@ -232,14 +247,14 @@ impl Items {
 }
 
 impl<D> StreamProducer<D> for Items {
-    type Item = wit::Item;
-    type Buffer = Option<wit::Item>;
+    type Item = read::Item;
+    type Buffer = Option<read::Item>;
 
     fn poll_produce<'a>(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         _: StoreContextMut<'a, D>,
-        mut destination: Destination<'a, wit::Item, Self::Buffer>,
+        mut destination: Destination<'a, read::Item, Self::Buffer>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
         match self.items.poll_next_unpin(cx) {
@@ -256,9 +271,9 @@ impl<D> StreamProducer<D> for Items {
 }
 
 /// Returns `item` as the WIT carries it.
-fn item_of(item: Item) -> wit::Item {
+fn item_of(item: Item) -> read::Item {
     let record = match item {
-        Item::Bookmark(offset) => return wit::Item::Bookmark(offset.into()),
+        Item::Bookmark(offset) => return read::Item::Bookmark(offset.into()),
         Item::Event(record) => record,
     };
     let Record {
@@ -271,24 +286,24 @@ fn item_of(item: Item) -> wit::Item {
         ..
     } = record;
     let author = match author {
-        Principal::Component(placement) => wit::Principal::Component(wit::Placement {
+        Principal::Component(placement) => types::Principal::Component(types::Placement {
             component: placement.component.to_string(),
             site: match placement.site {
-                Site::Host(host) => wit::Site::Host(host.to_string()),
-                Site::Operator => wit::Site::Operator,
+                Site::Host(host) => types::Site::Host(host.to_string()),
+                Site::Operator => types::Site::Operator,
             },
         }),
-        Principal::Operator => wit::Principal::Operator,
+        Principal::Operator => types::Principal::Operator,
     };
-    let time = wit::Instant {
+    let time = types::Instant {
         seconds: i64::try_from(time / 1000).unwrap_or(i64::MAX),
         nanoseconds: u32::try_from(time % 1000).expect("below a thousand") * 1_000_000,
     };
-    wit::Item::Event(wit::Event {
+    read::Item::Event(types::Event {
         offset: offset.into(),
         key,
         value,
-        body: body.map(|Body { hash, size }| wit::Body {
+        body: body.map(|Body { hash, size }| types::Body {
             hash: hash.0.to_vec(),
             size,
         }),

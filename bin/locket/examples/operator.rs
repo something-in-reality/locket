@@ -96,13 +96,15 @@ async fn declare(serial: u64, printed: &Path) -> Result<()> {
     retried(database::Error::is_transient, async || {
         let body = Bytes::from(declare.body.clone());
         let put = Put {
-            topic: Envelope::TOPIC,
             key: None,
             value: Some(schema::encode(&declare.envelope)),
             body: Some(stream::iter([Ok(body)]).boxed()),
             expected: None,
         };
-        database.append(vec![put]).await.map(|_| ())
+        database
+            .append(&Envelope::TOPIC, vec![put])
+            .await
+            .map(|_| ())
     })
     .await
     .context("the declaration was not published")?;
