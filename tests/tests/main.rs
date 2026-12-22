@@ -5,6 +5,7 @@ mod build;
 mod command;
 mod database;
 mod edge;
+mod failures;
 mod grants;
 mod kernel;
 mod r#loop;

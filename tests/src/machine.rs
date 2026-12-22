@@ -148,6 +148,16 @@ enum Activation {
     Failed,
 }
 
+/// The failure of a unit of the machine, as its journal keeps it.
+#[derive(Debug)]
+struct UnitFailure {
+    unit: String,
+    /// systemd's word for why.
+    result: String,
+    /// What the run that failed wrote.
+    lines: String,
+}
+
 /// The mutable state of a machine.
 #[derive(Debug)]
 struct Inner {
@@ -178,6 +188,8 @@ struct Inner {
     /// The clock that times each activation.
     clock: Paused,
     ops: Vec<Op>,
+    /// The failures of the machine's units, in order.
+    failures: Vec<UnitFailure>,
     /// Each system activated, with the time of the wall clock at which it was activated.
     activations: Vec<(Duration, StorePath)>,
 }
@@ -239,6 +251,7 @@ impl Machine {
             nixos,
             clock,
             ops: Vec::new(),
+            failures: Vec::new(),
             activations: Vec::new(),
         };
         Machine {
@@ -257,6 +270,15 @@ impl Machine {
             confirmed: inner.root.join(CONFIRMED).exists(),
             ..inner.state.clone()
         }
+    }
+
+    /// Fails `unit` once, with systemd's word `result`, after it wrote `lines`.
+    pub fn fail_unit(&self, unit: &str, result: &str, lines: &str) {
+        self.inner.lock().failures.push(UnitFailure {
+            unit: unit.to_owned(),
+            result: result.to_owned(),
+            lines: lines.to_owned(),
+        });
     }
 
     /// Returns whether the rollback timer is armed, as it is while a switch in place awaits its
@@ -414,6 +436,7 @@ impl Machine {
                 Output::ok(format!("{assessment}\n"))
             }
             ("systemd-run", _) => self.transient(&mut inner, words),
+            ("journalctl", words) => journal(&inner.failures, words),
             ("launchctl", ["kickstart", JOB]) => {
                 if inner.failing {
                     written(&root.join(LOGS).join(OUTPUT));
@@ -523,6 +546,33 @@ impl Machine {
         }
         Output::ok(String::new())
     }
+}
+
+/// Prints what `journalctl` does of `failures`, the failures of the machine's units in order: the
+/// lines of one run, where `words` select a run, and otherwise systemd's records of the failures
+/// after the cursor, which is a failure's place, or of them all.
+fn journal(failures: &[UnitFailure], words: &[&str]) -> Output {
+    let value = |name: &str| words.iter().find_map(|word| word.strip_prefix(name));
+    if let Some(run) = value("_SYSTEMD_INVOCATION_ID=") {
+        let failure = run.parse().ok().and_then(|at: usize| failures.get(at));
+        return Output::ok(failure.map_or_else(String::new, |failure| failure.lines.clone()));
+    }
+    let after = value("--after-cursor=").map(|cursor| cursor.parse::<usize>());
+    let from = match after {
+        Some(Ok(at)) => at + 1,
+        Some(Err(_)) => return Output::failed("Failed to seek to cursor: Invalid argument", 1),
+        None => 0,
+    };
+    let records = failures.iter().enumerate().skip(from).map(|(at, failure)| {
+        let record = serde_json::json!({
+            "__CURSOR": at.to_string(),
+            "UNIT": failure.unit,
+            "UNIT_RESULT": failure.result,
+            "INVOCATION_ID": at.to_string(),
+        });
+        format!("{record}\n")
+    });
+    Output::ok(records.collect::<String>())
 }
 
 /// Reverts `inner` to the system named by its profile, as the rollback service does. The timer

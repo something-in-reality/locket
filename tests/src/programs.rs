@@ -69,6 +69,7 @@ impl Proc for Programs {
             "systemctl",
             "systemd-run",
             "systemd-bless-boot",
+            "journalctl",
             "launchctl",
             "sshd",
             "chmod",

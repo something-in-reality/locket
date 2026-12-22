@@ -16,6 +16,7 @@ use schema::database::{Database as _, Followed, Item, Record, Start, Topic};
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
+use schema::service::Failure;
 use schema::{Name, ParseError};
 use tokio::time::Instant;
 
@@ -440,6 +441,36 @@ fn status_table(
     text
 }
 
+/// How long after a unit failed `status` shows it.
+const RECENT: SignedDuration = SignedDuration::from_hours(24);
+
+/// Returns the line `status` prints for `event`, the newest failure of a unit, unless it is older
+/// than [`RECENT`] at `now`. It has the unit, when and why it failed, how often if more than once,
+/// and the last line the unit wrote.
+fn failure_line(event: &Record<Failure>, now: Timestamp) -> Option<String> {
+    let failure = event.value.as_ref()?;
+    let time = Timestamp::from_millisecond(i64::try_from(event.time).ok()?).ok()?;
+    if now.duration_since(time) > RECENT {
+        return None;
+    }
+    let Failure {
+        host,
+        unit,
+        result,
+        times,
+        lines,
+        ..
+    } = failure;
+    let often = match times {
+        0 | 1 => String::new(),
+        times => format!(", {times} times"),
+    };
+    let why = (lines.lines().next_back()).map_or(String::new(), |line| format!(": {line}"));
+    Some(format!(
+        "{host}: {unit} failed at {time:.0} ({result}{often}){why}"
+    ))
+}
+
 /// Returns `rows` as lines of columns separated by two spaces, each column as wide as its widest
 /// cell, with no padding after the last.
 fn table(rows: &[Vec<String>]) -> String {
@@ -489,10 +520,18 @@ pub(crate) async fn status(
     let mut tables = reached(Tables::read(&local.database()))
         .await
         .map_err(Refusal::Unreachable)?;
+    // A locket whose declaration is older than the topic has no failures to show.
+    let failures = Topic::<Failure, _>::from(local.database());
+    let mut failures = failures.follow().await.ok();
     let mut last = None;
     loop {
         let phases = tables.phases(&declaration);
-        let table = status_table(&declaration, &phases, shown.long);
+        let mut table = status_table(&declaration, &phases, shown.long);
+        let now = Timestamp::try_from(local.kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
+        let newest = failures.iter().flat_map(|failures| failures.table().iter());
+        for line in newest.filter_map(|(_, event)| failure_line(event, now)) {
+            table.push_str(&format!("{line}\n"));
+        }
         if last.as_ref() != Some(&table) {
             if last.is_some() {
                 writeln!(out)?;
@@ -504,10 +543,22 @@ pub(crate) async fn status(
             let progress = phases.values().map(|(phase, _)| phase.progress());
             return Ok(verdict(progress).unwrap_or(Exit::Unfinished));
         }
-        if !tables.changed().await {
+        let failed = async {
+            match &mut failures {
+                Some(failures) => failures.changed().await.is_ok(),
+                None => std::future::pending().await,
+            }
+        };
+        let current = tokio::select! {
+            biased;
+            current = tables.changed() => current,
+            current = failed => current,
+        };
+        if !current {
             tables = reached(Tables::read(&local.database()))
                 .await
                 .map_err(Refusal::Unreachable)?;
+            failures = Topic::from(local.database()).follow().await.ok();
         }
     }
 }

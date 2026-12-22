@@ -17,13 +17,19 @@
 //! Each round first places the host's sealed files, and their token files are kept fresh beside
 //! the rounds ([`system::secrets`]).
 //!
+//! Beside the rounds, it publishes the failures of the host's units ([`failures`]).
+//!
 //! Its setting `CONFIRM_TIMEOUT` is the confirm timeout.
 
 mod command;
+mod failures;
 mod layout;
 mod switch;
 
+use std::pin::pin;
+
 use bindings::exports::wasi::cli::run;
+use futures::future::select;
 use locket::schema::nix::{STORE, Stage, StorePath, SwitchError};
 use locket::schema::{Report, Transient as _};
 use locket::{Process, setting};
@@ -53,7 +59,8 @@ impl run::Guest for Component {
                 period: setting(CONFIRM_TIMEOUT)?,
             })
         };
-        host::run("nixos", platform).await;
+        let switching = pin!(host::run("nixos", platform));
+        select(switching, pin!(failures::publishing())).await;
         Err(())
     }
 }

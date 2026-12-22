@@ -8,4 +8,4 @@ confirm-timeout = "600"
 
 [grants]
 unsafe = true
-topics = { "locket.switch.v4" = "write" }
+topics = { "locket.failure.v1" = "write", "locket.switch.v4" = "write" }

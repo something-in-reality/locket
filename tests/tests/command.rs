@@ -426,6 +426,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + topic locket.certificate.v4: kept 90 days
             + topic locket.declaration.v8: kept forever
             + topic locket.diagnostic.v3: kept 30 days
+            + topic locket.failure.v1: kept 30 days
             + topic locket.status.v5: compacted to the newest event per key
             + topic locket.switch.v4: kept forever
             + bodies: each member's disk
@@ -437,7 +438,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + grants google-cloud: http oauth2.googleapis.com, compute.googleapis.com, storage.googleapis.com, cloudresourcemanager.googleapis.com, iam.googleapis.com
             + grants nix: unsafe; topics locket.build.v3 write
             + grants nix-darwin: unsafe; topics locket.switch.v4 write
-            + grants nixos: unsafe; topics locket.switch.v4 write
+            + grants nixos: unsafe; topics locket.failure.v1 write, locket.switch.v4 write
             + grants shell: unsafe; state
             + grants site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
