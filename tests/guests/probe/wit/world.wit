@@ -76,15 +76,10 @@ interface probe {
     /// The file of the event of `topic` at `position` through the crate `locket`'s `Database`,
     /// collected to its end by its `Contents`: its bytes, or how they ended.
     file: async func(topic: string, position: u64) -> result<result<list<u8>, error>, error>;
-
-    /// The table the crate `locket` folds of the pages of `locket.certificate.v1`, through
-    /// `locket:database`, once it is at `position`: each key that has a value, the position of its
-    /// newest event, and the event as postcard.
-    fold: async func(position: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
 }
 
-/// Imports every interface of the kernel's, `edge`'s and the database's that an app may be
-/// connected for, and the ones every component has; exports `probe`.
+/// Imports every interface of the kernel's, `edge`'s and the database's that an app may
+/// import, and the ones every component has; exports `probe`.
 world guest {
     import wasi:clocks/system-clock@0.3.2;
     import wasi:random/random@0.3.2;

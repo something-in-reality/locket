@@ -17,7 +17,7 @@ use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 use schema::{Hostname, Name};
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
-use tests::{Builder, Exit, KeyAction, Sim, VM, Verb, app, each_seed, guested, locket, probing};
+use tests::{Builder, Exit, KeyAction, PLAIN, Sim, VM, Verb, app, each_seed, guested, locket};
 
 /// The component that places a NixOS host's sealed files.
 const NIXOS: Name = Name::from_static("nixos");
@@ -413,10 +413,9 @@ fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_hos
         let mut placed = locket();
         placed.apps.insert(PROBE, app(CLOUD, []));
         placed.apps.insert(OTHER, app(CLOUD, []));
-        let opens = probing(&format!("\"key/open\" = [\"{ITEM}\"]"));
         let sim = Sim::builder(placed)
-            .app("github:test/probe", "probe", &opens)
-            .app("github:test/other", "probe", &opens)
+            .app("github:test/probe", "probe", PLAIN)
+            .app("github:test/other", "probe", PLAIN)
             .start()
             .await;
         let cloud = schema::test::root(sim.seed()).child(&LOCKET).child(&CLOUD);

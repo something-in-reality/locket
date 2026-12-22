@@ -1,6 +1,6 @@
 [package]
 name = "kernel"
-description = "A host's kernel: components run, requests admitted by connections and delivered, native components registered by name"
+description = "A host's kernel: components run, requests admitted by the declaration and delivered, native components registered by name"
 version.workspace = true
 license.workspace = true
 edition.workspace = true

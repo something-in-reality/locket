@@ -18,24 +18,18 @@ use schema::database::{
     Conflict, Database as _, Expected, File, Hash, Pages, Position, Put, Record, Start, Table,
 };
 use schema::declaration::{Envelope, Platform};
-use schema::interface::database::{READ, WRITE};
 use schema::kernel::Status;
-use schema::nix::{Build, BuildError, Stage, Switch, SwitchError};
+use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
-use schema::{Caller, Error, Event as _, Interface, Name, OPERATOR, Placement, Site, TopicName};
+use schema::{Caller, Error, Event as _, Name, OPERATOR, Placement, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, File as ReadFile};
-use tests::{Reached, Sim, app, each_seed, host, kernel, locket, placed, probing, with_apps};
+use tests::{PLAIN, Reached, Sim, app, each_seed, host, kernel, locket, placed, with_apps};
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
-/// A topic used by the tests. The operator uses every topic, and an app that is connected for this
-/// topic declares it.
+/// A topic used by the tests. The operator uses every topic, and an app the topics it declares.
 const NOTES: TopicName = TopicName::from_static("test.notes.v1");
-
-/// The `topics` table of a `component.toml` that declares [`NOTES`] with forever retention. A
-/// connection must name a topic that some component declares.
-const PRODUCES: &str = "\n[topics.\"test.notes.v1\"]\nretention = \"forever\"\n";
 
 /// A second topic like [`NOTES`].
 const OTHER: TopicName = TopicName::from_static("test.other.v1");
@@ -53,11 +47,8 @@ const APPENDS: u64 = 8;
 /// keeps one event, so some events expire before the fold resumes.
 const BETWEEN: Duration = Duration::from_secs(30);
 
-/// The interfaces of `locket:database` of an app that reads [`NOTES`].
-const READS: &[&str] = &["read"];
-
-/// The interfaces of `locket:database` of an app that reads and writes [`NOTES`].
-const WRITES: &[&str] = &["read", "write"];
+/// The lines of a topic's table that keep every event of it.
+const FOREVER: &str = "retention = \"forever\"";
 
 /// The app of [`writing`].
 const WRITER: Name = Name::from_static("writer");
@@ -71,12 +62,10 @@ const NEW: &[u8] = b"changed";
 /// The bytes of a put's file, as the kernel sends them.
 type Contents = BoxStream<'static, schema::Result<Bytes>>;
 
-/// Returns the `component.toml` of a probe connected for [`NOTES`] with each of `interfaces`, and
-/// declaring `produced`, the TOML of its `topics` table, if not empty.
-fn noting(interfaces: &[&str], produced: &str) -> String {
-    let connect = interfaces.iter();
-    let connect = connect.map(|interface| format!("\"database/{interface}\" = [\"{NOTES}\"]\n"));
-    probing(&(connect.collect::<String>() + produced))
+/// Returns the `component.toml` of an app that declares [`NOTES`], kept as `kept`, the lines of the
+/// topic's table, says.
+fn noting(kept: &str) -> String {
+    format!("{PLAIN}\n[topics.\"{NOTES}\"]\n{kept}\n")
 }
 
 /// Returns a locket of `cloud`, the database's host, and `guest`, which builds.
@@ -88,13 +77,12 @@ fn paired() -> Locket {
     }
 }
 
-/// Starts [`paired`] with the app [`WRITER`] on `guest`, which declares, reads and writes
-/// [`NOTES`].
+/// Starts [`paired`] with the app [`WRITER`] on `guest`, which declares [`NOTES`].
 async fn writing() -> Sim {
     let mut locket = paired();
     locket.apps.insert(WRITER, app(GUEST, []));
     Sim::builder(locket)
-        .app("github:test/writer", "probe", &noting(WRITES, PRODUCES))
+        .app("github:test/writer", "probe", &noting(FOREVER))
         .start()
         .await
 }
@@ -236,16 +224,14 @@ fn a_database_whose_disk_is_lost_begins_again_and_its_readers_with_it() {
 #[test]
 fn a_read_sees_every_acknowledged_append() {
     each_seed(async || {
-        let sim = Sim::builder(with_apps(locket(), &[("near", CLOUD), ("far", GUEST)]))
-            .app("github:test/near", "probe", &noting(WRITES, PRODUCES))
-            .app("github:test/far", "probe", &noting(WRITES, ""))
-            .start()
-            .await;
-        let (near, far) = (placed("near", CLOUD), placed("far", GUEST));
+        let sim = writing().await;
+        let (near, far) = (
+            sim.operator(),
+            sim.component(&placed(WRITER.as_str(), GUEST)),
+        );
         for (value, (a, b)) in [(1, (&far, &near)), (2, (&near, &far))] {
-            let writer = sim.component(a).database();
-            let appended = append(&writer, vec![note("a", Some(vec![value]))]).await;
-            let reader = sim.component(b).database();
+            let appended = append(&a.database(), vec![note("a", Some(vec![value]))]).await;
+            let reader = b.database();
             let page = reader.next(&NOTES, Some("a"), Start::Newest).await;
             let events = page.expect("the database answers").events.into_iter();
             let newest: Vec<_> = events.map(|event| (event.position, event.value)).collect();
@@ -290,62 +276,47 @@ fn a_batch_is_appended_whole_or_not_at_all() {
     });
 }
 
-/// Returns whether `error` is that `caller` is not connected to the database for a call of
-/// `interface`.
-fn withheld(error: &Error, caller: &Placement, interface: &Interface) -> bool {
+/// Returns whether `error` is that `topic` is not one of `caller`'s.
+fn foreign(error: &Error, caller: &Placement, topic: &TopicName) -> bool {
     let caller = Caller::Component(caller.clone());
-    let unconnected = format!("`{interface}` is not connected to `database`");
-    let Error::Reject(reason) = error else {
-        return false;
-    };
-    reason.contains(&caller.to_string()) && reason.contains(&unconnected)
+    let refused = format!("`{topic}` is not a topic of {caller}");
+    matches!(error, Error::Reject(reason) if reason.contains(&refused))
 }
 
 #[test]
-fn a_topic_is_read_and_written_only_as_connected() {
+fn an_app_reads_and_writes_its_own_topics_alone() {
     each_seed(async || {
-        let apps = ["reader", "writer", "both", "neither"].map(|name| (name, CLOUD));
+        let apps = ["writer", "stranger"].map(|name| (name, CLOUD));
         let sim = Sim::builder(with_apps(locket(), &apps))
-            .app("github:test/reader", "probe", &noting(READS, ""))
-            .app("github:test/writer", "probe", &noting(&["write"], PRODUCES))
-            .app("github:test/both", "probe", &noting(WRITES, ""))
-            .app("github:test/neither", "probe", &probing(""))
+            .app("github:test/writer", "probe", &noting(FOREVER))
+            .app("github:test/stranger", "probe", PLAIN)
             .start()
             .await;
-        for (name, reads, writes) in [
-            ("reader", true, false),
-            ("writer", false, true),
-            ("both", true, true),
-            ("neither", false, false),
+        let written = sim.operator().database();
+        let position = append(&written, vec![note("a", Some(vec![1]))]).await;
+        for (name, topic, own) in [
+            ("writer", NOTES, true),
+            ("writer", OTHER, false),
+            ("writer", Status::TOPIC, false),
+            ("stranger", NOTES, false),
+            ("stranger", Status::TOPIC, false),
         ] {
-            let probe = placed(name, CLOUD);
-            let append = Append {
-                topic: NOTES.to_string(),
-                key: name.to_owned(),
-                value: vec![1],
-                file: None,
-            };
-            let appended = sim.operator().call(&probe, append).await;
-            assert_eq!(
-                matches!(appended, Ok(Ok(_))),
-                writes,
-                "{name}: {appended:?}"
-            );
-            let database = sim.component(&probe).database();
-            let put = note("a", Some(vec![1]));
-            match database.append(&NOTES, vec![put], None).await {
-                Ok(_) => assert!(writes, "{name} wrote"),
-                Err(error) if withheld(&error, &probe, &WRITE) => {
-                    assert!(!writes, "{name} did not write");
+            let app = placed(name, CLOUD);
+            let database = sim.component(&app).database();
+            let puts = vec![note("a", Some(vec![1]))];
+            let appended = database.append(&topic, puts, None).await.map(drop);
+            let read = database.next(&topic, None, Start::Newest).await.map(drop);
+            for answer in [appended, read] {
+                match answer {
+                    Ok(()) => assert!(own, "{name} reached `{topic}`"),
+                    Err(error) => {
+                        assert!(!own && foreign(&error, &app, &topic), "{name}: {error}");
+                    }
                 }
-                Err(error) => panic!("{name}: {error}"),
             }
-            match database.next(&NOTES, None, Start::Newest).await {
-                Ok(_) => assert!(reads, "{name} read"),
-                Err(error) if withheld(&error, &probe, &READ) => {
-                    assert!(!reads, "{name} did not read");
-                }
-                Err(error) => panic!("{name}: {error}"),
+            if !own {
+                let file = database.file(&topic, position).await.map(drop);
+                assert_matches!(file, Err(error) if foreign(&error, &app, &topic));
             }
         }
     });
@@ -482,9 +453,8 @@ fn a_fold_resumed_after_any_position_equals_the_fold_from_the_start() {
             "retention = \"60s\"",
             "compact = true",
         ] {
-            let reads = noting(READS, &format!("\n[topics.\"{NOTES}\"]\n{keep}\n"));
             let sim = Sim::builder(with_apps(locket(), &[("reader", GUEST)]))
-                .app("github:test/reader", "probe", &reads)
+                .app("github:test/reader", "probe", &noting(keep))
                 .start()
                 .await;
             let database = sim.operator().database();
@@ -519,12 +489,11 @@ fn a_fold_resumed_after_any_position_equals_the_fold_from_the_start() {
 }
 
 #[test]
-fn a_waiting_read_is_refused_once_its_connection_is_withdrawn() {
+fn a_waiting_read_is_refused_once_its_topic_is_withdrawn() {
     each_seed(async || {
-        let reads = noting(READS, PRODUCES);
         let sim = Sim::builder(with_apps(locket(), &[("reader", CLOUD)]))
-            .app("github:test/reader", "probe", &reads)
-            .app("github:test/unread", "probe", &probing(""))
+            .app("github:test/reader", "probe", &noting(FOREVER))
+            .app("github:test/unread", "probe", PLAIN)
             .start()
             .await;
         let reader = placed("reader", CLOUD);
@@ -539,14 +508,14 @@ fn a_waiting_read_is_refused_once_its_connection_is_withdrawn() {
             }
         };
         let (_, refused) = tokio::join!(sim.deploy(), refused);
-        assert!(withheld(&refused, &reader, &READ), "{refused}");
+        assert!(foreign(&refused, &reader, &NOTES), "{refused}");
     });
 }
 
 #[test]
 fn a_period_topic_drops_events_older_than_its_period_and_removes_their_keys() {
     each_seed(async || {
-        let produces = probing(&format!("\n[topics.\"{NOTES}\"]\nretention = \"300s\"\n"));
+        let produces = noting("retention = \"300s\"");
         let sim = Sim::builder(with_apps(locket(), &[("notes", CLOUD)]))
             .app("github:test/notes", "probe", &produces)
             .start()
@@ -626,8 +595,8 @@ async fn write(sim: &Sim, by: &Placement, topic: &TopicName, put: &Put<()>) -> s
     Ok(())
 }
 
-/// Returns whether `written` is refused because `topic` does not take the event from `by`, which is
-/// connected to write it.
+/// Returns whether `written` is refused because `topic`, which is `by`'s, does not take the event
+/// from it.
 fn untaken(written: &schema::Result<()>, by: &Placement, topic: &TopicName) -> bool {
     let by = Caller::Component(by.clone());
     let refused = format!("`{topic}` does not take this event from {by}");
@@ -670,47 +639,6 @@ fn a_hosts_component_writes_its_own_hosts_switch_alone() {
 }
 
 #[test]
-fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alone() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let (edge, nix) = (placed("edge", CLOUD), placed("builder", GUEST));
-        let declaration = sim.declaration();
-        let system = declaration.hosts[&CLOUD].system.as_ref().expect("a system");
-        let build = Put::set(&Build {
-            derivation: system.derivation.path.clone(),
-            serial: declaration.serial,
-            outcome: Err(BuildError::Rejected(String::from("failed"))),
-        });
-        let certificate = Put::set(&certificate("-----BEGIN CERTIFICATE-----"));
-        for (topic, put, writer, other) in [
-            (Build::TOPIC, build, &nix, &edge),
-            (Certificate::TOPIC, certificate, &edge, &nix),
-        ] {
-            let refused = write(&sim, other, &topic, &put).await;
-            let refused = refused.expect_err("the other is not connected for the topic");
-            assert!(withheld(&refused, other, &WRITE), "{refused}");
-            assert_eq!(write(&sim, writer, &topic, &put).await, Ok(()));
-        }
-    });
-}
-
-#[test]
-fn a_component_at_the_operators_site_reads_as_it_is_connected() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let edge = Placement {
-            component: Name::from_static("edge"),
-            site: Site::Operator,
-        };
-        let database = sim.component(&edge).database();
-        let read = database.next(&Certificate::TOPIC, None, Start::All).await;
-        assert_matches!(read, Ok(_));
-        let refused = database.next(&Switch::TOPIC, None, Start::All).await;
-        assert_matches!(refused, Err(error) if withheld(&error, &edge, &READ));
-    });
-}
-
-#[test]
 fn a_component_at_the_operators_site_writes_no_hosts_key() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
@@ -724,12 +652,12 @@ fn a_component_at_the_operators_site_writes_no_hosts_key() {
     });
 }
 
-/// Starts [`locket`] with the app `probe` on `host`, which declares, reads and writes [`NOTES`], and
-/// the app `stranger` beside it, connected for nothing. Returns the simulation and the probe.
+/// Starts [`locket`] with the app `probe` on `host`, which declares [`NOTES`], and the app
+/// `stranger` beside it, which declares no topic. Returns the simulation and the probe.
 async fn probed(host: Name) -> (Sim, Placement) {
     let sim = Sim::builder(with_apps(locket(), &[("stranger", host.clone())]))
-        .probe(&host, &noting(WRITES, PRODUCES))
-        .app("github:test/stranger", "probe", &probing(""))
+        .probe(&host, &noting(FOREVER))
+        .app("github:test/stranger", "probe", PLAIN)
         .start()
         .await;
     (sim, placed("probe", host))

@@ -1,5 +1,5 @@
-//! The resources an instance of a component can access: its store's [`State`], built from its
-//! connections and naming its caller, and the linker for its imports.
+//! The resources an instance of a component can access: its store's [`State`], and the linker for
+//! its imports.
 
 use std::fmt;
 use std::io;
@@ -9,11 +9,11 @@ use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::connection::{Connections, STATE};
-use schema::declaration::Instance;
+use schema::declaration::{Instance, World};
+use schema::edge::EDGE;
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
-use schema::{Caller, Interface, Name, native};
+use schema::{Interface, Name};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -24,25 +24,23 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::assignment::Assignment;
 use crate::inner::Inner;
-use crate::refused::Refused;
 use crate::signer::{self, Signer};
 use crate::{Output, engine, link, names, web};
 
-/// The contents of an instance's store: its WASI context, limited by its connections; the table
-/// that contains its resources; and its caller, as whom it is refused.
+/// The directory of a component's own that it finds its state in, at `wasi:filesystem/preopens`.
+const STATE: &str = "/state";
+
+/// The contents of an instance's store: its WASI context, the table that contains its resources,
+/// and what the kernel serves it.
 pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
-    /// The hooks of `wasi:http/client`, which admit the authorities it is connected for.
+    /// The hooks of `wasi:http/client`.
     client: web::Client,
     /// What `locket:kernel/apps` sends a request to an app through.
     pub(crate) apps: web::Apps,
     config: WasiConfigVariables,
-    /// The caller of the instance's requests.
-    caller: Caller,
-    /// What the instance is connected to, from the declaration it was created from.
-    connections: Connections,
     /// The signer of `locket:key`: the component's keys.
     pub(crate) signer: Signer,
     pub(crate) memory: Memory,
@@ -78,15 +76,12 @@ impl State {
     ///
     /// # Errors
     ///
-    /// Returns an error if a directory the component is connected for cannot be opened.
+    /// Returns an error if a directory of the component's cannot be opened.
     pub(crate) fn new(
         inner: &Arc<Inner>,
         name: &Name,
         instance: &Instance,
     ) -> Result<State, Error> {
-        let connections = &instance.connections;
-        let directories = connections.names(&PREOPENS, &native::KERNEL);
-        let own = directories.iter().any(|names| names.contain(STATE));
         let mut wasi = WasiCtx::builder();
         let lines = Lines {
             output: Arc::clone(&inner.output),
@@ -108,6 +103,7 @@ impl State {
             wasi.preopened_dir(&inner.directories.root, "/", FsPerms::ReadWrite)
                 .map_err(|error| Error::Root(error.into()))?;
         }
+        let own = instance.world.imports(&PREOPENS);
         let state = own.then(|| inner.directories.state.join(name.as_str()));
         if let Some(directory) = &state {
             std::fs::create_dir_all(directory)
@@ -115,11 +111,11 @@ impl State {
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .map_err(|error| Error::State(error.into()))?;
         }
-        if connected(connections, &TYPES) {
+        if networked(name, &instance.world) {
             wasi.inherit_network();
             wasi.allow_tcp(true);
+            wasi.allow_ip_name_lookup(true);
         }
-        wasi.allow_ip_name_lookup(connected(connections, &IP_NAME_LOOKUP));
         Ok(State {
             wasi: wasi.build(),
             table: ResourceTable::new(),
@@ -132,36 +128,13 @@ impl State {
                 inner: Arc::downgrade(inner),
             },
             config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
-            caller: inner.identity.caller(name),
             signer: Signer::of(inner, name),
-            connections: connections.clone(),
             memory: Memory {
                 limit: (instance.memory).map_or(usize::MAX, |memory| {
                     usize::try_from(memory).unwrap_or(usize::MAX)
                 }),
                 used: 0,
             },
-        })
-    }
-
-    /// Checks a call by the instance of `interface`, which the kernel links into it, of the component
-    /// `target`, with `name` as its first argument if that is a string.
-    /// Every function so linked asks this before it acts.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`schema::Error::Reject`] if the component is not connected for the call.
-    pub(crate) fn admits(
-        &self,
-        interface: &Interface,
-        target: &Name,
-        name: Option<&str>,
-    ) -> schema::Result<()> {
-        let admitted = self.connections.admits(interface, target, name);
-        admitted.map_err(|refused| {
-            let caller = self.caller.clone();
-            let refused = Box::new(refused);
-            Refused::Denied { caller, refused }.into()
         })
     }
 
@@ -193,13 +166,12 @@ impl WasiHttpView for State {
 
 /// Returns the linker for the imports of `component`, the component `name` of `assignment` on
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
-/// other import must be in the component's world or belong to a package that needs no connection
+/// other import must be in the component's world, or one that a language's runtime adds to it
 /// ([`names::ambient`]). A `wasi:` interface is linked to wasmtime-wasi, with the functions of
 /// `wasi:sockets` that the kernel's [`Network`] defines in place of its own, and `wasi:http/client`
-/// to the component it is connected to on this kernel. `locket:key` and `locket:kernel/apps` are the
-/// kernel's ([`names::served`]). Any other import is linked to the component it is connected
-/// to when it is called. An import that is not connected is linked all the same, and each call of it
-/// is refused.
+/// to the component that answers it on this kernel. `locket:key` and `locket:kernel/apps` are the
+/// kernel's ([`names::served`]). Any other import is linked to the component that answers it when
+/// it is called.
 ///
 /// # Errors
 ///
@@ -222,16 +194,15 @@ pub(crate) fn linker(
     signer::add_to_linker(&mut linker)?;
     web::add_to_linker(&mut linker)?;
     let declared = assignment
-        .components
-        .get(name)
+        .run(name)
         .map(|component| &component.instance)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
-    if let Some(network) = &inner.network {
+    if let Some(network) = &inner.network
+        && networked(name, &declared.world)
+    {
         linker.allow_shadowing(true);
         for interface in [TYPES, IP_NAME_LOOKUP] {
-            if connected(&declared.connections, &interface) {
-                network(&mut linker, &interface)?;
-            }
+            network(&mut linker, &interface)?;
         }
         linker.allow_shadowing(false);
     }
@@ -252,16 +223,18 @@ pub(crate) fn linker(
             &mut linker,
             component,
             &import,
-            inner.connected(name, &import),
+            inner.imported(name, &import),
         )?;
     }
     Ok(linker)
 }
 
-/// Returns whether `connections` admit the calls of `interface`, one of the two of `wasi:sockets`,
-/// whose calls take no name.
-fn connected(connections: &Connections, interface: &Interface) -> bool {
-    connections.admits(interface, &native::KERNEL, None).is_ok()
+/// Returns whether the component `name` of the world `world` has the host's network: `edge`,
+/// through which every other component reaches the internet and is reached, and a component that is
+/// `root`. For any other, `wasi:sockets` is linked, because WASI's own worlds import it, and opens
+/// nothing.
+fn networked(name: &Name, world: &World) -> bool {
+    *name == EDGE || world.is_root()
 }
 
 /// Returns the randomness seed of a new instance of the component `name` on the kernel `inner`,

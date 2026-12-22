@@ -48,7 +48,8 @@ pub const KEY: usize = 1 << 10;
 pub const BATCH: usize = 256;
 
 /// The database's operations, as one caller sees them: the caller writes every event it appends,
-/// and its connections admit every operation. Clones share the database.
+/// and reads and writes its own topics alone
+/// ([`Declaration::owns`](crate::declaration::Declaration::owns)). Clones share the database.
 pub trait Database: Clone + Send + Sync + 'static {
     /// A file's bytes as this side of the database carries them, written into a put or read.
     type Contents;

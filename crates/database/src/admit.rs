@@ -1,5 +1,5 @@
-//! What a batch must be: within the database's limits, and one its topic takes from its writer. The
-//! kernel has admitted the call by the writer's connections before it arrives.
+//! What a batch must be: within the database's limits, and one its topic takes from its writer,
+//! whose topic it is.
 
 use schema::database::{BATCH, KEY, Put, VALUE};
 use schema::declaration::takes;

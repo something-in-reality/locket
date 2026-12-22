@@ -30,8 +30,7 @@ pub const NIX_STORE: &str = "nix-store";
 /// The most store paths given to one command, which keeps its arguments within the system's limit.
 const BATCH: usize = 1024;
 
-/// The directory of nix's GC roots, which a component connected for the host's files adds
-/// roots to.
+/// The directory of nix's GC roots, which a component that is `root` adds roots to.
 pub const GCROOTS: &str = "/nix/var/nix/gcroots";
 
 /// The name of the directory in [`GCROOTS`] that contains locket's roots.

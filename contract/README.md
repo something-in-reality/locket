@@ -11,7 +11,7 @@ Read `locket.nix` first, then `wit/`.
 | [`database.wit`](../crates/locket/wit/deps/database.wit) | Reading and writing events |
 | [`builder.wit`](../crates/locket/wit/deps/builder.wit) | Copying a build from the builder, and derivations to it |
 | [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
-| [`connection.rs`](../crates/schema/src/connection.rs) | Who may call what: the one rule |
+| [`declaration.rs`](../crates/schema/src/declaration.rs) | Who may call what: the one rule, `Declaration::admits` |
 | [`service.rs`](../crates/schema/src/service.rs) | A new event: a failed service |
 | [`thing.rs`](../crates/schema/src/thing.rs) | A new event: what was found of a thing, and what is done about it |
 | [`maker`](../crates/maker/src/lib.rs) | How everything that is declared is made |
@@ -21,46 +21,28 @@ last of them.
 
 ## The rule
 
-A caller calls an interface of a component only if the declaration connects the two, and only with
-the names the connection lists. The caller is a component on a host or a user on a host.
+A component can call what its world imports. The component that answers is the one that exports the
+interface. Nothing else is written down, checked or printed.
 
-A user of a host acts for the locket's owner, so each has the same connections, which the release
-fixes: logging in, reading the database, and deploying from the host they are on. The file lists each
-host's users by name.
+A user of a host acts for the locket's owner, and calls anything that a component exports. The file
+lists each host's users by name.
 
-The kernel checks this before the call arrives, so the component that answers checks nothing. (`unsafe`
-knows two more rules, which are what its calls mean: a user who logs in is one of the host's, and a
-component that runs programs as `root` is on that host.) A call
-takes the name it is limited by as its first argument: a topic, a secret, an audience. A
-call that takes no name needs the connection `*`, which is every call. A connection with no names
-admits nothing. `http/client` is connected for whole authorities or for `*`: a prefix such as
-`api.example.*` also begins `api.example.org.elsewhere.net`.
+The kernel checks this before the call arrives, so the component that answers checks nothing. (Three
+calls have one more rule, which is what they mean: a user who logs in is one of the host's, a
+component that runs programs as `root` is on that host, and a user deploys from the host they are on.)
 
-A person writes no connection. A component's world says which interfaces it calls, and its
-`component.toml` the names its world cannot: another component's topics, a web address.
-The topics it defines, its own secrets, its own directory and itself on another host need no line.
-The manifest makes the connections from those, and `locket diff` shows each one that is new, which
-is where a person agrees.
-
-This replaces the grants, the routes, the roles, the topic modes, the rule that an app may not have
-some grants, and the operator's exemption from all of them.
-
-## What each component is connected for
-
-| Component | Connections |
-|---|---|
-| `edge` | the network; its own directory; `key/open` for certificates; writes `locket.certificate.*` |
-| `builder` | `programs/unsafe`; its signing key; writes `locket.build.*` |
-| `nixos`, `nix-darwin` | `programs/unsafe`; `builder/store`; writes `locket.build.*`, `locket.switch.*` and `locket.failure.*` |
-| `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses; `key/open` for its token |
-| `hypervisor` | `programs/unsafe` |
-| any maker | reads and writes `locket.thing.v1` |
-| an app | its own topics, secrets and directory, and what its `component.toml` lists |
+What a component reaches is its own by construction: its directory, its derived and sealed secrets,
+tokens that name it, itself on another host, and its topics, which its `component.toml` declares and
+`database` holds it to. Apps share by exporting an interface, never through a topic. Topics named
+`locket.*` are for locket's own components. `wasi:http` reaches any site through `edge`, and no local
+address. `wasi:sockets` links, and opens nothing but for `edge` and a component that is `root`.
 
 A component that imports `programs/unsafe` runs any program of its host as `root`, so it can do anything the
 host can. It has the host's whole disk at `/` for that reason, and no other component has. Nothing
-pretends to confine it: a program has no name in a connection, and `locket diff` shows each component that
-becomes `root`.
+pretends to confine it, and `locket diff` shows each component that becomes `root` or no longer is.
+
+This replaces the grants, the routes, the roles, the topic modes, the rule that an app may not have
+some grants, and the operator's exemption from all of them.
 
 ## Where each component runs
 
@@ -181,8 +163,7 @@ place that no maker has looked at yet.
 
 `locket diff` runs the change in the simulation, from the locket's own files and what was last
 observed of the real one, and prints what it does. With the lines a person expects, the same run is a
-test. The three run the same command, kernels and components, with the same connections. They differ
-in what lies beyond a kernel: live, the host's clock, programs, network and disk; in a diff or a test,
+test. The three run the same command, kernels and components, by the same rule. They differ in what lies beyond a kernel: live, the host's clock, programs, network and disk; in a diff or a test,
 stand-ins for them, which `crates/simulation` gives each kernel, and which refuse what the real ones
 refuse.
 
@@ -197,7 +178,6 @@ already installed. Known answers in `identity` pin all three.
 
 ## What proves it
 
-- `the_release_calls_what_it_lists_and_nothing_else` holds the answers that the model of 2.0.0 gave
-  for every call its components could make, and expects them of the connections.
-- `each_call_of_the_contract_takes_the_name_its_connection_limits_first` reads `wit/`.
+- `each_component_of_locket_links_with_its_world` and
+  `an_app_calls_what_its_world_imports_and_nothing_else` hold the one rule.
 - `nix/checks.nix` evaluates `locket.nix`.

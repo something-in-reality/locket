@@ -5,8 +5,8 @@
 //! [`probe::bindings::wasi::sockets::types::ErrorCode`]. The types that carry an IPv6 address, a
 //! tuple longer than `postcard_schema` describes, derive only wit-bindgen's own traits.
 //!
-//! The guests are in `tests/guests/*`, each with its world in `wit/world.wit`: `probe` tries each
-//! import that a connection limits; `prover` streams; `verifier` imports `prover`; `run` exports
+//! The guests are in `tests/guests/*`, each with its world in `wit/world.wit`: `probe` calls one
+//! import in each function; `prover` streams; `verifier` imports `prover`; `run` exports
 //! `wasi:cli/run`; and `web` exports `wasi:http/handler`.
 
 /// Declares the module `$guest` for the guest of that name: wit-bindgen's types of its WIT, in
@@ -41,7 +41,7 @@ macro_rules! guest {
 }
 
 guest!(
-    /// `test:probe/probe`, which tries each import that a connection limits.
+    /// `test:probe/probe`, each of whose functions calls one import.
     probe,
     ["../crates/locket/wit", "guests/probe/wit"],
     "local:probe/types",

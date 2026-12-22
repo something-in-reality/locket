@@ -15,7 +15,6 @@ use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Account, Declared, Note};
 use schema::Request;
-use schema::connection::{Connections, Names};
 use schema::declaration::{Built, Component, Declaration, Forward, Host, Platform, Source};
 use schema::interface::infrastructure::{BUCKET, MACHINE};
 use schema::provider::{self, Change, Resources, Update, bucket, machine};
@@ -351,7 +350,8 @@ impl Plan {
 
 impl fmt::Display for Plan {
     /// Writes the plan, one item per line: the notes from the files, each component that
-    /// becomes `root` on its hosts, the declaration's changes and every connection, each provider's changes or its error, and each store path a builder will build.
+    /// becomes `root` on its hosts, the declaration's changes, each provider's changes or its
+    /// error, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
@@ -470,8 +470,8 @@ fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
 
 /// Returns the changes from `running`, the declaration the hosts run (if any), to `declaration`, as
 /// one diff of their [`parts`]: each part added, with its text; removed; or changed, with the
-/// fields that differ, or its new text if it has none. Every connection is shown; the other
-/// unchanged parts are counted by kind. Serials are not compared.
+/// fields that differ, or its new text if it has none. The unchanged parts are counted by kind.
+/// Serials are not compared.
 fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let (old, new) = (running.map(parts).unwrap_or_default(), parts(declaration));
     let keys: BTreeSet<&(Kind, String)> = old.keys().chain(new.keys()).collect();
@@ -495,9 +495,6 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
                     differ.join(", ")
                 };
                 Line::change(Mark::Change, format!("{label}: {text}"))
-            }
-            (_, Some(same)) if *kind == Kind::Connections => {
-                Line::change(Mark::Same, format!("{label}: {}", same.text))
             }
             _ => {
                 *unchanged.entry(*kind).or_default() += 1;
@@ -539,7 +536,6 @@ enum Kind {
     /// The hosts that a part of the locket runs on.
     Place,
     Hostname,
-    Connections,
 }
 
 impl Kind {
@@ -553,7 +549,6 @@ impl Kind {
             Kind::Topic => Some("topic"),
             Kind::Place => None,
             Kind::Hostname => Some("hostname"),
-            Kind::Connections => Some("connections"),
         }
     }
 }
@@ -577,8 +572,8 @@ impl Part {
 }
 
 /// Returns each part of `declaration` that a plan shows, by kind and name: each host, component,
-/// account of a vendor and topic; the hosts of the database, the builder and the edges; each hostname
-/// a host serves, named with its host; and the connections of each WebAssembly component.
+/// account of a vendor and topic; the hosts of the database, the builder and the edges; and each
+/// hostname a host serves, named with its host.
 fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let mut parts = BTreeMap::new();
     for (name, host) in &declaration.hosts {
@@ -595,16 +590,13 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     for (name, component) in &declaration.components {
         let mut named = fields(component);
         named.remove("instance");
+        named.remove("topics");
         named.extend(fields(&component.instance));
         let part = Part {
             text: placement(component),
             fields: named,
         };
         parts.insert((Kind::Component, name.to_string()), part);
-        if component.instance.source != Source::Native {
-            let connections = Part::text(connected(&component.instance.connections));
-            parts.insert((Kind::Connections, name.to_string()), connections);
-        }
     }
     for (vendor, accounts) in &declaration.accounts {
         for (name, settings) in accounts {
@@ -615,10 +607,10 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
             parts.insert((Kind::Account, format!("{vendor} {name}")), part);
         }
     }
-    for (topic, kept) in &declaration.topics {
+    for (topic, kept) in declaration.topics() {
         parts.insert(
             (Kind::Topic, topic.to_string()),
-            Part::text(retention(kept)),
+            Part::text(retention(&kept)),
         );
     }
     let named = |hosts: &[Name]| hosts.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -691,36 +683,13 @@ fn retention(retention: &Retention) -> String {
     }
 }
 
-/// Returns `connections` as a list of each interface, the component that answers it, and the names
-/// it may be called with unless that is every name, or `none` if there is no connection.
-fn connected(connections: &Connections) -> String {
-    let connections = connections.0.iter().flat_map(|(interface, targets)| {
-        targets.iter().map(move |(target, names)| {
-            let answered = format!("{} of {target}", interface.unversioned());
-            if names.contains(&Names::ALL) {
-                return answered;
-            }
-            let names = names.iter().map(ToString::to_string);
-            format!("{answered} for {}", names.collect::<Vec<_>>().join(", "))
-        })
-    });
-    let connections: Vec<String> = connections.collect();
-    if connections.is_empty() {
-        return "none".to_owned();
-    }
-    connections.join("; ")
-}
-
 #[cfg(test)]
 mod tests {
     use schema::Name;
-    use schema::connection::{Connections, Names};
-    use schema::interface::database::WRITE;
-    use schema::interface::programs;
-    use schema::native::{DATABASE, UNSAFE};
+    use schema::interface::programs::UNSAFE;
     use schema::test::{GUEST, LAPTOP, SITE};
 
-    use super::{changes, connected, roots};
+    use super::{changes, roots};
     use crate::line::{Line, Mark};
 
     #[test]
@@ -728,23 +697,11 @@ mod tests {
         let running = schema::test::declaration();
         let mut declaration = running.clone();
         let site = declaration.components.get_mut(&SITE).expect("site");
-        site.instance.world.imports.push(programs::UNSAFE);
+        site.instance.world.imports.push(UNSAFE);
         let root = Line::change(Mark::New, "component site: root");
         assert_eq!(roots(Some(&running), &declaration), [root]);
         assert_eq!(roots(Some(&declaration), &declaration), []);
         assert_eq!(roots(Some(&declaration), &running), []);
-    }
-
-    #[test]
-    fn a_plan_shows_each_interface_its_component_and_its_names() {
-        let names = |names: &str| names.parse::<Names>().expect("names");
-        let connections = Connections::default()
-            .with(programs::UNSAFE, UNSAFE, [Names::ALL])
-            .with(WRITE, DATABASE, [names("notes.*"), names("tags.v1")]);
-        let shown = "locket:database/write of database for notes.*, tags.v1; \
-                     locket:programs/unsafe of unsafe";
-        assert_eq!(connected(&connections), shown);
-        assert_eq!(connected(&Connections::default()), "none");
     }
 
     #[test]

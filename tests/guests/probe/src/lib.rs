@@ -284,22 +284,4 @@ impl Guest for Probe {
         };
         Ok(read.await.map_err(Error::from))
     }
-
-    async fn fold(position: u64) -> Result<Vec<(String, u64, Vec<u8>)>, Error> {
-        use ::locket::Topic;
-        use ::locket::schema;
-        use ::locket::schema::certificate::Certificate;
-
-        let mut certificates = Topic::<Certificate>::new().follow().await?;
-        certificates.reach(position.into()).await?;
-        let rows = certificates.table().iter().filter_map(|(key, event)| {
-            let value = event.value.as_ref().map(schema::encode);
-            Some((
-                key?.to_owned(),
-                event.position.into(),
-                value.unwrap_or_default(),
-            ))
-        });
-        Ok(rows.collect())
-    }
 }

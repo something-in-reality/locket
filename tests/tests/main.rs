@@ -3,7 +3,6 @@
 
 mod build;
 mod command;
-mod connections;
 mod database;
 mod diff;
 mod edge;
@@ -11,6 +10,7 @@ mod failures;
 mod kernel;
 mod login;
 mod r#loop;
+mod permissions;
 mod providers;
 mod secrets;
 mod switch;

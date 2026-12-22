@@ -11,8 +11,8 @@ use crate::{Event, Result, TopicName};
 
 /// The topic of `E`, accessed through `D`, with its events read and written as `E`s.
 ///
-/// The caller is connected to the database for each topic it reads and each it writes; any other
-/// operation is refused.
+/// The caller reads and writes its own topics, and is refused any other
+/// ([`Declaration::owns`](crate::declaration::Declaration::owns)).
 pub struct Topic<E, D> {
     database: D,
     event: PhantomData<fn() -> E>,

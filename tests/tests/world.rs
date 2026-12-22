@@ -1,5 +1,5 @@
 //! A component and its world: its imports are linked within the world the declaration specifies,
-//! the interfaces every component has need no connection, its instance is bounded by its memory,
+//! its instance is bounded by its memory,
 //! `wasi:cli/run` is called when its instance starts, and an app that uses only WASI runs
 //! unchanged.
 
@@ -14,7 +14,7 @@ use schema::interface::filesystem::{PREOPENS, TYPES as DESCRIPTORS};
 use schema::kernel::{Ended, State};
 use schema::test::GUEST;
 use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
-use tests::{PLAIN, Sim, each_seed, hand, locket, probed, probing, with_apps};
+use tests::{PLAIN, Sim, each_seed, hand, locket, probed, with_apps};
 
 /// The component's directory, below a host's state directory, where the guest `run` appends a
 /// line on each run, as defined in `tests/guests/run`.
@@ -36,7 +36,7 @@ fn world(declaration: &mut Declaration) -> &mut World {
 #[test]
 fn an_import_the_world_does_not_list_fails_the_link() {
     each_seed(async || {
-        let (sim, probe) = probed(locket(), GUEST, &probing("")).await;
+        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
         hand(&sim, &GUEST, |declaration| {
             world(declaration).imports.clear()
         })
@@ -49,7 +49,7 @@ fn an_import_the_world_does_not_list_fails_the_link() {
 #[test]
 fn a_world_that_lists_one_interface_of_a_package_admits_no_other() {
     each_seed(async || {
-        let (sim, probe) = probed(locket(), GUEST, &probing("")).await;
+        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
         hand(&sim, &GUEST, |declaration| {
             let world = world(declaration);
             assert!(world.imports.contains(&PREOPENS));
@@ -67,7 +67,7 @@ fn a_world_that_lists_one_interface_of_a_package_admits_no_other() {
 #[test]
 fn clocks_random_and_cli_need_no_grant() {
     each_seed(async || {
-        let (sim, probe) = probed(locket(), GUEST, &probing("")).await;
+        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
         let operator = sim.operator();
         let guest = sim.host(&GUEST);
         let before = guest.now();
@@ -86,7 +86,7 @@ fn a_component_reads_its_settings_and_the_kernels() {
         let (sim, probe) = probed(
             locket(),
             GUEST,
-            &probing("\n[settings]\ncolour = \"blue\"\n"),
+            &format!("{PLAIN}\n[settings]\ncolour = \"blue\"\n"),
         )
         .await;
         let root = schema::test::root(sim.seed());
@@ -113,7 +113,7 @@ fn an_instance_is_bounded_by_its_memory() {
         let (sim, probe) = probed(
             locket(),
             GUEST,
-            &probing("").replace("64 MiB", &format!("{} MiB", MEMORY >> 20)),
+            &PLAIN.replace("64 MiB", &format!("{} MiB", MEMORY >> 20)),
         )
         .await;
         let operator = sim.operator();
@@ -129,8 +129,7 @@ fn an_instance_is_bounded_by_its_memory() {
 }
 
 /// Starts the canonical locket with the app `run` on `guest`, from the flake `github:test/run`,
-/// with `github:test/run-again` also declared. Each flake is the guest `run` connected for its
-/// directory.
+/// with `github:test/run-again` also declared. Each flake is the guest `run`.
 async fn running() -> Sim {
     Sim::builder(with_apps(locket(), &[("run", GUEST)]))
         .app("github:test/run", "run", PLAIN)

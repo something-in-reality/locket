@@ -49,7 +49,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use kernel::{Handle, Message, Native};
 use schema::kernel::{Exit, State};
 use schema::programs::{Command, Login, Run, Size};
-use schema::{Caller, Error, Interface, Request, Site, Transient, connection};
+use schema::{Caller, Error, Interface, Request, Site, Transient, declaration};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -86,7 +86,7 @@ impl fmt::Debug for Unsafe {
 enum Refused {
     /// The declaration gives this host no such user.
     #[error(transparent)]
-    User(connection::Refused),
+    User(declaration::Refused),
     /// This host has no declaration, so it has no users.
     #[error("this host has no declaration")]
     Undeclared,
@@ -279,8 +279,8 @@ impl Native for Unsafe {
     }
 }
 
-/// Checks that `caller` is a component at `site`, this host's. The declaration connects a component to
-/// `unsafe` whichever host answers it, and a host runs nothing as `root` for another.
+/// Checks that `caller` is a component at `site`, this host's. A component may call
+/// what its world imports on any host, and a host runs nothing as `root` for another.
 ///
 /// # Errors
 ///

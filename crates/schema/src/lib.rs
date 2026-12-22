@@ -1,7 +1,7 @@
 //! The types that locket signs, logs and sends.
 //!
-//! This crate defines the [`Declaration`](declaration::Declaration) and the connections it lists
-//! ([`connection`]), between the [`Interface`]s that components import and export ([`interface`]);
+//! This crate defines the [`Declaration`](declaration::Declaration), and by it who may call what of
+//! the [`Interface`]s that components import and export ([`interface`]);
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Caller`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`], [`thing`]); what the edges serve ([`edge`]); the calls
@@ -47,7 +47,6 @@ macro_rules! schemas {
 }
 
 pub mod certificate;
-pub mod connection;
 pub mod database;
 pub mod declaration;
 pub mod dns;
@@ -182,7 +181,7 @@ pub mod setting {
     /// configures a relay.
     pub const RELAY: &str = "relay";
     /// The path on the host of the component's directory `/state`, at which the programs it runs
-    /// read its files. Set only on a host, for a component connected for that directory.
+    /// read its files. Set only on a host, for a component that has that directory.
     pub const STATE: &str = "state";
     /// Set, to `true`, where a maker only says what it would make: it finds what the log says was
     /// last found, and makes nothing.
@@ -286,8 +285,8 @@ pub enum Error {
     #[error("{0}")]
     #[cfg_attr(feature = "wasmtime", component(name = "retry"))]
     Retry(String),
-    /// The request is rejected permanently: the caller is not connected for it, or its handler
-    /// rejects it.
+    /// The request is rejected permanently: the declaration does not admit the caller, or its
+    /// handler rejects it.
     #[error("{0}")]
     #[cfg_attr(feature = "wasmtime", component(name = "reject"))]
     Reject(String),

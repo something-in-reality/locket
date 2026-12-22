@@ -180,7 +180,7 @@ in
               {
                 apps.site = {
                   host = "cloud";
-                  connect."http/client" = [ "api.example.org" ];
+                  colour = "blue";
                 };
               }
             ];

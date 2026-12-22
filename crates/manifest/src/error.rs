@@ -4,9 +4,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 use schema::edge::Conflict;
-use schema::{Hostname, Name, ParseError, TopicName};
+use schema::{Hostname, Interface, Name, ParseError, TopicName};
 
-use crate::{SecretFile, SecretName, Unconnectable};
+use crate::{SecretFile, SecretName};
 
 /// An error that prevents the files from producing a declaration, or that means what they
 /// specify cannot be applied.
@@ -103,19 +103,24 @@ pub enum Error {
     /// those of the edge.
     #[error("hostname `{0}` is served by the edge and cannot have its own address records")]
     Addressed(Hostname),
-    /// A topic is declared twice, by two components or by a component and locket itself.
+    /// Two components define a topic.
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
-    /// A component cannot be connected for an interface it calls.
-    #[error("`{component}` cannot be connected for `{interface}`")]
-    Unconnectable {
+    /// A component defines a topic of the namespace of locket's own.
+    #[error("`{component}` defines `{topic}`, and every topic of `locket` is locket's own")]
+    Reserving {
         /// The component.
         component: Name,
-        /// The interface, as the component's world or its `component.toml` names it.
-        interface: String,
-        /// Why not.
-        #[source]
-        reason: Unconnectable,
+        /// The topic.
+        topic: TopicName,
+    },
+    /// A component imports an interface that no component exports, or that several do.
+    #[error("`{component}` imports `{interface}`, which no one component exports")]
+    Unanswered {
+        /// The component.
+        component: Name,
+        /// The interface.
+        interface: Interface,
     },
     /// A component's world imports `wasi:http/handler`, as WASI's `middleware` world does, which
     /// the kernel links for no component.
@@ -147,15 +152,6 @@ pub enum Error {
         secret: SecretName,
         /// The files.
         files: Vec<SecretFile>,
-    },
-    /// A host has sealed files, buckets or guests, but does not run exactly one component that
-    /// switches it, which places their files: one that writes `locket.switch`.
-    #[error("`{host}` does not run exactly one component that switches it, which places {need}")]
-    Unswitched {
-        /// The host.
-        host: Name,
-        /// What the component would place.
-        need: Need,
     },
     /// A host writes to a bucket, but the locket declares no relay to issue tokens to its
     /// writers.
@@ -239,14 +235,6 @@ pub enum Error {
         /// The host.
         host: Name,
     },
-    /// A component is connected for a topic that the declaration does not contain.
-    #[error("`{component}` is connected for unknown topic `{topic}`")]
-    UnknownTopic {
-        /// The component.
-        component: Name,
-        /// The topic.
-        topic: String,
-    },
 }
 
 impl Error {
@@ -271,8 +259,7 @@ impl Error {
     }
 }
 
-/// What a host needs a component or a provider for, which [`Error::Unswitched`] and
-/// [`Error::Unprovided`] name.
+/// What a host needs a provider for, which [`Error::Unprovided`] names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Need {
     /// Its machine, which a vendor's provider creates.
@@ -280,10 +267,6 @@ pub enum Need {
     /// Its bucket of this name, which a vendor's provider creates, and whose access the
     /// component that switches the host places.
     Bucket(String),
-    /// Its sealed files, which the component that switches it places.
-    Secrets,
-    /// The credential of its guest of this name, which the component that switches it places.
-    Guest(Name),
 }
 
 impl fmt::Display for Need {
@@ -292,8 +275,6 @@ impl fmt::Display for Need {
         match self {
             Need::Machine => f.write_str("its machine"),
             Need::Bucket(bucket) => write!(f, "its bucket `{bucket}`"),
-            Need::Secrets => f.write_str("its sealed files"),
-            Need::Guest(guest) => write!(f, "the credential of its guest `{guest}`"),
         }
     }
 }

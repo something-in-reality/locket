@@ -22,7 +22,7 @@ use locket::schema::nix::{Exited, LINES, tail};
 const PREFIX: &str = "@nix ";
 
 /// The directory to which a switch's units and jobs write their output, one file each, which a
-/// component connected for the host's files reads; the host's module creates it.
+/// component that is `root` reads; the host's module creates it.
 pub const LOGS: &str = "/var/log/locket";
 
 /// An event in nix's log.
@@ -186,7 +186,7 @@ pub async fn output(command: Command) -> Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Locket`] if the component is not connected for the host's files, or the file
+/// Returns [`Error::Locket`] if the component is not `root`, or the file
 /// cannot be read.
 pub async fn last(name: &str) -> Result<String> {
     let written = locket::filesystem::read(LOGS, name).await?;

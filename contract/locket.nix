@@ -11,9 +11,8 @@
   database = "cloud"; # keeps every event
   edge = "cloud"; # is where the internet comes in
 
-  # An app is the flake input of its name. Its world says which interfaces it calls, and its
-  # `component.toml` the names its world cannot: another app's topics, a web address. `locket diff`
-  # shows both, which is where a person agrees to them.
+  # An app is the flake input of its name. Its world says which interfaces it may call, and nothing
+  # else does. `locket diff` shows an app that becomes `root`, which is where a person agrees to it.
   apps.notes = {
     host = "cloud";
     hostnames = [ "notes.example.org" ];

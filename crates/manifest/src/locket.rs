@@ -219,9 +219,6 @@ impl Locket {
 /// The component that makes what is declared, by the name the locket's file gives its host.
 pub(crate) const BUILDER: Name = Name::from_static("builder");
 
-/// The component that faces the internet, by the name the locket's file gives its host.
-pub(crate) const EDGE: Name = Name::from_static("edge");
-
 /// Returns the URL of the relay served at `hostname`.
 pub(crate) fn relay(hostname: &Hostname) -> RelayUrl {
     format!("https://{hostname}/")

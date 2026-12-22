@@ -7,9 +7,8 @@
 use std::sync::{Arc, Weak};
 
 use identity::{Claims, Component, Kind, Seed};
+use schema::Name;
 use schema::declaration::Item;
-use schema::interface::key;
-use schema::{Name, native};
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
@@ -101,23 +100,22 @@ impl Signer {
 ///
 /// Returns wasmtime's error if one is already defined.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    derive::add_to_linker::<State, Served>(linker, |state: &mut State| state)?;
-    open::add_to_linker::<State, Served>(linker, |state: &mut State| state)?;
-    token::add_to_linker::<State, Served>(linker, |state: &mut State| state)
+    derive::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)?;
+    open::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)?;
+    token::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)
 }
 
-/// `locket:key` as linked by bindgen, backed by the importer's [`Signer`], for the names it is
-/// connected for ([`State::admits`]).
+/// `locket:key` as linked by bindgen, backed by the importer's [`Signer`].
 struct Served;
 
 impl HasData for Served {
-    type Data<'a> = &'a mut State;
+    type Data<'a> = &'a mut Signer;
 }
 
 /// The return type of a function of `locket:key`.
 type Answer<T> = wasmtime::Result<schema::Result<T>>;
 
-impl derive::Host for &mut State {}
+impl derive::Host for &mut Signer {}
 
 impl<T> derive::HostWithStore<T> for Served {
     async fn derive(
@@ -125,15 +123,7 @@ impl<T> derive::HostWithStore<T> for Served {
         name: String,
         kind: derive::Kind,
     ) -> Answer<Vec<u8>> {
-        let seed = accessor.with(|mut access| {
-            let state = access.get();
-            let admitted = state.admits(&key::DERIVE, &native::KERNEL, Some(&name));
-            admitted.map(|()| Arc::clone(&state.signer.seed))
-        });
-        let seed = match seed {
-            Ok(seed) => seed,
-            Err(refused) => return Ok(Err(refused)),
-        };
+        let seed = accessor.with(|mut access| Arc::clone(&access.get().seed));
         let kind = match kind {
             derive::Kind::Ed25519 => Kind::Ed25519,
             derive::Kind::P256 => Kind::P256,
@@ -143,27 +133,19 @@ impl<T> derive::HostWithStore<T> for Served {
     }
 }
 
-impl open::Host for &mut State {}
+impl open::Host for &mut Signer {}
 
 impl<T> open::HostWithStore<T> for Served {
     async fn open(accessor: &Accessor<T, Self>, name: String) -> Answer<Option<Vec<u8>>> {
-        Ok(accessor.with(|mut access| {
-            let state = access.get();
-            state.admits(&key::OPEN, &native::KERNEL, Some(&name))?;
-            state.signer.open(&name)
-        }))
+        Ok(accessor.with(|mut access| access.get().open(&name)))
     }
 }
 
-impl token::Host for &mut State {}
+impl token::Host for &mut Signer {}
 
 impl<T> token::HostWithStore<T> for Served {
     async fn token(accessor: &Accessor<T, Self>, audience: String) -> Answer<String> {
-        Ok(accessor.with(|mut access| {
-            let state = access.get();
-            state.admits(&key::TOKEN, &native::KERNEL, Some(&audience))?;
-            state.signer.token(&audience)
-        }))
+        Ok(accessor.with(|mut access| access.get().token(&audience)))
     }
 }
 
@@ -174,7 +156,7 @@ mod tests {
 
     use identity::RelayUrl;
     use schema::test::{LOCKET, root};
-    use schema::{Caller, OPERATOR, Placement, Site};
+    use schema::{Caller, OPERATOR, Placement, Site, native};
 
     use super::*;
     use crate::Kernel;

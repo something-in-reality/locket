@@ -8,18 +8,14 @@ use std::path::Path;
 use std::str::FromStr;
 
 use bytesize::ByteSize;
-use schema::connection;
 use schema::declaration::{Platform, World};
-use schema::interface::database;
-use schema::{Interface, ParseError, Retention, TopicName};
+use schema::{Interface, Name, ParseError, Retention, TopicName};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
-use wit_parser::{
-    Package, PackageName, Resolve, SourceMap, Type, UnresolvedPackageGroup, WorldId, WorldItem,
-};
+use wit_parser::{Package, PackageName, Resolve, SourceMap, UnresolvedPackageGroup, WorldId};
 
-use crate::{Error, Import, parse};
+use crate::{Error, parse};
 
 #[path = "../../schema/world.rs"]
 mod world;
@@ -33,16 +29,11 @@ mod world;
 /// [settings]                              # values, each a string
 /// port = "5000"
 ///
-/// [connect]                               # the names it calls with that its world cannot say
-/// "database/read" = ["mail.received.v1"]  # another component's topic, or a prefix then `*`
-/// "http/client" = ["api.example.org"]     # over https, on 443 or the port given as `host:port`
-///
 /// [topics."site.notes.v1"]                # a topic of its own, which it reads and writes
 /// retention = "30 days"                   # a period, or `forever`; or `compact = true`
 /// ```
 ///
-/// The topics it defines, its secrets and its directory need no line, and neither does an interface
-/// whose calls take no name. `*` is every name. `sockets/types` with `*` is the host's network.
+/// What it may call is no part of the file: that is its world.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,9 +48,6 @@ pub struct Component {
     /// The component's settings, each with its value.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
-    /// The names the component calls interfaces of its world with, beside those that are its own.
-    #[serde(default)]
-    pub connect: BTreeMap<Import, Vec<connection::Names>>,
     /// Each topic the component produces, with the topic's retention.
     #[serde(default, deserialize_with = "topics")]
     pub topics: BTreeMap<TopicName, Retention>,
@@ -152,6 +140,17 @@ impl From<Platform> for Class {
     }
 }
 
+impl Class {
+    /// Returns the component of locket's that switches a host of the class to its system, and
+    /// places its sealed files.
+    pub(crate) fn switcher(self) -> Name {
+        match self {
+            Class::Nixos => Name::from_static("nixos"),
+            Class::Darwin => Name::from_static("nix-darwin"),
+        }
+    }
+}
+
 impl FromStr for Class {
     type Err = ParseError;
 
@@ -179,8 +178,6 @@ impl fmt::Display for Class {
 pub struct Definition {
     /// The component's world.
     pub world: World,
-    /// The imports of the world whose calls take no name, for which a connection lists `*`.
-    pub nameless: BTreeSet<Interface>,
     /// The component's `component.toml`.
     pub component: Component,
 }
@@ -202,18 +199,14 @@ impl Definition {
                 path: path.to_owned(),
                 source,
             };
-        let (world, nameless) = resolve(directory).map_err(|error| unread(directory, error))?;
+        let world = resolve(directory).map_err(|error| unread(directory, error))?;
         let path = directory.join(Component::FILE);
         let component = match std::fs::read_to_string(&path) {
             Ok(text) => text.parse()?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Component::without_file(),
             Err(error) => return Err(unread(&path, error.into())),
         };
-        Ok(Definition {
-            world,
-            nameless,
-            component,
-        })
+        Ok(Definition { world, component })
     }
 }
 
@@ -235,9 +228,8 @@ enum Differs {
     Contents(#[source] Unresolved),
 }
 
-/// Returns the single world of the component's source `directory`, and the imports of it whose
-/// calls take no name ([`nameless`]). Its package resolves against
-/// the packages of its `deps/`, in the order of their dependencies, and the packages of locket's
+/// Returns the single world of the component's source `directory`. Its package resolves against the
+/// packages of its `deps/`, in the order of their dependencies, and the packages of locket's
 /// WIT root that `deps/` does not have. A package of `deps/` with the name and version of a
 /// root package is the root's, and must have its contents.
 ///
@@ -245,7 +237,7 @@ enum Differs {
 ///
 /// Returns an error if the WIT does not parse or does not resolve to exactly one world, or a
 /// package of `deps/` differs from the root package of its name and version ([`Differs`]).
-fn resolve(directory: &Path) -> Result<(World, BTreeSet<Interface>), Unresolved> {
+fn resolve(directory: &Path) -> Result<World, Unresolved> {
     let main = UnresolvedPackageGroup::parse_dir(directory)?;
     let deps = deps(&directory.join("deps"))?;
     let named: BTreeSet<&PackageName> = deps.iter().map(|group| &group.main.name).collect();
@@ -255,35 +247,7 @@ fn resolve(directory: &Path) -> Result<(World, BTreeSet<Interface>), Unresolved>
     let package = resolve.push_groups(main, deps.into_iter().chain(roots).collect())?;
     let world = resolve.select_world(&[package], None)?;
     agrees(&resolve)?;
-    let resolved = interfaces(&resolve, world)?;
-    let nameless = nameless(&resolve, world);
-    let imports = resolved.imports.iter();
-    let nameless = imports.filter(|import| nameless.contains(import.as_str()));
-    let nameless = nameless.cloned().collect();
-    Ok((resolved, nameless))
-}
-
-/// Returns the names of the interfaces that the world `world` of `resolve` imports and whose calls
-/// take no name: those with a function whose first argument is not a string, and `wasi:sockets`,
-/// whose connection is for every host. `wasi:http/client`, whose calls have the authority of the
-/// request, and `wasi:filesystem/preopens`, whose calls have the directory, are not among them.
-fn nameless(resolve: &Resolve, world: WorldId) -> BTreeSet<String> {
-    let imports = resolve.worlds[world].imports.iter();
-    let imports = imports.filter_map(|(key, item)| match item {
-        WorldItem::Interface { id, .. } => Some((resolve.name_world_key(key), *id)),
-        _ => None,
-    });
-    let nameless = imports.filter(|(name, id)| {
-        let interface = name.split('@').next().unwrap_or_default();
-        let mut functions = resolve.interfaces[*id].functions.values();
-        let first = |function: &wit_parser::Function| function.params.first().map(|param| param.ty);
-        match interface {
-            "wasi:http/client" | "wasi:filesystem/preopens" => false,
-            "wasi:sockets/types" | "wasi:sockets/ip-name-lookup" => true,
-            _ => functions.any(|function| first(function) != Some(Type::String)),
-        }
-    });
-    nameless.map(|(name, _)| name).collect()
+    Ok(interfaces(&resolve, world)?)
 }
 
 /// Returns the packages of the `deps/` directory `deps`, or none if it does not exist: each
@@ -415,23 +379,15 @@ impl Component {
     pub const MEMORY: u64 = 64 << 20;
 
     /// Returns the requirements of an app whose flake has no `component.toml`:
-    /// [`Component::MEMORY`], and no connections, settings or topics.
+    /// [`Component::MEMORY`], and no settings or topics.
     #[must_use]
     pub fn without_file() -> Component {
         Component {
             memory: Component::MEMORY,
             runs: Runs::Placed,
             settings: BTreeMap::new(),
-            connect: BTreeMap::new(),
             topics: BTreeMap::new(),
         }
-    }
-
-    /// Returns whether the component writes `topic`, by the names its `[connect]` lists.
-    pub(crate) fn writes(&self, topic: &TopicName) -> bool {
-        self.connect.iter().any(|(import, names)| {
-            import.is(&database::WRITE) && names.iter().any(|names| names.contain(topic.as_str()))
-        })
     }
 }
 
@@ -450,7 +406,7 @@ impl FromStr for Component {
     /// ```
     /// use manifest::Component;
     ///
-    /// let component: Component = "memory = \"64 MiB\"\n[connect]\n\"kernel/host\" = [\"*\"]\n".parse()?;
+    /// let component: Component = "memory = \"64 MiB\"\n".parse()?;
     /// assert_eq!(component.memory, 64 << 20);
     /// # Ok::<(), manifest::Error>(())
     /// ```
@@ -507,10 +463,10 @@ fn topics<'de, D: Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use schema::declaration::World;
-    use schema::interface::{self, filesystem, http, kernel, key, sockets};
+    use schema::interface::http;
     use schema::{Interface, ParseError, Retention, TopicName};
     use wit_parser::Resolve;
 
@@ -593,18 +549,14 @@ mod tests {
     }
 
     #[test]
-    fn component_toml_states_memory_connections_and_retention() {
-        let text = "memory = \"64 MiB\"\n[connect]\n\"key/token\" = [\"site\"]\n\
+    fn component_toml_states_memory_and_retention() {
+        let text = "memory = \"64 MiB\"\n\
                     [topics.\"site.request.v1\"]\nretention = \"30 days\"\n\
                     [topics.\"site.state.v1\"]\ncompact = true\n";
         let expected = Component {
             memory: 64 << 20,
             runs: Runs::Placed,
             settings: BTreeMap::new(),
-            connect: BTreeMap::from([(
-                "key/token".parse().expect("an interface"),
-                vec!["site".parse().expect("names")],
-            )]),
             topics: BTreeMap::from([
                 (
                     TopicName::from_static("site.request.v1"),
@@ -617,35 +569,6 @@ mod tests {
         let both = "memory = \"64 MiB\"\n[topics.\"site.state.v1\"]\n\
                     retention = \"forever\"\ncompact = true\n";
         assert_matches!(both.parse::<Component>(), Err(Error::Value { .. }));
-    }
-
-    #[test]
-    fn a_definition_lists_the_imports_whose_calls_take_no_name() {
-        let release = fixture::Fixture::new().release;
-        let nameless: BTreeSet<Interface> = (release.values())
-            .flat_map(|definition| definition.nameless.clone())
-            .collect();
-        for named in [
-            interface::database::READ,
-            interface::database::WRITE,
-            key::DERIVE,
-            key::OPEN,
-            key::TOKEN,
-            kernel::APPS,
-            http::CLIENT,
-            filesystem::PREOPENS,
-        ] {
-            assert!(!nameless.contains(&named), "{named}");
-        }
-        for unnamed in [
-            kernel::HOST,
-            interface::builder::STORE,
-            interface::programs::UNSAFE,
-            sockets::TYPES,
-            sockets::IP_NAME_LOOKUP,
-        ] {
-            assert!(nameless.contains(&unnamed), "{unnamed}");
-        }
     }
 
     /// Returns a component's source directory whose world exports `wasi:http/handler`, with a

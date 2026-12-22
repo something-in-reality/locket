@@ -35,8 +35,8 @@ const WAITS: ExponentialBuilder = ExponentialBuilder::new()
 
 /// The database as accessed by the component: `append`, `next` and `file` of `locket:database`.
 ///
-/// The component is connected for each topic it reads and each it writes, and any other operation
-/// is refused.
+/// The component reads and writes its own topics, those its `component.toml` declares, and is
+/// refused any other.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Database;
 
@@ -47,7 +47,7 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the component is not connected to write the topic, the
+    /// Returns [`schema::Error::Reject`] if the topic is not the component's, the
     /// topic does not take a put's key from its host, or a put exceeds the database's limits.
     /// Returns [`schema::Error::Retry`] if the database did not answer, in which case the batch may
     /// still have been appended.
@@ -78,7 +78,7 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the component is not connected to read the topic, or the
+    /// Returns [`schema::Error::Reject`] if the topic is not the component's, or the
     /// database does not have the position `start` names.
     async fn next(
         &self,
@@ -106,7 +106,7 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the component is not connected to read the topic, or its
+    /// Returns [`schema::Error::Reject`] if the topic is not the component's, or its
     /// event at `position` has no file, or none any more.
     async fn file(&self, topic: &TopicName, position: Position) -> schema::Result<Contents> {
         let (stream, end) = read::file(topic.to_string(), position.into()).await?;

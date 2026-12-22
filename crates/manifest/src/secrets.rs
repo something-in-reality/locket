@@ -5,7 +5,7 @@
 //! `modules/<module>/<part>/secrets/<name>.secret`; with an owner, the owner's own file,
 //! `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that name. A secret of
 //! `locket.derivedSecrets` is the host's secret of its name, which the key derives
-//! ([`Seed::password`]). The component on the host that places sealed files (`placer`) places each
+//! ([`Seed::password`]). The component that switches the host (`Class::switcher`) places each
 //! secret at the path below the host's secrets directory that the host's evaluation names. A
 //! host's files are one item of that component, sealed to the host ([`Secrets`]).
 
@@ -13,12 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use identity::{Locket, Seed};
-use schema::nix::Switch;
+use schema::Name;
 use schema::secrets::Secrets;
-use schema::{Event as _, Name};
 use zeroize::Zeroizing;
 
-use crate::{Error, Host, Manifest, Need, Sealed, SecretFile, SecretName, UserName, declare};
+use crate::{Class, Error, Host, Manifest, Sealed, SecretFile, SecretName, UserName, declare};
 
 /// A secret that a host reads, and where the component that places it places it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,26 +92,19 @@ impl fmt::Display for Note {
 }
 
 impl Manifest<'_> {
-    /// Returns each secret that each host reads, as nix evaluates it, placed by the component on the
-    /// host that places sealed files: each sealed file, then each derived secret. Also returns a
+    /// Returns each secret that each host reads, as nix evaluates it, placed by the component that
+    /// switches the host: each sealed file, then each derived secret. Also returns a
     /// note for each owned secret that no file contains and for each file that no host reads.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host contains,
     /// [`Error::SealedTwice`] for a secret contained in more than one of the files it may be read
-    /// from, and [`Error::Unswitched`] for a host that reads secrets but does not run exactly one
-    /// component that switches it, which places them.
+    /// from.
     pub fn secrets(&self) -> Result<(Vec<Secret>, Vec<Note>), Error> {
-        let Manifest {
-            files,
-            release,
-            printed,
-            ..
-        } = *self;
+        let Manifest { files, printed, .. } = *self;
         let locket = &files.locket;
         let evaluations = declare::evaluations(locket, printed);
-        let placed = declare::placements(locket, release);
         let mut secrets = Vec::new();
         let mut notes = Vec::new();
         for (name, host) in &locket.hosts {
@@ -156,17 +148,11 @@ impl Manifest<'_> {
             if read.is_empty() {
                 continue;
             }
-            let placer =
-                declare::placer(release, &placed, &Switch::TOPIC, name).ok_or_else(|| {
-                    Error::Unswitched {
-                        host: name.clone(),
-                        need: Need::Secrets,
-                    }
-                })?;
+            let switcher = Class::from(host.platform).switcher();
             secrets.extend(read.into_iter().map(|(source, path)| Secret {
                 host: name.clone(),
                 source,
-                component: placer.clone(),
+                component: switcher.clone(),
                 path,
             }));
         }
@@ -244,8 +230,6 @@ pub(crate) fn placed(
 mod tests {
     use std::assert_matches;
 
-    use schema::Name;
-
     use crate::fixture::*;
     use crate::*;
 
@@ -295,17 +279,6 @@ mod tests {
             Err(Error::SealedTwice { host, secret, files: twice })
                 if host == EXETER && secret == resend && twice == files
         );
-    }
-
-    #[test]
-    fn a_host_with_secrets_needs_one_component_that_switches_it() {
-        let mut fixture = Fixture::new();
-        let nixos = fixture.release.remove(&NIXOS).expect("nixos");
-        let unswitched = |declared| matches!(declared, Err(Error::Unswitched { host, need: Need::Secrets }) if host == EXETER);
-        assert!(unswitched(fixture.declare()));
-        let mut fixture = Fixture::new();
-        fixture.release.insert(Name::from_static("switcher"), nixos);
-        assert!(unswitched(fixture.declare()));
     }
 
     #[test]

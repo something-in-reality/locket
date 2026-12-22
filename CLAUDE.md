@@ -13,15 +13,15 @@ signed, logged or sent are in the crate `schema`; components are written against
 
 | Area | Its job | Stands in for | Why locket does it |
 |---|---|---|---|
-| kernel (`locketd`) | Runs the components the declaration places on its host; links each import to an export, here or on another host | systemd units and a service mesh | One runtime that gives a component only its world, and admits each call by one rule: what the declaration connects its caller for |
+| kernel (`locketd`) | Runs the components the declaration places on its host; links each import to an export, here or on another host | systemd units and a service mesh | One runtime that gives a component only its world, and admits each call by one rule: the caller's world imports the interface and the target's exports it |
 | key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
 | files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
 | unsafe | Runs any program: as `root` for a component that imports it, and in a user's own session for a user, on any host that lists them | sshd, `authorized_keys`, sudo rules | Native code has one door, so what can do anything to a host says so; a user is known by their host as a component is, so a login needs no key |
-| database | Topics of keyed events, each with a file of any size or none, on one host | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events say who wrote them, and each component reaches the topics it is connected for |
+| database | Topics of keyed events, each with a file of any size or none, on one host | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events say who wrote them, and each component reaches its own topics |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
 | system | `builder` builds; `nixos` and `nix-darwin` copy its builds and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a build server, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
 | infrastructure | `plan` and `apply` for one vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created and what the locket configures of each account |
-| apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, connected by the same rule as locket's own |
+| apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, by the same rule as locket's own |
 | command (`locket`) | Evaluates, plans, asks, hands the declaration to its own host, which signs it, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything, by whoever has a login, with one exit code |
 
 ## Principles
@@ -34,9 +34,9 @@ design.
 2. **One description.** `locket.nix` is a nix module. Nix's option types check its shape. A pure
    Rust function (`manifest`) computes the declaration and checks its meaning: rules that span
    files, and the world as observed. Nothing runs unless the declaration lists it.
-3. **One runtime.** The kernel links components and admits each call by the caller's *connections*.
-   It knows nothing of TLS, vendors, or what a topic means; of HTTP, only how to carry a `wasi:http`
-   request and admit it by its authority; of nix, only which hosts build a platform. A *request* is
+3. **One runtime.** The kernel links components and admits each call by the two worlds it is
+   between. It knows nothing of TLS, vendors, or what a topic means; of HTTP, only how to carry a
+   `wasi:http` request; of nix, only which hosts build a platform. A *request* is
    a call to one function of an interface; a caller cannot tell a native component from a
    WebAssembly one, or this host from another.
 4. **One store.** The database stores topics of keyed *events*; an event may have a *file* of any
@@ -56,8 +56,8 @@ job, delete one. When a case needs a special branch, the model is wrong; find a 
 special case. Derive state instead of storing it. Use the established names of the field; do not
 invent new ones.
 
-The design's nouns are eleven: *key, declaration, host, component, connection, event, file,
-edge, module, provider, app*. A component runs under the kernel; an app is a component a person
+The design's nouns are ten: *key, declaration, host, component, event, file, edge, module,
+provider, app*. A component runs under the kernel; an app is a component a person
 writes; a provider is a component that manages a vendor's accounts. A module is plain NixOS or
 nix-darwin configuration of a host's own software (Stalwart, the nix daemon, systemd units), which
 locket serves through narrow interfaces (secrets, `locket.serve`, `locket.egress`) and never runs
@@ -171,14 +171,14 @@ A locket is a directory that is also a standard flake.
   none of the locket's files.
 - An *app* is a WebAssembly component in its own repository: a flake over `lib.app`, as a locket's
   flake is over `lib.outputs`, with a `world.wit`, a `src/lib.rs` and an optional `component.toml`
-  (settings, connections, memory, topics). Its world resolves against the WIT of its locket input,
+  (settings, memory, topics). Its world resolves against the WIT of its locket input,
   which `lib.app` provides as `deps/`, and `lib.app` builds it against that input's crate `locket`,
   whatever revision its Cargo.lock names, so the two are of one revision. A component written only
   against WASI 0.3 runs without changes.
 - `locket new` and `locket new app` instantiate locket's flake templates `locket` and `app`
   (`nix flake init`). A locket adds an app as the flake input of the app's name and
-  `apps.<name>`, its host and hostnames. `locket diff` shows what the app is connected for, and what
-  a later revision asks for, which is where a person agrees to it. `flake.lock` pins the app's
+  `apps.<name>`, its host and hostnames. `locket diff` has a line for an app that becomes `root`, or no
+  longer is. `flake.lock` pins the app's
   revision, and only `nix flake update` moves it. Evaluation fails for an app with no input of its
   name.
 
@@ -188,8 +188,8 @@ A locket is a directory that is also a standard flake.
 path and its derivation), machine, what its modules serve and what its units reach (egress); the
 database's host, the builder with the public key of what it builds, and the
 edges; each component with its instance (what each of its instances is created from: its source,
-world, settings, connections and memory), its hosts, whether it runs at the operator's site, its
-hostnames and its items; and each topic with its retention. The components at the operator's site
+world, settings and memory), its hosts, whether it runs at the operator's site, its hostnames, its
+items, and its topics with their retention. The components at the operator's site
 are those the command runs, listed by the rule that chooses them, and the native components; the
 vendor tokens the command gives its own kernel are in no declaration.
 
@@ -220,13 +220,12 @@ vendor tokens the command gives its own kernel are in no declaration.
   `nix-darwin` installs the system the envelope names, which the builder of the declaration it runs
   builds. That is how version N installs N+1.
 - A component learns the declarations from its own kernel, through `locket:kernel/host`.
-- The declaration determines every *connection* (which component answers an import, and the names it
-  may be called with) and every placement. The kernel, the command and `database` each read these
-  from the declaration, through `schema`: the command sends to a host's one exporter of an
-  interface, and a component that imports an interface it exports names the host in its request's
-  first value. A connection serves an import of the same interface at its version or an earlier
-  compatible one, by Cargo's caret rule, so a component built against an earlier minor version of an
-  interface keeps its connections.
+- The declaration determines which component answers each import, and every placement. The kernel,
+  the command and `database` each read these from the declaration, through `schema`: the command
+  sends to a host's one exporter of an interface, and a component that imports an interface it
+  exports names the host in its request's first value. An export answers an import of the same
+  interface at its version or an earlier compatible one, by Cargo's caret rule, so a component built
+  against an earlier minor version of an interface runs on.
 - A setting is a plain value; an item is sealed to each host of its component that reads it, and
   the component opens it through `locket:key`.
 
@@ -236,32 +235,32 @@ A world is WIT, written the way WASI writes it. WASI's interfaces are version 0.
 `wasi:config` at 0.2.0-rc.1, and are used unchanged. Where WASI has no interface (`locket:database`), locket defines its own package in the
 same style.
 
-| A world imports | Answered by | The names a *connection* lists |
+| A world imports | Answered by | What it reaches |
 |---|---|---|
-| `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:config/store` | The kernel | None; every component has these |
-| `wasi:sockets` | The kernel | `*`, every port and address; in the release, `edge`'s alone |
-| `wasi:filesystem/preopens` | The kernel | `/state`, a private directory |
-| `wasi:http/client` | `edge` | Authorities, reached over `https` on 443 or the port given; `edge` refuses every local address |
-| `locket:kernel/apps` | The kernel, to the components of its own host | Apps, whose `wasi:http/handler` it reaches |
-| `locket:kernel/host` | The kernel of its own host | `*`; it answers the declarations that kernel stores |
-| `locket:key/derive`, `open`, `token` | The kernel | Purposes, items, audiences |
-| `locket:database/read`, `write` | `database` | Topics; reading an event includes reading its file |
-| `locket:programs/unsafe` | `unsafe`, to the components of its own host | None |
-| `locket:programs/login` | `unsafe`, to users and the locket's key alone | None |
-| Any other interface | The component that exports it | What each of its functions takes first, or `*` |
+| `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:config/store` | The kernel | The host's clock and randomness, its own output, its own settings |
+| `wasi:filesystem` | The kernel | Its own directory, `/state`; for a component that is `root`, the host's `/` too |
+| `wasi:http/client` | `edge` | Any site, over `https`; `edge` refuses every local address |
+| `wasi:sockets` | The kernel | Nothing, but for `edge` and a component that is `root`, which have the host's network |
+| `locket:kernel/apps` | The kernel, to the components of its own host | Each app's `wasi:http/handler` there |
+| `locket:kernel/host` | The kernel of its own host | The declarations that kernel stores |
+| `locket:key/derive`, `open`, `token` | The kernel | Its own derived secrets and sealed items, and tokens that name it |
+| `locket:database/read`, `write` | `database` | Its own topics, and the files of their events |
+| `locket:programs/unsafe` | `unsafe`, to the components of its own host | Any program, as `root` |
+| `locket:programs/login` | `unsafe`, to users and the locket's key alone | A session of the user who calls |
+| Any other interface | The component that exports it | What it answers |
 
-- The declaration connects each import of a component to the component that answers it, with the
-  names it may be called with: a name, a prefix then `*`, or `*` alone, which is every call and the
-  only way to connect an interface whose calls take no name. This is the one permission there is
-  (`schema::connection`). The caller's kernel asks it before it sends a call, and the target's
-  before it delivers one, so the component that answers checks nothing.
-- A person writes no connection. What is a component's own needs no line: the topics it defines, its
-  secrets, its directory, itself on another host, and an interface whose calls take no name.
-  `component.toml` lists in `[connect]` the names its world cannot say: another component's topics,
-  a web address. An import that needs such names and has no line is refused before
+- A component can call what its world imports, and the one component that exports the interface
+  answers. This is the one permission there is (`Declaration::admits`), and nothing else is written
+  down. The caller's kernel asks it before it sends a call, and the target's before it delivers one,
+  so the component that answers checks nothing.
+- An import is answered by locket's own component if one exports the interface, and otherwise by the
+  one app that does. An import that no component answers, or that two apps do, is refused before
   anything changes, but for one of WASI's, which a language's own library may import and never call.
-- An import is connected to the one component that exports the interface, locket's own before an
-  app's.
+- A component's topics are those its `component.toml` declares under `topics`, and it reads and
+  writes no other. Topics named `locket.*` are locket's own, known in code, for locket's own
+  components alone. Apps share by exporting an interface, never through a topic. `database` asks
+  this of each call (`Declaration::owns`).
+- An app's network is `wasi:http`, through `edge`. `wasi:sockets` links, and opens nothing.
 
 | A world exports | Effect |
 |---|---|
@@ -271,8 +270,8 @@ same style.
 
 - An import that is not in the component's world is rejected at link time, per interface,
   except an interface of types only and `wasi:cli`, `wasi:clocks` and `wasi:random`, which a
-  language's runtime imports and which reach nothing outside the component. A call of an import
-  that is not connected for it is refused. There is no separate authorization step.
+  language's runtime imports and which reach nothing outside the component. There is no separate
+  authorization step.
 - An interface between two components passes values and byte streams (`stream<u8>`, alone or
   with a `future<result<_, error>>` that reports how it ended), never a `resource`;
   `locket:kernel/apps`, which passes `wasi:http`'s, is the kernel's own, served on the caller's
@@ -295,7 +294,7 @@ same style.
 ## The kernel
 
 `locketd` is locket's one program on a host. It does one thing: deliver a request from a
-*caller* to the component it is connected to.
+*caller* to the component that answers it.
 
 It guarantees that a component reaches nothing outside its world, that no caller can be forged, that
 a component that fails is restarted, and that the host runs exactly what the newest signed
@@ -309,8 +308,8 @@ declaration specifies.
 - A host's kernel vouches for its components and for its users. A program of the host calls through
   the Unix socket of its `locketd`, `/var/run/locket.sock`, which every user may open: the operating
   system says which user runs the program, so a user has no key. A user that the file lists for a host
-  acts for the locket's owner, with connections that the release fixes and that are the same for each
-  (`manifest`'s `USERS`): reading the database, and logging in.
+  acts for the locket's owner, and may call any interface that a component exports, such as reading the
+  database or logging in.
 - `unsafe`, on every host, is the way into a machine. `login` of `locket:programs/login` runs a program, or
   a shell, on a terminal or without one, as the user who calls: `alice@laptop` is `alice` on each host
   that lists `alice`, and is refused by any other. It has no login code. It runs the system's own:
@@ -321,9 +320,9 @@ declaration specifies.
 - The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
   between components as a message, a component's `wasi:http/client` to `edge`, and the request
   `edge` sends through `locket:kernel/apps` to the `wasi:http/handler` of the app it names, as the
-  kernel's own component. `wasi:sockets` is served by wasmtime-wasi over the host's network; a
-  simulation defines the functions that the components call in their linkers instead, over a network
-  in memory. `identity` derives every key from a seed with BLAKE3's `derive_key`,
+  kernel's own component. `wasi:sockets` is served by wasmtime-wasi, over the host's network for `edge` and a
+  component that is `root`, and over none for any other; a simulation defines the functions that the
+  former call in their linkers instead, over a network in memory. `identity` derives every key from a seed with BLAKE3's `derive_key`,
   signs with ed25519 (each endpoint, the envelope, each build) and RustCrypto's `p256` (tokens,
   certificate keys), and encrypts with `aes-siv`. The host has one clock, and
   `wasi:clocks`, the database's timestamps and token times all read it.
@@ -338,7 +337,7 @@ declaration specifies.
 - A component's source is native, the release (installed with the package), or a store path its
   host fetches. A component whose file has not arrived yet is waiting, not failed.
 - Each component runs as one long-lived instance per host with bounded memory. An instance is
-  replaced when what it is created from changes: its source, world, settings, connections or memory.
+  replaced when what it is created from changes: its source, world, settings or memory.
   It is replaced only once its replacement is running. An instance that traps is restarted with
   backoff, and its in-flight requests are answered `retry`. On a host, an instance that does not
   yield is preempted every ten milliseconds; a simulation's ordered kernel lets it continue.
@@ -359,12 +358,12 @@ declaration specifies.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key.
   Connections are accepted only from members, and each member may hold a bounded number of
   connections. A host with no declaration accepts any endpoint, which may only hand it one. A
-  component's request, a native component's included, is admitted by its connections. The operator's
+  component's request, a native component's included, is admitted by its world. The operator's
   request is always admitted, and a declaration by its signature.
 - The kernel is itself a component: it serves `locket:kernel/host` (a declaration handed over, and the
   declarations it stores) and, to its own host's users, `locket:kernel/deploy`; and, on a host,
-  publishes `locket.status.v1`, and on the database's host `locket.declaration.v1`, through its
-  connection to `database`, admitted like any component's requests. It knows the other native
+  publishes `locket.status.v1`, and on the database's host `locket.declaration.v1`, to `database`,
+  admitted like any component's requests. It knows the other native
   components only as `schema::native` lists them, which places `database` and `unsafe` and gives each
   its world; `locketd`, the command and the tests register them by name.
 - The kernel knows nothing of vendors or of what a topic contains, and of nix only which hosts
@@ -526,8 +525,8 @@ error. A request the vendor refused before acting on it, for its rate or as unav
 again after the vendor's `Retry-After` or a backoff, for up to a minute; no other request is sent
 again, since the vendor may have acted on it. A change that creates a machine is applied by
 `machine`'s `create`, which receives its *provision*: the platform's image, as a stream, and the
-host's credential, which no plan carries. A provider has only what it needs to reach its vendor: a
-connection for its API's host, and its token. A `machine`, `dns` or `bucket` provider records itself
+host's credential, which no plan carries. A provider has only what it needs to reach its vendor: `wasi:http`
+and its token. A `machine`, `dns` or `bucket` provider records itself
 as the *owner* of each resource it creates and changes nothing it does not own; an `account`
 provider changes what the account's settings configure. A bucket's access is federated where the
 vendor supports it: the vendor exchanges the token of the component that writes the bucket, issued
@@ -538,8 +537,7 @@ stored and no writer reaches another's bucket.
 
 The operator runs `locket` on any machine. It runs a kernel in its own process, keyed with the
 locket's key, which every host accepts; that kernel runs each provider and `edge`. The components
-its kernel runs act as themselves at the operator's site, bound by the connections the
-declaration lists for them there; only the command itself, through its kernel's own component
+its kernel runs act as themselves at the operator's site, bound by their worlds; only the command itself, through its kernel's own component
 `kernel`, is the operator. Only the command reads the key and decrypts account tokens. Each
 subcommand decrypts only what it uses.
 
@@ -633,7 +631,7 @@ peer. A type that postcard decodes needs none.
 | `crates/schema` | Everything signed, logged or sent; each request type, generated from the WIT by its build script | `identity` |
 | `crates/locket` | The API components are written against: the WIT, its bindings, typed topics, settings, the declarations, `Process`, the filesystem and `retry` | `schema` |
 | `crates/net` | An iroh endpoint from a key; messages and their streams; an in-memory network | `identity`, `schema` |
-| `crates/kernel` | The kernel: wasmtime, linking, admission by connections, and native components registered by name | `identity`, `schema`, `net` |
+| `crates/kernel` | The kernel: wasmtime, linking, admission by the declaration, and native components registered by name | `identity`, `schema`, `net` |
 | `crates/database` | The database, a native component: the events, their files, and what a topic takes | `schema`, `kernel` |
 | `crates/unsafe` | The one door to native code, a native component, whose library is `unsafe_`: any program run as `root`, and the system's own login | `schema`, `kernel` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |

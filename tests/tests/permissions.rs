@@ -1,5 +1,5 @@
-//! A component reaches nothing that it is not connected for: each import admits the calls whose
-//! names its connection lists, and no other.
+//! A component calls what its world imports, and reaches nothing else: the one component that
+//! exports an interface answers it, and what the kernel answers is the component's own.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -8,27 +8,29 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use http::Method;
 use identity::Seed;
 use manifest::Locket;
 use p256::ecdsa::Signature;
 use p256::ecdsa::signature::Verifier as _;
+use schema::database::{Database as _, Start};
+use schema::declaration::Source;
+use schema::interface::database::READ;
 use schema::interface::programs;
-use schema::test::GUEST;
-use schema::{Caller, Hostname, Placement};
+use schema::kernel::{State, Status};
+use schema::test::{CLOUD, GUEST};
+use schema::{Caller, Error, Event as _, Hostname, Interface, Placement, Request as _};
 use serde_json::json;
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use tests::guests::probe::bindings::wasi::sockets::types::ErrorCode as SocketError;
 use tests::guests::probe::{Bind, Connect, Directories, Fetch, ReadFile, Resolve, Token, Write};
-use tests::{Sim, each_seed, hand, locket, probed, probing};
+use tests::guests::prover::Check;
+use tests::guests::prover::bindings::verify::prover::prover::Proof;
+use tests::{PLAIN, Sim, each_seed, hand, locket, placed, probed, with_apps};
 
 /// The host of GitHub's API, which the GitHub stand-in serves.
 const GITHUB: &str = "api.github.com";
-
-/// The host of Cloudflare's API, which the Cloudflare stand-in serves.
-const CLOUDFLARE: &str = "api.cloudflare.com";
 
 /// The audience of a token a test requests.
 const AUDIENCE: &str = "https://sts.example.org";
@@ -36,10 +38,54 @@ const AUDIENCE: &str = "https://sts.example.org";
 /// The hostname of the relay a locket configures to issue its tokens.
 const RELAY: Hostname = Hostname::from_static("relay.example.org");
 
-/// Starts the canonical locket with the app `probe` on `guest`, with `connect` as the lines of its
-/// `[connect]` table.
-async fn started(connect: &str) -> (Sim, Placement) {
-    probed(locket(), GUEST, &probing(connect)).await
+/// Starts the canonical locket with the app `probe` on `guest`.
+async fn started() -> (Sim, Placement) {
+    probed(locket(), GUEST, PLAIN).await
+}
+
+#[test]
+fn each_component_of_locket_links_with_its_world() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        for (name, component) in sim.declaration().components {
+            let native = component.instance.source == Source::Native;
+            for host in component.hosts.iter().filter(|_| !native) {
+                let component = placed(name.as_str(), host.clone());
+                let state = sim.state(&component, |state| *state == State::Running);
+                assert_eq!(state.await, State::Running);
+            }
+        }
+    });
+}
+
+#[test]
+fn an_app_calls_what_its_world_imports_and_nothing_else() {
+    each_seed(async || {
+        let apps = [("prover", GUEST), ("verifier", CLOUD), ("run", CLOUD)];
+        let sim = Sim::builder(with_apps(locket(), &apps))
+            .app("github:test/prover", "prover", PLAIN)
+            .app("github:test/verifier", "verifier", PLAIN)
+            .app("github:test/run", "run", PLAIN)
+            .start()
+            .await;
+        let check = || Check {
+            proof: Proof {
+                digest: b"x".to_vec(),
+                took: 1,
+            },
+        };
+        let prover = placed("prover", GUEST);
+        let verifier = sim.component(&placed("verifier", CLOUD));
+        assert_eq!(verifier.call(&prover, check()).await, Ok(true));
+        let run = sim.component(&placed("run", CLOUD));
+        let reason = |refused: &str, interface: &Interface| {
+            refused.contains(&format!("its world does not import `{interface}`"))
+        };
+        let refused = run.call(&prover, check()).await;
+        assert_matches!(refused, Err(Error::Reject(refused)) if reason(&refused, &Check::INTERFACE));
+        let refused = run.database().next(&Status::TOPIC, None, Start::All).await;
+        assert_matches!(refused, Err(Error::Reject(refused)) if reason(&refused, &READ));
+    });
 }
 
 /// Returns the probe's `write` of `written` as the file `path`.
@@ -53,7 +99,7 @@ fn write(path: &str) -> Write {
 #[test]
 fn a_filesystem_import_sees_only_the_components_own_directory() {
     each_seed(async || {
-        let (sim, probe) = started("").await;
+        let (sim, probe) = started().await;
         let operator = sim.operator();
         let given = operator.call(&probe, Directories).await;
         assert_eq!(given, Ok(vec!["/state".to_owned()]));
@@ -73,7 +119,7 @@ fn a_filesystem_import_sees_only_the_components_own_directory() {
 #[test]
 fn a_component_that_is_root_has_every_file_of_its_host() {
     each_seed(async || {
-        let (sim, probe) = started("").await;
+        let (sim, probe) = started().await;
         let guest = sim.host(&GUEST);
         let etc = guest.directories().root.join("etc");
         std::fs::create_dir_all(&etc).expect("the host's directory is created");
@@ -100,32 +146,6 @@ fn a_component_that_is_root_has_every_file_of_its_host() {
     });
 }
 
-/// The `[connect]` line that connects the probe for GitHub's API.
-fn github() -> String {
-    format!("\"http/client\" = [\"{GITHUB}\"]")
-}
-
-#[test]
-fn an_http_request_reaches_only_the_hosts_it_is_connected_for() {
-    each_seed(async || {
-        let (sim, probe) = started(&github()).await;
-        let started = (
-            sim.github().requests.clone(),
-            sim.cloudflare().requests.clone(),
-        );
-        let fetch = |host: &str| Fetch {
-            url: format!("https://{host}/orgs/example"),
-        };
-        let operator = sim.operator();
-        assert_eq!(operator.call(&probe, fetch(GITHUB)).await, Ok(Ok(401)));
-        let refused = operator.call(&probe, fetch(CLOUDFLARE)).await;
-        assert_eq!(refused, Ok(Err(HttpError::HttpRequestDenied)));
-        let fetched = vec![(Method::GET, "orgs/example".to_owned())];
-        assert_eq!(sim.github().requests, [started.0, fetched].concat());
-        assert_eq!(sim.cloudflare().requests, started.1);
-    });
-}
-
 /// Returns `text` as an address.
 fn ip(text: &str) -> IpAddr {
     text.parse().expect("an address")
@@ -142,7 +162,7 @@ fn sent_to(sim: &Sim, host: &str) -> Vec<SocketAddr> {
 #[test]
 fn an_http_request_reaches_no_local_address_its_name_resolves_to() {
     each_seed(async || {
-        let (sim, probe) = started(&github()).await;
+        let (sim, probe) = started().await;
         let started = sim.github().requests.clone();
         let local = vec![
             ip("169.254.169.254"),
@@ -163,7 +183,7 @@ fn an_http_request_reaches_no_local_address_its_name_resolves_to() {
 #[test]
 fn an_http_request_is_sent_to_the_address_its_host_was_checked_at() {
     each_seed(async || {
-        let (sim, probe) = started(&github()).await;
+        let (sim, probe) = started().await;
         let resolved = vec![ip("10.0.0.1"), ip("192.0.2.7")];
         sim.dns().names.insert(GITHUB.to_owned(), resolved);
         let fetch = Fetch {
@@ -178,27 +198,24 @@ fn an_http_request_is_sent_to_the_address_its_host_was_checked_at() {
 }
 
 #[test]
-fn an_http_request_reaches_its_authority_over_https_alone() {
+fn an_http_request_goes_over_https_alone() {
     each_seed(async || {
-        let (sim, probe) = started(&github()).await;
+        let (sim, probe) = started().await;
         let started = sim.github().requests.clone();
-        let operator = sim.operator();
-        for url in [
-            format!("http://{GITHUB}/orgs/example"),
-            format!("https://{GITHUB}:8443/orgs/example"),
-        ] {
-            let refused = operator.call(&probe, Fetch { url }).await;
-            assert_eq!(refused, Ok(Err(HttpError::HttpRequestDenied)));
-        }
+        let fetch = Fetch {
+            url: format!("http://{GITHUB}/orgs/example"),
+        };
+        let refused = sim.operator().call(&probe, fetch).await;
+        assert_eq!(refused, Ok(Err(HttpError::HttpRequestDenied)));
         assert_eq!(sent_to(&sim, GITHUB), Vec::new());
         assert_eq!(sim.github().requests, started);
     });
 }
 
 #[test]
-fn an_http_connection_for_a_local_address_reaches_nothing() {
+fn an_http_request_to_a_local_address_reaches_nothing() {
     each_seed(async || {
-        let (sim, probe) = started("\"http/client\" = [\"127.0.0.1:8443\"]").await;
+        let (sim, probe) = started().await;
         let fetch = Fetch {
             url: "https://127.0.0.1:8443/".to_owned(),
         };
@@ -209,9 +226,9 @@ fn an_http_connection_for_a_local_address_reaches_nothing() {
 }
 
 #[test]
-fn a_component_not_connected_for_the_network_opens_no_socket() {
+fn an_app_opens_no_socket() {
     each_seed(async || {
-        let (sim, probe) = started("").await;
+        let (sim, probe) = started().await;
         let operator = sim.operator();
         let resolve = Resolve {
             name: GITHUB.to_owned(),
@@ -234,14 +251,13 @@ fn a_component_not_connected_for_the_network_opens_no_socket() {
 }
 
 #[test]
-fn a_token_names_its_caller_for_each_audience_it_is_connected_for() {
+fn a_token_names_its_caller_and_its_audience() {
     each_seed(async || {
         let relayed = Locket {
             relay: Some(RELAY),
             ..locket()
         };
-        let audiences = "\"key/token\" = [\"https://sts.example.org\", \"https://other.*\"]";
-        let (sim, probe) = probed(relayed, GUEST, &probing(audiences)).await;
+        let (sim, probe) = probed(relayed, GUEST, PLAIN).await;
         let operator = sim.operator();
         let key = seed(&sim, &probe).p256_key();
         let guest = sim.host(&GUEST);
@@ -282,25 +298,19 @@ fn a_token_names_its_caller_for_each_audience_it_is_connected_for() {
             let verified = key.verifying_key().verify(signed.as_bytes(), &signature);
             verified.expect("the key derived for the caller signs its token");
         }
-        let token = Token {
-            audience: "https://third.example.org".to_owned(),
-        };
-        let refused = operator.call(&probe, token).await;
-        let named = "is not connected to `kernel` for `https://third.example.org`";
-        assert_matches!(refused, Err(schema::Error::Reject(refused)) if refused.contains(named));
     });
 }
 
 #[test]
 fn a_locket_that_states_no_relay_issues_no_token() {
     each_seed(async || {
-        let (sim, probe) = started("\"key/token\" = [\"*\"]").await;
+        let (sim, probe) = started().await;
         let token = Token {
             audience: AUDIENCE.to_owned(),
         };
         let refused = sim.operator().call(&probe, token).await;
         let unissued = |refused: &str| !refused.contains("permission denied");
-        assert_matches!(refused, Err(schema::Error::Reject(refused)) if unissued(&refused));
+        assert_matches!(refused, Err(Error::Reject(refused)) if unissued(&refused));
     });
 }
 

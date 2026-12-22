@@ -77,7 +77,7 @@ pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{
     HOSTS, PLAIN, PROBE, VM, deploy, diff, guested, hand, installed, kernel, newer, placed, probed,
-    probing, switch, with_apps,
+    switch, with_apps,
 };
 pub use history::History;
 pub use host::Host;
@@ -335,10 +335,9 @@ impl Builder {
 
     /// Declares the app flake `source`, of the form `github:<owner>/<repo>`, which `flake.lock`
     /// locks as the input `<repo>`. The flake builds the kernel guest `guest`, its `world.wit` is
-    /// the guest's, and its `component.toml` contains the text `component`. The locket's file
-    /// connects the app `<repo>`, if it places one, for what `component` says it uses.
+    /// the guest's, and its `component.toml` contains the text `component`.
     ///
-    /// A guest is one of `tests/guests`: `probe`, which calls each import that a connection limits;
+    /// A guest is one of `tests/guests`: `probe`, each of whose functions calls one import;
     /// `prover`, which streams; `verifier`, whose world imports `prover`; `run`, a `wasi:cli/run`
     /// of `/state`; `web`, a `wasi:http/handler`; or `broken`, bytes in `prover`'s world that are
     /// not a component. The
@@ -839,7 +838,7 @@ pub struct User {
 }
 
 impl User {
-    /// Sends `request` to the component of `host` that the user is connected to for it, or the one
+    /// Sends `request` to the component that exports its interface, of `host` or of the one
     /// that the declaration places for the user's host, and returns the response.
     ///
     /// # Errors

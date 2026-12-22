@@ -10,10 +10,3 @@ roots = ""
 proxy = "7840"
 # The port of each host's loopback address on which the relay's access check is answered.
 relay-access = "7841"
-
-[connect]
-"database/read" = ["locket.certificate.v1"]
-"database/write" = ["locket.certificate.v1"]
-"kernel/apps" = ["*"]
-"sockets/ip-name-lookup" = ["*"]
-"sockets/types" = ["*"]

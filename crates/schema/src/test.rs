@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
 
-use crate::connection::Connections;
 use crate::declaration::{
     Builder, Built, Component, Declaration, Forward, Host, Instance, Platform, Source, Tls, World,
 };
@@ -137,16 +136,16 @@ pub fn declaration() -> Declaration {
                 exports: vec![HTTP_HANDLER],
             },
             settings: BTreeMap::new(),
-            connections: Connections::default(),
             memory: Some(MEMORY),
         },
         hosts: vec![CLOUD],
         operator: false,
         hostnames: vec![HOSTNAME],
         sealed: BTreeMap::new(),
+        topics: BTreeMap::new(),
     };
     components.insert(SITE, site);
-    components.extend(native::components(&every, Some(&CLOUD), &[SITE]));
+    components.extend(native::components(&every, Some(&CLOUD)));
     Declaration {
         locket: LOCKET,
         serial: 1,
@@ -156,8 +155,6 @@ pub fn declaration() -> Declaration {
         edges: vec![CLOUD],
         accounts: BTreeMap::new(),
         components,
-        topics: crate::retention().into_iter().collect(),
-        users: Connections::default(),
     }
 }
 

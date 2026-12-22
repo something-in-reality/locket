@@ -1,5 +1,5 @@
-//! [`Database`]: the database as a component of this kernel reaches it, through the connections of
-//! its `locket:database/read` and `locket:database/write` to the host that runs `database`.
+//! [`Database`]: the database as a component of this kernel reaches it, on the host that runs
+//! `database`, through `locket:database/read` and `locket:database/write`.
 
 use std::fmt;
 use std::sync::{Arc, Weak};
@@ -12,7 +12,7 @@ use schema::database::{Append, Conflict, Next, Page, Position, Put, ReadFile, St
 use schema::{Name, Request, Result, TopicName};
 
 use crate::Message;
-use crate::inner::{Connected, Inner};
+use crate::inner::{Imported, Inner};
 use crate::refused::Refused;
 
 /// The waits between attempts to read while the database does not answer: from a quarter of a
@@ -22,8 +22,8 @@ const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(10))
     .without_max_times();
 
-/// The database as a component of a kernel reaches it: the component writes what is appended, and
-/// its connections admit each call. It does not keep the kernel running: once that stops, each
+/// The database as a component of a kernel reaches it: the component writes what is appended. It
+/// does not keep the kernel running: once that stops, each
 /// call fails.
 #[derive(Clone)]
 pub struct Database {
@@ -52,13 +52,13 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Connected::call`], and the database's.
+    /// Returns the errors of [`Imported::call`], and the database's.
     async fn call<R: Request>(
         &self,
         request: impl Into<Message<R>>,
     ) -> Result<Message<R::Response>> {
         let request = request.into().map(|value| schema::encode(&value));
-        let target = Connected::new(self.kernel.clone(), self.component.clone(), R::INTERFACE);
+        let target = Imported::new(self.kernel.clone(), self.component.clone(), R::INTERFACE);
         let response = target.call(R::FUNCTION, request).await?;
         Ok(response.try_map(|value| schema::decode(&value))?)
     }

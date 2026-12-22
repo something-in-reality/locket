@@ -1,5 +1,5 @@
 //! `wasi:sockets` over the network in memory ([`Reach`]), for the components of a simulation's
-//! kernels that are connected for it.
+//! kernels that have the network.
 //!
 //! wasmtime-wasi's sockets are the operating system's alone, so [`Reach::link`] defines other
 //! functions in their place: those that the locket's components call. A component that calls another

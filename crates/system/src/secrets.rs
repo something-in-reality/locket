@@ -5,8 +5,8 @@
 //! ([`Secrets`]). The component places them again for each declaration it follows, before it
 //! switches the host to that declaration's system; a change of items replaces no instance.
 //! [`place`] opens the item through `locket:key`, which reads it from the kernel's newest
-//! declaration, and writes each file below [`DIRECTORY`], which a component connected for the
-//! host's files reaches below `/`, at its path: a module's secret at `<name>`, a user's at
+//! declaration, and writes each file below [`DIRECTORY`], which a component that is
+//! `root` reaches below `/`, at its path: a module's secret at `<name>`, a user's at
 //! `<user>/<name>`, a bucket's access at `buckets/<bucket>/<file>`, and a guest's credential at
 //! `<guest>.cred`. It writes a file only if its content differs, and removes every other file there
 //! but the token files ([`plan`]), so a declaration that changes no file changes nothing. Each file

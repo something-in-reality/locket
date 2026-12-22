@@ -10,19 +10,18 @@ use futures::StreamExt as _;
 use futures::stream;
 use kernel::Message;
 use manifest::Locket;
-use schema::certificate::Certificate;
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Ended, State, Status};
 use schema::native::KERNEL;
 use schema::nix::{Serve, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
-use schema::{Caller, Event as _, Hostname, Name, Placement, Site};
-use tests::guests::probe::{Fold, Print};
+use schema::{Caller, Event as _, Name, Placement, Site};
+use tests::guests::probe::Print;
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
     Exit, HOSTS, KeyAction, PLAIN, Sim, VM, Verb, app, deploy, each_seed, guested, host, kernel,
-    locket, placed, probed, probing, with_apps,
+    locket, placed, probed, with_apps,
 };
 use tokio::time::timeout;
 
@@ -107,7 +106,7 @@ async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
     (builder.start().await, placed("prover", GUEST))
 }
 
-/// Starts the canonical locket with the app `run` on `guest`, connected for its directory.
+/// Starts the canonical locket with the app `run` on `guest`.
 async fn running() -> Sim {
     let sim =
         Sim::builder(with_apps(locket(), &[("run", GUEST)])).app("github:test/run", "run", PLAIN);
@@ -214,7 +213,7 @@ fn operators(component: &str) -> Placement {
 }
 
 #[test]
-fn a_request_from_an_operator_component_is_admitted_by_its_route() {
+fn a_request_from_a_component_at_the_operators_site_is_admitted_by_its_world() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let edge = sim.component(&operators("edge"));
@@ -578,7 +577,7 @@ fn a_component_that_ends_says_why_in_its_hosts_output_and_its_status() {
 #[test]
 fn a_kernel_outputs_every_line_of_a_components_output_in_order_and_no_event() {
     each_seed(async || {
-        let (sim, probe) = probed(locket(), GUEST, &probing("")).await;
+        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
         let numbers = |from: u32| -> Vec<String> {
             let numbers = from..from + 1024;
             numbers.map(|number| format!("printed {number}")).collect()
@@ -590,7 +589,7 @@ fn a_kernel_outputs_every_line_of_a_components_output_in_order_and_no_event() {
         assert_eq!(sim.operator().call(&probe, print).await, Ok(()));
         let printed = [numbers(0), numbers(1024)].concat();
         assert_eq!(lines(&sim, &GUEST, &probe.component), printed);
-        for topic in sim.declaration().topics.into_keys() {
+        for topic in sim.declaration().topics().into_keys() {
             let records = sim.records(&topic).await.into_iter();
             let mut values = records.filter_map(|record| record.value);
             let holds = |value: &Vec<u8>| value.windows(8).any(|bytes| bytes == b"printed ");
@@ -681,52 +680,6 @@ fn a_message_and_its_streams_cross_iroh_whole() {
         let transcript: schema::Result<Vec<Bytes>> = transcript.into_iter().collect();
         let echoed: Vec<u8> = input.iter().map(|byte| byte.wrapping_add(1)).collect();
         assert_eq!(transcript.map(|chunks| chunks.concat()), Ok(echoed));
-    });
-}
-
-#[test]
-fn a_component_folds_a_topic_as_the_kernel_does() {
-    each_seed(async || {
-        let topic = Certificate::TOPIC;
-        let reads = probing(&format!("\"database/read\" = [\"{topic}\"]"));
-        let (sim, probe) = probed(locket(), CLOUD, &reads).await;
-        let certificates = sim.operator().topic::<Certificate>();
-        let certificate = |name: &str, chain: &str| Certificate {
-            name: name.parse().expect("a hostname"),
-            chain: chain.to_owned(),
-        };
-        for (name, chain) in [("a.example.org", "one"), ("b.example.org", "one")] {
-            let set = certificates.set(&certificate(name, chain)).await;
-            set.expect("appended");
-        }
-        let replaced = certificate("a.example.org", "two");
-        let at = certificates.set(&replaced).await.expect("appended");
-        let removed: Hostname = "b.example.org".parse().expect("a hostname");
-        let newest = certificates.delete(&removed).await.expect("appended");
-        let mut native = certificates.follow().await.expect("admitted");
-        native.reach(newest).await.expect("admitted");
-        let rows = native.table().iter().filter_map(|(key, event)| {
-            let value = event.value.as_ref().map(schema::encode);
-            Some((
-                key?.to_owned(),
-                u64::from(event.position),
-                value.unwrap_or_default(),
-            ))
-        });
-        let rows: Vec<(String, u64, Vec<u8>)> = rows.collect();
-        let row = |name: &str| rows.iter().find(|(key, _, _)| key == name);
-        let newest_a = (
-            "a.example.org".to_owned(),
-            u64::from(at),
-            schema::encode(&replaced),
-        );
-        assert_eq!(row("a.example.org"), Some(&newest_a));
-        assert!(row("b.example.org").is_none_or(|(_, _, value)| value.is_empty()));
-        let fold = Fold {
-            position: newest.into(),
-        };
-        let folded = sim.operator().call(&probe, fold).await;
-        assert_eq!(folded, Ok(rows));
     });
 }
 

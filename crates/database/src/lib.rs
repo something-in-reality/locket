@@ -2,7 +2,7 @@
 //! component `database` ([`kernel::Native`]) of the one host that `components.database.hosts`
 //! names, and answers `locket:database/read` and `locket:database/write`. A component on another
 //! host reaches it as it reaches any component: its kernel sends the call to the host that runs
-//! `database`.
+//! `database`. It answers each caller for the caller's own topics alone ([`Declaration::owns`]).
 //!
 //! An event has a position, a key, a value, a file, who wrote it, a time, and the event that caused
 //! it. A key's newest event is its value, and a removal is an event. Each topic keeps its events
@@ -158,8 +158,7 @@ fn is<R: Request>(interface: &Interface, function: &str) -> bool {
 }
 
 impl Shared {
-    /// Answers `message`, the call by `by` of `function` of `interface`, which the kernel admitted
-    /// for its topic.
+    /// Answers `message`, the call by `by` of `function` of `interface`, which the kernel admitted.
     async fn answer(
         &self,
         by: Caller,
@@ -170,17 +169,20 @@ impl Shared {
         if is::<Append>(&interface, &function) {
             let Append { topic, puts, cause } = schema::decode(&message.value)?;
             let puts = filed(puts, message.streams)?;
-            let appended = self.append(by, &topic.parse()?, puts, cause).await?;
+            let topic = self.owned(&by, &topic)?;
+            let appended = self.append(by, &topic, puts, cause).await?;
             Ok(Message::from(schema::encode(&appended)))
         } else if is::<Next>(&interface, &function) {
             let Next { topic, key, start } = schema::decode(&message.value)?;
-            let page = self.next(&topic.parse()?, key.as_deref(), start).await?;
+            let topic = self.owned(&by, &topic)?;
+            let page = self.next(&topic, key.as_deref(), start).await?;
             Ok(Message::from(schema::encode(&page)))
         } else if is::<ReadFile>(&interface, &function) {
             let ReadFile { topic, position } = schema::decode(&message.value)?;
+            let topic = self.owned(&by, &topic)?;
             Ok(Message {
                 value: schema::encode(&()),
-                streams: vec![self.file(&topic.parse()?, position)?],
+                streams: vec![self.file(&topic, position)?],
             })
         } else {
             Err(Error::Unhandled {
@@ -189,6 +191,24 @@ impl Shared {
             }
             .into())
         }
+    }
+
+    /// Returns the topic named `topic`, which is `by`'s. Every call asks this before it reads or
+    /// writes one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Foreign`] if it is not, [`Error::Closed`] while the kernel has no
+    /// declaration to say, and the error of parsing the name.
+    fn owned(&self, by: &Caller, topic: &str) -> schema::Result<TopicName> {
+        let topic: TopicName = topic.parse()?;
+        let declaration = self.kernel.declarations().borrow().clone();
+        let declaration = declaration.ok_or(Error::Closed)?;
+        if !declaration.owns(by, &topic) {
+            let by = by.clone();
+            return Err(Error::Foreign { topic, by }.into());
+        }
+        Ok(topic)
     }
 
     /// Returns the directory, if it is open.
@@ -397,8 +417,9 @@ impl Shared {
             site: Site::Host(host.clone()),
         });
         let time = self.now();
+        let topics = declaration.topics();
         let retention = |topic: &TopicName| {
-            let listed = declaration.topics.get(topic).copied();
+            let listed = topics.get(topic).copied();
             listed.unwrap_or(Retention::Forever)
         };
         open.store.retain(&by, time, retention)?;

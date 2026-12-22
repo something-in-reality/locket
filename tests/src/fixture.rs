@@ -20,7 +20,7 @@ pub const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 /// The `component.toml` of an app that configures only its memory.
 pub const PLAIN: &str = "memory = \"64 MiB\"\n";
 
-/// The flake of the guest `probe`, which calls each import that a connection limits.
+/// The flake of the guest `probe`, each of whose functions calls one import.
 pub const PROBE: &str = "github:test/probe";
 
 /// The guest of `laptop` in [`guested`].
@@ -37,18 +37,6 @@ pub fn placed(component: &str, host: Name) -> Placement {
         component: component.parse().expect("a component's name"),
         site: Site::Host(host),
     }
-}
-
-/// Returns the `component.toml` of the guest `probe`, connected as `connect`, the lines of its
-/// `[connect]` table, says, beside what is its own. It lists each other import of locket's whose
-/// calls take a name with none.
-#[must_use]
-pub fn probing(connect: &str) -> String {
-    let imports = ["database/read", "database/write", "key/token"];
-    let unused = imports.map(|import| format!("\"{import}\" = "));
-    let unused = unused.iter().filter(|line| !connect.contains(&**line));
-    let unused: String = unused.map(|line| format!("{line}[]\n")).collect();
-    format!("{PLAIN}\n[connect]\n{unused}{connect}\n")
 }
 
 /// Returns `locket` with each app of `apps`, given as its name and its host.

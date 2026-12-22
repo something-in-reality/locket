@@ -15,6 +15,14 @@ pub(crate) enum Error {
     /// failed to open, which its state says.
     #[error("the database is not open here")]
     Closed,
+    /// The topic is not the caller's ([`owns`](schema::declaration::Declaration::owns)).
+    #[error("`{topic}` is not a topic of {by}")]
+    Foreign {
+        /// The topic.
+        topic: TopicName,
+        /// The caller.
+        by: Caller,
+    },
     /// The batch is past a limit, or holds a removal with a file.
     #[error(transparent)]
     Invalid(#[from] Invalid),
@@ -82,7 +90,8 @@ impl Transient for Error {
         match self {
             Error::Closed | Error::Io(_) => true,
             Error::Incomplete(error) => error.is_transient(),
-            Error::Invalid(_)
+            Error::Foreign { .. }
+            | Error::Invalid(_)
             | Error::Untaken { .. }
             | Error::Elsewhere(_)
             | Error::Fileless { .. }

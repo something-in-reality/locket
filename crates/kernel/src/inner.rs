@@ -203,8 +203,8 @@ pub(crate) struct Inner {
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// What defines `wasi:sockets` for a component connected for it, or `None` for wasmtime-wasi,
-    /// over the host's network.
+    /// What defines `wasi:sockets` for a component that has the network, or `None` for
+    /// wasmtime-wasi, over the host's network.
     pub(crate) network: Option<Box<Network>>,
     /// What each [`Read`](crate::Read) of a component is passed to
     /// ([`Builder::reads`](crate::Builder::reads)).
@@ -453,7 +453,7 @@ impl Inner {
         let slots = self.slots.lock();
         let components = assignment
             .iter()
-            .flat_map(|assignment| &assignment.components)
+            .flat_map(|assignment| assignment.runs())
             .map(|(name, component)| {
                 let state = match (&component.instance.source, slots.get(name)) {
                     (Source::Native, _) => self.native_state(name),
@@ -496,8 +496,7 @@ impl Inner {
             return;
         };
         let declared: BTreeMap<_, _> = assignment
-            .components
-            .iter()
+            .runs()
             .map(|(name, component)| (name, &component.instance))
             .filter(|(_, instance)| instance.source != Source::Native)
             .collect();
@@ -604,35 +603,16 @@ impl Inner {
         sender_at(site, sender)
     }
 
-    /// Admits `request` from `caller`, whose arguments are encoded as `value`, if the caller
-    /// is the operator, the command, or if the applied declaration connects it for the call.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] if the kernel has no declaration to admit the request by, and
-    /// [`Error::Reject`] if the request is not admitted.
-    fn admit(&self, caller: &Caller, request: &Head, value: &[u8]) -> Result<()> {
-        let declaration = self.declaration();
-        let (target, interface) = (&request.target, &request.interface);
-        Ok(refused::admit(
-            declaration.as_deref(),
-            caller,
-            target,
-            interface,
-            refused::name(value),
-        )?)
-    }
-
     /// Returns the target of the import `interface` of `sender`, a component of this kernel, for
-    /// the request `message`: the component it is connected to, for the name that is the request's
-    /// first value, and the host it is delivered on, `None` for this kernel. A component that
-    /// imports an interface it exports reaches its own instance on the host that the request's
-    /// first value names.
+    /// the request `message`: the component that answers the interface, and the host it is
+    /// delivered on, `None` for this kernel. A component that imports an interface it exports
+    /// reaches its own instance on the host that the request's first value names.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Retry`] if the kernel has no assignment, or no declaration to find the
-    /// component's host by, and [`Error::Reject`] if the import is not connected to one component for the name, or no host runs that component.
+    /// component's host by, and [`Error::Reject`] if no one component answers the interface, the
+    /// sender's world does not import it, or no host runs the component.
     pub(crate) fn target(
         &self,
         sender: &Name,
@@ -640,20 +620,7 @@ impl Inner {
         message: &Raw,
     ) -> Result<(Name, Option<Name>)> {
         let assignment = self.assignment().ok_or_else(undeclared)?;
-        let target = assignment.target(sender, interface);
-        let (target, at) = target.ok_or_else(|| Refused::Unconnected {
-            sender: Sender::Component(sender.clone()),
-            interface: interface.clone(),
-        })?;
-        let caller = self.identity.caller(sender);
-        if caller != Caller::Operator {
-            let connections = &assignment.components[sender].instance.connections;
-            let admitted = connections.admits(interface, target, refused::name(&message.value));
-            admitted.map_err(|refused| Refused::Denied {
-                caller,
-                refused: Box::new(refused),
-            })?;
-        }
+        let (target, at) = self.answering(&assignment, sender, interface)?;
         if target == sender {
             return Ok((target.clone(), Some(self.peer(sender, message)?)));
         }
@@ -664,6 +631,29 @@ impl Inner {
             At::Nowhere => return Err(Refused::Unplaced(target.clone()).into()),
         };
         Ok((target.clone(), host))
+    }
+
+    /// Returns the component that answers the import `interface` of the component `sender` of
+    /// `assignment`, and where a call to it is delivered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused::Unanswered`] if no one component exports the interface, and
+    /// [`Refused::Denied`] if the sender's world does not import it.
+    fn answering<'a>(
+        &self,
+        assignment: &'a Assignment,
+        sender: &Name,
+        interface: &Interface,
+    ) -> std::result::Result<(&'a Name, &'a At), Refused> {
+        let answering = assignment.answering(interface);
+        let (target, at) = answering.ok_or_else(|| Refused::Unanswered(interface.clone()))?;
+        let admitted = assignment.admits(sender, target, interface);
+        admitted.map_err(|refused| Refused::Denied {
+            caller: self.identity.caller(sender),
+            refused,
+        })?;
+        Ok((target, at))
     }
 
     /// Returns the host named by the first value of `message`, a request of `component` to its
@@ -716,7 +706,9 @@ impl Inner {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(Refused::Stopped.into());
         }
-        self.admit(&caller, &request, &message.value)?;
+        let declaration = self.declaration();
+        let (target, interface) = (&request.target, &request.interface);
+        refused::admit(declaration.as_deref(), &caller, target, interface)?;
         if request.target == native::KERNEL {
             return crate::own::handle(self, &caller, &request, message).await;
         }
@@ -747,7 +739,7 @@ impl Inner {
         if let Some(placed) = slots.get(target) {
             return placed.jobs(interface);
         }
-        let component = assignment.components.get(target);
+        let component = assignment.run(target);
         let component = component.ok_or_else(|| Refused::Absent(target.clone()))?;
         let state = match component.instance.source {
             Source::Native => self.native_state(target),
@@ -760,9 +752,9 @@ impl Inner {
     }
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel: the
-    /// component it is connected to, wherever that component runs.
-    pub(crate) fn connected(&self, sender: &Name, interface: &Interface) -> Connected {
-        Connected::new(self.me.clone(), sender.clone(), interface.clone())
+    /// component that answers it, wherever that component runs.
+    pub(crate) fn imported(&self, sender: &Name, interface: &Interface) -> Imported {
+        Imported::new(self.me.clone(), sender.clone(), interface.clone())
     }
 
     /// Returns the head of a request from `sender` to `function` of `interface` of `target`,
@@ -783,13 +775,12 @@ impl Inner {
         }
     }
 
-    /// Sends `request` from `sender`, a component of this kernel, to the component its
-    /// `wasi:http/client` is connected to, `edge`, on this kernel, and returns its response. The
-    /// request is denied unless the connection is for its authority ([`web::name`]).
+    /// Sends `request` from `sender`, a component of this kernel, to the component that answers
+    /// `wasi:http/client`, `edge`, on this kernel, and returns its response.
     ///
     /// # Errors
     ///
-    /// Returns [`HttpRequestDenied`] if the import is not connected for the request,
+    /// Returns [`HttpRequestDenied`] if no one component answers the import,
     /// [`DestinationUnavailable`] if the kernel has no assignment or the target's instance is not
     /// running, [`DestinationNotFound`] if the target does not run here, and the target's error.
     ///
@@ -804,13 +795,8 @@ impl Inner {
         use wasmtime_wasi_http::Error as HttpError;
 
         let assignment = self.assignment().ok_or(HttpError::DestinationUnavailable)?;
-        let target = (assignment.components.get(sender)).and_then(|component| {
-            let connections = &component.instance.connections;
-            let (target, name) = (connections.target(&HTTP_CLIENT)?, web::name(request.uri())?);
-            let admitted = connections.admits(&HTTP_CLIENT, target, Some(&name));
-            admitted.is_ok().then_some(target)
-        });
-        let target = target.ok_or(HttpError::HttpRequestDenied)?;
+        let answering = self.answering(&assignment, sender, &HTTP_CLIENT);
+        let (target, _) = answering.map_err(|_| HttpError::HttpRequestDenied)?;
         let jobs = (self.jobs(target, &HTTP_CLIENT))
             .map_err(|refused| HttpError::from(web::unreachable(&refused.into())))?;
         jobs.client(request).await
@@ -845,19 +831,19 @@ impl Inner {
     }
 }
 
-/// The target of an import of a component of this kernel: the component the import is connected to
+/// The target of an import of a component of this kernel: the component that answers the import
 /// when a request is sent, on this kernel or another.
-pub(crate) struct Connected {
+pub(crate) struct Imported {
     inner: Weak<Inner>,
     sender: Name,
     interface: Interface,
 }
 
-impl Connected {
+impl Imported {
     /// Returns the target of the import `interface` of the component `sender` of the kernel
     /// `inner`.
-    pub(crate) fn new(inner: Weak<Inner>, sender: Name, interface: Interface) -> Connected {
-        Connected {
+    pub(crate) fn new(inner: Weak<Inner>, sender: Name, interface: Interface) -> Imported {
+        Imported {
             inner,
             sender,
             interface,
@@ -914,7 +900,7 @@ mod tests {
     /// Starts the operator's kernel of the canonical locket in `directory`, which is given the
     /// native component `database` and registers none.
     async fn operator(directory: &tempfile::TempDir) -> Kernel {
-        let components = native::components(&[], None, &[]);
+        let components = native::components(&[], None);
         crate::fixture::operator(directory.path(), None, components)
             .start()
             .await

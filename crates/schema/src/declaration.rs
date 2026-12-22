@@ -10,11 +10,11 @@
 //! than its own ([`Envelope::newer`]) by one check, [`Envelope::verify`]. The kernel of the database's
 //! host publishes the envelope of each declaration it runs.
 //!
-//! A component's [`World`] lists the interfaces it imports and exports, and its [`Connections`]
-//! the component that answers each import, with the names it may be called with. A user of a host has
-//! the connections that every user has ([`Declaration::users`]), unless the host is an edge, which
-//! faces the internet. Every kernel decides by [`Declaration::admits`] alone whether a caller may
-//! make a call.
+//! A component's [`World`] lists the interfaces it imports and exports, and that is its permission:
+//! it may call what its world imports, of a component whose world exports it ([`admits`]). A user
+//! whom the declaration lists on their host may call whatever a component exports. Every kernel
+//! decides by [`Declaration::admits`] whether a caller may make a call, and the database by
+//! [`Declaration::owns`] whether a topic is the caller's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -25,14 +25,13 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::connection::{Connections, Refused};
 use crate::database::{Hash, Put};
 use crate::dns::Record;
 use crate::edge::Destination;
 use crate::interface::programs;
 use crate::{
-    Caller, Event, Hostname, Interface, Name, ParseError, Result, Retention, Site, TopicName,
-    UserName, nix,
+    Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, Site,
+    TopicName, UserName, nix,
 };
 
 /// The format of the [`Declaration`] this crate reads and writes: the `format` of each
@@ -273,8 +272,7 @@ impl Event for Envelope {
     fn key(&self) {}
 }
 
-/// The configuration of the whole system: hosts, components, topics, and, for each component,
-/// what it is connected to.
+/// The configuration of the whole system: its hosts and its components.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Declaration {
     /// The locket's name.
@@ -297,11 +295,6 @@ pub struct Declaration {
     pub accounts: BTreeMap<Name, BTreeMap<String, String>>,
     /// Each component, by name.
     pub components: BTreeMap<Name, Component>,
-    /// Each topic, with its retention.
-    pub topics: BTreeMap<TopicName, Retention>,
-    /// What a program that runs as a user of a host ([`Host::users`]) may call, unless the host is
-    /// an edge.
-    pub users: Connections,
 }
 
 /// The host that builds each app, and the system of each host of its own platform. A host of another
@@ -483,8 +476,6 @@ pub struct Instance {
     pub world: World,
     /// The component's settings, plain values that it reads through `wasi:config`.
     pub settings: BTreeMap<String, String>,
-    /// The component that answers each of its imports, with the names it may be called with.
-    pub connections: Connections,
     /// The maximum memory of an instance, in bytes, or `None` for a native component, which uses
     /// the kernel's memory.
     pub memory: Option<u64>,
@@ -508,6 +499,8 @@ pub struct Component {
     /// The items sealed to the component, by name, which it opens through
     /// `locket:key`.
     pub sealed: BTreeMap<String, Item>,
+    /// The component's own topics, each with its retention.
+    pub topics: BTreeMap<TopicName, Retention>,
 }
 
 impl Component {
@@ -559,6 +552,13 @@ pub struct World {
 }
 
 impl World {
+    /// Returns whether the world imports `interface`, at its version or an earlier one that it
+    /// serves ([`Interface::serves`]).
+    #[must_use]
+    pub fn imports(&self, interface: &Interface) -> bool {
+        (self.imports.iter()).any(|import| interface.serves(import))
+    }
+
     /// Returns whether the world exports an interface that serves an import of `interface`
     /// ([`Interface::serves`]).
     #[must_use]
@@ -570,7 +570,7 @@ impl World {
     /// any program. It has its host's whole disk for the same reason.
     #[must_use]
     pub fn is_root(&self) -> bool {
-        (self.imports.iter()).any(|import| programs::UNSAFE.serves(import))
+        self.imports(&programs::UNSAFE)
     }
 }
 
@@ -682,28 +682,28 @@ impl Declaration {
             .filter(move |built| seen.insert(&built.path))
     }
 
-    /// Returns each component that `host` runs that makes what is declared: each connected by name to
-    /// write [`Thing`](crate::thing::Thing).
+    /// Returns each component that `host` runs that makes what is declared: each of the name of a
+    /// vendor of [`accounts`](Declaration::accounts).
     pub fn makers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
-        let writes = |component: &Component| {
-            let connections = &component.instance.connections;
-            let names =
-                connections.names(&crate::interface::database::WRITE, &crate::native::DATABASE);
-            let topic = crate::thing::Thing::TOPIC;
-            (names.iter()).any(|names| names.one() == Some(topic.as_str()))
-        };
-        let placed = self.components.iter();
-        let makers =
-            placed.filter(move |(_, component)| component.runs_on(host) && writes(component));
-        makers.map(|(name, _)| name)
+        let vendors = self.accounts.keys();
+        vendors.filter(move |vendor| {
+            let maker = self.components.get(*vendor);
+            maker.is_some_and(|maker| maker.runs_on(host))
+        })
     }
 
-    /// Checks a call by `caller` of `interface` of the component `target`, with `name` as its
-    /// first argument if that is a string.
+    /// Returns each topic with its retention: locket's own, and each component's.
+    pub fn topics(&self) -> BTreeMap<TopicName, Retention> {
+        let components = self.components.values();
+        let defined = components.flat_map(|component| component.topics.clone());
+        retention().into_iter().chain(defined).collect()
+    }
+
+    /// Checks a call by `caller` of `interface` of the component `target`.
     ///
-    /// The operator, the command, may make any call. A component may make it if the declaration
-    /// assigns the component to its site, and a user if their host has them ([`Declaration::has`]);
-    /// and if the caller's connections admit the call ([`Connections::admits`]).
+    /// The operator, the command, may make any call. A component that the declaration assigns to
+    /// its site may call what its world imports ([`admits`]), and a user whom the declaration gives
+    /// their host ([`Declaration::has`]) whatever `target` exports.
     ///
     /// # Errors
     ///
@@ -713,25 +713,39 @@ impl Declaration {
         caller: &Caller,
         target: &Name,
         interface: &Interface,
-        name: Option<&str>,
     ) -> Result<(), Refused> {
-        let connections = match caller {
-            Caller::Operator => return Ok(()),
-            Caller::Component(placement) => {
-                let component = self.components.get(&placement.component);
-                let component = component.filter(|component| component.runs_at(&placement.site));
-                let unconnected = || Refused::Unconnected {
-                    interface: interface.clone(),
-                    target: target.clone(),
-                };
-                &component.ok_or_else(unconnected)?.instance.connections
+        match caller {
+            Caller::Operator => Ok(()),
+            Caller::Component(Placement { component, site }) => {
+                let placed = self.components.get(component);
+                if !placed.is_some_and(|placed| placed.runs_at(site)) {
+                    return Err(Refused::Unplaced);
+                }
+                admits(&self.components, component, target, interface)
             }
             Caller::User { user, host } => {
                 self.has(host, user)?;
-                &self.users
+                exports(&self.components, target, interface)
             }
+        }
+    }
+
+    /// Returns whether `topic` is `caller`'s, which alone reads and writes it. A component's own
+    /// are those that its `component.toml` defines. Those of the namespace `locket` are of each of
+    /// locket's own components, and of no app. The operator and a user, who act for the locket's
+    /// owner, have every topic.
+    #[must_use]
+    pub fn owns(&self, caller: &Caller, topic: &TopicName) -> bool {
+        let Caller::Component(Placement { component, .. }) = caller else {
+            return true;
         };
-        connections.admits(interface, target, name)
+        self.components.get(component).is_some_and(|component| {
+            if topic.namespace() == NAMESPACE {
+                component.built().is_none()
+            } else {
+                component.topics.contains_key(topic)
+            }
+        })
     }
 
     /// Returns `host`, if it has the user `user`.
@@ -748,6 +762,75 @@ impl Declaration {
         })
     }
 }
+
+/// Why a call is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    /// The declaration gives the host no such user.
+    #[error("`{host}` has no user `{user}`")]
+    User {
+        /// The host.
+        host: Name,
+        /// The user.
+        user: UserName,
+    },
+    /// The declaration does not place the component where it calls from.
+    #[error("the declaration does not place it there")]
+    Unplaced,
+    /// The component's world does not import the interface.
+    #[error("its world does not import `{0}`")]
+    Unimported(Interface),
+    /// The world of the component called does not export the interface.
+    #[error("`{target}` does not export `{interface}`")]
+    Unexported {
+        /// The component called.
+        target: Name,
+        /// The interface called.
+        interface: Interface,
+    },
+}
+
+/// Checks a call by the component `caller` of `interface` of the component `target`, both of
+/// `components`: the world of `caller` imports the interface, and that of `target` exports it.
+///
+/// # Errors
+///
+/// Returns [`Refused::Unimported`] or [`Refused::Unexported`] if not.
+pub fn admits(
+    components: &BTreeMap<Name, Component>,
+    caller: &Name,
+    target: &Name,
+    interface: &Interface,
+) -> Result<(), Refused> {
+    let caller = components.get(caller);
+    if !caller.is_some_and(|caller| caller.instance.world.imports(interface)) {
+        return Err(Refused::Unimported(interface.clone()));
+    }
+    exports(components, target, interface)
+}
+
+/// Checks that the world of the component `target` of `components` exports `interface`.
+///
+/// # Errors
+///
+/// Returns [`Refused::Unexported`] if it does not.
+fn exports(
+    components: &BTreeMap<Name, Component>,
+    target: &Name,
+    interface: &Interface,
+) -> Result<(), Refused> {
+    let exporter = components.get(target);
+    if exporter.is_some_and(|exporter| exporter.instance.world.exports(interface)) {
+        return Ok(());
+    }
+    Err(Refused::Unexported {
+        target: target.clone(),
+        interface: interface.clone(),
+    })
+}
+
+/// The namespace of locket's own topics.
+pub const NAMESPACE: &str = "locket";
 
 /// The retention period, in seconds, of a topic with a periodic retention: thirty days.
 const PERIOD: u64 = 30 * 24 * 60 * 60;
@@ -829,11 +912,11 @@ pub fn retention() -> [(TopicName, Retention); 7] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `topic` takes `put` from `caller`, whose connections admit writing to the
-/// topic. For one of locket's own topics, a value must be the topic's event and the key that
-/// event's key. The operator may write any key. Any other caller may write a key that parses as the
-/// event's; in a topic keyed by host, only one that is its own host's name, or begins with it and
-/// `/`, so a component at the operator's site none. Any other topic takes every put.
+/// Returns whether `topic` takes `put` from `caller`, whose topic it is ([`Declaration::owns`]).
+/// For one of locket's own topics, a value must be the topic's event and the key that event's key.
+/// The operator may write any key. Any other caller may write a key that parses as the event's; in
+/// a topic keyed by host, only one that is its own host's name, or begins with it and `/`, so a
+/// component at the operator's site none. Any other topic takes every put.
 pub fn takes<B>(caller: &Caller, topic: &TopicName, put: &Put<B>) -> bool {
     let mut own = own().into_iter();
     let Some(own) = own.find(|own| own.topic == *topic) else {
@@ -896,6 +979,19 @@ pub fn exporters<'a>(
     answering.into_iter().map(|(name, _)| name).collect()
 }
 
+/// Returns the component of `components` that answers `interface`: the one that exports it
+/// ([`exporters`]), or `None` unless there is one alone.
+#[must_use]
+pub fn answering<'a>(
+    components: &'a BTreeMap<Name, Component>,
+    interface: &Interface,
+) -> Option<&'a Name> {
+    match exporters(components, interface)[..] {
+        [exporter] => Some(exporter),
+        _ => None,
+    }
+}
+
 /// Returns the one component of `components` that runs on `host` and exports `interface`.
 ///
 /// # Errors
@@ -933,7 +1029,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::Placement;
     use crate::certificate::Certificate;
     use crate::interface::{self, http::HANDLER as HTTP_HANDLER};
     use crate::kernel::Status;
@@ -1104,21 +1199,24 @@ mod tests {
             signature: vec![0xcd; 64],
         };
         expect![[r#"
-            ac020105636c6f7564322f6e69782f73746f72652f3063307867316670346638
-            7767326e667a33646e70357a376a6439646478306d2d73797374656d362f6e69
-            782f73746f72652f30633078673166703466387767326e667a33646e70357a37
-            6a6439646478306d2d73797374656d2e6472760120ababababababababababab
-            ababababababababababababababababababababab40cdcdcdcdcdcdcdcdcdcd
+            ac020120efefefefefefefefefefefefefefefefefefefefefefefefefefefef
+            efefefef0105636c6f7564322f6e69782f73746f72652f306330786731667034
+            66387767326e667a33646e70357a376a6439646478306d2d73797374656d362f
+            6e69782f73746f72652f30633078673166703466387767326e667a33646e7035
+            7a376a6439646478306d2d73797374656d2e6472760120ababababababababab
+            ababababababababababababababababababababababab0105616c696365066c
+            6170746f7040cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
             cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-            cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"#]]
+            cdcdcdcdcdcd"#]]
         .assert_eq(&hex(&crate::encode(&envelope)));
         expect![[r#"
-            6c6f636b657420656e76656c6f70652031ac020105636c6f7564322f6e69782f
-            73746f72652f30633078673166703466387767326e667a33646e70357a376a64
-            39646478306d2d73797374656d362f6e69782f73746f72652f30633078673166
-            703466387767326e667a33646e70357a376a6439646478306d2d73797374656d
-            2e6472760120abababababababababababababababababababababababababab
-            abababababab"#]]
+            6c6f636b657420323032362d31322d323220656e76656c6f7065ac020120efef
+            efefefefefefefefefefefefefefefefefefefefefefefefefefefefefef0105
+            636c6f7564322f6e69782f73746f72652f30633078673166703466387767326e
+            667a33646e70357a376a6439646478306d2d73797374656d362f6e69782f7374
+            6f72652f30633078673166703466387767326e667a33646e70357a376a643964
+            6478306d2d73797374656d2e6472760120ababababababababababababababab
+            ababababababababababababababababab0105616c696365066c6170746f70"#]]
         .assert_eq(&hex(&envelope.message()));
     }
 
@@ -1148,57 +1246,77 @@ mod tests {
     }
 
     #[test]
-    fn a_component_is_admitted_at_its_site_as_its_connections_say() {
-        let mut declaration = declaration();
+    fn a_component_calls_from_its_site_what_its_world_imports_of_what_exports_it() {
         let read = &interface::database::READ;
-        let notes = "notes.*".parse().expect("names");
-        let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.connections = Connections::default().with(read.clone(), DATABASE, [notes]);
-        let admits = |component: Name, site: Site, target: &Name, name| {
+        let calls = |declaration: &Declaration, component: Name, site: Site, target: &Name| {
             let caller = Caller::Component(Placement { component, site });
-            declaration.admits(&caller, target, read, Some(name))
+            declaration.admits(&caller, target, read)
         };
         let on = Site::Host;
-        assert_eq!(admits(SITE, on(CLOUD), &DATABASE, "notes.note.v1"), Ok(()));
-        assert_matches!(
-            admits(SITE, on(CLOUD), &DATABASE, "locket.switch.v1"),
-            Err(Refused::Name { .. })
-        );
-        for (component, site, target) in [
-            (SITE, on(LAPTOP), &DATABASE),
-            (SITE, Site::Operator, &DATABASE),
-            (SITE, on(CLOUD), &KERNEL),
-            (Name::from_static("absent"), on(CLOUD), &DATABASE),
+        let lacks = Err(Refused::Unimported(read.clone()));
+        assert_eq!(calls(&declaration(), SITE, on(CLOUD), &DATABASE), lacks);
+        let mut declaration = declaration();
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        site.instance.world.imports.push(read.clone());
+        assert_eq!(calls(&declaration, SITE, on(CLOUD), &DATABASE), Ok(()));
+        let refused = calls(&declaration, SITE, on(CLOUD), &KERNEL);
+        assert_matches!(refused, Err(Refused::Unexported { target, .. }) if target == KERNEL);
+        let absent = Name::from_static("absent");
+        for (component, site) in [
+            (SITE, on(LAPTOP)),
+            (SITE, Site::Operator),
+            (absent, on(CLOUD)),
         ] {
-            assert_matches!(
-                admits(component, site, target, "notes.note.v1"),
-                Err(Refused::Unconnected { .. })
-            );
+            let refused = calls(&declaration, component, site, &DATABASE);
+            assert_eq!(refused, Err(Refused::Unplaced));
         }
     }
 
     #[test]
-    fn a_user_is_admitted_from_a_host_that_has_them_as_every_users_connections_say() {
+    fn a_user_calls_what_is_exported_from_a_host_that_has_them() {
         let mut declaration = declaration();
-        let read = &interface::database::READ;
         let user = |name: &str| name.parse::<UserName>().expect("a user");
-        let notes = "notes.*".parse().expect("names");
-        declaration.users = Connections::default().with(read.clone(), DATABASE, [notes]);
         let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
         laptop.users = BTreeSet::from([user("alice")]);
-        let admits = |name: &str, host: Name, topic| {
-            let user = user(name);
-            declaration.admits(&Caller::User { user, host }, &DATABASE, read, Some(topic))
+        let calls = |name: &str, host: Name, target: &Name| {
+            let caller = Caller::User {
+                user: user(name),
+                host,
+            };
+            declaration.admits(&caller, target, &interface::database::READ)
         };
-        assert_eq!(admits("alice", LAPTOP, "notes.note.v1"), Ok(()));
-        assert_matches!(
-            admits("alice", LAPTOP, "locket.switch.v1"),
-            Err(Refused::Name { .. })
-        );
+        assert_eq!(calls("alice", LAPTOP, &DATABASE), Ok(()));
+        let refused = calls("alice", LAPTOP, &KERNEL);
+        assert_matches!(refused, Err(Refused::Unexported { .. }));
         for (name, host) in [("bob", LAPTOP), ("root", LAPTOP), ("alice", CLOUD)] {
-            let refused = admits(name, host.clone(), "notes.note.v1");
+            let refused = calls(name, host.clone(), &DATABASE);
             assert_matches!(refused, Err(Refused::User { .. }), "{name}@{host}");
         }
+    }
+
+    #[test]
+    fn a_topic_is_its_components_and_those_of_locket_are_lockets_components() {
+        let mut declaration = declaration();
+        let notes = TopicName::from_static("site.notes.v1");
+        let orders = TopicName::from_static("shop.orders.v1");
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        let topics = [notes.clone(), Status::TOPIC];
+        site.topics = topics.map(|topic| (topic, Retention::Forever)).into();
+        let owns = |component: Name, topic: &TopicName| {
+            let site = Site::Host(CLOUD);
+            let caller = Caller::Component(Placement { component, site });
+            declaration.owns(&caller, topic)
+        };
+        assert!(owns(SITE, &notes));
+        assert!(!owns(SITE, &orders));
+        assert!(!owns(SITE, &Status::TOPIC));
+        for lockets in [PROXY, KERNEL] {
+            assert!(owns(lockets.clone(), &Status::TOPIC));
+            assert!(!owns(lockets, &notes));
+        }
+        assert!(!owns(name("absent"), &Status::TOPIC));
+        assert!(declaration.owns(&Caller::Operator, &notes));
+        assert_eq!(declaration.topics().get(&notes), Some(&Retention::Forever));
     }
 
     #[test]
@@ -1207,10 +1325,8 @@ mod tests {
         for (target, component) in &declaration.components {
             let world = &component.instance.world;
             for interface in world.imports.iter().chain(&world.exports) {
-                for name in [None, Some("locket.switch.v1")] {
-                    let admitted = declaration.admits(&Caller::Operator, target, interface, name);
-                    assert_eq!(admitted, Ok(()));
-                }
+                let admitted = declaration.admits(&Caller::Operator, target, interface);
+                assert_eq!(admitted, Ok(()));
             }
         }
     }
@@ -1458,8 +1574,6 @@ mod tests {
             edges: Vec::new(),
             accounts: BTreeMap::new(),
             components: BTreeMap::new(),
-            topics: BTreeMap::new(),
-            users: Connections::default(),
         }
     }
 
@@ -1498,7 +1612,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "7a7cf749d0c00ec0")];
+    const SHAPES: [(u32, &str); 1] = [(1, "7996e4065b3c163d")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1519,18 +1633,17 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Envelope 508384c7573d03f6
+            Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 7a7cf749d0c00ec0
+            Declaration 7996e4065b3c163d
             Host e395cb78376e4594
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component 0b9285957581acc2
-            Instance 3c89d946ddd5f359
+            Component 072051479e901a9e
+            Instance 8c0b801005bcf71a
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
             Item 4c937fd54c0dc375
-            Connections 1c28417ded084cb0
             Forward 536f9e577be55cad
             Tls 768569c6ee8816d3
         "#]]
@@ -1546,7 +1659,6 @@ mod tests {
             Source,
             World,
             Item,
-            Connections,
             Forward,
             Tls,
         ));

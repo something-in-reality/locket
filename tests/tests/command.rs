@@ -364,7 +364,7 @@ fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
 }
 
 #[test]
-fn the_plan_shows_every_connection_and_each_providers_changes() {
+fn the_plan_shows_each_part_and_each_providers_changes() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
         let shown = sim.run(diff()).await;
@@ -394,13 +394,6 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
-            + connections builder: locket:database/read of database for locket.build.v1; locket:database/write of database for locket.build.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of builder; wasi:filesystem/preopens of kernel for /
-            + connections cloudflare: wasi:http/client of edge for api.cloudflare.com
-            + connections edge: locket:database/read of database for locket.certificate.v1; locket:database/write of database for locket.certificate.v1; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
-            + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
-            + connections nix-darwin: locket:database/read of database for locket.switch.v1; locket:database/write of database for locket.switch.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
-            + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v1; locket:database/write of database for locket.failure.v1, locket.switch.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
-            + connections site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)
             + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux

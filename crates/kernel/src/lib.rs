@@ -1,28 +1,28 @@
 //! The kernel: the only native program on a host, and a library used by the command.
 //!
-//! A kernel delivers a request from a caller to the component it is connected to. A request is a
+//! A kernel delivers a request from a caller to the component that answers it. A request is a
 //! call of one function of an interface: its values, and a `BoxStream` for each stream among them
 //! ([`Message`]). It is handled by an instance's export on this kernel, by a native component, or
 //! by another kernel reached through the kernel's [`net::Endpoint`]. Every request is admitted by
 //! one rule, the declaration's. A request from a component is admitted if the declaration places
-//! the component and connects it to the target for the name that is the request's first value
+//! the component where it calls from, its world imports the interface, and the target's exports it
 //! ([`Declaration::admits`]). A request from the locket's key is the operator's, the command's, if
 //! its sender is `kernel`, and is admitted; any other sender there is a component at the operator's
 //! site, admitted like any component. The kernel's endpoint accepts connections only from members:
 //! a host listed in the declaration, or the operator's kernel, which is the only member of a kernel
 //! that has no declaration. A user of the host makes a call through its kernel
 //! ([`Kernel::answer`]), which vouches for the users that the declaration gives its host as it does
-//! for its components, and is held to connections of its own. The response to a request is the `ok` value of its function's
-//! `result<_, error>`, and the `error` value is the request's error.
+//! for its components, for whatever a component exports. The response to a request is the `ok`
+//! value of its function's `result<_, error>`, and the `error` value is the request's error.
 //!
 //! A native component is code in the program that runs the kernel, registered by name
 //! ([`Builder::native`], [`Native`]), which handles each request whose target is its name. The kernel
 //! knows no native component but itself: `locketd` and the tests register `database` and `unsafe`. The kernel
 //! also answers its own interface, `locket:kernel/host`, which receives declarations and returns the
-//! ones it has stored, and reaches the database through its own connections, as any component does
+//! ones it has stored, and reaches the database as any component does
 //! ([`Database`]).
-//! An instance connected for `locket:programs/unsafe`, which runs any program of the host as `root`, has
-//! the host's whole filesystem at `/`, and no other instance has.
+//! An instance whose world imports `locket:programs/unsafe`, which runs any program of the host as
+//! `root`, has the host's whole filesystem at `/`, and no other instance has.
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
 //! declaration it applies, whether passed to it directly or published on the topic of
@@ -43,17 +43,16 @@
 //! A WebAssembly component is read from the file named by its [`Source`], under the kernel's
 //! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked one import
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
-//! `wasi:clocks`, `wasi:random` and `wasi:config` for every component. Every other interface it
-//! implements, and every one that another component answers, is refused unless the declaration
-//! connects the component for the call ([`Connections`](schema::connection::Connections)). It
-//! implements `wasi:filesystem`, for the component's own directory; `wasi:sockets`, over the host's
-//! network, for TCP and names ([`Builder::network`]); and `locket:key`. Any other interface is linked to
-//! the component it is connected to, using only the importer's types; a component that imports an
+//! `wasi:clocks`, `wasi:random`, `wasi:config`, `locket:key`, and `wasi:filesystem` for the
+//! component's own directory, `/state`. `wasi:sockets` is linked too, because WASI's own worlds
+//! import it, and opens nothing but for `edge` and a component that is `root`, which have the
+//! host's network, for TCP and names ([`Builder::network`]). Any other interface is linked to the
+//! one component that exports it, using only the importer's types; a component that imports an
 //! interface it exports reaches its own instance on the host that each request's first value names.
 //! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
 //! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
-//! `wasi:http/client` reaches the component it is connected to on its kernel, `edge`. The kernel
-//! has no HTTP client and no TLS.
+//! `wasi:http/client` reaches the component that exports it on its kernel, `edge`. The kernel has
+//! no HTTP client and no TLS.
 //!
 //! # Instances
 //!
@@ -64,7 +63,7 @@
 //! panic of the kernel's own code while it runs: its requests in flight fail with
 //! [`Error::Retry`](schema::Error::Retry), and a new instance starts after a wait that doubles with
 //! each consecutive trap, up to one minute. Each instance draws randomness of its own. When what a
-//! component's instances are created from changes (its source, world, settings, connections or
+//! component's instances are created from changes (its source, world, settings or
 //! memory), the component is replaced once its replacement is running: the new instance loads
 //! alongside the old one, which handles every request until then but one for an interface that only
 //! the new world exports, which is refused for now. A failed load is retried with the same backoff
@@ -171,7 +170,7 @@ pub enum Error {
 /// The directories where a kernel stores its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directories {
-    /// The directory that a component connected for the host's files sees at `/`, and that store
+    /// The directory that a component that is `root` sees at `/`, and that store
     /// paths are relative to: `/` on a host.
     pub root: PathBuf,
     /// The directory containing each component's `/state`, by component name. The kernel's own
@@ -289,9 +288,9 @@ impl Kernel {
 
     /// Answers the call that a program of `user`, a user of the kernel's host, makes on
     /// `connection` ([`net::local`]): a [`Call`](schema::wire::Call), which the kernel makes as the
-    /// user if the declaration gives the host the user and connects the user for it. The caller of
-    /// this function vouches that the program runs as the user. Returns once the program closes the
-    /// connection.
+    /// user if the declaration gives the host the user and a component exports what it calls. The
+    /// caller of this function vouches that the program runs as the user. Returns once the program
+    /// closes the connection.
     ///
     /// # Errors
     ///
@@ -333,7 +332,7 @@ pub struct Builder {
     /// component's WASI randomness. Taken from the operating system's randomness if none is
     /// given.
     seed: [u8; 32],
-    /// What defines `wasi:sockets` for a component connected for it ([`Builder::network`]).
+    /// What defines `wasi:sockets` for a component that has the network ([`Builder::network`]).
     network: Option<Box<Network>>,
     /// What each [`Read`] of a component is passed to ([`Builder::reads`]).
     reads: Option<read::Reads>,
@@ -414,8 +413,8 @@ impl Builder {
     }
 
     /// Has `network` define functions of `wasi:sockets` in place of wasmtime-wasi's, which use the
-    /// host's network. It is given the linker of each component, with each of the two interfaces that
-    /// the component is connected for, and may define some of the interface's functions. Where it
+    /// host's network. It is given the linker of each component that has the network, with each of
+    /// the two interfaces, and may define some of the interface's functions. Where it
     /// defines a resource, a component that calls a function of it which `network` leaves out does
     /// not link.
     pub fn network(

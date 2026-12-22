@@ -1,7 +1,7 @@
 //! The fixture locket of `nix/checks/fixture` as a deploy reads it. The tests of each module
 //! check their rules against it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -48,7 +48,6 @@ pub(crate) const HOSTNAME: Hostname = Hostname::from_static("example.org");
 
 /// The components of the release, each a directory of `components/`.
 pub(crate) const NIXOS: Name = Name::from_static("nixos");
-pub(crate) const EDGE: Name = Name::from_static("edge");
 pub(crate) const CLOUDFLARE: Name = Name::from_static("cloudflare");
 pub(crate) const GOOGLE_CLOUD: Name = Name::from_static("google-cloud");
 
@@ -92,7 +91,6 @@ impl Fixture {
             built: schema::test::built("site", Platform::Aarch64Linux),
             definition: Definition {
                 world,
-                nameless: BTreeSet::new(),
                 component: Component::without_file(),
             },
         };

@@ -401,8 +401,7 @@ impl Switches {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the database refuses to be read, or the component is not
-    /// connected to read `locket.switch.v1`.
+    /// Returns [`Error::Locket`] if the database refuses to be read.
     async fn read(host: &Name) -> Result<Switches> {
         Ok(Switches {
             host: host.clone(),

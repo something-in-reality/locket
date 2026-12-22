@@ -3,7 +3,7 @@
 //! A setting is a plain value. In addition to its own settings, a component can read
 //! [`schema::setting::LOCKET`] and [`schema::setting::LOCKET_ID`]. On a host's kernel it can also
 //! read [`schema::setting::HOST`], [`schema::setting::RELAY`] if the locket configures a relay, and
-//! [`schema::setting::STATE`] if it is connected for the directory `/state`. What is sealed to a
+//! [`schema::setting::STATE`] if it has the directory `/state`. What is sealed to a
 //! component it opens through `locket:key` ([`Signer::open`](crate::signer::Signer::open)).
 
 use std::path::Path;

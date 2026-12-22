@@ -178,7 +178,7 @@ async fn recorded() -> Recorded {
     sim.count(&[Reached::ConfirmationCutOff]);
     sim.settled().await;
     let mut topics = Vec::new();
-    for topic in sim.declaration().topics.into_keys() {
+    for topic in sim.declaration().topics().into_keys() {
         let records = sim.records(&topic).await;
         topics.push((topic, records));
     }

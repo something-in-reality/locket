@@ -42,12 +42,6 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The component is not connected for the request's host.
-    #[error("permission denied: not connected for `{host}`")]
-    Denied {
-        /// The host.
-        host: String,
-    },
     /// The host did not respond, or its response did not arrive complete.
     #[error("no response from {host}")]
     Unanswered {
@@ -103,7 +97,6 @@ impl Transient for Error {
             Error::Unowned { .. }
             | Error::Settings { .. }
             | Error::Invalid { .. }
-            | Error::Denied { .. }
             | Error::Decode { .. } => false,
         }
     }

@@ -2,7 +2,7 @@
 //! one, or written whole into one.
 //!
 //! A component has at most two preopened directories: `/state`, its private directory, and `/`,
-//! the host's whole filesystem, each if it is connected for it. A path is opened
+//! the host's whole filesystem, for a component that is `root`. A path is opened
 //! below the preopened directory that contains it, the longer where both do, by whole
 //! components: `/stateful` is not below `/state`.
 
@@ -19,13 +19,13 @@ use crate::{Error, Result};
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unconnected`] if no preopened directory contains `path`, and
+/// Returns [`Error::Outside`] if no preopened directory contains `path`, and
 /// [`Error::Filesystem`] if the directory cannot be opened.
 pub async fn directory(path: impl AsRef<Path>) -> Result<Descriptor> {
     let path = path.as_ref();
     let preopened = preopens::get_directories();
     let (directory, below) =
-        containing(path, preopened).ok_or_else(|| Error::Unconnected(path.to_owned()))?;
+        containing(path, preopened).ok_or_else(|| Error::Outside(path.to_owned()))?;
     if below.as_os_str().is_empty() {
         return Ok(directory);
     }
@@ -198,7 +198,7 @@ mod tests {
 
     use super::containing;
 
-    /// The preopened directories of a component connected for both, in the order
+    /// The preopened directories of a component that is `root`, in the order
     /// the kernel lists them.
     const PREOPENED: [(&str, &str); 2] = [("root", "/"), ("state", "/state")];
 

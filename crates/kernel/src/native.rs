@@ -117,13 +117,12 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use parking_lot::Mutex;
-    use schema::connection::{Connections, Names};
     use schema::declaration::{Component, Envelope, Instance, Source, World};
     use schema::kernel::State as Shown;
     use schema::test::{CLOUD, GUEST, LOCKET, declaration, root};
 
     use super::*;
-    use crate::inner::Connected;
+    use crate::inner::Imported;
 
     /// The interface [`Echo`] serves.
     pub(crate) const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
@@ -177,18 +176,18 @@ pub(crate) mod tests {
                     exports: vec![ECHO],
                 },
                 settings: BTreeMap::new(),
-                connections: Connections::default(),
                 memory: None,
             },
             hosts: vec![host],
             operator: false,
             hostnames: Vec::new(),
             sealed: BTreeMap::new(),
+            topics: BTreeMap::new(),
         }
     }
 
     /// Returns the declaration of the canonical locket with `echo` on `at`, and `caller`, of the
-    /// release on `cloud`, connected to it.
+    /// release on `cloud`, which imports what it exports.
     fn calling(at: Name) -> Declaration {
         let mut calls = native(CLOUD);
         calls.instance = Instance {
@@ -198,7 +197,6 @@ pub(crate) mod tests {
                 exports: Vec::new(),
             },
             settings: BTreeMap::new(),
-            connections: Connections::default().with(ECHO, echo(), [Names::ALL]),
             memory: Some(1 << 20),
         };
         let mut declared = declaration();
@@ -208,7 +206,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_call_of_an_import_reaches_the_native_component_it_is_connected_to_on_its_host() {
+    async fn a_call_of_an_import_reaches_the_native_component_that_exports_it_on_its_host() {
         let signed = Envelope::seal(&calling(GUEST), &root(0).child(&LOCKET));
         let network = net::Network::new(0);
         let directory = tempfile::tempdir().expect("a directory");
@@ -227,7 +225,7 @@ pub(crate) mod tests {
         }
         let inner = Arc::downgrade(&kernels[&CLOUD].inner);
         let message = Message::from(vec![1, 2, 3]);
-        let response = (Connected::new(inner, caller(), ECHO).call("ping", message)).await;
+        let response = (Imported::new(inner, caller(), ECHO).call("ping", message)).await;
         assert_eq!(
             response.map(|response| response.value).ok(),
             Some(vec![1, 2, 3])

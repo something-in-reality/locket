@@ -5,8 +5,3 @@ runs = ["nixos"]
 # The confirm timeout in seconds, after which an unconfirmed switch rolls back; the host's module
 # reads it for `locket-boot-check`.
 confirm-timeout = "600"
-
-[connect]
-"database/read" = ["locket.build.v1", "locket.failure.v1", "locket.switch.v1"]
-"database/write" = ["locket.build.v1", "locket.failure.v1", "locket.switch.v1"]
-"key/token" = ["*"]

@@ -2,7 +2,7 @@
 //! and its own work. It hands the declarations it stores to the kernel of every other host. On the
 //! database's host it publishes the envelope of each declaration it applies, on the topic of
 //! [`Envelope`]. On a host it publishes the kernel's status, including its endpoint's addresses, on
-//! the topic of [`Status`]. It reaches the database as any component does, through its connections
+//! the topic of [`Status`]. It reaches the database as any component does
 //! ([`Database`]).
 
 use std::collections::BTreeMap;

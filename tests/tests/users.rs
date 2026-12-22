@@ -1,37 +1,31 @@
 //! The calls of a host's users, which its kernel makes for the programs that run as them: a user
-//! calls what the declaration connects users to, from a host that has them.
+//! calls what a component exports, from a host that has them.
 
 use std::assert_matches;
 
 use bytes::Bytes;
 use futures::{StreamExt as _, stream};
 use kernel::Message;
-use schema::connection::{Connections, Names};
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Name, Request as _};
 use tests::guests::prover::Prove;
 use tests::guests::prover::bindings::verify::prover::prover::Workload;
 use tests::{PLAIN, Sim, each_seed, kernel, locket, with_apps};
 
-/// The app that users are connected to.
-const PROVER: Name = Name::from_static("prover");
-
 /// Starts the canonical locket with the app `prover` on `guest`, and hands each host a declaration
-/// that connects users to it. The laptop has the user `alice`.
+/// that gives the laptop the user `alice`.
 async fn started() -> Sim {
     let sim = Sim::builder(with_apps(locket(), &[("prover", GUEST)]))
         .app("github:test/prover", "prover", PLAIN)
         .start()
         .await;
-    let connected = sim.edited(|declaration| {
+    let handed = sim.edited(|declaration| {
         declaration.serial += 1;
-        declaration.users = Connections::default().with(Prove::INTERFACE, PROVER, [Names::ALL]);
         let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
         laptop.users.insert("alice".parse().expect("a user"));
     });
     for host in [LAPTOP, GUEST, CLOUD] {
-        let handed = sim.operator().call(&kernel(host), connected.clone()).await;
-        assert_matches!(handed, Ok(_));
+        let taken = sim.operator().call(&kernel(host), handed.clone()).await;
+        assert_matches!(taken, Ok(_));
     }
     sim
 }

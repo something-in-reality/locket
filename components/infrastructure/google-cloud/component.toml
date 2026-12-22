@@ -1,11 +1,2 @@
 memory = "256 MiB"
 runs = ["command"]
-
-[connect]
-"http/client" = [
-  "cloudresourcemanager.googleapis.com",
-  "compute.googleapis.com",
-  "iam.googleapis.com",
-  "oauth2.googleapis.com",
-  "storage.googleapis.com",
-]

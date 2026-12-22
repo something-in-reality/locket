@@ -2,12 +2,8 @@
 //! components of its own host, sends a request to the exported `wasi:http/handler` of the app it
 //! names ([`add_to_linker`]), on any host: the request crosses kernels as a [`Message`], its head
 //! the message's values and its body the message's stream. A request of a component's imported
-//! `wasi:http/client` ([`Client`]), or of a native component ([`Handle::fetch`]), is admitted if
-//! the import is connected for the request's authority ([`name`]), and handled by the component it
-//! is connected to on the same kernel, `edge`, which reaches the internet. The kernel sends nothing
-//! to the internet itself.
-//!
-//! [`Handle::fetch`]: crate::Handle::fetch
+//! `wasi:http/client` ([`Client`]) is handled by the component that answers it on the same kernel,
+//! `edge`, which reaches the internet. The kernel sends nothing to the internet itself.
 
 use std::future::Future;
 use std::sync::Weak;
@@ -15,13 +11,11 @@ use std::sync::Weak;
 use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
-use http::uri::Scheme;
-use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
-use schema::connection;
+use schema::Name;
 use schema::interface::kernel::APPS;
 use schema::wire::{HttpRequestHead, HttpResponseHead};
-use schema::{Name, native};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, WasiHttpView};
@@ -242,19 +236,8 @@ pub(crate) struct Apps {
     pub(crate) inner: Weak<Inner>,
 }
 
-/// Returns the name of a request to `uri`, which a connection of `wasi:http/client` limits: its
-/// [`authority`](connection::authority). A request over any scheme but `https` has none, and no
-/// connection admits it.
-pub(crate) fn name(uri: &Uri) -> Option<String> {
-    let encrypted = uri.scheme() == Some(&Scheme::HTTPS);
-    uri.authority()
-        .filter(|_| encrypted)
-        .map(connection::authority)
-}
-
 /// The hooks of a component's imported `wasi:http/client`. Each request is sent as the component
-/// ([`Inner::fetch`]): to the component the import is connected to on this kernel, `edge`, if the
-/// connection is for the request's authority.
+/// ([`Inner::fetch`]): to the component that answers the import on this kernel, `edge`.
 pub(crate) struct Client {
     pub(crate) inner: Weak<Inner>,
     /// The importing component.
@@ -284,8 +267,7 @@ impl WasiHttpHooks for Client {
 
 /// Defines `locket:kernel/apps` in `linker`. Its `handle` takes the request out of the caller's
 /// table, sends it to the app it names ([`Inner::app`]), and puts the app's response in the table.
-/// A request to an app the caller is not connected for is denied, and one the kernel cannot deliver
-/// is answered with the error of [`unreachable`].
+/// A request that the kernel cannot deliver is answered with the error of [`unreachable`].
 ///
 /// # Errors
 ///
@@ -312,14 +294,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                     Ok(request) => request,
                     Err(code) => return Ok((Err(code),)),
                 };
-                let (admitted, inner) = accessor.with(|mut store| {
-                    let state = store.get();
-                    let admitted = state.admits(&APPS, &native::KERNEL, Some(&app));
-                    (admitted, state.apps.inner.clone())
-                });
-                if admitted.is_err() {
-                    return Ok((Err(ErrorCode::HttpRequestDenied),));
-                }
+                let inner = accessor.with(|mut store| store.get().apps.inner.clone());
                 let delivered = async {
                     let app: Name = app.parse()?;
                     let inner = inner.upgrade().ok_or(Refused::Stopped)?;
@@ -344,10 +319,10 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use http::{HeaderMap, HeaderName, HeaderValue, Uri};
+    use http::{HeaderMap, HeaderName, HeaderValue};
     use schema::wire::HttpRequestHead;
 
-    use super::{header_map, name, request_of};
+    use super::{header_map, request_of};
 
     /// Returns `count` header fields of distinct names.
     fn fields(count: usize) -> Vec<(String, Vec<u8>)> {
@@ -377,28 +352,5 @@ mod tests {
         };
         let request = request_of(crate::Message::from(schema::encode(&head)));
         assert!(matches!(request, Err(schema::Error::Reject(_))));
-    }
-
-    #[test]
-    fn a_request_is_named_by_its_authority_and_has_no_name_but_over_https() {
-        let table = [
-            ("https://api.github.com/orgs", Some("api.github.com")),
-            ("https://API.GitHub.com/orgs", Some("api.github.com")),
-            ("https://api.github.com:443/orgs", Some("api.github.com")),
-            (
-                "https://api.github.com:8443/orgs",
-                Some("api.github.com:8443"),
-            ),
-            ("https://user@api.github.com/orgs", Some("api.github.com")),
-            ("https://[::1]:9000/", Some("[::1]:9000")),
-            ("https://[::1]/", Some("[::1]")),
-            ("http://api.github.com/orgs", None),
-            ("http://api.github.com:443/orgs", None),
-            ("/orgs", None),
-        ];
-        for (uri, expected) in table {
-            let uri: Uri = uri.parse().expect("a URI");
-            assert_eq!(name(&uri).as_deref(), expected, "{uri}");
-        }
     }
 }

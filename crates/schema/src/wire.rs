@@ -117,7 +117,7 @@ impl FromStr for Sender {
 }
 
 /// A call that a program of a host makes through its kernel, which adds the user who runs the
-/// program and the component that the user's connection of the interface names.
+/// program and the component that answers the interface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Call {
     /// The host whose component answers it, or `None` where the declaration places one for this

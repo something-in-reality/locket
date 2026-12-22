@@ -18,7 +18,6 @@ use schema::Name;
 use serde::de::DeserializeOwned;
 
 mod component;
-mod connect;
 mod declare;
 mod error;
 mod evaluated;
@@ -34,7 +33,6 @@ mod secrets;
 pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Runs};
-pub use connect::{Import, Unconnectable};
 pub use declare::{Declared, command};
 pub use error::{Error, Need};
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Sealed, System};

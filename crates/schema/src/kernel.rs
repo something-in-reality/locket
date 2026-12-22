@@ -159,8 +159,9 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Declare 27481106dca97253
-            Declared c897ad208232ccfc
+            Declare e5e0f45b0bfd7785
+            Declared 5fccca861d485b3c
+            Deploy 88f04ad78890e1d4
             Status 0a15dc566e0c9bae
             State a7cc398a7e1257cb
         "#]]

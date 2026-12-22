@@ -1,5 +1,5 @@
 //! `edge`: the locket's one door to the internet, in both directions. It is the only component
-//! connected for sockets, and runs on every host and in the operator's kernel.
+//! with sockets, and runs on every host and in the operator's kernel.
 //!
 //! **In.** On the host that the declaration names as its edge, it listens on port 80, which redirects
 //! to HTTPS, and on each public port of the declaration's [`Table`](locket::schema::edge::Table)

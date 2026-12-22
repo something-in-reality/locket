@@ -18,9 +18,9 @@ pub(crate) fn served(import: &Interface) -> bool {
 }
 
 /// Returns whether `import` is an interface, at any version, of a WASI package that the kernel
-/// provides to every component with no connection: `wasi:cli`, `wasi:clocks` and `wasi:random`. A
-/// component's language runtime imports these in addition to its world, and they give no access
-/// to anything outside the component.
+/// provides to every component, whatever its world imports: `wasi:cli`, `wasi:clocks` and
+/// `wasi:random`. A component's language runtime imports these in addition to its world, and they
+/// give no access to anything outside the component.
 pub(crate) fn ambient(import: &Interface) -> bool {
     matches!(import.package(), "wasi:cli" | "wasi:clocks" | "wasi:random")
 }

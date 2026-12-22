@@ -1,7 +1,2 @@
 memory = "64 MiB"
 runs = ["darwin"]
-
-[connect]
-"database/read" = ["locket.build.v1", "locket.switch.v1"]
-"database/write" = ["locket.build.v1", "locket.switch.v1"]
-"key/token" = ["*"]

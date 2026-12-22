@@ -2,14 +2,14 @@
 //! calls on as the user.
 //!
 //! The kernel vouches for the user as it does for a component, by its host's key. It makes a call
-//! only for a user that the declaration gives its host, of the component that users are connected to
-//! for it, and the kernel of the component's host checks the same before it answers.
+//! only for a user that the declaration gives its host, of the component that answers the
+//! interface, and the kernel of the component's host checks the same before it answers.
 
 use std::sync::Arc;
 
 use net::Message;
 use schema::wire::Call;
-use schema::{Error, Result, UserName};
+use schema::{Error, Result, UserName, declaration};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::inner::{Inner, sender_at, undeclared};
@@ -40,8 +40,8 @@ impl Inner {
     /// # Errors
     ///
     /// Returns [`Error::Retry`] if the kernel has no declaration or the target is not reached, and
-    /// [`Error::Reject`] if the declaration does not connect the user for the call, or no host runs
-    /// the component it is connected to.
+    /// [`Error::Reject`] if the declaration gives the host no such user, no one component answers
+    /// the interface, or no host runs that component.
     async fn call(&self, user: UserName, message: Message<Call>) -> Result<Message> {
         let Message {
             value: call,
@@ -50,13 +50,9 @@ impl Inner {
         let sender = Sender::User(user);
         let caller = sender_at(self.identity.site(), &sender)?;
         let declaration = self.declaration().ok_or_else(undeclared)?;
-        let target = declaration.users.target(&call.interface);
-        let target = target.ok_or_else(|| Refused::Unconnected {
-            sender: sender.clone(),
-            interface: call.interface.clone(),
-        })?;
-        let name = refused::name(&call.values);
-        refused::admit(Some(&declaration), &caller, target, &call.interface, name)?;
+        let target = declaration::answering(&declaration.components, &call.interface);
+        let target = target.ok_or_else(|| Refused::Unanswered(call.interface.clone()))?;
+        refused::admit(Some(&declaration), &caller, target, &call.interface)?;
         let host = match call.host {
             Some(host) => host,
             None => (declaration.host(target, self.identity.host()).cloned())
@@ -76,26 +72,23 @@ mod tests {
     use std::collections::BTreeSet;
 
     use identity::EndpointId;
-    use schema::connection::Connections;
     use schema::declaration::{Declaration, Envelope};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
     use schema::wire::{Answer, Request};
-    use schema::{Caller, Name};
+    use schema::{Caller, Interface, Name};
 
     use super::*;
     use crate::Kernel;
     use crate::native::tests::{ECHO, Echo, echo, native};
 
-    /// The one name that users are connected to `echo` for.
-    const NAME: &str = "hello";
+    /// What a call to `echo` holds, and its answer.
+    const SAID: &str = "hello";
 
-    /// Returns the canonical declaration with `echo` on `guest`, to which users are connected for
-    /// [`NAME`], and the user `alice` on the laptop.
-    fn connected() -> Declaration {
+    /// Returns the canonical declaration with `echo` on `guest`, and the user `alice` on the
+    /// laptop.
+    fn calling() -> Declaration {
         let mut declaration = declaration();
         declaration.components.insert(echo(), native(GUEST));
-        let name = NAME.parse().expect("names");
-        declaration.users = Connections::default().with(ECHO, echo(), [name]);
         let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
         laptop.users.insert(user("alice"));
         declaration
@@ -106,29 +99,34 @@ mod tests {
         name.parse().expect("a user's name")
     }
 
-    /// Returns the kernel of `host` on `network`, under the declaration [`connected`].
+    /// Returns the kernel of `host` on `network`, under the declaration [`calling`].
     async fn started(network: &net::Network, directory: &tempfile::TempDir, host: Name) -> Kernel {
         let directory = directory.path().join(host.as_str());
         let kernel =
             crate::fixture::host(network, &directory, host).native(echo(), |_| Echo::default());
         let kernel = kernel.start().await.expect("the kernel starts");
-        let signed = Envelope::seal(&connected(), &root(0).child(&LOCKET));
+        let signed = Envelope::seal(&calling(), &root(0).child(&LOCKET));
         kernel.declare(signed).expect("the declaration applies");
         kernel
     }
 
-    /// Returns what `echo` of `host` answers a program that runs as `name` on the host of
-    /// `kernel`, whose call has the name `called`.
-    async fn asked(kernel: &Kernel, name: &str, host: Option<Name>, called: &str) -> Answer {
+    /// Returns what the component of `host` that answers `interface` answers a program that runs as
+    /// `name` on the host of `kernel`.
+    async fn asked(
+        kernel: &Kernel,
+        name: &str,
+        host: Option<Name>,
+        interface: Interface,
+    ) -> Answer {
         let (program, socket) = tokio::io::duplex(1 << 10);
         let answering = kernel.clone();
         let name = user(name);
         tokio::spawn(async move { answering.answer(name, socket).await });
         let call = Call {
             host,
-            interface: ECHO,
+            interface,
             function: "ping".to_owned(),
-            values: schema::encode(&called),
+            values: schema::encode(&SAID),
         };
         let answer = net::local::call(program, Message::from(schema::encode(&call))).await;
         schema::decode(&answer.expect("an answer").value).expect("an answer's postcard")
@@ -140,14 +138,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_user_calls_what_the_declaration_connects_them_to_and_nothing_else() {
+    async fn a_user_calls_what_a_component_exports_from_the_host_that_has_them() {
         let network = net::Network::new(0);
         let directory = tempfile::tempdir().expect("a directory");
         let laptop = started(&network, &directory, LAPTOP).await;
         let guest = started(&network, &directory, GUEST).await;
         for host in [Some(GUEST), None] {
-            let answer = asked(&laptop, "alice", host, NAME).await;
-            assert_eq!(answer, Ok(schema::encode(&NAME)));
+            let answer = asked(&laptop, "alice", host, ECHO).await;
+            assert_eq!(answer, Ok(schema::encode(&SAID)));
         }
         let handled = &guest.native::<Echo>(&echo()).expect("registered").handled;
         let alice = Caller::User {
@@ -158,17 +156,21 @@ mod tests {
             .map(|(from, _, _)| from)
             .collect();
         assert_eq!(from, [alice.clone(), alice]);
-        let other = asked(&laptop, "alice", None, "other").await;
+        let absent = Interface::from_static("test:absent/absent@1.0.0");
+        let other = asked(&laptop, "alice", None, absent).await;
         assert!(
-            refused(&other, "is not connected to `echo` for `other`"),
+            refused(
+                &other,
+                "no one component exports `test:absent/absent@1.0.0`"
+            ),
             "{other:?}"
         );
         for name in ["bob", "root"] {
-            let answer = asked(&laptop, name, None, NAME).await;
+            let answer = asked(&laptop, name, None, ECHO).await;
             let absent = format!("`laptop` has no user `{name}`");
             assert!(refused(&answer, &absent), "{answer:?}");
         }
-        let elsewhere = asked(&guest, "alice", None, NAME).await;
+        let elsewhere = asked(&guest, "alice", None, ECHO).await;
         assert!(
             refused(&elsewhere, "`guest` has no user `alice`"),
             "{elsewhere:?}"
@@ -189,13 +191,13 @@ mod tests {
             endpoint.admit(|_: EndpointId| true);
             let request = Request {
                 head: crate::wire::Head {
-                    serial: Some(connected().serial),
+                    serial: Some(calling().serial),
                     sender: Sender::User(user(sender)),
                     target: echo(),
                     interface: ECHO,
                     function: "ping".to_owned(),
                 },
-                values: schema::encode(&NAME),
+                values: schema::encode(&SAID),
             };
             let peer = EndpointId::from(locket.child(&GUEST).id());
             let message = Message::from(schema::encode(&request));
@@ -203,7 +205,7 @@ mod tests {
             schema::decode::<Answer>(&answer.value).expect("an answer's postcard")
         };
         let laptop = EndpointId::from(locket.child(&LAPTOP).id());
-        assert_eq!(sent(laptop, "alice").await, Ok(schema::encode(&NAME)));
+        assert_eq!(sent(laptop, "alice").await, Ok(schema::encode(&SAID)));
         let bob = sent(laptop, "bob").await;
         assert!(refused(&bob, "`laptop` has no user `bob`"), "{bob:?}");
         let cloud = EndpointId::from(locket.child(&CLOUD).id());

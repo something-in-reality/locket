@@ -1,5 +1,5 @@
-# An app of the locket, `apps.<app>`: the flake input of its name, on a host. What it calls is its
-# own to say: its world the interfaces, and its `component.toml` the names its world cannot.
+# An app of the locket, `apps.<app>`: the flake input of its name, on a host. Its world says what it
+# may call.
 { lib, ... }:
 let
   inherit (lib) mkOption types;
