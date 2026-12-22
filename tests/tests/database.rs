@@ -139,7 +139,7 @@ fn a_write_on_another_host_is_appended_by_the_databases_host() {
             .find(|record| record.offset == offset)
             .expect("stored");
         let stored = stored.decode::<Diagnostic>().expect("a line");
-        let author = schema::Principal::Component(kernel(GUEST));
+        let author = schema::Caller::Component(kernel(GUEST));
         assert_eq!((stored.author, stored.value), (author, Some(forwarded)));
     });
 }
@@ -274,7 +274,7 @@ fn a_batch_is_appended_whole_or_not_at_all() {
 
 /// Returns whether `error` is that `author` is not connected to the database for a call of
 /// `interface`.
-fn withheld(error: &database::Error, author: &schema::Principal, interface: &Interface) -> bool {
+fn withheld(error: &database::Error, author: &schema::Caller, interface: &Interface) -> bool {
     let unconnected = format!("`{interface}` is not connected to `database`");
     matches!(
         error,
@@ -313,7 +313,7 @@ fn a_topic_is_read_and_written_only_as_connected() {
                 writes,
                 "{name}: {appended:?}"
             );
-            let author = schema::Principal::Component(probe.clone());
+            let author = schema::Caller::Component(probe.clone());
             let log = sim.component(&probe).database();
             match log.append(&NOTES, vec![note("a", Some(vec![1]))]).await {
                 Ok(_) => assert!(writes, "{name} wrote"),
@@ -421,7 +421,7 @@ fn each_event_is_stamped_with_its_author_and_the_databases_time() {
         appended.expect("no conflict");
         let records = sim.records(&NOTES).await;
         let authors: Vec<_> = records.iter().map(|record| record.author.clone()).collect();
-        let author = schema::Principal::Component(writer);
+        let author = schema::Caller::Component(writer);
         assert_eq!(authors, [author.clone(), author]);
         let (first, second) = (records[0].time, records[1].time);
         assert!((before..=after).contains(&u128::from(first)), "{first}");
@@ -582,7 +582,7 @@ fn a_subscription_ends_rejected_once_its_connection_is_withdrawn() {
         assert_matches!(items.next().await, Some(Ok(Item::Bookmark(_))));
         sim.lock("reader", "github:test/unread");
         sim.deploy().await;
-        let author = schema::Principal::Component(reader);
+        let author = schema::Caller::Component(reader);
         assert_matches!(
             items.next().await,
             Some(Err(error)) if withheld(&error, &author, &READ)
@@ -702,7 +702,7 @@ async fn written(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>)
 /// Asserts that the database refuses `put` to `topic` from `author`, which is connected to write
 /// the topic, because the topic does not take the key from its host, or it has no host.
 async fn denied(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
-    let principal = schema::Principal::Component(author.clone());
+    let caller = schema::Caller::Component(author.clone());
     match sim
         .component(author)
         .database()
@@ -713,20 +713,20 @@ async fn denied(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) 
             author: denied,
             topic: named,
         })) => {
-            assert_eq!((&denied, &named), (&principal, topic));
+            assert_eq!((&denied, &named), (&caller, topic));
         }
-        appended => panic!("{principal} wrote `{:?}`: {appended:?}", put.key),
+        appended => panic!("{caller} wrote `{:?}`: {appended:?}", put.key),
     }
 }
 
 /// Asserts that the database refuses `put` to `topic` from `author`, which is not connected to
 /// write the topic.
 async fn unconnected(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
-    let principal = schema::Principal::Component(author.clone());
+    let caller = schema::Caller::Component(author.clone());
     let database = sim.component(author).database();
     match database.append(topic, vec![sent(&put)]).await {
-        Err(error) if withheld(&error, &principal, &WRITE) => {}
-        appended => panic!("{principal} wrote `{:?}`: {appended:?}", put.key),
+        Err(error) if withheld(&error, &caller, &WRITE) => {}
+        appended => panic!("{caller} wrote `{:?}`: {appended:?}", put.key),
     }
 }
 
@@ -799,7 +799,7 @@ fn a_component_at_the_operators_site_reads_as_it_is_connected() {
         let edge = sim.component(&operators_edge()).database();
         let read = edge.subscribe(&Certificate::TOPIC, None, Start::All).await;
         assert_matches!(read, Ok(_));
-        let author = schema::Principal::Component(operators_edge());
+        let author = schema::Caller::Component(operators_edge());
         let refused = edge.subscribe(&Switch::TOPIC, None, Start::All).await;
         assert_matches!(
             refused,
@@ -890,7 +890,7 @@ fn an_event_names_its_body_by_hash_and_size() {
         let records: Vec<_> = records
             .map(|record| (record.key, record.author, record.body))
             .collect();
-        let author = schema::Principal::Component(probe.clone());
+        let author = schema::Caller::Component(probe.clone());
         assert_eq!(records, [(Some("a".to_owned()), author, Some(body))]);
         assert_eq!(
             sim.operator().call(&probe, read(OLD)).await,

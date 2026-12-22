@@ -16,7 +16,7 @@ use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::database::{Record, Topic};
 use schema::kernel::Diagnostic;
-use schema::{Name, OPERATOR, Principal};
+use schema::{Name, OPERATOR, Caller};
 use simulation::Hosts;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -341,12 +341,12 @@ fn primary(hosts: &Hosts) -> Option<Name> {
 
 /// The author that appends from a site, and what returns the database it appends through before
 /// each append, if any.
-pub(crate) type Appender = (Principal, Box<dyn Fn() -> Option<Database> + Send>);
+pub(crate) type Appender = (Caller, Box<dyn Fn() -> Option<Database> + Send>);
 
 /// Appends a numbered line from one site every 100 ms while a scenario runs, and records each
 /// acknowledged append.
 pub struct Ledger {
-    author: Principal,
+    author: Caller,
     acknowledged: Arc<Mutex<Vec<u64>>>,
     _appending: AbortOnDropHandle<()>,
 }
@@ -355,7 +355,7 @@ impl Ledger {
     /// Starts appending as `author` through the database that `database` returns before each
     /// append, if any, counting each append in flight and each failed one in `counts`.
     pub(crate) fn new(
-        author: Principal,
+        author: Caller,
         database: impl Fn() -> Option<Database> + Send + 'static,
         counts: Arc<Counts>,
     ) -> Ledger {
@@ -413,7 +413,7 @@ impl std::fmt::Debug for Ledger {
 /// The lines of a stopped [`Ledger`] that the database acknowledged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Acknowledged {
-    author: Principal,
+    author: Caller,
     /// The count of each acknowledged line, in the order of their appends.
     pub counts: Vec<u64>,
 }

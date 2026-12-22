@@ -28,7 +28,7 @@ url.workspace = true
 serde_json.workspace = true
 # The names of bodies.
 blake3.workspace = true
-# The topics and what each keeps, the declaration it follows, the principals it stamps, and the
+# The topics and what each keeps, the declaration it follows, the callers it stamps, and the
 # typed topics it serves.
 schema.workspace = true
 # The message of a request to another host's `database`, which the kernel delivers.

@@ -55,36 +55,6 @@ pub fn authority(authority: &Authority) -> String {
     }
 }
 
-/// Who makes a call, as the kernel that delivers it has verified: the host that vouches for the
-/// caller is the one whose key the call arrived under.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub enum Caller {
-    /// A component on a host.
-    Component {
-        /// The component.
-        component: Name,
-        /// The host it runs on.
-        host: Name,
-    },
-    /// A user on a host: whatever runs as that user there. `root` is the host's own system.
-    User {
-        /// The user.
-        user: UserName,
-        /// The host.
-        host: Name,
-    },
-}
-
-impl fmt::Display for Caller {
-    /// Writes the caller, as `edge@exeter` or `dyl@laptop`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Caller::Component { component, host } => write!(f, "{component}@{host}"),
-            Caller::User { user, host } => write!(f, "{user}@{host}"),
-        }
-    }
-}
-
 /// The names a connected import may be called with: one name, or every name with a prefix.
 ///
 /// It is written as the name, or as the prefix followed by `*`. `*` alone is every name.
@@ -186,6 +156,14 @@ pub struct Connections(pub BTreeMap<Interface, BTreeMap<Name, Vec<Names>>>);
 /// Why a call is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum Refused {
+    /// The declaration gives the host no such user.
+    #[error("`{host}` has no user `{user}`")]
+    User {
+        /// The host.
+        host: Name,
+        /// The user.
+        user: UserName,
+    },
     /// The caller has no connection of the interface to the component.
     #[error("`{interface}` is not connected to `{target}`")]
     Unconnected {

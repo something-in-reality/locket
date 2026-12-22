@@ -9,7 +9,7 @@
   # kernel. The rest of locket's own runs where it must, so the file does not list it.
   builder = "vm"; # makes what is declared: builds, records and repositories
   database = "cloud"; # keeps every event
-  edge = "cloud"; # faces the internet, so it can be called but never calls as a user
+  edge = "cloud"; # is where the internet comes in
 
   # An app is the flake input of its name. Its world says which interfaces it calls, and its
   # `component.toml` the names its world cannot: another app's topics, a web address. `locket diff`
@@ -20,8 +20,8 @@
   };
 
   # The machines. A host of another platform than the builder's, as the Mac is, builds its own
-  # system. A machine a person installs has no `machine`. What runs as a user of a host acts as
-  # that user, and the host vouches for it, so a user has no key.
+  # system. A machine a person installs has no `machine`. A host vouches for what runs as each
+  # of its users, so a user has no key: they log in to each host that lists them too, as themselves.
   hosts.laptop = {
     platform = "aarch64-darwin";
     modules = [ "base" ];

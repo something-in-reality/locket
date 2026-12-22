@@ -435,7 +435,7 @@ mod tests {
     use crate::database::Hash;
     use crate::kernel::Status;
     use crate::test::{CLOUD, GUEST, declaration, status};
-    use crate::{Principal, encode};
+    use crate::{Caller, encode};
 
     /// A database in memory without bodies: each append is stored, and a subscription yields the
     /// current state of the topic and a bookmark, and then ends. Clones share it.
@@ -467,7 +467,7 @@ mod tests {
                     key: put.key,
                     value: put.value,
                     body: None,
-                    author: Principal::Operator,
+                    author: Caller::Operator,
                     time: 0,
                 });
             }
@@ -554,7 +554,7 @@ mod tests {
             key: Some(status.host.to_string()),
             value: Some(encode(status)),
             body: None,
-            author: Principal::Operator,
+            author: Caller::Operator,
             time: 0,
         })
     }

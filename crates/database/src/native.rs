@@ -1,7 +1,7 @@
 //! The database as a native component ([`kernel::Native`]): `locket:database/read` and
 //! `locket:database/write`, linked into an instance that imports them, where each call goes through
-//! a [`Client`] of the instance's principal, for the topics the component is connected for, so its
-//! appends are authored by the component; and the requests sent to `database`: those of
+//! a [`Client`] for the component, limited to the topics it is connected for, so its appends are
+//! authored by the component; and the requests sent to `database`: those of
 //! `locket:database/peer` from another instance, and those of the other two, the operations of
 //! their sender.
 
@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use kernel::{Message, State};
 use schema::database::{Body, Expected, Hash, Item, Offset, Put, Record, Start};
 use schema::native::DATABASE;
-use schema::{Error, Interface, Principal, Site, TopicName, interface};
+use schema::{Caller, Error, Interface, Site, TopicName, interface};
 use tokio::sync::{oneshot, watch};
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
@@ -76,7 +76,7 @@ impl kernel::Native for Database {
 
     fn handle(
         &self,
-        from: Principal,
+        from: Caller,
         interface: &Interface,
         function: &str,
         message: Message,
@@ -111,10 +111,9 @@ impl kernel::Native for Database {
     }
 }
 
-/// Returns the database of `shared` as the instance that `accessor` calls from accesses it: as
-/// its principal.
+/// Returns the database of `shared` as the instance that `accessor` calls from accesses it.
 fn client(shared: &Arc<Shared>, accessor: &Accessor<State>) -> Client {
-    let author = accessor.with(|mut access| access.get().principal().clone());
+    let author = accessor.with(|mut access| access.get().caller().clone());
     Client::new(Arc::clone(shared), author)
 }
 
@@ -303,14 +302,18 @@ fn item_of(item: Item) -> read::Item {
         ..
     } = record;
     let author = match author {
-        Principal::Component(placement) => types::Principal::Component(types::Placement {
+        Caller::Component(placement) => types::Caller::Component(types::Placement {
             component: placement.component.to_string(),
             site: match placement.site {
                 Site::Host(host) => types::Site::Host(host.to_string()),
                 Site::Operator => types::Site::Operator,
             },
         }),
-        Principal::Operator => types::Principal::Operator,
+        Caller::Operator => types::Caller::Operator,
+        Caller::User { user, host } => types::Caller::User(types::User {
+            user: user.to_string(),
+            host: host.to_string(),
+        }),
     };
     let time = types::Instant {
         seconds: i64::try_from(time / 1000).unwrap_or(i64::MAX),

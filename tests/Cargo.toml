@@ -74,7 +74,7 @@ aws-lc-rs.workspace = true
 base64.workspace = true
 # The validity of the certificate the edge presents.
 x509-parser.workspace = true
-# The host key that `shell` writes, as PKCS #8.
+# The signature of a token that the kernel signs.
 p256.workspace = true
 # The PROXY protocol header the edge writes before a module's connection.
 proxy-header.workspace = true

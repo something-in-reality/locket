@@ -120,6 +120,22 @@ fn connect<'a>(
     Ok(())
 }
 
+/// What a program that runs as a user of a host may call, in every locket and with every name.
+const USERS: [Interface; 2] = [interface::database::READ, interface::login::LOGIN];
+
+/// Returns the connections that every user has: to the one of `components` that answers each
+/// interface of [`USERS`].
+fn users(components: &BTreeMap<Name, declaration::Component>) -> Connections {
+    let connected = USERS.into_iter().filter_map(|interface| {
+        let target = exporter(components, &interface)?;
+        let exported = exported(&components[target], &interface)?;
+        Some((exported.clone(), target.clone()))
+    });
+    connected.fold(Connections::default(), |users, (interface, target)| {
+        users.with(interface, target, [Names::ALL])
+    })
+}
+
 /// Returns whether the component `name` of the release, defined by `definition`, runs in the
 /// operator's kernel. It does if it lists `command`, or if it lists `account` and `accounts` has
 /// an account of its vendor.
@@ -253,6 +269,7 @@ impl Manifest<'_> {
             builders: builders.collect::<Result<_, Error>>()?,
             operator_key: CacheKey::of(format!("{}-{OPERATOR}", locket.name), &copier(&seed)),
             edges: locket.edge.iter().cloned().collect(),
+            users: users(&components),
             components,
             topics,
         };
@@ -570,6 +587,9 @@ fn hosts(
                 hosts.credentials.insert(name.clone(), credential());
             }
         }
+        if host.users.iter().any(|user| user.as_str() == "root") {
+            return Err(Error::Root(name.clone()));
+        }
         let declared = declaration::Host {
             id: seed.child(name).id(),
             platform: host.platform,
@@ -581,6 +601,7 @@ fn hosts(
             egress: evaluation
                 .map(|evaluation| evaluation.egress.clone())
                 .unwrap_or_default(),
+            users: host.users.iter().cloned().collect(),
         };
         hosts.declared.insert(name.clone(), declared);
     }
@@ -672,7 +693,7 @@ fn buckets(
             component: component.clone(),
             site: Site::Host(host.clone()),
         };
-        let subject = schema::Principal::Component(placement).to_string();
+        let subject = schema::Caller::Component(placement).to_string();
         let writer = Writer {
             host: host.clone(),
             component: component.clone(),
@@ -1043,6 +1064,14 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.locket().builder = None;
         assert_matches!(fixture.declare(), Err(Error::NoBuilder));
+    }
+
+    #[test]
+    fn root_is_no_user_of_a_host() {
+        let mut fixture = Fixture::new();
+        let users = &mut fixture.host(&MAC).users;
+        users.push("root".parse().expect("a user"));
+        assert_matches!(fixture.declare(), Err(Error::Root(host)) if host == MAC);
     }
 
     #[test]
@@ -1422,7 +1451,6 @@ mod tests {
             (GOOGLE_CLOUD, (vec![ARM], true)),
             (Name::from_static("nix-darwin"), (vec![MAC], false)),
             (NIXOS, (vec![ARM, EXETER], false)),
-            (Name::from_static("shell"), (vec![ARM, EXETER, MAC], false)),
         ]);
         assert_eq!(placed, expected);
     }
@@ -1438,6 +1466,7 @@ mod tests {
             machine: None,
             serve: BTreeMap::new(),
             egress: BTreeMap::new(),
+            users: BTreeSet::from(["alice".parse().expect("a user")]),
         };
         assert_eq!(fixture.declaration().hosts[&ARM], image);
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");

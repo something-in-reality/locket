@@ -32,7 +32,9 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time
 # The drops and the delays of the network in memory.
 rand.workspace = true
 # Every frame, and the partitions of the network in memory.
-tokio-util = { workspace = true, features = ["codec"] }
+tokio-util = { workspace = true, features = ["codec", "compat", "rt"] }
+# The streams of a connection between a program and its host's kernel.
+yamux.workspace = true
 
 [dev-dependencies]
 # The paused clock of the tests of the network in memory.

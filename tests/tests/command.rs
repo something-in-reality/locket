@@ -373,7 +373,6 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             warning: `builder` reaches its hosts' programs or files: it can do anything its hosts can
             warning: `nix-darwin` reaches its hosts' programs or files: it can do anything its hosts can
             warning: `nixos` reaches its hosts' programs or files: it can do anything its hosts can
-            warning: `shell` reaches its hosts' programs or files: it can do anything its hosts can
             + host cloud: aarch64-linux on google-cloud acme {"machine-type":"c4a-standard-1","zone":"australia-southeast1-b"}
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
@@ -385,7 +384,6 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + component kernel: on cloud, guest, laptop and at the operator's site
             + component nix-darwin: on laptop
             + component nixos: on cloud, guest
-            + component shell: on cloud, guest, laptop
             + component site: on cloud
             + topic locket.build.v3: kept 30 days
             + topic locket.certificate.v4: kept 90 days
@@ -404,7 +402,6 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
             + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
             + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v4; locket:database/write of database for locket.failure.v1, locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
-            + connections shell: locket:kernel/programs of kernel; locket:key/derive of kernel for ssh-host; wasi:filesystem/preopens of kernel for /, /state
             + connections site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)
@@ -439,9 +436,9 @@ fn status_shows_each_hosts_serial_and_components() {
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             HOST    VERSION  SERIAL  RUNNING
-            cloud   x.y.z    1       6/6
-            guest   x.y.z    1       6/6
-            laptop  x.y.z    1       6/6
+            cloud   x.y.z    1       5/5
+            guest   x.y.z    1       5/5
+            laptop  x.y.z    1       5/5
         "#]]
         .assert_eq(&shown.text.replace(identity::VERSION, "x.y.z"));
     });

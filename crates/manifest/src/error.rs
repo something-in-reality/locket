@@ -46,6 +46,9 @@ pub enum Error {
     /// name, a module's part, or a component's place.
     #[error(transparent)]
     Parse(#[from] ParseError),
+    /// A host lists `root` as a user, whom no one calls as.
+    #[error("`{0}` lists `root` as a user")]
+    Root(Name),
     /// The files name no host for the database.
     #[error("the locket has no `database`")]
     NoDatabase,
@@ -67,7 +70,7 @@ pub enum Error {
     #[error("app name `{0}` is reserved for locket")]
     Reserved(Name),
     /// A host has the name of the operator's site, [`OPERATOR`](schema::OPERATOR), which a
-    /// principal's text and the seeds of the operator's components use.
+    /// caller's text and the seeds of the operator's components use.
     #[error("host name `{0}` is reserved for the operator's site")]
     ReservedHost(Name),
     /// An app's `component.toml` specifies where it runs; for an app, only the locket's file

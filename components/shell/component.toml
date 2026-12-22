@@ -1,6 +1,0 @@
-memory = "32 MiB"
-runs = ["nixos", "darwin"]
-
-[connect]
-"filesystem/preopens" = ["/"]
-"kernel/programs" = ["*"]

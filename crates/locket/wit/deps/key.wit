@@ -45,7 +45,7 @@ interface token {
     use locket:kernel/types@3.0.0.{error};
 
     /// Returns an OIDC ID token (RFC 7519, ES256) for `audience`, valid an hour: its issuer the
-    /// locket's relay, `https://<relay>`, and its subject the component's principal. A locket that
-    /// states no relay issues no token.
+    /// locket's relay, `https://<relay>`, and its subject the component, as
+    /// `component:nixos@vm`. A locket that states no relay issues no token.
     token: async func(audience: string) -> result<string, error>;
 }
