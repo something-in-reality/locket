@@ -15,7 +15,7 @@ use system::log::LOGS;
 use system::store::READLINK;
 
 use crate::layout::{BOOTSPEC, FSTAB};
-use crate::switch::{ACTIVATION, ConfirmTimeout, REVERT, ROLLBACK, TIMER};
+use crate::switch::{ACTIVATION, ConfirmTimeout, REVERT, ROLLBACK, SWITCH, TIMER};
 
 /// The systemd control program.
 pub(crate) const SYSTEMCTL: &str = "systemctl";
@@ -113,10 +113,26 @@ pub(crate) fn trial(period: ConfirmTimeout) -> Command {
     Command::new(SYSTEMD_RUN, words.chain([revert.as_str(), "test"]))
 }
 
+/// Returns the command that activates `system` under the rollback that starts after `period`.
+///
+/// `switch-to-configuration` fails at once while another runs, the rollback's too. So systemd ends an
+/// activation that takes nine tenths of `period`, and it fails, before the rollback starts.
+pub(crate) fn switch(system: &StorePath, period: ConfirmTimeout) -> Command {
+    let limit = (period.0 * 9 / 10).as_secs();
+    let limit = format!("--property=RuntimeMaxSec={limit}");
+    activate(SWITCH, system.as_str(), &[&limit])
+}
+
+/// Returns the command that activates the system the profile points to, skipping its checks, in the
+/// rollback's unit. It has no limit: nothing comes after it.
+pub(crate) fn restore() -> Command {
+    activate(ROLLBACK, PROFILE, Checks::Skip.options())
+}
+
 /// Returns the command that activates `system`, a toplevel or a profile, in the transient unit
-/// `unit`, with `checks`, and returns once the unit has started. The unit replaces its file in
+/// `unit`, with `options`, and returns once the unit has started. The unit replaces its file in
 /// [`LOGS`] with its standard output and standard error.
-pub(crate) fn activate(unit: &str, system: &str, checks: Checks) -> Command {
+fn activate(unit: &str, system: &str, options: &[&str]) -> Command {
     let file = format!("{LOGS}/{}", log(unit));
     let output = [
         format!("--property=StandardOutput=truncate:{file}"),
@@ -126,7 +142,7 @@ pub(crate) fn activate(unit: &str, system: &str, checks: Checks) -> Command {
     let words = [unit.as_str(), "--service-type=exec", "--quiet"]
         .into_iter()
         .chain(output.iter().map(String::as_str))
-        .chain(checks.options().iter().copied())
+        .chain(options.iter().copied())
         .chain([activate.as_str(), "test"]);
     Command::new(SYSTEMD_RUN, words)
 }
@@ -167,4 +183,22 @@ pub(crate) fn boot(system: &StorePath, checks: Checks) -> Command {
 /// Returns the command that reboots the host.
 pub(crate) fn reboot() -> Command {
     Command::new(SYSTEMCTL, ["reboot"])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn an_activation_ends_before_the_rollback_starts() {
+        let period = ConfirmTimeout(Duration::from_secs(600));
+        let system: StorePath = "/nix/store/00000000000000000000000000000000-new"
+            .parse()
+            .expect("a store path");
+        let has = |command: Command, word: &str| command.arguments.iter().any(|arg| arg == word);
+        assert!(has(trial(period), "--on-active=600"));
+        assert!(has(switch(&system, period), "--property=RuntimeMaxSec=540"));
+    }
 }

@@ -92,7 +92,8 @@ const SHOWN: &str = "--property=Id,ActiveState,Result";
 /// The directory to which a transient unit writes its output, relative to the host's root.
 const LOGS: &str = "var/log/locket";
 
-/// The options that `systemd-run` accepts in addition to `--unit=` and `--on-active=`.
+/// The options that `systemd-run` accepts in addition to `--unit=`, `--on-active=` and the limit of
+/// an activation, which every simulated one ends within.
 const OPTIONS: [&str; 7] = [
     "--timer-property=RemainAfterElapse=no",
     "--service-type=exec",
@@ -568,6 +569,7 @@ impl Machine {
             OPTIONS.contains(option)
                 || option.starts_with("--unit=")
                 || option.starts_with("--on-active=")
+                || option.starts_with("--property=RuntimeMaxSec=")
                 || output(option).iter().any(Option::is_some)
         };
         if !options.iter().all(known) {

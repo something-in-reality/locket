@@ -30,14 +30,14 @@ use locket::schema::{Name, Report, Transient as _};
 use locket::{Declared, Process, setting, sleep};
 use maker::{Change, Maker, Permit, Things};
 use system::buckets::{Buckets, refreshing};
-use system::host::{self, PROFILE, State, Step, Unit, Wanted};
+use system::host::{self, State, Step, Unit, Wanted};
 use system::{Error, Need, Result};
 
 use crate::command::Checks;
 use crate::layout::Layout;
 use crate::switch::{
-    ACTIVATION, Act, Boot, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Host, KEPT, REVERT,
-    ROLLBACK, RUN, STATE, SWITCH, TIMER, TRIED, Undo,
+    ACTIVATION, Act, Boot, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Host, KEPT, REVERT, RUN,
+    STATE, SWITCH, TIMER, TRIED, Undo,
 };
 
 /// The thing that is the confirmation of the host's boot.
@@ -219,9 +219,9 @@ impl Nixos<'_> {
             Act::Try(need) => {
                 ran(command::trial(self.period)).await?;
                 begin(need).await?;
-                activate(&need.system.path).await
+                activate(&need.system.path, self.period).await
             }
-            Act::Activate(target) => activate(target).await,
+            Act::Activate(target) => activate(target, self.period).await,
             Act::Reboot(target) => reboot(target).await,
             Act::Commit(target) => {
                 let previous = host::systems().await?.boots;
@@ -264,11 +264,11 @@ async fn keep(system: &StorePath) -> Result<()> {
     host::end().await
 }
 
-/// Activates `target` under the rollback, whose timer is set, and waits until the activation has
-/// ended.
-async fn activate(target: &StorePath) -> Result<()> {
+/// Activates `target` under the rollback, whose timer is set to `period`, and waits until the
+/// activation has ended.
+async fn activate(target: &StorePath, period: ConfirmTimeout) -> Result<()> {
     let activated = async {
-        ran(command::activate(SWITCH, target.as_str(), Checks::Run)).await?;
+        ran(command::switch(target, period)).await?;
         let Host {
             systems,
             activation,
@@ -326,7 +326,7 @@ async fn give_up(why: &str, undo: &Undo) -> Result<()> {
             }
             Undo::Activate(system) => {
                 install(system, Checks::Skip).await?;
-                ran(command::activate(ROLLBACK, PROFILE, Checks::Skip)).await?;
+                ran(command::restore()).await?;
             }
         }
         let found = settled().await?;
