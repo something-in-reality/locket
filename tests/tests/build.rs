@@ -13,7 +13,7 @@ use schema::declaration::{Built, Declaration, Platform};
 use schema::nix::Stage::{Done, Fetching};
 use schema::nix::{Build, BuildError, Exited, PublicKey, StorePath, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path};
-use schema::{Event as _, Name, Placement, Principal, Site};
+use schema::{Caller, Event as _, Name, Placement, Site};
 use tests::{Exit, Sim, deploy, each_seed, locket, switch};
 
 /// What the names of the links that keep the builder's paths begin with: `builder`'s `BUILT`.
@@ -34,20 +34,21 @@ fn site(declaration: &Declaration) -> &Built {
 }
 
 /// Returns each build of `derivation` in the database, in order, with its author.
-async fn builds(sim: &Sim, derivation: &StorePath) -> Vec<(Principal, Build)> {
+async fn builds(sim: &Sim, derivation: &StorePath) -> Vec<(Caller, Build)> {
     let records = sim.records(&Build::TOPIC).await.into_iter();
     let builds = records.filter_map(|record| {
-        let build = record.decode::<Build>().ok()?.value?;
-        (build.derivation == *derivation).then_some((record.author, build))
+        let record = record.decode::<Build>().ok()?;
+        let build = record.value?;
+        (build.derivation == *derivation).then_some((record.by, build))
     });
     builds.collect()
 }
 
-/// Returns the canonical locket with `site` on `laptop` too.
+/// Returns the canonical locket with `site` on `laptop`.
 fn on_the_mac() -> Locket {
     let mut locket = locket();
     let site = locket.apps.get_mut(&SITE).expect("the app `site`");
-    site.hosts.push(LAPTOP);
+    site.host = LAPTOP;
     locket
 }
 
@@ -62,7 +63,8 @@ fn a_system_is_built_once_by_the_builder_or_by_its_host_of_another_platform() {
         ];
         for (host, component, builder) in builders {
             sim.ended::<Switch>(host, 1).await;
-            let derivation = &system(&sim.declaration(), host).derivation.path;
+            let declaration = sim.declaration();
+            let derivation = &system(&declaration, host).derivation.path;
             let built = sim.nix().builds().into_iter();
             let built = built.filter(|(_, built)| built == derivation);
             assert_eq!(
@@ -74,7 +76,7 @@ fn a_system_is_built_once_by_the_builder_or_by_its_host_of_another_platform() {
                 serial: 1,
                 outcome: Ok(()),
             };
-            let author = Principal::Component(Placement {
+            let author = Caller::Component(Placement {
                 component: Name::from_static(component),
                 site: Site::Host(builder),
             });
@@ -88,10 +90,8 @@ fn an_app_is_a_build_like_any_other() {
     each_seed(async || {
         let sim = Sim::new(on_the_mac()).await;
         let site = site(&sim.declaration()).clone();
-        for host in [CLOUD, LAPTOP] {
-            sim.ended::<Switch>(&host, 1).await;
-            assert!(sim.nix().copied(&host).contains(&site.path), "{host}");
-        }
+        sim.ended::<Switch>(&LAPTOP, 1).await;
+        assert!(sim.nix().copied(&LAPTOP).contains(&site.path));
         let derivation = site.derivation.path;
         let built = sim.nix().builds().into_iter();
         let built = built.filter(|(_, built)| *built == derivation);
@@ -256,7 +256,7 @@ fn a_host_that_was_away_copies_only_the_newest() {
     each_seed(async || {
         let away = Name::from_static("away");
         let mut locket = locket();
-        let plain = host(Platform::Aarch64Linux, []);
+        let plain = host(Platform::Aarch64Linux);
         locket.hosts.insert(away.clone(), plain);
         let sim = Sim::new(locket).await;
         sim.ended::<Switch>(&away, 1).await;

@@ -19,7 +19,7 @@ const PROVER: Name = Name::from_static("prover");
 /// Starts the canonical locket with the app `prover` on `guest`, and hands each host a declaration
 /// that connects users to it. The laptop has the user `alice`.
 async fn started() -> Sim {
-    let sim = Sim::builder(with_apps(locket(), &[("prover", &[GUEST])]))
+    let sim = Sim::builder(with_apps(locket(), &[("prover", GUEST)]))
         .app("github:test/prover", "prover", PLAIN)
         .start()
         .await;

@@ -3,6 +3,7 @@
 //! topic says; a file is read by its event, and verified against its hash.
 
 use std::assert_matches;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,13 +11,13 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
 use kernel::Database;
-use manifest::{Locket, Role};
+use manifest::Locket;
 use parking_lot::Mutex;
 use schema::certificate::Certificate;
 use schema::database::{
     Conflict, Database as _, Expected, File, Hash, Pages, Position, Put, Record, Start, Table,
 };
-use schema::declaration::Envelope;
+use schema::declaration::{Envelope, Platform};
 use schema::interface::database::{READ, WRITE};
 use schema::kernel::{Status, host as reported};
 use schema::native;
@@ -865,10 +866,10 @@ fn a_file_is_read_only_through_an_event_its_reader_may_read() {
         let position = attached(&sim, &probe, "a", OLD).await;
         let stranger = placed("stranger", CLOUD);
         assert_matches!(read(&sim, &stranger, position).await, Err(_));
-        let fileless = append(&sim.operator().database(), vec![note("b", Some(vec![1]))]);
-        let fileless = read(&sim, &probe, fileless.await.into()).await;
-        assert_matches!(fileless, Err(Error::Reject(_)));
         let operator = sim.operator().database();
+        let fileless = append(&operator, vec![note("b", Some(vec![1]))]).await;
+        let fileless = read(&sim, &probe, fileless.into()).await;
+        assert_matches!(fileless, Err(Error::Reject(_)));
         let other = operator.file(&OTHER, position.into()).await;
         assert!(other.is_err(), "the event is of another topic");
         let read = operator.file(&NOTES, position.into()).await;

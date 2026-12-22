@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
-use schema::{Caller, Name};
+use schema::Name;
 use schema::database::Record;
 use schema::nix::{StorePath, Switch};
 use simulation::{Applied, Line};
@@ -213,6 +213,7 @@ pub(crate) fn authors(certificates: &[Record]) -> Vec<Breach> {
 mod tests {
     use std::assert_matches;
 
+    use schema::Caller;
     use schema::nix::Stage;
     use schema::test::{GUEST, path};
 

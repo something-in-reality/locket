@@ -13,7 +13,7 @@ use manifest::Locket;
 use schema::certificate::Certificate;
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Ended, State, Status};
-use schema::native::{self, KERNEL};
+use schema::native::KERNEL;
 use schema::nix::{Serve, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Caller, Event as _, Hostname, Name, Placement, Site};
@@ -43,10 +43,6 @@ const RUN: &str = "run";
 
 /// The component that switches a NixOS host.
 const NIXOS: Name = Name::from_static("nixos");
-
-/// The assertion message that the guest `prover`'s `check` writes to standard error when it traps
-/// on a proof with no digest, as defined in `tests/guests/prover`.
-const TRAPPED: &str = "a proof has a digest";
 
 /// The maximum number of bytes in a stream chunk, as the guests read them.
 const CHUNK: usize = 64 << 10;

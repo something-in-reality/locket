@@ -133,7 +133,8 @@ fn twenty_shells_open_at_once_and_each_is_its_own() {
     each_seed(async || {
         let sim = Sim::new(shared()).await;
         let alice = sim.user("alice", &LAPTOP);
-        let opened = (0..20).map(|_| Shell::open(&alice, &GUEST));
+        let guest = GUEST;
+        let opened = (0..20).map(|_| Shell::open(&alice, &guest));
         let opened = future::try_join_all(opened).await;
         let mut shells = opened.expect("twenty shells");
         for (index, shell) in shells.iter().enumerate() {
@@ -186,7 +187,7 @@ fn the_lockets_key_is_root_on_a_host_whatever_declaration_it_has() {
         let (serial, systems) = (running.serial + 1, running.systems());
         let envelope = Envelope::sign(serial, systems, FORMAT + 1, &body, &key);
         let unread = Declare { envelope, body };
-        let handed = sim.operator().call(&tests::kernel(&GUEST), unread).await;
+        let handed = sim.operator().call(&tests::kernel(GUEST), unread).await;
         assert_matches!(handed, Ok(_));
         whoami().await;
         sim.host(&GUEST).lose().await;
