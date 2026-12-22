@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::files::{ALICE, App, BOB, CLOUD, Files, LAPTOP, RELAY, SPARE, VM};
+use crate::files::{ALICE, App, BOB, CLOUD, Files, LAPTOP, POST, RELAY, SPARE, VM};
 use crate::life::{LONG, Life};
 use crate::nix::PLACED;
 use crate::world::{self, Answer, Seen, World, record};
@@ -314,6 +314,7 @@ async fn the_zone_has_what_is_declared_and_no_more(life: &Life) -> Result<(), St
     let address = life.world.address();
     let names = files.apps.keys().map(|app| App::hostname(app));
     let names = names.chain(files.backups.then(|| RELAY.to_owned()));
+    let names = names.chain(files.mail.then(|| POST.to_owned()));
     declared.extend(names.map(|name| record("A", &name, &address)));
     declared.extend(
         files

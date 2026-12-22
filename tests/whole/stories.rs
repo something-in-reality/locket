@@ -10,6 +10,10 @@ use crate::life::{LONG, Life};
 /// A day.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The time in which the edge of a host that starts serves it: it tries a port that is held again
+/// after a minute.
+const SOON: Duration = Duration::from_secs(2 * 60);
+
 /// Deploys the files from the laptop, which must end with `code`.
 pub(crate) async fn deploys(life: &Life, code: u8) -> Result<(), Broken> {
     let ended = life.deploy(LAPTOP, LONG).await;
@@ -288,6 +292,48 @@ fn the_databases_host_is_away_for_a_day() {
         once_mended(life).await?;
         life.world.edit(|files| files.host(VM).revision = 2).await;
         deploys(life, 0).await?;
+        in_the_end(life).await
+    });
+}
+
+/// Sends mail, which must arrive in [`SOON`].
+async fn mail_arrives(life: &Life) -> Result<(), Broken> {
+    let arrives = async || life.world.mail("EHLO there").await;
+    match life.until(SOON, arrives).await.as_deref() {
+        Some("EHLO there") => Ok(()),
+        received => Err(Broken {
+            guarantee: "mail_arrives",
+            why: format!("the mail server receives {received:?}"),
+        }),
+    }
+}
+
+#[test]
+fn the_database_does_not_open_and_mail_arrives() {
+    let files = Files {
+        mail: true,
+        ..Files::new()
+    };
+    live(files, async |life| {
+        deploys(life, 0).await?;
+        in_the_end(life).await?;
+        mail_arrives(life).await?;
+        let made = life.world.made().certificates;
+        life.tell("the cloud is turned off and on, and its database does not open");
+        life.world.unopened(true).await;
+        mail_arrives(life).await?;
+        life.pass(DAY).await;
+        at_any_moment(life).await?;
+        mail_arrives(life).await?;
+        assert_eq!(
+            life.world.made().certificates,
+            made,
+            "no name is ordered again whose certificate the database may have"
+        );
+        life.tell("the database's events are there again");
+        life.world.unopened(false).await;
+        once_mended(life).await?;
+        writes(life, "notes", 2).await?;
         in_the_end(life).await
     });
 }

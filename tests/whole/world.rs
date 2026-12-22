@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,9 +15,10 @@ use schema::declaration::{Declaration, Envelope, Signed};
 use simulation::acme::{Directory, First};
 use simulation::vendors::{self, Failing, Vendor as _};
 use simulation::{Applied, Hosts, Paused};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::command::Command;
-use crate::files::{App, CLOUD, Files, Host, LAPTOP, SPARE, VM, ZONE};
+use crate::files::{App, CLOUD, Files, Host, LAPTOP, POST, SMTP, SPARE, VM, ZONE};
 use crate::nix::{self, Evaluated};
 use crate::notes::Shown;
 
@@ -372,6 +373,26 @@ impl World {
         }
     }
 
+    /// Sends `mail` to [`POST`] from the internet. Returns what the mail server of `cloud` receives, a
+    /// program that listens on the host's own network.
+    pub(crate) async fn mail(&self, mail: &str) -> Option<String> {
+        let [public, own] = SMTP;
+        let server = SocketAddr::from((Ipv4Addr::LOCALHOST, own));
+        let mut server = self.hosts.net().listen(CLOUD, server).ok()?;
+        let received = async {
+            let addresses = self.hosts.vendors().resolve(POST).ok()?;
+            let edge = SocketAddr::new(*addresses.first()?, public);
+            let mut client = self.hosts.net().connect(PHONE, edge).ok()?;
+            client.io.write_all(mail.as_bytes()).await.ok()?;
+            client.io.shutdown().await.ok()?;
+            let mut received = String::new();
+            let mut accepted = server.accepted.recv().await?;
+            accepted.io.read_to_string(&mut received).await.ok()?;
+            Some(received)
+        };
+        tokio::time::timeout(PATIENCE, received).await.ok()?
+    }
+
     /// Makes `hostname`, which no file declares, resolve to the edge, as anyone can who has a zone.
     pub(crate) fn point(&self, hostname: &str) {
         let addresses = self.hosts.addresses(&name(CLOUD));
@@ -508,6 +529,22 @@ impl World {
         let directory = self.database(CLOUD);
         replace(backup, &directory);
         self.start(CLOUD).await;
+    }
+
+    /// Turns the database's host off and on, with a directory where the database has its events, so
+    /// that it cannot open them; or, if not `failing`, puts the events back while the host runs.
+    pub(crate) async fn unopened(&self, failing: bool) {
+        let events = self.database(CLOUD).join("events");
+        let aside = self.directory.path().join("events");
+        if failing {
+            self.stop(CLOUD).await;
+            std::fs::rename(&events, &aside).expect("the events are put aside");
+            std::fs::create_dir(&events).expect("a directory is in their place");
+            self.start(CLOUD).await;
+        } else {
+            std::fs::remove_dir(&events).expect("the directory is empty");
+            std::fs::rename(&aside, &events).expect("the events are put back");
+        }
     }
 
     /// Returns the directory of the database on `host`.
@@ -659,6 +696,7 @@ fn said(declaration: &Declaration) -> Files {
         };
         Some((name.to_string(), app))
     });
+    let mut served = (declaration.hosts.values()).flat_map(|host| host.serve.keys());
     let records = (declaration.hosts.values()).flat_map(|host| &host.records);
     let records = records.flat_map(|(name, records)| {
         (records.iter()).map(|record| (name.to_string(), record.value.clone()))
@@ -667,6 +705,7 @@ fn said(declaration: &Declaration) -> Files {
         hosts: hosts.collect(),
         apps: apps.collect(),
         records: records.collect(),
+        mail: served.any(|name| name.as_str() == POST),
         secret: None,
         backups: (declaration.hosts.values()).any(|host| !host.buckets.is_empty()),
     }

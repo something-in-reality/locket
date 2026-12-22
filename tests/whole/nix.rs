@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use simulation::Boot;
 
 use crate::files::{
-    App, BOB, CLOUD, Files, INTRUDER, LAPTOP, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
+    App, BOB, CLOUD, Files, INTRUDER, LAPTOP, POST, RELAY, SMTP, SMUGGLER, SPARE, UNSAID, VM, ZONE,
 };
 
 /// The locket's name.
@@ -178,18 +178,23 @@ fn printed(files: &Files) -> Value {
         let records = (files.records.iter())
             .filter(|_| name == CLOUD)
             .map(|(name, text)| (name.clone(), json!([{ "type": "TXT", "value": text }])));
+        let mut serve = serde_json::Map::new();
+        if files.mail && name == CLOUD {
+            let [public, own] = SMTP;
+            let forward = json!({ "port": own, "tls": "raw", "proxy": false });
+            serve.insert(POST.to_owned(), json!({ public.to_string(): forward }));
+        }
         let secret = files.secret.is_some() && host.users.contains(BOB);
         let secrets = match secret {
             true => json!({ "token": { "owner": BOB, "path": PLACED } }),
             false => json!({}),
         };
-        let (serve, buckets) = match name == CLOUD && files.backups {
-            true => (
-                json!({ RELAY: { "443": schema::test::RELAYING } }),
-                json!({ BACKUPS: { "vendor": "google-cloud", "account": "acme" } }),
-            ),
-            false => (json!({}), json!({})),
-        };
+        let mut buckets = json!({});
+        if files.backups && name == CLOUD {
+            let relaying = json!({ "443": schema::test::RELAYING });
+            serve.insert(RELAY.to_owned(), relaying);
+            buckets = json!({ BACKUPS: { "vendor": "google-cloud", "account": "acme" } });
+        }
         let evaluated = json!({
             "system": system(self::system(name, host.revision)),
             "platform": platform(name),

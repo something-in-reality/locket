@@ -3,7 +3,7 @@
 //!
 //! | Module | Contents |
 //! |---|---|
-//! | [`files`] | The owner's files: hosts, apps, records, a secret |
+//! | [`files`] | The owner's files: hosts, apps, records, mail, a secret |
 //! | [`world`] | The world they are deployed in, and what goes wrong in it |
 //! | [`guarantees`] | What must hold at any moment, and what must hold in the end, a function each |
 //! | [`days`] | Random days: a sequence of [`steps`] drawn from a seed, checked after each |
@@ -33,6 +33,8 @@
 //! - A changed secret is placed without another start of `nixos`, and a derived one is what
 //!   `locket key secret` prints.
 //! - A name whose records come late is ordered once it resolves.
+//! - An app whose edge starts while the database does not open has no site until it opens: its
+//!   certificate is in the database alone.
 //! - What somebody changes by hand at a vendor is changed back without a deploy.
 //! - GitHub's repositories, a bucket that is removed, and a pool or a writer that is removed and added again.
 //! - What remains of a machine whose instance is gone is deleted.

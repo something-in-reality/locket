@@ -36,6 +36,13 @@ pub(crate) const ZONE: &str = "example.org";
 /// The hostname of the locket's relay, which issues the tokens of the locket's components.
 pub(crate) const RELAY: &str = "relay.example.org";
 
+/// The hostname at which `cloud` takes mail, where the files say that it does.
+pub(crate) const POST: &str = "post.example.org";
+
+/// The port at which the internet brings mail, and the port of the mail server on `cloud`'s own
+/// network.
+pub(crate) const SMTP: [u16; 2] = [25, 10025];
+
 /// What the files say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Files {
@@ -45,6 +52,8 @@ pub(crate) struct Files {
     pub(crate) apps: BTreeMap<String, App>,
     /// The text of the text record of each hostname that `cloud`'s modules declare.
     pub(crate) records: BTreeMap<String, String>,
+    /// Whether `cloud`'s modules serve mail at [`POST`], a port that the edge passes through.
+    pub(crate) mail: bool,
     /// Bob's secret, which each of their hosts reads.
     pub(crate) secret: Option<String>,
     /// Whether `cloud` has a bucket for its backups, and the locket the relay that this needs.
@@ -95,6 +104,7 @@ impl Files {
             hosts: BTreeMap::from([LAPTOP, VM, CLOUD].map(host)),
             apps: BTreeMap::from([("notes".to_owned(), notes)]),
             records: BTreeMap::new(),
+            mail: false,
             secret: None,
             backups: false,
         }
