@@ -511,7 +511,7 @@ fn a_host_whose_stored_declaration_does_not_decode_starts_without_one_until_it_i
         let guest = sim.host(&GUEST);
         guest.stop().await;
         let stored = guest.directories().state.join(KERNEL.as_str());
-        std::fs::write(stored.join("declaration"), b"no declaration").expect("written");
+        std::fs::write(stored.join("declarations"), b"no declaration").expect("written");
         guest.start().await;
         assert_eq!(guest.serial(), None);
         sim.deploy().await;
