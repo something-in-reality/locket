@@ -201,6 +201,8 @@ impl Project {
 
     /// Makes `change`, using `provision` if it creates an instance. Performs each of
     /// [`machine::steps`] from `listed`, the project's resources as the plan read them, in order.
+    /// Where a stopped instance's machine type cannot be set, the instance is started with the type
+    /// it has before the error is returned.
     ///
     /// # Panics
     ///
@@ -213,7 +215,15 @@ impl Project {
         mut provision: Option<Provision>,
     ) -> Result<()> {
         for step in &machine::steps(change, listed, &self.locket)? {
-            self.take(step, &mut provision).await?;
+            let taken = self.take(step, &mut provision).await;
+            if let (Err(_), Step::SetMachineType { zone, name, .. }) = (&taken, step) {
+                let (zone, name) = (zone.clone(), name.clone());
+                let started = self.take(&Step::Start { zone, name }, &mut None).await;
+                if let Err(error) = started {
+                    eprintln!("a machine whose type was not changed is left stopped: {error}");
+                }
+            }
+            taken?;
         }
         Ok(())
     }

@@ -212,6 +212,9 @@ pub(crate) struct Instance {
     pub(crate) zone: String,
     /// The link of the instance's machine type.
     pub(crate) machine_type: String,
+    /// The state of the instance's life, such as `RUNNING`, or `TERMINATED` once it is stopped.
+    #[serde(default)]
+    pub(crate) status: String,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
     #[serde(default)]

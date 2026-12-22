@@ -7,7 +7,8 @@
 //! instance is `<locket>-<host>`, labelled with the locket's id, the host and the platform. Its
 //! boot disk is created from the image `<locket>-<host>-boot`, which is imported from the image
 //! sent with the creating request and deleted once the instance is created. A plan shows a machine
-//! whose boot image or staging bucket remains as `staged`, and changes it to delete them. The
+//! whose boot image or staging bucket remains as `staged`, and changes it to delete them, and
+//! one whose instance is stopped as `stopped`, and changes it to start it. The
 //! instance is on the locket's network, `<locket>`, in auto mode with an MTU of 1500, whose
 //! description is the locket's owner text; the network is created before the locket's first machine
 //! and deleted after its last. The machine's ports are admitted from any address by the firewall
@@ -62,6 +63,10 @@ pub(crate) struct Machine {
     /// staging bucket. A configured machine has neither, so a plan changes a machine that has
     /// either, and the change deletes them.
     pub(crate) staged: bool,
+    /// Whether the machine's instance is stopped, as one is whose change of machine type failed
+    /// before it started again. A configured machine is not, so a plan changes a stopped machine,
+    /// and the change starts it.
+    pub(crate) stopped: bool,
 }
 
 /// What the project has of the machine of a host whose instance is gone, as after a deletion
@@ -208,6 +213,9 @@ const START: &str = "00:00";
 
 /// The status of an image from which disks can be created.
 const READY: &str = "READY";
+
+/// The status of an instance that is stopped.
+const STOPPED: &str = "TERMINATED";
 
 /// The project's resources that make up the locket's machines, as the project lists them.
 #[derive(Debug, Clone, Default)]
@@ -361,7 +369,7 @@ fn imported(existing: Option<&Image>, architecture: &str, import: Step) -> Vec<S
 /// configured resources that do not exist are created: the network; if an instance is created,
 /// its address, the staging bucket and the boot image unless the project has it ready, then the
 /// instance; if the instance is changed in place, its machine type is changed between a stop and
-/// a start, and its disk is grown. Then each image the locket labelled and the staging bucket are
+/// a start, it is started if it was stopped, and its disk is grown. Then each image the locket labelled and the staging bucket are
 /// deleted, the firewall rule is created or changed, and the snapshot schedule is created or
 /// changed and attached. If the machine is deleted and no other instance of the locket remains,
 /// the network is deleted last.
@@ -383,6 +391,7 @@ pub(crate) fn steps(change: Changed<'_>, listed: &Listed, locket: &Locket) -> Re
         Changed::Create(_) => (None, None),
     };
     let created = matches!(change, Changed::Create(_) | Changed::Replace(..));
+    let stopped = in_place.is_some_and(|from| from.stopped);
     let in_place = in_place.map(|from| &from.settings);
     let to = configured.map(|configured| &configured.settings);
     let name = instance(&locket.name, host);
@@ -480,16 +489,21 @@ pub(crate) fn steps(change: Changed<'_>, listed: &Listed, locket: &Locket) -> Re
     }
     if let (Some(from), Some(to)) = (in_place, to) {
         let zone = &to.zone;
-        if from.machine_type != to.machine_type {
+        let retyped = from.machine_type != to.machine_type;
+        if retyped && !stopped {
             steps.push(Step::Stop {
                 zone: zone.clone(),
                 name: name.clone(),
             });
+        }
+        if retyped {
             steps.push(Step::SetMachineType {
                 zone: zone.clone(),
                 name: name.clone(),
                 machine_type: to.machine_type.clone(),
             });
+        }
+        if retyped || stopped {
             steps.push(Step::Start {
                 zone: zone.clone(),
                 name: name.clone(),
@@ -634,6 +648,7 @@ pub(crate) fn configured(machine: &machines::Machine) -> Result<Machine> {
         settings: infrastructure::settings(&what, &machine.settings)?,
         ports: machine.ports.clone(),
         staged: false,
+        stopped: false,
     })
 }
 
@@ -831,6 +846,7 @@ pub(crate) fn machine(instance: &Instance, locket: &Locket, listed: &Listed) -> 
         settings,
         ports: admitted(firewall),
         staged,
+        stopped: instance.status == STOPPED,
     })
 }
 
@@ -964,8 +980,8 @@ pub(crate) fn replaced(from: &Machine, to: &Machine) -> Result<bool> {
 }
 
 /// Returns `machine` as a plan shows it: the kind `machine`, its host, and a state consisting of
-/// its platform, its settings in their canonical form, its sorted ports, and `staged` if the
-/// project still has what its creation staged.
+/// its platform, its settings in their canonical form, its sorted ports, `staged` if the
+/// project still has what its creation staged, and `stopped` if its instance is stopped.
 pub(crate) fn resource(machine: &Machine) -> Resource {
     let table = infrastructure::written(&machine.settings);
     let mut state = format!("{} {table}", machine.platform);
@@ -978,6 +994,9 @@ pub(crate) fn resource(machine: &Machine) -> Resource {
     }
     if machine.staged {
         state.push_str(" staged");
+    }
+    if machine.stopped {
+        state.push_str(" stopped");
     }
     Resource {
         kind: KIND.to_owned(),
@@ -1140,7 +1159,7 @@ pub(crate) fn insert(
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
+    use std::{assert_matches, slice};
 
     use locket::schema::identity::{Root, Seed};
     use serde::de::DeserializeOwned;
@@ -1467,6 +1486,34 @@ mod tests {
         assert_eq!(steps.expect("the machine's steps"), retyped);
     }
 
+    // The change of a machine type that fails after the stop leaves the instance stopped, with
+    // the type it had or the new one.
+    #[test]
+    fn a_stopped_machine_is_changed_to_start_it() {
+        let machine = forge(PLAIN);
+        let mut listed = created(&machine);
+        listed.instances[0].status = STOPPED.to_owned();
+        let existing = as_configured(&machines(&listed, &locket())[0], &machine);
+        let (shown, configured) = (resource(&existing), resource(&machine));
+        assert_eq!(shown.state, format!("{} stopped", configured.state));
+        let (zone, name) = (zone("us-central1-a"), NAME.to_owned());
+        let start = Step::Start {
+            zone: zone.clone(),
+            name: name.clone(),
+        };
+        let steps = planned(Some(&machine), &listed);
+        assert_eq!(steps.expect("the machine's steps"), slice::from_ref(&start));
+        let larger = forge(&PLAIN.replace("c4a-standard-1", "c4a-standard-2"));
+        let machine_type = "c4a-standard-2".to_owned();
+        let set = Step::SetMachineType {
+            zone,
+            name,
+            machine_type,
+        };
+        let steps = planned(Some(&larger), &listed);
+        assert_eq!(steps.expect("the machine's steps"), [set, start]);
+    }
+
     /// Returns the machine of `forge` with a disk of `size`.
     fn disk(size: &str) -> Machine {
         forge(&PLAIN.replace('}', &format!(r#","disk":"{size}"}}"#)))
@@ -1680,7 +1727,7 @@ mod tests {
             thing: Compared::Foreign(foreign),
             owned: false,
         };
-        let found = found(std::slice::from_ref(&machine), &listed, &locket());
+        let found = found(slice::from_ref(&machine), &listed, &locket());
         assert!(found.contains(&unowned), "{found:?}");
         assert_eq!(super::found(&[], &listed, &locket()).len(), 1);
     }
