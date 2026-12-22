@@ -68,20 +68,20 @@ async fn tries(life: &Life, what: &str, expected: Result<&str, &str>) -> Result<
 /// Deploys the intruder, and waits until it answers from the internet.
 async fn begins(life: &Life) -> Result<(), Broken> {
     deploys(life, 0).await?;
-    answers(life, LONG).await
+    answers(life, INTRUDER, LONG).await
 }
 
-/// Waits until the intruder answers, for `limit`.
-async fn answers(life: &Life, limit: Duration) -> Result<(), Broken> {
+/// Waits until `app` answers, for `limit`.
+async fn answers(life: &Life, app: &str, limit: Duration) -> Result<(), Broken> {
     let mut last = Answer::None(String::new());
     let answers = life.until(limit, async || {
-        last = life.world.get(INTRUDER, "/").await;
+        last = life.world.get(app, "/").await;
         matches!(last, Answer::Ok(_)).then_some(())
     });
     let answers = answers.await;
     answers.ok_or_else(|| Broken {
         guarantee: "each_app_answers_at_its_name",
-        why: format!("the intruder does not in {limit:?}: {last:?}"),
+        why: format!("`{app}` does not in {limit:?}: {last:?}"),
     })
 }
 
@@ -114,13 +114,16 @@ fn an_app_reaches_nothing_outside_its_walls() {
 
 #[test]
 fn an_app_whose_world_does_not_say_what_it_imports_does_not_run() {
+    let becomes = async |life: &Life, revision| {
+        let smuggler = |files: &mut Files| {
+            let app = files.apps.get_mut(SMUGGLER).expect("the files have it");
+            app.revision = revision;
+        };
+        life.world.edit(smuggler).await;
+    };
     live(with(SMUGGLER), async |life| {
         for (revision, unsaid) in (1..).zip(UNSAID) {
-            let smuggler = |files: &mut Files| {
-                let app = files.apps.get_mut(SMUGGLER).expect("the files have it");
-                app.revision = revision;
-            };
-            life.world.edit(smuggler).await;
+            becomes(life, revision).await;
             let ended = life.deploy(LAPTOP, LONG).await;
             let said = ended.as_ref().is_some_and(|ended| {
                 ended.code != 0 && (ended.out.clone() + &ended.err).contains(unsaid)
@@ -133,7 +136,14 @@ fn an_app_whose_world_does_not_say_what_it_imports_does_not_run() {
                 });
             }
         }
-        Ok(())
+        life.tell("a revision says all, and serves while the next cannot");
+        becomes(life, 3).await;
+        deploys(life, 0).await?;
+        answers(life, SMUGGLER, LONG).await?;
+        becomes(life, 1).await;
+        deploys(life, 1).await?;
+        life.pass(LONG).await;
+        answers(life, SMUGGLER, Duration::from_secs(1)).await
     });
 }
 
@@ -144,7 +154,7 @@ fn an_app_that_panics_is_started_again() {
         for _ in 0..3 {
             let answer = life.world.get(INTRUDER, "/trap").await;
             life.tell(format!("the intruder panics, which is answered {answer:?}"));
-            answers(life, Duration::from_secs(10)).await?;
+            answers(life, INTRUDER, Duration::from_secs(10)).await?;
         }
         let why = "the intruder is told to panic";
         let wrote = life.world.log().iter().any(|line| line.contains(why));

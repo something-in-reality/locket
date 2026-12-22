@@ -132,10 +132,22 @@ fn a_machine_that_is_made_again_joins_by_itself() {
             .edit(|files| _ = files.hosts.insert(SPARE.to_owned(), Host::new()))
             .await;
         deploys(life, 0).await?;
+        life.tell("the spare gives up a configuration that does not start there");
+        life.world.break_activation(SPARE, true);
+        life.world
+            .edit(|files| files.host(SPARE).revision = 2)
+            .await;
+        deploys(life, 1).await?;
+        life.world.break_activation(SPARE, false);
+        let runs = || life.world.seen(SPARE).and_then(|seen| seen.runs);
+        life.pass(LONG).await;
+        assert_eq!(runs(), Some(1), "it does not try again what it gave up");
         life.tell("the spare loses its disk, and is made again from its image");
         life.lose(SPARE).await;
         once_mended(life).await?;
-        in_the_end(life).await
+        in_the_end(life).await?;
+        assert_eq!(runs(), Some(2), "a new disk remembers nothing given up");
+        Ok(())
     });
 }
 
@@ -220,8 +232,19 @@ fn a_host_that_is_cut_off_as_it_switches() {
 fn a_host_that_restarts_alone_keeps_its_system() {
     live(Files::new(), async |life| {
         deploys(life, 0).await?;
+        life.tell("the vm changes while the laptop is off");
+        life.world.stop(LAPTOP).await;
         life.world.edit(|files| files.host(VM).revision = 2).await;
-        deploys(life, 0).await?;
+        let ended = life.deploy(VM, LONG).await;
+        let told = ended.as_ref().is_some_and(|ended| {
+            ended.code == 75 && ended.out.contains("laptop does not run it yet")
+        });
+        if !told {
+            return Err(Broken {
+                guarantee: "a_deploy_says_which_host_does_not_run_it_yet",
+                why: format!("{ended:?}"),
+            });
+        }
         life.tell("the vm restarts while no other host is on");
         for host in [LAPTOP, CLOUD, VM] {
             life.world.stop(host).await;
@@ -366,6 +389,9 @@ fn a_declaration_that_the_owner_did_not_sign_or_has_replaced() {
             life.pass(Duration::from_secs(60)).await;
             at_any_moment(life).await?;
         }
+        life.tell("what the vm has stored of its declaration is damaged");
+        life.world.damage_declaration(VM).await;
+        once_mended(life).await?;
         in_the_end(life).await
     });
 }
@@ -404,6 +430,12 @@ fn the_hosts_do_what_the_diff_shows_and_a_deploy_prints_the_same() {
         let mut records = life.world.made().records;
         records.retain(|record| !before.records.contains(record));
         assert_eq!(records.len(), 1, "one record is made: {records:?}");
+        let made = life.world.made();
+        let new = (
+            made.builds - before.builds,
+            made.activations - before.activations,
+        );
+        assert_eq!(new, (1, 1), "one system is built, and one host switches");
         Ok(())
     });
 }
@@ -446,6 +478,8 @@ fn a_deploy_while_the_databases_host_is_down() {
         assert_eq!(ended, None, "it waits for the cloud");
         let serial = |host: &str| life.world.seen(host).and_then(|seen| seen.serial());
         assert_eq!([LAPTOP, VM].map(serial), [Some(3), Some(3)]);
+        let runs = life.world.seen(VM).and_then(|seen| seen.runs);
+        assert_eq!(runs, Some(2), "the vm needs no database to switch");
         life.tell("the cloud is turned on");
         life.world.start(CLOUD).await;
         life.settle().await;

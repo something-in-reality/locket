@@ -668,6 +668,16 @@ impl World {
         lost.unwrap_or_else(|error| panic!("`{host}` does not start again: {error}"));
     }
 
+    /// Turns `host` off and on, with a file that says nothing where it stores its declaration.
+    pub(crate) async fn damage_declaration(&self, host: &str) {
+        self.stop(host).await;
+        let state = self.hosts.directories(&name(host)).state;
+        let stored = state.join("kernel/declarations");
+        assert!(stored.exists(), "`{host}` has stored a declaration");
+        std::fs::write(stored, b"no declaration").expect("it is damaged");
+        self.start(host).await;
+    }
+
     /// Writes the first files of `host` to its empty disk, as a person who installs it does, and
     /// turns it on.
     async fn install(&self, host: &str) {
