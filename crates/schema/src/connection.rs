@@ -25,7 +25,7 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::{Interface, Name, ParseError};
+use crate::{Interface, Name, ParseError, UserName};
 
 /// The name of `wasi:filesystem/preopens` for the component's own directory, which its host
 /// persists.
@@ -55,13 +55,10 @@ pub fn authority(authority: &Authority) -> String {
     }
 }
 
-/// Who makes a call, as the kernel that delivers it has verified.
+/// Who makes a call, as the kernel that delivers it has verified: the host that vouches for the
+/// caller is the one whose key the call arrived under.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub enum Caller {
-    /// A person, or a program with a key of its own that a person has declared.
-    Person(Name),
-    /// The system of a host: its NixOS or nix-darwin modules.
-    Host(Name),
     /// A component on a host.
     Component {
         /// The component.
@@ -69,15 +66,21 @@ pub enum Caller {
         /// The host it runs on.
         host: Name,
     },
+    /// A user on a host: whatever runs as that user there. `root` is the host's own system.
+    User {
+        /// The user.
+        user: UserName,
+        /// The host.
+        host: Name,
+    },
 }
 
 impl fmt::Display for Caller {
-    /// Writes the caller, as `dyl`, `host:vm` or `edge@exeter`.
+    /// Writes the caller, as `edge@exeter` or `dyl@laptop`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Caller::Person(person) => write!(f, "{person}"),
-            Caller::Host(host) => write!(f, "host:{host}"),
             Caller::Component { component, host } => write!(f, "{component}@{host}"),
+            Caller::User { user, host } => write!(f, "{user}@{host}"),
         }
     }
 }

@@ -30,6 +30,7 @@ pub use identity::{self, Name};
 pub use interface::Interface;
 pub use report::Report;
 pub use topic::{Retention, TopicName};
+pub use user::UserName;
 
 /// Returns the name and [`schema_hash`] of each type, one per line, for a test to pin.
 #[cfg(test)]
@@ -56,7 +57,6 @@ pub mod interface;
 pub mod kernel;
 pub mod native;
 pub mod nix;
-pub mod proposal;
 pub mod provider;
 mod report;
 pub mod secrets;
@@ -65,6 +65,7 @@ pub mod shell;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 mod topic;
+mod user;
 pub mod wire;
 
 /// A call to one function of an interface, and the type of its response.
