@@ -1,7 +1,11 @@
-//! Providers: a deploy brings each vendor's account to what the files configure, so that a plan
-//! computed after it changes nothing, and it changes nothing the locket does not own.
+//! Providers: each vendor's account becomes what the files configure, whatever fails on the way; a
+//! second look changes nothing; and nothing that the locket does not own is ever changed.
+//!
+//! Cloudflare and GitHub are makers, which run on the first builder's host and look at their accounts
+//! again on their own. Google Cloud plans and applies when the command asks it to.
 
 use std::assert_matches;
+use std::time::Duration;
 
 use http::Method;
 use manifest::{Bucket, Locket};
@@ -12,6 +16,9 @@ use schema::{Hostname, Name, Placement, Site};
 use serde_json::{Value, json};
 use tests::vendors::{Cloudflare, Failing, OWNER, PROJECT, Vendor, ZONE};
 use tests::{Builder, Exit, Sim, deploy, diff, each_seed, locket, machine};
+
+/// Longer than a maker goes without a look at its account.
+const LOOKED: Duration = Duration::from_secs(20 * 60);
 
 /// The provider of the project [`PROJECT`].
 static GOOGLE: Name = Name::from_static("google-cloud");
@@ -106,6 +113,7 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
         let other = json!({ "name": "other", "location": "US", "storageClass": "STANDARD" });
         sim.google().buckets.insert("other".to_owned(), other);
         let before = foreign(&sim);
+        let written = |sim: &Sim| (sim.cloudflare().writes().len(), sim.github().writes().len());
         for locket in [
             configured("australia-southeast1-b"),
             configured("australia-southeast1-a"),
@@ -117,8 +125,30 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             let marks = ['+', '-', '~', '±'];
             let changes = diff.text.lines().filter(|line| line.starts_with(marks));
             assert_eq!(changes.collect::<Vec<_>>(), Vec::<&str>::new());
+            let writes = written(&sim);
+            tokio::time::sleep(LOOKED).await;
+            assert_eq!(written(&sim), writes);
             assert_eq!(foreign(&sim), before);
         }
+    });
+}
+
+#[test]
+fn what_someone_changes_of_what_the_files_configure_is_changed_back_without_a_deploy() {
+    each_seed(async || {
+        let sim = accounts(locket()).undeclared().start().await;
+        sim.deploy().await;
+        let things = sim.cloudflare().things();
+        let set = |cloudflare: &mut Cloudflare, value: &str| {
+            let zone = cloudflare.zone(ZONE).expect("the zone");
+            zone.settings.insert("ssl".to_owned(), json!(value));
+        };
+        set(&mut sim.cloudflare(), "off");
+        sim.cloudflare().records.retain(|record| record["type"] != "A");
+        sim.github().owner().repositories.clear();
+        tokio::time::sleep(LOOKED).await;
+        assert_eq!(sim.cloudflare().things(), things);
+        assert!(sim.github().owner().repositories.contains_key("site"));
     });
 }
 

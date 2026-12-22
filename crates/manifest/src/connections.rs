@@ -13,7 +13,13 @@ use crate::fixture::Fixture;
 
 /// Each interface that a component on a host calls, as `<caller> <target> <interface>`, with the
 /// topic for an interface of the database.
-const CALLS: [&str; 42] = [
+const CALLS: &[&str] = &[
+    "cloudflare database locket:database/read@3.0.0 locket.status.v5",
+    "cloudflare database locket:database/read@3.0.0 locket.thing.v1",
+    "cloudflare database locket:database/write@3.0.0 locket.thing.v1",
+    "cloudflare edge wasi:http/client@0.3.2",
+    "cloudflare kernel locket:kernel/host@3.0.0",
+    "cloudflare kernel locket:key/open@1.0.0",
     "database database locket:database/peer@3.0.0",
     "edge database locket:database/read@3.0.0 locket.certificate.v4",
     "edge database locket:database/write@3.0.0 locket.certificate.v4",
@@ -25,6 +31,11 @@ const CALLS: [&str; 42] = [
     "edge kernel wasi:filesystem/preopens@0.3.2",
     "edge kernel wasi:sockets/ip-name-lookup@0.3.2",
     "edge kernel wasi:sockets/types@0.3.2",
+    "github database locket:database/read@3.0.0 locket.thing.v1",
+    "github database locket:database/write@3.0.0 locket.thing.v1",
+    "github edge wasi:http/client@0.3.2",
+    "github kernel locket:kernel/host@3.0.0",
+    "github kernel locket:key/open@1.0.0",
     "kernel database locket:database/read@3.0.0 locket.declaration.v8",
     "kernel database locket:database/read@3.0.0 locket.status.v5",
     "kernel database locket:database/write@3.0.0 locket.diagnostic.v3",

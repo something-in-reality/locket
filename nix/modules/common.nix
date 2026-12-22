@@ -44,12 +44,8 @@ let
         type = types.enum [
           "A"
           "AAAA"
-          "CAA"
           "CNAME"
           "MX"
-          "NS"
-          "SRV"
-          "TLSA"
           "TXT"
         ];
         description = "The record's type.";

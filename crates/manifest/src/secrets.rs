@@ -267,7 +267,6 @@ pub(crate) fn placed(
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::collections::BTreeMap;
 
     use schema::Name;
 
@@ -354,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn an_accounts_token_reaches_no_host() {
+    fn a_vendors_token_is_no_hosts_secret() {
         let mut fixture = Fixture::new();
         let token: SecretFile = "accounts/cloudflare/token.secret"
             .parse()
@@ -365,29 +364,5 @@ mod tests {
             .iter()
             .filter(|secret| matches!(secret.source, Source::Sealed(SecretFile::Token { .. })));
         assert_eq!(tokens.count(), 0);
-        let declaration = fixture.declaration();
-        let mut components = declaration.components.values();
-        assert!(components.all(|component| {
-            !component
-                .instance
-                .settings
-                .contains_key(schema::setting::TOKEN)
-        }));
-        let tokens = BTreeMap::from([
-            (CLOUDFLARE, "cloudflare-token".to_owned()),
-            (Name::from_static("github"), "github-token".to_owned()),
-        ]);
-        let locket = &fixture.files.lockets[&FIXTURE];
-        let run = command(locket, &fixture.release, &tokens).expect("the command's");
-        let tokened = run.iter().filter(|(_, component)| {
-            component
-                .instance
-                .settings
-                .contains_key(schema::setting::TOKEN)
-        });
-        assert_eq!(
-            tokened.map(|(name, _)| name).collect::<Vec<_>>(),
-            [&CLOUDFLARE]
-        );
     }
 }

@@ -182,9 +182,8 @@ in
           let
             got = map (file: (configured file).success) [
               { colour = "blue"; }
-              { accounts.github.acme.repository.colour = "blue"; }
-              { accounts.github.acme.repositories.site.colour = "blue"; }
-              { accounts.cloudflare."example.org".bot-management.colour = "blue"; }
+              { accounts.github.acme.colour = "blue"; }
+              { accounts.cloudflare."example.org".colour = "blue"; }
               {
                 hosts.cloud = {
                   platform = "aarch64-linux";
@@ -210,7 +209,7 @@ in
             ];
           in
           {
-            holds = got == lib.replicate 6 false;
+            holds = got == lib.replicate 5 false;
             inherit got;
           };
         "an app is connected for names, or for those of a component it names, each a name or a prefix then `*`" =

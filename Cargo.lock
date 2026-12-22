@@ -711,17 +711,13 @@ dependencies = [
 name = "cloudflare"
 version = "2.0.0"
 dependencies = [
- "bytes",
  "http",
- "idna",
  "infrastructure",
  "locket",
+ "maker",
  "proptest",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
  "wasip3",
  "wit-bindgen",
 ]
@@ -1953,14 +1949,13 @@ name = "github"
 version = "2.0.0"
 dependencies = [
  "bytes",
- "expect-test",
  "http",
  "infrastructure",
  "locket",
+ "maker",
+ "proptest",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
- "url",
  "wasip3",
  "wit-bindgen",
 ]
@@ -2512,11 +2507,13 @@ dependencies = [
  "http",
  "http-body-util",
  "locket",
+ "maker",
  "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "url",
  "wasip3",
 ]
 

@@ -49,6 +49,7 @@ pub mod certificate;
 pub mod connection;
 pub mod database;
 pub mod declaration;
+pub mod dns;
 pub mod edge;
 #[cfg(fuzzing)]
 pub mod fuzz;
@@ -161,8 +162,8 @@ pub mod setting {
     /// Set, to `true`, where a maker only says what it would make: it finds what the log says was
     /// last found, and makes nothing.
     pub const REHEARSAL: &str = "rehearsal";
-    /// A provider's vendor token, which the command opens from the vendor's sealed `token.secret`
-    /// and sets only for the providers its own kernel runs.
+    /// The token of a vendor's accounts, from the vendor's sealed `token.secret`: an item of the
+    /// component that makes them, and a setting of one that the command's own kernel runs.
     pub const TOKEN: &str = "token";
 
     /// Returns whether `name` is a setting that the kernel provides, which no file configures.

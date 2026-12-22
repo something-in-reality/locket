@@ -95,8 +95,8 @@ impl Runs {
     }
 }
 
-/// Where a component of locket's release runs: on each host of a class or a role, or in the
-/// operator's kernel.
+/// Where a component of locket's release runs: on each host of a class or a role, on the builder's, or
+/// in the operator's kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Place {
     /// Each host of the class.
@@ -105,7 +105,7 @@ pub enum Place {
     Role(Role),
     /// The operator's kernel.
     Command,
-    /// The operator's kernel, if the locket configures an account in `accounts.<component>`.
+    /// The builder's host, if the locket configures an account in `accounts.<component>`.
     Account,
 }
 

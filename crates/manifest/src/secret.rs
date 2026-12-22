@@ -103,8 +103,8 @@ pub enum SecretFile {
         /// The secret.
         name: SecretName,
     },
-    /// `accounts/<vendor>/token.secret`: a vendor's token, read by its provider only in the
-    /// command.
+    /// `accounts/<vendor>/token.secret`: a vendor's token, sealed to the component of the vendor's
+    /// name on the host that runs it.
     Token {
         /// The vendor.
         vendor: Name,

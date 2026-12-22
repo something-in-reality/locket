@@ -1,5 +1,6 @@
 //! Displays what the hosts publish on the database. [`Phase`] is a host's progress toward the
-//! declaration, computed from its kernel's status, its switch and its builder's builds. `status`
+//! declaration, computed from its kernel's status, its switch, its builder's builds and what its
+//! makers have made. `status`
 //! shows it once or on every change. A deploy's [`follow`] shows each change until every host
 //! has finished. `logs` prints the lines a host's components wrote to standard error.
 
@@ -17,11 +18,12 @@ use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
 use schema::service::Failure;
+use schema::thing::{self, Thing};
 use schema::{Name, ParseError};
 use tokio::time::Instant;
 
 use crate::Refusal;
-use crate::line::Line;
+use crate::line::{Line, Mark};
 use crate::operator::{Local, Within, reached};
 use crate::{Exit, Machine, Operator, key};
 
@@ -60,13 +62,29 @@ pub(crate) enum Phase {
         /// Its state.
         state: State,
     },
+    /// A maker it runs has not made everything that the declaration says, with why it failed last, if
+    /// it did.
+    Making {
+        /// The maker.
+        maker: Name,
+        /// Why it failed.
+        failed: Option<String>,
+    },
+    /// Something that a maker it runs was to make is refused, for this reason.
+    Refused {
+        /// The maker.
+        maker: Name,
+        /// The reason.
+        reason: String,
+    },
     /// It runs the declaration.
     Runs,
 }
 
 impl Phase {
     /// Returns the phase of the host `name` of `declaration`, from its kernel's `status`, its
-    /// newest `switch`, and `builds`, the newest build of each derivation.
+    /// newest `switch`, `builds`, the newest build of each derivation, and `makers`, the newest event
+    /// of each maker by its name.
     #[must_use]
     pub(crate) fn of(
         declaration: &Declaration,
@@ -74,6 +92,7 @@ impl Phase {
         status: Option<&Status>,
         switch: Option<&Switch>,
         builds: &BTreeMap<StorePath, Build>,
+        makers: &BTreeMap<Name, Thing>,
     ) -> Phase {
         let serial = declaration.serial;
         let outputs: Vec<&Built> = declaration.holds(name).collect();
@@ -134,6 +153,22 @@ impl Phase {
                 }
             }
         }
+        for maker in declaration.makers(name) {
+            let newest = makers.get(maker).filter(|newest| newest.serial >= serial);
+            let failed = match newest.map(|newest| &newest.stage) {
+                Some(thing::Stage::Settled) => continue,
+                Some(thing::Stage::Refused(_, reason)) => {
+                    return Phase::Refused {
+                        maker: maker.clone(),
+                        reason: reason.clone(),
+                    };
+                }
+                Some(thing::Stage::Failing(_, reason)) => Some(reason.clone()),
+                Some(thing::Stage::Making(_)) | None => None,
+            };
+            let maker = maker.clone();
+            return Phase::Making { maker, failed };
+        }
         Phase::Runs
     }
 
@@ -144,6 +179,7 @@ impl Phase {
             Phase::Runs => Progress::Done,
             Phase::Unbuilt { .. }
             | Phase::Reverted(_)
+            | Phase::Refused { .. }
             | Phase::Waiting {
                 state: State::Restarting(_) | State::Failed(_),
                 ..
@@ -153,6 +189,7 @@ impl Phase {
             | Phase::Fetching
             | Phase::Switching(_)
             | Phase::Applying(_)
+            | Phase::Making { .. }
             | Phase::Waiting { .. } => Progress::Pending,
         }
     }
@@ -182,6 +219,17 @@ impl Phase {
                 Line::status("Waiting", format!("for {host} (no declaration)"))
             }
             Phase::Waiting { component, state } => serving(host, component, state),
+            Phase::Making {
+                maker,
+                failed: None,
+            } => Line::status("Making", format!("`{maker}` on {host}")),
+            Phase::Making {
+                maker,
+                failed: Some(reason),
+            } => Line::warning(format!("`{maker}` on {host} tries again: {reason}")),
+            Phase::Refused { maker, reason } => {
+                Line::error(format!("`{maker}` on {host} was refused: {reason}"))
+            }
             Phase::Runs => Line::status("Deployed", host.to_string()),
         }
     }
@@ -226,13 +274,31 @@ pub(crate) fn verdict(progress: impl IntoIterator<Item = Progress>) -> Option<Ex
     })
 }
 
-/// The last phase shown for each host while following a deploy.
+/// The last phase shown for each host while following a deploy, and the last line for each thing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Following {
     shown: BTreeMap<Name, Phase>,
+    made: BTreeMap<thing::Key, Line>,
 }
 
 impl Following {
+    /// Folds in `things`, the newest event of each thing, and returns the line of each that a maker
+    /// began to change, failed to or was refused since, for the declaration of `serial`.
+    pub(crate) fn things<'a>(
+        &mut self,
+        things: impl Iterator<Item = &'a Thing>,
+        serial: u64,
+    ) -> Vec<Line> {
+        let lines = things
+            .filter(|thing| thing.serial >= serial)
+            .filter_map(|thing| {
+                let line = made(thing)?;
+                let shown = self.made.insert(thing.key.clone(), line.clone());
+                (shown.as_ref() != Some(&line)).then_some(line)
+            });
+        lines.collect()
+    }
+
     /// Folds in `phases`, read `quiet` after any host last changed. Returns a line for each
     /// host whose phase changed, and how following ends, or `None` while a host is pending.
     /// A host in `uncreated` counts as failed and gets no line. Following ends unfinished once
@@ -261,13 +327,40 @@ impl Following {
     }
 }
 
+/// Returns the line that shows what its maker does about `thing`: the change, or why it failed. `None`
+/// for a maker itself, and for a thing that does not change.
+pub(crate) fn made(thing: &Thing) -> Option<Line> {
+    let at = thing.key.thing.as_ref()?;
+    let subject = format!("{} {}: {}", thing.key.maker, at.place, at.name);
+    let change = match &thing.stage {
+        thing::Stage::Settled => return None,
+        thing::Stage::Making(change) => change,
+        thing::Stage::Failing(_, reason) => {
+            return Some(Line::warning(format!("{subject} is tried again: {reason}")));
+        }
+        thing::Stage::Refused(_, reason) => {
+            return Some(Line::error(format!("{subject} was refused: {reason}")));
+        }
+    };
+    Some(match (&change.from, &change.to) {
+        (Some(from), Some(to)) if change.replaces => {
+            Line::change(Mark::Replace, format!("{subject} {from} -> {to}"))
+        }
+        (Some(from), Some(to)) => Line::change(Mark::Change, format!("{subject} {from} -> {to}")),
+        (None, Some(to)) => Line::change(Mark::New, format!("{subject} {to}")),
+        (_, None) => Line::change(Mark::Remove, subject),
+    })
+}
+
 /// Tables of what the hosts publish in the database, kept up to date: each host's status and
-/// newest switch, and each derivation's newest build.
+/// newest switch, each derivation's newest build, and the newest event of each maker and of each
+/// thing it makes.
 #[derive(Debug)]
 pub(crate) struct Tables {
     statuses: Followed<Status, Client>,
     switches: Followed<Switch, Client>,
     builds: Followed<Build, Client>,
+    things: Followed<Thing, Client>,
 }
 
 impl Tables {
@@ -278,13 +371,19 @@ impl Tables {
             Topic::from(database.clone()),
             Topic::from(database.clone()),
             Topic::from(database.clone()),
+            Topic::from(database.clone()),
         );
-        let (statuses, switches, builds) =
-            tokio::try_join!(topics.0.follow(), topics.1.follow(), topics.2.follow())?;
+        let (statuses, switches, builds, things) = tokio::try_join!(
+            topics.0.follow(),
+            topics.1.follow(),
+            topics.2.follow(),
+            topics.3.follow()
+        )?;
         Ok(Tables {
             statuses,
             switches,
             builds,
+            things,
         })
     }
 
@@ -317,23 +416,41 @@ impl Tables {
                 Some((build.derivation.clone(), build))
             })
             .collect();
+        let mut makers: BTreeMap<Name, BTreeMap<Name, Thing>> = BTreeMap::new();
+        for thing in self.things().filter(|thing| thing.key.thing.is_none()) {
+            let on = makers.entry(thing.key.host.clone()).or_default();
+            on.insert(thing.key.maker.clone(), thing.clone());
+        }
+        let none = BTreeMap::new();
         (declaration.hosts.keys())
             .map(|host| {
                 let status = statuses.get(host).and_then(|event| event.value.clone());
                 let switch = switches.get(host).and_then(|event| event.value.clone());
-                let phase = Phase::of(declaration, host, status.as_ref(), switch.as_ref(), &builds);
+                let makers = makers.get(host).unwrap_or(&none);
+                let (status, switch) = (status.as_ref(), switch.as_ref());
+                let phase = Phase::of(declaration, host, status, switch, &builds, makers);
+                let status = status.cloned();
                 (host.clone(), (phase, status))
             })
             .collect()
     }
 
+    /// Returns the newest event of each maker and of each thing that one makes, in order.
+    pub(crate) fn things(&self) -> impl Iterator<Item = &Thing> {
+        let things = self.things.table().iter();
+        things.filter_map(|(_, event)| event.value.as_ref())
+    }
+
     /// Returns whether an attempt at `declaration`'s serial was rejected: a build of a store path
-    /// that a host has, or a host's switch.
+    /// that a host has, a host's switch, or what a maker makes.
     pub(crate) fn rejected(&self, declaration: &Declaration) -> bool {
         let phases = self.phases(declaration);
-        phases
-            .values()
-            .any(|(phase, _)| matches!(phase, Phase::Unbuilt { .. } | Phase::Reverted(_)))
+        phases.values().any(|(phase, _)| {
+            matches!(
+                phase,
+                Phase::Unbuilt { .. } | Phase::Reverted(_) | Phase::Refused { .. }
+            )
+        })
     }
 
     /// Returns once a table is folded up to its subscription's next bookmark, or `false` if a
@@ -344,6 +461,7 @@ impl Tables {
             changed = self.statuses.changed() => changed.is_ok(),
             changed = self.switches.changed() => changed.is_ok(),
             changed = self.builds.changed() => changed.is_ok(),
+            changed = self.things.changed() => changed.is_ok(),
         }
     }
 }
@@ -375,7 +493,12 @@ pub(crate) async fn follow(
             let phases = tables.phases(declaration).into_iter();
             let phases: BTreeMap<Name, Phase> =
                 phases.map(|(host, (phase, _))| (host, phase)).collect();
-            let (lines, exit) = following.fold(&phases, uncreated, moved.elapsed());
+            let mut lines = following.things(tables.things(), declaration.serial);
+            if !lines.is_empty() {
+                moved = Instant::now();
+            }
+            let (shown, exit) = following.fold(&phases, uncreated, moved.elapsed());
+            lines.extend(shown);
             if !lines.is_empty() {
                 moved = Instant::now();
             }
@@ -828,7 +951,14 @@ mod tests {
         let failed = BuildError::Rejected("refused".into());
         let (done, none) = (switch(Stage::Done(Ok(()))), BTreeMap::new());
         let of = |status: Option<&Status>, switch: Option<&Switch>, builds: &BTreeMap<_, _>| {
-            Phase::of(&declaration, &GUEST, status, switch, builds)
+            Phase::of(
+                &declaration,
+                &GUEST,
+                status,
+                switch,
+                builds,
+                &BTreeMap::new(),
+            )
         };
         let phases = [
             of(

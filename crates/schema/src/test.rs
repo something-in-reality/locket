@@ -131,6 +131,7 @@ pub fn declaration() -> Declaration {
             system: Some(system),
             machine: None,
             serve: BTreeMap::new(),
+            records: BTreeMap::new(),
             egress: BTreeMap::new(),
         };
         (name, host)
@@ -181,6 +182,7 @@ pub fn declaration() -> Declaration {
         ],
         operator_key: operator_key(),
         edges: vec![CLOUD],
+        accounts: BTreeMap::new(),
         components,
         topics: crate::retention().into_iter().collect(),
     }

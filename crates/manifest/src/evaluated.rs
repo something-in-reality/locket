@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use schema::declaration::{Built, Forward, Platform};
+use schema::dns::Record;
 use schema::edge::Destination;
 use schema::nix::{Derivation, StorePath};
-use schema::provider::dns::{self, Kind};
 use schema::provider::machine::Ports;
 use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
@@ -118,19 +118,6 @@ pub struct System {
     pub derivation: StorePath,
 }
 
-/// A record that a module declares for a hostname.
-#[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Record {
-    /// The record's type.
-    #[serde(rename = "type")]
-    #[serde_as(as = "DisplayFromStr")]
-    pub kind: Kind,
-    /// The record's data, in the presentation format of its type.
-    pub value: String,
-}
-
 impl Evaluation {
     /// Returns the host's system in the form the declaration contains.
     #[must_use]
@@ -142,20 +129,6 @@ impl Evaluation {
                 platform: self.platform,
             },
         }
-    }
-
-    /// Returns each record that the host's modules declare for its hostnames, with the hostname.
-    pub fn records(&self) -> impl Iterator<Item = (&Hostname, dns::Record)> {
-        self.hostnames.iter().flat_map(|(name, records)| {
-            records.iter().map(move |declared| {
-                let record = dns::Record {
-                    name: name.to_string(),
-                    kind: declared.kind,
-                    value: declared.value.clone(),
-                };
-                (name, record)
-            })
-        })
     }
 }
 

@@ -8,11 +8,11 @@ use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
 use schema::connection::{self, Connections, Names};
 use schema::declaration::{self, Declaration, Item, Platform};
+use schema::dns::{Kind, Record};
 use schema::edge::{self, Table};
 use schema::interface::{self, nix::CACHE};
 use schema::nix::Switch;
 use schema::nix::narinfo::CacheKey;
-use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
 use schema::{
@@ -90,9 +90,8 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 }
 
 /// Returns the components that the operator's kernel runs, each at the operator's site. These
-/// are each component of `release` that lists `command`, and each that lists `account` if
-/// `locket` configures an account of the vendor it is named after; the declaration lists each
-/// of them there too. A component receives its vendor's token from `tokens` as its setting
+/// are each component of `release` that lists `command`; the declaration lists each of them there
+/// too. A component receives its vendor's token from `tokens` as its setting
 /// `token`, which no declaration contains.
 ///
 /// # Errors
@@ -100,13 +99,12 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 /// Returns [`Error::Settled`] for a setting that the kernel provides, and
 /// [`Error::Unconnectable`] for a component that cannot be connected for what it uses.
 pub fn command(
-    locket: &Locket,
     release: &BTreeMap<Name, Definition>,
     tokens: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
     let mut command = native::components(&[], &[]);
     for (name, definition) in release {
-        if !commands(locket, name, definition) {
+        if !commands(definition) {
             continue;
         }
         let mut values = definition.component.settings.clone();
@@ -156,14 +154,23 @@ fn connect<'a>(
     Ok(())
 }
 
-/// Returns whether the component `name` of the release, defined by `definition`, runs in the
-/// operator's kernel. It does if it lists `command`, or if it lists `account` and `locket`
-/// configures an account for it.
-fn commands(locket: &Locket, name: &Name, definition: &Definition) -> bool {
-    let runs = &definition.component.runs;
-    runs.lists(Place::Command)
-        || (runs.lists(Place::Account)
-            && (locket.accounts.get(name)).is_some_and(|accounts| !accounts.is_empty()))
+/// Returns whether a component of the release, defined by `definition`, runs in the operator's kernel.
+fn commands(definition: &Definition) -> bool {
+    definition.component.runs.lists(Place::Command)
+}
+
+/// Returns the options of each account of each vendor that `locket` configures one of, as JSON.
+fn configured(locket: &Locket) -> BTreeMap<Name, BTreeMap<String, String>> {
+    let vendors = locket
+        .accounts
+        .iter()
+        .filter(|(_, accounts)| !accounts.is_empty());
+    let vendors = vendors.map(|(vendor, accounts)| {
+        let accounts = accounts.iter();
+        let accounts = accounts.map(|(name, options)| (name.clone(), options.to_string()));
+        (vendor.clone(), accounts.collect())
+    });
+    vendors.collect()
 }
 
 /// Returns the evaluation in `printed` of each host of `locket`, keyed by the host's name. A
@@ -179,7 +186,8 @@ pub(crate) fn evaluations<'a>(
 }
 
 /// Returns the hosts of `locket` that each component of `release` runs on, according to its
-/// `runs`: each host of a class or a role it lists.
+/// `runs`: each host of a class or a role it lists, and the first builder if it lists `account` and
+/// `locket` configures an account of the vendor it is named after.
 pub(crate) fn placements(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
@@ -188,9 +196,14 @@ pub(crate) fn placements(
         .iter()
         .map(|(component, definition)| {
             let runs = &definition.component.runs;
-            let hosts = locket.hosts.iter().filter(|(_, host)| {
+            let accounts = locket.accounts.get(component);
+            let accounts = accounts.is_some_and(|accounts| !accounts.is_empty());
+            let makes = runs.lists(Place::Account) && accounts;
+            let maker = locket.with(Role::Builder).next().filter(|_| makes);
+            let hosts = locket.hosts.iter().filter(|(name, host)| {
                 runs.lists(Place::Class(Class::from(host.platform)))
                     || host.roles.iter().any(|&role| runs.lists(Place::Role(role)))
+                    || maker == Some(*name)
             });
             let hosts = hosts.map(|(name, _)| name.clone()).collect();
             (component.clone(), hosts)
@@ -275,7 +288,7 @@ impl Manifest<'_> {
         let mut components = BTreeMap::new();
         for (name, definition) in release {
             let hosts = &placements[name];
-            let operator = commands(locket, name, definition);
+            let operator = commands(definition);
             if hosts.is_empty() && !operator {
                 continue;
             }
@@ -353,11 +366,24 @@ impl Manifest<'_> {
                 .collect::<Result<_, Error>>()?,
             operator_key: CacheKey::of(format!("{}-{OPERATOR}", locket.name), &copier(&seed)),
             edges: locket.with(Role::Edge).cloned().collect(),
+            accounts: configured(locket),
             components,
             topics,
         };
         let table = Table::of(&declaration)?;
         certify(&mut declaration, &table, &seed, (release, &placements));
+        for (file, token) in opened {
+            let SecretFile::Token { vendor } = file else {
+                continue;
+            };
+            let Some(maker) = declaration.components.get_mut(vendor) else {
+                continue;
+            };
+            for host in maker.hosts.clone() {
+                let sealed = Item::seal(&seed.child(&host), vendor, setting::TOKEN, token);
+                seal(maker, setting::TOKEN.to_owned(), host, sealed);
+            }
+        }
         checked(&declaration)?;
         notes.sort();
         Ok(Declared {
@@ -449,8 +475,7 @@ impl Providers<'_> {
         vendor: &Name,
         account: &str,
     ) -> Result<Account, Error> {
-        let commanded = (self.release.get(vendor))
-            .is_some_and(|definition| commands(self.locket, vendor, definition));
+        let commanded = self.release.get(vendor).is_some_and(commands);
         let placed = (self.placements.get(vendor)).is_some_and(|hosts| !hosts.is_empty());
         if !commanded && !placed {
             return Err(Error::Unprovided {
@@ -570,6 +595,9 @@ fn hosts(
             machine,
             serve: evaluation
                 .map(|evaluation| evaluation.serve.clone())
+                .unwrap_or_default(),
+            records: evaluation
+                .map(|evaluation| evaluation.hostnames.clone())
                 .unwrap_or_default(),
             egress: evaluation
                 .map(|evaluation| evaluation.egress.clone())
@@ -942,9 +970,10 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     let served = served(locket, evaluations);
     let records = evaluations
         .values()
-        .flat_map(|evaluation| evaluation.records());
-    for (name, record) in records {
-        if matches!(record.kind, Kind::A | Kind::Aaaa) && served.contains(name) {
+        .flat_map(|evaluation| &evaluation.hostnames);
+    for (name, records) in records {
+        let addressed = |record: &Record| matches!(record.kind, Kind::A | Kind::Aaaa);
+        if records.iter().any(addressed) && served.contains(name) {
             return Err(Error::Addressed(name.clone()));
         }
     }
@@ -1034,15 +1063,18 @@ mod tests {
     use p256::pkcs8::DecodePrivateKey as _;
     use schema::connection::{Connections, Names};
     use schema::declaration::{self, Declaration, Item, Platform, World};
+    use schema::dns::{Kind, Record};
     use schema::edge::{self, ACCOUNT_KEY, Conflict, Table, certificate_key};
     use schema::interface;
     use schema::interface::database::{READ, WRITE};
     use schema::kernel::Status;
     use schema::provider::bucket::{self, BucketAccess};
-    use schema::provider::dns::Kind;
     use schema::provider::machine::Ports;
     use schema::secrets::{ITEM, Secrets};
-    use schema::{Event as _, Hostname, Interface, Name, OPERATOR, Retention, TopicName, native};
+    use schema::{
+        Event as _, Hostname, Interface, Name, OPERATOR, Retention, TopicName, native, setting,
+    };
+    use zeroize::Zeroizing;
 
     use proptest::collection::{btree_set, vec};
     use proptest::prelude::*;
@@ -1539,6 +1571,7 @@ mod tests {
             system: None,
             machine: None,
             serve: BTreeMap::new(),
+            records: BTreeMap::new(),
             egress: BTreeMap::new(),
         };
         assert_eq!(fixture.declaration().hosts[&MAC], image);
@@ -1586,7 +1619,7 @@ mod tests {
             .filter_map(|secret| match &secret.source {
                 Source::Sealed(file) => {
                     let value = format!("{}-value", secret.path);
-                    Some((file.clone(), zeroize::Zeroizing::new(value.into_bytes())))
+                    Some((file.clone(), Zeroizing::new(value.into_bytes())))
                 }
                 Source::Derived(_) => None,
             })
@@ -1758,45 +1791,53 @@ mod tests {
     }
 
     #[test]
-    fn the_commands_kernel_runs_each_accounts_provider() {
-        let mut fixture = Fixture::new();
-        let deployer = Name::from_static("deployer");
-        let definition = Definition {
-            world: World::default(),
-            nameless: BTreeSet::new(),
-            component: "memory = \"1 MiB\"\nruns = [\"command\"]\n"
-                .parse()
-                .expect("its file"),
-        };
-        fixture.release.insert(deployer.clone(), definition);
-        let tokens = BTreeMap::from([
-            (CLOUDFLARE, "cloudflare-token".to_owned()),
-            (GOOGLE_CLOUD, "google-token".to_owned()),
-        ]);
-        let locket = &fixture.files.lockets[&FIXTURE];
-        let run = command(locket, &fixture.release, &tokens).expect("the command's");
-        let token = |name: &Name| {
-            run[name]
-                .instance
-                .settings
-                .get(schema::setting::TOKEN)
-                .map(String::as_str)
-        };
+    fn the_first_builder_makes_each_vendors_accounts() {
+        let fixture = Fixture::new();
+        let declaration = fixture.declaration();
+        let cloudflare = &declaration.components[&CLOUDFLARE];
         assert_eq!(
-            run.keys().collect::<Vec<_>>(),
-            [&CLOUDFLARE, &deployer, &EDGE, &GOOGLE_CLOUD]
+            (&cloudflare.hosts, cloudflare.operator),
+            (&vec![ARM], false)
         );
-        assert_eq!(token(&CLOUDFLARE), Some("cloudflare-token"));
-        assert_eq!(token(&GOOGLE_CLOUD), Some("google-token"));
-        assert_eq!(token(&deployer), None);
+        let accounts = &declaration.accounts;
+        assert_eq!(
+            accounts.keys().collect::<Vec<_>>(),
+            [&CLOUDFLARE, &GOOGLE_CLOUD]
+        );
+        assert!(accounts[&CLOUDFLARE].contains_key(HOSTNAME.as_str()));
+        let github = Name::from_static("github");
+        assert!(!declaration.components.contains_key(&github));
+    }
+
+    #[test]
+    fn a_vendors_token_opens_for_its_maker_alone() {
+        let fixture = Fixture::new();
+        let file = SecretFile::Token { vendor: CLOUDFLARE };
+        let opened = BTreeMap::from([(file, Zeroizing::new(b"cloudflare-token".to_vec()))]);
+        let declared = fixture.manifest().declare(&fixture.root, &opened);
+        let declaration = declared.expect("the declaration").declaration;
+        let sealing = (declaration.components.iter())
+            .filter(|(_, component)| component.sealed.contains_key(setting::TOKEN));
+        assert_eq!(
+            sealing.map(|(name, _)| name).collect::<Vec<_>>(),
+            [&CLOUDFLARE]
+        );
+        let sealed = &declaration.components[&CLOUDFLARE].sealed[setting::TOKEN].0;
+        assert_eq!(sealed.keys().collect::<Vec<_>>(), [&ARM]);
+        let token = Item::open(
+            &fixture.seed(&ARM),
+            &CLOUDFLARE,
+            setting::TOKEN,
+            &sealed[&ARM],
+        );
+        assert_eq!(*token.expect("its maker"), b"cloudflare-token");
     }
 
     #[test]
     fn the_declaration_lists_each_component_the_command_runs_at_the_operators_site() {
         let fixture = Fixture::new();
-        let locket = &fixture.files.lockets[&FIXTURE];
-        let tokens = BTreeMap::from([(CLOUDFLARE, "cloudflare-token".to_owned())]);
-        let run = command(locket, &fixture.release, &tokens).expect("the command's");
+        let tokens = BTreeMap::from([(GOOGLE_CLOUD, "google-token".to_owned())]);
+        let run = command(&fixture.release, &tokens).expect("the command's");
         let declaration = fixture.declaration();
         let operators: Vec<&Name> = (declaration.components.iter())
             .filter(|(_, component)| component.operator)
@@ -1814,11 +1855,10 @@ mod tests {
                 (&run.world, &run.connections)
             );
             assert!(
-                !declared.settings.contains_key(schema::setting::TOKEN),
+                !declared.settings.contains_key(setting::TOKEN),
                 "`{name}`"
             );
         }
-        assert!(declaration.components[&CLOUDFLARE].hosts.is_empty());
         assert!(!declaration.components[&SITE].operator);
     }
 

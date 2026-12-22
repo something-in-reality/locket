@@ -692,14 +692,13 @@ impl Command {
         tokens: &BTreeMap<Name, String>,
     ) -> (Kernel, Database) {
         let hosts = &self.on.hosts;
-        let configured = hosts.nix().locket();
         let release = cli::Release {
             components: hosts.release().to_owned(),
         };
         let release = release
             .definitions()
             .expect("the release defines its components");
-        let components = manifest::command(&configured, &release, tokens).expect("the components");
+        let components = manifest::command(&release, tokens).expect("the components");
         let key = Seed::<Root>::read(self.on.root.join(KEY)).expect("the key is read");
         let directories = Directories {
             root: self.on.root.clone(),

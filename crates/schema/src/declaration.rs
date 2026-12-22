@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::connection::{Connections, Refused};
 use crate::database::{Hash, Put};
+use crate::dns::Record;
 use crate::edge::Destination;
 use crate::{
     Event, Hostname, Interface, Name, ParseError, Principal, Result, Retention, Site, TopicName,
@@ -252,6 +253,10 @@ pub struct Declaration {
     /// and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
     /// first one orders the certificates ([`edge::orderer`](crate::edge::orderer)).
     pub edges: Vec<Name>,
+    /// What the locket's file configures of each account of a vendor, by the component of the vendor's
+    /// name, which makes it, and by the account's name: the account's options as JSON, which only that
+    /// component reads.
+    pub accounts: BTreeMap<Name, BTreeMap<String, String>>,
     /// Each component, by name.
     pub components: BTreeMap<Name, Component>,
     /// Each topic, with its retention.
@@ -302,6 +307,9 @@ pub struct Host {
     /// system: each public port of each hostname, on which the edges serve it, with where on this
     /// host and how the edge forwards it.
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
+    /// The DNS records that the host's modules declare, as `locket.hostnames` configures them for its
+    /// system. The records that point the hostnames at the edges are not among them.
+    pub records: BTreeMap<Hostname, Vec<Record>>,
     /// The units of the host's software that reach the internet through the edge's proxy, as
     /// `locket.egress` configures them for its system: each unit, by its name, with the
     /// destinations it may reach.
@@ -700,6 +708,22 @@ impl Declaration {
             .chain(apps)
             .filter(builds)
             .filter(move |built| seen.insert(&built.path))
+    }
+
+    /// Returns each component that `host` runs that makes what is declared: each connected by name to
+    /// write [`Thing`](crate::thing::Thing).
+    pub fn makers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
+        let writes = |component: &Component| {
+            let connections = &component.instance.connections;
+            let names =
+                connections.names(&crate::interface::database::WRITE, &crate::native::DATABASE);
+            let topic = crate::thing::Thing::TOPIC;
+            (names.iter()).any(|names| names.one() == Some(topic.as_str()))
+        };
+        let placed = self.components.iter();
+        let makers =
+            placed.filter(move |(_, component)| component.runs_on(host) && writes(component));
+        makers.map(|(name, _)| name)
     }
 
     /// Checks a call by `principal` of `interface` of the component `target`, with `name` as its
@@ -1416,6 +1440,7 @@ mod tests {
             builders: Vec::new(),
             operator_key: crate::test::operator_key(),
             edges: Vec::new(),
+            accounts: BTreeMap::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
         }
