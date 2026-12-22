@@ -62,12 +62,12 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
     let (Ok(client), Ok(server)) = (connection.peer(), connection.local()) else {
         return Ok(());
     };
-    if port == HTTP {
-        drop(crate::web::redirect(connection).await);
-        return Ok(());
-    }
     let served = state::served().ok_or(Refusal::Undeclared)?;
     if !served.edge() {
+        return Ok(());
+    }
+    if port == HTTP {
+        drop(crate::web::redirect(connection).await);
         return Ok(());
     }
     let names = match served.table.ports.get(&port) {
