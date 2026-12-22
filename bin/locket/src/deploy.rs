@@ -34,7 +34,7 @@ use manifest::{Manifest, Printed, SecretFile, Source};
 use schema::declaration::{self, Component, Declaration, Envelope, Platform};
 use schema::interface::builder::DERIVATIONS;
 use schema::kernel::Status;
-use schema::nix::{Add, StorePath, Switch};
+use schema::nix::{Add, Switch};
 use schema::provider::machine;
 use schema::{Name, native};
 use tokio::time::Instant;
@@ -47,7 +47,7 @@ use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::{self, ASK, HANDED, reached, retried};
 use crate::operator::{Local, Running};
-use crate::plan::{self, Plan, Providers};
+use crate::plan::{Plan, Providers};
 use crate::watch::{self, QUIET, Tables};
 use crate::{Address, Exit, Machine, Operator, Refusal, Within, key};
 
@@ -683,7 +683,8 @@ async fn add(
             },
             streams: vec![nix.serve(asked.boxed())?],
         };
-        let added = kernel.request::<Add>(&native::KERNEL, Some(builder), component, message);
+        let sender = native::KERNEL;
+        let added = kernel.request::<Add>(&sender, Some(builder), component, message);
         let added = added.await?;
         let mut asking = stream::iter(added.streams).flatten();
         let mut asks = Some(asks);

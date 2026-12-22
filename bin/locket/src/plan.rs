@@ -723,7 +723,6 @@ fn connected(connections: &Connections) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
 
     use schema::Name;
     use schema::connection::{Connections, Names};
