@@ -12,11 +12,10 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
-use locket::proc::Command;
 use locket::schema::nix::tail;
 use locket::schema::service::{Failure, MESSAGE};
 use locket::schema::{Name, Report, setting::HOST};
-use locket::{Process, Topic, setting, sleep};
+use locket::{Command, Process, Topic, setting, sleep};
 use serde::Deserialize;
 use system::Result;
 

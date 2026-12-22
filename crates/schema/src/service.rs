@@ -7,7 +7,6 @@
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::declaration::Declaration;
 use crate::{Event, Name, TopicName};
 
 /// The id of the journal record that systemd writes for a unit that failed.
@@ -38,11 +37,6 @@ impl Event for Failure {
     /// Returns `<host>/<unit>`.
     fn key(&self) -> String {
         format!("{}/{}", self.host, self.unit)
-    }
-
-    /// A host publishes its own units' failures.
-    fn writes(_: &Declaration, host: &Name, key: &String) -> bool {
-        (key.split_once('/')).is_some_and(|(of, unit)| of == host.as_str() && !unit.is_empty())
     }
 }
 
