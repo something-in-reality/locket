@@ -837,7 +837,11 @@ mod tests {
             assert_eq!(values(directory.path()), [[0], [1], [2], [9]], "{torn:?}");
             let written = fs::read(&path).expect("the file is there");
             let end = state(&written).expect("the file is read").end;
-            assert_eq!(end, written.len() as u64, "nothing follows the last frame: {torn:?}");
+            assert_eq!(
+                end,
+                written.len() as u64,
+                "nothing follows the last frame: {torn:?}"
+            );
         }
     }
 
