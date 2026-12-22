@@ -232,7 +232,7 @@ impl Manifest<'_> {
         let mut placed = secrets::placed(&secrets, opened, &seed);
         networks(locket, &evaluations)?;
         let placements = placements(locket, release);
-        let (mut components, topics) = self.components(&placements, &database)?;
+        let (mut components, topics) = self.components(&placements, database)?;
         let defined = apps.iter().map(|(name, flake)| (name, &flake.definition));
         connect(&mut components, release.iter().chain(defined))?;
         let providers = Providers {

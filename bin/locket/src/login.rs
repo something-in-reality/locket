@@ -72,7 +72,7 @@ pub(crate) async fn run(
     };
     let answer = answer.map_err(|error| anyhow!(error).context(unanswered()))?;
     let raw = on_screen.then(|| machine.terminal.raw()).transpose()?;
-    drop(answered.send(()));
+    answered.send(()).ok();
     let streams = <[_; 3]>::try_from(answer.streams);
     let streams = streams.map_err(|_| anyhow!("a login without its streams"));
     let [written, erred, mut ended] = streams.with_context(unanswered)?;
