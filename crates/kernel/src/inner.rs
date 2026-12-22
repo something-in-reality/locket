@@ -613,7 +613,7 @@ impl Inner {
         let declaration = self.declaration().ok_or_else(undeclared)?;
         let listed = declaration.hosts.get(host);
         let peer = listed.ok_or_else(|| Refused::Unknown(host.clone()))?.id;
-        wire::call(&self.endpoint, peer.into(), request, message).await
+        wire::call(&self.endpoint, (host, peer.into()), request, message).await
     }
 
     /// Returns once another host that the applied declaration lists has answered the kernel, or at

@@ -22,14 +22,15 @@ use net::Incoming;
 use schema::kernel::Declared;
 use schema::wire::{Answer, Request};
 pub(crate) use schema::wire::{Head, Sender};
-use schema::{Error, Result};
+use schema::{Error, Name, Result};
 use tokio::task::JoinSet;
 
 use crate::Message;
 use crate::inner::Inner;
+use crate::refused::Refused;
 
-/// Sends `head` with `message`, which contains the values and streams, to the kernel `peer` on
-/// `endpoint`, and returns the response.
+/// Sends `head` with `message`, which contains the values and streams, to the kernel `peer`, of
+/// `host`, on `endpoint`, and returns the response.
 ///
 /// # Errors
 ///
@@ -37,7 +38,7 @@ use crate::inner::Inner;
 /// error otherwise.
 pub(crate) async fn call(
     endpoint: &net::Endpoint,
-    peer: EndpointId,
+    (host, peer): (&Name, EndpointId),
     head: Head,
     message: Message,
 ) -> Result<Message> {
@@ -49,7 +50,11 @@ pub(crate) async fn call(
         value: schema::encode(&request),
         streams: message.streams,
     };
-    let answer = endpoint.call(peer, sent).await?;
+    let answer = endpoint.call(peer, sent).await;
+    let answer = answer.map_err(|source| Refused::Unreached {
+        host: host.clone(),
+        source,
+    })?;
     let values: Answer = schema::decode(&answer.value)?;
     Ok(Message {
         value: values?,

@@ -327,13 +327,13 @@ impl Maker for Toy {
     }
 }
 
-/// The maker of numbers as one that does not wait for the database.
+/// The maker of numbers as one of its own host, which does not wait for the database.
 struct Impatient<'a>(&'a Toy);
 
 impl Maker for Impatient<'_> {
     const NAME: Name = Toy::NAME;
-
     const WAITS: bool = false;
+    const OUTSIDE: bool = false;
 
     type Wanted = Numbers;
     type State = Number;
@@ -672,7 +672,7 @@ fn a_refused_change_is_made_again_only_for_a_newer_declaration() {
 #[test]
 fn a_change_that_is_refused_after_its_first_step_is_made_once() {
     let toy = toy(&[("one", REFUSED)]);
-    toy.run(1, false);
+    toy.run(2, false);
     assert_eq!(toy.writes.get(), 2);
 }
 
@@ -694,7 +694,7 @@ fn a_maker_that_does_not_wait_for_the_database_repairs_what_drifts_while_it_is_a
 fn a_place_that_refuses_once_to_be_read_is_said_to_and_read_again_soon() {
     let toy = toy(&[("one", 1)]);
     toy.unreadable.set(1);
-    toy.run(1, false);
+    toy.run(2, false);
     let account = toy.account.borrow();
     assert_eq!(account["here"]["one"].state.value, Some(1));
     let log = toy.log.borrow();

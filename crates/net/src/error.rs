@@ -22,7 +22,7 @@ pub enum Error {
         source: Box<iroh::endpoint::BindError>,
     },
     /// A connection to a peer failed.
-    #[error("failed to connect to `{peer}`")]
+    #[error("failed to connect")]
     Connect {
         /// The peer.
         peer: EndpointId,
@@ -31,7 +31,7 @@ pub enum Error {
         source: Arc<iroh::endpoint::ConnectError>,
     },
     /// A connection to a peer was not established within the time limit.
-    #[error("timed out connecting to `{peer}` after {bound:?}")]
+    #[error("timed out connecting after {bound:?}")]
     TimedOut {
         /// The peer.
         peer: EndpointId,
@@ -39,13 +39,13 @@ pub enum Error {
         bound: Duration,
     },
     /// The peer rejected the connection because this endpoint is not one of its members.
-    #[error("`{peer}` refused the connection")]
+    #[error("connection refused")]
     Refused {
         /// The peer.
         peer: EndpointId,
     },
     /// The peer cannot be reached over the network.
-    #[error("`{peer}` is unreachable")]
+    #[error("unreachable")]
     Unreachable {
         /// The peer.
         peer: EndpointId,

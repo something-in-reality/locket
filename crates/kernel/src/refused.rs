@@ -42,6 +42,15 @@ pub(crate) enum Refused {
     /// The declaration has no host of the name.
     #[error("no host `{0}`")]
     Unknown(Name),
+    /// The kernel of the host is not reached, or its answer was cut.
+    #[error("failed to reach `{host}`")]
+    Unreached {
+        /// The host.
+        host: Name,
+        /// Why not.
+        #[source]
+        source: net::Error,
+    },
     /// A request of a component to its own instance names no host as its first value.
     #[error("the request names no host")]
     Unnamed,
@@ -126,20 +135,21 @@ fn by(signer: Option<&Signer>) -> String {
 }
 
 impl Transient for Refused {
-    /// Returns whether the request may be delivered later: once the kernel has a declaration,
-    /// once the declaration lists the peer's host, once a kernel runs again, or once the target's
-    /// instance is running and takes its requests. Every other refusal is the declaration's,
+    /// Returns whether the request may be delivered later: once the host is reached, once the kernel has
+    /// a declaration, once the declaration lists the peer's host, once a kernel runs again, or once the
+    /// target's instance is running and takes its requests. Every other refusal is the declaration's,
     /// which only a new deploy changes, or the request's own.
     fn is_transient(&self) -> bool {
-        matches!(
-            self,
+        match self {
+            Refused::Unreached { source, .. } => source.is_transient(),
             Refused::Stopped
-                | Refused::Undeclared
-                | Refused::Streamless
-                | Refused::Stranger(_)
-                | Refused::Unready { .. }
-                | Refused::Busy(_)
-        )
+            | Refused::Undeclared
+            | Refused::Streamless
+            | Refused::Stranger(_)
+            | Refused::Unready { .. }
+            | Refused::Busy(_) => true,
+            _ => false,
+        }
     }
 }
 
