@@ -99,7 +99,7 @@ impl Runs {
 pub enum Place {
     /// Each host of the class.
     Class(Class),
-    /// The builder's host, and each host that builds its own system.
+    /// The builder's host.
     Builder,
     /// The operator's kernel.
     Command,
@@ -643,7 +643,7 @@ mod tests {
         }
         for unnamed in [
             kernel::HOST,
-            interface::nix::CACHE,
+            interface::builder::STORE,
             sockets::TYPES,
             sockets::IP_NAME_LOOKUP,
         ] {

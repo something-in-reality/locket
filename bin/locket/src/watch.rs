@@ -1,5 +1,5 @@
 //! Displays what the hosts publish on the database. [`Phase`] is a host's progress toward the
-//! declaration, computed from its kernel's status, its switch and its builder's builds. `status`
+//! declaration, computed from its kernel's status, its switch and the builds. `status`
 //! shows it once or on every change. A deploy's [`follow`] shows each change until every host
 //! has finished. `logs` prints the lines a host's components wrote to standard error.
 
@@ -15,7 +15,7 @@ use jiff::{SignedDuration, Timestamp};
 use schema::database::{Database as _, Followed, Item, Record, Start, Topic};
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
-use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
+use schema::nix::{Build, BuildError, Stage, StorePath, Switch, SwitchError};
 use schema::service::Failure;
 use schema::{Name, ParseError};
 use tokio::time::Instant;
@@ -30,7 +30,7 @@ use crate::{Exit, Machine, Operator, key};
 /// boot if it rebooted, is reported as failed.
 pub(crate) const QUIET: Duration = Duration::from_secs(1200);
 
-/// A host's progress toward a declaration, computed from its switch, its builder's builds and
+/// A host's progress toward a declaration, computed from its switch, the builds it needs and
 /// its kernel's status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -43,7 +43,7 @@ pub(crate) enum Phase {
     },
     /// Its switch to the declaration failed.
     Reverted(SwitchError),
-    /// One of its store paths is being built.
+    /// One of its store paths is not built yet.
     Building(StorePath),
     /// It is waiting to fetch its store paths.
     Fetching,
@@ -77,37 +77,28 @@ impl Phase {
     ) -> Phase {
         let serial = declaration.serial;
         let outputs: Vec<&Built> = declaration.holds(name).collect();
-        let build = |built: &Built| {
-            let build = builds.get(&built.derivation.path)?;
-            (build.serial >= serial).then_some(build)
-        };
+        let outcome = |built: &Built| Some(&builds.get(&built.derivation.path)?.outcome);
         for built in &outputs {
-            if let Some(Build {
-                stage: BuildStage::Done(Err(reason)),
-                ..
-            }) = build(built)
-            {
+            let build = builds.get(&built.derivation.path);
+            let build = build.filter(|build| build.serial >= serial);
+            if let Some(Err(reason)) = build.map(|build| &build.outcome) {
                 return Phase::Unbuilt {
                     path: built.path.clone(),
                     reason: reason.clone(),
                 };
             }
         }
+        let building = (outputs.iter()).find(|built| !matches!(outcome(built), Some(Ok(()))));
         let switch = switch.filter(|switch| switch.serial >= serial);
-        match switch.map(|switch| &switch.stage) {
-            Some(Stage::Done(Err(reason))) => return Phase::Reverted(reason.clone()),
-            Some(Stage::Done(Ok(()))) => {}
-            Some(stage) => return Phase::Switching(stage.clone()),
-            None if outputs.is_empty() => {}
-            None => {
-                let building = outputs.iter().find(|built| {
-                    build(built).is_some_and(|build| build.stage == BuildStage::Building)
-                });
-                return match building {
-                    Some(built) => Phase::Building(built.path.clone()),
-                    None => Phase::Fetching,
-                };
+        match (switch.map(|switch| &switch.stage), building) {
+            (Some(Stage::Done(Err(reason))), _) => return Phase::Reverted(reason.clone()),
+            (Some(Stage::Done(Ok(()))), _) => {}
+            (None | Some(Stage::Fetching), Some(built)) => {
+                return Phase::Building(built.path.clone());
             }
+            (Some(stage), _) => return Phase::Switching(stage.clone()),
+            (None, None) if outputs.is_empty() => {}
+            (None, None) => return Phase::Fetching,
         }
         let Some(status) = status else {
             return Phase::Silent;
@@ -725,7 +716,7 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
     use schema::ParseError;
     use schema::kernel::{Diagnostic, State, Status};
-    use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
+    use schema::nix::{Build, BuildError, Stage, Switch, SwitchError};
     use schema::test::{CLOUD, GUEST, SITE};
 
     use super::{Following, Moment, Phase, QUIET, Query, verdict};
@@ -793,16 +784,14 @@ mod tests {
             system: Some(system.path.clone()),
             stage,
         };
-        let build = |stage| {
+        let build = |outcome| {
             let derivation = derivation.clone();
-            BTreeMap::from([(
-                derivation.clone(),
-                Build {
-                    derivation,
-                    serial: 1,
-                    stage,
-                },
-            )])
+            let build = Build {
+                derivation: derivation.clone(),
+                serial: 1,
+                outcome,
+            };
+            BTreeMap::from([(derivation, build)])
         };
         let status = schema::test::status(&declaration, &GUEST);
         let applying = Status {
@@ -829,19 +818,15 @@ mod tests {
             Phase::of(&declaration, &GUEST, status, switch, builds)
         };
         let phases = [
-            of(
-                Some(&status),
-                Some(&done),
-                &build(BuildStage::Done(Err(failed.clone()))),
-            ),
+            of(Some(&status), Some(&done), &build(Err(failed.clone()))),
             of(
                 Some(&status),
                 Some(&switch(Stage::Done(Err(SwitchError::Unconfirmed)))),
                 &none,
             ),
             of(Some(&status), Some(&switch(Stage::Confirming)), &none),
-            of(Some(&status), None, &build(BuildStage::Building)),
-            of(Some(&status), None, &none),
+            of(Some(&status), Some(&switch(Stage::Fetching)), &none),
+            of(Some(&status), None, &build(Ok(()))),
             of(None, Some(&done), &none),
             of(Some(&applying), Some(&done), &none),
             of(Some(&loading), Some(&done), &none),

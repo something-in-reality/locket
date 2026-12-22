@@ -1,5 +1,5 @@
 //! Switching: `nixos` and `nix-darwin` switch a host to the system the declaration specifies and
-//! publish each stage on `locket.switch.v4`. A switch in place runs under the rollback timer.
+//! publish each stage on `locket.switch.v1`. A switch in place runs under the rollback timer.
 
 use std::assert_matches;
 use std::time::Duration;
@@ -252,15 +252,19 @@ fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
 }
 
 #[test]
-fn a_builders_refusal_ends_the_switch() {
+fn a_failed_build_ends_the_switch() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let new = sim.change(&GUEST);
-        sim.nix().fail(&new.derivation.path);
-        let deployed = sim.run(deploy()).await;
-        assert_matches!(deployed.exit, Ok(Exit::Failed));
-        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
-        assert_matches!(switch.stage, Done(Err(SwitchError::Rejected(_))));
+        for host in [CLOUD, LAPTOP] {
+            let new = sim.change(&host);
+            sim.nix().fail(&new.derivation.path);
+            let deployed = sim.run(deploy()).await;
+            assert_matches!(deployed.exit, Ok(Exit::Failed));
+            let switch = sim.ended::<Switch>(&host, sim.declaration().serial).await;
+            let unbuilt = SwitchError::Unbuilt { path: new.path };
+            assert_eq!(switch.stage, Done(Err(unbuilt)));
+            sim.change(&host);
+        }
     });
 }
 

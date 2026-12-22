@@ -32,9 +32,9 @@ use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Flake, Manifest, Printed, Source};
 use schema::declaration::{self, Component, Declaration, Envelope, Platform};
-use schema::interface::nix::COPY;
+use schema::interface::builder::DERIVATIONS;
 use schema::kernel::Status;
-use schema::nix::{Add, Missing, StorePath, Switch};
+use schema::nix::{Add, StorePath, Switch};
 use schema::provider::{Change, machine};
 use schema::{Name, Transient as _, native};
 use tokio::time::Instant;
@@ -44,7 +44,7 @@ use crate::action::{self, Action, Decision, Failure, Order, Outcome, Report, Sig
 use crate::files::Directory;
 use crate::line::{Line, elapsed};
 use crate::nix::Nix;
-use crate::operator::{self, ASK, HANDED, reached, retried, send};
+use crate::operator::{self, ASK, HANDED, reached, retried};
 use crate::operator::{Local, Running};
 use crate::plan::{self, Configured, Late, Plan, Providers};
 use crate::watch::{self, QUIET, Tables};
@@ -657,23 +657,12 @@ impl Deploy<'_> {
         }
     }
 
-    /// Copies to `builder`, from this machine's store, the derivations it builds for the
-    /// declaration the hosts are moved to that are missing from its store.
+    /// Copies to `builder`, from this machine's store, the derivations that the declaration the
+    /// hosts are moved to names and that its store lacks.
     async fn copy(&self, builder: &Name) -> Outcome {
         let declaration = &self.current().declaration;
-        let derivations: BTreeSet<StorePath> = declaration
-            .builds(builder)
-            .map(|built| built.derivation.path.clone())
-            .collect();
         let nix = self.operator.machine().nix();
-        let secret = manifest::copier(&self.operator.seed());
-        let copied = copy_to(
-            &self.local.kernel,
-            nix,
-            (declaration, &secret),
-            builder,
-            &derivations,
-        );
+        let copied = add(&self.local.kernel, nix, declaration, builder);
         match copied.await {
             Ok(()) => Outcome::Done,
             Err(error) => Outcome::Failed(Failure::Uncopied(builder.clone(), error)),
@@ -751,70 +740,52 @@ fn behind<'d>(
     hosts.filter(move |host| !current(host)).cloned()
 }
 
-/// Copies to `builder` of `declaration` the part of the closure of `derivations` missing from
-/// its store: the narinfo of each path as this machine's store registers it, signed with
-/// `secret`, the key the declaration names as its `operator_key`, and its NAR. While
-/// the builder responds `retry`, asks again for the missing paths and sends them again,
-/// [`retried`] for up to [`ASK`].
+/// Gives `builder` each derivation that `declaration` names: the builder's nix copies what it lacks
+/// from this machine's store, which `nix` serves to it. Asks again while the call may pass,
+/// [`retried`] for up to [`ASK`], and each copy continues from what the one before it added.
 ///
 /// # Errors
 ///
-/// Returns nix's error, the request's error, or [`Refusal::Unexported`] unless exactly
-/// one component of `builder` exports `locket:nix/copy`.
-async fn copy_to(
+/// Returns nix's error, the request's error, or [`Refusal::Unexported`] unless exactly one component
+/// of `builder` exports `locket:builder/derivations`.
+async fn add(
     kernel: &Kernel,
     nix: Nix<'_>,
-    (declaration, secret): (&Declaration, &[u8; 32]),
+    declaration: &Declaration,
     builder: &Name,
-    derivations: &BTreeSet<StorePath>,
 ) -> Result<()> {
-    let store = declaration::exporter(&declaration.components, builder, &COPY);
-    let store = store.map_err(Refusal::from)?;
-    let derivations: Vec<StorePath> = derivations.iter().cloned().collect();
-    let requisites = nix.requisites(&derivations).await?;
-    let sender = native::KERNEL;
-    let add = || async {
-        let request = Missing {
-            paths: requisites.clone(),
-        };
-        let message = || Message::from(request.clone());
-        let missing = send(kernel, Some(builder), store, message, ASK).await?;
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let mut narinfos = nix.registrations(&missing).await?;
-        for narinfo in &mut narinfos {
-            narinfo.sign(&declaration.operator_key.name, secret);
-        }
-        let (mut written, nars) = futures::channel::mpsc::channel(1);
+    let component = declaration::exporter(&declaration.components, builder, &DERIVATIONS);
+    let component = component.map_err(Refusal::from)?;
+    let derivations = declaration.builds().map(|built| &built.derivation.path);
+    let derivations: BTreeSet<String> = derivations.map(ToString::to_string).collect();
+    let copy = || async {
+        // What nix asks is in the response to the request that carries the answers.
+        let (asks, asked) = futures::channel::mpsc::channel(1);
         let message = Message {
             value: Add {
-                narinfos: narinfos.iter().map(ToString::to_string).collect(),
+                derivations: derivations.iter().cloned().collect(),
             },
-            streams: vec![nars.boxed()],
+            streams: vec![nix.serve(asked.boxed())?],
         };
-        let added = kernel.request::<Add>(&sender, Some(builder), store, message);
-        let fed = async move {
-            for narinfo in &narinfos {
-                let mut nar = nix.dump(&narinfo.path)?;
-                while let Some(chunk) = nar.next().await {
-                    let failed = chunk.is_err();
-                    if futures::SinkExt::send(&mut written, chunk).await.is_err() || failed {
-                        return anyhow::Ok(());
-                    }
-                }
+        let added = kernel.request::<Add>(&native::KERNEL, Some(builder), component, message);
+        let added = added.await?;
+        let mut asking = stream::iter(added.streams).flatten();
+        let mut asks = Some(asks);
+        while let Some(chunk) = asking.next().await {
+            let chunk = chunk?;
+            // The store may stop once it has answered, before the builder's nix is done.
+            if let Some(to) = &mut asks
+                && futures::SinkExt::send(to, Ok(chunk)).await.is_err()
+            {
+                asks = None;
             }
-            anyhow::Ok(())
-        };
-        let (added, fed) = tokio::join!(added, fed);
-        fed?;
-        added?;
+        }
         anyhow::Ok(())
     };
     let transient = |error: &anyhow::Error| {
         (error.downcast_ref::<schema::Error>()).is_some_and(schema::Error::is_transient)
     };
-    retried(ASK, transient, add).await
+    retried(ASK, transient, copy).await
 }
 
 /// Builds the image of `platform` declared by the locket's flake in `directory`, with nix on

@@ -55,13 +55,13 @@ pub enum Error {
     /// The locket has hosts or apps to build, but no builder.
     #[error("the locket has no `builder`")]
     NoBuilder,
-    /// A builder has not exactly one component that serves its builds, which exports
-    /// `locket:nix/cache`.
+    /// The builder has not exactly one component that serves its builds, which exports
+    /// `locket:builder/store`.
     #[error("failed to find the one component that serves the builds of `{host}`")]
-    Uncached {
+    Unserved {
         /// The builder.
         host: Name,
-        /// Whether none or several export `locket:nix/cache`.
+        /// Whether none or several export `locket:builder/store`.
         #[source]
         source: Box<schema::declaration::Unexported>,
     },

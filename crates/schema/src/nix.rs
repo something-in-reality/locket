@@ -1,25 +1,28 @@
-//! The nix values and topics: a store path, the derivation that builds it, a builder's [`Build`]
-//! of a derivation, a host's [`Switch`] to the declaration, and the rule that both follow
-//! ([`Attempt`]).
+//! The nix values and topics: a store path, the derivation that builds it, the outcome of a
+//! [`Build`], the [`PublicKey`] that verifies what the builder built, and a host's [`Switch`] to
+//! the declaration.
 //!
-//! The declaration lists each system and app as a store path and its derivation
-//! ([`Built`](crate::declaration::Built)). The first builder for a derivation's platform realises
-//! it and publishes its [`Build`] on `locket.build.v3`; each host fetches its store paths through
-//! `locket:nix/cache` ([`narinfo`]) and publishes its [`Switch`] on `locket.switch.v4`. Each event
-//! carries the serial of the declaration that specified the work, and the serial identifies the
-//! attempt: a build or a switch that has ended is not started again for the same serial.
+//! The declaration names each system and app as a store path and its derivation
+//! ([`Built`](crate::declaration::Built)). The builder realises each of its platform, a host of
+//! another platform its own system, and each publishes the [`Build`] on `locket.build.v1`. A host
+//! copies its other store paths from the builder with nix, and publishes its [`Switch`] on
+//! `locket.switch.v1`. Each event carries the serial of the declaration
+//! that specified the work: a build that failed, or a switch that has ended, is not started again
+//! for the same serial.
 
 use std::fmt;
 use std::str::FromStr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use ed25519_dalek::SigningKey;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::declaration::Platform;
 use crate::kernel::Exit;
 use crate::{Event, Name, ParseError, Result, TopicName};
-
-pub mod narinfo;
 
 /// A store path: `/nix/store/<hash part>-<name>`, where the hash part is 32 characters of nix's
 /// base-32 alphabet, and the name is characters of `A-Za-z0-9+-._?=` that does not start with a
@@ -42,8 +45,7 @@ pub const BASE32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 const HASH_PART: usize = 32;
 
 impl StorePath {
-    /// Returns the hash part: the `<hash part>` of `/nix/store/<hash part>-<name>`, by which a
-    /// binary cache names the path's narinfo.
+    /// Returns the hash part: the `<hash part>` of `/nix/store/<hash part>-<name>`.
     #[must_use]
     pub fn hash_part(&self) -> &str {
         &self.0[STORE.len() + 1..][..HASH_PART]
@@ -136,31 +138,62 @@ impl proptest::arbitrary::Arbitrary for StorePath {
 pub struct Derivation {
     /// The store path of the derivation: `/nix/store/<digest>-<name>.drv`.
     pub path: StorePath,
-    /// The derivation's `system`: the first builder for this platform realises it.
+    /// The derivation's `system`.
     pub platform: Platform,
 }
 
-/// A builder's build of a derivation, for the declaration with `serial`. Published by `builder`.
+/// The name for which the builder derives the ed25519 key that signs what it builds.
+pub const SIGNER: &str = "builds";
+
+/// The public key of the builder, written `<name>:<key>` with the key's 32 bytes in base64, as nix's
+/// `trusted-public-keys` lists it. The builder signs each path it builds with the secret half
+/// ([`PublicKey::secret`]), and each host copies only what it signed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct PublicKey {
+    /// The key's name, which each signature by the key names.
+    pub name: String,
+    /// The ed25519 public key.
+    pub key: [u8; 32],
+}
+
+impl PublicKey {
+    /// Returns the public key, named `name`, of the ed25519 key whose secret is `secret`.
+    #[must_use]
+    pub fn of(name: String, secret: &[u8; 32]) -> PublicKey {
+        let key = SigningKey::from_bytes(secret).verifying_key().to_bytes();
+        PublicKey { name, key }
+    }
+
+    /// Returns the key's secret half, whose 32 bytes are `secret`, as `nix store sign` reads it
+    /// from its `--key-file`: the name, `:`, and the secret then the public key in base64.
+    #[must_use]
+    pub fn secret(&self, secret: &[u8; 32]) -> Zeroizing<String> {
+        let pair = Zeroizing::new([*secret, self.key].concat());
+        let encoded = Zeroizing::new(STANDARD.encode(&*pair));
+        Zeroizing::new(format!("{}:{}", self.name, *encoded))
+    }
+}
+
+impl fmt::Display for PublicKey {
+    /// Writes `<name>:<key>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.name, STANDARD.encode(self.key))
+    }
+}
+
+/// The outcome of a build that the declaration with `serial` names. Published by the host that
+/// built it, whose store has the output: `builder` on the builder, and `nixos` or `nix-darwin` on a
+/// host that builds its own system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Build {
     /// The store path of the derivation.
     pub derivation: StorePath,
-    /// The serial of the declaration that the build is for.
+    /// The serial of the declaration.
     pub serial: u64,
-    /// The stage of the build.
-    pub stage: BuildStage,
-}
-
-/// The stage of a build.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub enum BuildStage {
-    /// The builder is realising the derivation.
-    Building,
-    /// The build ended: `Ok` if the builder has the output and a GC root for it, otherwise the
-    /// reason it failed.
-    Done(Result<(), BuildError>),
+    /// `Ok` once the output is in the store of the event's author. The builder has then signed it for
+    /// each host to copy, and keeps it. Otherwise the reason the build failed.
+    pub outcome: Result<(), BuildError>,
 }
 
 /// The number of lines of a program's standard error that its failure reports ([`tail`]).
@@ -210,18 +243,8 @@ pub enum BuildError {
     Rejected(String),
 }
 
-impl Build {
-    /// Returns the build as an attempt at its serial.
-    pub fn attempt(&self) -> Attempt {
-        Attempt {
-            serial: self.serial,
-            ended: matches!(self.stage, BuildStage::Done(_)),
-        }
-    }
-}
-
 impl Event for Build {
-    const TOPIC: TopicName = TopicName::from_static("locket.build.v3");
+    const TOPIC: TopicName = TopicName::from_static("locket.build.v1");
     type Key = StorePath;
 
     fn key(&self) -> StorePath {
@@ -229,7 +252,7 @@ impl Event for Build {
     }
 }
 
-/// A host's switch to the declaration with `serial`: the host fetches its store paths, then
+/// A host's switch to the declaration with `serial`: the host copies its store paths, then
 /// switches to its system. `nixos` and `nix-darwin` publish it at each stage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
@@ -249,8 +272,7 @@ pub struct Switch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum Stage {
-    /// The host is fetching its store paths: its system and each app assigned to it, first from
-    /// nix's substituters, then from the builder.
+    /// The host is copying its store paths from the builder: its system and each app assigned to it.
     Fetching,
     /// The host is activating the system.
     Switching,
@@ -300,10 +322,9 @@ pub enum SwitchError {
         /// The system that the host runs.
         current: StorePath,
     },
-    /// No builder holds or builds `path`, which the host needs: the builder has no narinfo of
-    /// it.
-    #[error("no builder has `{path}`")]
-    Uncached {
+    /// The build of `path`, which the host needs, failed: its [`Build`] has the reason.
+    #[error("the build of `{path}` failed")]
+    Unbuilt {
         /// The store path.
         path: StorePath,
     },
@@ -326,7 +347,7 @@ impl Switch {
 }
 
 impl Event for Switch {
-    const TOPIC: TopicName = TopicName::from_static("locket.switch.v4");
+    const TOPIC: TopicName = TopicName::from_static("locket.switch.v1");
     type Key = Name;
 
     fn key(&self) -> Name {
@@ -343,8 +364,8 @@ pub struct Attempt {
     pub ended: bool,
 }
 
-include!(concat!(env!("OUT_DIR"), "/nix/cache.rs"));
-include!(concat!(env!("OUT_DIR"), "/nix/copy.rs"));
+include!(concat!(env!("OUT_DIR"), "/builder/derivations.rs"));
+include!(concat!(env!("OUT_DIR"), "/builder/store.rs"));
 
 #[cfg(test)]
 mod tests {
@@ -357,17 +378,15 @@ mod tests {
         expect![[r#"
             StorePath 97b293b607ff250a
             Derivation e70e6298352fed90
-            Build 245b156ddbb3d2a9
-            BuildStage ebdd51e17a51eb9b
-            Switch e70a433ce0194ad1
-            Stage 84eb2bdea25934d4
-            Narinfo 2a2f8cfedbe48d7c
-            Nar 17a4eca78ffdbefd
-            Missing 1d26cfb5e7495bcb
-            Add 1817984f62863ef1
+            PublicKey e00b0efcb6c36303
+            Build e5fe1ee55c15fa7c
+            Switch ddf7f329a4697ebc
+            Stage 847e11635e809ea7
+            Add 34dfdb3d8d7db043
+            Serve ae7e02864c3264af
         "#]]
         .assert_eq(&schemas!(
-            StorePath, Derivation, Build, BuildStage, Switch, Stage, Narinfo, Nar, Missing, Add
+            StorePath, Derivation, PublicKey, Build, Switch, Stage, Add, Serve
         ));
     }
 }

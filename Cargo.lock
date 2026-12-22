@@ -458,7 +458,6 @@ dependencies = [
  "futures",
  "locket",
  "system",
- "thiserror 2.0.21",
  "wasip3",
  "wit-bindgen",
  "zeroize",

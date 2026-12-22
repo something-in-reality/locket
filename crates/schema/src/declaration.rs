@@ -35,7 +35,7 @@ use crate::{
 
 /// The format of the [`Declaration`] this crate reads and writes: the `format` of each
 /// [`Envelope`] it seals. A change to the declaration's shape is a new format.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 1;
 
 /// What every version of locket reads of a declaration, the value of `locket.declaration.v8`
 /// whose body is the declaration: its serial, each host's system, the format of the body, the
@@ -69,6 +69,16 @@ pub struct System {
 /// The prefix of every message that the locket's key signs for an envelope, so that a signature
 /// of an envelope cannot be valid for any other message.
 const ENVELOPE: &[u8] = b"locket envelope 1";
+
+impl From<&Built> for System {
+    /// Returns the path and the derivation of `built`, without its platform.
+    fn from(built: &Built) -> System {
+        System {
+            path: built.path.clone(),
+            derivation: built.derivation.path.clone(),
+        }
+    }
+}
 
 /// Why [`Envelope::open`] returned no declaration.
 #[derive(Debug, thiserror::Error)]
@@ -242,16 +252,10 @@ pub struct Declaration {
     /// The bucket in which the database keeps bodies, or `None` to keep them on the disk of each
     /// host that stores the database.
     pub bucket: Option<Bucket>,
-    /// The builders: the locket's builder, then each host of a platform it does not build, which
-    /// builds its own system. The first builder of a platform realises each derivation for that
-    /// platform ([`Declaration::builds`]).
-    pub builders: Vec<Builder>,
-    /// The public key with which the command signs each store object it adds to a builder's
-    /// store through `locket:nix/copy`, which accepts no other: the key that `kernel`, the
-    /// command, derives at the operator's site for
-    /// [`NIX_CACHE`](identity::NIX_CACHE), named `<locket>-operator`.
-    pub operator_key: nix::narinfo::CacheKey,
-    /// The edges, in order: the hosts that the locket's hostnames point to and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
+    /// The builder, which each other host copies its builds from.
+    pub builder: Builder,
+    /// The edges, in order: the hosts that the locket's hostnames point to and on which `edge`
+    /// listens on the public ports ([`edge::Table`](crate::edge::Table)). The
     /// first one orders the certificates ([`edge::orderer`](crate::edge::orderer)).
     pub edges: Vec<Name>,
     /// Each component, by name.
@@ -263,29 +267,16 @@ pub struct Declaration {
     pub users: Connections,
 }
 
-/// A host that builds, the platforms it builds, and the key that signs what it serves.
+/// The host that builds each app, and the system of each host of its own platform. A host of another
+/// platform builds its own system ([`Declaration::builds_own`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Builder {
     /// The host.
     pub host: Name,
-    /// The platforms it builds.
-    pub platforms: BTreeSet<Platform>,
-    /// The public key of its binary cache, which signs each narinfo it serves through
-    /// `locket:nix/cache`: the key that the component exporting it derives for
-    /// [`NIX_CACHE`](identity::NIX_CACHE), named `<locket>-<host>`.
-    pub key: nix::narinfo::CacheKey,
-}
-
-impl fmt::Display for Builder {
-    /// Writes the host and the platforms it builds: `laptop (aarch64-darwin aarch64-linux)`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let platforms: Vec<&str> = self
-            .platforms
-            .iter()
-            .map(|platform| platform.as_str())
-            .collect();
-        write!(f, "{} ({})", self.host, platforms.join(" "))
-    }
+    /// The public key that each host requires of what it copies from the builder: that of the key
+    /// that the component exporting `locket:builder/store` derives for
+    /// [`SIGNER`](nix::SIGNER), named `<locket>-<host>`.
+    pub key: nix::PublicKey,
 }
 
 /// A machine.
@@ -623,14 +614,10 @@ fn associated<'a>(component: &'a Name, item: &'a str) -> [&'a [u8]; 2] {
 impl Declaration {
     /// Returns the system of each host that has one, as its [`Envelope`] names it.
     pub fn systems(&self) -> BTreeMap<Name, System> {
-        let systems = self.hosts.iter().filter_map(|(name, host)| {
-            let built = host.system.as_ref()?;
-            let system = System {
-                path: built.path.clone(),
-                derivation: built.derivation.path.clone(),
-            };
-            Some((name.clone(), system))
-        });
+        let systems = self
+            .hosts
+            .iter()
+            .filter_map(|(name, host)| Some((name.clone(), System::from(host.system.as_ref()?))));
         systems.collect()
     }
 
@@ -643,40 +630,13 @@ impl Declaration {
 
     /// Returns the host that serves a request for `component` sent from the host `from`, or from
     /// the operator's site if `from` is `None`: `from` if the component runs there, otherwise the
-    /// component's first host that makes the platform of `from` ([`Declaration::makes`]),
-    /// otherwise its first host.
+    /// component's first host.
     ///
     /// Returns `None` for a component that no host runs.
     pub fn host<'a>(&'a self, component: &Name, from: Option<&'a Name>) -> Option<&'a Name> {
         let component = self.components.get(component)?;
-        if let Some(from) = from
-            && component.runs_on(from)
-        {
-            return Some(from);
-        }
-        let platform = from
-            .and_then(|from| self.hosts.get(from))
-            .map(|host| host.platform);
-        let making = (component.hosts.iter())
-            .find(|host| platform.is_some_and(|platform| self.makes(host, platform)));
-        making.or(component.hosts.first())
-    }
-
-    /// Returns whether `host` makes `platform`: a builder makes each platform it builds, and any
-    /// other host its own platform.
-    pub fn makes(&self, host: &Name, platform: Platform) -> bool {
-        match self.builders.iter().find(|builder| builder.host == *host) {
-            Some(builder) => builder.platforms.contains(&platform),
-            None => self
-                .hosts
-                .get(host)
-                .is_some_and(|host| host.platform == platform),
-        }
-    }
-
-    /// Returns the builder of `platform`: the first builder that builds it.
-    pub fn builder(&self, platform: Platform) -> Option<&Builder> {
-        (self.builders.iter()).find(|builder| builder.platforms.contains(&platform))
+        let here = from.filter(|from| component.runs_on(from));
+        here.or(component.hosts.first())
     }
 
     /// Returns the store paths that `host` needs in its store: its system and each app assigned
@@ -691,19 +651,21 @@ impl Declaration {
         system.into_iter().chain(apps)
     }
 
-    /// Returns the store paths that the builder `host` builds: each [`Built`] in the declaration
-    /// whose derivation builds on a platform of which `host` is the builder
-    /// ([`Declaration::builder`]).
-    pub fn builds<'a>(&'a self, host: &Name) -> impl Iterator<Item = &'a Built> {
-        let builds = move |built: &&Built| {
-            (self.builder(built.derivation.platform)).is_some_and(|builder| builder.host == *host)
-        };
+    /// Returns whether `host` builds its own system: it is not of the builder's platform, so the
+    /// builder cannot.
+    pub fn builds_own(&self, host: &Name) -> bool {
+        let platform = |host| self.hosts.get(host).map(|host: &Host| host.platform);
+        platform(host) != platform(&self.builder.host)
+    }
+
+    /// Returns each [`Built`] in the declaration, once. The builder's store has the derivation of
+    /// each.
+    pub fn builds(&self) -> impl Iterator<Item = &Built> {
         let systems = self.hosts.values().filter_map(|host| host.system.as_ref());
         let apps = self.components.values().filter_map(Component::built);
         let mut seen = BTreeSet::new();
         systems
             .chain(apps)
-            .filter(builds)
             .filter(move |built| seen.insert(&built.path))
     }
 
@@ -1152,7 +1114,7 @@ mod tests {
         let on = Site::Host;
         assert_eq!(admits(SITE, on(CLOUD), &DATABASE, "notes.note.v1"), Ok(()));
         assert_matches!(
-            admits(SITE, on(CLOUD), &DATABASE, "locket.switch.v4"),
+            admits(SITE, on(CLOUD), &DATABASE, "locket.switch.v1"),
             Err(Refused::Name { .. })
         );
         for (component, site, target) in [
@@ -1183,7 +1145,7 @@ mod tests {
         };
         assert_eq!(admits("alice", LAPTOP, "notes.note.v1"), Ok(()));
         assert_matches!(
-            admits("alice", LAPTOP, "locket.switch.v4"),
+            admits("alice", LAPTOP, "locket.switch.v1"),
             Err(Refused::Name { .. })
         );
         for (name, host) in [("bob", LAPTOP), ("root", LAPTOP), ("alice", CLOUD)] {
@@ -1214,7 +1176,7 @@ mod tests {
         for (target, component) in &declaration.components {
             let world = &component.instance.world;
             for interface in world.imports.iter().chain(&world.exports) {
-                for name in [None, Some("locket.switch.v4")] {
+                for name in [None, Some("locket.switch.v1")] {
                     let admitted = declaration.admits(&Caller::Operator, target, interface, name);
                     assert_eq!(admitted, Ok(()));
                 }
@@ -1229,7 +1191,7 @@ mod tests {
         site.hosts = vec![LAPTOP, CLOUD];
         let elsewhere = Name::from_static("elsewhere");
         assert_eq!(declaration.host(&SITE, Some(&LAPTOP)), Some(&LAPTOP));
-        assert_eq!(declaration.host(&SITE, Some(&GUEST)), Some(&CLOUD));
+        assert_eq!(declaration.host(&SITE, Some(&GUEST)), Some(&LAPTOP));
         assert_eq!(declaration.host(&SITE, Some(&elsewhere)), Some(&LAPTOP));
         assert_eq!(declaration.host(&SITE, None), Some(&LAPTOP));
         let unplaced = Name::from_static("unplaced");
@@ -1237,25 +1199,21 @@ mod tests {
     }
 
     #[test]
-    fn a_builder_builds_each_path_of_its_platform_once() {
+    fn each_build_is_listed_once() {
         let mut declaration = declaration();
         let site = declaration.components[&SITE].clone();
         declaration
             .components
             .insert(Name::from_static("mirror"), site);
-        let builds = |host: &Name| declaration.builds(host).cloned().collect::<Vec<_>>();
+        let builds: Vec<&Built> = declaration.builds().collect();
         let linux = |name: &str| built(name, Platform::Aarch64Linux);
-        let systems = [
-            linux("system-cloud-1"),
-            linux("system-guest-1"),
-            linux("site"),
+        let expected = [
+            &linux("system-cloud-1"),
+            &linux("system-guest-1"),
+            &built("system-laptop-1", Platform::Aarch64Darwin),
+            &linux("site"),
         ];
-        assert_eq!(builds(&GUEST), systems);
-        assert_eq!(
-            builds(&LAPTOP),
-            [built("system-laptop-1", Platform::Aarch64Darwin)]
-        );
-        assert_eq!(builds(&CLOUD), Vec::new());
+        assert_eq!(builds, expected);
     }
 
     #[test]
@@ -1345,7 +1303,7 @@ mod tests {
         let build = Put::<()>::set(&Build {
             derivation: derivation.path,
             serial: 1,
-            stage: nix::BuildStage::Building,
+            outcome: Ok(()),
         });
         let certificate = Put::<()>::set(&Certificate {
             name: crate::test::HOSTNAME,
@@ -1470,8 +1428,7 @@ mod tests {
             database: name("home"),
             replicas: Vec::new(),
             bucket: None,
-            builders: Vec::new(),
-            operator_key: crate::test::operator_key(),
+            builder: crate::test::declaration().builder,
             edges: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
@@ -1517,7 +1474,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 2] = [(1, "82f171a4dab817df"), (2, "5b1ed1c97525c27f")];
+    const SHAPES: [(u32, &str); 1] = [(1, "978fa9de7c1feae6")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1540,8 +1497,8 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 5b1ed1c97525c27f
-            Host d799f5dd8afd77c6
+            Declaration 978fa9de7c1feae6
+            Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
             Component 0b9285957581acc2

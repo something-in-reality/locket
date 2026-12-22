@@ -51,8 +51,6 @@ pub mod connection;
 pub mod database;
 pub mod declaration;
 pub mod edge;
-#[cfg(fuzzing)]
-pub mod fuzz;
 mod hostname;
 pub mod interface;
 pub mod kernel;
@@ -433,7 +431,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// major version, so an event with a changed shape is published on a new topic. A test next to each
 /// event pins its [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
-    /// The topic, by name and major version, such as `locket.build.v3`.
+    /// The topic, by name and major version, such as `locket.build.v1`.
     const TOPIC: TopicName;
 
     /// The key under which the topic keeps its latest event: a type written and parsed as a
@@ -585,7 +583,6 @@ mod tests {
 
                 world types {
                     import locket:kernel/host@3.0.0;
-                    import locket:nix/cache@4.1.0;
                 }
             "#,
             path: ["../locket/wit"],
@@ -594,15 +591,15 @@ mod tests {
         });
     }
 
-    // The build script provides `envelope` and `store-path` as `Envelope` and `StorePath`, and
-    // each has the same encoding as the wit-bindgen type generated from the WIT.
+    // The build script provides `envelope` as `Envelope`, which has the same encoding as the
+    // wit-bindgen type generated from the WIT.
     #[test]
-    fn an_envelope_and_a_store_path_encode_as_their_wit() {
+    fn an_envelope_encodes_as_its_wit() {
         let path = "/nix/store/0c0xg1fp4f8wg2nfz3dnp5z7jd9ddx0m-hello-2.12.1";
         let store_path: nix::StorePath = path.parse().expect("a store path");
         let system = declaration::System {
             path: store_path.clone(),
-            derivation: store_path.clone(),
+            derivation: store_path,
         };
         let envelope = Envelope {
             serial: 2,
@@ -624,11 +621,6 @@ mod tests {
         };
         assert_eq!(
             postcard::to_allocvec(&envelope),
-            postcard::to_allocvec(&wit)
-        );
-        let wit: wit::locket::nix::cache::StorePath = path.to_owned();
-        assert_eq!(
-            postcard::to_allocvec(&store_path),
             postcard::to_allocvec(&wit)
         );
     }

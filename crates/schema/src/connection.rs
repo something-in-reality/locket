@@ -294,8 +294,8 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            refused(WRITE, DATABASE, "locket.switch.v5"),
-            "`acme:store/write@3.0.0` is not connected to `database` for `locket.switch.v5`"
+            refused(WRITE, DATABASE, "locket.switch.v1"),
+            "`acme:store/write@3.0.0` is not connected to `database` for `locket.switch.v1`"
         );
         assert_eq!(
             refused(WRITE, STAND_IN, "notes.note.v1"),
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn a_stand_in_is_held_to_the_names_of_what_it_replaces() {
         let (live, tried) = (notes(DATABASE), notes(STAND_IN));
-        for name in ["notes.note.v1", "locket.switch.v5", ""] {
+        for name in ["notes.note.v1", "locket.switch.v1", ""] {
             assert_eq!(
                 live.admits(&WRITE, &DATABASE, Some(name)).is_ok(),
                 tried.admits(&WRITE, &STAND_IN, Some(name)).is_ok(),

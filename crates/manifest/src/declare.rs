@@ -3,15 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{NIX_CACHE, Root, Seed};
+use identity::{Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
 use schema::connection::{Connections, Names};
 use schema::declaration::{self, Declaration, Item};
 use schema::edge::{self, Table};
-use schema::interface::{self, nix::CACHE};
-use schema::nix::Switch;
-use schema::nix::narinfo::CacheKey;
+use schema::interface::{self, builder::STORE};
+use schema::nix::{PublicKey, SIGNER, Switch};
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
@@ -164,21 +163,21 @@ pub(crate) fn evaluations<'a>(
 }
 
 /// Returns the hosts of `locket` that each component of `release` runs on, according to its
-/// `runs`: each host of a class it lists, each that builds, or the builder's.
+/// `runs`: each host of a class it lists, or the builder's.
 pub(crate) fn placements(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
 ) -> BTreeMap<Name, Vec<Name>> {
-    let (accounts, builders) = (accounts(locket), builders(locket));
+    let accounts = accounts(locket);
     release
         .iter()
         .map(|(component, definition)| {
             let runs = &definition.component.runs;
             let provider = runs.lists(Place::Account) && provides(&accounts, component);
+            let builder = provider || runs.lists(Place::Builder);
             let hosts = locket.hosts.iter().filter(|(name, host)| {
                 runs.lists(Place::Class(Class::from(host.platform)))
-                    || (runs.lists(Place::Builder) && builders.contains(name))
-                    || (provider && locket.builder.as_ref() == Some(name))
+                    || (builder && locket.builder.as_ref() == Some(name))
             });
             let hosts = hosts.map(|(name, _)| name.clone()).collect();
             (component.clone(), hosts)
@@ -233,7 +232,7 @@ impl Manifest<'_> {
         } = *self;
         let locket = &files.locket;
         let evaluations = evaluations(locket, printed);
-        let database = named(locket)?;
+        let (builder, database) = named(locket)?;
         let (secrets, mut notes) = self.secrets()?;
         let seed = root.child(&locket.name);
         let mut placed = secrets::placed(&secrets, opened, &seed);
@@ -254,22 +253,17 @@ impl Manifest<'_> {
             credentials,
         } = hosts(root, &providers, &evaluations, &mut placed)?;
         let (buckets, writers, paths) = buckets(&providers, &evaluations, &seed)?;
-        let builders = builders(locket).into_iter().map(|host| {
-            Ok(declaration::Builder {
-                host: host.clone(),
-                platforms: BTreeSet::from([locket.hosts[host].platform]),
-                key: cache_key(&seed, locket, &components, host)?,
-            })
-        });
         let mut declaration = Declaration {
             locket: locket.name.clone(),
             serial: 0,
             hosts,
-            database,
+            database: database.clone(),
             replicas: Vec::new(),
             bucket: None,
-            builders: builders.collect::<Result<_, Error>>()?,
-            operator_key: CacheKey::of(format!("{}-{OPERATOR}", locket.name), &copier(&seed)),
+            builder: declaration::Builder {
+                host: builder.clone(),
+                key: builder_key(&seed, locket, &components, builder)?,
+            },
             edges: locket.edge.iter().cloned().collect(),
             users: users(&components),
             components,
@@ -373,14 +367,15 @@ fn define(
     Ok(())
 }
 
-/// Returns the host of the database of `locket`, after checking each host that the file names.
+/// Returns the builder of `locket` and the host of its database, after checking each host that the
+/// file names.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ReservedHost`] for a host named [`OPERATOR`], [`Error::NoDatabase`] and
 /// [`Error::NoBuilder`] if the file names no host for either, and [`Error::UnknownHost`] for a
 /// component or an app on a host that the files do not declare.
-fn named(locket: &Locket) -> Result<Name, Error> {
+fn named(locket: &Locket) -> Result<(&Name, &Name), Error> {
     if locket.hosts.contains_key(&OPERATOR) {
         return Err(Error::ReservedHost(OPERATOR));
     }
@@ -400,29 +395,8 @@ fn named(locket: &Locket) -> Result<Name, Error> {
             component: component.clone(),
             host: host.clone(),
         }),
-        None => Ok(database.clone()),
+        None => Ok((builder, database)),
     }
-}
-
-/// Returns each host of `locket` that builds: the builder, then each host of a platform other than
-/// the builder's, which builds its own system.
-fn builders(locket: &Locket) -> Vec<&Name> {
-    let platform = |name: &Name| locket.hosts.get(name).map(|host| host.platform);
-    let Some(builder) = &locket.builder else {
-        return Vec::new();
-    };
-    let others = locket.hosts.keys();
-    let others = others.filter(|name| platform(name) != platform(builder));
-    [builder].into_iter().chain(others).collect()
-}
-
-/// Returns the secret of the key with which the command signs each store object it adds to a
-/// builder's store through `locket:nix/copy`: the key that `kernel`, the command, derives at the
-/// operator's site for [`NIX_CACHE`]. The declaration names its public half
-/// (`Declaration::operator_key`).
-pub fn copier(seed: &Seed<identity::Locket>) -> Zeroizing<[u8; 32]> {
-    let site = seed.child(&OPERATOR);
-    site.component(&native::KERNEL).named_ed25519_key(NIX_CACHE)
 }
 
 /// Returns the hostnames that the modules of the hosts `evaluations` describes serve on a port.
@@ -444,28 +418,28 @@ pub(crate) fn served<'a>(
     apps.chain(modules(evaluations)).collect()
 }
 
-/// Returns the key of the cache of the builder `host`: the public half of the key that the one
-/// component of `components` exporting `locket:nix/cache` on `host` derives for
-/// [`NIX_CACHE`], named `<locket>-<host>`.
+/// Returns the key that signs what the builder `host` builds: the public half of the key that the
+/// one component of `components` exporting `locket:builder/store` on `host` derives for
+/// [`SIGNER`], named `<locket>-<host>`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Uncached`] unless exactly one component on `host` exports
-/// `locket:nix/cache` ([`declaration::exporter`]).
-fn cache_key(
+/// Returns [`Error::Unserved`] unless exactly one component on `host` exports
+/// `locket:builder/store` ([`declaration::exporter`]).
+fn builder_key(
     seed: &Seed<identity::Locket>,
     locket: &Locket,
     components: &BTreeMap<Name, declaration::Component>,
     host: &Name,
-) -> Result<CacheKey, Error> {
+) -> Result<PublicKey, Error> {
     let name =
-        declaration::exporter(components, host, &CACHE).map_err(|source| Error::Uncached {
+        declaration::exporter(components, host, &STORE).map_err(|source| Error::Unserved {
             host: host.clone(),
             source: Box::new(source),
         })?;
-    let nix = seed.child(host).component(name);
-    let secret = nix.named_ed25519_key(NIX_CACHE);
-    Ok(CacheKey::of(format!("{}-{host}", locket.name), &secret))
+    let component = seed.child(host).component(name);
+    let secret = component.named_ed25519_key(SIGNER);
+    Ok(PublicKey::of(format!("{}-{host}", locket.name), &secret))
 }
 
 /// The providers of a locket's vendors, which make its machines and buckets: the components of
@@ -1019,21 +993,14 @@ mod tests {
         let declaration = Fixture::new().declaration();
         assert_eq!(declaration.database, EXETER);
         assert_eq!(declaration.edges, [EXETER]);
+        assert_eq!(declaration.builder.host, ARM);
     }
 
     #[test]
-    fn the_builder_builds_for_its_platform_and_a_host_of_another_builds_its_own_system() {
+    fn a_host_of_another_platform_than_the_builders_builds_its_own_system() {
         let declaration = Fixture::new().declaration();
-        let builders = declaration.builders.iter();
-        let builders: Vec<(&Name, Vec<Platform>)> = builders
-            .map(|builder| (&builder.host, builder.platforms.iter().copied().collect()))
-            .collect();
-        let expected = [
-            (&ARM, vec![Platform::Aarch64Linux]),
-            (&EXETER, vec![Platform::X8664Linux]),
-            (&MAC, vec![Platform::Aarch64Darwin]),
-        ];
-        assert_eq!(builders, expected);
+        let own = [ARM, EXETER, MAC].map(|host| declaration.builds_own(&host));
+        assert_eq!(own, [false, true, true]);
     }
 
     // Nix computes the ports an edge's firewall admits, and the edge serves the ports of the

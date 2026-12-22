@@ -23,7 +23,7 @@ mod requests;
 mod world;
 
 /// The packages of the root whose functions are requests that the crate carries.
-const REQUESTS: [&str; 5] = ["kernel", "database", "infrastructure", "login", "nix"];
+const REQUESTS: [&str; 5] = ["kernel", "database", "infrastructure", "login", "builder"];
 
 /// The native components, each with the crate directory that holds its `world.wit`.
 const NATIVE: [(&str, &str); 3] = [
@@ -65,7 +65,6 @@ const TYPES: requests::Types<'static> = requests::Types {
             "crate::database::Expected",
         ),
         ("locket:login/login", "screen", "crate::login::Screen"),
-        ("locket:nix/cache", "store-path", "crate::nix::StorePath"),
     ],
 };
 

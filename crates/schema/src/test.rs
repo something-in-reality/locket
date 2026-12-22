@@ -1,7 +1,7 @@
 //! The canonical locket as values, for unit tests of pure logic.
 //!
-//! The canonical locket has three hosts: `laptop`, a Mac builder; `guest`, a Linux builder; and
-//! `cloud`, which runs the database and is the edge. The app `site` runs on `cloud` at
+//! The canonical locket has three hosts: `laptop`, a Mac; `guest`, which runs Linux and is the builder;
+//! and `cloud`, which runs the database and is the edge. The app `site` runs on `cloud` at
 //! `example.org`; `manifest`'s `test::locket` is its file as nix evaluates it. [`declaration`] is
 //! the declaration computed from it without the components of the release, under the root seed of
 //! the simulation with seed 0, as pinned by the crate `tests`. Its native components run on every
@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{NIX_CACHE, Root, Seed};
+use identity::{Root, Seed};
 
 use crate::connection::Connections;
 use crate::declaration::{
@@ -17,17 +17,16 @@ use crate::declaration::{
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
-use crate::nix::narinfo::CacheKey;
-use crate::nix::{BASE32, Derivation, StorePath};
+use crate::nix::{BASE32, Derivation, PublicKey, SIGNER, StorePath};
 use crate::{Hostname, Name, native};
 
 /// The canonical locket's name.
 pub const LOCKET: Name = Name::from_static("test");
 
-/// The Mac, a builder for its own platform.
+/// The Mac, which builds its own system.
 pub const LAPTOP: Name = Name::from_static("laptop");
 
-/// The Linux builder.
+/// The builder, which runs Linux.
 pub const GUEST: Name = Name::from_static("guest");
 
 /// The host that runs the database, and the edge.
@@ -79,30 +78,16 @@ pub fn path(name: &str) -> StorePath {
         .expect("a digest of nix's base-32 alphabet and a name are a store path")
 }
 
-/// Returns the key of the cache of the builder `host` in the canonical locket: the key its
-/// `builder` derives under the root seed of the simulation with seed 0.
-///
-/// # Panics
-///
-/// Never panics: `builder` is a name.
-#[must_use]
-pub fn cache_key(host: &Name) -> CacheKey {
-    let builder = Name::from_static("builder");
-    let seed = root(0).child(&LOCKET).child(host).component(&builder);
-    CacheKey::of(
-        format!("{LOCKET}-{host}"),
-        &seed.named_ed25519_key(NIX_CACHE),
-    )
-}
-
-/// Returns the key with which the command of the canonical locket signs what it copies to a
-/// builder, as the manifest derives it.
-#[must_use]
-pub fn operator_key() -> CacheKey {
-    let seed = root(0).child(&LOCKET).child(&crate::OPERATOR);
-    let kernel = seed.component(&native::KERNEL);
-    let secret = kernel.named_ed25519_key(NIX_CACHE);
-    CacheKey::of(format!("{LOCKET}-{}", crate::OPERATOR), &secret)
+/// Returns the builder of the canonical locket, with the key that its `builder` derives under the
+/// root seed of the simulation with seed 0.
+fn builder() -> Builder {
+    let component = Name::from_static("builder");
+    let seed = root(0).child(&LOCKET).child(&GUEST).component(&component);
+    let name = format!("{LOCKET}-{GUEST}");
+    Builder {
+        host: GUEST,
+        key: PublicKey::of(name, &seed.named_ed25519_key(SIGNER)),
+    }
 }
 
 /// Returns the [`path`] of `name`, built by the derivation at the [`path`] of `{name}.drv` on
@@ -168,19 +153,7 @@ pub fn declaration() -> Declaration {
         database: CLOUD,
         replicas: Vec::new(),
         bucket: None,
-        builders: vec![
-            Builder {
-                host: GUEST,
-                platforms: BTreeSet::from([Platform::Aarch64Linux]),
-                key: cache_key(&GUEST),
-            },
-            Builder {
-                host: LAPTOP,
-                platforms: BTreeSet::from([Platform::Aarch64Darwin]),
-                key: cache_key(&LAPTOP),
-            },
-        ],
-        operator_key: operator_key(),
+        builder: builder(),
         edges: vec![CLOUD],
         components,
         topics: crate::retention().into_iter().collect(),

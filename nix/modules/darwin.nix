@@ -104,10 +104,8 @@ in
         name: restart: restarter "org.nixos.${name}" restart.units restart.path
       ) config.locket.restarts;
 
-      # The system components write binary caches to /var/cache/locket/nix, from which `nix copy`
-      # adds what the Mac fetches or the operator copies to it.
       system.activationScripts.preActivation.text = ''
-        install -d -m 0700 "${support}" "${cfg.stateDirectory}" "${output}" /var/cache/locket/nix
+        install -d -m 0700 "${support}" "${cfg.stateDirectory}" "${output}"
       '';
 
       launchd.daemons.locket = {

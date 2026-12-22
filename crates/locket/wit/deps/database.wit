@@ -8,7 +8,7 @@ package locket:database@3.0.0;
 /// removal; an optional body, stored once and named by its BLAKE3 hash; its author, as the kernel
 /// that sent it names them; and the database's time. A key's newest event is its value, and the
 /// newest event without a key is the value of the topic's events without one. A topic is named
-/// `<namespace>.<name>.v<major>`, as `locket.build.v3`.
+/// `<namespace>.<name>.v<major>`, as `locket.build.v1`.
 ///
 /// Reading and writing are two interfaces, so a world imports what its component uses. Each
 /// function takes its topic first, and a component calls it only with the topics that its import is

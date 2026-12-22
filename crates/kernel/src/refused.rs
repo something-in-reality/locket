@@ -290,12 +290,12 @@ mod tests {
         };
         let database = DATABASE_COMPONENT;
         assert_matches!(called(&database, "locket.status.v5"), Ok(()));
-        let refused = called(&database, "locket.switch.v4").expect_err("not connected");
+        let refused = called(&database, "locket.switch.v1").expect_err("not connected");
         assert_eq!(
             schema::Error::from(refused),
             schema::Error::Reject(
                 "permission denied to component:kernel@cloud: `locket:database/read@3.0.0` is not \
-                 connected to `database` for `locket.switch.v4`"
+                 connected to `database` for `locket.switch.v1`"
                     .to_owned()
             )
         );

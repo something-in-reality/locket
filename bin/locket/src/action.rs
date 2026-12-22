@@ -5,8 +5,8 @@
 //!
 //! The order is the design's: the machines, the buckets, the records and the accounts; the
 //! declaration is signed, published where the database answered, and sent to each host; each
-//! late zone; the copies to the builders; the publish, if it did not happen before; and each
-//! guest's second sending. A failed action stops only the actions that need it.
+//! late zone; the publish, if it did not happen before; each guest's second sending; and the copy to
+//! the builder, which may be such a guest. A failed action stops only the actions that need it.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -42,10 +42,9 @@ pub(crate) enum Action {
     Hand(Name),
     /// Plans a zone once the hosts have the declaration, and applies what was consented.
     Late(Late),
-    /// Copies to a builder the derivations it builds.
+    /// Copies to the builder the derivation of each build.
     Copy(Name),
-    /// Publishes the declaration once it is copied to the builders, unless the database
-    /// contains it.
+    /// Publishes the declaration, unless the database contains it.
     Publish,
     /// Sends the declaration again to a guest that did not accept it, for as long as its Mac
     /// takes to create it once it switches to the published declaration.
@@ -112,7 +111,7 @@ impl Step {
 pub(crate) enum Signing {
     /// It signs none: the hosts are moved to the running declaration.
     Running,
-    /// It signs the plan's declaration, and publishes it once it is copied to the builders.
+    /// It signs the plan's declaration, and publishes it.
     Signed,
     /// It signs the plan's declaration and publishes it before it is sent, with the running
     /// declaration's primary, which reserves its serial.
@@ -176,27 +175,16 @@ impl Order {
         steps.extend(hands);
         let late = plan.late.iter().map(|late| Action::Late(late.clone()));
         steps.extend(late.map(|action| Step::new(action, [])));
-        let builders: Vec<&Name> = (moved.builders.iter())
-            .map(|builder| &builder.host)
-            .filter(|builder| moved.builds(builder).next().is_some())
-            .collect();
-        let copies = builders.iter().map(|builder| {
-            let copy = Action::Copy((*builder).clone());
-            Step::new(copy, created(builder))
-        });
-        steps.extend(copies);
-        let copied =
-            || (builders.iter()).map(|builder| Need::Success(Action::Copy((*builder).clone())));
         if signing != Signing::Reserved {
-            steps.push(Step::new(Action::Publish, copied()));
+            steps.push(Step::new(Action::Publish, []));
         }
         for guest in handed.intersection(guests) {
             let first = Need::Unanswered(Action::Hand(guest.clone()));
-            steps.push(Step::new(
-                Action::Rehand(guest.clone()),
-                copied().chain([first]),
-            ));
+            steps.push(Step::new(Action::Rehand(guest.clone()), [first]));
         }
+        let builder = &moved.builder.host;
+        let copy = Action::Copy(builder.clone());
+        steps.push(Step::new(copy, created(builder)));
         Order(steps)
     }
 
@@ -597,14 +585,13 @@ mod tests {
             Action::Hand(GUEST),
             Action::Hand(LAPTOP),
             Action::Late(plan.late[0].clone()),
-            Action::Copy(GUEST),
-            Action::Copy(LAPTOP),
             Action::Publish,
             Action::Rehand(CLOUD),
+            Action::Copy(GUEST),
         ];
         assert_eq!(actions, expected);
         let stages: Vec<usize> = order.stages().map(<[Step]>::len).collect();
-        assert_eq!(stages, [1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1, 1]);
+        assert_eq!(stages, [1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1]);
     }
 
     #[test]
@@ -655,40 +642,20 @@ mod tests {
             Action::Hand(GUEST),
             Action::Copy(GUEST),
             Action::Hand(LAPTOP),
-            Action::Copy(LAPTOP),
+            Action::Publish,
         ];
         let ran = decided(&order, &report, actions);
         let expected = [Decision::Stop, Decision::Stop, Decision::Run, Decision::Run];
         assert_eq!(ran, expected);
-        report.record(Action::Copy(GUEST), Outcome::Stopped);
-        let after = [Action::Publish, Action::Rehand(CLOUD)];
-        report.record(
-            Action::Hand(CLOUD),
-            Outcome::Unanswered(Unanswered::Provided),
-        );
-        assert_eq!(decided(&order, &report, after), [Decision::Stop; 2]);
         assert_eq!(report.uncreated(), BTreeSet::from([GUEST]));
     }
 
     #[test]
-    fn a_failed_copy_stops_the_publish_and_the_guests_second_sending_and_fails_the_deploy() {
-        let order = order();
-        let mut accepted = Report::default();
-        accepted.record(Action::Hand(CLOUD), Outcome::Done);
-        accepted.record(Action::Copy(LAPTOP), uncopied(LAPTOP));
-        let rehand = [Action::Rehand(CLOUD)];
-        assert_eq!(decided(&order, &accepted, rehand), [Decision::Skip]);
-        assert_eq!(accepted.uncreated(), BTreeSet::new());
+    fn a_failed_copy_fails_the_deploy_and_no_host() {
         let mut report = Report::default();
-        let guest = Unanswered::Guest(LAPTOP);
-        report.record(Action::Hand(CLOUD), Outcome::Unanswered(guest));
-        report.record(Action::Copy(GUEST), Outcome::Done);
-        report.record(Action::Copy(LAPTOP), uncopied(LAPTOP));
-        let after = [Action::Publish, Action::Rehand(CLOUD)];
-        assert_eq!(decided(&order, &report, after), [Decision::Stop; 2]);
-        report.record(Action::Publish, Outcome::Stopped);
-        report.record(Action::Rehand(CLOUD), Outcome::Stopped);
-        assert_eq!(report.uncreated(), BTreeSet::from([CLOUD]));
+        report.record(Action::Publish, Outcome::Done);
+        report.record(Action::Copy(GUEST), uncopied(GUEST));
+        assert_eq!(report.uncreated(), BTreeSet::new());
         assert_eq!(report.exit(Exit::Converged), Exit::Failed);
     }
 

@@ -14,8 +14,8 @@ use schema::certificate::Certificate;
 use schema::database::{Hash, Start, Table};
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
-use schema::native::KERNEL;
-use schema::nix::{Narinfo, Stage, Switch};
+use schema::native::{self, KERNEL};
+use schema::nix::{Serve, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Caller, Event as _, Hostname, Name, Placement, Site};
 use tests::guests::probe::{Fold, WriteStderr};
@@ -260,14 +260,15 @@ fn a_request_from_an_operator_component_is_admitted_by_its_route() {
             let declared = edge.call(&kernel(host), Declared { after: None }).await;
             assert_matches!(declared, Ok(kept) if !kept.is_empty());
         }
-        let unmade = Narinfo {
-            serial: sim.declaration().serial,
-            path: schema::test::path("unmade"),
-        };
         let builder = placed("builder", GUEST);
-        let refused = edge.call(&builder, unmade.clone()).await;
+        let serve = || Message {
+            value: Serve {},
+            streams: vec![stream::empty().boxed()],
+        };
+        let refused = edge.request::<Serve>(&builder, serve()).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
-        assert_eq!(sim.operator().call(&builder, unmade).await, Ok(None));
+        let served = sim.operator().request::<Serve>(&builder, serve()).await;
+        assert_matches!(served, Ok(_));
     });
 }
 

@@ -19,7 +19,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | login | A shell, or one program, on any host that lists the user who asks | sshd, `authorized_keys` | A user is known by their host as a component is, so a login needs no key |
 | database | Topics of keyed events with bodies of any size, on one primary and its followers | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author, and each component reaches the topics it is connected for |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
-| system | `builder` builds; `nixos` and `nix-darwin` fetch and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a binary cache, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
+| system | `builder` builds; `nixos` and `nix-darwin` copy its builds and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a build server, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
 | infrastructure | `plan` and `apply` for one vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created and what the locket configures of each account |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, connected by the same rule as locket's own |
 | command (`locket`) | Evaluates, plans, asks, signs, hands the declaration to each host, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything under one key, with one exit code |
@@ -83,8 +83,8 @@ files ──nix──▶ evaluation ──manifest──▶ declaration ──ke
 4. Providers apply their plans: machines, buckets, DNS records, then accounts.
 5. The command signs the declaration, sends it to each host, and publishes it to the database;
    where the database answers, it publishes first, which reserves the serial.
-6. The builder of each platform builds what its hosts need. Each host fetches its system and
-   switches to it. Each kernel loads the components assigned to its host.
+6. The builder builds what each host of its platform needs, and a host of another platform its own
+   system. Each host copies what it lacks from the builder and switches to its system. Each kernel loads the components assigned to its host.
 7. Every step is recorded as an event. The command follows the events until every host runs the
    declaration.
 
@@ -186,8 +186,7 @@ A locket is a directory that is also a standard flake.
 
 `schema::Declaration` contains a serial number; each host with its key, platform, system (a store
 path and its derivation), machine, what its modules serve and what its units reach (egress); the
-database's hosts and replicas, its bucket, the builders with the platforms they build and the keys
-that sign their caches, the key with which the command signs what it copies to a builder, and the
+database's hosts and replicas, its bucket, the builder with the public key of what it builds, and the
 edges; each component with its instance (what each of its instances is created from: its source,
 world, settings, connections and memory), its hosts, whether it runs at the operator's site, its
 hostnames and its items; and each topic with its retention. The components at the operator's site
@@ -208,8 +207,8 @@ vendor tokens the command gives its own kernel are in no declaration.
   stores the declaration on disk and can start without the database. A
   kernel that verifies an envelope whose format it cannot read stores it beside the declaration
   it applies and reports itself failed (`unsupported declaration format N`); its `nixos` or
-  `nix-darwin` installs the system the envelope names, which the builders of the applied
-  declaration build. That is how version N installs N+1.
+  `nix-darwin` installs the system the envelope names, which the builder of the applied
+  declaration builds. That is how version N installs N+1.
 - A component learns the declarations from its own kernel, through `locket:kernel/host`, so a
   declaration handed to a host takes effect there before it is published.
 - The declaration determines every *connection* (which component answers an import, and the names it
@@ -314,13 +313,13 @@ declaration specifies.
   kernel's own component. `wasi:sockets` is served by wasmtime-wasi over the host's network; a
   simulation gives the kernel its own `Network`, which listens, connects and resolves, and over
   which the kernel serves it. `identity` derives every key from a seed with BLAKE3's `derive_key`,
-  signs with ed25519 (each endpoint, the envelope, a nix cache) and RustCrypto's `p256` (tokens,
+  signs with ed25519 (each endpoint, the envelope, each build) and RustCrypto's `p256` (tokens,
   certificate keys), and encrypts with `aes-siv`. The host has one clock, and
   `wasi:clocks`, the database's timestamps and token times all read it.
 - `locket:key` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. A component has a private key
   only where a format it writes needs one: `derive(purpose)` returns the key derived for the caller
-  and a typed purpose, a nix cache's signing key, or a unit's token at the edge's
+  and a typed purpose, the key that signs each build, or a unit's token at the edge's
   proxy. It answers `open(name)` with the item the declaration seals to the caller at its site,
   opened with the site's seed. Each key derives from the caller's seed, which its
   site's seed derives for its name (`Seed::component`), where a host's seed is the locket's child by
@@ -419,8 +418,8 @@ events up to an offset, so that a follower declared the primary loses only the e
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
 | `locket.declaration.v8` | none | The envelope, with the declaration as its body | Forever | The command |
-| `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `builder` |
-| `locket.switch.v4` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
+| `locket.build.v1` | A derivation | A build's serial, and that it is ready or why it failed; its author's host has it | A period | `builder`, `nixos`, `nix-darwin` |
+| `locket.switch.v1` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
 | `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
 | `locket.failure.v1` | A host and its unit | Why a unit failed, how many times since its last event, the last lines it wrote, and the place of its record in the host's journal | A period | `nixos` |
@@ -433,22 +432,29 @@ over a table that includes every event it appended itself. A single rule decides
 a declaration is attempted again, except `edge`'s orders (The edge): `due(serial, attempt,
 present)`, over the attempt the database
 records for that serial and whether its outcome is still present. A failure's always is; a
-switch's success while the host runs or boots its system, and a build's while the store has its
-output.
+switch's success while the host runs or boots its system.
 
-**Building.** Locket has no cache besides nix's own substituters and its builders. `builder`
-realises what the declaration lists for the platforms it builds, records each build, and
-serves its store as a nix binary cache, `locket:nix/cache`: each path's narinfo, signed by an
-ed25519 key it derives through `locket:key` and whose public half the declaration
-names, and its NAR. A path its store lacks and it does not build, it asks of the builder of each
-other platform through `locket:nix/peer`, served from that builder's store alone, and answers with
-the first narinfo or NAR one has; so a host's request reaches the builder that builds each path,
-whichever builder its route leads to. A host follows the narinfos of what it lacks through their references,
-writes the NARs it lacks to a binary cache in a directory, and adds them with `nix copy`, which
-checks each signature against the builders' keys. A builder adds what it is sent through
-`locket:nix/copy` with `nix copy` too, requiring on each object that is not content-addressed the
-signature of the key the declaration names for the operator's site, which only the command
-derives; so only the operator adds to a builder's store. A builder that is missing an output it recorded builds it again.
+**Building.** `builder` runs on one host. For the newest declaration it finds what its store keeps and
+the newest event of each build, plans what is left, and makes it one build at a time: nix realises
+the derivation, `builder` signs the closure with an ed25519 key that it derives through `locket:key`
+and whose public half the declaration names, roots the path against nix's garbage collector, and
+publishes that the build is ready. A failed build is published with its reason, and waits for a newer
+declaration. An app's component is a build like a host's system. The builder keeps what the newest
+declaration names and no more. Its nix fetches dependencies from nix's own substituters.
+
+A host copies what it lacks from the builder, once the event says that it is ready. The bytes are not
+in the database: they move by a call, `store.serve` of `locket:builder`, which carries what two nix
+programs say to each other. The builder runs `nix-store --serve`, which reads its store and refuses
+every write. The host runs `nix copy` from `ssh://localhost`, a store whose program nix runs itself,
+without SSH: a shell that joins nix to the call. nix adds each store object once it is whole, and only
+if the declaration's key signed it, so a copy that is cut short continues where it ended, several
+hosts copy at once, and a host that was away copies only the newest.
+
+A host of another platform than the builder's builds its own system, in `nixos` or `nix-darwin`, and
+publishes the same event. Whoever deploys gives the builder every derivation through `derivations.add`,
+the same copy with the sides exchanged: the builder's nix asks, and the deploying machine's store
+answers. A derivation needs no signature, as its contents determine its path. The builder keeps the
+derivation of a system that it does not build, and that host copies it from there.
 
 **Failures.** systemd records each failure of a unit in the host's journal. Once a minute `nixos` reads the
 records after the last it published, and publishes the newest of each unit with their count, so a unit
@@ -549,13 +555,13 @@ when interrupted. `run` ends with the code of the program it ran.
   declaration is signed, published where the database answers, which reserves its serial, and sent
   to each host. A zone with a name whose edge's addresses are not yet known is *late*: the person
   consents to what it names, and once the hosts have the declaration it plans once and applies only
-  creating or updating what was consented, refusing the rest. Then the derivations are copied to the
-  builders, and the declaration is published if it was not. A guest that did not accept it is
-  created when its Mac switches to the published declaration, so it is sent the declaration again,
-  for as long as creating a machine takes; then the hosts are followed. A failed action stops only
-  the actions that need it: a host whose machine was not created is not sent the declaration, and
-  a failed copy to a builder stops the publish and the guests' second sending, but the hosts that
-  accepted the declaration are still followed.
+  creating or updating what was consented, refusing the rest. Then the declaration is published if it
+  was not. A guest that did not accept it is created when its Mac switches to the published
+  declaration, so it is sent the declaration again, for as long as creating a machine takes. Then the
+  derivations are copied to the builder, which may be such a guest, and the hosts are followed. A
+  failed action stops only the actions that need it: a host whose machine was not created is not sent
+  the declaration. A failed copy to the builder fails the deploy, and the hosts that accepted the
+  declaration are still followed.
 - `diff` runs a deploy of the files in the simulation, inside the command's own process, and prints
   what it does; with `--expect FILE` the same run is a test, which fails where a line of the file is
   not met. It starts from an *observation*: the running declaration, the hosts' serials, statuses,
@@ -724,7 +730,7 @@ diagnostics, and the standard library's documentation.
   |---|---|
   | ``error: this machine is no host of a locket; name the locket's files with `-C` `` | `error: this machine is not a host of any locket`, then ``help: pass `-C <DIR>` with the locket's directory`` |
   | `✗ laptop: its switch failed: not confirmed within the confirm timeout; reverted` | `error: failed to switch laptop: switch not confirmed before the timeout; reverted` |
-  | `` `{0}`'s platform has no builder `` | `` no builder for the platform of `{0}` `` |
+  | `` `{0}` has no build `` | `` the build of `{0}` failed `` |
 
 **Tests.**
 - Tests run in-process only. `tests::Sim` is a locket in one process, the hosts and stand-ins of

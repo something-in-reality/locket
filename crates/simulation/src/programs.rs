@@ -1,6 +1,7 @@
 //! [`Programs`]: the programs of a machine, run by stand-ins.
 //!
-//! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store, and the
+//! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store, and a copy from
+//! another store, with the shell that joins it to its call, by [`serve`](crate::serve); and the
 //! programs of a switch by the machine's [`Machine`](crate::machine::Machine). A Mac's activation
 //! creates its guests, as its hypervisor's module does ([`Hosts::create_guests`]). A login is a
 //! [`Login`], the one program that runs on a terminal. Any other program is not found, and an
@@ -20,6 +21,7 @@ use tokio::sync::oneshot;
 use crate::hosts::Hosts;
 use crate::logins::Login;
 use crate::machine::Op;
+use crate::serve;
 
 /// The output of a program and its exit status.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -76,6 +78,7 @@ impl Proc for Programs {
             return Ok(login.spawn(&hosts));
         }
         let known = [
+            "/bin/sh",
             "nix",
             "nix-store",
             "nix-env",
@@ -97,8 +100,21 @@ impl Proc for Programs {
         let owner = Arc::clone(&hosts);
         owner.tasks().spawn(async move {
             let running = async {
-                input.read_to_end(&mut Vec::new()).await?;
-                let ran = run(&hosts, &machine, &root, &command).await?;
+                let nix = hosts.nix();
+                let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
+                let ran = match (command.program.as_str(), &words[..]) {
+                    ("/bin/sh", words) => {
+                        serve::copy(nix, &machine, words, input, &mut output).await?
+                    }
+                    ("nix-store", ["--serve"]) => {
+                        serve::serve(nix, &machine, input, &mut output).await?
+                    }
+                    (program, words) => {
+                        let mut read = Vec::new();
+                        input.read_to_end(&mut read).await?;
+                        run(&hosts, (&machine, &root), (program, words), read).await?
+                    }
+                };
                 let (out, err) =
                     tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
                 out?;
@@ -127,16 +143,21 @@ impl Proc for Programs {
     }
 }
 
-/// Runs `command` on `machine`, whose store's files are under `root`.
+/// Runs `program` with `words` on `machine`, whose store's files are under `root`, once it has read
+/// `stdin`.
 ///
 /// # Errors
 ///
 /// Returns the error of a file of the simulation that is not read or written.
-async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> io::Result<Output> {
-    let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
-    Ok(match command.program.as_str() {
-        "nix" => hosts.nix().nix(machine, root, &words).await?,
-        "nix-store" => hosts.nix().nix_store(machine, &words)?,
+async fn run(
+    hosts: &Hosts,
+    (machine, root): (&Name, &Path),
+    (program, words): (&str, &[&str]),
+    stdin: Vec<u8>,
+) -> io::Result<Output> {
+    Ok(match program {
+        "nix" => hosts.nix().nix(machine, words, &stdin).await?,
+        "nix-store" => hosts.nix().nix_store(machine, words),
         program => {
             let machined = hosts.machine(machine);
             let activations = |ops: Vec<Op>| {
@@ -144,7 +165,7 @@ async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> i
                 activated.count()
             };
             let before = activations(machined.ops());
-            let output = machined.run(program, &words, root)?;
+            let output = machined.run(program, words, root)?;
             if machined.rebooting()? {
                 hosts.rebooted(machine);
             }

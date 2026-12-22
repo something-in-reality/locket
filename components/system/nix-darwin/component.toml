@@ -2,8 +2,8 @@ memory = "64 MiB"
 runs = ["darwin"]
 
 [connect]
-"database/read" = ["locket.switch.v4"]
-"database/write" = ["locket.switch.v4"]
+"database/read" = ["locket.build.v1", "locket.switch.v1"]
+"database/write" = ["locket.build.v1", "locket.switch.v1"]
 "filesystem/preopens" = ["/"]
 "kernel/programs" = ["*"]
 "key/token" = ["*"]
