@@ -1,5 +1,5 @@
-//! A connection that ends once idle, the copying of a connection both ways, a deadline, and the
-//! count of the connections the proxy serves at once.
+//! A connection that ends once idle, the copying of one both ways, a deadline, and the count of those
+//! served at once.
 
 use std::io;
 use std::pin::Pin;
@@ -9,12 +9,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// Copies `one` to `other` and `other` to `one` until both have ended, ending each side's
-/// writing when the other side's reading ends.
-///
-/// # Errors
-///
-/// Returns the first error of either side.
+/// Copies `one` to `other` and `other` to `one` until both have ended.
 pub(crate) async fn splice<A, B>(mut one: A, mut other: B) -> io::Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
@@ -24,19 +19,18 @@ where
     Ok(())
 }
 
-/// A connection that fails with [`io::ErrorKind::TimedOut`] once it has read and written nothing
-/// for its idle time.
+/// A connection that fails with [`io::ErrorKind::TimedOut`] once it has read and written nothing for
+/// `idle`.
 pub(crate) struct Idle<T> {
     io: T,
     idle: Duration,
     /// When the connection last read or wrote.
     last: Instant,
-    /// The wait that ends no earlier than `idle` after `last`.
+    /// Ends no earlier than `idle` after `last`.
     timer: Pin<Box<dyn Future<Output = ()>>>,
 }
 
 impl<T> Idle<T> {
-    /// Returns `io`, which fails once idle for `idle`.
     pub(crate) fn new(io: T, idle: Duration) -> Idle<T> {
         Idle {
             io,
@@ -46,8 +40,7 @@ impl<T> Idle<T> {
         }
     }
 
-    /// Returns whether the connection has been idle for its idle time, and otherwise arranges for
-    /// `cx` to be woken when it may have been.
+    /// Returns whether the connection is idle, and otherwise has `cx` woken when it may be.
     fn expired(&mut self, cx: &mut Context<'_>) -> bool {
         while self.timer.as_mut().poll(cx).is_ready() {
             let since = self.last.elapsed();
@@ -59,7 +52,7 @@ impl<T> Idle<T> {
         false
     }
 
-    /// Returns the result of a pending use of the connection: `TimedOut` once it is idle.
+    /// Returns the result of a pending use of the connection.
     fn pending<R>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<R>> {
         if self.expired(cx) {
             Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
@@ -124,21 +117,18 @@ pub(crate) async fn within<F: Future>(longest: Duration, future: F) -> Option<F:
     }
 }
 
-/// The most connections of one [`Count`] the proxy serves at once.
+/// The most connections of one [`Count`] that are served at once.
 pub(crate) const MOST: usize = 1024;
 
-/// A count of connections the proxy serves at once.
 pub(crate) struct Count(AtomicUsize);
 
-/// The connections from the internet: those the proxy accepts on a public port, and those another
-/// host's proxy carries here.
+/// The connections from the internet, accepted on a public port or carried here by another host's proxy.
 pub(crate) static PUBLIC: Count = Count(AtomicUsize::new(0));
 
-/// The connections the proxy accepts on its loopback port, which clients on the internet cannot use
-/// up.
+/// The connections to the loopback port, which clients on the internet cannot use up.
 pub(crate) static OWN: Count = Count(AtomicUsize::new(0));
 
-/// One of the connections of a [`Count`], counted while it lives.
+/// One connection of a [`Count`], counted while it lives.
 pub(crate) struct Counted(&'static Count);
 
 impl Count {

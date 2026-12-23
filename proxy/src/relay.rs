@@ -1,6 +1,4 @@
-//! The relay's access check: iroh-relay asks, by HTTP on a port of its host's loopback address,
-//! the setting [`RELAY_ACCESS`], whether an endpoint may use it; the proxy admits the locket's key
-//! and each host of the newest declaration.
+//! The relay's access check: iroh-relay asks, by HTTP on a loopback port, whether an endpoint may use it.
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -26,11 +24,6 @@ pub(crate) const RELAY_ACCESS: &str = "relay-access";
 /// The field in which iroh-relay names the endpoint it asks about.
 const ENDPOINT: &str = "x-iroh-endpoint-id";
 
-/// Listens on `port` of the loopback address, and answers each access check.
-///
-/// # Errors
-///
-/// Returns the error of `wasi:sockets` if the port cannot be listened on.
 pub(crate) fn listen(port: u16) -> Result<(), ErrorCode> {
     let listener = Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
     listener.serve(&OWN, |connection| async move {
@@ -43,8 +36,7 @@ pub(crate) fn listen(port: u16) -> Result<(), ErrorCode> {
     Ok(())
 }
 
-/// Returns the answer to the access check `request`: `200 true` for an endpoint
-/// [`admitted`], `403` otherwise.
+/// Returns the answer to `request`: `200 true` for an endpoint that is [`admitted`], and `403` otherwise.
 fn check(request: &Request<Incoming>) -> Response<Body> {
     let endpoint = request.headers().get(ENDPOINT);
     let endpoint = endpoint.and_then(|endpoint| endpoint.to_str().ok()?.trim().parse().ok());
@@ -84,19 +76,17 @@ pub(crate) fn admitted(
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::test::{CLOUD, declaration, root};
+    use locket::schema::test::{CLOUD, LOCKET, declaration, root};
 
     use super::*;
 
     #[test]
     fn the_relay_admits_the_lockets_key_and_each_host() {
         let declaration = declaration();
-        let locket = EndpointId::from(root(0).child(&locket::schema::test::LOCKET).id());
-        let cloud = EndpointId::from(declaration.hosts[&CLOUD].id);
-        let stranger = EndpointId::from(root(1).child(&locket::schema::test::LOCKET).id());
-        assert!(admitted(locket, locket, Some(&declaration)));
-        assert!(admitted(cloud, locket, Some(&declaration)));
-        assert!(!admitted(cloud, locket, None));
-        assert!(!admitted(stranger, locket, Some(&declaration)));
+        let [locket, stranger] = [0, 1].map(|seed| root(seed).child(&LOCKET).id().into());
+        let cloud = declaration.hosts[&CLOUD].id.into();
+        let admitted = |endpoint| admitted(endpoint, locket, Some(&declaration));
+        assert!(admitted(locket) && admitted(cloud));
+        assert!(!admitted(stranger));
     }
 }

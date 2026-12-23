@@ -1,29 +1,9 @@
-//! `proxy`: the locket's one door to the internet, in both directions. It is the only component
-//! with sockets, and runs on every host.
+//! `proxy`: the locket's one door to the internet, in both directions, and the only component with sockets.
 //!
-//! **In.** On the host that the declaration names as its proxy, it listens on port 80, which
-//! redirects to HTTPS, and on each public port of the declaration's
-//! [`Table`](locket::schema::proxy::Table) (`inbound`). A connection to a named port is routed by
-//! its ClientHello (`hello`): one that offers `acme-tls/1` is an ACME challenge, answered here
-//! (`acme`); otherwise the hostname it names decides. TLS ends here for an app's hostname, whose
-//! requests go to the app by name through `locket:kernel/apps` (`web`), and for a module's port
-//! marked `terminate`. Every connection to a module's port is carried, with a PROXY protocol
-//! header, to the proxy of the host that serves it, which connects to the port on its loopback
-//! address (`carry`).
-//!
-//! **Certificates.** The proxy orders each hostname's certificate over
-//! ACME and publishes its chain on `locket.certificate.v1`; each key is derived from the locket's
-//! key by the command and sealed to the hosts that use it, as the item `key:<hostname>`. The proxy
-//! serves a chain as soon as it is issued, and stores it until the database has it (`orders`). Every
-//! instance follows the topic: the proxy serves each chain whose key it holds, and the host whose
-//! modules serve a hostname writes its key and chain to files for them (`certificates`). The
-//! declaration is served whether the topic can be read or not.
-//!
-//! **Out.** It exports `wasi:http/client`, to which the kernel links every component's
-//! `wasi:http/client`, having admitted each request by the caller's connection. It resolves the
-//! name, refuses every local address, and sends the request over TLS (`out`).
-//!
-//! On every host it answers the relay's access check (`relay`).
+//! On the host that the files name it answers the internet (`inbound`) and orders the certificates
+//! (`orders`). On every host it sends the requests of the host's components (`out`), carries a connection
+//! to the port that serves it (`carry`), writes the certificates that the host's modules use
+//! (`certificates`) and answers the relay's access check (`relay`).
 
 use bindings::exports::locket::proxy::proxy::Guest as Peer;
 use bindings::exports::wasi::cli::run::Guest as Run;
@@ -49,7 +29,6 @@ mod state;
 mod tcp;
 mod web;
 
-/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Proxy`].
 #[expect(
     unsafe_code,
     reason = "wit-bindgen generates the canonical ABI's unsafe glue"
@@ -85,12 +64,9 @@ mod bindings {
     export!(Proxy with_types_in self);
 }
 
-/// The component.
 struct Proxy;
 
 impl Run for Proxy {
-    /// Serves the declarations as they arrive, and returns only if the component may not read
-    /// them.
     async fn run() -> Result<(), ()> {
         let ended = run::run().await;
         eprintln!("proxy stopped: {}", locket::schema::Report::new(&ended));

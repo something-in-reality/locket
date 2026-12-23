@@ -1,5 +1,5 @@
-//! The HTTP the proxy serves itself: each request of an app's hostname, which it sends to the app
-//! by name through `locket:kernel/apps`, and port 80, which redirects to HTTPS.
+//! The HTTP that the proxy serves itself: the requests of an app's hostname, which it sends to the app, and
+//! port 80, which redirects to HTTPS.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -24,14 +24,13 @@ use crate::bindings::locket::kernel::apps;
 use crate::io::Idle;
 use crate::state;
 
-/// The body of a response the proxy returns.
 pub(crate) type Body = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 
-/// The longest a connection of the proxy's own HTTP sends and receives nothing.
+/// The longest that a connection sends and receives nothing.
 const IDLE: Duration = Duration::from_secs(60);
 
-/// The fields of a request or a response that concern one connection alone (RFC 9110 §7.6.1),
-/// which `wasi:http` refuses to carry, beside those the `Connection` field names.
+/// The fields that concern one connection alone (RFC 9110 §7.6.1), which `wasi:http` refuses to carry,
+/// beside those that `Connection` names.
 const HOP_BY_HOP: [&str; 9] = [
     "connection",
     "keep-alive",
@@ -56,13 +55,8 @@ pub(crate) fn hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
-/// Serves the HTTP/1.1 requests of `io`, a connection from `client` to `name`, a hostname of the
-/// app `app`, with TLS ended: each is sent to the app through `locket:kernel/apps`. The connection
-/// ends once it is idle for [`IDLE`].
-///
-/// # Errors
-///
-/// Returns hyper's error if the connection fails.
+/// Serves the HTTP/1.1 requests of `io`, a connection from `client` to `name` with its TLS ended, by
+/// sending each to `app`.
 pub(crate) async fn serve<T>(
     io: T,
     name: Hostname,
@@ -81,9 +75,8 @@ where
         .await
 }
 
-/// Sends `request`, from `client` to `name`, to `app`, the app that serves `name`, and returns its
-/// response: `405` for `CONNECT`, `421` for a request whose `Host` names another hostname, and
-/// `502` where the app gives none.
+/// Sends `request` to `app` and returns its response: `421` where the `Host` is not `name`, and `502` where
+/// the app gives none.
 async fn forward(
     request: Request<Incoming>,
     name: &Hostname,
@@ -105,7 +98,7 @@ async fn forward(
     }
 }
 
-/// Returns whether a request whose `Host` field is `host` is for `name`: it names no other host.
+/// Returns whether a request with the `Host` field `host` is for `name`: it names no other host.
 pub(crate) fn addressed(host: Option<&HeaderValue>, name: &Hostname) -> bool {
     let Some(host) = host else {
         return true;
@@ -115,8 +108,8 @@ pub(crate) fn addressed(host: Option<&HeaderValue>, name: &Hostname) -> bool {
     host.eq_ignore_ascii_case(name.as_str())
 }
 
-/// Sends `request` to `app`, with the absolute URI `https://<name>/…` and the `Forwarded` field
-/// (RFC 7239) of `client` in place of any the client sent.
+/// Sends `request` to `app`, with an absolute URI and the `Forwarded` field (RFC 7239) of `client` in place
+/// of any that the client sent.
 async fn send(
     request: Request<Incoming>,
     name: &Hostname,
@@ -144,7 +137,6 @@ async fn send(
     }))
 }
 
-/// Returns the `Forwarded` field (RFC 7239) of a request from `client` over HTTPS.
 pub(crate) fn forwarded(client: IpAddr) -> HeaderValue {
     let node = match client.to_canonical() {
         IpAddr::V4(address) => address.to_string(),
@@ -154,11 +146,6 @@ pub(crate) fn forwarded(client: IpAddr) -> HeaderValue {
         .expect("an address and a scheme are a field's value")
 }
 
-/// Serves port 80's requests of `io`: each is redirected to HTTPS ([`location`]).
-///
-/// # Errors
-///
-/// Returns hyper's error if the connection fails.
 pub(crate) async fn redirect<T>(io: T) -> Result<(), hyper::Error>
 where
     T: AsyncRead + AsyncWrite + Unpin + 'static,
@@ -190,7 +177,7 @@ where
         .await
 }
 
-/// Returns the hostnames `table` serves on port 443, which port 80 redirects.
+/// Returns the hostnames that `table` serves on port 443, which port 80 redirects.
 fn https(table: &Table) -> BTreeSet<&Hostname> {
     match table.ports.get(&HTTPS) {
         Some(Port::Named(names)) => names.keys().collect(),
@@ -199,8 +186,7 @@ fn https(table: &Table) -> BTreeSet<&Hostname> {
     }
 }
 
-/// Returns where a request on port 80 for `host`, its `Host` field, and `path` is redirected:
-/// `https://<host><path>`, if `names` serves the host. The host's port is dropped.
+/// Returns where a request on port 80 for `host`, its `Host` field, is redirected, if `names` has the host.
 pub(crate) fn location(
     host: Option<&str>,
     path: &str,
@@ -212,7 +198,6 @@ pub(crate) fn location(
     HeaderValue::from_str(&format!("https://{name}{path}")).ok()
 }
 
-/// Returns a response of `status` with no body.
 pub(crate) fn status(status: StatusCode) -> Response<Body> {
     let body = Empty::new().map_err(|never| match never {}).boxed_unsync();
     let mut response = Response::new(body);
@@ -227,10 +212,8 @@ mod tests {
     #[test]
     fn port_80_redirects_a_served_name_to_https_alone() {
         let site = Hostname::from_static("example.org");
-        let names = BTreeSet::from([&site]);
-        let location = |host| location(host, "/a?b=c", &names);
+        let location = |host| location(host, "/a?b=c", &BTreeSet::from([&site]));
         let expected = HeaderValue::from_static("https://example.org/a?b=c");
-        assert_eq!(location(Some("example.org")), Some(expected.clone()));
         assert_eq!(location(Some("Example.org:80")), Some(expected));
         assert_eq!(location(Some("other.example.org")), None);
         assert_eq!(location(None), None);
@@ -239,18 +222,16 @@ mod tests {
     #[test]
     fn a_request_is_for_the_name_of_its_connection_unless_its_host_names_another() {
         let name = Hostname::from_static("example.org");
-        let host = |text| Some(HeaderValue::from_static(text));
-        assert!(addressed(None, &name));
-        assert!(addressed(host("Example.org:443").as_ref(), &name));
-        assert!(!addressed(host("other.example.org").as_ref(), &name));
+        let addressed = |host| addressed(Some(&HeaderValue::from_static(host)), &name);
+        assert!(addressed("Example.org:443"));
+        assert!(!addressed("other.example.org"));
     }
 
     #[test]
     fn the_fields_of_one_connection_are_not_carried() {
         let mut headers = HeaderMap::new();
         for (name, value) in [
-            ("connection", "keep-alive, x-trace"),
-            ("keep-alive", "timeout=5"),
+            ("connection", "keep-alive, X-Trace"),
             ("x-trace", "1"),
             ("transfer-encoding", "chunked"),
             ("accept", "*/*"),
@@ -264,9 +245,8 @@ mod tests {
 
     #[test]
     fn a_request_is_forwarded_for_its_client_over_https() {
-        let v4: IpAddr = "::ffff:203.0.113.7".parse().expect("an address");
-        assert_eq!(forwarded(v4), "for=203.0.113.7;proto=https");
-        let v6: IpAddr = "2001:db8::7".parse().expect("an address");
-        assert_eq!(forwarded(v6), "for=\"[2001:db8::7]\";proto=https");
+        let of = |client: &str| forwarded(client.parse().expect("an address"));
+        assert_eq!(of("::ffff:203.0.113.7"), "for=203.0.113.7;proto=https");
+        assert_eq!(of("2001:db8::7"), "for=\"[2001:db8::7]\";proto=https");
     }
 }

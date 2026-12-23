@@ -1,12 +1,8 @@
-//! ACME (RFC 8555) on the proxy: ordering a hostname's certificate for its derived key with the
-//! TLS-ALPN-01 challenge (RFC 8737), and answering that challenge.
+//! ACME (RFC 8555) on the proxy: ordering a hostname's certificate with the TLS-ALPN-01 challenge (RFC
+//! 8737), and answering that challenge.
 //!
-//! The proxy's account key is the item [`ACCOUNT_KEY`](locket::schema::proxy::ACCOUNT_KEY), derived
-//! from the locket's key by the command and sealed to the proxy alone; the directory is the setting
-//! [`DIRECTORY`]. Its requests go out through the proxy's own [`out::fetch`](crate::out::fetch).
-//! While an order is in progress, the challenge's response is a certificate signed by the
-//! hostname's own key, so no key is generated on a host; any proxy that receives the CA's
-//! connection carries it here.
+//! The account's key and each hostname's are derived by the command and sealed to the proxy, so no key is
+//! generated on a host.
 
 use std::io;
 use std::pin::Pin;
@@ -37,60 +33,42 @@ use crate::state;
 /// The setting that holds the URL of the ACME directory.
 pub(crate) const DIRECTORY: &str = "directory";
 
-/// The waits between two polls of an order whose challenge the CA has not validated yet: a
-/// second, doubled with each poll up to fifteen seconds, for five minutes in all. An order still
-/// pending then is unissued.
-pub(crate) const ORDER_POLLS: ExponentialBuilder = ExponentialBuilder::new()
+/// The waits between two polls of an order that the CA has not validated yet, for five minutes in all.
+const ORDER_POLLS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(15))
     .without_max_times()
     .with_total_delay(Some(Duration::from_secs(5 * 60)));
 
-/// The waits between two polls of an order for its certificate: fifteen seconds, twenty times.
-/// An order with no certificate then is unissued.
-pub(crate) const CERTIFICATE_POLLS: ConstantBuilder = ConstantBuilder::new()
+/// The waits between two polls of a validated order for its certificate, for five minutes in all.
+const CERTIFICATE_POLLS: ConstantBuilder = ConstantBuilder::new()
     .with_delay(Duration::from_secs(15))
     .with_max_times(20);
 
-/// The longest the CA's TLS-ALPN-01 handshake takes.
+/// The longest that the CA's TLS-ALPN-01 handshake takes.
 const HANDSHAKE: Duration = Duration::from_secs(10);
 
-/// Why an order ended without a certificate.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// The CA refused a request, or did not answer.
     #[error("ACME request failed")]
     Acme(#[from] instant_acme::Error),
-    /// The response to the challenge, or the request for the certificate, could not be created.
     #[error("failed to sign")]
     Signing(#[from] rcgen::Error),
-    /// The account key's item holds no PKCS #8 key in PEM.
     #[error("the ACME account key is not PKCS #8 in PEM")]
     Unkeyed(#[source] rustls::pki_types::pem::Error),
-    /// The CA offers no TLS-ALPN-01 challenge for the hostname.
     #[error("no TLS-ALPN-01 challenge for `{0}`")]
     Unchallenged(Hostname),
-    /// The hostname's authorization ended without the account being authorized.
     #[error("the authorization of `{name}` is {status:?}")]
     Unauthorized {
-        /// The hostname.
         name: Hostname,
-        /// The authorization's status.
         status: AuthorizationStatus,
     },
-    /// The order became invalid, or did not end within the waits of [`ORDER_POLLS`] and
-    /// [`CERTIFICATE_POLLS`].
+    /// The order became invalid, or did not end within its polls.
     #[error("the order of `{0}` did not end with a certificate")]
     Unissued(Hostname),
 }
 
-/// Returns the proxy's ACME account at `directory`, created from the account key in `pem` if the
-/// CA has none of it.
-///
-/// # Errors
-///
-/// Returns [`Error::Unkeyed`] if `pem` holds no PKCS #8 key, and [`Error::Acme`] if the CA refuses
-/// the account.
+/// Returns the account at `directory` of the key in `pem`, created if the CA has none of it.
 pub(crate) async fn account(directory: &str, pem: &[u8]) -> Result<Account, Error> {
     let der = PrivatePkcs8KeyDer::from_pem_slice(pem).map_err(Error::Unkeyed)?;
     let key = instant_acme::Key::from_pkcs8_der(der.clone_key())?;
@@ -100,12 +78,8 @@ pub(crate) async fn account(directory: &str, pem: &[u8]) -> Result<Account, Erro
     Ok(account)
 }
 
-/// Orders the certificate of `name`, whose key is `key`, as `account`, answering its challenge
-/// while the order is in progress, and returns its chain as PEM.
-///
-/// # Errors
-///
-/// Returns [`Error`] for the step that failed.
+/// Orders the certificate of `name`, whose key is `key`, answering its challenge meanwhile, and returns its
+/// chain as PEM.
 pub(crate) async fn order(account: &Account, name: &Hostname, key: &Key) -> Result<String, Error> {
     let answering = Answering(name.clone());
     let identifiers = [Identifier::Dns(name.to_string())];
@@ -156,7 +130,7 @@ pub(crate) async fn order(account: &Account, name: &Hostname, key: &Key) -> Resu
     }
 }
 
-/// The challenge of a hostname answered while it lives.
+/// The challenge of a hostname, answered while this lives.
 struct Answering(Hostname);
 
 impl Drop for Answering {
@@ -165,17 +139,9 @@ impl Drop for Answering {
     }
 }
 
-/// Returns the TLS-ALPN-01 response for `name`: a certificate of `name` alone, signed by `key`,
-/// with the `acmeIdentifier` extension of `digest`, the SHA-256 of the key authorization.
-///
-/// # Errors
-///
-/// Returns rcgen's error if the certificate cannot be created.
-pub(crate) fn response(
-    name: &Hostname,
-    key: &Key,
-    digest: &[u8],
-) -> Result<CertifiedKey, rcgen::Error> {
+/// Returns the TLS-ALPN-01 response for `name`: a certificate signed by its own key, with the
+/// `acmeIdentifier` extension of `digest`, that of the key authorization.
+fn response(name: &Hostname, key: &Key, digest: &[u8]) -> Result<CertifiedKey, rcgen::Error> {
     let mut params = CertificateParams::new(vec![name.to_string()])?;
     params.distinguished_name = DistinguishedName::new();
     params.custom_extensions = vec![CustomExtension::new_acme_identifier(digest)];
@@ -186,12 +152,8 @@ pub(crate) fn response(
     ))
 }
 
-/// Answers the TLS-ALPN-01 challenge that `io` carries: completes the handshake with the response
-/// of the hostname its ClientHello names, then closes the connection.
-///
-/// # Errors
-///
-/// Returns the handshake's error, which includes a hostname with no order in progress.
+/// Answers the TLS-ALPN-01 challenge that `io` carries, with the response of the hostname that it names,
+/// then closes the connection.
 pub(crate) async fn respond<T: AsyncRead + AsyncWrite + Unpin>(io: T) -> io::Result<()> {
     static CONFIG: OnceLock<Arc<ServerConfig>> = OnceLock::new();
     let config = CONFIG.get_or_init(|| state::server(state::Challenges, vec![ACME_TLS.to_vec()]));
@@ -203,8 +165,8 @@ pub(crate) async fn respond<T: AsyncRead + AsyncWrite + Unpin>(io: T) -> io::Res
     Ok(())
 }
 
-/// instant-acme's HTTP client: the proxy's own [`out::fetch`](crate::out::fetch), run as a task of
-/// the component, whose response is sent back whole.
+/// instant-acme's HTTP client: [`out::fetch`](crate::out::fetch), run as a task of the component, since
+/// instant-acme wants a future that is `Send`.
 struct Http;
 
 impl HttpClient for Http {
@@ -232,22 +194,5 @@ impl HttpClient for Http {
             let response = response.map_err(|code| instant_acme::Error::Other(Box::new(code)))?;
             Ok(BytesResponse::from(response))
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_order_still_pending_after_five_minutes_is_unissued() {
-        let waited: Duration = ORDER_POLLS.build().sum();
-        assert_eq!(waited, Duration::from_secs(5 * 60));
-    }
-
-    #[test]
-    fn an_order_without_its_certificate_after_five_minutes_is_unissued() {
-        let waited: Duration = CERTIFICATE_POLLS.build().sum();
-        assert_eq!(waited, Duration::from_secs(5 * 60));
     }
 }

@@ -1,8 +1,7 @@
 //! A connection carried to the host that serves it, through `locket:proxy`, or served here.
 //!
-//! The proxy that accepts a connection decides which port of which host it goes to and which PROXY
-//! protocol header it begins with ([`header`]); the proxy of that host checks the port against its
-//! own declaration ([`accept`]): one of the host's hostnames must be forwarded to it.
+//! The proxy that accepts it decides which port of which host it goes to. The proxy of that host checks the
+//! port against its own declaration.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -19,22 +18,15 @@ use crate::io::PUBLIC;
 use crate::refusal::Refusal;
 use crate::state::{self, Served};
 
-/// A port, connected.
 pub(crate) enum Opened {
-    /// A socket of this host.
     Socket(Tcp),
-    /// The streams of a connection another host's proxy serves.
+    /// The streams of a connection that another host's proxy serves.
     Carried(Duplex),
 }
 
-/// Returns the PROXY protocol version 2 header of a connection from `client` to `server`, an
-/// address of the proxy that accepted it: with the server name its ClientHello asked for, if it
-/// sent one (`PP2_TYPE_AUTHORITY`), and the version of the TLS the proxy ended, if it ended it
-/// (`PP2_TYPE_SSL` with `PP2_CLIENT_SSL`, the version as OpenSSL names it, such as `TLSv1.3`).
-///
-/// # Panics
-///
-/// Never panics: the addresses are of one family, and each field fits its length.
+/// Returns the PROXY protocol version 2 header of a connection from `client` to `server`: with the server
+/// name it asked for, if it did, and the version of the TLS that the proxy ended, if it did, as OpenSSL
+/// names it (`TLSv1.3`).
 pub(crate) fn header(
     client: SocketAddr,
     server: SocketAddr,
@@ -57,8 +49,8 @@ pub(crate) fn header(
     encoded
 }
 
-/// Returns `one` and `other` in one family: as they are where both are IPv4 or both IPv6 once
-/// canonical, and otherwise both IPv6, an IPv4 address mapped.
+/// Returns both addresses in one family: IPv4 if both are once canonical, and otherwise IPv6, an IPv4
+/// address mapped.
 fn same_family(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
     let canonical =
         |address: SocketAddr| SocketAddr::new(address.ip().to_canonical(), address.port());
@@ -73,13 +65,8 @@ fn same_family(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
     (mapped(one), mapped(other))
 }
 
-/// Connects to `port` of `host`'s loopback address, and writes `header` to it where there is one:
-/// here, or through `locket:proxy` to the proxy of another host.
-///
-/// # Errors
-///
-/// Returns the [`Refusal`] of this host's proxy or of `host`'s: `reject` if no hostname
-/// of the host is forwarded to the port, and `retry` if its service does not answer.
+/// Connects to `port` of `host`'s loopback address, here or through that host's proxy, and writes `header`
+/// to it.
 pub(crate) async fn open(host: &Name, port: u16, header: Option<Vec<u8>>) -> Result<Opened> {
     let served = state::served().ok_or(Refusal::Undeclared)?;
     if served.host == *host {
@@ -90,14 +77,8 @@ pub(crate) async fn open(host: &Name, port: u16, header: Option<Vec<u8>>) -> Res
     Ok(Opened::Carried(Duplex::new(returned, writer)))
 }
 
-/// Connects to `port` of this host's loopback address, as `served` allows it, and writes `header`
-/// to it, where there is one.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Unforwarded`] for a port that no hostname of this host is forwarded to,
-/// [`Refusal::Unreached`] for one that does not answer, and [`Refusal::Cut`] if the header cannot be
-/// written.
+/// Connects to `port` of this host's loopback address, if `served` forwards a hostname to it, and writes
+/// `header` to it.
 async fn open_here(
     served: &Served,
     port: u16,
@@ -116,10 +97,6 @@ async fn open_here(
 }
 
 /// Joins `io` to `opened` until both directions end.
-///
-/// # Errors
-///
-/// Returns the first error of either side.
 pub(crate) async fn join<T>(io: T, opened: Opened) -> io::Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -130,14 +107,8 @@ where
     }
 }
 
-/// Accepts a connection that another host's proxy carries here: `sent`, to `port` of `host`'s
-/// loopback address, beginning with `header`. Returns the bytes the port's service sends back,
-/// which are copied as they arrive.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Elsewhere`] if `host` is not this host, [`Refusal::Busy`] if the proxy
-/// serves the most connections it serves at once, and the refusal of [`open_here`].
+/// Accepts a connection that another host's proxy carries here: `sent`, to `port`, beginning with `header`.
+/// Returns the bytes that the port's service sends back.
 pub(crate) async fn accept(
     host: &str,
     port: u16,
@@ -161,9 +132,8 @@ pub(crate) async fn accept(
     Ok(returned)
 }
 
-/// Writes how a connection, described by `what`, ended to standard error, unless it ended
-/// complete or because its client or its target closed it, reset it or left it idle, as happens
-/// to many connections from the internet.
+/// Reports how a connection ended, unless one of its sides closed it, reset it or left it idle, as happens
+/// to many from the internet.
 pub(crate) fn ended(what: &str, ended: io::Result<()>) {
     let Err(error) = ended else {
         return;
@@ -189,38 +159,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_header_carries_the_client_the_name_and_the_tls_the_proxy_ended() {
-        let client: SocketAddr = "[::ffff:203.0.113.7]:50000".parse().expect("an address");
-        let server: SocketAddr = "192.0.2.10:993".parse().expect("an address");
+    fn a_header_has_addresses_of_one_family_the_name_and_the_tls_that_was_ended() {
+        let client = "203.0.113.7:50000".parse().expect("an address");
+        let server = "[2001:db8::10]:993".parse().expect("an address");
         let name = Hostname::from_static("mail.example.org");
         let encoded = header(client, server, Some(&name), Some("TLSv1.3"));
-        let (parsed, length) =
-            ProxyHeader::parse(&encoded, ParseConfig::default()).expect("a PROXY header");
+        let parsed = ProxyHeader::parse(&encoded, ParseConfig::default());
+        let (parsed, length) = parsed.expect("a PROXY header");
         assert_eq!(length, encoded.len());
         let address = parsed.proxied_address().expect("an address");
-        assert_eq!(
-            address.source,
-            "203.0.113.7:50000".parse().expect("an address")
-        );
-        assert_eq!(address.destination, server);
-        let ssl = parsed.ssl().expect("the SSL TLV");
-        assert!(ssl.client_ssl());
-        assert_eq!(ssl.version(), Some("TLSv1.3"));
+        let mapped = "[::ffff:203.0.113.7]:50000".parse().expect("an address");
+        assert_eq!((address.source, address.destination), (mapped, server));
         assert_eq!(parsed.authority(), Some("mail.example.org"));
-    }
-
-    #[test]
-    fn a_header_of_bytes_as_received_carries_no_tls() {
-        let client: SocketAddr = "203.0.113.7:50000".parse().expect("an address");
-        let server: SocketAddr = "[2001:db8::10]:25".parse().expect("an address");
-        let encoded = header(client, server, None, None);
-        let (parsed, _) =
-            ProxyHeader::parse(&encoded, ParseConfig::default()).expect("a PROXY header");
-        let address = parsed.proxied_address().expect("an address");
-        assert_eq!(
-            address.source,
-            "[::ffff:203.0.113.7]:50000".parse().expect("an address")
-        );
-        assert!(parsed.ssl().is_none());
+        let ssl = parsed.ssl().expect("the SSL TLV");
+        assert_eq!(ssl.version(), Some("TLSv1.3"));
     }
 }

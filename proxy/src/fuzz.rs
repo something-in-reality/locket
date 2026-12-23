@@ -8,8 +8,7 @@ use tokio::io::AsyncRead;
 pub struct Hello(crate::hello::Hello);
 
 impl Hello {
-    /// Reads the ClientHello at the start of `io`, or returns `None` if `io` ends first or its
-    /// bytes are no ClientHello.
+    /// Reads the ClientHello at the start of `io`, or returns `None` if there is none.
     pub async fn read<T: AsyncRead + Unpin>(io: &mut T) -> Option<Hello> {
         crate::hello::read(io).await.ok().map(Hello)
     }

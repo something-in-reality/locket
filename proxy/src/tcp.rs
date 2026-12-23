@@ -1,9 +1,4 @@
-//! TCP through `wasi:sockets`: a [`Listener`] on an address of either family, and a connection
-//! ([`Tcp`]) that implements tokio's `AsyncRead` and `AsyncWrite`, and to which bytes already read
-//! can be returned. A [`Duplex`] is the same over any pair of streams, such as a connection that
-//! another component carries.
-//!
-//! The kernel gives sockets to locket's own components, of which `proxy` is one, and to no app.
+//! TCP through `wasi:sockets`, as tokio's `AsyncRead` and `AsyncWrite`.
 
 use std::fmt;
 use std::future::Future;
@@ -20,10 +15,8 @@ use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 
 use crate::io::Count;
 
-/// The number of bytes requested by one read from a socket.
 const READ: usize = 64 * 1024;
 
-/// A socket listening on one address, which yields the connections it accepts.
 pub(crate) struct Listener {
     accepted: StreamReader<TcpSocket>,
 }
@@ -35,12 +28,6 @@ impl fmt::Debug for Listener {
 }
 
 impl Listener {
-    /// Listens on `address`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`ErrorCode`] of `wasi:sockets` if the component cannot listen on the address:
-    /// it is given no sockets, or another socket is bound to it.
     pub(crate) fn bind(address: SocketAddr) -> Result<Listener, ErrorCode> {
         let address = socket_address(address);
         let listen = || -> Result<StreamReader<TcpSocket>, ErrorCode> {
@@ -53,9 +40,8 @@ impl Listener {
         })
     }
 
-    /// Serves each connection the listener accepts with the task `serve` returns for it, for as
-    /// long as the component runs. Each connection is one of `count` while its task runs; one
-    /// beyond the most the proxy serves of it is closed as it is accepted.
+    /// Serves each connection as a task that `serve` returns, for as long as the component runs. One beyond
+    /// the most of `count` is closed as it is accepted.
     pub(crate) fn serve<F: Future<Output = ()> + 'static>(
         mut self,
         count: &'static Count,
@@ -76,29 +62,26 @@ impl Listener {
     }
 }
 
-/// A pending read of the received stream, whose output is the stream and the bytes read.
+/// A pending read, whose output is the stream and the bytes read.
 type Reading = Pin<Box<dyn Future<Output = (StreamReader<u8>, StreamResult, Vec<u8>)> + Send>>;
 
-/// A pending write of the sent stream, whose output is the stream and the bytes not accepted.
+/// A pending write, whose output is the stream and the bytes not accepted.
 type Writing = Pin<Box<dyn Future<Output = (StreamWriter<u8>, Vec<u8>)> + Send>>;
 
-/// The received stream of a connection.
 enum Read {
     Idle(StreamReader<u8>),
     Reading(Reading),
     Ended,
 }
 
-/// The sent stream of a connection.
 enum Write {
     Idle(StreamWriter<u8>),
     Writing(Writing),
     Closed,
 }
 
-/// A connection over two streams of bytes: the stream it receives, read one buffer at a time, and
-/// the stream it sends, written one buffer behind the caller. Shutting it down ends the stream it
-/// sends.
+/// A connection over two streams of bytes, such as one that another component carries. It writes one buffer
+/// behind the caller.
 pub(crate) struct Duplex {
     read: Read,
     buffer: Vec<u8>,
@@ -113,7 +96,6 @@ impl fmt::Debug for Duplex {
 }
 
 impl Duplex {
-    /// Returns the connection that reads `received` and writes `sent`.
     pub(crate) fn new(received: StreamReader<u8>, sent: StreamWriter<u8>) -> Duplex {
         Duplex {
             read: Read::Idle(received),
@@ -123,11 +105,7 @@ impl Duplex {
         }
     }
 
-    /// Inserts `bytes` before the unread data, so the next reads return them first.
-    ///
-    /// A server that reads the first message of a protocol to decide how to serve the
-    /// connection, such as the server name in a ClientHello, returns the message so that the
-    /// handler that serves the connection reads it.
+    /// Has the next reads return `bytes` first.
     pub(crate) fn unread(&mut self, bytes: &[u8]) {
         let mut buffer = Vec::with_capacity(bytes.len() + self.buffer.len() - self.position);
         buffer.extend_from_slice(bytes);
@@ -150,10 +128,10 @@ impl Duplex {
     }
 }
 
-/// A connected socket: a [`Duplex`] over the streams the socket receives and sends.
+/// A connected socket. It keeps the socket and the futures of both directions for as long as the connection
+/// lives.
 pub(crate) struct Tcp {
     duplex: Duplex,
-    // The socket and the futures of both directions are kept for the lifetime of the connection.
     socket: TcpSocket,
     _received: FutureReader<Result<(), ErrorCode>>,
     _sent: FutureReader<Result<(), ErrorCode>>,
@@ -166,11 +144,6 @@ impl fmt::Debug for Tcp {
 }
 
 impl Tcp {
-    /// Connects to `address`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`ErrorCode`] of `wasi:sockets` if the connection fails.
     pub(crate) async fn connect(address: SocketAddr) -> Result<Tcp, ErrorCode> {
         let address = socket_address(address);
         let socket = TcpSocket::create(family(&address))?;
@@ -178,35 +151,23 @@ impl Tcp {
         Ok(Tcp::new(socket))
     }
 
-    /// Returns the address of the connection's peer.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`ErrorCode`] of `wasi:sockets` if the socket is no longer connected.
     pub(crate) fn peer(&self) -> Result<SocketAddr, ErrorCode> {
         let address = self.socket.get_remote_address()?;
         Ok(socket_addr(address))
     }
 
-    /// Returns the address of this end of the connection, which is the address the peer
-    /// connected to.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`ErrorCode`] of `wasi:sockets` if the socket is no longer bound.
+    /// Returns the address of this end, to which the peer connected.
     pub(crate) fn local(&self) -> Result<SocketAddr, ErrorCode> {
         let address = self.socket.get_local_address()?;
         Ok(socket_addr(address))
     }
 
-    /// Inserts `bytes` before the unread data, so the next reads return them first
-    /// ([`Duplex::unread`]).
     pub(crate) fn unread(&mut self, bytes: &[u8]) {
         self.duplex.unread(bytes);
     }
 
-    /// Returns the connection for `socket`, which is connected or accepted. The host probes an
-    /// idle peer, so a connection whose peer is gone without closing it ends.
+    /// Returns the connection of `socket`, whose peer is probed while it is idle, so that one that is gone
+    /// without closing it ends.
     fn new(socket: TcpSocket) -> Tcp {
         if let Err(code) = socket.set_keep_alive_enabled(true) {
             eprintln!("failed to have a connection's peer probed: {code}");

@@ -1,9 +1,5 @@
-//! The way out: a request to the internet, sent over TLS to an address that is not local.
-//!
-//! The kernel links each component's `wasi:http/client` to [`send`], having admitted the request by
-//! the caller's connection. The proxy resolves the request's host, refuses every
-//! [`local`](proxy::local) address, verifies the host's certificate against webpki's roots and the
-//! setting [`ROOTS`], and speaks HTTP/1.1.
+//! The way out: a component's request to the internet, which the kernel has admitted, sent over TLS to an
+//! address that is not [local](proxy::local).
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
@@ -26,41 +22,25 @@ use wasip3::sockets::ip_name_lookup::resolve_addresses;
 
 use crate::io::within;
 
-/// The setting that lists the roots trusted beside webpki's, as PEM: none in a release, the
-/// simulation's own in a test.
+/// The setting that lists the roots trusted beside webpki's, as PEM: none in a release, the simulation's
+/// own in a test.
 pub(crate) const ROOTS: &str = "roots";
 
-/// The port of a request to the internet whose authority names none.
 const HTTPS: u16 = 443;
 
-/// The longest a request takes to connect, TLS included, where it sets no connect timeout.
+/// The longest that connecting takes, TLS included, where the request sets no connect timeout.
 const CONNECT: Duration = Duration::from_secs(60);
 
-/// The longest a response's head takes to arrive, where the request sets no first-byte timeout.
+/// The longest that a response's head takes to arrive, where the request sets no first-byte timeout.
 const FIRST_BYTE: Duration = Duration::from_secs(600);
 
-/// Sends `request`, a component's, to the internet, and returns the response.
-///
-/// # Errors
-///
-/// Returns the [`ErrorCode`] of the step that failed ([`fetch`]).
 pub(crate) async fn send(request: types::Request) -> Result<types::Response, ErrorCode> {
     let request = http_from_wasi_request(request)?;
     let response = fetch(request).await?;
     http_into_wasi_response(response)
 }
 
-/// Sends `request` over TLS to its authority, which must name `https` and an address that is not
-/// [`local`](proxy::local), and returns the response, whose body is read as it arrives. Connecting,
-/// TLS included, takes at most the request's connect timeout, `CONNECT` where it sets none, and the
-/// response's head arrives within its first-byte timeout, `FIRST_BYTE` where it sets none.
-///
-/// # Errors
-///
-/// Returns [`ErrorCode::HttpRequestDenied`] for a request not over `https`,
-/// [`ErrorCode::HttpRequestUriInvalid`] for one with no host, the errors of [`connect`], the
-/// TLS errors, [`ErrorCode::ConnectionTimeout`] and [`ErrorCode::HttpResponseTimeout`] past the
-/// timeouts, and [`ErrorCode::HttpProtocolError`] if the response is not HTTP.
+/// Sends `request` over TLS to its authority, and returns the response, whose body is read as it arrives.
 pub(crate) async fn fetch<B>(mut request: Request<B>) -> Result<Response<Incoming>, ErrorCode>
 where
     B: http_body::Body + 'static,
@@ -122,14 +102,8 @@ where
     Ok(response)
 }
 
-/// Connects to `port` of `host`, a DNS name or an address, at the first address it resolves to
-/// that is not [`local`](proxy::local).
-///
-/// # Errors
-///
-/// Returns [`ErrorCode::DnsError`] if the name does not resolve,
-/// [`ErrorCode::DestinationIpProhibited`] if every address it resolves to is local, and
-/// [`ErrorCode::ConnectionRefused`] if the connection fails.
+/// Connects to `port` of `host`, a name or an address, at the first address it resolves to that is not
+/// local.
 async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
     let addresses = match host.parse::<IpAddr>() {
         Ok(address) => vec![address],
@@ -153,12 +127,7 @@ async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
         .map_err(|_| ErrorCode::ConnectionRefused)
 }
 
-/// Returns the TLS configuration of a request: webpki's roots and those of the setting
-/// [`ROOTS`], read once, and HTTP/1.1.
-///
-/// # Errors
-///
-/// Returns [`ErrorCode::InternalError`] if the setting cannot be read.
+/// Returns the TLS configuration of every request, made once.
 fn client() -> Result<Arc<ClientConfig>, ErrorCode> {
     static CLIENT: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
@@ -184,7 +153,6 @@ fn client() -> Result<Arc<ClientConfig>, ErrorCode> {
     Ok(Arc::clone(CLIENT.get_or_init(|| Arc::new(config))))
 }
 
-/// Returns the `wasi:http` error for a TLS handshake that failed with `error`.
 fn tls(error: std::io::Error) -> ErrorCode {
     let failed = error
         .get_ref()

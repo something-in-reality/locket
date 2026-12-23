@@ -17,16 +17,12 @@ use crate::io::{PUBLIC, within};
 use crate::refusal::Refusal;
 use crate::state;
 
-/// The longest a connection to a named port takes to send its ClientHello.
+/// The longest that a connection to a named port takes to send its ClientHello, and then to end its
+/// handshake.
 const HELLO: Duration = Duration::from_secs(10);
 
-/// Listens on `port` of every address of both families, a socket each, as WASI's IPv6 sockets
-/// are IPv6 alone; a host without IPv6 listens on IPv4 alone. Each connection accepted is served as
-/// a task of its own, for as long as the component runs.
-///
-/// # Errors
-///
-/// Returns the error of `wasi:sockets` if the port cannot be listened on over IPv4.
+/// Listens on `port` of every address of both families, a socket each, as WASI's IPv6 sockets are IPv6
+/// alone. A host without IPv6 listens on IPv4 alone.
 pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
     accept(
         port,
@@ -39,8 +35,6 @@ pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
     Ok(())
 }
 
-/// Serves each connection `listener` accepts on `port` as a task of its own, for as long as the
-/// component runs.
 fn accept(port: u16, listener: Listener) {
     listener.serve(&PUBLIC, move |connection| async move {
         if let Err(error) = route(port, connection).await {
@@ -49,15 +43,8 @@ fn accept(port: u16, listener: Listener) {
     });
 }
 
-/// Serves `connection`, accepted on `port`, as the table of the declaration served routes it.
-///
-/// A connection whose client fails, by sending no ClientHello or completing no handshake within
-/// [`HELLO`] each, or by closing, ends quietly: the internet holds many such clients. A host that
-/// is not the proxy serves no connection.
-///
-/// # Errors
-///
-/// Returns the error of a target that cannot be reached, which its host's owner may fix.
+/// Serves `connection`, accepted on `port`. One whose client fails ends quietly: the internet holds many
+/// such clients.
 async fn route(port: u16, mut connection: Tcp) -> Result<()> {
     let (Ok(client), Ok(server)) = (connection.peer(), connection.local()) else {
         return Ok(());
@@ -118,14 +105,8 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
     }
 }
 
-/// Carries `io`, a connection from `client` to `server` for `name`, to the port of `forwarded`,
-/// behind a PROXY header where the forward sends one ([`carry::header`]), with the version of the
-/// TLS the proxy ended, if it ended it.
-///
-/// # Errors
-///
-/// Returns the error of [`carry::open`]; how the connection ends is reported as
-/// [`carry::ended`] does.
+/// Carries `io`, a connection from `client` to `server` for `name`, to the port of `forwarded`.
+/// `terminated` is the version of the TLS that the proxy ended, if it did.
 async fn forward<T>(
     io: T,
     forwarded: &Forwarded,
@@ -144,12 +125,8 @@ where
     Ok(())
 }
 
-/// Ends the TLS of `connection` with the certified key of the hostname it names: for HTTP/1.1 if
-/// `http`, and offering no protocol otherwise.
-///
-/// # Errors
-///
-/// Returns the handshake's error, which includes a hostname this host holds no certificate for.
+/// Ends the TLS of `connection` with the key of the hostname it names: for HTTP/1.1 if `http`, and offering
+/// no protocol otherwise.
 async fn terminate(
     connection: Tcp,
     http: bool,

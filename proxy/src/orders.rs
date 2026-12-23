@@ -1,9 +1,9 @@
-//! The orders of the proxy: each hostname's certificate, ordered once it is due, served as soon as
-//! it is issued, and stored on `locket.certificate.v1` until the database has it.
+//! The orders of the proxy: each hostname's certificate, ordered once it is due, served as soon as it is
+//! issued, and stored until the database has it.
 //!
-//! A CA issues few certificates of one name in a week, so an issued chain is never dropped, and a
-//! name is never ordered while the topic lacks its last chain. Each name is ordered and stored on its
-//! own, so one that waits for the CA or the database holds up no other.
+//! A CA issues few certificates of one name in a week, so an issued chain is never dropped, and a name is
+//! never ordered while the topic lacks its last chain. Each name is ordered and stored on its own, so one
+//! that waits for the CA or the database holds up no other.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::pending;
@@ -24,34 +24,29 @@ use wasip3::sockets::ip_name_lookup::resolve_addresses;
 use crate::acme;
 use crate::certificates::{self, Chain, Key};
 
-/// The longest the proxy waits before it looks at its certificates again.
+/// The longest that the proxy waits before it looks at its certificates again.
 pub(crate) const LOOK: Duration = Duration::from_secs(60 * 60);
 
-/// The wait before a name that is due but resolves to no address is looked at again. A CA resolves the
-/// name before it validates the challenge, so an order placed before the name's records exist fails. A
-/// deploy that adds a name makes its records within seconds, and nobody reaches the name until it has
-/// its certificate.
+/// The wait before a name that is due but does not resolve is looked at again. A CA resolves a name before
+/// it validates the challenge, and a deploy that adds a name makes its records within seconds.
 const UNRESOLVED: Duration = Duration::from_secs(5);
 
-/// The waits after the failed orders of a name, one after each failure in a row: a minute, three
-/// times as long after each further failure, up to a day. Let's Encrypt refuses a name after five
-/// failed validations, and forgets one every twelve minutes.
+/// The waits after the failed orders of a name. Let's Encrypt refuses a name after five failed validations,
+/// and forgets one every twelve minutes.
 const ORDERS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(60))
     .with_factor(3.0)
     .with_max_delay(Duration::from_secs(24 * 60 * 60))
     .without_max_times();
 
-/// The waits between attempts to store a chain: a second, doubled with each failure up to a minute.
+/// The waits between attempts to store a chain.
 const STORES: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(60))
     .without_max_times();
 
-/// The proxy's account, once it is open.
 static ACCOUNT: OnceCell<Account> = OnceCell::const_new();
 
-/// The certificates that the proxy orders and stores.
 #[derive(Default)]
 pub(crate) struct Orders {
     /// The orders in progress, and the storing of each issued chain.
@@ -64,36 +59,30 @@ pub(crate) struct Orders {
     waiting: BTreeMap<Hostname, Waiting>,
 }
 
-/// How an order, or the storing of a chain, ended.
 enum Ended {
     /// The name resolves to no address yet, and was not ordered.
     Unresolved,
-    /// The CA issued the chain.
     Issued(Chain),
-    /// The order failed.
     Failed(Unordered),
     /// The database has the chain, at this position.
     Stored(Position),
 }
 
-/// An issued chain.
 struct Issued {
     chain: Chain,
     /// Its position in the database, once it is stored.
     stored: Option<Position>,
 }
 
-/// A name that is not ordered yet.
 struct Waiting {
-    /// The waits of [`ORDERS`] after its further failures.
+    /// The waits after its further failures.
     waits: ExponentialBackoff,
-    /// When it is ordered again.
     until: SystemTime,
 }
 
 impl Orders {
-    /// Returns the chain of each name: the one issued last, of the topic folded to `table` and of
-    /// what it lacks yet.
+    /// Returns the chain of each name that was issued last, of the topic folded to `table` and of what it
+    /// lacks yet.
     pub(crate) fn chains(&mut self, table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
         let lacks =
             |stored: Option<Position>| stored.is_none_or(|stored| table.position() < stored);
@@ -104,8 +93,8 @@ impl Orders {
         chains
     }
 
-    /// Orders the certificate of each of `names` that is due, of those whose chains are `chains`,
-    /// and returns how long to wait before it looks again.
+    /// Orders the certificate of each of `names` that is due, and returns how long to wait before it looks
+    /// again.
     pub(crate) async fn order(
         &mut self,
         names: BTreeSet<&Hostname>,
@@ -139,9 +128,8 @@ impl Orders {
         look
     }
 
-    /// Returns when `name`, whose chain is renewed at `renewal`, is next ordered: not before the
-    /// wait after its last failed order ends, and not at all, `None`, while its order is in progress
-    /// or the topic lacks the chain that was issued last.
+    /// Returns when `name`, whose chain is renewed at `renewal`, is next ordered, or `None` while its order
+    /// is in progress or the topic lacks the chain that was issued last.
     fn due(&self, name: &Hostname, renewal: SystemTime) -> Option<SystemTime> {
         if self.ordered.contains(name) || self.issued.contains_key(name) {
             return None;
@@ -150,8 +138,7 @@ impl Orders {
         Some(renewal.max(waiting.map_or(UNIX_EPOCH, |waiting| waiting.until)))
     }
 
-    /// Returns once an order, or the storing of a chain, has ended. Cancel safe: what is in progress
-    /// goes on with the next call.
+    /// Returns once an order, or the storing of a chain, has ended. Cancel safe.
     pub(crate) async fn ended(&mut self) {
         match self.running.next().await {
             Some((name, ended)) => self.record(name, ended, SystemTime::now()),
@@ -159,9 +146,9 @@ impl Orders {
         }
     }
 
-    /// Records that an order of `name`, or the storing of its chain, ended as `ended` at `now`, and
-    /// begins to store a chain that was issued. A chain that is due as it is issued counts as a
-    /// failure, so that the name is not ordered again at once.
+    /// Records that an order of `name`, or the storing of its chain, ended, and begins to store a chain
+    /// that was issued. A chain that is due as it is issued counts as a failure, so that the name is not
+    /// ordered again at once.
     fn record(&mut self, name: Hostname, ended: Ended, now: SystemTime) {
         self.ordered.remove(&name);
         match ended {
@@ -202,7 +189,7 @@ impl Orders {
         })
     }
 
-    /// Has `name` wait after an order that failed at `now`, and returns for how long.
+    /// Has `name` wait after an order that failed, and returns for how long.
     fn fail(&mut self, name: &Hostname, now: SystemTime) -> Duration {
         let waiting = self.waiting(name, now);
         let wait = (waiting.waits.next()).expect("the waits after failed orders never end");
@@ -225,7 +212,7 @@ async fn order(name: Hostname, key: Key) -> (Hostname, Ended) {
     (name, ended)
 }
 
-/// Stores `certificate` on its topic, again after each of [`STORES`] until the database has it.
+/// Stores `certificate` on its topic, again until the database has it.
 async fn store(certificate: Certificate) -> (Hostname, Ended) {
     let topic = Topic::<Certificate>::new();
     let stored = (|| topic.set(&certificate))
@@ -239,7 +226,6 @@ async fn store(certificate: Certificate) -> (Hostname, Ended) {
     (certificate.name, Ended::Stored(stored))
 }
 
-/// Returns the proxy's account at the CA.
 async fn account() -> Result<Account, Unordered> {
     let directory = locket::setting::<String>(acme::DIRECTORY)
         .map_err(|error| Unordered::Setting(acme::DIRECTORY, error))?;
@@ -249,29 +235,21 @@ async fn account() -> Result<Account, Unordered> {
     Ok(acme::account(&directory, &pem).await?)
 }
 
-/// Returns whether `name` resolves to an address, as a CA resolves it before it validates the
-/// challenge of its order.
 async fn resolves(name: &Hostname) -> bool {
     let resolved = resolve_addresses(name.as_str().to_owned()).await;
     resolved.is_ok_and(|addresses| !addresses.is_empty())
 }
 
-/// Why the proxy ordered no certificate.
 #[derive(Debug, thiserror::Error)]
 enum Unordered {
-    /// A setting of the proxy's account is missing.
     #[error("failed to read the setting `{0}`")]
     Setting(&'static str, #[source] locket::Error),
-    /// An item of the proxy's account does not open.
     #[error("failed to open the item `{0}`")]
     Item(&'static str, #[source] Error),
-    /// An item of the proxy's account is not sealed to this host.
     #[error("the item `{0}` is not sealed to this host")]
     Unsealed(&'static str),
-    /// The order failed.
     #[error(transparent)]
     Acme(#[from] acme::Error),
-    /// The CA issued a chain whose first certificate does not parse.
     #[error("the issued chain does not parse")]
     Unparsed,
 }
@@ -319,30 +297,18 @@ mod tests {
     fn a_name_waits_a_minute_after_a_failed_order_and_three_times_as_long_after_each_further_one() {
         let mut orders = Orders::default();
         let mut now = UNIX_EPOCH;
-        let failures = (0..9).map(|_| {
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            // One that does not resolve is looked at again soon, and has not failed.
+            orders.record(NAME, Ended::Unresolved, now);
+            assert_eq!(orders.due(&NAME, UNIX_EPOCH), Some(now + UNRESOLVED));
             orders.record(NAME, Ended::Failed(Unordered::Unparsed), now);
             let due = orders.due(&NAME, UNIX_EPOCH).expect("it is ordered again");
-            let wait = due.duration_since(now).expect("a wait");
+            waits.push(due.duration_since(now).expect("a wait").as_secs() / 60);
             now = due;
-            wait.as_secs() / 60
-        });
-        let day = 24 * 60;
-        assert_eq!(
-            failures.collect::<Vec<_>>(),
-            [1, 3, 9, 27, 81, 243, 729, day, day]
-        );
-    }
-
-    #[test]
-    fn a_name_that_does_not_resolve_is_looked_at_again_and_counts_no_failure() {
-        let mut orders = Orders::default();
-        for _ in 0..3 {
-            orders.record(NAME, Ended::Unresolved, UNIX_EPOCH);
-            let due = orders.due(&NAME, UNIX_EPOCH);
-            assert_eq!(due, Some(UNIX_EPOCH + UNRESOLVED));
         }
-        let failed = orders.fail(&NAME, UNIX_EPOCH);
-        assert_eq!(failed, Duration::from_secs(60));
+        let day = 24 * 60;
+        assert_eq!(waits, [1, 3, 9, 27, 81, 243, 729, day, day]);
     }
 
     #[test]
