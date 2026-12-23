@@ -11,7 +11,7 @@ in
         options = {
           location = mkOption {
             type = types.str;
-            example = "australia-southeast1";
+            example = "us-central1";
             description = "The buckets' location, a region or multi-region.";
           };
 

@@ -675,15 +675,15 @@ mod tests {
     #[test]
     fn the_file_names_the_hosts_of_the_database_and_the_proxy() {
         let declaration = Fixture::new().declaration();
-        assert_eq!(declaration.database, EXETER);
-        assert_eq!(declaration.proxy, Some(EXETER));
+        assert_eq!(declaration.database, INTEL);
+        assert_eq!(declaration.proxy, Some(INTEL));
         assert_eq!(declaration.builder.host, ARM);
     }
 
     #[test]
     fn a_host_of_another_platform_than_the_builders_builds_its_own_system() {
         let declaration = Fixture::new().declaration();
-        let own = [ARM, EXETER, MAC].map(|host| declaration.builds_own(&host));
+        let own = [ARM, INTEL, MAC].map(|host| declaration.builds_own(&host));
         assert_eq!(own, [false, true, true]);
     }
 
@@ -831,7 +831,7 @@ mod tests {
     /// Adds to `fixture` the app `name`, which exports `interface`.
     fn exporting(fixture: &mut Fixture, name: Name, interface: &Interface) {
         let app = App {
-            host: EXETER,
+            host: INTEL,
             hostnames: Vec::new(),
         };
         fixture.locket().apps.insert(name.clone(), app);
@@ -887,14 +887,14 @@ mod tests {
     fn a_served_hostname_has_no_address_record_of_its_own() {
         let mut fixture = Fixture::new();
         let mail = fixture
-            .evaluation(&EXETER)
+            .evaluation(&INTEL)
             .hostnames
             .get_mut("mail.example.org");
         let address = Record {
             kind: Kind::A,
             value: "203.0.113.7".to_owned(),
         };
-        mail.expect("exeter's hostname").push(address);
+        mail.expect("intel's hostname").push(address);
         let mail = Hostname::from_static("mail.example.org");
         assert_matches!(fixture.declare(), Err(Error::Addressed(name)) if name == mail);
     }
@@ -927,7 +927,7 @@ mod tests {
         nixos
             .component
             .settings
-            .insert("host".to_owned(), "exeter".to_owned());
+            .insert("host".to_owned(), "intel".to_owned());
         assert_matches!(
             fixture.declare(),
             Err(Error::Settled { component, setting }) if component == NIXOS && setting == "host"
@@ -952,7 +952,7 @@ mod tests {
     #[test]
     fn a_machines_account_needs_no_other_line() {
         let mut fixture = Fixture::new();
-        fixture.evaluation(&EXETER).buckets.clear();
+        fixture.evaluation(&INTEL).buckets.clear();
         fixture.locket().accounts.remove(&GOOGLE_CLOUD);
         fixture.host(&ARM).machine = Some(cloud());
         let declaration = fixture.declaration();
@@ -966,16 +966,16 @@ mod tests {
     fn a_relay_that_the_proxy_does_not_serve_is_refused() {
         let mut fixture = Fixture::new();
         let relay = Hostname::from_static(RELAY);
-        fixture.evaluation(&EXETER).serve.remove(&relay);
+        fixture.evaluation(&INTEL).serve.remove(&relay);
         assert_matches!(fixture.declare(), Err(Error::Unrelayed(name)) if name == relay);
     }
 
     #[test]
     fn the_kernel_and_unsafe_run_on_every_host_and_the_database_on_the_one_the_file_names() {
         let components = Fixture::new().declaration().components;
-        assert_eq!(components[&native::DATABASE].hosts, [EXETER]);
+        assert_eq!(components[&native::DATABASE].hosts, [INTEL]);
         for name in [native::KERNEL, native::UNSAFE] {
-            assert_eq!(components[&name].hosts, [ARM, EXETER, MAC], "`{name}`");
+            assert_eq!(components[&name].hosts, [ARM, INTEL, MAC], "`{name}`");
         }
     }
 
@@ -988,11 +988,11 @@ mod tests {
         let expected = BTreeMap::from([
             (BUILDER, vec![ARM]),
             (CLOUDFLARE, vec![ARM]),
-            (PROXY, vec![ARM, EXETER, MAC]),
+            (PROXY, vec![ARM, INTEL, MAC]),
             (GOOGLE_CLOUD, vec![ARM]),
             (HYPERVISOR, vec![MAC]),
             (NIX_DARWIN, vec![MAC]),
-            (NIXOS, vec![ARM, EXETER]),
+            (NIXOS, vec![ARM, INTEL]),
         ]);
         assert_eq!(placed, expected);
     }
@@ -1026,14 +1026,14 @@ mod tests {
         let backup = declaration::Bucket {
             provider: GOOGLE_CLOUD,
             place: "acme".to_owned(),
-            name: "acme-fixture-exeter-backup".to_owned(),
+            name: "acme-fixture-intel-backup".to_owned(),
             writer: declaration::Writer {
                 issuer: "https://relay.example.org".to_owned(),
-                subject: "component:nixos@exeter".to_owned(),
+                subject: "component:nixos@intel".to_owned(),
             },
         };
         let buckets = BTreeMap::from([("backup".to_owned(), backup)]);
-        assert_eq!(hosts[&EXETER].buckets, buckets);
+        assert_eq!(hosts[&INTEL].buckets, buckets);
         assert_eq!(hosts[&ARM].buckets, BTreeMap::new());
     }
 
@@ -1059,7 +1059,7 @@ mod tests {
         let fixture = Fixture::new();
         let declaration = fixture.declaration();
         let file = |path: &str, value: &str| (path.to_owned(), value.as_bytes().to_vec());
-        let password = fixture.seed(&EXETER).password("backup-password");
+        let password = fixture.seed(&INTEL).password("backup-password");
         let expected = [
             file("alice/token", "users/alice/secrets/token.secret"),
             file(
@@ -1072,7 +1072,7 @@ mod tests {
                 "modules/mail/server/secrets/resend-key.secret",
             ),
         ];
-        let sealed = opened(&fixture, &declaration, &NIXOS, &EXETER);
+        let sealed = opened(&fixture, &declaration, &NIXOS, &INTEL);
         assert_eq!(sealed, expected.into());
         let mac = opened(&fixture, &declaration, &NIX_DARWIN, &MAC);
         assert_eq!(mac.keys().collect::<Vec<_>>(), ["alice/token", "sync-key"]);
@@ -1084,7 +1084,7 @@ mod tests {
         let declaration = fixture.declaration();
         let holders = |name: &str| {
             let item = certificate_key(&name.parse().expect("a hostname"));
-            let keys = [ARM, EXETER, MAC].into_iter().filter_map(|host| {
+            let keys = [ARM, INTEL, MAC].into_iter().filter_map(|host| {
                 let key = opened(&fixture, &declaration, &PROXY, &host).remove(&item)?;
                 Some((host, key))
             });
@@ -1097,12 +1097,12 @@ mod tests {
         let site = key("certificate site.example.org");
         assert_eq!(
             holders("site.example.org"),
-            [(ARM, site.clone()), (EXETER, site)]
+            [(ARM, site.clone()), (INTEL, site)]
         );
         let mail = key("certificate mail.example.org");
-        assert_eq!(holders("mail.example.org"), [(EXETER, mail)]);
+        assert_eq!(holders("mail.example.org"), [(INTEL, mail)]);
         let account = &declaration.components[&PROXY].sealed[ACCOUNT_KEY].0;
-        assert_eq!(account.keys().collect::<Vec<_>>(), [&EXETER]);
+        assert_eq!(account.keys().collect::<Vec<_>>(), [&INTEL]);
     }
 
     #[test]
@@ -1121,7 +1121,7 @@ mod tests {
         };
         assert_eq!(next, same);
         let mut without = running.clone();
-        without.hosts.remove(&EXETER);
+        without.hosts.remove(&INTEL);
         assert_matches!(keyless(&fixture, &without), Err(Error::Keyless(_)));
         let mut without = running;
         without.components.remove(&HYPERVISOR);
@@ -1132,7 +1132,7 @@ mod tests {
     fn a_bucket_writer_needs_the_lockets_relay_to_issue_its_tokens() {
         let mut fixture = Fixture::new();
         fixture.locket().relay = None;
-        assert_matches!(fixture.declare(), Err(Error::Unissued(host)) if host == EXETER);
+        assert_matches!(fixture.declare(), Err(Error::Unissued(host)) if host == INTEL);
     }
 
     #[test]
@@ -1199,7 +1199,7 @@ mod tests {
 
     #[test]
     fn a_guest_of_a_host_that_makes_none_is_refused() {
-        for named in [EXETER, Name::from_static("studio")] {
+        for named in [INTEL, Name::from_static("studio")] {
             let mut fixture = Fixture::new();
             fixture.host(&ARM).machine = Some(guest(named.clone()));
             assert_matches!(
@@ -1222,7 +1222,7 @@ mod tests {
     #[test]
     fn only_the_proxy_admits_ports_from_the_internet() {
         let mut fixture = Fixture::new();
-        for host in [ARM, EXETER] {
+        for host in [ARM, INTEL] {
             fixture.host(&host).machine = Some(cloud());
         }
         let images = &mut fixture.printed.images;
@@ -1239,18 +1239,18 @@ mod tests {
             tcp: BTreeSet::from([25, 80, 443, 8443]),
             udp: BTreeSet::from([23566]),
         };
-        assert_eq!((ports(&ARM), ports(&EXETER)), (Ports::default(), proxy));
+        assert_eq!((ports(&ARM), ports(&INTEL)), (Ports::default(), proxy));
     }
 
     #[test]
     fn the_proxy_runs_on_every_host() {
         let proxy = &Fixture::new().declaration().components[&PROXY];
-        assert_eq!(proxy.hosts, [ARM, EXETER, MAC]);
+        assert_eq!(proxy.hosts, [ARM, INTEL, MAC]);
     }
 
     /// Returns the name of any host of the fixture, or of a host it lacks.
     fn any_host_name() -> impl Strategy<Value = Name> {
-        select(vec![ARM, EXETER, MAC, Name::from_static("studio")])
+        select(vec![ARM, INTEL, MAC, Name::from_static("studio")])
     }
 
     /// Returns any machine: none, or one that a vendor makes in any account or on any host.
@@ -1309,7 +1309,7 @@ mod tests {
             vendors in btree_set(select(vec![GOOGLE_CLOUD, CLOUDFLARE]), 0..=2),
         ) {
             let mut fixture = Fixture::new();
-            for (name, shape) in [ARM, EXETER, MAC].into_iter().zip(shapes) {
+            for (name, shape) in [ARM, INTEL, MAC].into_iter().zip(shapes) {
                 let host = fixture.host(&name);
                 host.platform = shape.platform;
                 host.machine = shape.machine;

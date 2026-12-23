@@ -192,7 +192,7 @@ mod tests {
 
     use super::*;
 
-    /// Returns `hosts.dev.machine.hypervisor` with `memory` and `disk`.
+    /// Returns `hosts.guest.machine.hypervisor` with `memory` and `disk`.
     fn wanted(memory: &str, disk: &str) -> BTreeMap<Name, Wanted> {
         let settings = format!(r#"{{"memory":"{memory}","disk":"{disk}"}}"#);
         let wanted = Wanted {
@@ -202,13 +202,13 @@ mod tests {
                 digest: Digest([7; 32]),
             },
         };
-        [("dev".parse().expect("a name"), wanted)].into()
+        [("guest".parse().expect("a name"), wanted)].into()
     }
 
-    /// Returns the guest `dev`, with a 12 GiB memory and a 100 GiB disk, as the hypervisor lists it.
+    /// Returns `guest`, with a 12 GiB memory and a 100 GiB disk, as the hypervisor lists it.
     fn listed(running: bool, changed: bool) -> Things<Guest> {
         let list = format!(
-            r#"{{"directory":"/Users/a/.hypervisor","guests":[{{"name":"dev","running":{running},
+            r#"{{"directory":"/Users/a/.hypervisor","guests":[{{"name":"guest","running":{running},
                 "changed":{changed},"memory":"12GiB","disk_size":"100GiB",
                 "sound":{{"output":true,"input":true}}}}]}}"#
         );
@@ -218,7 +218,7 @@ mod tests {
     /// Returns what the one change of `changes` makes of the guest, and its steps.
     fn change(changes: Vec<Change<Step>>) -> (Option<String>, Result<Vec<Step>, String>) {
         let [change] = <[_; 1]>::try_from(changes).expect("one change");
-        assert_eq!(change.thing, "machine dev");
+        assert_eq!(change.thing, "machine guest");
         (change.to.map(|to| to.to_string()), change.steps)
     }
 
@@ -234,8 +234,8 @@ mod tests {
     fn a_missing_guest_is_made_and_started() {
         let wanted = wanted("12GiB", "100GiB");
         let (_, steps) = change(plan(&wanted, &Things::new()));
-        let Wanted { settings, image } = wanted[&Name::from_static("dev")].clone();
-        let name = "dev".to_owned();
+        let Wanted { settings, image } = wanted[&Name::from_static("guest")].clone();
+        let name = "guest".to_owned();
         let expected = [
             Step::Create(name.clone(), image),
             Step::Configure(name.clone(), settings),
@@ -271,13 +271,13 @@ mod tests {
         assert_eq!(changes[0].loses.as_deref(), Some(CONTENTS));
         assert_eq!(
             change(changes),
-            (None, Ok(vec![Step::Delete("dev".to_owned())]))
+            (None, Ok(vec![Step::Delete("guest".to_owned())]))
         );
     }
 
     #[test]
     fn a_file_keeps_what_the_declaration_does_not_say() {
-        let settings = wanted("12GiB", "1024 GiB")[&Name::from_static("dev")].settings;
+        let settings = wanted("12GiB", "1024 GiB")[&Name::from_static("guest")].settings;
         let new = "memory = \"12GiB\"\ndisk_size = \"1TiB\"\n";
         assert_eq!(settings.write("").expect("TOML"), new);
         let file = "# mine\nhome = true\nmemory = \"4GiB\"\n\n[sound]\ninput = false\n";

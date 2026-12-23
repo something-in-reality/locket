@@ -14,7 +14,7 @@ in
 
     zone = mkOption {
       type = types.str;
-      example = "australia-southeast1-b";
+      example = "us-central1-a";
       description = "The instance's zone.";
     };
 

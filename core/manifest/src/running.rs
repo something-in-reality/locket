@@ -64,7 +64,7 @@ mod tests {
         locket.database = Some(ARM);
         assert_matches!(
             locket.continues(Some(&running)),
-            Err(Error::Moved { from, to }) if from == EXETER && to == ARM
+            Err(Error::Moved { from, to }) if from == INTEL && to == ARM
         );
     }
 
@@ -73,7 +73,7 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.host(&ARM).machine = Some(guest(MAC));
         let running = fixture.declaration();
-        for other in [None, Some(cloud()), Some(guest(EXETER))] {
+        for other in [None, Some(cloud()), Some(guest(INTEL))] {
             fixture.host(&ARM).machine = other;
             assert_matches!(
                 fixture.locket().continues(Some(&running)),

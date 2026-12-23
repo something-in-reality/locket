@@ -40,7 +40,7 @@
     platform = "aarch64-linux";
     machine.google-cloud = {
       account = "acme";
-      zone = "australia-southeast1-b";
+      zone = "us-central1-a";
       machine-type = "c4a-standard-1";
       disk = "50GiB";
     };

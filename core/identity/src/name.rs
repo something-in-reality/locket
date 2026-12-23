@@ -27,8 +27,8 @@ const EXPECTED: &str = "a DNS label of lowercase letters, digits and `-`, beginn
 /// ```
 /// use identity::Name;
 ///
-/// let name: Name = "dev-3".parse()?;
-/// assert_eq!(name.to_string(), "dev-3");
+/// let name: Name = "server".parse()?;
+/// assert_eq!(name.to_string(), "server");
 /// assert!("012".parse::<Name>().is_ok());
 /// assert!("Dev_3".parse::<Name>().is_err());
 /// # Ok::<(), identity::Error>(())
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn a_name_is_a_dns_label() {
         let (longest, long) = ("a".repeat(MAX_LEN), "a".repeat(MAX_LEN + 1));
-        for label in ["dev-3", "012", "a", "x-1-y", longest.as_str()] {
+        for label in ["server-3", "012", "a", "x-1-y", longest.as_str()] {
             assert_eq!(label.parse::<Name>().expect("a DNS label").as_str(), label);
         }
         for refused in [

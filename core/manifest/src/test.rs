@@ -11,7 +11,7 @@ use crate::{App, Host, Locket, Machine};
 
 /// Returns the canonical locket: `laptop`, a Mac, which builds its own system; `guest`, a Linux
 /// machine, the builder; and `cloud`, a machine the stand-in Google Cloud creates in the
-/// project `acme`, which creates buckets in `australia-southeast1`: the host of the database and
+/// project `acme`, which creates buckets in `us-central1`: the host of the database and
 /// the proxy. The app `site` runs on `cloud` at `example.org`, the stand-in Cloudflare's zone.
 ///
 /// # Panics
@@ -21,7 +21,7 @@ use crate::{App, Host, Locket, Machine};
 pub fn locket() -> Locket {
     let mut cloud = host(Platform::Aarch64Linux);
     cloud.machine = Some(machine(json!({ "google-cloud": {
-        "account": "acme", "zone": "australia-southeast1-b", "machine-type": "c4a-standard-1",
+        "account": "acme", "zone": "us-central1-a", "machine-type": "c4a-standard-1",
     }})));
     Locket {
         name: LOCKET,
@@ -37,7 +37,7 @@ pub fn locket() -> Locket {
         apps: BTreeMap::from([(SITE, app(CLOUD, [HOSTNAME]))]),
         accounts: serde_json::from_value(json!({
             "cloudflare": { "example.org": {} },
-            "google-cloud": { "acme": { "buckets": { "location": "australia-southeast1" } } },
+            "google-cloud": { "acme": { "buckets": { "location": "us-central1" } } },
         }))
         .expect("each vendor's accounts"),
     }

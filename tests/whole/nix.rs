@@ -167,7 +167,7 @@ fn locket(files: &Files) -> Value {
         let machine = match name.as_str() {
             CLOUD => json!({ "google-cloud": {
                 "account": "acme",
-                "zone": "australia-southeast1-b",
+                "zone": "us-central1-a",
                 "machine-type": "c4a-standard-1",
             } }),
             SPARE => json!({ "hypervisor": {
@@ -187,7 +187,7 @@ fn locket(files: &Files) -> Value {
         let app = json!({ "host": app.host, "hostnames": [App::hostname(name)] });
         (name.clone(), app)
     });
-    let buckets = json!({ "location": "australia-southeast1", "storage-class": null });
+    let buckets = json!({ "location": "us-central1", "storage-class": null });
     let buckets = files.backups.then_some(buckets);
     json!({
         "name": NAME,

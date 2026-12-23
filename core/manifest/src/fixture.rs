@@ -33,7 +33,7 @@ pub(crate) const FIXTURE: Name = Name::from_static("fixture");
 pub(crate) const RELAY: &str = "relay.example.org";
 
 /// The fixture's host for the database and the proxy.
-pub(crate) const EXETER: Name = Name::from_static("exeter");
+pub(crate) const INTEL: Name = Name::from_static("intel");
 
 /// The fixture's builder.
 pub(crate) const ARM: Name = Name::from_static("arm");
@@ -41,7 +41,7 @@ pub(crate) const ARM: Name = Name::from_static("arm");
 /// The fixture's Mac.
 pub(crate) const MAC: Name = Name::from_static("mac");
 
-/// The app that [`Fixture::new`] places on exeter, as the canonical locket places `site`.
+/// The app that [`Fixture::new`] places on intel, as the canonical locket places `site`.
 pub(crate) const SITE: Name = Name::from_static("site");
 
 /// The hostname [`SITE`] serves.
@@ -68,7 +68,7 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     /// Returns the fixture as nix prints it, with [`SEALED`], the relay [`RELAY`] served on
-    /// exeter, its proxy, as `relay.nix` serves it, the app [`SITE`] on exeter, and locket's own
+    /// intel, its proxy, as `relay.nix` serves it, the app [`SITE`] on intel, and locket's own
     /// release.
     pub(crate) fn new() -> Fixture {
         let mut printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
@@ -78,12 +78,12 @@ impl Fixture {
         let mut files = Files::new(printed.locket.clone(), sealed).expect("its files");
         files.locket.relay = Some(Hostname::from_static(RELAY));
         let relaying = schema::test::RELAYING;
-        let exeter = printed.hosts.get_mut(&EXETER);
-        let exeter = exeter.expect("an evaluated host");
+        let intel = printed.hosts.get_mut(&INTEL);
+        let intel = intel.expect("an evaluated host");
         let served = BTreeMap::from([(443, relaying)]);
-        exeter.serve.insert(Hostname::from_static(RELAY), served);
+        intel.serve.insert(Hostname::from_static(RELAY), served);
         let app = App {
-            host: EXETER,
+            host: INTEL,
             hostnames: vec![HOSTNAME],
         };
         files.locket.apps.insert(SITE, app);

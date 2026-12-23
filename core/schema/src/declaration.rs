@@ -738,7 +738,7 @@ impl Item {
     /// use schema::declaration::Item;
     /// use schema::identity::{Root, Seed};
     ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
     /// let nixos = "nixos".parse()?;
     /// let sealed = Item::seal(&host, &nixos, "token", b"re_123");
     /// assert_eq!(*Item::open(&host, &nixos, "token", &sealed)?, b"re_123");

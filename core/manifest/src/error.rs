@@ -37,7 +37,7 @@ pub enum Error {
     Value {
         /// The file.
         file: String,
-        /// The key, such as `hosts.exeter.platform`, or the file's name for the top level.
+        /// The key, such as `hosts.cloud.platform`, or the file's name for the top level.
         key: String,
         /// What the grammar expects, and the key's value.
         message: String,

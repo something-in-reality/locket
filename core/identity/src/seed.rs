@@ -41,7 +41,7 @@ use crate::sealed::Sealed;
 /// use identity::{Root, Seed};
 ///
 /// let root = Seed::<Root>::generate();
-/// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
+/// let host = root.child(&"home".parse()?).child(&"server".parse()?);
 /// assert_eq!(format!("{host:?}"), "Seed<Host> { .. }");
 /// # Ok::<(), identity::Error>(())
 /// ```
@@ -108,7 +108,7 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{EndpointId, Root, Seed};
     ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
     /// assert_eq!(host.endpoint_key().public(), EndpointId::from(host.id()));
     /// # Ok::<(), identity::Error>(())
     /// ```
@@ -133,9 +133,9 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let three = locket.child(&"dev-3".parse()?).id();
-    /// let four = locket.child(&"dev-4".parse()?).id();
+    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
+    /// let three = locket.child(&"server".parse()?).id();
+    /// let four = locket.child(&"laptop".parse()?).id();
     /// assert_ne!(three, four);
     /// # Ok::<(), identity::Error>(())
     /// ```
@@ -157,7 +157,7 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
     /// let nixos = host.component(&"nixos".parse()?);
     /// assert_ne!(nixos.p256_key().verifying_key(), host.p256_key().verifying_key());
     /// # Ok::<(), identity::Error>(())
@@ -181,7 +181,7 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
     /// let proxy = host.component(&"proxy".parse()?);
     /// let public = |key: p256::ecdsa::SigningKey| *key.verifying_key();
     /// let one = public(proxy.named_p256_key("example.org"));
@@ -206,7 +206,7 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
     /// let builder = host.component(&"builder".parse()?);
     /// assert_eq!(*builder.named_ed25519_key("builds"), *builder.named_ed25519_key("builds"));
     /// assert_ne!(*builder.named_ed25519_key("builds"), *builder.named_ed25519_key("another"));
@@ -235,12 +235,12 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let host = locket.child(&"dev-3".parse()?);
+    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
+    /// let host = locket.child(&"server".parse()?);
     /// let password = host.password("rustic-password");
     /// assert_eq!(password.len(), 64);
-    /// assert_eq!(*password, *locket.child(&"dev-3".parse()?).password("rustic-password"));
-    /// assert_ne!(*password, *locket.child(&"dev-4".parse()?).password("rustic-password"));
+    /// assert_eq!(*password, *locket.child(&"server".parse()?).password("rustic-password"));
+    /// assert_ne!(*password, *locket.child(&"laptop".parse()?).password("rustic-password"));
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -264,7 +264,7 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Kind, Root, Seed};
     ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
     /// let site = host.component(&"site".parse()?);
     /// let scalar = site.derive("session", Kind::P256);
     /// let key = p256::ecdsa::SigningKey::from_slice(&scalar).expect("a scalar");
@@ -300,11 +300,11 @@ impl<L: Level> Seed<L> {
     /// use identity::{Root, Seed};
     ///
     /// let root = Seed::<Root>::generate();
-    /// let aad: &[&[u8]] = &[b"users/dyl/.netrc.secret", b"/home/dyl/.netrc"];
+    /// let aad: &[&[u8]] = &[b"users/alice/.netrc.secret", b"/home/alice/.netrc"];
     /// let sealed = root.seal(aad, b"hunter2");
     /// assert_eq!(sealed, root.seal(aad, b"hunter2"));
     /// assert_eq!(*root.open(aad, &sealed)?, b"hunter2");
-    /// assert!(root.open(&[b"users/dyl/.netrc.secret"], &sealed).is_err());
+    /// assert!(root.open(&[b"users/alice/.netrc.secret"], &sealed).is_err());
     /// # Ok::<(), identity::Error>(())
     /// ```
     ///
@@ -325,12 +325,12 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let sealed = locket.child(&"dev-3".parse()?).seal(&[b"token"], b"hunter2");
+    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
+    /// let sealed = locket.child(&"server".parse()?).seal(&[b"token"], b"hunter2");
     ///
-    /// let host = locket.child(&"dev-3".parse()?);
+    /// let host = locket.child(&"server".parse()?);
     /// assert_eq!(*host.open(&[b"token"], &sealed)?, b"hunter2");
-    /// assert!(locket.child(&"dev-4".parse()?).open(&[b"token"], &sealed).is_err());
+    /// assert!(locket.child(&"laptop".parse()?).open(&[b"token"], &sealed).is_err());
     /// # Ok::<(), identity::Error>(())
     /// ```
     ///
@@ -360,9 +360,9 @@ impl<L: Parent> Seed<L> {
     /// use identity::{Locket, Root, Seed};
     ///
     /// let root = Seed::<Root>::generate();
-    /// let dev: Seed<Locket> = root.child(&"dev".parse()?);
-    /// assert_eq!(dev.id(), root.child(&"dev".parse()?).id());
-    /// assert_ne!(dev.id(), root.child(&"prod".parse()?).id());
+    /// let home: Seed<Locket> = root.child(&"home".parse()?);
+    /// assert_eq!(home.id(), root.child(&"home".parse()?).id());
+    /// assert_ne!(home.id(), root.child(&"prod".parse()?).id());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -427,7 +427,7 @@ impl Seed<Host> {
     /// ```
     /// use identity::{Root, Seed, Component};
     ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
     /// let runner: Seed<Component> = host.component(&"runner".parse()?);
     /// assert_eq!(runner.id(), host.component(&"runner".parse()?).id());
     /// assert_ne!(runner.id(), host.component(&"gateway".parse()?).id());
@@ -775,19 +775,19 @@ mod tests {
     // re-key a host.
     #[test]
     fn each_level_derives_its_known_id() {
-        let locket = fixture::known_root().child(&name("dev"));
-        let host = locket.child(&name("dev-3"));
+        let locket = fixture::known_root().child(&name("home"));
+        let host = locket.child(&name("server"));
         assert_eq!(
             locket.id().to_string(),
-            "aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d"
+            "a33ceb4a8b6661f792dd3cd0c207e9b3dcf32a53426b043b7dfff37c5e3a32b9"
         );
         assert_eq!(
             host.id().to_string(),
-            "6f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1"
+            "63f69c3c1b369c1ce170120581afb57b17c6a9f897174591464c04e20d379881"
         );
         assert_eq!(
             host.component(&name("runner")).id().to_string(),
-            "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
+            "959a8a3483ae269b6bf0b711d47f76b32ad4bfe02ec3c8fae2b33533e5176e23"
         );
     }
 
@@ -822,17 +822,17 @@ mod tests {
     #[test]
     fn a_named_key_derives_its_known_public_half() {
         let host = fixture::known_root()
-            .child(&name("dev"))
-            .child(&name("dev-3"));
+            .child(&name("home"))
+            .child(&name("server"));
         let proxy = host.component(&name("proxy"));
         let named = (
-            "zBhHGhT4JO0Yi5_zqUfKmQR7j3ZKfkkGPkuFswuqFLI".to_owned(),
-            "6HvFQZaJH1e5gScNZvl0z9j76nc7ZOlJhnStZUzoB5M".to_owned(),
+            "XwGDlrwPLJrA2Dl-9egc9oDjwltaPeEvxS-Y3HRmZzM".to_owned(),
+            "fG-iy-hureiSAqGcS3Ycbh4m05teMK6-1-ESLuWXDPY".to_owned(),
         );
         assert_eq!(coordinates(&proxy.named_p256_key("example.org")), named);
         let token = (
-            "OLSx9VBGl4VgmJbJn4PmNC2sonwybYmScQdIOp-Q-II".to_owned(),
-            "-J9z2_n0avCbppsfdtohuxui3_TYK6K487g-v4rl-E0".to_owned(),
+            "oqGqIo98oV0VQRIcQmYVLPmr3VYHzGTM41x_v_lQlps".to_owned(),
+            "sQZg1s-31AyuRhmX6dcj-YRtnucKXwIqy4Z47viYuAw".to_owned(),
         );
         assert_eq!(coordinates(&proxy.p256_key()), token);
     }
@@ -843,11 +843,11 @@ mod tests {
     #[test]
     fn a_hosts_password_derives_its_known_text() {
         let host = fixture::known_root()
-            .child(&name("dev"))
-            .child(&name("dev-3"));
+            .child(&name("home"))
+            .child(&name("server"));
         assert_eq!(
             *host.password("rustic-password"),
-            "d834e20c0409147aa93e3334a2e2a7305a8b654f2f3f7c20f6e05aea5e5c8993"
+            "6ed364f7807f2111582c70962162d3e5c42fae04ba8f40d52d53f2c425d84075"
         );
     }
 

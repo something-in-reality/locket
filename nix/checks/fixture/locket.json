@@ -28,7 +28,7 @@
         "path": "/nix/store/06s0li1kzfza8gsvnxl8dzzlp9q64d3w-system-arm"
       }
     },
-    "exeter": {
+    "intel": {
       "buckets": {
         "backup": {
           "account": "acme",
@@ -100,8 +100,8 @@
         }
       },
       "system": {
-        "derivation": "/nix/store/0ds94fqary02nccndh7wf4h7nb50afws-system-exeter.drv",
-        "path": "/nix/store/0nyysf41yn7mk30f0hfd6kqm0r5ag6k4-system-exeter"
+        "derivation": "/nix/store/1bgn8n9zbkq87lizinrxdaz5sf0md51z-system-intel.drv",
+        "path": "/nix/store/0dmvbcc1cydva805hp5s7xq5m191sd8y-system-intel"
       }
     },
     "mac": {
@@ -151,8 +151,8 @@
     },
     "apps": {},
     "builder": "arm",
-    "database": "exeter",
-    "proxy": "exeter",
+    "database": "intel",
+    "proxy": "intel",
     "hosts": {
       "arm": {
         "modules": [
@@ -162,7 +162,7 @@
         "platform": "aarch64-linux",
         "users": []
       },
-      "exeter": {
+      "intel": {
         "modules": [
           "base/host",
           "mail"

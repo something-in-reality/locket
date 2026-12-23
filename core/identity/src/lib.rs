@@ -46,11 +46,11 @@
 //! use identity::{Credential, Names, Root, Seed};
 //!
 //! let root = Seed::<Root>::generate();
-//! let locket = root.child(&"dev".parse()?);
-//! let host = "dev-3".parse()?;
+//! let locket = root.child(&"home".parse()?);
+//! let host = "server".parse()?;
 //! let sealed = locket.child(&host).seal(&[b"token"], b"hunter2");
 //!
-//! let names = Names { locket: "dev".parse()?, host };
+//! let names = Names { locket: "home".parse()?, host };
 //! let credential = Credential::new(&root, names, None);
 //! assert_eq!(*credential.seed().open(&[b"token"], &sealed)?, b"hunter2");
 //! # Ok::<(), identity::Error>(())

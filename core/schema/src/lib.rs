@@ -118,7 +118,7 @@ impl Caller {
 const HOLDER: &str = "locket-key";
 
 impl fmt::Display for Caller {
-    /// Writes the caller, as `component:database@exeter`, `user:alice@laptop` or `locket-key`.
+    /// Writes the caller, as `component:database@cloud`, `user:alice@laptop` or `locket-key`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Caller::Component(Placement { component, host }) => {

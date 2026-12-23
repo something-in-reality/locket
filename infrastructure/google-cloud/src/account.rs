@@ -7,7 +7,7 @@ use serde::Deserialize;
 ///
 /// ```nix
 /// accounts.google-cloud.acme.buckets = {
-///   location = "australia-southeast1";
+///   location = "us-central1";
 ///   storage-class = "NEARLINE";
 /// };
 /// ```

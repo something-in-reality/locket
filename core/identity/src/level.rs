@@ -24,7 +24,8 @@ pub trait Level {
 /// ```
 /// use identity::{Host, Root, Seed};
 ///
-/// let host: Seed<Host> = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+/// let locket = Seed::<Root>::generate().child(&"home".parse()?);
+/// let host: Seed<Host> = locket.child(&"server".parse()?);
 /// # Ok::<(), identity::Error>(())
 /// ```
 ///
@@ -33,7 +34,8 @@ pub trait Level {
 /// ```compile_fail,E0599
 /// use identity::{Host, Root, Seed};
 ///
-/// let host: Seed<Host> = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+/// let locket = Seed::<Root>::generate().child(&"home".parse()?);
+/// let host: Seed<Host> = locket.child(&"server".parse()?);
 /// let below = host.child(&"log".parse()?);
 /// # Ok::<(), identity::Error>(())
 /// ```

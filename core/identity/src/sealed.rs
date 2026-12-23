@@ -25,11 +25,11 @@ use crate::error::{Error, Result};
 /// use identity::{Format, Root, Sealed, Seed};
 ///
 /// let root = Seed::<Root>::generate();
-/// let sealed = root.seal(&[b"users/dyl/.netrc.secret"], b"hunter2");
+/// let sealed = root.seal(&[b"users/alice/.netrc.secret"], b"hunter2");
 ///
 /// let read = Sealed::decode(&sealed.encode())?;
 /// assert_eq!(read, sealed);
-/// assert_eq!(*root.open(&[b"users/dyl/.netrc.secret"], &read)?, b"hunter2");
+/// assert_eq!(*root.open(&[b"users/alice/.netrc.secret"], &read)?, b"hunter2");
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -107,14 +107,14 @@ mod tests {
     use crate::level::{Host, Root};
     use crate::seed::Seed;
 
-    const SOURCE: &[u8] = b"users/dyl/.netrc.secret";
+    const SOURCE: &[u8] = b"users/alice/.netrc.secret";
     const PLAINTEXT: &[u8] = b"machine example.com password hunter2";
 
-    // The host `dev-3` in locket `dev` under the known-answer root.
+    // The host `server` in locket `home` under the known-answer root.
     fn known_host() -> Seed<Host> {
         fixture::known_root()
-            .child(&"dev".parse().expect("a DNS label"))
-            .child(&"dev-3".parse().expect("a DNS label"))
+            .child(&"home".parse().expect("a DNS label"))
+            .child(&"server".parse().expect("a DNS label"))
     }
 
     // Returns `aad` as the slice of parts that `seal` and `open` take.
@@ -132,19 +132,19 @@ mod tests {
     // context, so that no change can make an existing sealed file unreadable.
     #[test]
     fn sealed_bytes_are_the_known_answer() {
-        const DESTINATION: &[u8] = b"/home/dyl/.netrc";
+        const DESTINATION: &[u8] = b"/home/alice/.netrc";
         let host = known_host();
         let one = host.seal(&[SOURCE], PLAINTEXT);
         assert_eq!(
             hex::encode(one.encode()),
-            "00343e89eb749eadd28493885c54ce08be11dba2276609fe6bef9f56c4c2e81a3a60b8724e22435c\
-             76f2ec9dd694e60937cc55a7d3b4"
+            "003448bb2eed100167aa84bd1edb5281f1a3125986f980c86ba7cc6c039964f7f29e3b378aa474ce\
+             2579110de85a3c34efc9b4662268"
         );
         let two = host.seal(&[SOURCE, DESTINATION], PLAINTEXT);
         assert_eq!(
             hex::encode(two.encode()),
-            "00347fa5f93d7ea2ca271053e4ae11443f5f8b7c7ac1db9c05ebeeb4d1ad5e0700f549336bb6b20c\
-             12ad19b88eb67d3821323717495b"
+            "0034e3bfed8db3ecb5c587ecbdffdbbccca93409020f91d98e7d4799d05fa65b81d40694f248c7ba\
+             c6d39fe415e927c3394c31377dd8"
         );
         let opened = host.open(&[SOURCE, DESTINATION], &two);
         assert_eq!(*opened.expect("its seed and parts"), PLAINTEXT);
@@ -155,12 +155,12 @@ mod tests {
     // can make a file `locket key seal` has written unreadable.
     #[test]
     fn a_file_sealed_to_the_root_is_the_known_answer() {
-        const FILE: &[u8] = b"users/dyl/.netrc.secret";
+        const FILE: &[u8] = b"users/alice/.netrc.secret";
         let root = fixture::known_root();
         let sealed = root.seal(&[FILE], b"hunter2");
         assert_eq!(
             hex::encode(sealed.encode()),
-            "0017688316bd53faddf2f548dcf7a1b7a28670e9b824538250"
+            "001729aa8cb921a98f9719a6f5c6fc543af946e4facf00a360"
         );
         let opened = root.open(&[FILE], &sealed);
         assert_eq!(*opened.expect("its seed and path"), b"hunter2");

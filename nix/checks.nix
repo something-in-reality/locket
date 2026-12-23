@@ -41,7 +41,7 @@ in
             null
         );
 
-      exeter = fixture.nixosConfigurations.exeter.config;
+      intel = fixture.nixosConfigurations.intel.config;
       mac = fixture.darwinConfigurations.mac.config;
 
       # A store path of `name` whose hash is the first 32 characters of its name's SHA-256 in
@@ -132,7 +132,7 @@ in
               got == [
                 [
                   "arm"
-                  "exeter"
+                  "intel"
                 ]
                 [ "mac" ]
                 [
@@ -161,7 +161,7 @@ in
                   platform = "aarch64-linux";
                   machine.google-cloud = {
                     account = "acme";
-                    zone = "australia-southeast1-b";
+                    zone = "us-central1-a";
                     machine-type = "c4a-standard-1";
                     colour = "blue";
                   };
@@ -205,7 +205,7 @@ in
             };
             google-cloud = {
               account = "acme";
-              zone = "australia-southeast1-b";
+              zone = "us-central1-a";
               machine-type = "c4a-standard-1";
             };
             got = map (file: (configured file).success) [
@@ -284,9 +284,9 @@ in
         "a host's system installs its host file: its locket's name, its own, and its locket's relay" =
           let
             got = lib.filterAttrs (name: file: !installs (configuration name) file) {
-              exeter = {
+              intel = {
                 locket = "fixture";
-                host = "exeter";
+                host = "intel";
               };
               mac = {
                 locket = "fixture";
@@ -305,11 +305,11 @@ in
           };
       };
 
-      kept = map (directory: directory.dirPath) exeter.environment.persistence."/persist".directories;
-      restart = exeter.systemd.paths.locket-secret-resend-key.pathConfig;
-      restarts = exeter.systemd.services.locket-secret-resend-key.serviceConfig.ExecStart;
-      renewal = exeter.systemd.paths."locket-certificate-mail.example.org".pathConfig;
-      renews = exeter.systemd.services."locket-certificate-mail.example.org".serviceConfig.ExecStart;
+      kept = map (directory: directory.dirPath) intel.environment.persistence."/persist".directories;
+      restart = intel.systemd.paths.locket-secret-resend-key.pathConfig;
+      restarts = intel.systemd.services.locket-secret-resend-key.serviceConfig.ExecStart;
+      renewal = intel.systemd.paths."locket-certificate-mail.example.org".pathConfig;
+      renews = intel.systemd.services."locket-certificate-mail.example.org".serviceConfig.ExecStart;
       kickstart = mac.environment.launchDaemons."org.nixos.locket-secret-sync-key.plist".text;
 
       # The configuration of a NixOS system of `modules` on the checks' platform.
@@ -339,9 +339,9 @@ in
       # The profile alone.
       profile = nixos [ self.nixosModules.host ];
 
-      # exeter where systemd-boot does not count boots.
+      # intel where systemd-boot does not count boots.
       uncounted =
-        (fixture.nixosConfigurations.exeter.extendModules {
+        (fixture.nixosConfigurations.intel.extendModules {
           modules = [ { boot.loader.systemd-boot.bootCounting.enable = lib.mkForce false; } ];
         }).config;
 
@@ -401,7 +401,7 @@ in
         "a host without boot counting has no boot check" =
           let
             got = map (config: config.systemd.services ? locket-boot-check) [
-              exeter
+              intel
               uncounted
             ];
           in
@@ -437,8 +437,8 @@ in
           got = kept;
         };
         "a NixOS host's pre-switch check reads each path it keeps" = {
-          holds = lib.hasInfix "/home/alice/notes" exeter.system.preSwitchChecks.locket-persistence;
-          got = exeter.system.preSwitchChecks.locket-persistence;
+          holds = lib.hasInfix "/home/alice/notes" intel.system.preSwitchChecks.locket-persistence;
+          got = intel.system.preSwitchChecks.locket-persistence;
         };
         "a sealed file restarts each unit its `restartUnits` lists each time it is written" = {
           holds =
@@ -457,9 +457,9 @@ in
           let
             got = {
               paths = lib.attrNames (
-                lib.filterAttrs (name: _: lib.hasPrefix "locket-secret-" name) exeter.systemd.paths
+                lib.filterAttrs (name: _: lib.hasPrefix "locket-secret-" name) intel.systemd.paths
               );
-              conditions = exeter.systemd.services.backup.unitConfig;
+              conditions = intel.systemd.services.backup.unitConfig;
             };
           in
           {
@@ -470,7 +470,7 @@ in
           let
             got = map (assertion: assertion.message) (
               lib.filter (assertion: !assertion.assertion)
-                (fixture.nixosConfigurations.exeter.extendModules {
+                (fixture.nixosConfigurations.intel.extendModules {
                   modules = [ { locket.derivedSecrets.resend-key = { }; } ];
                 }).config.assertions
             );
@@ -488,7 +488,7 @@ in
         "a port a hostname is served on that is no port's number is refused by its type" =
           let
             got = builtins.tryEval (
-              (fixture.nixosConfigurations.exeter.extendModules {
+              (fixture.nixosConfigurations.intel.extendModules {
                 modules = [
                   {
                     locket.serve."site.example.org".tcp.https = {
@@ -514,7 +514,7 @@ in
             holds =
               got == {
                 arm = false;
-                exeter = true;
+                intel = true;
                 mac = true;
               };
             inherit got;
@@ -530,7 +530,7 @@ in
                   )
                 )
                 [
-                  exeter
+                  intel
                   mac
                 ];
           in

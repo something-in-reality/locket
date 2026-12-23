@@ -79,7 +79,7 @@ impl fmt::Display for SecretName {
 ///
 /// let file: SecretFile = "modules/mail-server/stalwart/secrets/resend-key.secret".parse()?;
 /// assert_eq!(file.to_string(), "modules/mail-server/stalwart/secrets/resend-key.secret");
-/// assert!("users/dyl/home/.netrc.secret".parse::<SecretFile>().is_err());
+/// assert!("users/alice/home/.netrc.secret".parse::<SecretFile>().is_err());
 /// # Ok::<(), manifest::Error>(())
 /// ```
 #[derive(

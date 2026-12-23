@@ -29,12 +29,12 @@ use crate::seed::Seed;
 /// use identity::{Credential, Host, Names, Root, Seed};
 ///
 /// let root = Seed::<Root>::generate();
-/// let locket = root.child(&"dev".parse()?);
-/// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
+/// let locket = root.child(&"home".parse()?);
+/// let names = Names { locket: "home".parse()?, host: "server".parse()? };
 /// let credential = Credential::new(&root, names, None);
 ///
 /// let read = Credential::<Host>::try_from(credential.to_bytes().as_slice())?;
-/// assert_eq!(read.seed().id(), locket.child(&"dev-3".parse()?).id());
+/// assert_eq!(read.seed().id(), locket.child(&"server".parse()?).id());
 /// assert_eq!(read.locket(), locket.id());
 /// # Ok::<(), identity::Error>(())
 /// ```
@@ -160,8 +160,8 @@ impl Credential<Host> {
     /// use identity::{Credential, Names, Root, Seed};
     ///
     /// let root = Seed::<Root>::generate();
-    /// let locket = root.child(&"dev".parse()?);
-    /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
+    /// let locket = root.child(&"home".parse()?);
+    /// let names = Names { locket: "home".parse()?, host: "server".parse()? };
     /// let relay = "https://relay.example.org".parse()?;
     /// let credential = Credential::new(&root, names, Some(relay));
     /// assert_eq!(credential.locket(), locket.id());
@@ -175,8 +175,8 @@ impl Credential<Host> {
     /// ```compile_fail,E0308
     /// use identity::{Credential, Names, Root, Seed};
     ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
+    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
+    /// let names = Names { locket: "home".parse()?, host: "server".parse()? };
     /// let credential = Credential::new(&locket, names, None);
     /// # Ok::<(), identity::Error>(())
     /// ```
@@ -231,10 +231,10 @@ mod tests {
     use super::*;
     use crate::fixture;
 
-    /// The host `dev-3` of the locket `dev`.
+    /// The host `server` of the locket `home`.
     const NAMES: Names = Names {
-        locket: Name::from_static("dev"),
-        host: Name::from_static("dev-3"),
+        locket: Name::from_static("home"),
+        host: Name::from_static("server"),
     };
 
     /// The relay in the known answers that have one.
@@ -242,19 +242,19 @@ mod tests {
 
     // Credentials framed by hand from seeds and ids computed by independent BLAKE3 and Ed25519
     // implementations, as version, level, seed, names, locket id and relay. They are the host
-    // `dev-3` of `dev`, with and without the relay.
+    // `server` of `home`, with and without the relay.
     const KNOWN: [&str; 2] = [
-        "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
-         03646576056465762d33\
-         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+        "0004486f737416858828e69e426c92445a6d89831099569286cc7500a0a03a9eff9450d1f51c\
+         04686f6d6506736572766572\
+         a33ceb4a8b6661f792dd3cd0c207e9b3dcf32a53426b043b7dfff37c5e3a32b9\
          011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
-        "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
-         03646576056465762d33\
-         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+        "0004486f737416858828e69e426c92445a6d89831099569286cc7500a0a03a9eff9450d1f51c\
+         04686f6d6506736572766572\
+         a33ceb4a8b6661f792dd3cd0c207e9b3dcf32a53426b043b7dfff37c5e3a32b9\
          00",
     ];
 
-    /// Returns the credential of `dev-3` under the known-answer root, on `relay`.
+    /// Returns the credential of `server` under the known-answer root, on `relay`.
     fn known(relay: Option<&str>) -> Credential<Host> {
         let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
         Credential::new(&fixture::known_root(), NAMES, relay)

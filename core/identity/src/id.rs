@@ -26,10 +26,10 @@ use crate::level::{Host, Level, Locket};
 /// ```
 /// use identity::{Locket, EndpointId, Host, Id, Root, Seed};
 ///
-/// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+/// let locket = Seed::<Root>::generate().child(&"home".parse()?);
 /// let id: Id<Locket> = locket.id();
 /// assert_eq!(id.to_string().parse::<Id<Locket>>()?, id);
-/// let host = locket.child(&"dev-3".parse()?);
+/// let host = locket.child(&"server".parse()?);
 /// let id: Id<Host> = host.id();
 /// assert_eq!(EndpointId::from(id), host.endpoint_key().public());
 /// # Ok::<(), identity::Error>(())
@@ -66,7 +66,7 @@ impl<L: Level> Id<L> {
     /// ```
     /// use identity::{Id, Locket, Root, Seed};
     ///
-    /// let id = Seed::<Root>::generate().child(&"dev".parse()?).id();
+    /// let id = Seed::<Root>::generate().child(&"home".parse()?).id();
     /// let z32 = id.to_z32();
     /// assert_eq!(z32.len(), 52);
     /// assert_eq!(Id::<Locket>::from_z32(&z32)?, id);
@@ -100,7 +100,7 @@ impl<L: Level> Id<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
     /// let signature = locket.sign(b"serial 1");
     /// assert!(locket.id().verify(b"serial 1", &signature).is_ok());
     /// assert!(locket.id().verify(b"serial 2", &signature).is_err());

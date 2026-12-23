@@ -213,7 +213,7 @@ mod tests {
         );
         let read = |fixture: &Fixture| {
             let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
-            let token = |secret: &Secret| secret.host == EXETER && secret.path == "alice/token";
+            let token = |secret: &Secret| secret.host == INTEL && secret.path == "alice/token";
             secrets.into_iter().find(token).map(|secret| secret.source)
         };
         fixture.files.sealed.insert(part.clone(), value());
@@ -233,7 +233,7 @@ mod tests {
         assert_matches!(
             fixture.declare(),
             Err(Error::SealedTwice { host, secret, files: twice })
-                if host == EXETER && secret == resend && twice == files
+                if host == INTEL && secret == resend && twice == files
         );
     }
 
@@ -253,7 +253,7 @@ mod tests {
             user: "alice".parse().expect("a user's name"),
             secret: "token".parse().expect("a secret's name"),
         };
-        let notes = [unsealed(EXETER), unsealed(MAC), Note::Unread(unread)];
+        let notes = [unsealed(INTEL), unsealed(MAC), Note::Unread(unread)];
         assert_eq!(declared.notes, notes);
     }
 
