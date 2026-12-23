@@ -41,7 +41,7 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
         let day = lived(seed, Files::new(), Over::Memory, None, async |life| {
             for (number, step) in steps::short(seed).iter().enumerate() {
                 life.tell(format!("{}. {step}", number + 1));
-                step.take(life).await;
+                step.take(life).await?;
             }
             life.settle().await;
             life.tell("the owner deploys again");
@@ -75,10 +75,13 @@ fn day(seed: u64, halves: &[Vec<Step>; 2]) -> Result<(), String> {
         for host in [VM, CLOUD] {
             ports::serve(life, host);
         }
-        for steps in halves {
+        for (number, steps) in halves.iter().enumerate() {
+            if number == 1 && seed.is_multiple_of(3) {
+                begin_again(life).await?;
+            }
             for (number, step) in steps.iter().enumerate() {
                 life.tell(format!("{}. {step}", number + 1));
-                step.take(life).await;
+                step.take(life).await?;
                 at_any_moment(life).await?;
             }
             life.tell("everything works again");
@@ -90,6 +93,27 @@ fn day(seed: u64, halves: &[Vec<Step>; 2]) -> Result<(), String> {
         }
         Ok(())
     })
+}
+
+/// Installs every host again, from files that lack a record, which must stay until somebody has deployed
+/// them.
+async fn begin_again(life: &Life) -> Result<(), Broken> {
+    let outside = || {
+        let made = life.world.made();
+        (made.records, made.machines, made.guests, made.writes)
+    };
+    life.tell("every host is installed again");
+    let before = outside();
+    life.world.edit(|files| files.records.clear()).await;
+    life.begin_again().await;
+    life.pass(LONG).await;
+    match outside() == before {
+        true => Ok(()),
+        false => Err(Broken {
+            guarantee: "first_files_change_nothing_outside_the_hosts",
+            why: format!("{before:?} became {:?}", outside()),
+        }),
+    }
 }
 
 /// Returns the failure of a day in the world of `seed` that breaks a guarantee, as `halves` do in

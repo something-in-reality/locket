@@ -1,9 +1,6 @@
-//! `locket deploy`.
-//!
-//! It prints what `locket diff` does ([`Plan`]). Where the person agrees, it hands the declaration to this
-//! machine's `locketd`, which signs it as theirs and passes it on. Every host then moves to it on its own,
-//! with or without this command, which only [follows](follow) their events until each runs it, or says why
-//! not.
+//! `locket deploy`: prints what `locket diff` does, asks, and hands the declaration to this
+//! machine's `locketd`. Every host then moves to it on its own; the command only follows their
+//! events until each runs it, or says why not.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,28 +28,19 @@ use crate::locketd::{Locketd, WAITS};
 use crate::story::{Event, Events, Says, Story};
 use crate::{Exit, Machine, Refusal};
 
-/// How long the builder's copy of the derivations is waited for before the declaration is handed over.
+/// How long the declaration waits until the builder has the derivations.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long the database may be silent before the person is told so.
 pub(crate) const SILENT: Duration = Duration::from_secs(10);
 
-/// How long a deploy follows the hosts while it gets no further. This is twice the ten minutes that a
-/// switch waits for its confirmation, so that one that reverts, through a second boot if it rebooted,
-/// is told as such.
+/// How long a deploy follows hosts that get no further: twice the ten minutes that a switch waits
+/// for its confirmation, so that one that reverts is told as such.
 const QUIET: Duration = Duration::from_secs(1200);
 
 /// How long a host that makes one thing is waited for while it is heard from, as for a build.
 const LONG: Duration = Duration::from_secs(3600);
 
-/// Prints what a deploy of the files that `within` finds does, asks unless `yes`, and deploys them:
-/// hands the declaration to this machine's `locketd`, and follows the hosts until each runs it.
-///
-/// # Errors
-///
-/// Returns the errors of [`Plan::read`], and of asking; [`Refusal::Keyless`] where only the locket's
-/// key makes what is new; and that of this machine's `locketd` where it refuses the declaration, as it
-/// does one that was made from an older one than it runs.
 pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) -> Result<Exit> {
     let started = Instant::now();
     let plan = Plan::read(machine, within).await?;
@@ -107,12 +95,6 @@ pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) 
     Ok(exit)
 }
 
-/// Asks the person at `machine`'s terminal whether to deploy.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Unasked`] if there is no terminal to ask at, and [`Refusal::Cancelled`] unless
-/// the person agrees.
 async fn ask(machine: &Machine) -> Result<()> {
     let answer = machine
         .line("deploy these changes? [y/N] ".to_owned(), true)
@@ -124,12 +106,7 @@ async fn ask(machine: &Machine) -> Result<()> {
     }
 }
 
-/// Hands `draft`, a declaration that nobody has signed, to `locketd`, which signs it as the user's
-/// and runs it. Returns its envelope, not signed.
-///
-/// # Errors
-///
-/// Returns why `locketd` refuses it.
+/// Hands `draft` to `locketd`, which signs it as the user's and runs it.
 async fn hand(locketd: &Locketd, draft: Signed) -> Result<Envelope> {
     let Signed { envelope, body } = draft;
     let request = Deploy {
@@ -142,13 +119,8 @@ async fn hand(locketd: &Locketd, draft: Signed) -> Result<Envelope> {
     Ok(envelope)
 }
 
-/// Gives the builder of `declaration` each derivation that it names, whose nix copies what it lacks
-/// from the store of `machine`. Asks again while the builder may answer later, and each copy goes on
-/// from what the one before it added.
-///
-/// # Errors
-///
-/// Returns nix's error, and the builder's where it refuses.
+/// Gives the builder each derivation of `declaration`, and asks again while it may answer later.
+/// Each copy goes on from what the one before it added.
 async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
     let (locketd, nix) = (machine.locketd(), machine.nix());
     let derivations = declaration.builds();
@@ -184,18 +156,10 @@ async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
     }
 }
 
-/// Returns whether `error` is one of a call that may pass later.
 fn passes(error: &anyhow::Error) -> bool {
     matches!(error.downcast_ref::<Error>(), Some(Error::Retry(_)))
 }
 
-/// Writes to `out` what the hosts tell as they move to `declaration`, whose envelope is `envelope`,
-/// until each runs it or cannot, another declaration takes its place, or it gets no further for
-/// [`QUIET`].
-///
-/// # Errors
-///
-/// Returns the database's error if it refuses to be read, and that of `out`.
 async fn follow(
     locketd: &Locketd,
     envelope: &Envelope,
@@ -265,7 +229,6 @@ async fn follow(
     }
 }
 
-/// Returns who deployed the declaration of `envelope`.
 pub(crate) fn by(envelope: &Envelope) -> String {
     let signer = envelope.signer.as_ref();
     signer.map_or("the locket's key".to_owned(), ToString::to_string)
@@ -284,43 +247,33 @@ async fn overtaken(locketd: &Locketd, envelope: &Envelope) -> Envelope {
     }
 }
 
-/// How far a host is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Phase {
-    /// It runs the declaration, and has made what that says.
     Runs,
-    /// It does not yet, for this reason.
     Moves(String),
-    /// It cannot, for this reason.
     Failed(String),
 }
 
-/// The hosts as they move to a declaration.
 struct Following<'a> {
     envelope: &'a Envelope,
     declaration: &'a Declaration,
     story: Story,
-    /// The hosts that were told to run it.
+    /// The hosts of which the person was told that they run it.
     deployed: BTreeSet<Name>,
-    /// What the hosts have done of it so far, and when the command heard so first.
+    /// When the command first heard of each step.
     reached: BTreeMap<Reached, Instant>,
 }
 
-/// A step of a deploy that is done.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Reached {
-    /// The host runs the component as declared.
     Runs(Name, Name),
-    /// The controller has begun with the thing, or with all of them.
     Begun(thing::Key),
-    /// The controller has made the thing, or all of them.
     Made(thing::Key),
 }
 
 impl Following<'_> {
-    /// Returns whether `events` say that a step of the deploy is done for the first time, or that a host that
-    /// is at work is still there: a build may take an hour. What else a host says again every
-    /// minute is no step, and neither is a failure, which may come back without end.
+    /// Returns whether `events` say that a step is done for the first time, or that a host at work
+    /// is still there. A failure, which may come back without end, is no step.
     fn advances(&mut self, events: &[Event]) -> bool {
         let mut advances = false;
         for event in events {
@@ -348,7 +301,6 @@ impl Following<'_> {
         advances
     }
 
-    /// Returns whether `step` is done for the first time.
     fn reaches(&mut self, step: Reached) -> bool {
         match self.reached.entry(step) {
             Entry::Vacant(entry) => {
@@ -359,9 +311,8 @@ impl Following<'_> {
         }
     }
 
-    /// Returns whether a controller on `host` is at work on a thing of the deploy, which it began
-    /// less than [`LONG`] ago. What another host makes may wait for the builder, so it is at work
-    /// once the builder is done.
+    /// Returns whether `host` is at work on a thing that it began less than [`LONG`] ago. What
+    /// another host makes may wait for the builder, so it is at work once the builder is done.
     fn makes(&self, host: &Name) -> bool {
         let builder = &self.declaration.builder.host;
         let built = || self.stage(builder, &BUILDER) == Some(&Stage::Settled);
@@ -377,8 +328,7 @@ impl Following<'_> {
         makes && (host == builder || built())
     }
 
-    /// Folds in `event`, and returns what it tells of this deploy: nothing of an earlier one, and not
-    /// that what a line told the beginning of is over.
+    /// Returns what `event` tells of this deploy, but not that something is over.
     fn tell(&mut self, event: &Event) -> Vec<Line> {
         let current = match &event.says {
             Says::Runs(status) => status.digest.as_ref() == Some(&self.envelope.digest),
@@ -392,8 +342,8 @@ impl Following<'_> {
         told.map(|told| told.line).collect()
     }
 
-    /// Returns a line for each host that runs the declaration since the last call, and, once no host
-    /// moves any more, why each that failed did, with how the deploy ended.
+    /// Returns a line for each host that now runs the declaration, and, once no host moves any
+    /// more, how the deploy ended.
     fn moved(&mut self) -> (Vec<Line>, Option<Exit>) {
         let phases = self.phases();
         let mut lines = Vec::new();
@@ -422,13 +372,11 @@ impl Following<'_> {
         (lines, Some(exit))
     }
 
-    /// Returns how far each host is.
     fn phases(&self) -> Vec<(Name, Phase)> {
         let hosts = self.declaration.hosts.keys();
         hosts.map(|host| (host.clone(), self.phase(host))).collect()
     }
 
-    /// Returns what the controller `controller` on `host` does for the declaration.
     fn stage(&self, host: &Name, controller: &Name) -> Option<&Stage> {
         let key = thing::Key {
             host: host.clone(),
@@ -440,7 +388,6 @@ impl Following<'_> {
         newest.map(|newest| &newest.stage)
     }
 
-    /// Returns how far `host` is.
     fn phase(&self, host: &Name) -> Phase {
         let refused = |host| {
             let mut controllers = self.declaration.controllers(host);

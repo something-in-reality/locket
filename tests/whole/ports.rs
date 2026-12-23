@@ -12,11 +12,9 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::ClientConnection;
 
-use crate::days::live;
-use crate::files::{CLOUD, Files, Port, VM};
-use crate::guarantees::{Broken, in_the_end};
+use crate::files::Port;
+use crate::guarantees::Broken;
 use crate::life::{LONG, Life};
-use crate::stories::deploys;
 
 /// The hostname of the mail server.
 const MAIL: &str = "mail.example.org";
@@ -57,14 +55,6 @@ pub(crate) fn mail(host: &str) -> BTreeMap<(String, u16), Port> {
     ports.into()
 }
 
-/// Returns the files of a new locket, where `host` has the mail server.
-pub(crate) fn files(host: &str) -> Files {
-    Files {
-        ports: mail(host),
-        ..Files::new()
-    }
-}
-
 /// Checks that each public port of the files leads to its host's, that no other of the mail server's
 /// is open, and that the mail server's host has its certificate.
 pub(crate) async fn lead(life: &Life) -> Result<(), String> {
@@ -84,6 +74,15 @@ pub(crate) async fn lead(life: &Life) -> Result<(), String> {
         let has = async || life.world.certificate(&port.host, MAIL).map(drop);
         let has = life.until(LONG, has).await;
         has.ok_or_else(|| format!("`{}` has no certificate of `{MAIL}`", port.host))?;
+        // A name that nobody serves gets nothing, and what is sent for it reaches no one.
+        let other = life
+            .world
+            .connect(MAIL, 8443)
+            .map_err(|error| error.to_string())?;
+        let other = answered(other.io, &hello(life, "other.example.org"), false).await;
+        if other.is_ok() {
+            return Err(format!("another name is carried to {other:?}"));
+        }
     }
     Ok(())
 }
@@ -185,45 +184,4 @@ pub(crate) async fn leads(life: &Life, port: Leads, limit: Duration) -> Result<(
         guarantee: "a_hosts_port_is_reached_from_the_internet",
         why: format!("{port:?} is not in {limit:?}: {last:?}"),
     })
-}
-
-/// Checks that a client on the internet can use every one of [`PORTS`].
-async fn every_port_leads(life: &Life) -> Result<(), Broken> {
-    for port in PORTS {
-        leads(life, port, LONG).await?;
-    }
-    Ok(())
-}
-
-#[test]
-fn a_mail_server_on_another_host_is_reached_at_each_of_its_ports() {
-    live(files(VM), async |life| {
-        serve(life, VM);
-        deploys(life, 0).await?;
-        every_port_leads(life).await?;
-        in_the_end(life).await?;
-        // Its host has the certificate for the TLS that it starts itself, and no other host has.
-        let has = async || life.world.certificate(VM, MAIL);
-        let (chain, key) = life.until(LONG, has).await.expect("the certificate comes");
-        assert!(chain.starts_with("-----BEGIN CERTIFICATE-----"), "{chain}");
-        assert!(key.starts_with("-----BEGIN PRIVATE KEY-----"), "a key");
-        assert_eq!(life.world.certificate(CLOUD, MAIL), None);
-        // A name that nobody serves gets nothing, and what is sent for it reaches no one.
-        let other = life.world.connect(MAIL, 8443).expect("the port listens");
-        let other = answered(other.io, &hello(life, "other.example.org"), false).await;
-        assert!(other.is_err(), "it is carried to {other:?}");
-        life.tell("the vm restarts, and the cloud after it");
-        for host in [VM, CLOUD] {
-            life.world.stop(host).await;
-            life.world.start(host).await;
-        }
-        every_port_leads(life).await?;
-        life.tell("the mail server goes");
-        life.world.edit(|files| files.ports.clear()).await;
-        deploys(life, 0).await?;
-        let closed = async || life.world.connect(MAIL, 25).is_err().then_some(());
-        let closed = life.until(LONG, closed).await;
-        closed.expect("a port that no file declares closes");
-        in_the_end(life).await
-    });
 }

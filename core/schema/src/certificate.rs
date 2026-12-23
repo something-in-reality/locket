@@ -1,24 +1,17 @@
-//! `locket.certificate.v1` contains the certificate of each name the locket serves, keyed by the
-//! name. The proxy orders each certificate over ACME, publishes its chain and serves it, and
-//! `proxy` on the host whose modules serve the name writes it to files for them.
+//! `locket.certificate.v1`: the public chain of each hostname's certificate, which the proxy
+//! orders.
 //!
-//! A certificate's private key is derived from the locket's key and the name by the command,
-//! which seals it to each host that uses it ([`holders`]); the topic holds only the public chain.
-//! The topic keeps an event for the lifetime of a certificate, so the certificate of a name that
-//! nothing serves any more expires.
-//!
-//! [`holders`]: crate::proxy::holders
+//! The private key is derived from the locket's key and the hostname, and sealed to each host that
+//! uses it ([`holders`](crate::proxy::holders)).
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, Hostname, TopicName};
 
-/// The certificate of a name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Certificate {
-    /// The name that the certificate is for, its only subject alternative name.
     pub name: Hostname,
     /// The certificate and its issuers, as PEM.
     pub chain: String,

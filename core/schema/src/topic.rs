@@ -1,4 +1,4 @@
-//! [`TopicName`], the name an event is published under, and [`Retention`], a topic's retention.
+//! [`TopicName`] and [`Retention`].
 
 use std::borrow::Cow;
 use std::fmt;
@@ -11,41 +11,14 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::ParseError;
 
-/// The maximum length of a topic, in bytes.
 const MAX_TOPIC: usize = 228;
 
-/// A topic: `<namespace>.<name>.v<major>`, such as `locket.status.v1`, in at most 228 bytes. The
-/// major version names the shape of the topic's events, so a changed shape is a new topic.
-///
-/// The namespace and the name are each a label: words of lowercase letters and digits, each
-/// starting with a letter, joined by `-`. The major version has no leading zero. A topic is
-/// written and read as its text, and encoded in postcard as a string. Deserializing parses the
-/// text.
-///
-/// # Examples
-///
-/// ```
-/// use schema::TopicName;
-///
-/// const STATUS: TopicName = TopicName::from_static("locket.status.v1");
-/// assert_eq!("locket.status.v1".parse::<TopicName>()?, STATUS);
-/// for refused in ["", "locket.status", "Locket.status.v1", "locket.-status.v1", "locket:status@1"] {
-///     assert!(refused.parse::<TopicName>().is_err(), "{refused}");
-/// }
-/// # Ok::<(), schema::Error>(())
-/// ```
-///
-/// A constant that is not a topic fails to compile:
-///
-/// ```compile_fail,E0080
-/// const TOPIC: schema::TopicName = schema::TopicName::from_static("locket.Status.v5");
-/// ```
+/// The name of a topic: `<namespace>.<name>.v<major>`.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub struct TopicName(Cow<'static, str>);
 
-/// Returns whether `bytes` are `namespace.name.v<major>`, in at most [`MAX_TOPIC`] bytes.
 const fn is_topic(bytes: &[u8]) -> bool {
     if bytes.len() > MAX_TOPIC {
         return false;
@@ -63,7 +36,6 @@ const fn is_topic(bytes: &[u8]) -> bool {
         && is_major(bytes, version + 2)
 }
 
-/// Returns the position of the first `byte` in `bytes`, starting at `from`.
 const fn position(bytes: &[u8], byte: u8, from: usize) -> Option<usize> {
     let mut at = from;
     while at < bytes.len() {
@@ -75,8 +47,8 @@ const fn position(bytes: &[u8], byte: u8, from: usize) -> Option<usize> {
     None
 }
 
-/// Returns whether `bytes` from `start` to `end` are a label: words of lowercase letters and
-/// digits, each starting with a letter, joined by `-`.
+/// Whether `bytes[start..end]` is a label: words of lowercase letters and digits, each beginning
+/// with a letter, joined by `-`.
 const fn is_label(bytes: &[u8], start: usize, end: usize) -> bool {
     let (mut at, mut word) = (start, false);
     while at < end {
@@ -92,7 +64,6 @@ const fn is_label(bytes: &[u8], start: usize, end: usize) -> bool {
     word
 }
 
-/// Returns whether `bytes` from `start` are a major version: digits without a leading zero.
 const fn is_major(bytes: &[u8], start: usize) -> bool {
     if start >= bytes.len() || (bytes[start] == b'0' && start + 1 < bytes.len()) {
         return false;
@@ -116,29 +87,22 @@ identity::text!(
 );
 
 impl TopicName {
-    /// Returns the topic's namespace, such as `locket` for `locket.status.v1`.
     #[must_use]
     pub fn namespace(&self) -> &str {
         (self.0.split_once('.')).map_or(&self.0, |(namespace, _)| namespace)
     }
 }
 
-/// How long a topic keeps its events, in Kafka's terms: forever, for a retention period, or,
-/// with compaction, the latest event of each key. `component.toml` configures it as
-/// `retention`, set to a period or `forever`, or as `compact = true`.
+/// How long a topic keeps its events, in Kafka's terms; a period is in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Retention {
-    /// Every event is kept forever.
     Forever,
-    /// The newest event of each key, and the newest event without a key, is kept: an event is
-    /// removed once a newer event of its key, or without a key as it is, is published.
+    /// The newest event of each key, and the newest without a key.
     Compact,
-    /// The events within the period, in seconds, before the database's current time are kept.
     Period(u64),
 }
 
 impl fmt::Display for Retention {
-    /// Writes `forever`, `compact`, or the period in seconds, such as `2592000s`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Retention::Forever => f.write_str("forever"),
@@ -151,13 +115,6 @@ impl fmt::Display for Retention {
 impl FromStr for Retention {
     type Err = ParseError;
 
-    /// Parses the value of `retention`: `forever`, or a period in jiff's span format, such as
-    /// `30 days` or `720h`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`] for other text, and for a period that is not a positive whole
-    /// number of seconds.
     fn from_str(text: &str) -> Result<Retention, ParseError> {
         let refused = || ParseError::new("retention: `forever` or a period, as `30 days`", text);
         if text == "forever" {

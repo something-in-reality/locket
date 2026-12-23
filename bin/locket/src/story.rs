@@ -1,6 +1,5 @@
-//! What the hosts do, as they tell it in events: [`Events`] reads each of locket's own topics as one
-//! sequence, and [`Story`] folds them to the lines that a person reads. `diff`, `deploy` and `log` all
-//! tell a change with these.
+//! What the hosts do, as they tell it in events: `diff`, `deploy` and `log` all tell a change with
+//! these lines.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,41 +18,29 @@ use serde_json::Value;
 use crate::line::Line;
 use crate::locketd::Locketd;
 
-/// One event of a topic of locket's own.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Event {
-    /// Its place among all events.
     pub(crate) position: Position,
-    /// The database's time when it was written, in milliseconds since the Unix epoch.
     pub(crate) time: u64,
-    /// The event that it results from, where its writer names one.
+    /// The event that it results from.
     pub(crate) cause: Option<Position>,
     /// The host whose component wrote it.
     pub(crate) host: Option<Name>,
-    /// What it says.
     pub(crate) says: Says,
 }
 
-/// What an event says.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Says {
-    /// A declaration was signed.
     Declared(Envelope),
-    /// What a host's kernel runs.
     Runs(Status),
-    /// What a controller does about a thing.
     Makes(Thing),
-    /// A thing is gone.
     Gone(thing::Key),
-    /// A certificate was issued.
     Certified(Certificate),
-    /// A unit of a host's system failed, or runs again.
     Failed(Failure),
 }
 
 impl Event {
-    /// Returns the event `record` of `topic`, or `None` for one whose value this version does not
-    /// read, and for the removal of a key that says nothing.
+    /// Returns the event, or `None` for one that this version does not read.
     fn read(topic: &TopicName, record: Record) -> Option<Event> {
         let says = match (&record.value, &record.key) {
             (Some(value), _) if *topic == Envelope::TOPIC => Says::Declared(read(value)?),
@@ -73,7 +60,7 @@ impl Event {
         })
     }
 
-    /// Returns whether the event is about `host`: it happened there, or concerns every host.
+    /// Returns whether the event happened on `host`, is about it, or concerns every host.
     pub(crate) fn concerns(&self, host: &Name) -> bool {
         let there = self.host.as_ref() == Some(host);
         match &self.says {
@@ -87,27 +74,19 @@ impl Event {
     }
 }
 
-/// Returns the event encoded as `value`, or `None` if this version does not read it.
 fn read<T: serde::de::DeserializeOwned>(value: &[u8]) -> Option<T> {
     schema::decode(value).ok()
 }
 
-/// The events of locket's own topics, read from this machine's `locketd`.
 pub(crate) struct Events(Vec<(TopicName, Pages<Locketd>)>);
 
 impl Events {
-    /// Returns the events of `topics` from `start`.
     pub(crate) fn new(locketd: &Locketd, topics: &[TopicName], start: Start) -> Events {
         let pages = |topic: &TopicName| Pages::new(locketd.clone(), topic.clone(), None, start);
         let topics = topics.iter().map(|topic| (topic.clone(), pages(topic)));
         Events(topics.collect())
     }
 
-    /// Returns the events that the topics hold, oldest first.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database's error if it refuses a topic.
     pub(crate) async fn held(&mut self) -> Result<Vec<Event>> {
         let mut events = Vec::new();
         for (topic, pages) in &mut self.0 {
@@ -119,10 +98,6 @@ impl Events {
     }
 
     /// Returns the next events, once there are any. Cancel safe.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database's error if it refuses a topic.
     pub(crate) async fn next(&mut self) -> Result<Vec<Event>> {
         loop {
             let next = self
@@ -144,16 +119,12 @@ impl Events {
 /// What the events so far say, against which the next is told.
 #[derive(Debug, Default)]
 pub(crate) struct Story {
-    /// The newest status of each host.
     pub(crate) statuses: BTreeMap<Name, Status>,
-    /// The newest event of each controller, and of each thing that one makes.
     pub(crate) things: BTreeMap<thing::Key, Thing>,
 }
 
-/// A line that an event tells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Told {
-    /// The line.
     pub(crate) line: Line,
     /// Whether it says only that what another line told the beginning of is over.
     pub(crate) over: bool,
@@ -165,14 +136,13 @@ impl From<Line> for Told {
     }
 }
 
-/// Returns the line that says that what another told the beginning of is over.
 fn over(verb: &'static str, text: String) -> Told {
     let line = Line::status(verb, text);
     Told { line, over: true }
 }
 
 impl Story {
-    /// Folds in `event`, and returns what it tells: nothing where it only says again what is known.
+    /// Returns what `event` tells: nothing where it only says again what is known.
     pub(crate) fn tell(&mut self, event: &Event) -> Vec<Told> {
         match &event.says {
             Says::Declared(envelope) => {
@@ -221,8 +191,6 @@ impl Story {
     }
 }
 
-/// Returns what `status` tells after `before`: the declaration that the host now runs, and each
-/// component that failed, or runs again.
 fn runs(before: Option<&Status>, status: &Status) -> Vec<Told> {
     let mut told = Vec::new();
     if before.is_none_or(|before| before.digest != status.digest)
@@ -239,8 +207,6 @@ fn runs(before: Option<&Status>, status: &Status) -> Vec<Told> {
     told
 }
 
-/// Returns what the state `state` of `component` on `host` tells after the state `before`: a failure,
-/// and that one is over.
 fn runs_as(host: &Name, component: &Name, before: Option<&State>, state: &State) -> Option<Told> {
     let on = format!("`{component}` on {host}");
     match state {
@@ -259,9 +225,6 @@ fn runs_as(host: &Name, component: &Name, before: Option<&State>, state: &State)
     }
 }
 
-/// Returns what `thing` tells after `before`: that a controller begins to change it, has changed
-/// it, failed to, or refuses to. A controller itself tells nothing, as the thing that failed says
-/// so.
 fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
     let known = before.is_some_and(|before| before.stage == thing.stage);
     if known || thing.key.thing.is_none() {
@@ -286,7 +249,7 @@ fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
     }
 }
 
-/// Returns the verbs that tell `change`, of the thing `key`: as it begins, and once it is over.
+/// The verb as a change begins, and once it is over.
 fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
     let own = key.thing.as_ref().is_some_and(|at| at.name == SYSTEM);
     match (&change.from, &change.to) {
@@ -298,8 +261,6 @@ fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
     }
 }
 
-/// Returns `key` as a line names it: the thing, with its controller and place, or the controller,
-/// with its host.
 pub(crate) fn subject(key: &thing::Key) -> String {
     match &key.thing {
         Some(at) => format!("{} {}: {}", key.controller, at.place, at.name),
@@ -307,11 +268,11 @@ pub(crate) fn subject(key: &thing::Key) -> String {
     }
 }
 
-/// The most characters that a line has of what a thing becomes.
+/// The most characters of what a thing becomes.
 const SHORT: usize = 100;
 
-/// Returns `change`, of the thing `key`, as a line tells it: the thing, each field that it gets, or that
-/// changes where it exists, and what is lost with it.
+/// Returns `change` as a line tells it: the thing, each field that it gets or that changes, and
+/// what is lost with it.
 pub(crate) fn described(key: &thing::Key, change: &Change) -> String {
     let read =
         |text: &String| serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()));
@@ -347,7 +308,6 @@ pub(crate) fn described(key: &thing::Key, change: &Change) -> String {
     format!("{}{comma}{becomes}{}", subject(key), change.loss())
 }
 
-/// Returns `value` as a person reads it: a text without quotes, and anything else as JSON.
 fn plain(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -365,8 +325,6 @@ mod tests {
 
     use super::{Event, Says, Story};
 
-    /// Returns what a story tells of `stages`, each of the same record as it is found, in turn, without
-    /// styles.
     fn told(
         stages: impl IntoIterator<Item = Option<(Option<&'static str>, Stage)>>,
     ) -> Vec<(String, bool)> {

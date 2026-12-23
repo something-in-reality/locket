@@ -1,16 +1,4 @@
-//! The key (the root seed), stored in the machine's key file ([`Machine::key`]).
-//!
-//! `locket key export` prints the key as 24 words for a paper copy, and `locket key import`
-//! restores it from those words. The words are only printed to a terminal and are read from a
-//! terminal without echo, so they never reach a log, pipe or file. An existing key is never
-//! replaced. `locket new` creates the key if none exists ([`ensure`]). `locket key credential`
-//! writes a host's first files, its credential and a declaration signed with the key, for a machine
-//! that no provider creates and stamps. `locket key secret` prints a host's derived secret, which
-//! needs the key and the names of the locket, the host and the secret alone, so it is read again on
-//! any machine, such as to restore a host's backup elsewhere.
-//!
-//! The key is on the machine where a person made or restored it, and nothing else needs it there: a
-//! command that can do without it does ([`held`]).
+//! The locket's key, and what it makes: a host's credential, and its derived secrets.
 
 use std::io::Write;
 use std::path::Path;
@@ -26,28 +14,16 @@ use crate::change::{Evaluated, changes};
 use crate::line::Line;
 use crate::{Exit, Machine, Refusal, files};
 
-/// The file of a host's credential among its first files.
 const CREDENTIAL: &str = "locket.cred";
 
-/// The file of a host's declaration among its first files, which its kernel stores under the same
-/// name.
+/// A host's first declaration, under the name that its kernel stores it by.
 const DECLARATIONS: &str = "declarations";
 
-/// Reads the key of `machine`.
-///
-/// # Errors
-///
-/// Returns an error if the file cannot be read or does not contain a key.
 pub(crate) fn read(machine: &Machine) -> Result<Seed<Root>> {
     let path = &machine.key.clone()?;
     Seed::<Root>::read(path).with_context(|| format!("failed to read key `{}`", path.display()))
 }
 
-/// Reads the key of `machine`, or returns `None` if it has none.
-///
-/// # Errors
-///
-/// Returns an error if the file cannot be read or does not contain a key.
 pub(crate) fn held(machine: &Machine) -> Result<Option<Seed<Root>>> {
     let Ok(path) = &machine.key else {
         return Ok(None);
@@ -57,12 +33,6 @@ pub(crate) fn held(machine: &Machine) -> Result<Option<Seed<Root>>> {
     exists.then(|| read(machine)).transpose()
 }
 
-/// Creates the key of `machine` in a new file if none exists, and writes its path and id to the
-/// terminal. An existing key is left unchanged.
-///
-/// # Errors
-///
-/// Returns an error if the path cannot be checked or the file cannot be written.
 pub(crate) fn ensure(machine: &Machine) -> Result<()> {
     let path = &machine.key.clone()?;
     let exists = path
@@ -81,18 +51,8 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
     Ok(())
 }
 
-/// Writes everything `host`, of the locket whose files `within` finds, needs to start with nobody to
-/// ask to the directory `directory`, relative to the machine's working directory: its credential,
-/// [`CREDENTIAL`], and the files' declaration signed with the locket's key, [`DECLARATIONS`], as a
-/// kernel stores it. The declaration is the locket's first, of serial 1, and the same files make the
-/// same bytes for each host. Only their owner can read the two files. Writes a note of where a person
-/// installs them, and one where this machine runs something else than the files say, which the host
-/// begins with until another hands it that.
-///
-/// # Errors
-///
-/// Returns an error if the files cannot be read or the locket declares no host `host`, and an I/O
-/// error of kind [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if the directory has either file.
+/// Writes what `host` needs to start with nobody to ask: its credential, and the files' declaration
+/// signed with the locket's key.
 pub(crate) async fn credential(
     machine: &Machine,
     within: Option<&Path>,
@@ -156,20 +116,11 @@ pub(crate) async fn credential(
     Ok(Exit::Converged)
 }
 
-/// Returns the newest declaration that `machine` has, or `None` where it is no host, or has one
-/// that this release does not read.
 async fn running(machine: &Machine) -> Option<Declaration> {
     let declared = machine.locketd().declared(None).await.ok()?;
     declared.last()?.read().ok()
 }
 
-/// Writes the secret `name` that the key of `machine` derives for `host` to the terminal's output, and a
-/// newline: the file that `nixos` or `nix-darwin` places for the host's `locket.derivedSecrets`
-/// of that name. The files that `within` finds are read only for the locket's name.
-///
-/// # Errors
-///
-/// Returns an error if the key or the files cannot be read.
 pub(crate) async fn secret(
     machine: &Machine,
     within: Option<&Path>,
@@ -186,12 +137,6 @@ pub(crate) async fn secret(
     Ok(Exit::Converged)
 }
 
-/// Writes the words of the key of `machine` as rows of numbered words, if standard output is a
-/// terminal, and writes the key's id to standard error.
-///
-/// # Errors
-///
-/// Returns an error if standard output is not a terminal or the key cannot be read.
 pub(crate) fn export(machine: &Machine) -> Result<Exit> {
     let mut out = machine.terminal.out();
     let terminal: Option<&mut (dyn Write + Send)> = match machine.terminal.is_terminal() {
@@ -207,13 +152,6 @@ pub(crate) fn export(machine: &Machine) -> Result<Exit> {
     Ok(Exit::Converged)
 }
 
-/// Restores the key of `machine` from words typed at its terminal without echo, if no key
-/// exists.
-///
-/// # Errors
-///
-/// Returns an error if a key already exists at the key's path, standard input is not a
-/// terminal, the words are not a valid key, or the file cannot be written.
 pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
     let path = &machine.key.clone()?;
     let exists = path
@@ -239,8 +177,6 @@ pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
     Ok(Exit::Converged)
 }
 
-/// Writes the words of the key at `path` to the terminal `out` as rows of numbered words, and
-/// returns the key's id. Returns an error if `out` is `None`, meaning it is not a terminal.
 fn words(path: &Path, out: Option<&mut (dyn Write + Send)>) -> Result<Id<Root>> {
     let Some(out) = out else {
         bail!("refusing to print the key's words: standard output is not a terminal");
@@ -252,12 +188,10 @@ fn words(path: &Path, out: Option<&mut (dyn Write + Send)>) -> Result<Id<Root>> 
     Ok(key.id())
 }
 
-/// The number of words on each line of [`rows`].
 const ROW: usize = 6;
 
-/// Returns `words`, separated by spaces, as lines of [`ROW`] words numbered from 1. The words are
-/// written only into the returned string, which is zeroized when dropped and reserved up front
-/// ([`reserved`]), so it never grows and leaves no copy of the words behind.
+/// Returns `words` in numbered lines, in a string that never grows, so that no copy of them is left
+/// behind.
 fn rows(words: &str) -> Zeroizing<String> {
     use std::fmt::Write as _;
 
@@ -278,8 +212,6 @@ fn rows(words: &str) -> Zeroizing<String> {
     text
 }
 
-/// Returns the most bytes [`rows`] writes for `words`: each word's letters, padded to 8, with
-/// its number, a space after the number and a separator after the word.
 fn reserved(words: &str) -> usize {
     words.len() + words.split(' ').count() * (8 + 4)
 }

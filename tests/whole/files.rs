@@ -14,6 +14,9 @@ pub(crate) const CLOUD: &str = "cloud";
 /// A machine that comes and goes: a guest of the laptop, or another in the cloud.
 pub(crate) const SPARE: &str = "spare";
 
+/// Each host that the files may declare.
+pub(crate) const HOSTS: [&str; 4] = [LAPTOP, VM, CLOUD, SPARE];
+
 /// The owner's user, on every host.
 pub(crate) const ALICE: &str = "alice";
 

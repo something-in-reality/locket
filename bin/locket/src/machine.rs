@@ -1,6 +1,3 @@
-//! [`Machine`], the machine the command runs on (everything outside the process), the [`Kernels`] it
-//! reaches, and its [`Terminal`], the part of the machine a person interacts with.
-
 use std::any::Any;
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write};
 use std::path::{Path, PathBuf};
@@ -26,21 +23,12 @@ use crate::locketd::Locketd;
 use crate::nix::Nix;
 use crate::{Refusal, Release};
 
-/// How the command reaches kernels: this machine's own, which it asks everything of, and, to recover a
-/// host, that host's. [`Machine::this`] has the socket of its `locketd`, and iroh.
+/// How the command reaches kernels: this machine's own, and, to recover a host, that host's.
 pub trait Kernels: Send + Sync {
     /// Connects to the machine's own kernel, as the user who runs the command.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the machine runs no kernel.
     fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>>;
 
     /// Binds an endpoint with the key `key`, on the locket's relay if it has one.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the endpoint does not bind.
     fn endpoint(
         &self,
         key: SecretKey,
@@ -48,46 +36,30 @@ pub trait Kernels: Send + Sync {
     ) -> BoxFuture<'_, net::Result<net::Endpoint>>;
 }
 
-/// A connection to the kernel of the machine, of bytes in each direction.
 pub trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
 
 impl<C: AsyncRead + AsyncWrite + Send + Unpin> Connection for C {}
 
-/// The machine the command runs on: everything outside the process. [`Machine::this`] returns
-/// the machine this process runs on; a test sets each field itself.
 #[derive(Clone)]
 pub struct Machine {
-    /// The directory the command runs in.
     pub working: PathBuf,
-    /// The path of the key file.
     pub key: Result<PathBuf, Unset>,
-    /// Runs the machine's programs, such as `nix` and `nix-store`.
     pub proc: Arc<dyn Proc>,
-    /// The directory that the machine's paths are under: store paths printed by nix, and the
-    /// host file.
+    /// What the machine's paths are under.
     pub root: PathBuf,
-    /// The release the command is installed with.
     pub release: Result<Release, Unset>,
-    /// The kernels that the machine reaches.
     pub kernels: Arc<dyn Kernels>,
-    /// The terminal a person runs the command from.
     pub terminal: Arc<dyn Terminal>,
 }
 
-/// Writes bytes to standard output or standard error, as they are.
 pub type Writer = Pin<Box<dyn AsyncWrite + Send>>;
 
-/// Standard input, output and error, as a program on another host has them.
 pub struct Attached {
-    /// The terminal that both standard input and output are, or `None` if either is not one.
+    /// `None` unless both standard input and output are a terminal.
     pub screen: Option<Screen>,
-    /// Each size the terminal takes from then on.
     pub sizes: BoxStream<'static, Size>,
-    /// Standard input, read as the stream is.
     pub input: BoxStream<'static, schema::Result<Bytes>>,
-    /// Standard output.
     pub output: Writer,
-    /// Standard error.
     pub errors: Writer,
 }
 
@@ -99,59 +71,29 @@ impl std::fmt::Debug for Attached {
     }
 }
 
-/// The terminal a person runs the command from: its standard output, error and input.
 pub trait Terminal: Send + Sync {
-    /// Returns a writer for standard output, where the command prints its output.
     fn out(&self) -> Box<dyn Write + Send>;
-    /// Returns a writer for standard error, where notes and prompts are printed.
     fn err(&self) -> Box<dyn Write + Send>;
-    /// Returns the line typed after `prompt`, without the newline, echoing it as it is typed if
-    /// `echo` is true. Returns `None` if standard input is not a terminal.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if reading standard input or writing the prompt fails.
+    /// Returns the line typed after `prompt`, without the newline.
     fn line(&self, prompt: &str, echo: bool) -> io::Result<Option<Zeroizing<String>>>;
-    /// Reads standard input to the end and returns it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if reading standard input fails.
     fn input(&self) -> io::Result<Zeroizing<Vec<u8>>>;
-    /// Returns whether standard output is a terminal.
     fn is_terminal(&self) -> bool;
-    /// Returns standard input, output and error for a program on another host.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the terminal does not say its size.
     fn attach(&self) -> io::Result<Attached>;
-    /// Makes the terminal pass on each key as it is typed, and what is written as it is, until the
-    /// value returned is dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the terminal does not take the mode.
+    /// Makes the terminal pass on each key as it is typed, until the value returned is dropped.
     fn raw(&self) -> io::Result<Box<dyn Any + Send>>;
 }
 
-/// A part of the machine that the environment does not configure. A command that needs it
-/// returns this error.
+/// A part of the machine that the environment does not say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unset {
-    /// Neither `$LOCKET_KEY_FILE` nor the home directory is known.
     #[error("cannot locate the key: `$LOCKET_KEY_FILE` is not set and there is no home directory")]
     Key,
-    /// `LOCKET_COMPONENTS` is not set.
     #[error("`LOCKET_COMPONENTS` is not set")]
     Release,
 }
 
 impl Machine {
-    /// Returns the machine this process runs on: the working directory, `$LOCKET_KEY_FILE` or
-    /// `~/.config/locket/key`, `/`, the release named by `LOCKET_COMPONENTS`, the system's programs,
-    /// the socket of its `locketd`, and standard input, output and error. A part that the environment
-    /// does not configure is [`Unset`].
+    /// Returns the machine that this process runs on.
     #[must_use]
     pub fn this() -> Machine {
         Machine {
@@ -165,27 +107,19 @@ impl Machine {
         }
     }
 
-    /// Returns the machine's own kernel.
     pub(crate) fn locketd(&self) -> Locketd {
         Locketd::new(Arc::clone(&self.kernels))
     }
 
-    /// Returns nix, run through the machine's programs.
     pub(crate) fn nix(&self) -> Nix<'_> {
         Nix { machine: self }
     }
 
-    /// Returns the absolute path `path` as this process reads it: under the machine's root.
     pub(crate) fn path(&self, path: &Path) -> PathBuf {
         self.root.join(path.strip_prefix("/").unwrap_or(path))
     }
 
-    /// Returns the line read from the terminal after `prompt`, as [`Terminal::line`] does,
-    /// reading on a blocking thread outside the runtime.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if reading the line fails.
+    /// Reads outside the runtime, so that an interrupt ends the command at once.
     pub(crate) async fn line(
         &self,
         prompt: String,
@@ -196,24 +130,11 @@ impl Machine {
         Ok(read.await??)
     }
 
-    /// Reads standard input to the end, as [`Terminal::input`] does, on a blocking thread outside
-    /// the runtime.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if reading standard input fails.
     pub(crate) async fn input(&self) -> Result<Zeroizing<Vec<u8>>> {
         let terminal = Arc::clone(&self.terminal);
         Ok(tokio::task::spawn_blocking(move || terminal.input()).await??)
     }
 
-    /// Returns this machine's host file, which the machine's system installs at [`HostFile::PATH`], or
-    /// `None` if the machine is not a host.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refusal::Manifest`] if the host file does not parse, and an error if it cannot
-    /// be read.
     pub(crate) fn host_file(&self) -> Result<Option<HostFile>> {
         let path = self.path(Path::new(HostFile::PATH));
         let text = match std::fs::read_to_string(&path) {
@@ -235,7 +156,6 @@ impl std::fmt::Debug for Machine {
     }
 }
 
-/// Returns the path of the key file: `$LOCKET_KEY_FILE`, or `~/.config/locket/key`.
 fn key() -> Result<PathBuf, Unset> {
     if let Some(path) = std::env::var_os("LOCKET_KEY_FILE") {
         return Ok(path.into());
@@ -244,8 +164,7 @@ fn key() -> Result<PathBuf, Unset> {
     Ok(home.join(".config/locket/key"))
 }
 
-/// Returns the release this build of `locket` is installed with: the directory that
-/// `LOCKET_COMPONENTS` names in the build environment, otherwise in the runtime environment.
+/// `LOCKET_COMPONENTS` of the build environment, or else of the runtime's.
 fn release() -> Result<Release, Unset> {
     let components = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)
@@ -254,8 +173,6 @@ fn release() -> Result<Release, Unset> {
     Ok(Release { components })
 }
 
-/// The kernels as this process reaches them: its machine's on the socket of its `locketd`, and any
-/// other on iroh.
 struct Live;
 
 impl Kernels for Live {
@@ -276,8 +193,6 @@ impl Kernels for Live {
     }
 }
 
-/// The process's standard input, output and error. Output and error are written in colour if
-/// each is a terminal; a line typed without echo is read with `rpassword`.
 struct Stdio;
 
 impl Terminal for Stdio {
@@ -354,7 +269,6 @@ impl Terminal for Stdio {
     }
 }
 
-/// Returns the size of the terminal that standard output is.
 fn size() -> io::Result<Size> {
     let size = termios::tcgetwinsize(io::stdout())?;
     Ok(Size {
@@ -363,7 +277,7 @@ fn size() -> io::Result<Size> {
     })
 }
 
-/// The mode the terminal was in, which it takes again once this is dropped.
+/// The mode of the terminal, which it takes again once this is dropped.
 struct Cooked(Termios);
 
 impl Drop for Cooked {

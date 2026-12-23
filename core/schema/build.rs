@@ -1,15 +1,9 @@
-//! Generates, from locket's WIT root (`core/locket/wit`), each name and request type the crate
-//! carries:
+//! Generates from locket's WIT (`core/locket/wit`):
 //!
-//! - `interface.rs`: a module for each package of the root, with each of its interfaces as a
-//!   constant `Interface`, as a world names it with its version.
-//! - `<package>/<interface>.rs`: the request type of each function of the interfaces of the
-//!   packages of [`REQUESTS`], or of its one interface, as [`requests`] writes them, in the module
-//!   `<interface>_requests`, whose items are re-exported by the module that includes the file.
-//! - `native.rs`: for each native component of [`NATIVE`], a function that returns the world its
-//!   `world.wit` declares.
-//! - `error.rs`: the names of the cases of `error` of `locket:kernel/types`, which must be
-//!   `retry(string)` then `reject(string)`, as the constants of `Error`.
+//! - `interface.rs`: each interface as a constant `Interface`, with its version.
+//! - `<package>/<interface>.rs`: the request type of each function of the packages of [`REQUESTS`].
+//! - `native.rs`: for each native component of [`NATIVE`], a function that returns its world.
+//! - `error.rs`: the names of the cases of `error` of `locket:kernel/types`.
 
 #![expect(clippy::panic, reason = "a build script fails the build by panicking")]
 
@@ -22,8 +16,6 @@ use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, WorldId};
 mod requests;
 mod world;
 
-/// The packages of the root, and the one interface of a package, whose functions are requests that the
-/// crate carries.
 const REQUESTS: [&str; 6] = [
     "kernel",
     "database",
@@ -33,15 +25,13 @@ const REQUESTS: [&str; 6] = [
     "builder",
 ];
 
-/// The function of each native component, and the crate directory that holds its `world.wit`.
 const NATIVE: [(&str, &str); 3] = [
     ("kernel", "../kernel"),
     ("database", "../database"),
     ("unsafe_", "../unsafe"),
 ];
 
-/// Where the requests find their types, each of which `schema` defines itself. A put's file is
-/// carried beside the request's value, as each `stream` is.
+/// Where the requests find the types that `schema` defines itself.
 const TYPES: requests::Types<'static> = requests::Types {
     request: "crate::Request",
     interface: "crate::Interface",
@@ -146,8 +136,7 @@ fn main() {
     write(&out.join("native.rs"), &native);
 }
 
-/// Returns whether a function of `interface` takes or returns a resource. Such an interface, as
-/// `locket:kernel/apps`, is served on its caller's host alone, so no request of it is carried.
+/// Whether a function of `interface` has a resource: its host alone serves it, so it is no request.
 fn passes_resource(resolve: &Resolve, interface: InterfaceId) -> bool {
     let functions = resolve.interfaces[interface].functions.values();
     functions.into_iter().any(|function| {
@@ -158,7 +147,6 @@ fn passes_resource(resolve: &Resolve, interface: InterfaceId) -> bool {
     })
 }
 
-/// Returns whether `ty` is or holds a resource.
 fn holds_resource(resolve: &Resolve, ty: &Type) -> bool {
     let Type::Id(id) = ty else {
         return false;
@@ -175,7 +163,6 @@ fn holds_resource(resolve: &Resolve, ty: &Type) -> bool {
     }
 }
 
-/// Returns the constant `Interface` named after `interface`, with its version.
 fn constant(resolve: &Resolve, interface: InterfaceId) -> String {
     let id = resolve.id_of(interface).expect("an interface of a package");
     let name = resolve.interfaces[interface]
@@ -188,8 +175,6 @@ fn constant(resolve: &Resolve, interface: InterfaceId) -> String {
     )
 }
 
-/// Returns the function `name` that returns the world `world` of `resolve`, whose interfaces
-/// [`world::interfaces`] counts.
 fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str) -> String {
     let (imports, exports) = world::interfaces(resolve, world);
     let list = |names: Vec<String>| {
@@ -211,7 +196,6 @@ fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str
     )
 }
 
-/// Returns the constants of `Error` that name the cases of `error` of `locket:kernel/types`.
 fn error(resolve: &Resolve) -> String {
     let kernel = (resolve.packages.iter())
         .find(|(_, package)| package.name.namespace == "locket" && package.name.name == "kernel")
@@ -239,7 +223,6 @@ fn error(resolve: &Resolve) -> String {
     )
 }
 
-/// Writes `contents` to `path`.
 fn write(path: &Path, contents: &str) {
     std::fs::write(path, contents)
         .unwrap_or_else(|error| panic!("`{}` is not written: {error}", path.display()));

@@ -1,9 +1,4 @@
-//! `run`: a shell on a host, or one program, in a session of the user's own.
-//!
-//! The command calls `locket:programs/login` through this machine's `locketd`, which says which user
-//! calls, so it needs no key and the host opens no other user's session. With `--recover` it calls the
-//! host itself with the locket's key, which is `root` there, and which the host answers whatever
-//! declaration it has.
+//! `locket run`: a shell or a program on a host, as the user, or as `root` with the locket's key.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -23,17 +18,6 @@ use crate::line::Line;
 use crate::machine::{Attached, Writer};
 use crate::{Exit, Machine, Refusal, files, key};
 
-/// Runs `program` on `host` as the user who runs the command, or their shell where `program` is
-/// empty, with this machine's terminal as its own, and returns how it ended. With `recover`, runs it
-/// as `root`, by the locket's key.
-///
-/// The terminal passes on each key as it is typed once the host has answered, so an interrupt ends
-/// the command until then, and is the program's from then on.
-///
-/// # Errors
-///
-/// Returns an error if this machine runs no kernel or the host does not answer, if the host refuses
-/// the user, and if the connection is cut before the program ends.
 pub(crate) async fn run(
     machine: &Machine,
     within: Option<&Path>,
@@ -81,15 +65,9 @@ pub(crate) async fn run(
     Ok(Exit::Program(schema::decode(&ended)?))
 }
 
-/// What a host answers a login.
 type Answered = schema::Result<Message<<Login as schema::Request>::Response>>;
 
-/// Says that the command logs in to `host` with the locket's key, sends the host `request` with it, and
-/// returns the answer, with the endpoint that carries its streams.
-///
-/// # Errors
-///
-/// Returns an error if the key cannot be read, the locket is not known, or the endpoint does not bind.
+/// Sends `request` to `host` with the locket's key; the answer's streams need the endpoint.
 async fn recovery(
     machine: &Machine,
     within: Option<&Path>,
@@ -134,8 +112,7 @@ async fn recovery(
     Ok((answer, endpoint))
 }
 
-/// Writes each chunk of `from` to `to` as it arrives, until `from` ends or `to` is closed, as by the
-/// next program of a pipe. How the program ended says whether all of it arrived.
+/// Writes each chunk as it arrives, until `from` ends or `to` is closed.
 async fn copy(mut from: BoxStream<'static, schema::Result<Bytes>>, to: &mut Writer) {
     while let Ok(Some(chunk)) = from.try_next().await {
         if to.write_all(&chunk).await.is_err() || to.flush().await.is_err() {

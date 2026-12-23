@@ -1,5 +1,3 @@
-//! [`UserName`]: the name of a user of a host.
-
 use std::fmt;
 use std::str::FromStr;
 
@@ -8,19 +6,7 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::ParseError;
 
-/// The name of a user of a host: lowercase letters, digits, underscores and dashes, beginning with
-/// a letter or an underscore, and at most 32 characters, as `useradd` accepts.
-///
-/// # Examples
-///
-/// ```
-/// use schema::UserName;
-///
-/// assert_eq!("alice".parse::<UserName>()?.as_str(), "alice");
-/// assert!("_build".parse::<UserName>().is_ok());
-/// assert!("Alice".parse::<UserName>().is_err());
-/// # Ok::<(), schema::ParseError>(())
-/// ```
+/// The name of a user of a host, as `useradd` accepts it.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
@@ -31,7 +17,6 @@ impl Schema for UserName {
 }
 
 impl UserName {
-    /// Returns the name.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -41,11 +26,6 @@ impl UserName {
 impl FromStr for UserName {
     type Err = ParseError;
 
-    /// Parses a user's name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`] if the text is not a valid user name.
     fn from_str(text: &str) -> Result<UserName, ParseError> {
         let first = text
             .bytes()
@@ -71,7 +51,6 @@ impl proptest::arbitrary::Arbitrary for UserName {
     type Parameters = ();
     type Strategy = proptest::strategy::BoxedStrategy<UserName>;
 
-    /// Returns a strategy of user names.
     fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
         use proptest::strategy::Strategy as _;
 

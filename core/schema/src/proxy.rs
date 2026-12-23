@@ -1,9 +1,4 @@
-//! What the proxy serves, computed from the declaration alone: the public ports and what each
-//! port's hostnames reach ([`Table`]), the hosts that hold a certificate's key ([`holders`]), and
-//! whether an address is [`local`].
-//!
-//! The `locket` command refuses a declaration whose table has a [`Conflict`], and `proxy` serves
-//! the table of each declaration it applies.
+//! What the proxy serves, computed from the declaration alone.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,80 +7,52 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use crate::declaration::{Declaration, Forward, Tls};
 use crate::{Hostname, Name};
 
-/// The component of locket's that faces the internet.
 pub const PROXY: Name = Name::from_static("proxy");
 
-/// The port of the proxy's redirect to HTTPS, which no hostname may be served on.
+/// The port of the proxy's redirect to HTTPS.
 pub const HTTP: u16 = 80;
 
-/// The port on which each app's hostnames are served.
 pub const HTTPS: u16 = 443;
 
-/// The public ports the proxy serves, each with what it serves. Port [`HTTP`] is not in the table:
-/// the proxy serves it with a redirect to HTTPS for each hostname of the table.
+/// The public ports of the proxy, each with what it serves.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Table {
-    /// Each public port, with what it serves.
     pub ports: BTreeMap<u16, Port>,
 }
 
-/// What a public port serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Port {
-    /// Hostnames, each connection to the one its ClientHello names.
+    /// Each connection goes to the hostname that its ClientHello names.
     Named(BTreeMap<Hostname, Route>),
     /// One hostname, whose connections the proxy forwards without reading them.
     Raw(Hostname, Forwarded),
 }
 
-/// Where a connection to a hostname of a [`Port::Named`] goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    /// The app that serves the hostname, by name, which the proxy sends each request to through
-    /// `locket:kernel/apps`, with TLS ended at the proxy.
+    /// The proxy ends TLS, and sends the app each request through `locket:kernel/apps`.
     App(Name),
-    /// A port of the host whose modules serve the hostname.
     Forward(Forwarded),
 }
 
-/// A port of the host whose modules serve a hostname, and how the proxy forwards to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forwarded {
-    /// The host.
     pub host: Name,
-    /// Its port, and how the proxy forwards to it.
     pub forward: Forward,
 }
 
 /// Why the hostnames of a declaration do not form a [`Table`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Conflict {
-    /// A hostname is served by two apps, by two hosts, or by an app and a host.
     #[error("`{0}` is served twice")]
     Twice(Hostname),
-    /// A hostname is served on port 80, which is the proxy's redirect to HTTPS.
     #[error("`{0}` is served on port 80, which is the proxy's redirect to HTTPS")]
     Redirect(Hostname),
-    /// A port serves a hostname raw and another hostname too: the proxy reads nothing of a raw
-    /// connection, so a raw port has one hostname.
     #[error("port {port} serves `{name}` raw, and another hostname")]
-    Shared {
-        /// The port.
-        port: u16,
-        /// The hostname served raw.
-        name: Hostname,
-    },
+    Shared { port: u16, name: Hostname },
 }
 
 impl Table {
-    /// Returns the table of `declaration`: port [`HTTPS`] for each app's hostname, and each
-    /// public port of each hostname that a host's modules serve.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Conflict::Twice`] for a hostname served twice, [`Conflict::Redirect`] for a
-    /// hostname served on port [`HTTP`], and [`Conflict::Shared`] for a port that serves a
-    /// hostname raw and any other hostname.
     pub fn of(declaration: &Declaration) -> Result<Table, Conflict> {
         let mut served = BTreeSet::new();
         let mut once = |name: &Hostname| {
@@ -149,7 +116,6 @@ impl Table {
         Ok(Table { ports })
     }
 
-    /// Returns each hostname the table serves.
     pub fn names(&self) -> BTreeSet<&Hostname> {
         self.ports
             .values()
@@ -161,18 +127,17 @@ impl Table {
     }
 }
 
-/// The item that holds the key of the proxy's ACME account, as PKCS #8 in PEM, sealed to the proxy.
+/// The item that holds the key of the proxy's ACME account.
 pub const ACCOUNT_KEY: &str = "account-key";
 
-/// Returns the item that holds the key of the certificate of `name`, `key:<name>`, sealed to the
-/// proxy of each of its [`holders`].
+/// Returns the item that holds the key of the certificate of `name`.
 #[must_use]
 pub fn certificate_key(name: &Hostname) -> String {
     format!("key:{name}")
 }
 
-/// Returns the hosts that hold the key of the certificate of `name`: the proxy, which serves the
-/// name, and the host whose modules serve it, which receives it as files.
+/// Returns the hosts that hold the key of the certificate of `name`: the proxy, and the host whose
+/// modules serve the name.
 pub fn holders<'a>(declaration: &'a Declaration, name: &Hostname) -> BTreeSet<&'a Name> {
     let server = (declaration.hosts.iter())
         .filter(|(_, host)| host.serve.contains_key(name))
@@ -180,16 +145,8 @@ pub fn holders<'a>(declaration: &'a Declaration, name: &Hostname) -> BTreeSet<&'
     declaration.proxy.iter().chain(server).collect()
 }
 
-/// Returns whether `address` is local: an address of the host itself, of the networks it is on,
-/// or of no single host, which no request to the internet reaches. `proxy` refuses to connect to
-/// a local address, and no DNS record names one.
-///
-/// An address is local if it is in a network of [`LOCAL_V4`] or [`LOCAL_V6`] and not one of the
-/// exceptions in [`GLOBAL_V4`] or [`GLOBAL_V6`]: the networks of IANA's IPv4 and IPv6
-/// special-purpose address registries that are not globally reachable, and multicast. An IPv6
-/// address that embeds an IPv4 address (IPv4-mapped, IPv4-compatible, the loopback and
-/// unspecified addresses, or NAT64's well-known prefix `64:ff9b::/96`) is local if that address
-/// is.
+/// Returns whether `address` is of the host itself, of its networks, or of no single host, so that
+/// a request to it does not reach the internet.
 pub fn local(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => local_v4(address),
@@ -206,10 +163,8 @@ pub fn local(address: IpAddr) -> bool {
     }
 }
 
-/// The IPv4 networks that are [`local`], each as its first address and prefix length: those of
-/// IANA's IPv4 special-purpose address registry that are not globally reachable but the
-/// documentation networks (RFC 5737) and benchmarking's (`198.18.0.0/15`, RFC 2544), and
-/// multicast (`224.0.0.0/4`).
+/// The IPv4 networks that are [`local`]: those of IANA's special-purpose registry that are not
+/// globally reachable, but for documentation and benchmarks, and multicast.
 pub const LOCAL_V4: [(Ipv4Addr, u32); 10] = [
     (Ipv4Addr::new(0, 0, 0, 0), 8),
     (Ipv4Addr::new(10, 0, 0, 0), 8),
@@ -223,16 +178,14 @@ pub const LOCAL_V4: [(Ipv4Addr, u32); 10] = [
     (Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
 
-/// The IPv4 networks within [`LOCAL_V4`] that the registry lists as globally reachable: the
-/// anycast addresses of PCP and of TURN.
+/// The networks within [`LOCAL_V4`] that the registry lists as globally reachable.
 pub const GLOBAL_V4: [(Ipv4Addr, u32); 2] = [
     (Ipv4Addr::new(192, 0, 0, 9), 32),
     (Ipv4Addr::new(192, 0, 0, 10), 32),
 ];
 
-/// The IPv6 networks that are [`local`], besides those that embed an IPv4 address: those of
-/// IANA's IPv6 special-purpose address registry that are not globally reachable but the
-/// documentation prefixes (`2001:db8::/32`, `3fff::/20`), and multicast (`ff00::/8`).
+/// The IPv6 networks that are [`local`]: those of IANA's special-purpose registry that are not
+/// globally reachable, but for documentation, and multicast.
 pub const LOCAL_V6: [(Ipv6Addr, u32); 8] = [
     (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
     (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
@@ -244,8 +197,7 @@ pub const LOCAL_V6: [(Ipv6Addr, u32); 8] = [
     (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
 ];
 
-/// The IPv6 networks within [`LOCAL_V6`] that the registry lists as globally reachable: the
-/// anycast addresses of PCP, TURN and DNS-SD's SRP, AMT, AS112, ORCHIDv2 and drone remote ID.
+/// The networks within [`LOCAL_V6`] that the registry lists as globally reachable.
 pub const GLOBAL_V6: [(Ipv6Addr, u32); 7] = [
     (Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 1), 128),
     (Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 2), 128),
@@ -256,7 +208,6 @@ pub const GLOBAL_V6: [(Ipv6Addr, u32); 7] = [
     (Ipv6Addr::new(0x2001, 0x30, 0, 0, 0, 0, 0, 0), 28),
 ];
 
-/// Returns whether the IPv4 address `address` is [`local`].
 fn local_v4(address: Ipv4Addr) -> bool {
     let within = |&(network, length): &(Ipv4Addr, u32)| {
         let mask = u32::MAX.checked_shl(32 - length).unwrap_or(0);
@@ -265,8 +216,8 @@ fn local_v4(address: Ipv4Addr) -> bool {
     LOCAL_V4.iter().any(within) && !GLOBAL_V4.iter().any(within)
 }
 
-/// Returns the IPv4 address embedded in `address`, if it is IPv4-mapped, IPv4-compatible
-/// (including the loopback and unspecified addresses) or in NAT64's well-known prefix.
+/// Returns the IPv4 address in `address`: IPv4-mapped, IPv4-compatible, or in NAT64's well-known
+/// prefix.
 fn embedded(address: Ipv6Addr) -> Option<Ipv4Addr> {
     const NAT64: [u16; 6] = [0x64, 0xff9b, 0, 0, 0, 0];
     if address.segments()[..6] == NAT64 {
@@ -287,11 +238,8 @@ mod tests {
     use super::*;
     use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, SITE, declaration};
 
-    /// The hostname that the modules of `guest` serve.
     const MAIL: Hostname = Hostname::from_static("mail.example.org");
 
-    /// Returns a forward to `port` of a host's loopback, with TLS ended at `tls` and a PROXY
-    /// header.
     fn forward(port: u16, tls: Tls) -> Forward {
         Forward {
             port,
@@ -300,7 +248,6 @@ mod tests {
         }
     }
 
-    /// Returns the canonical declaration with `guest` serving [`MAIL`] on `ports`.
     fn serving(ports: &[(u16, Forward)]) -> Declaration {
         let mut declaration = declaration();
         let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
@@ -385,7 +332,6 @@ mod tests {
         assert_eq!(table.names(), BTreeSet::from([&HOSTNAME, &MAIL]));
     }
 
-    /// Returns a strategy of three hostnames, so that two servers often share one.
     fn pooled() -> impl Strategy<Value = Hostname> {
         select(vec![
             HOSTNAME,
@@ -394,8 +340,6 @@ mod tests {
         ])
     }
 
-    /// Returns a strategy of a host's ports for a hostname: public ports other than 80, each
-    /// forwarded with TLS ended at the proxy or passed through.
     fn ports() -> impl Strategy<Value = BTreeMap<u16, Forward>> {
         let tls = select(vec![Tls::Terminate, Tls::Passthrough]);
         let forward = (any::<u16>(), tls, any::<bool>()).prop_map(|(port, tls, proxy)| Forward {
@@ -406,8 +350,6 @@ mod tests {
         btree_map(select(vec![HTTPS, 993, 8443]), forward, 0..3)
     }
 
-    /// Returns the canonical declaration with no hostname served, then each of `apps` served by
-    /// the component at its index, and each of `hosts` by the host at its index on its ports.
     fn served(
         apps: &[(Index, Hostname)],
         hosts: &[(Index, Hostname, BTreeMap<u16, Forward>)],
@@ -437,7 +379,6 @@ mod tests {
         declaration
     }
 
-    /// Returns each route of `table`, by its port and hostname.
     fn routed(table: &Table) -> BTreeMap<(u16, Hostname), Route> {
         let mut routes = BTreeMap::new();
         for (&port, served) in &table.ports {

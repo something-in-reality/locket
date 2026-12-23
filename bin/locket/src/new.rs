@@ -1,10 +1,3 @@
-//! `locket new [NAME]` instantiates locket's flake template `locket` in the current directory: a
-//! locket named NAME, or after the directory, with its flake, its `locket.nix` and the module
-//! `base` whose part `state-version` records the release each class's first host is installed
-//! with. It creates the key if none exists ([`key::ensure`]). `locket new app NAME` instantiates
-//! the template `app` in a new directory NAME: a component in its own repository, built by
-//! locket's `lib.app`, which resolves its world against the WIT of its locket input.
-
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -15,27 +8,16 @@ use schema::Name;
 use crate::line::Line;
 use crate::{Exit, Machine, key};
 
-/// The flake whose templates `locket new` instantiates.
 const LOCKET: &str = "github:something-in-reality/locket";
 
-/// The line of the template `locket` that names its locket.
+/// The line of the template that names its locket.
 const EXAMPLE: &str = "name = \"example\";";
 
-/// Returns the directory that the command runs in: `within`, or the machine's working directory.
 fn directory(machine: &Machine, within: Option<&Path>) -> Result<PathBuf> {
     let path = machine.working.join(within.unwrap_or(Path::new("")));
     std::fs::canonicalize(&path).with_context(|| format!("failed to find `{}`", path.display()))
 }
 
-/// Instantiates the template `locket` in the directory named by `within`, names the locket
-/// `name` or after the directory, creates the key of `machine` if none exists, and writes the
-/// result to the terminal.
-///
-/// # Errors
-///
-/// Returns an error if the directory's name is not a locket's name and none is given, if nix
-/// fails to instantiate the template, which it refuses over a file that differs, and if the
-/// locket's file cannot be read or written.
 pub(crate) async fn locket(
     machine: &Machine,
     within: Option<&Path>,
@@ -63,13 +45,6 @@ pub(crate) async fn locket(
     Ok(Exit::Converged)
 }
 
-/// Instantiates the template `app` in a new directory `name` of the directory named by
-/// `within`, and writes the result to the terminal.
-///
-/// # Errors
-///
-/// Returns an error if the directory exists or cannot be created, and if nix fails to
-/// instantiate the template.
 pub(crate) async fn app(machine: &Machine, within: Option<&Path>, name: &Name) -> Result<Exit> {
     let directory = directory(machine, within)?.join(name.as_str());
     std::fs::create_dir(&directory)
@@ -87,7 +62,6 @@ pub(crate) async fn app(machine: &Machine, within: Option<&Path>, name: &Name) -
     Ok(Exit::Converged)
 }
 
-/// Returns the text of the template's `locket.nix`, `text`, naming its locket `name`.
 fn named(text: &str, name: &Name) -> String {
     text.replacen(EXAMPLE, &format!("name = \"{name}\";"), 1)
 }

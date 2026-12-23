@@ -1,12 +1,8 @@
-//! The calls of the native component [`native::UNSAFE`](crate::native::UNSAFE), which every host
-//! answers: [`Run`] of `locket:programs/unsafe`, which runs a program as `root`, and [`Login`] of
-//! `locket:programs/login`, which gets a user into the host.
+//! The calls that run a program on a host ([`Run`], as `root`) and get a user into one ([`Login`]).
 //!
-//! A [`Run`] carries one stream, the program's input. A [`Login`] carries two, what is typed and each
-//! [`Size`] that its screen takes after the first. The answer to either carries three: the program's
-//! output, its errors, and how it ended, an [`Exit`]. A value on a stream is one chunk of it.
-//!
-//! [`Exit`]: crate::kernel::Exit
+//! A [`Run`] carries one stream, the program's input. A [`Login`] carries two: what is typed, and
+//! each [`Size`] that its screen takes after the first. The answer to either carries three: the
+//! output, the errors, and how the program ended, an [`Exit`](crate::kernel::Exit).
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -14,26 +10,20 @@ use serde::{Deserialize, Serialize};
 include!(concat!(env!("OUT_DIR"), "/programs/unsafe.rs"));
 include!(concat!(env!("OUT_DIR"), "/programs/login.rs"));
 
-/// What the name of each login's unit begins with, on a host that runs systemd. How a program that a
-/// user runs ends is told to that user, and is no failure of the host.
+/// What the name of a login's unit begins with.
 pub const LOGIN: &str = "locket-login-";
 
-/// A program to run, and how.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Command {
-    /// The program, found on the host's path.
+    /// Found on the host's path.
     pub program: String,
-    /// Its arguments, after its name.
     pub arguments: Vec<String>,
-    /// Its environment, each a variable's name and value.
     pub environment: Vec<(String, String)>,
-    /// The directory it runs in, or `None` for the one of the program that runs it.
+    /// `None` for the directory of the program that runs it.
     pub directory: Option<String>,
 }
 
 impl Command {
-    /// Returns a command that runs `program` with `arguments`, an empty environment and no
-    /// directory of its own.
     pub fn new(
         program: impl Into<String>,
         arguments: impl IntoIterator<Item = impl Into<String>>,
@@ -47,12 +37,10 @@ impl Command {
     }
 }
 
-/// How large a terminal is, in characters.
+/// In characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Size {
-    /// The characters of a line.
     pub columns: u16,
-    /// The lines.
     pub rows: u16,
 }
 
@@ -61,7 +49,6 @@ pub struct Size {
 pub struct Screen {
     /// What it understands, as `TERM` names it.
     pub kind: String,
-    /// Its size as the program starts.
     pub size: Size,
 }
 

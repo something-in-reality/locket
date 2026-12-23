@@ -1,6 +1,3 @@
-//! The change that a deploy makes: the locket's files as nix evaluates them ([`Evaluated`]), the
-//! declaration that they make, and how it differs from another ([`changes`]).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 use std::path::Path;
@@ -15,27 +12,15 @@ use schema::nix::{NIX_DARWIN, NIXOS};
 use crate::line::{Line, Mark};
 use crate::{Machine, Refusal, files};
 
-/// The locket's files, and what nix evaluates them to.
 #[derive(Debug)]
 pub(crate) struct Evaluated {
-    /// The files.
     pub(crate) files: Files,
-    /// The locket and each of its hosts, as nix printed them.
     printed: Printed,
-    /// Each app, as its flake evaluates.
     apps: BTreeMap<Name, Flake>,
-    /// Each component of this build's release.
     release: BTreeMap<Name, Definition>,
 }
 
 impl Evaluated {
-    /// Evaluates the files that `within` finds with nix on `machine`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`files::directory`] and of [`files::read`], [`Refusal::Nix`] if nix
-    /// fails, [`Refusal::Another`] if the files lock another release of locket than this one, and
-    /// an error if this one cannot be read.
     pub(crate) async fn read(machine: &Machine, within: Option<&Path>) -> Result<Evaluated> {
         let directory = files::directory(machine, within)?;
         let (nix, release) = (machine.nix(), machine.release.clone()?);
@@ -54,19 +39,12 @@ impl Evaluated {
         })
     }
 
-    /// Returns the format of the declarations that this build's release makes, which the files
-    /// lock.
     pub(crate) fn format(&self) -> u32 {
         self.printed.format
     }
 
-    /// Returns the declaration that the files make after `before`, which keeps what only the locket's
-    /// key makes of each host that is in both, and what the person ought to know of the files. What is
-    /// new needs the key, `root`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Manifest::declare`].
+    /// Returns the declaration that the files make after `before`, and what the person ought to
+    /// know of them.
     pub(crate) fn declare(
         &self,
         root: Option<&Seed<Root>>,
@@ -78,9 +56,8 @@ impl Evaluated {
     }
 }
 
-/// Returns each way in which `to` differs from `from`, a line each: each component that becomes `root`
-/// on its hosts, or no longer is, then what is new, gone or changed. There is none only if the two are
-/// the same but for their serials.
+/// Returns each way in which `to` differs from `from`, a line each; first each component that
+/// becomes `root` on its hosts, or no longer is.
 pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
     let mut lines = roots(from, to);
     let hosts = (&from.hosts, &to.hosts);
@@ -123,12 +100,7 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
     lines
 }
 
-/// Returns the first thing in which `to` is not like `from` though no release of locket differs in
-/// it: what the owner's files alone say. A release brings the hosts' systems, its own components,
-/// and what those serve and are set to; and it builds every app again.
-///
-/// A host switches to another release while the release before runs the declaration `from`. So it
-/// has the secrets of that when its new units start, and gets the system from the builder of that.
+/// Returns the first thing in which `to` differs from `from` that no release of locket changes.
 pub(crate) fn unlike(from: &Declaration, to: &Declaration) -> Option<&'static str> {
     let said = |it: &Declaration| {
         let hosts = it.hosts.iter().map(|(name, host)| (name, &host.users));
@@ -155,14 +127,11 @@ pub(crate) fn unlike(from: &Declaration, to: &Declaration) -> Option<&'static st
     differs.next().map(|((what, _), _)| what)
 }
 
-/// Returns `value` as text that is another for any other.
 fn shown(value: impl Debug) -> String {
     format!("{value:?}")
 }
 
-/// Returns a line for each component that is `root` on its hosts
-/// ([`World::is_root`](schema::declaration::World::is_root)) in one of the two alone: it can do anything
-/// that they can.
+/// A component that is `root` can do anything that its hosts can.
 fn roots(from: &Declaration, to: &Declaration) -> Vec<Line> {
     let [old, new] = [from, to].map(|declaration| -> BTreeSet<&Name> {
         let components = declaration.components.iter();
@@ -175,9 +144,7 @@ fn roots(from: &Declaration, to: &Declaration) -> Vec<Line> {
     gained.chain(lost).collect()
 }
 
-/// Returns a line for each entry of the two maps that is new or gone, and one for each way in which an
-/// entry of both differs, as `differs` says it, or one for the entry where it says none. `what` is what
-/// each is called before its name.
+/// `differs` says how two entries of one key differ.
 fn compared<K: Ord + fmt::Display, V: PartialEq>(
     what: &str,
     (from, to): (&BTreeMap<K, V>, &BTreeMap<K, V>),
@@ -205,8 +172,6 @@ fn compared<K: Ord + fmt::Display, V: PartialEq>(
     lines.collect()
 }
 
-/// Returns how `to` differs from `from`, the same host before: its system, its machine, whom it has, and
-/// what it serves and places.
 fn host(from: &Host, to: &Host) -> Vec<String> {
     let mut how = Vec::new();
     let system = |host: &Host| host.system.as_ref().map(|system| system.path.clone());
@@ -226,7 +191,6 @@ fn host(from: &Host, to: &Host) -> Vec<String> {
     how
 }
 
-/// Returns how `to` differs from `from`, the same component before: what it runs, where, and with what.
 fn component(from: &Component, to: &Component) -> Vec<String> {
     let mut how = Vec::new();
     let (old, new) = (&from.instance, &to.instance);
@@ -254,8 +218,6 @@ fn component(from: &Component, to: &Component) -> Vec<String> {
     how
 }
 
-/// Returns `+<what> <name>` for each name of `to` that `from` lacks, and `-<what> <name>` for each of
-/// `from` that `to` lacks.
 fn listed<T: Ord + fmt::Display>(
     what: &str,
     from: impl IntoIterator<Item = T>,
@@ -267,8 +229,6 @@ fn listed<T: Ord + fmt::Display>(
     new.chain(gone).collect()
 }
 
-/// Returns `+<what> <name>` for each entry of `to` that `from` lacks, `-<what> <name>` for each of `from`
-/// that `to` lacks, and `~<what> <name>` for each of both that differs.
 fn entries<K: Ord + fmt::Display, V: PartialEq>(
     what: &str,
     from: &BTreeMap<K, V>,
@@ -292,7 +252,6 @@ mod tests {
 
     use super::*;
 
-    /// Returns the lines of what `change` changes of the canonical declaration, without their styles.
     fn shown(change: impl FnOnce(&mut Declaration)) -> Vec<String> {
         let running = schema::test::declaration();
         let mut declaration = running.clone();
@@ -300,7 +259,6 @@ mod tests {
         plain(&changes(&running, &declaration))
     }
 
-    /// Returns `lines` without their styles.
     fn plain(lines: &[Line]) -> Vec<String> {
         let lines = lines.iter().map(ToString::to_string);
         let lines = lines.map(|line| anstream::adapter::strip_str(&line).to_string());

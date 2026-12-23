@@ -1,5 +1,5 @@
-//! What a user asks of a kernel's keys: that it seals a file of the locket's directory ([`Seal`],
-//! [`Reseal`]), or opens one ([`Open`]).
+//! What a user asks of a kernel's keys: that it seals a file of the locket's directory, or opens
+//! one.
 
 include!(concat!(env!("OUT_DIR"), "/key/seal.rs"));
 

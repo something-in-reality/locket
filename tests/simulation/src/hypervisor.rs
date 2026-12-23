@@ -52,13 +52,16 @@ impl Hypervisor {
         guests.collect()
     }
 
-    /// Makes the guest `name`, with the text `config` and an empty disk, as a person does.
+    /// Makes the guest `name`, with the text `config` and an empty disk, as a person does, or deletes it.
     ///
     /// # Errors
     ///
     /// Returns the error of a file that is not written.
-    pub fn make(&self, name: &str, config: &str) -> io::Result<()> {
+    pub fn write(&self, name: &str, config: Option<&str>) -> io::Result<()> {
         let directory = self.directory.join(name);
+        let Some(config) = config else {
+            return fs_err::remove_dir_all(directory);
+        };
         fs_err::create_dir_all(&directory)?;
         fs_err::write(directory.join("disk.raw"), "")?;
         fs_err::write(directory.join("config.toml"), config)

@@ -83,6 +83,7 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         a_login_runs_as_its_user_and_ends_with_the_programs_code,
         a_secret_is_on_its_readers_and_nowhere_else,
         a_diff_of_what_is_deployed_shows_nothing,
+        the_lockets_key_opens_every_host_and_writes_what_it_starts_with,
         a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log,
         a_second_deploy_makes_nothing,
         a_mistake_in_the_files_is_said_and_changes_nothing,
@@ -144,7 +145,7 @@ async fn nothing_outside_the_hosts_changes_but_by_a_deploy(life: &Life) -> Resul
     let deployed = life.deployed.borrow().clone();
     let made = life.world.made();
     // The address is that of a machine, which is not in the files.
-    let mut known = vec![World::by_hand()];
+    let mut known = World::by_hand();
     known.extend(deployed.iter().flat_map(|files| records(files, "")));
     for found in made.records.iter().map(|record| unquoted(record)) {
         let same = |known: &String| match known.strip_suffix("\"\"") {
@@ -224,9 +225,10 @@ async fn acknowledged_notes_are_kept_in_one_order(life: &Life) -> Result<(), Str
 
 async fn what_the_owner_wrote_by_hand_is_left_alone(life: &Life) -> Result<(), String> {
     let records = life.world.made().records;
-    let kept = records.contains(&World::by_hand());
-    holds(kept, || {
-        format!("{} is not among {records:?}", World::by_hand())
+    let kept = (World::by_hand().iter()).all(|record| records.contains(record));
+    holds(kept && life.world.has_made(), || {
+        let guests = life.world.hypervisor().guests();
+        format!("their records are not among {records:?}, or their guest among {guests:?}")
     })
 }
 
@@ -338,9 +340,10 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
     let from = match before.as_ref().is_some_and(new) {
         true => {
             let refused = life.deploy(VM, LONG).await;
+            let shows = diffs(life, VM).await?;
             let says = refused
                 .as_ref()
-                .is_some_and(|it| it.code == 1 && it.err.contains(KEYLESS));
+                .is_some_and(|it| it.code == 1 && it.err.contains(KEYLESS) && it.out == shows.out);
             holds(says, || format!("`{VM}` deploys a new host: {refused:?}"))?;
             LAPTOP
         }
@@ -349,7 +352,8 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
     let diff = diffs(life, from).await?;
     holds(diff.code == 0, || format!("the diff: {diff:?}"))?;
     let ended = life.deploy(from, LONG).await;
-    holds(ended.as_ref().is_some_and(|ended| ended.code == 0), || {
+    let right = |ended: &Ran| ended.code == 0 && ended.out.starts_with(&diff.out);
+    holds(ended.as_ref().is_some_and(right), || {
         format!("the deploy ends with {ended:?} after {diff:?}")
     })?;
     let (Some((serial, before)), Some((next, files))) = (before, follows()) else {
@@ -597,7 +601,7 @@ fn unquoted(record: &str) -> String {
 
 async fn the_zone_has_what_is_declared_and_no_more(life: &Life) -> Result<(), String> {
     let mut declared = records(&life.world.files(), &life.world.address());
-    declared.push(World::by_hand());
+    declared.extend(World::by_hand());
     declared.sort();
     let mut found = Vec::new();
     let right = async || {
@@ -684,6 +688,20 @@ async fn a_diff_of_what_is_deployed_shows_nothing(life: &Life) -> Result<(), Str
     holds(diff.out == nothing, || format!("{diff:?}"))
 }
 
+async fn the_lockets_key_opens_every_host_and_writes_what_it_starts_with(
+    life: &Life,
+) -> Result<(), String> {
+    for host in life.world.files().hosts.keys() {
+        let root = life.world.command.recover(LAPTOP, host, "whoami").await;
+        holds(root.code == 0 && root.out == "root\n", || {
+            format!("`{host}` for the locket's key: {root:?}")
+        })?;
+    }
+    let (_, written) = life.world.first_files(VM).await;
+    holds(!written.err.contains("differ"), || format!("{written:?}"))
+}
+
+/// A copy of the file at another path does not open.
 async fn a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log(
     life: &Life,
 ) -> Result<(), String> {
@@ -691,6 +709,14 @@ async fn a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log(
     let (Some(secret), command) = (files.secret, &life.world.command) else {
         return Ok(());
     };
+    const COPY: &str = "users/bob/secrets/copy.secret";
+    let [from, to] = [SECRET, COPY].map(|path| command.files.join(path));
+    std::fs::copy(from, &to).expect("a copy");
+    let copy = command.read(ALICE, LAPTOP, COPY).await;
+    std::fs::remove_file(to).expect("the copy is there");
+    let helps = format!("run `locket seal {COPY} --from <OLD>`");
+    let refused = copy.code == 1 && copy.out.is_empty() && copy.err.contains(&helps);
+    holds(refused, || format!("a copy of the secret opens: {copy:?}"))?;
     for (from, declared) in &files.hosts {
         for user in [ALICE, BOB] {
             let listed = declared.users.contains(user);

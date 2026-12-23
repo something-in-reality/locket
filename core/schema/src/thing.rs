@@ -1,18 +1,10 @@
-//! `locket.thing.v1`: each thing that a controller makes, as an event: a DNS record, a repository,
-//! a machine, a build, a host's system.
+//! `locket.thing.v1`: each thing that a controller makes, such as a DNS record, a machine, a build
+//! or a host's system.
 //!
-//! A controller is a component that makes what the declaration says exists. It has *places*, such
-//! as a zone or a project, and in each place *things*, by name. The newest event of a thing says
-//! how the controller last found it, and what it is doing about it ([`Stage`]). A thing that is
-//! gone has no newest event. The newest event of the controller itself, whose key has no thing,
-//! says how far it is with a declaration: [`Stage::Settled`] once everything the declaration of its
-//! serial says is found.
-//!
-//! What is found and what is wanted are JSON, which only the controller of a thing reads.
-//! [`Thing`]'s `Display` writes one as a line of a plan.
-//!
-//! [`Look`], of `locket:controller/look`, asks a controller what it would do with a declaration
-//! that is not deployed.
+//! A controller has places, such as a zone or a project, and in each place things, by name. A
+//! thing's newest event says how it was last found and what is done about it; a thing that is gone
+//! has none. The newest event of the controller itself, whose key has no thing, says how far it is:
+//! [`Stage::Settled`] once it finds everything that the declaration of its serial says.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,30 +17,26 @@ use crate::{Event, Name, ParseError, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/controller/look.rs"));
 
-/// What an event of the topic is about: a thing at a place of a controller, or the controller
-/// itself.
+/// A thing of a controller, or the controller itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Key {
-    /// The host that the controller runs on.
     pub host: Name,
-    /// The controller, a component.
     pub controller: Name,
-    /// The thing, or `None` for the controller itself.
+    /// `None` for the controller itself.
     pub thing: Option<At>,
 }
 
-/// A thing, by its place and its name there.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct At {
-    /// The place, such as `example.org` or a host's name. It contains no `/`.
+    /// Such as `example.org`, or a host's name.
     #[cfg_attr(
         any(test, feature = "test-utils"),
         proptest(regex = "[a-z0-9][a-z0-9.-]{0,15}")
     )]
     pub place: String,
-    /// The thing's kind and name, such as `record www.example.org A`.
+    /// Its kind and name, such as `record www.example.org A`.
     #[cfg_attr(
         any(test, feature = "test-utils"),
         proptest(regex = "[a-z]{1,8} [ -~]{1,15}")
@@ -57,7 +45,6 @@ pub struct At {
 }
 
 impl fmt::Display for Key {
-    /// Writes `<host>/<controller>`, and `/<place>/<name>` for a thing.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.host, self.controller)?;
         match &self.thing {
@@ -70,7 +57,6 @@ impl fmt::Display for Key {
 impl FromStr for Key {
     type Err = ParseError;
 
-    /// Parses a key as [`Display`](fmt::Display) writes it.
     fn from_str(text: &str) -> Result<Key, ParseError> {
         let invalid = || ParseError::new("thing: `<host>/<controller>[/<place>/<name>]`", text);
         let mut parts = text.splitn(4, '/');
@@ -95,22 +81,17 @@ impl FromStr for Key {
     }
 }
 
-/// How a controller found a thing, and what it is doing about it.
+/// How a controller found a thing, and what it does about it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Thing {
-    /// Which thing.
     pub key: Key,
-    /// The serial of the declaration that the controller followed.
     pub serial: u64,
-    /// The thing as it was last found, as JSON, or `None` where it does not exist.
+    /// As JSON, or `None` where it does not exist.
     pub found: Option<String>,
-    /// The facts about the thing that others need and that only its place knows, by name, such as the
-    /// address that a vendor gave a machine. None is a secret.
+    /// What others need of the thing and only its place knows, such as the address of a machine.
     pub outputs: BTreeMap<String, String>,
-    /// Whose the thing is.
     pub whose: Whose,
-    /// What the controller is doing about it.
     pub stage: Stage,
 }
 
@@ -118,46 +99,35 @@ pub struct Thing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum Whose {
-    /// The locket's: it made the thing, or a declaration wanted it where nothing says who did.
     Ours,
-    /// Someone else's. A controller never changes it, and refuses to where a declaration wants it.
+    /// The locket never changes it.
     Theirs,
-    /// Nothing says who made it, and no declaration has wanted it. A controller never changes it,
-    /// and it is the locket's once a declaration does.
+    /// Nothing says who made it, and no declaration has wanted it.
     Unmarked,
 }
 
-/// What a controller is doing about a thing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum Stage {
-    /// Nothing: the thing is as declared, or no concern of the declaration's.
     Settled,
-    /// It makes the change.
     Making(Change),
-    /// The change failed for now, for this reason, and is made again after a wait.
     Failing(Change, String),
-    /// The change is refused, for this reason, and the same change is not made again for this serial.
+    /// The same change is not made again for this serial.
     Refused(Change, String),
 }
 
-/// What a thing becomes. One that is created is `from` nothing, and one that is deleted becomes
-/// nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Change {
-    /// What was found of what the declaration configures, as JSON.
+    /// As JSON.
     pub from: Option<String>,
-    /// What the declaration configures, as JSON.
+    /// As JSON.
     pub to: Option<String>,
-    /// What is deleted with a thing that is deleted, and cannot be made again, such as `everything on its
-    /// disk`.
+    /// What is deleted with the thing and cannot be made again, such as `everything on its disk`.
     pub loses: Option<String>,
 }
 
 impl Change {
-    /// Returns what a line that shows the change ends with: what is deleted with the thing, if
-    /// anything is.
     #[must_use]
     pub fn loss(&self) -> String {
         match &self.loses {
@@ -168,7 +138,6 @@ impl Change {
 }
 
 impl Stage {
-    /// Returns the change that the controller makes, retries or refused, if there is one.
     #[must_use]
     pub fn change(&self) -> Option<&Change> {
         match self {
@@ -190,8 +159,6 @@ impl Event for Thing {
 }
 
 impl fmt::Display for Change {
-    /// Writes `+` and what is created, `~` and what changes, or `-` and what is deleted, then what is
-    /// lost with it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (&self.from, &self.to) {
             (Some(from), Some(to)) => write!(f, "~ {from} -> {to}")?,
@@ -204,8 +171,6 @@ impl fmt::Display for Change {
 }
 
 impl fmt::Display for Thing {
-    /// Writes the thing's name, or its controller's, then the change that is made or refused, with
-    /// why it failed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.key.thing {
             Some(at) => f.write_str(&at.name)?,

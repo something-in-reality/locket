@@ -1,6 +1,4 @@
-//! `locket log`: everything that happened, and why, as the hosts tell it in events.
-//!
-//! What a host's programs write is not here: `locket run` reads it where it is.
+//! `locket log`: every event of locket's own topics, each with its cause.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -22,7 +20,6 @@ use crate::line::{Line, dimmed};
 use crate::story::{Event, Events, Story};
 use crate::{Exit, Machine};
 
-/// Every topic of locket's own.
 const TOPICS: [TopicName; 5] = [
     Envelope::TOPIC,
     Status::TOPIC,
@@ -31,13 +28,6 @@ const TOPICS: [TopicName; 5] = [
     Failure::TOPIC,
 ];
 
-/// Writes every event that the database holds, or those that concern `host`, newest last, each with
-/// when it happened and the event that it results from. With `follow`, continues with each that
-/// happens, until interrupted.
-///
-/// # Errors
-///
-/// Returns an error if the database refuses to be read, and the terminal's.
 pub(crate) async fn log(machine: &Machine, host: Option<&Name>, follow: bool) -> Result<Exit> {
     let mut out = machine.terminal.out();
     let locketd = machine.locketd();
@@ -69,7 +59,6 @@ pub(crate) async fn log(machine: &Machine, host: Option<&Name>, follow: bool) ->
     }
 }
 
-/// The log so far.
 #[derive(Default)]
 struct Log {
     story: Story,
@@ -78,7 +67,6 @@ struct Log {
 }
 
 impl Log {
-    /// Returns the lines of `event`, each with its time and, where it is known, its cause.
     fn tell(&mut self, event: &Event) -> String {
         let time = i64::try_from(event.time).ok();
         let time = time.and_then(|time| Timestamp::from_millisecond(time).ok());

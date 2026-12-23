@@ -8,8 +8,7 @@
 //! | [`guarantees`] | What must hold at any moment, and what must hold in the end, a function each |
 //! | [`days`] | Random days: [`steps`] in an order drawn from a seed, and what must hold after them |
 //! | [`mistakes`] | What an owner can get wrong in the files, and what the command says to it |
-//! | [`stories`] | Whole lives of one thing, written out |
-//! | [`owner`] | What the owner alone decides, and can always do |
+//! | [`stories`] | What may happen while nothing else is wrong, a part of each day |
 //! | [`releases`] | One release of locket installs the next |
 //! | [`ports`] | What a host's own software serves at a hostname, on any host |
 //! | [`walls`] | An app that tries to reach what no app may |
@@ -69,7 +68,6 @@ mod life;
 mod mistakes;
 mod nix;
 mod notes;
-mod owner;
 mod ports;
 mod releases;
 mod steps;

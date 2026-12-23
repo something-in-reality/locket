@@ -1,52 +1,37 @@
-//! [`Refusal`], an error that stops a command, and [`report`], what the command prints for its error.
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use crate::line::Line;
 
-/// Why the command stops.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
-    /// The files do not make a declaration.
     #[error(transparent)]
     Manifest(manifest::Error),
-    /// Nix fails to evaluate the files.
     #[error("failed to evaluate the locket with nix")]
     Nix(#[source] crate::nix::Error),
-    /// The files in this directory lock another release of locket than this one, which evaluates
-    /// and declares them. `bin/locket` becomes that one.
+    /// The files in this directory lock another release than this one.
     #[error("the files in `{}` lock another release of locket", .0.display())]
     Another(PathBuf),
-    /// The files lock another release of locket than made the running declaration, and this differs
-    /// too.
+    /// The files lock another release than made the running declaration, and this differs too.
     #[error("the files bring another release of locket, and {0} differ too")]
     Together(&'static str),
-    /// No directory has a `locket.nix`.
     #[error("no `locket.nix` in this directory or above it")]
     Unfound,
-    /// The machine's `locketd` does not say what it runs, as where there is none.
     #[error("failed to read what this machine runs")]
     Locketd(#[source] schema::Error),
-    /// This machine's `locketd` has no declaration.
     #[error("this machine has no declaration, so it cannot say who may deploy")]
     Undeclared,
-    /// The secret at this path in the locket's directory is not opened.
     #[error("failed to read secret `{0}`")]
     Unopened(String, #[source] schema::Error),
-    /// Something needs the locket's key, which is not on this machine.
     #[error("{0}, which takes the locket's key, and that is not on this machine")]
     Keyless(String),
-    /// The deploy would change something, and standard input is not a terminal to ask at.
     #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
-    /// The person did not consent.
     #[error("deploy cancelled")]
     Cancelled,
 }
 
 impl Refusal {
-    /// Returns a suggestion for fixing the error, printed after it as `help:`.
     #[must_use]
     pub fn help(&self) -> Option<String> {
         let help = match self {
@@ -83,8 +68,6 @@ impl Refusal {
     }
 }
 
-/// Returns what the command prints for `error`: an `error:` line with the chain of causes, then a
-/// `help:` line if the error has a suggestion.
 #[must_use]
 pub fn report(error: &anyhow::Error) -> String {
     let mut lines = format!("{}\n", Line::error(format!("{error:#}")));

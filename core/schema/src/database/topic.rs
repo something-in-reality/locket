@@ -1,5 +1,4 @@
-//! [`Topic`], [`Pages`] and [`Followed`]: a topic of the database, typed by its event, on top of any
-//! [`Database`].
+//! A topic of the database, typed by its event.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -9,10 +8,7 @@ use serde::de::DeserializeOwned;
 use super::{Conflict, Database, Error, Expected, Page, Position, Put, Record, Start, Table};
 use crate::{Event, Result, TopicName};
 
-/// The topic of `E`, accessed through `D`, with its events read and written as `E`s.
-///
-/// The caller reads and writes its own topics, and is refused any other
-/// ([`Declaration::owns`](crate::declaration::Declaration::owns)).
+/// The topic of `E`, read and written as `E`s through `D`.
 pub struct Topic<E, D> {
     database: D,
     event: PhantomData<fn() -> E>,
@@ -42,7 +38,6 @@ impl<E, D: Default> Default for Topic<E, D> {
 }
 
 impl<E, D> From<D> for Topic<E, D> {
-    /// Returns the topic of `E`, accessed through `database`.
     fn from(database: D) -> Self {
         Topic {
             database,
@@ -52,7 +47,6 @@ impl<E, D> From<D> for Topic<E, D> {
 }
 
 impl<E, D: Default> Topic<E, D> {
-    /// Returns the topic of `E`, accessed through the default value of `D`.
     #[must_use]
     pub fn new() -> Topic<E, D> {
         Topic::default()
@@ -60,12 +54,7 @@ impl<E, D: Default> Topic<E, D> {
 }
 
 impl<E: Event, D: Database> Topic<E, D> {
-    /// Returns the newest event without a key, if it has a value: the newest event of a topic
-    /// whose events have no key.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Topic::get`].
+    /// Returns the newest event of a topic whose events have no key.
     pub async fn newest(&self) -> Result<Option<Record<E>>>
     where
         E: Event<Key = ()>,
@@ -73,13 +62,7 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.read_key(None).await
     }
 
-    /// Returns the newest event of `key`, if it has a value. Like every read, it waits for the
-    /// database.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database's error if it refuses the read, and [`Error::Decode`] if the value is
-    /// not a valid `E`.
+    /// Returns the newest event of `key`, if it has a value.
     pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>>
     where
         E::Key: fmt::Display,
@@ -87,12 +70,7 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.read_key(Some(&key.to_string())).await
     }
 
-    /// Publishes `event` as the newest event of its key, and returns its position.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database's error if it refuses the append, or if it fails to answer, in which
-    /// case the event may still have been appended.
+    /// Publishes `event` as the newest of its key.
     pub async fn set(&self, event: &E) -> Result<Position>
     where
         E::Key: fmt::Display,
@@ -100,13 +78,8 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.put(Put::set(event)).await
     }
 
-    /// Publishes `event` as the newest event of its key if the key has the value `expected`
-    /// ([`Table::expected`]), and returns its position; otherwise returns the conflict, which holds
-    /// the position of the key's newest event.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Topic::set`].
+    /// Publishes `event` as the newest of its key, if the key is as `expected`
+    /// ([`Table::expected`]).
     pub async fn update(
         &self,
         event: &E,
@@ -119,11 +92,7 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.database.append(&E::TOPIC, vec![put], None).await
     }
 
-    /// Publishes `event` on a topic whose events have no key, and returns its position.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Topic::set`].
+    /// Publishes `event`, which has no key.
     pub async fn publish(&self, event: &E) -> Result<Position>
     where
         E: Event<Key = ()>,
@@ -131,11 +100,7 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.put(Put::publish(event)).await
     }
 
-    /// Publishes the removal of `key`, and returns its position.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Topic::set`].
+    /// Publishes the removal of `key`.
     pub async fn delete(&self, key: &E::Key) -> Result<Position>
     where
         E::Key: fmt::Display,
@@ -143,37 +108,21 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.put(Put::delete::<E>(key)).await
     }
 
-    /// Returns the bytes of the file of the topic's event at `position`, verified as they are
-    /// read.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database's error if it refuses the read: where the event has no file, or the
-    /// database no longer keeps it.
+    /// Returns the bytes of the file of the event at `position`, verified as they are read.
     pub async fn file(&self, position: Position) -> Result<D::Contents> {
         self.database.file(&E::TOPIC, position).await
     }
 
-    /// Returns the pages of the topic from `start`.
     pub fn pages(&self, start: Start) -> Pages<D> {
         Pages::new(self.database.clone(), E::TOPIC, None, start)
     }
 
     /// Returns the topic folded to its current state, to be kept up to date.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Pages::next`].
     pub async fn follow(&self) -> Result<Followed<E, D>> {
         Followed::fold(self.database.clone(), E::TOPIC, None).await
     }
 
-    /// Returns `key` of the topic folded to its current state, as [`Topic::follow`] does the
-    /// whole topic.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Topic::follow`].
+    /// Returns one key of the topic folded to its current state, to be kept up to date.
     pub async fn follow_key(&self, key: &E::Key) -> Result<Followed<E, D>>
     where
         E::Key: fmt::Display,
@@ -181,14 +130,11 @@ impl<E: Event, D: Database> Topic<E, D> {
         Followed::fold(self.database.clone(), E::TOPIC, Some(key.to_string())).await
     }
 
-    /// Appends `put`, which has no condition, and returns its position.
     async fn put(&self, put: Put<D::Contents>) -> Result<Position> {
         let appended = self.database.append(&E::TOPIC, vec![put], None).await?;
         appended.map_err(|conflict| Error::Conflict(conflict).into())
     }
 
-    /// Returns the newest event of `key`, or the newest event of the topic if `key` is `None`, if
-    /// it has a value.
     async fn read_key(&self, key: Option<&str>) -> Result<Option<Record<E>>> {
         let mut page = self.database.next(&E::TOPIC, key, Start::Newest).await?;
         let newest = page.events.pop().map(Record::decode::<E>).transpose();
@@ -196,12 +142,8 @@ impl<E: Event, D: Database> Topic<E, D> {
     }
 }
 
-/// The pages of a topic, or of one of its keys, in order: each begins where the one before ended,
-/// so no event is missed and none is read twice.
-///
-/// A call dropped before it returns ends its read and loses nothing: the next call reads the same
-/// page again. No read is kept between calls: one that nothing polls keeps its place in the queue
-/// of the database's host, and every later request to that host waits behind it.
+/// The pages of a topic, or of one of its keys, in order: no event is missed, and none is read
+/// twice.
 pub struct Pages<D> {
     database: D,
     topic: TopicName,
@@ -220,8 +162,6 @@ impl<D> fmt::Debug for Pages<D> {
 }
 
 impl<D: Database> Pages<D> {
-    /// Returns the pages of `topic`, or only of its key `key`, from `start`, read through
-    /// `database`.
     pub fn new(database: D, topic: TopicName, key: Option<String>, start: Start) -> Pages<D> {
         Pages {
             database,
@@ -231,13 +171,6 @@ impl<D: Database> Pages<D> {
         }
     }
 
-    /// Returns the next page. After the last event of the topic, it waits for another, and returns
-    /// an empty page where none comes for a minute. Cancel safe.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database's error if it refuses the read, and reads the same page again when
-    /// called again.
     pub async fn next(&mut self) -> Result<Page> {
         let read = (self.database).next(&self.topic, self.key.as_deref(), self.start);
         let page = read.await?;
@@ -245,13 +178,7 @@ impl<D: Database> Pages<D> {
         Ok(page)
     }
 
-    /// Returns each event of the pages up to the last one: from [`Start::All`] or
-    /// [`Start::Newest`], what the topic holds. If dropped before it returns, the events it has
-    /// read are lost.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Pages::next`].
+    /// Returns each event up to the last page.
     pub async fn held(&mut self) -> Result<Vec<Record>> {
         let mut events = Vec::new();
         loop {
@@ -264,15 +191,11 @@ impl<D: Database> Pages<D> {
     }
 }
 
-/// A topic, or one of its keys, folded to its current state in a [`Table`] and kept up to date.
-///
-/// Where the database refuses the position the table is folded to, as after it is restored from an
-/// older copy, the topic is folded again from its newest events, and the table is replaced once that
-/// fold is complete.
+/// A topic, or one of its keys, folded to a [`Table`] and kept up to date.
 pub struct Followed<V, D> {
     pages: Pages<D>,
     table: Table<V>,
-    /// The table being folded from the start, until it is complete.
+    /// The table that is folded from the start, until it is complete.
     fresh: Option<Table<V>>,
     /// Whether an event was folded since [`Followed::changed`] last returned.
     unseen: bool,
@@ -288,8 +211,6 @@ impl<V, D> fmt::Debug for Followed<V, D> {
 }
 
 impl<V: DeserializeOwned, D: Database> Followed<V, D> {
-    /// Folds `topic`, or only its key `key`, through `database` from each key's newest value to
-    /// its current state.
     async fn fold(database: D, topic: TopicName, key: Option<String>) -> Result<Followed<V, D>> {
         let mut followed = Followed {
             pages: Pages::new(database, topic, key, Start::Newest),
@@ -303,29 +224,17 @@ impl<V: DeserializeOwned, D: Database> Followed<V, D> {
         Ok(followed)
     }
 
-    /// Returns the table: the state of the topic at the position it is folded to.
     pub fn table(&self) -> &Table<V> {
         &self.table
     }
 
-    /// Folds the pages up to the last one, and returns once that has changed the table. Cancel
-    /// safe.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database's error if it refuses the topic.
+    /// Folds pages until the table has changed.
     pub async fn changed(&mut self) -> Result<()> {
         while !self.turn().await? {}
         Ok(())
     }
 
-    /// Folds pages until the table's position is at or past `position`. If the topic, or the key
-    /// that is followed, has the event at `position`, the table then holds that event or a newer
-    /// one of its key.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Followed::changed`].
+    /// Folds pages until the table's position is at or past `position`.
     pub async fn reach(&mut self, position: Position) -> Result<()> {
         while self.table.position() < position {
             self.turn().await?;
@@ -333,8 +242,6 @@ impl<V: DeserializeOwned, D: Database> Followed<V, D> {
         Ok(())
     }
 
-    /// Folds the next page. Returns whether the table then holds the topic's current state, and a
-    /// newer one than [`Followed::changed`] last returned with.
     async fn turn(&mut self) -> Result<bool> {
         let page = match self.pages.next().await {
             Err(crate::Error::Reject(_)) if self.fresh.is_none() => {
@@ -375,16 +282,12 @@ mod tests {
     use crate::kernel::Status;
     use crate::test::{CLOUD, GUEST, alice, declaration, status};
 
-    /// The events of one topic in memory, without files, a page for each. A read past the last
-    /// waits forever, and one from a position past the last is refused. Clones share it.
     #[derive(Debug, Clone, Default)]
     struct Memory {
         events: Arc<Mutex<Vec<Record>>>,
     }
 
     impl Memory {
-        /// Returns the page of the first event of `key` from `start`, or `None` where the read
-        /// waits.
         fn page(&self, key: Option<&str>, start: Start) -> Option<Result<Page>> {
             let events = self.events.lock().expect("unpoisoned");
             let end = events.last().map_or(Position::ZERO, |event| event.position);
@@ -453,7 +356,6 @@ mod tests {
         fn undecodable(_: &TopicName, _: Position, _: &postcard::Error) {}
     }
 
-    /// Returns the keys that `followed` binds.
     fn keys(followed: &Followed<Status, Memory>) -> Vec<Option<&str>> {
         followed.table().iter().map(|(key, _)| key).collect()
     }

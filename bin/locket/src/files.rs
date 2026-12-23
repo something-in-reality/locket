@@ -1,11 +1,3 @@
-//! The locket's directory: where it is ([`directory`]), its files as [`manifest::Files`] ([`read`]),
-//! `locket seal` and `locket read`.
-//!
-//! A sealed file ([`SecretFile`]) holds its value sealed under the files' key ([`FilesKey`]), with its
-//! path in the directory as associated data. Every host of the locket has that key, so a file is sealed
-//! and opened by this machine's `locketd` where the machine doesn't have the locket's key. A deploy
-//! opens none.
-
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -21,12 +13,7 @@ use zeroize::Zeroizing;
 use crate::line::Line;
 use crate::{Exit, Machine, Refusal, key};
 
-/// Returns the directory of the locket's files: `given`, relative to the machine's working directory,
-/// or else the nearest of that and its ancestors that has a `locket.nix`.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Unfound`] if there is none, and an error if the working directory has no path.
+/// Returns the directory of the locket's files: the nearest one with a `locket.nix`.
 pub(crate) fn directory(machine: &Machine, given: Option<&Path>) -> Result<PathBuf> {
     let working = machine.working.join(given.unwrap_or(Path::new("")));
     let working = std::path::absolute(&working)
@@ -39,14 +26,7 @@ pub(crate) fn directory(machine: &Machine, given: Option<&Path>) -> Result<PathB
     Ok(found.ok_or(Refusal::Unfound)?.to_owned())
 }
 
-/// Reads the sealed files of the locket's directory `directory`, whose files nix evaluated as `locket`:
-/// each whose name ends in `.secret`. A hidden directory, such as `.git`, is not read, and a symbolic
-/// link to a directory is not followed.
-///
-/// # Errors
-///
-/// Returns an error if a file cannot be read or holds no sealed value, and [`Refusal::Manifest`] for one
-/// at a path where none belongs.
+/// Reads each file of the locket whose name ends in `.secret`.
 pub(crate) fn read(directory: &Path, locket: manifest::Locket) -> Result<Files> {
     let mut sealed = BTreeMap::new();
     let mut unread = vec![PathBuf::new()];
@@ -71,18 +51,13 @@ pub(crate) fn read(directory: &Path, locket: manifest::Locket) -> Result<Files> 
     Ok(Files::new(locket, sealed).map_err(Refusal::Manifest)?)
 }
 
-/// Returns the sealed value in the file at `path` in the locket's directory `directory`.
 fn open(directory: &Path, path: &Path) -> Result<Sealed> {
     let failed = || format!("failed to read `{}`", path.display());
     let bytes = std::fs::read(directory.join(path)).with_context(failed)?;
     Sealed::decode(&bytes).with_context(failed)
 }
 
-/// Returns `path`, a path in the locket's directory, `/`-separated: what the file there is sealed for.
-///
-/// # Errors
-///
-/// Returns an error if `path` is not a relative path of plain names.
+/// Returns `path`, `/`-separated, which is what the file there is sealed for.
 fn named(path: &Path) -> Result<String> {
     let names = path.components().map(|component| match component {
         Component::Normal(name) => name.to_str(),
@@ -97,14 +72,8 @@ fn named(path: &Path) -> Result<String> {
     Ok(names.join("/"))
 }
 
-/// Seals the secret `file` in the locket's directory that `within` finds, and says so: what is typed at the
-/// terminal without echo, or otherwise all of standard input; or, with `from`, what is sealed at that
-/// path, which is then removed, as a file opens only at the path it was sealed for.
-///
-/// # Errors
-///
-/// Returns an error if the value cannot be read, if this machine has neither the locket's key nor a
-/// `locketd` that answers, and if the file cannot be written.
+/// Seals what is typed without echo, or all of standard input, or, with `from`, what is sealed at
+/// that path, which is then removed.
 pub(crate) async fn seal(
     machine: &Machine,
     within: Option<&Path>,
@@ -158,13 +127,6 @@ pub(crate) async fn seal(
     Ok(Exit::Converged)
 }
 
-/// Writes what the secret `file` in the locket's directory that `within` finds holds to standard output,
-/// byte for byte.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Unopened`] if the file does not open, or this machine has neither the locket's key
-/// nor a `locketd` that answers, and an error if the file cannot be read or the value written.
 pub(crate) async fn print(
     machine: &Machine,
     within: Option<&Path>,
@@ -187,11 +149,6 @@ pub(crate) async fn print(
     Ok(Exit::Converged)
 }
 
-/// Returns the sealed file with which the `locketd` of `machine` answers `request`.
-///
-/// # Errors
-///
-/// Returns an error if it does not answer, or refuses.
 async fn sealed_by_locketd<R>(machine: &Machine, request: R) -> Result<Sealed>
 where
     R: Request<Response = Vec<u8>>,
@@ -203,18 +160,13 @@ where
     Ok(Sealed::decode(&answer.value)?)
 }
 
-/// Returns what `sealed`, the file at `from`, holds, sealed as the file at `to`.
-///
-/// # Errors
-///
-/// Returns an error if `sealed` does not open under `key` for `from`.
 fn moved(key: &FilesKey, from: &str, sealed: &Sealed, to: &str) -> Result<Sealed> {
     let opened = key.open(from, sealed);
     let opened = opened.with_context(|| format!("failed to open secret `{from}`"))?;
     Ok(key.seal(to, &opened))
 }
 
-/// Writes `bytes` whole as the file `path`, which only its owner reads.
+/// Writes the whole file `path`, which only its owner reads.
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 

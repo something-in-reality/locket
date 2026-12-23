@@ -1,7 +1,3 @@
-//! The `locket` binary, which calls [`cli::run`] on this machine. An interrupt ends the command
-//! with [`Exit::Interrupted`]. On failure, it prints [`cli::report`] of the error. Where the files
-//! lock another release of locket, it becomes that one's ([`cli::locked`]).
-
 use std::os::unix::process::CommandExt as _;
 use std::process::ExitCode;
 

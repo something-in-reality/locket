@@ -618,7 +618,9 @@ impl Hosts {
     pub(crate) async fn deleted(&self, host: &Name) -> Result<()> {
         let guests = self.hypervisor(host).guests().into_keys();
         for guest in guests.filter_map(|guest| guest.parse().ok()) {
-            Box::pin(self.deleted(&guest)).await?;
+            if self.machines.lock().contains_key(&guest) {
+                Box::pin(self.deleted(&guest)).await?;
+            }
         }
         self.hypervisors.lock().remove(host);
         self.stop(host).await;

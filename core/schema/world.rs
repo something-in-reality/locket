@@ -2,10 +2,8 @@
 
 use wit_parser::{Resolve, WorldId, WorldItem, WorldKey};
 
-/// Returns the interfaces that the world `world` of `resolve` imports and exports, each named
-/// with its version. An imported interface that defines types and no functions only names types:
-/// the kernel links it empty, and it is not counted. An exported interface is always counted,
-/// whatever it contains, because it declares what the component provides.
+/// Returns the interfaces that a world imports and exports, each with its version; an import of
+/// types alone is none.
 pub(crate) fn interfaces(resolve: &Resolve, world: WorldId) -> (Vec<String>, Vec<String>) {
     let world = &resolve.worlds[world];
     let import = |(key, item): (&WorldKey, &WorldItem)| match item {

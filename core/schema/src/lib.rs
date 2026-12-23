@@ -1,20 +1,7 @@
 //! The types that locket signs, logs and sends.
 //!
-//! This crate defines the [`Declaration`](declaration::Declaration), and by it who may call what of
-//! the [`Interface`]s that components import and export ([`interface`]); the [`TopicName`]s of the
-//! database and the [`Retention`] of each; the [`Caller`] of a request; the database's values and
-//! its typed topics ([`database`]); the [`Event`]s of locket's topics ([`certificate`], [`kernel`],
-//! [`nix`], [`thing`]); what the proxy serves ([`proxy`]); the calls that run a program on a host
-//! ([`programs`]), and those that seal or open a file ([`key`]); the requests that native
-//! components send each other ([`native`]), and the messages two kernels exchange to carry them
-//! ([`wire`]). Each is encoded as postcard on the wire and at rest, and a test next to each pins
-//! its [`schema_hash`].
-//!
-//! The [`Name`]s of lockets, hosts and components, and the ids and seeds that sign the
-//! declaration and seal its items, are defined in [`identity`].
-//!
-//! A request's [`Error`] is `retry` or `reject`, and its text is the chain of an error's sources
-//! written on one line by [`Report`].
+//! Each is encoded as postcard on the wire and at rest, and a test next to each pins its
+//! [`schema_hash`]. The names, ids and seeds are the crate [`identity`]'s.
 
 use std::fmt;
 use std::str::FromStr;
@@ -31,7 +18,6 @@ pub use report::Report;
 pub use topic::{Retention, TopicName};
 pub use user::UserName;
 
-/// Returns the name and [`schema_hash`] of each type, one per line, for a test to pin.
 #[cfg(test)]
 macro_rules! schemas {
     ($($ty:ty),* $(,)?) => {{
@@ -65,39 +51,28 @@ mod topic;
 mod user;
 pub mod wire;
 
-/// A call to one function of an interface, and the type of its response.
-///
-/// Its value is sent as postcard; a stream it carries in either direction uses the wire format.
+/// A call to one function of an interface.
 pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
-    /// The interface whose handler receives the request, as a world names it, such as
-    /// `locket:kernel/host@3.0.0`.
     const INTERFACE: Interface;
-    /// The function of the interface that the request calls.
     const FUNCTION: &'static str;
-    /// The handler's response.
     type Response: Serialize + DeserializeOwned + Schema + Send + 'static;
 }
 
 /// Who makes a call, as the kernel that delivers it has verified.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub enum Caller {
-    /// A component on a host.
     Component(Placement),
-    /// A user on a host: whatever runs as that user there.
+    /// Whatever runs as that user on the host.
     User {
-        /// The user.
         user: UserName,
-        /// The host, whose kernel vouches for the user.
         host: Name,
     },
-    /// Whoever holds the locket's key, with which they call a host directly: to log in to one that
-    /// no other way leads to, and to hand one its declaration. No event is theirs, so
-    /// `locket:database` has no case for it.
+    /// Whoever holds the locket's key, who logs in to a host that no other way leads to, and hands
+    /// one its declaration.
     Holder,
 }
 
 impl Caller {
-    /// Returns the component and its host if the caller is a component, otherwise `None`.
     pub fn placement(&self) -> Option<&Placement> {
         match self {
             Caller::Component(placement) => Some(placement),
@@ -105,7 +80,6 @@ impl Caller {
         }
     }
 
-    /// Returns the host the caller is on, or `None` for the holder of the locket's key.
     pub fn host(&self) -> Option<&Name> {
         match self {
             Caller::Component(Placement { host, .. }) | Caller::User { host, .. } => Some(host),
@@ -114,11 +88,9 @@ impl Caller {
     }
 }
 
-/// The text of [`Caller::Holder`].
 const HOLDER: &str = "locket-key";
 
 impl fmt::Display for Caller {
-    /// Writes the caller, as `component:database@cloud`, `user:alice@laptop` or `locket-key`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Caller::Component(Placement { component, host }) => {
@@ -133,11 +105,6 @@ impl fmt::Display for Caller {
 impl FromStr for Caller {
     type Err = ParseError;
 
-    /// Parses a caller in the form written by [`Display`](fmt::Display).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`] if the text is not a caller.
     fn from_str(s: &str) -> Result<Caller, ParseError> {
         let invalid = || {
             let expected =
@@ -166,45 +133,31 @@ impl FromStr for Caller {
     }
 }
 
-/// The settings that the kernel passes to every component in addition to its own, through
-/// `wasi:config`.
+/// The settings that the kernel gives every component, through `wasi:config`.
 pub mod setting {
-    /// The name of the host that the component runs on.
     pub const HOST: &str = "host";
-    /// The locket's name.
     pub const LOCKET: &str = "locket";
-    /// The locket's id as 64 hexadecimal digits: the public key that verifies its declarations.
+    /// The public key that verifies the locket's declarations, as 64 hexadecimal digits.
     pub const LOCKET_ID: &str = "locket-id";
-    /// The DNS name at which the locket's relay is served. Set only on the hosts of a locket that
-    /// configures a relay.
+    /// The DNS name of the locket's relay.
     pub const RELAY: &str = "relay";
-    /// The path on the host of the component's directory `/state`, at which the programs it runs
-    /// read its files. Set only on a host, for a component that has that directory.
+    /// The path on the host of the component's `/state`.
     pub const STATE: &str = "state";
-    /// The token of a vendor's accounts, from the vendor's sealed `token.secret`: an item of the
-    /// component that makes them, and a setting of one that a test's kernel runs.
+    /// The token of a vendor's accounts: an item of the component that makes them.
     pub const TOKEN: &str = "token";
 
-    /// Returns whether `name` is a setting that the kernel provides, which no file configures.
     pub fn is_kernels(name: &str) -> bool {
         matches!(name, HOST | LOCKET | LOCKET_ID | RELAY | STATE)
     }
 }
 
-/// A component on one of its hosts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Placement {
-    /// The component's name in the declaration.
     pub component: Name,
-    /// The host that it runs on.
     pub host: Name,
 }
 
-/// The reason a request has no response: the `error` of `locket:kernel/types`, which every
-/// binding of the WIT takes as this type.
-///
-/// [`Error::Retry`] tells the caller that the same request may succeed later; a caller that retries
-/// does so with backoff. [`Error::Reject`] tells it that the request fails for good.
+/// Why a request has no response: the `error` of `locket:kernel/types`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 #[cfg_attr(
     feature = "wasmtime",
@@ -216,12 +169,11 @@ pub struct Placement {
     component(variant)
 )]
 pub enum Error {
-    /// The request may be sent again later: its handler is restarting, unreachable or busy.
+    /// The request may be sent again later.
     #[error("{0}")]
     #[cfg_attr(feature = "wasmtime", component(name = "retry"))]
     Retry(String),
-    /// The request is rejected permanently: the declaration does not admit the caller, or its
-    /// handler rejects it.
+    /// The same request is always refused.
     #[error("{0}")]
     #[cfg_attr(feature = "wasmtime", component(name = "reject"))]
     Reject(String),
@@ -230,27 +182,19 @@ pub enum Error {
 include!(concat!(env!("OUT_DIR"), "/error.rs"));
 
 impl Error {
-    /// Returns whether the request may succeed if sent again, which is the case for
-    /// [`Error::Retry`].
     #[must_use]
     pub fn is_transient(&self) -> bool {
         matches!(self, Error::Retry(_))
     }
 }
 
-/// An error that is classified once, where its cause is detected, by whether the failed
-/// operation may succeed if repeated unchanged.
-///
-/// A request returns such an error as its [`Report`]: [`Error::Retry`] if it is transient, and
-/// [`Error::Reject`] otherwise.
+/// An error that is classified once, where its cause is detected: whether the operation may succeed
+/// if it is repeated unchanged.
 pub trait Transient: std::error::Error + 'static {
-    /// Returns whether the failed operation may succeed if repeated unchanged.
     fn is_transient(&self) -> bool;
 }
 
 impl<E: Transient> From<E> for Error {
-    /// Returns `error` as a request returns it: its report, as [`Error::Retry`] if it is
-    /// transient, and as [`Error::Reject`] otherwise.
     fn from(error: E) -> Error {
         let report = Report::new(&error).to_string();
         if error.is_transient() {
@@ -262,16 +206,12 @@ impl<E: Transient> From<E> for Error {
 }
 
 impl Transient for postcard::Error {
-    /// A value that does not decode is rejected permanently.
     fn is_transient(&self) -> bool {
         false
     }
 }
 
 impl Transient for std::io::Error {
-    /// An operation is transient if it may succeed when attempted again: it was interrupted,
-    /// would have blocked or timed out, or found the disk full, a quota exceeded or a resource
-    /// busy. A missing file, a refused permission and invalid data fail again.
     fn is_transient(&self) -> bool {
         use std::io::ErrorKind;
 
@@ -288,8 +228,6 @@ impl Transient for std::io::Error {
 }
 
 impl Transient for identity::Error {
-    /// An I/O error is transient where an [`std::io::Error`] of its kind is. A name, an id, a
-    /// key, a seal or a signature that `identity` rejects is rejected permanently.
     fn is_transient(&self) -> bool {
         match self {
             identity::Error::Io(error) => error.is_transient(),
@@ -306,8 +244,6 @@ impl Transient for identity::Error {
     }
 }
 
-/// An error returned when text does not parse as the expected value. Every `FromStr`
-/// implementation in this crate returns it.
 #[derive(Debug, thiserror::Error)]
 #[error("invalid {expected}: `{found}`")]
 pub struct ParseError {
@@ -318,8 +254,7 @@ pub struct ParseError {
 }
 
 impl ParseError {
-    /// Returns the error for `found`, which is not a valid `expected`. `expected` names the type,
-    /// and its grammar if it has one.
+    /// Returns the error for `found`, which is not a valid `expected`.
     pub fn new(expected: &'static str, found: impl Into<String>) -> ParseError {
         ParseError {
             expected,
@@ -328,13 +263,11 @@ impl ParseError {
         }
     }
 
-    /// Returns what the text names: its type, and its grammar if it has one.
     #[must_use]
     pub fn expected(&self) -> &'static str {
         self.expected
     }
 
-    /// Returns the text that does not parse.
     #[must_use]
     pub fn found(&self) -> &str {
         &self.found
@@ -351,48 +284,29 @@ impl ParseError {
 }
 
 impl Transient for ParseError {
-    /// Text that does not parse is rejected permanently.
     fn is_transient(&self) -> bool {
         false
     }
 }
 
-/// A response, or the reason there is none.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// An event of one of locket's topics, and the type of its key.
-///
-/// The value of an event in the database is its postcard encoding. A topic's name includes its
-/// major version, so an event with a changed shape is published on a new topic. A test next to each
-/// event pins its [`schema_hash`].
+/// An event of one of locket's topics.
 pub trait Event: Serialize + DeserializeOwned + Schema {
-    /// The topic, by name and major version, such as `locket.thing.v1`.
     const TOPIC: TopicName;
 
-    /// The key under which the topic keeps its latest event: a type written and parsed as a
-    /// string through `Display` and `FromStr`, or `()` if the topic's events have no key.
+    /// Written and parsed as text, or `()` if the topic's events have no key.
     type Key;
 
-    /// Returns the event's key.
     fn key(&self) -> Self::Key;
 }
 
 /// Returns the postcard encoding of `value`.
-///
-/// # Panics
-///
-/// Panics if `value`'s `Serialize` implementation fails, or serializes a sequence or a map
-/// of unknown length.
 pub fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("postcard encodes to a vector")
 }
 
-/// Decodes a value from its postcard encoding in `bytes`.
-///
-/// # Errors
-///
-/// Returns postcard's error if `bytes` is not the postcard encoding of a `T`, and
-/// [`postcard::Error::DeserializeBadEncoding`] if bytes follow the encoded value.
+/// Returns the value whose postcard encoding is all of `bytes`.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
     let (value, rest) = postcard::take_from_bytes(bytes)?;
     if !rest.is_empty() {
@@ -401,10 +315,7 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
     Ok(value)
 }
 
-/// Returns the structural hash of `T`, computed from the names and types of its fields, in order.
-///
-/// A test next to each event and each native request pins its hash, so a change of shape fails a
-/// test until the major version of the topic or the interface is also changed.
+/// Returns the hash of the names and types that `T` is made of.
 pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
     postcard_schema::key::Key::for_path::<T>("").to_bytes()
 }
@@ -420,7 +331,6 @@ mod tests {
     use crate::declaration::Envelope;
     use crate::test::{CLOUD, SITE};
 
-    /// Checks that `event` decodes from its encoding as itself.
     fn round_trips<E: Event + PartialEq + fmt::Debug>(event: &E) -> Result<(), TestCaseError> {
         let decoded = decode::<E>(&encode(event));
         prop_assert_eq!(decoded.as_ref(), Ok(event));
@@ -503,7 +413,6 @@ mod tests {
         assert_eq!(read, Err(postcard::Error::DeserializeBadEncoding));
     }
 
-    /// The wit-bindgen types of the interfaces whose types the crate's build script reuses.
     mod wit {
         wit_bindgen::generate!({
             inline: r#"

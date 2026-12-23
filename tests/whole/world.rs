@@ -50,8 +50,14 @@ const BEFORE: u32 = 1;
 /// The machines that a person installs.
 const INSTALLED: [&str; 2] = [LAPTOP, VM];
 
-/// A record of the zone that the owner wrote by hand, before the locket was.
-const BY_HAND: (&str, &str, &str) = ("A", "old.example.org", "192.0.2.1");
+/// The records of the zone that the owner wrote by hand, before the locket was.
+const BY_HAND: [(&str, &str, &str); 2] = [
+    ("A", "old.example.org", "192.0.2.1"),
+    ("CNAME", "blog.example.org", "elsewhere.example.net"),
+];
+
+/// A guest that the owner made by hand, and its file.
+const MADE: (&str, &str) = ("mine", "sound = { input = false }\n");
 
 /// What carries the hosts' messages to each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,8 +201,12 @@ impl World {
             vendors: Arc::new(simulation::Vendors::new(seed, acme)),
             net,
         });
-        let (kind, hostname, content) = BY_HAND;
-        (hosts.vendors().cloudflare.lock()).add(kind, hostname, content, None);
+        for (kind, hostname, content) in BY_HAND {
+            (hosts.vendors().cloudflare.lock()).add(kind, hostname, content, None);
+        }
+        let (guest, config) = MADE;
+        let made = hosts.hypervisor(&name(LAPTOP)).write(guest, Some(config));
+        made.expect("the owner makes a guest");
         let command = Command {
             hosts: Arc::clone(&hosts),
             key: path.join("key"),
@@ -443,7 +453,9 @@ impl World {
         Made {
             records: cloudflare.things(),
             machines: google.things(),
-            guests: self.hypervisor().guests().into_keys().collect(),
+            guests: (self.hypervisor().guests().into_keys())
+                .filter(|guest| guest != MADE.0)
+                .collect(),
             writes: cloudflare.writes().len() + google.writes().len(),
             builds: self.hosts.nix().builds().len(),
             activations: activations.map(|(_, activated)| activated.len()).sum(),
@@ -557,10 +569,16 @@ impl World {
         told.collect()
     }
 
-    /// Returns the record that the owner wrote by hand, as [`Made::records`] names it.
-    pub(crate) fn by_hand() -> String {
-        let (kind, name, content) = BY_HAND;
-        record(kind, name, content)
+    /// Returns the records that the owner wrote by hand, as [`Made::records`] names them.
+    pub(crate) fn by_hand() -> Vec<String> {
+        let records = BY_HAND.map(|(kind, name, content)| record(kind, name, content));
+        records.into()
+    }
+
+    /// Returns whether the guest that the owner made by hand is as they made it.
+    pub(crate) fn has_made(&self) -> bool {
+        let (guest, config) = MADE;
+        self.hypervisor().guests().get(guest).map(String::as_str) == Some(config)
     }
 
     /// Returns the address of the machine in the cloud.
@@ -686,17 +704,6 @@ impl World {
         let dns = self.hosts.vendors().dns.lock();
         let asked = dns.sent.iter().filter(|(name, _)| name == hostname);
         asked.map(|(_, address)| address.ip()).collect()
-    }
-
-    /// Puts someone else's alias at `hostname`, or takes it away.
-    pub(crate) fn alias(&self, hostname: &str, there: bool) {
-        let mut cloudflare = self.hosts.vendors().cloudflare.lock();
-        match there {
-            true => cloudflare.add("CNAME", hostname, "elsewhere.example.net", None),
-            false => cloudflare
-                .records
-                .retain(|record| record["name"] != *hostname),
-        }
     }
 
     // What goes wrong.

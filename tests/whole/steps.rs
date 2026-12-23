@@ -9,23 +9,26 @@ use rand::rngs::StdRng;
 use rand::seq::{IndexedRandom as _, SliceRandom as _};
 use rand::{RngExt as _, SeedableRng as _};
 
-use crate::files::{ALICE, App, BOB, CLOUD, Files, Host, LAPTOP, SPARE, VM, ZONE};
+use crate::files::{ALICE, App, BOB, CLOUD, Files, HOSTS, Host, LAPTOP, SPARE, VM, ZONE};
+use crate::guarantees::Broken;
 use crate::life::Life;
 use crate::ports;
-
-/// Each host that a file may declare.
-const HOSTS: [&str; 4] = [LAPTOP, VM, CLOUD, SPARE];
+use crate::stories::{STORIES, Story};
 
 /// The app that comes and goes.
 const DIARY: &str = "diary";
 
 /// A step.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum Step {
+    /// Something happens while nothing else is wrong.
+    Story(Story),
     /// The owner edits the files.
     Edit(Edit),
     /// The owner deploys from a host, and goes on after so many minutes if it has not ended.
     Deploy(&'static str, u64),
+    /// The owner deploys from the laptop, and interrupts it after so many milliseconds.
+    Interrupt(u64),
     /// A user runs a program on the second host from the first.
     Login(&'static str, &'static str, &'static str),
     /// Somebody writes so many notes to an app.
@@ -36,6 +39,8 @@ pub(crate) enum Step {
     Stop(&'static str),
     /// A host that is off is turned on.
     Start(&'static str),
+    /// `locketd` restarts on a host, and its machine does not.
+    Restart(&'static str),
     /// The power of a host fails, while so many more writes reach its disk, of the last of which so
     /// much is torn. It comes back after so many minutes.
     PowerCut(&'static str, usize, u8, u64),
@@ -92,6 +97,7 @@ pub(crate) enum Edit {
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Step::Story((told, _)) => write!(f, "{told}"),
             Step::Edit(edit) => write!(f, "the owner {edit}"),
             Step::Deploy(host, minutes) => {
                 write!(
@@ -99,11 +105,13 @@ impl fmt::Display for Step {
                     "the owner deploys from {host}, and waits {minutes} min at most"
                 )
             }
+            Step::Interrupt(after) => write!(f, "the owner interrupts a deploy after {after} ms"),
             Step::Login(user, from, to) => write!(f, "{user} logs in to {to} from {from}"),
             Step::Write(app, notes) => write!(f, "{notes} notes are written to {app}"),
             Step::Wait(minutes) => write!(f, "{minutes} min pass"),
             Step::Stop(host) => write!(f, "{host} is turned off"),
             Step::Start(host) => write!(f, "{host} is turned on"),
+            Step::Restart(host) => write!(f, "locketd restarts on {host}"),
             Step::PowerCut(host, steps, torn, minutes) => write!(
                 f,
                 "{host} loses power after {steps} more writes, {torn}/256 of the rest torn, for \
@@ -160,13 +168,16 @@ pub(crate) const KEYLESS: &str = "is new, which takes the locket's key";
 const DEPLOYS: usize = 3;
 
 /// Draws the two halves of a day from `seed`. It has each of [`FAULTS`] and of [`USES`], and what
-/// [`EDITS`] has for each half.
+/// [`STORIES`] and [`EDITS`] have for each half.
 pub(crate) fn drawn(seed: u64) -> [Vec<Step>; 2] {
     let random = &mut StdRng::seed_from_u64(seed ^ 0x6461_7973);
     let (faults, uses) = (dealt(random, &FAULTS), dealt(random, &USES));
     let mut half = |number: usize| {
         let edits = dealt(random, EDITS[number]);
         let mut steps = vec![Step::Deploy(LAPTOP, 60)];
+        let mut stories: Vec<Step> = STORIES[number].iter().copied().map(Step::Story).collect();
+        stories.shuffle(random);
+        steps.append(&mut stories);
         for round in 0..DEPLOYS {
             let now = number * DEPLOYS + round;
             steps.extend_from_slice(share(&faults, now, 2 * DEPLOYS));
@@ -245,7 +256,9 @@ fn power(random: &mut StdRng, of: &'static str) -> Step {
 type Kind = fn(&mut StdRng) -> Step;
 
 /// What goes wrong in a day, and comes right again.
-const FAULTS: [Kind; 18] = [
+const FAULTS: [Kind; 20] = [
+    |random| Step::Interrupt(random.random_range(0..8000)),
+    |random| Step::Restart(host(random)),
     |random| Step::Stop(host(random)),
     |random| Step::Start(host(random)),
     |random| power(random, CLOUD),
@@ -315,11 +328,16 @@ const USES: [Kind; 6] = [
 
 impl Step {
     /// Takes the step.
-    pub(crate) async fn take(&self, life: &Life) {
+    ///
+    /// # Errors
+    ///
+    /// Returns the guarantee that a story finds broken.
+    pub(crate) async fn take(&self, life: &Life) -> Result<(), Broken> {
         let world = &life.world;
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
         let known = |host: &str| world.exists(host);
         match self {
+            Step::Story((_, story)) => story(life).await?,
             Step::Edit(edit) => {
                 let earlier = life.deployed.borrow().clone();
                 world.edit(|files| edit.make(files, &earlier)).await;
@@ -331,6 +349,13 @@ impl Step {
                     if refused && world.runs(LAPTOP) {
                         drop(life.deploy(LAPTOP, minutes(*limit)).await);
                     }
+                }
+            }
+            Step::Interrupt(after) => {
+                if world.runs(LAPTOP) {
+                    life.deploy(LAPTOP, Duration::ZERO).await;
+                    tokio::time::sleep(Duration::from_millis(*after)).await;
+                    life.interrupt(LAPTOP);
                 }
             }
             Step::Login(user, from, to) => {
@@ -352,6 +377,11 @@ impl Step {
             Step::Start(host) => {
                 if known(host) && !world.runs(host) {
                     world.start(host).await;
+                }
+            }
+            Step::Restart(host) => {
+                if world.runs(host) {
+                    world.restart(host).await;
                 }
             }
             Step::PowerCut(host, steps, torn, limit) => {
@@ -397,6 +427,7 @@ impl Step {
             Step::Replay(host) => world.replay(host),
             Step::Forge(host) => world.forge(host),
         }
+        Ok(())
     }
 }
 

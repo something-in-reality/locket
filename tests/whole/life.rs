@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::command::Ran;
-use crate::files::{CLOUD, Files, LAPTOP, SPARE, VM};
+use crate::files::{CLOUD, Files, Host, LAPTOP, SPARE, VM};
 use crate::notes::Book;
 use crate::world::{Over, World};
 
@@ -62,7 +62,7 @@ pub(crate) struct Life {
     /// What was last seen of each host.
     last: RefCell<BTreeMap<String, String>>,
     /// The first thing that was seen and may not be.
-    seen_wrong: RefCell<Option<String>>,
+    seen_wrong: Rc<RefCell<Option<String>>>,
     /// The deploys that have not ended, by the host that each is typed at.
     deploying: RefCell<BTreeMap<String, JoinHandle<Ran>>>,
     /// A copy of the database, and the notes that were acknowledged before it was begun.
@@ -88,7 +88,7 @@ impl Life {
             deployed,
             may_run: RefCell::default(),
             last: RefCell::default(),
-            seen_wrong: RefCell::default(),
+            seen_wrong: Rc::default(),
             deploying: RefCell::default(),
             backup: RefCell::default(),
             notes: Cell::default(),
@@ -247,14 +247,24 @@ impl Life {
         self.settled(host).await;
         let evaluations = self.world.evaluations();
         let (world, from) = (Rc::clone(&self.world), host.to_owned());
-        self.deployed.borrow_mut().push(self.world.files());
+        let files = self.world.files();
+        self.deployed.borrow_mut().push(files.clone());
         self.tell(format!("a deploy begins on {host}"));
-        let reached = Rc::clone(&self.reached);
+        let (reached, wrong) = (Rc::clone(&self.reached), Rc::clone(&self.seen_wrong));
         let number = self.deployed.borrow().len() - 1;
         let deploying = tokio::task::spawn_local(async move {
             let ran = world.command.deploy(&from).await;
             let ended = format!("deploy {number} ends with {}", ran.code);
             reached.borrow_mut().insert(ended, world.began.elapsed());
+            // It ends with 0 once every host runs the files.
+            let lags = |(host, declared): &(&String, &Host)| {
+                let runs = world.seen(host).map(|seen| seen.runs);
+                runs.is_some_and(|runs| runs != Some(declared.revision))
+            };
+            if let Some(lags) = files.hosts.iter().find(lags).filter(|_| ran.code == 0) {
+                let lags = format!("the deploy from `{from}` ends before {lags:?} runs");
+                wrong.borrow_mut().get_or_insert(lags);
+            }
             ran
         });
         self.deploying
@@ -283,7 +293,7 @@ impl Life {
     }
 
     /// Waits for the deploy from `host` for `limit`. Returns how it ended, if it has.
-    async fn ended(&self, host: &str, limit: Duration) -> Option<Ran> {
+    pub(crate) async fn ended(&self, host: &str, limit: Duration) -> Option<Ran> {
         let ended = async || {
             let deploying = self.deploying.borrow();
             deploying.get(host)?.is_finished().then_some(())

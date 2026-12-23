@@ -1,21 +1,9 @@
-//! The values the database takes and returns: a [`Record`] at a [`Position`], with an optional
-//! [`File`] named by its [`Hash`](struct@Hash); a [`Put`], conditional on the value its key is
-//! [`Expected`] to have, and the [`Conflict`] of a put whose condition does not hold; and a
-//! [`Page`] of a topic's events from a [`Start`], which a [`Table`] folds.
+//! What the database takes and returns, and its typed topics.
 //!
-//! [`Database`] is the database's operations, `append`, `next` and `file`, as one caller sees them:
-//! the crate `kernel` implements it for a kernel's own component, and the crate `locket` through
-//! `locket:database` in a component. On top of it, a [`Topic`] is one of locket's topics, read and
-//! written as its event type; [`Pages`] reads a topic page after page; and [`Followed`] is a topic
-//! kept folded to its [`Table`].
-//!
-//! An event of one of locket's topics is written with [`Put::set`], [`Put::publish`] and
-//! [`Put::delete`], and read back as its type with [`Record::decode`].
-//!
-//! [`Next`], [`ReadFile`] and [`Append`] are the requests of `locket:database`, as a kernel carries
-//! them to `database` in a message. The file of each put that has one is a stream of the message, in
-//! the order of the puts, and the response to a request for a file has the file's bytes as its one
-//! stream. Each value here is encoded as the WIT value it stands for.
+//! A [`Topic`] is one of locket's topics, read and written as its event; [`Followed`] is a topic
+//! kept folded to its [`Table`]. The crate `kernel` implements [`Database`] for a kernel's own
+//! component, and the crate `locket` for a component. The file of each [`Put`] that has one is a
+//! stream of the request, in the order of the puts.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -35,29 +23,24 @@ pub use topic::{Followed, Pages, Topic};
 include!(concat!(env!("OUT_DIR"), "/database/read.rs"));
 include!(concat!(env!("OUT_DIR"), "/database/write.rs"));
 
-/// The request of the function `file`, whose name is that of the value [`File`].
 pub use read_requests::File as ReadFile;
 
-/// The maximum size of an event's value, in bytes: 1 MiB.
+/// The most bytes of an event's value.
 pub const VALUE: usize = 1 << 20;
 
-/// The maximum size of an event's key, in bytes.
+/// The most bytes of an event's key.
 pub const KEY: usize = 1 << 10;
 
-/// The maximum number of puts in a batch.
+/// The most puts in a batch.
 pub const BATCH: usize = 256;
 
-/// The database's operations, as one caller sees them: the caller writes every event it appends,
-/// and reads and writes its own topics alone
-/// ([`Declaration::owns`](crate::declaration::Declaration::owns)). Clones share the database.
+/// The database as one caller sees it, who writes every event that it appends.
 pub trait Database: Clone + Send + Sync + 'static {
-    /// A file's bytes as this side of the database carries them, written into a put or read.
+    /// The bytes of a file, written into a put or read.
     type Contents;
 
-    /// Appends all of `puts` to `topic` or none of them, at consecutive positions, and returns the
-    /// position of the first; otherwise returns the conflict of the first put whose condition does
-    /// not hold. `cause` is the event they answer or result from. It is sent once: an append that
-    /// fails with [`Error::Retry`](crate::Error::Retry) may still have been written.
+    /// Appends all of `puts` to `topic`, or none of them, and returns the position of the first, or
+    /// the conflict of the first put whose condition does not hold.
     fn append(
         &self,
         topic: &TopicName,
@@ -65,9 +48,7 @@ pub trait Database: Clone + Send + Sync + 'static {
         cause: Option<Position>,
     ) -> impl Future<Output = Result<Result<Position, Conflict>>> + Send;
 
-    /// Returns the next page of `topic`, or of its key `key` alone, from `start`. It waits for the
-    /// database while that does not answer, and fails only if the database refuses it for good. A
-    /// caller that needs a deadline sets one.
+    /// Returns the next page of `topic`, or of its key `key` alone, from `start`.
     fn next(
         &self,
         topic: &TopicName,
@@ -75,40 +56,33 @@ pub trait Database: Clone + Send + Sync + 'static {
         start: Start,
     ) -> impl Future<Output = Result<Page>> + Send;
 
-    /// Returns the bytes of the file of the event of `topic` at `position`, verified against its
-    /// hash as they are read.
     fn file(
         &self,
         topic: &TopicName,
         position: Position,
     ) -> impl Future<Output = Result<Self::Contents>> + Send;
 
-    /// Reports `error` for the event of `topic` at `position`, whose value is not of the topic's
-    /// type, and which a [`Table`] folded as no value.
+    /// Reports an event whose value is not of the topic's type, which a [`Table`] folds as no
+    /// value.
     fn undecodable(topic: &TopicName, position: Position, error: &postcard::Error);
 }
 
-/// The reason a [`Topic`] failed on its own side of the [`Database`].
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// An append without a condition received a conflict.
     #[error("unconditional append conflicted")]
     Conflict(Conflict),
-    /// An event's value is not the postcard encoding of its topic's type.
     #[error("event does not match its topic's type")]
     Decode(#[source] postcard::Error),
 }
 
 impl Transient for Error {
-    /// No error from the typed topic is transient.
     fn is_transient(&self) -> bool {
         false
     }
 }
 
-/// An event's place in the database: one sequence across all topics, which goes on from the time in
-/// milliseconds each time the database is opened. The positions of one topic therefore have gaps.
-/// [`Position::ZERO`] is before every event.
+/// An event's place in the one sequence of all topics, which goes on from the time in milliseconds
+/// each time the database is opened.
 #[derive(
     Debug,
     Clone,
@@ -126,14 +100,9 @@ impl Transient for Error {
 pub struct Position(u64);
 
 impl Position {
-    /// The position before the first event: that of an empty database.
+    /// The position before the first event.
     pub const ZERO: Position = Position(0);
 
-    /// Returns the position after this one.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the database exceeds 2^64 events.
     #[must_use]
     pub fn next(self) -> Position {
         Position(
@@ -167,7 +136,6 @@ impl fmt::Display for Position {
 pub struct Hash(pub [u8; 32]);
 
 impl Hash {
-    /// Returns the hash of `bytes`.
     pub fn of(bytes: &[u8]) -> Hash {
         Hash(*blake3::hash(bytes).as_bytes())
     }
@@ -182,11 +150,6 @@ impl From<blake3::Hash> for Hash {
 impl TryFrom<&[u8]> for Hash {
     type Error = ParseError;
 
-    /// Returns the hash whose 32 bytes are `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`] if `bytes` is not 32 bytes long.
     fn try_from(bytes: &[u8]) -> Result<Hash, ParseError> {
         let refused = |_| ParseError::new("hash: 32 bytes", format!("{} bytes", bytes.len()));
         <[u8; 32]>::try_from(bytes).map(Hash).map_err(refused)
@@ -194,7 +157,6 @@ impl TryFrom<&[u8]> for Hash {
 }
 
 impl fmt::Display for Hash {
-    /// Writes the hash as 64 hexadecimal digits.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&blake3::Hash::from_bytes(self.0).to_hex())
     }
@@ -209,7 +171,6 @@ impl fmt::Debug for Hash {
 impl FromStr for Hash {
     type Err = ParseError;
 
-    /// Parses 64 hexadecimal digits.
     fn from_str(s: &str) -> Result<Hash, ParseError> {
         let hash = blake3::Hash::from_hex(s);
         let hash = hash.map_err(|error| ParseError::new("hash", s).with_source(error))?;
@@ -217,40 +178,31 @@ impl FromStr for Hash {
     }
 }
 
-/// What an event says of its file: the hash that names it, and its size.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
 )]
 pub struct File {
-    /// The BLAKE3 hash of the bytes.
     #[serde(with = "listed")]
     pub hash: Hash,
-    /// The number of bytes.
     pub size: u64,
 }
 
-/// One event of a topic, with a value of type `V`: the appended bytes, or a decoded event.
+/// An event, with its value as the bytes that were appended, or decoded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Record<V = Vec<u8>> {
-    /// The place of the event in the database.
     pub position: Position,
-    /// The key of the event, or `None` for an event published without one.
     pub key: Option<String>,
-    /// The value, or `None` for the key's removal.
     pub value: Option<V>,
-    /// The event's file, if it has one.
     pub file: Option<File>,
-    /// Who wrote the event, as named by the kernel.
     pub by: Caller,
-    /// The database's time in milliseconds since the Unix epoch, never less than that of the
-    /// event before.
+    /// Milliseconds since the Unix epoch, never less than that of the event before.
     #[serde(with = "instant")]
     pub time: u64,
-    /// The event that this one answers or results from, if its writer named one.
+    /// The event that this one answers or results from.
     pub cause: Option<Position>,
 }
 
-/// A [`struct@Hash`] as the WIT's `list<u8>`.
+/// A hash as the WIT's `list<u8>`.
 mod listed {
     use serde::{Deserialize, Deserializer, Serialize as _, Serializer, de};
 
@@ -266,8 +218,7 @@ mod listed {
     }
 }
 
-/// Milliseconds since the Unix epoch as `wasi:clocks`'s `instant`: its seconds, then its
-/// nanoseconds.
+/// Milliseconds since the Unix epoch as `wasi:clocks`'s `instant`.
 mod instant {
     use serde::{Deserialize, Deserializer, Serialize as _, Serializer, de};
 
@@ -281,20 +232,13 @@ mod instant {
     }
 }
 
-/// Returns `time`, in milliseconds since the Unix epoch, as `wasi:clocks`'s `instant`: its seconds,
-/// and its nanoseconds past them.
 fn instant_of(time: u64) -> (i64, u32) {
     let seconds = i64::try_from(time / 1000).expect("a thousandth of a u64 fits an i64");
     let nanoseconds = u32::try_from(time % 1000).expect("below 1000") * 1_000_000;
     (seconds, nanoseconds)
 }
 
-/// Returns the milliseconds since the Unix epoch of `wasi:clocks`'s `instant` of `seconds` and
-/// `nanoseconds`.
-///
-/// # Errors
-///
-/// Returns [`ParseError`] for a time before the epoch, or past what a `u64` of milliseconds holds.
+/// Returns the milliseconds since the Unix epoch of an `instant` of `wasi:clocks`.
 pub fn millis(seconds: i64, nanoseconds: u32) -> Result<u64, ParseError> {
     let refused = || ParseError::new("event time", format!("{seconds} s {nanoseconds} ns"));
     let whole = u64::try_from(seconds).map_err(|_| refused())?;
@@ -304,11 +248,6 @@ pub fn millis(seconds: i64, nanoseconds: u32) -> Result<u64, ParseError> {
 }
 
 impl Record {
-    /// Returns the event with its value decoded as a `V`.
-    ///
-    /// # Errors
-    ///
-    /// Returns postcard's error if the value is not the postcard encoding of a `V`.
     pub fn decode<V: DeserializeOwned>(self) -> Result<Record<V>, postcard::Error> {
         let value = self.value.as_deref().map(crate::decode).transpose()?;
         Ok(self.with_value(value))
@@ -316,7 +255,6 @@ impl Record {
 }
 
 impl<V> Record<V> {
-    /// Returns the event with `value` in place of its value.
     fn with_value<W>(self, value: Option<W>) -> Record<W> {
         Record {
             position: self.position,
@@ -330,39 +268,33 @@ impl<V> Record<V> {
     }
 }
 
-/// One event to append to a topic, with a file of type `B`: the bytes a caller writes, or the
-/// [`File`] that names them once they are stored.
+/// An event to append, with the bytes of its file, or the [`File`] that names them once they are
+/// stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Put<B = File> {
-    /// The key of the event, or `None` for an event without one.
     pub key: Option<String>,
-    /// The value, or `None` to remove the key.
     pub value: Option<Vec<u8>>,
-    /// The file, which only an event with a value has.
     pub file: Option<B>,
-    /// The value the key must have for the batch to be appended, or `None` for no condition.
     pub expected: Option<Expected>,
 }
 
-/// The value a put requires its key to have, as the batch finds it.
+/// What a put requires of its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub enum Expected {
-    /// The key has no value: it has no event, or its newest event is a removal.
+    /// The key has no event, or its newest is a removal.
     Absent,
-    /// The key's newest event has a value, and is at this position.
     Newest(Position),
 }
 
 impl Expected {
-    /// Returns what a key whose newest event with a value is at `newest`, or that has none,
-    /// is expected to be.
+    /// Returns what a key whose newest event with a value is at `newest` is expected to be.
     pub fn of(newest: Option<Position>) -> Expected {
         newest.map_or(Expected::Absent, Expected::Newest)
     }
 }
 
 impl<B> Put<B> {
-    /// Returns the put of `event` as the newest event of its key, on the topic of `E`.
+    /// Returns the put of `event` as the newest of its key.
     pub fn set<E: crate::Event>(event: &E) -> Put<B>
     where
         E::Key: fmt::Display,
@@ -375,7 +307,7 @@ impl<B> Put<B> {
         }
     }
 
-    /// Returns the put of `event` on the topic of `E`, whose events have no key.
+    /// Returns the put of `event`, which has no key.
     pub fn publish<E: crate::Event<Key = ()>>(event: &E) -> Put<B> {
         Put {
             key: None,
@@ -385,7 +317,7 @@ impl<B> Put<B> {
         }
     }
 
-    /// Returns a put that removes `key` on the topic of `E`.
+    /// Returns the removal of `key`.
     pub fn delete<E: crate::Event>(key: &E::Key) -> Put<B>
     where
         E::Key: fmt::Display,
@@ -398,7 +330,7 @@ impl<B> Put<B> {
         }
     }
 
-    /// Returns the put, appended only if its key has the value `expected` ([`Table::expected`]).
+    /// Returns the put, appended only if its key is as `expected` ([`Table::expected`]).
     #[must_use]
     pub fn expected(self, expected: Expected) -> Put<B> {
         Put {
@@ -407,7 +339,6 @@ impl<B> Put<B> {
         }
     }
 
-    /// Returns the put with `file` as its event's file.
     #[must_use]
     pub fn file(self, file: B) -> Put<B> {
         Put {
@@ -416,7 +347,6 @@ impl<B> Put<B> {
         }
     }
 
-    /// Returns the put with its file, if it has one, replaced by `f` of it.
     pub fn map_file<C>(self, f: impl FnOnce(B) -> C) -> Put<C> {
         Put {
             key: self.key,
@@ -427,42 +357,31 @@ impl<B> Put<B> {
     }
 }
 
-/// The reason a batch was not appended: the condition of one put did not hold.
+/// A batch that is not appended, as the condition of one put does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Conflict {
-    /// The position of the put in the batch.
     pub index: u32,
-    /// The position of the newest event of the put's key, if that event has a value.
     pub newest: Option<Position>,
 }
 
-/// Where a page begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub enum Start {
-    /// The first event the topic holds.
     All,
-    /// The first event that is the newest of its key and has a value.
     Newest,
-    /// The first event after the position: the [`Page::next`] of the page before.
+    /// After the [`Page::next`] of the page before.
     After(Position),
 }
 
-/// Some of a topic's events, in order.
+/// Some of a topic's events, in order: at most 256, or 1 MiB of values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Page {
-    /// The events: at most 256 of them, or 1 MiB of their values.
     pub events: Vec<Record>,
-    /// Where the next page begins ([`Start::After`]).
     pub next: Position,
     /// Whether the topic had no later event when the page was read.
     pub last: bool,
 }
 
-/// A topic folded to the newest event of each key, and the newest event without a key, with
-/// values of type `V`: the result of folding its pages in order.
-///
-/// A removal unbinds its key. A value that is not a valid `V` binds its key to no value and keeps
-/// its position, so the fold depends only on the topic.
+/// The newest event of each key of a topic, and the newest without a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table<V> {
     keyed: BTreeMap<String, Record<V>>,
@@ -483,13 +402,13 @@ impl<V> Default for Table<V> {
 }
 
 impl<V> Table<V> {
-    /// Returns the newest event of `key`, if it binds a value.
+    /// Returns the newest event of `key`, if it has a value.
     pub fn get(&self, key: &str) -> Option<&Record<V>> {
         self.keyed.get(key).filter(|event| event.value.is_some())
     }
 
-    /// Returns each key that binds a value with its newest event, in key order, after the newest
-    /// event without a key, as `None`, if it binds a value.
+    /// Returns the newest event without a key, then that of each key in order, of those that have a
+    /// value.
     pub fn iter(&self) -> impl Iterator<Item = (Option<&str>, &Record<V>)> {
         let unkeyed = self.unkeyed.iter().map(|event| (None, event));
         let keyed = (self.keyed.iter()).map(|(key, event)| (Some(key.as_str()), event));
@@ -498,30 +417,24 @@ impl<V> Table<V> {
             .filter(|(_, event)| event.value.is_some())
     }
 
-    /// Returns the value of `key` as a put expects it ([`Put::expected`]): the position of its
-    /// newest event, whose value may not be a valid `V`, or absent where a removal unbound it or
-    /// it has no event.
+    /// Returns the state of `key` as a put expects it ([`Put::expected`]).
     pub fn expected(&self, key: &str) -> Expected {
         Expected::of(self.keyed.get(key).map(|event| event.position))
     }
 
-    /// Returns the position the table is folded to: it holds the state of its topic there once it
-    /// [is complete](Table::is_complete).
+    /// Returns the position the table is folded to.
     pub fn position(&self) -> Position {
         self.position
     }
 
-    /// Returns whether the table has held the whole state of its topic: whether a page that was
-    /// the last has been folded.
+    /// Returns whether the table has held the whole state of its topic.
     pub fn is_complete(&self) -> bool {
         self.complete
     }
 }
 
 impl<V: DeserializeOwned> Table<V> {
-    /// Folds `page`, the page after the last one folded. An event whose value is not the postcard
-    /// encoding of a `V` binds its key to no value, and is passed to `undecodable` with its position
-    /// and postcard's error.
+    /// Folds the page after the last one folded.
     pub fn fold(&mut self, page: Page, mut undecodable: impl FnMut(Position, &postcard::Error)) {
         for event in page.events {
             let Some(value) = &event.value else {
@@ -562,8 +475,6 @@ mod tests {
     use crate::test::{CLOUD, GUEST, declaration, status};
     use crate::{Name, Placement};
 
-    /// Returns the status event of `host` at `position`, with `value`, or a removal if `value` is
-    /// `None`.
     fn event<V>(position: u64, host: &Name, value: Option<V>) -> Record<V> {
         Record {
             position: Position::from(position),
@@ -579,7 +490,6 @@ mod tests {
         }
     }
 
-    /// Returns the last page, of `events`, whose next begins after `next`.
     fn page(events: impl Into<Vec<Record>>, next: u64) -> Page {
         Page {
             events: events.into(),

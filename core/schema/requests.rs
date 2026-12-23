@@ -1,29 +1,22 @@
 //! The request type of each function of a WIT interface, as the build script writes them.
 //!
-//! A function becomes a struct named after it, with its parameters as fields in order, or a unit
-//! struct if it has none, and an `impl Request` that specifies the interface, the function, and
-//! the `ok` type of its result as the response. A `stream` or a `future` is carried alongside the
-//! value, and is neither a field nor part of a response. A record, variant, enum or flags is the
-//! type that [`Types::own`] names; one that holds a stream is named by a type that omits it.
+//! A function is a struct named after it, with its parameters as fields, and an `impl Request` with
+//! the `ok` type of its result as the response. A `stream` or a `future` is carried beside the
+//! value, and is neither a field nor part of a response.
 
 use std::fmt::Write as _;
 
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use wit_parser::{Docs, Function, InterfaceId, Resolve, Type, TypeDefKind, TypeOwner};
 
-/// Where the requests find the types they carry.
 pub(crate) struct Types<'a> {
-    /// The trait `Request`.
     pub(crate) request: &'a str,
-    /// The type `Interface`.
     pub(crate) interface: &'a str,
-    /// The records, variants, enums and flags that a request carries, by interface at any version and
-    /// name, with the Rust type of each.
+    /// The Rust type of each record, variant, enum and flags, by its interface and name.
     pub(crate) own: &'a [(&'a str, &'a str, &'a str)],
 }
 
 impl Types<'_> {
-    /// Returns the requests of the functions of `interface` in `resolve`.
     pub(crate) fn requests(&self, resolve: &Resolve, interface: InterfaceId) -> String {
         let functions = resolve.interfaces[interface].functions.values();
         functions
@@ -31,7 +24,6 @@ impl Types<'_> {
             .collect()
     }
 
-    /// Returns the struct for a call to `function` of `interface`, and its `impl Request`.
     fn request(&self, resolve: &Resolve, interface: InterfaceId, function: &Function) -> String {
         let id = resolve.id_of(interface).expect("an interface of a package");
         let name = function.name.to_upper_camel_case();
@@ -81,8 +73,8 @@ impl Types<'_> {
         code
     }
 
-    /// Returns the Rust type of a WIT value, or `None` for a `stream` or a `future`, which is
-    /// carried alongside the value, and for a tuple that contains only streams and futures.
+    /// Returns the Rust type of a WIT value, or `None` for a `stream` or a `future`, and a tuple of
+    /// them alone.
     fn rust(&self, resolve: &Resolve, ty: &Type) -> Option<String> {
         Some(match ty {
             Type::Bool => "bool".to_owned(),
@@ -152,14 +144,12 @@ impl Types<'_> {
         })
     }
 
-    /// Returns the Rust type of `ty`, which is not a `stream` or a `future`.
     fn value(&self, resolve: &Resolve, ty: &Type) -> String {
         self.rust(resolve, ty)
             .expect("a stream or a future is carried beside a value, not in one")
     }
 }
 
-/// Returns `docs` as rustdoc.
 fn docs(docs: &Docs) -> String {
     let contents = docs.contents.as_deref().unwrap_or_default();
     contents

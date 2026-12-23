@@ -155,6 +155,13 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         nix("`shop.example.org` is served on port 80", |it| {
             it["hosts"]["vm"]["serve"]["shop.example.org"]["80"] = forward();
         }),
+        // Someone else's alias is there.
+        nix(
+            "`record blog.example.org CNAME` is not this locket's",
+            |it| {
+                it["hosts"]["vm"]["serve"]["blog.example.org"]["443"] = forward();
+            },
+        ),
         nix(
             "is served at the proxy, but the locket has no `proxy`",
             |it| {

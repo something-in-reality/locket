@@ -1,6 +1,3 @@
-//! [`Locketd`]: the kernel of the machine the command runs on, asked as the user who runs the
-//! command. Every other host is reached through it, and so is the database.
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,14 +14,12 @@ use schema::{Error, Name, Request, Result, TopicName};
 
 use crate::machine::Kernels;
 
-/// The waits between attempts of a call that may pass later: from a quarter of a second, doubling to
-/// ten seconds, without end.
+/// The waits between attempts of a call that may pass later, without end.
 pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(250))
     .with_max_delay(Duration::from_secs(10))
     .without_max_times();
 
-/// The kernel of the machine the command runs on. Each call has a connection of its own.
 #[derive(Clone)]
 pub(crate) struct Locketd {
     kernels: Arc<dyn Kernels>,
@@ -39,7 +34,6 @@ impl fmt::Debug for Locketd {
 }
 
 impl Locketd {
-    /// Returns the machine's own kernel, which `kernels` reach.
     pub(crate) fn new(kernels: Arc<dyn Kernels>) -> Locketd {
         Locketd {
             kernels,
@@ -47,7 +41,8 @@ impl Locketd {
         }
     }
 
-    /// Returns `text`, which says that the database does not answer, with the reason where one is known.
+    /// Returns `text`, which says that the database does not answer, with the reason where one is
+    /// known.
     pub(crate) fn unanswered(&self, text: String) -> String {
         match &*self.unanswered.lock() {
             Some(why) => format!("{text}: {why}"),
@@ -55,12 +50,6 @@ impl Locketd {
         }
     }
 
-    /// Sends `request` to the component of `host` that answers the user, or, without a host, to the
-    /// one that answers for this machine, and returns its response.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Locketd::ask`].
     pub(crate) async fn call<R: Request>(
         &self,
         host: Option<&Name>,
@@ -69,13 +58,8 @@ impl Locketd {
         self.ask(None, host, request.into()).await
     }
 
-    /// Sends `request` to `component` of `host`, or, where that is `None`, to the one component that
-    /// answers the user, and returns its response.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] if this machine's `locketd` does not answer, and the errors of
-    /// [`net::local::request`].
+    /// Sends `request` to `component`, or to the one that answers the user, on `host`, or on the
+    /// host that the declaration gives.
     pub(crate) async fn ask<R: Request>(
         &self,
         component: Option<&Name>,
@@ -89,12 +73,8 @@ impl Locketd {
         net::local::request(connection, component, host, request).await
     }
 
-    /// Returns the declaration that this machine runs, then a newer one that another release of
-    /// locket made, if any; with `after`, the digest of one, once the newest is another.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Locketd::call`].
+    /// Returns the declaration that this machine runs, then a newer one of another release, if any;
+    /// with `after`, the digest of one, once the newest is another.
     pub(crate) async fn declared(&self, after: Option<Vec<u8>>) -> Result<Vec<Signed>> {
         Ok(self.call(None, Declared { after }).await?.value)
     }
@@ -168,7 +148,6 @@ mod tests {
     use super::*;
     use crate::machine::Connection;
 
-    /// A machine whose `locketd` does not run.
     struct Stopped;
 
     impl Kernels for Stopped {

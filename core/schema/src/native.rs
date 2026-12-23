@@ -1,27 +1,19 @@
-//! The native components: their names, their worlds, and the requests they send
-//! each other across hosts.
-//!
-//! A native component is code linked into the kernel, declared like any other component with
-//! [`Source::Native`]. The `locket` command adds each of the [`components`] to the declaration it
-//! signs.
+//! The native components: code linked into the kernel, which the `locket` command adds to each
+//! declaration.
 
 use std::collections::BTreeMap;
 
 use crate::declaration::{Component, Instance, Source, World};
 use crate::{Interface, Name};
 
-/// The kernel, on every host.
 pub const KERNEL: Name = Name::from_static("kernel");
 
-/// The database, on its one host, which every other calls.
 pub const DATABASE: Name = Name::from_static("database");
 
-/// The one door to native code, on every host: it runs any program of its host as `root`, and the
-/// host's own login as a user.
+/// Runs any program of its host as `root`, and the host's own login as a user.
 pub const UNSAFE: Name = Name::from_static("unsafe");
 
-/// Returns each native component by name, as a declaration lists it, with its world: `kernel` and
-/// `unsafe` on `hosts`, and `database` on the host `database`.
+/// Returns each native component as a declaration lists it.
 #[must_use]
 pub fn components(hosts: &[Name], database: &Name) -> BTreeMap<Name, Component> {
     let native = |world: World| Component {

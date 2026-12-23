@@ -1,18 +1,9 @@
 //! The `locket` command: a caller of the `locketd` on its own machine.
 //!
-//! [`run`] runs what a person types, [`Arguments`], on a [`Machine`], and returns how it ended. The
-//! command evaluates the locket's files with nix into a declaration, asks the hosts' controllers
-//! what they would do with it and prints that, asks, and hands the declaration to this machine's
-//! `locketd`. The rest is the hosts' work, which it shows from their events.
-//!
-//! Everything outside the process belongs to the machine: its programs, its directories, the locket's
-//! key where it has it, its `locketd`, and the [`Terminal`]. [`Machine::this`] is the one that this
-//! process runs on.
-//!
-//! A command that needs the locket's files reads them in the working directory, or in the nearest
-//! directory above it that has a `locket.nix`. `-C` names another. The release of locket that the
-//! files lock makes the declaration, as the hosts' systems are of that one: `bin/locket` of another
-//! release runs that one's in its place ([`locked`]).
+//! It evaluates the locket's files with nix into a declaration and hands that to `locketd`; the
+//! rest is the hosts' work, which it shows from their events. Everything outside the process
+//! belongs to the [`Machine`]. The files are those of the nearest directory with a `locket.nix`,
+//! and the release that they lock runs in this one's place ([`locked`]).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -55,7 +46,6 @@ pub struct Arguments {
     /// Run in DIR instead of the current directory
     #[arg(short = 'C', value_name = "DIR", global = true)]
     pub directory: Option<PathBuf>,
-    /// The command.
     #[command(subcommand)]
     pub verb: Verb,
 }
@@ -107,7 +97,6 @@ pub enum Verb {
     /// Export, import or derive from the locket's key
     #[command(subcommand_required = true)]
     Key {
-        /// The key operation.
         #[command(subcommand)]
         action: KeyAction,
     },
@@ -116,7 +105,6 @@ pub enum Verb {
     New {
         /// Name of the locket [default: the directory's name]
         name: Option<Name>,
-        /// What is created instead of a locket.
         #[command(subcommand)]
         app: Option<NewApp>,
     },
@@ -156,12 +144,7 @@ pub enum KeyAction {
     },
 }
 
-/// Runs the command given by `arguments` on `machine`, writing its output to the machine's terminal.
-///
-/// # Errors
-///
-/// Returns a [`Refusal`] if the command stops before anything changes, and an error if the files, nix,
-/// the machine's `locketd` or the terminal fails.
+/// Runs the command on `machine`, and returns how it ended.
 pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit> {
     let within = arguments.directory.as_deref();
     match arguments.verb {
@@ -191,20 +174,17 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
     }
 }
 
-/// How a command ended, as reported by its exit code.
+/// How a command ended, as its exit code says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
-    /// It did what it says: after a deploy, every host runs the declaration.
+    /// After a deploy, every host runs the declaration.
     Converged,
-    /// It was refused, or a build, a switch or another change failed.
     Failed,
-    /// The command line was rejected.
     Usage,
     /// Some hosts do not run the declaration yet.
     Unfinished,
-    /// An interrupt ended the command. The hosts continue.
+    /// The hosts go on.
     Interrupted,
-    /// The program that `run` ran ended.
     Program(Ended),
 }
 
@@ -230,8 +210,6 @@ impl From<Exit> for ExitCode {
 }
 
 impl From<&anyhow::Error> for Exit {
-    /// Returns the exit of a command that failed with `error`: [`Exit::Usage`] if there was no
-    /// terminal to ask for confirmation, and [`Exit::Failed`] otherwise.
     fn from(error: &anyhow::Error) -> Exit {
         match error.downcast_ref::<Refusal>() {
             Some(Refusal::Unasked) => Exit::Usage,
