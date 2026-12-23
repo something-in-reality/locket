@@ -1,19 +1,8 @@
-//! `cloudflare`: makes the locket's DNS records, and what each zone's file configures, in the zones of
-//! Cloudflare that the locket has.
+//! `cloudflare`: makes the locket's DNS records, and what a zone's file configures, in the zones of
+//! Cloudflare.
 //!
-//! It is a [`Controller`] whose place is a zone, `accounts.cloudflare.<zone>`. Nobody calls it. A
-//! zone's things are:
-//!
-//! | Thing | What it is | Whose |
-//! |---|---|---|
-//! | `record <name> <type>` | The records of one name and type | The locket's if each has its [mark](provider::mark) as its comment |
-//! | `other record <name> TXT` | The texts of a name without the mark | Someone else's |
-//! | `setting <id>` | A setting of the zone that its file configures | The zone's: never created or deleted |
-//! | `bot-management` | The fields of the bot management that its file configures | The zone's |
-//!
-//! Each hostname that an app or a module serves points at the public addresses of the proxy, which
-//! `proxy` reads from what its kernel publishes. A module's own records are the declaration's. A
-//! record is made in the zone with the longest name that its own ends with.
+//! A place is a zone. Its things are its records, as sets of one name and type, its settings, and its bot
+//! management.
 
 mod client;
 mod dns;
@@ -42,10 +31,8 @@ use crate::client::Client;
 use crate::dns::{Set, Stored, thing};
 use crate::proxy::Proxy;
 
-/// The name of a zone's bot management as a thing.
 const BOTS: &str = "bot-management";
 
-/// The component, whose `wasi:cli/run` is the loop of the controller.
 struct Component;
 
 impl run::Guest for Component {
@@ -62,7 +49,6 @@ impl look::Guest for Component {
     }
 }
 
-/// The controller of the zones.
 #[derive(Debug, Default)]
 struct Cloudflare {
     proxy: Proxy,
@@ -83,12 +69,11 @@ struct Settings {
 struct Zone {
     /// The comment of each record, which marks it as the locket's.
     mark: String,
-    /// The records, by the name of each set of them as a thing.
+    /// Each set by its name as a thing.
     records: BTreeMap<String, Set>,
     settings: Settings,
 }
 
-/// What there is of a thing.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 enum State {
@@ -197,13 +182,12 @@ impl Controller for Cloudflare {
     }
 }
 
-/// Returns the deletion of the record `id`.
 fn delete(id: &str) -> Write {
     Write::new(Method::DELETE, &["dns_records", id], None)
 }
 
-/// Returns the writes that turn `found` into the records of `set`, with the comment `mark`: each record
-/// with a value that is not wanted takes one that is missing, before any is created or deleted.
+/// Returns the writes that turn `found` into the records of `set`: each record with a value that is not
+/// wanted takes one that is missing, before any is created or deleted.
 fn records(set: &Set, found: Option<&State>, mark: &str) -> Vec<Write> {
     let (values, ids) = match found {
         Some(State::Records { values, ids }) => (values.as_slice(), ids.as_slice()),
@@ -227,8 +211,8 @@ fn records(set: &Set, found: Option<&State>, mark: &str) -> Vec<Write> {
     writes
 }
 
-/// Returns someone else's records beside which Cloudflare takes none of `set`, if there are any: a name
-/// has either an alias or addresses.
+/// Returns someone else's records beside which Cloudflare takes none of `set`: a name has either an alias
+/// or addresses.
 fn excluding(set: &Set, found: &Things<State>) -> Option<String> {
     let kinds = match set.kind {
         Kind::Cname => &[Kind::A, Kind::Aaaa][..],
@@ -242,8 +226,7 @@ fn excluding(set: &Set, found: &Things<State>) -> Option<String> {
     })
 }
 
-/// Returns the change of the fields of `thing` to `wanted`, one write of those that differ to `path`,
-/// or `None` where none does.
+/// Returns the change of `thing` that writes those of its fields to `path` that differ from `wanted`.
 fn fields(
     thing: String,
     wanted: &Map<String, Value>,
@@ -260,19 +243,13 @@ fn fields(
     (!differing.is_empty()).then(|| Change::to(thing, wanted, vec![write()]))
 }
 
-/// Returns the hostnames that `declaration` serves.
 fn served(declaration: &Declaration) -> Result<BTreeSet<String>> {
     let table = Table::of(declaration).map_err(|conflict| Error::Reject(conflict.to_string()))?;
     Ok(table.names().into_iter().map(ToString::to_string).collect())
 }
 
-/// Returns what is wanted of each zone of `declaration`, where each name of `served` points at
-/// `addresses`, and each record has the comment `mark`.
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] for a zone whose settings do not parse, a record whose data is not of its
-/// type, and a name that is in no zone.
+/// Returns what is wanted of each zone, where each name of `served` points at `addresses`. A record is made
+/// in the zone with the longest name that its own ends with.
 fn zones(
     declaration: &Declaration,
     served: &BTreeSet<String>,
@@ -338,7 +315,6 @@ fn zones(
     Ok(zones)
 }
 
-/// The wit-bindgen bindings of the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![expect(
         unsafe_code,

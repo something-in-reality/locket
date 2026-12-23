@@ -1,19 +1,9 @@
-//! `github`: makes what the file of each GitHub owner configures: an organization's settings and
-//! members, and the owner's repositories.
+//! `github`: makes what the file of each GitHub owner configures: an organization's settings and members,
+//! and the owner's repositories.
 //!
-//! It is a [`Controller`] whose place is an owner, `accounts.github.<login>`, a user or an
-//! organization. Nobody calls it. An owner's things are:
-//!
-//! | Thing | What it is | Whose |
-//! |---|---|---|
-//! | `organization` | The organization's settings that the file configures | The owner's: never created or deleted |
-//! | `member <login>` | A membership, or an invitation to one | [Unmarked](controller::Whose::Unmarked) |
-//! | `repository <name>` | A repository | Unmarked |
-//!
-//! GitHub has no place for a mark, so a member or a repository is the locket's once the file has
-//! named it: it is deleted when the file no longer does, and one that the file never named is left
-//! alone. A table that the file leaves out, and an owner that it no longer has, is left as it is. A
-//! field that it leaves out keeps GitHub's value. Names are compared whatever their case.
+//! A place is a user or an organization. GitHub has no place for a mark, so a member or a repository is the
+//! locket's once the file has named it: it is deleted when the file no longer does. A table that the file
+//! leaves out is left as it is, and a field that it leaves out keeps GitHub's value.
 
 mod client;
 
@@ -32,13 +22,12 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 
-/// The organization's settings as a thing.
 const ORGANIZATION: &str = "organization";
 
 /// The field of a repository that archives it. An archived repository takes no other change.
 const ARCHIVED: &str = "archived";
 
-/// The fields of a repository that are read of each one.
+/// The fields that are read of each repository.
 const FIELDS: [&str; 6] = [
     "description",
     "visibility",
@@ -48,7 +37,6 @@ const FIELDS: [&str; 6] = [
     ARCHIVED,
 ];
 
-/// The component, whose `wasi:cli/run` is the loop of the controller.
 struct Component;
 
 impl run::Guest for Component {
@@ -65,7 +53,6 @@ impl look::Guest for Component {
     }
 }
 
-/// The controller of the owners.
 #[derive(Debug, Default)]
 struct Github {
     /// The owners that are organizations, as they were last found.
@@ -75,7 +62,6 @@ struct Github {
 /// The fields of a thing, with GitHub's names.
 type Fields = Map<String, Value>;
 
-/// What an owner's file configures.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct Settings {
@@ -97,8 +83,6 @@ struct Owner {
 }
 
 impl Owner {
-    /// Returns what `settings` want of the owner `login`: each repository has the shared fields under
-    /// its own, and is archived only if one of them says so.
     fn new(login: &str, settings: Settings) -> Owner {
         let shared = settings.repository;
         let repositories = settings.repositories.map(|repositories| {
@@ -119,16 +103,14 @@ impl Owner {
     }
 }
 
-/// A step of a change.
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
-    /// Creates a private repository of the name.
+    /// Creates a private repository.
     Create(String),
-    /// Makes the write.
     Write(Write),
 }
 
-/// A user or an organization, as GitHub returns it.
+/// A user or an organization.
 #[derive(Debug, Deserialize)]
 struct Account {
     login: String,
@@ -267,8 +249,8 @@ impl Controller for Github {
     }
 }
 
-/// Returns the change of `thing` from `found` to `wanted`, with the steps that `steps` returns for the
-/// fields that differ, or `None` where none does.
+/// Returns the change of `thing` to `wanted`, with the steps that `steps` returns for the fields that
+/// differ, if any does.
 fn change(
     thing: &str,
     found: Option<&Fields>,
@@ -282,8 +264,8 @@ fn change(
 }
 
 /// Returns the steps that turn `found` into the repository `wanted` at `path`: it is created private,
-/// unarchived before its other fields change, and archived after them. One that is archived and stays
-/// so is not changed.
+/// unarchived before its other fields change, and archived after them. One that is archived and stays so is
+/// not changed.
 fn repository(path: &[&str], found: Option<&Fields>, wanted: &Fields) -> Vec<Step> {
     let created = Fields::from_iter([
         ("visibility".to_owned(), json!("private")),
@@ -326,15 +308,15 @@ fn read(object: &Value, names: impl IntoIterator<Item = impl AsRef<str>>) -> Fie
     fields
 }
 
-/// Returns `name` as `wanted` spells it, or as it is where none does.
+/// Returns `name` as `wanted` spells it: GitHub compares names whatever their case.
 fn spelled<'a>(name: &'a str, mut wanted: impl Iterator<Item = &'a String>) -> &'a str {
     wanted
         .find(|wanted| wanted.eq_ignore_ascii_case(name))
         .map_or(name, |wanted| wanted)
 }
 
-/// Returns each member of the organization `login` with its role, and each of `wanted` that is invited
-/// to be one.
+/// Returns each member of the organization `login` with its role, and each of `wanted` that is invited to
+/// be one.
 async fn members(
     client: &Client,
     login: &str,
@@ -363,11 +345,7 @@ async fn members(
     Ok(members)
 }
 
-/// Returns the repositories that `login` owns.
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] for a user whom the token is not of, whose repositories it cannot list.
+/// Returns the repositories that `login` owns. Those of a user are listed only with that user's own token.
 async fn repositories(client: &Client, login: &str, organization: bool) -> Result<Vec<Value>> {
     if organization {
         return client
@@ -385,7 +363,6 @@ async fn repositories(client: &Client, login: &str, organization: bool) -> Resul
         .await
 }
 
-/// The wit-bindgen bindings of the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![expect(
         unsafe_code,

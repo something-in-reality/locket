@@ -26,7 +26,7 @@ in
     };
 
     members =
-      table { alice.role = "admin"; }
+      table { user.role = "admin"; }
         "The organization's members, by login, each with its `role`, `admin` or `member`. One that was configured, and is no longer, is removed.";
 
     repository = mkOption {

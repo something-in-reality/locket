@@ -14,16 +14,12 @@ use locket::{Topic, sleep};
 /// The wait before the statuses are followed again after the database refused.
 const AGAIN: Duration = Duration::from_secs(10);
 
-/// The proxy and the addresses that were last read of it, from the status of its kernel.
+/// The proxy and its addresses, as they were last read from the status of its kernel.
 #[derive(Debug, Default)]
 pub(crate) struct Proxy(RefCell<Option<(Name, BTreeSet<IpAddr>)>>);
 
 impl Proxy {
-    /// Returns the public addresses of `proxy`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] while it has published none.
+    /// Returns the public addresses of `proxy`, or [`Error::Retry`] while it has published none.
     pub(crate) async fn addresses(&self, proxy: &Name) -> Result<BTreeSet<IpAddr>> {
         let status = Topic::<Status>::new().get(proxy).await?;
         let status = status.and_then(|status| status.value);
@@ -35,7 +31,7 @@ impl Proxy {
         Ok(addresses)
     }
 
-    /// Waits until the proxy has other addresses than were last read, and returns the place of the
+    /// Waits until the proxy has other addresses than were last read, and returns the position of the
     /// status that says so.
     pub(crate) async fn changed(&self) -> Position {
         loop {
@@ -63,7 +59,6 @@ impl Proxy {
     }
 }
 
-/// Returns the addresses of `status` that are public.
 fn public(status: &Status) -> BTreeSet<IpAddr> {
     let addresses = status.addresses.iter().copied();
     addresses.filter(|&address| !local(address)).collect()

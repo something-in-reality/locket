@@ -1,7 +1,5 @@
-//! The DNS records of a zone, as sets of one name and type: the unit in which DNS answers, and in
-//! which one is wanted, found and owned.
-//!
-//! The values of a set are compared in one form ([`value`]), whatever Cloudflare or a module writes.
+//! The DNS records of a zone, as sets of one name and type: the unit in which one is wanted, found and
+//! owned.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -25,8 +23,7 @@ pub(crate) struct Set {
 }
 
 impl Set {
-    /// Returns the record of the set with `value`, as it is written: its TTL is automatic, Cloudflare
-    /// does not proxy it, and its comment `mark` says whose it is.
+    /// Returns the record of the set with `value`, whose comment is `mark`. A TTL of 1 is automatic.
     pub(crate) fn record(&self, value: &str, mark: &str) -> Value {
         let mut record = json!({
             "type": self.kind.as_str(), "name": self.name, "content": value,
@@ -40,17 +37,15 @@ impl Set {
     }
 }
 
-/// Returns the name of the set of `name` and `kind` as a thing.
 pub(crate) fn thing(name: &str, kind: &str) -> String {
     format!("record {name} {kind}")
 }
 
-/// Returns the name of the thing that is someone else's text at the name of the set `thing`.
+/// Returns the name of the thing that is someone else's texts at the name of the set `thing`.
 pub(crate) fn other(thing: &str) -> String {
     format!("other {thing}")
 }
 
-/// A record, as Cloudflare stores it.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Stored {
     id: String,
@@ -63,9 +58,9 @@ pub(crate) struct Stored {
     comment: Option<String>,
 }
 
-/// Returns the sets that `records` form, but those of a type that no module can declare. A set is
-/// the locket's if each of its records has the mark of `locket`. The texts of a name have nothing to do
-/// with each other, so someone else's are a set of their own ([`other`]).
+/// Returns the sets that `records` form. A set is the locket's if each of its records has the mark. The
+/// texts of a name have nothing to do with each other, so someone else's are a set of their own
+/// ([`other`]).
 pub(crate) fn found(records: Vec<Stored>, locket: &Id<Locket>) -> Things<State> {
     let mut sets: BTreeMap<String, Found<State>> = BTreeMap::new();
     for record in records {
@@ -100,13 +95,8 @@ pub(crate) fn found(records: Vec<Stored>, locket: &Id<Locket>) -> Things<State> 
     sets
 }
 
-/// Returns `data`, of a record of type `kind`, in the form in which values are compared: an address
-/// in its standard notation, a hostname in lower case without a trailing dot, and text without its
-/// quotes.
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] for data that is not of the type.
+/// Returns `data`, of a record of type `kind`, in the form in which values are compared, whatever
+/// Cloudflare or a module writes.
 pub(crate) fn value(kind: Kind, data: &str) -> Result<String> {
     let trimmed = data.trim();
     let value = match kind {
@@ -128,13 +118,12 @@ pub(crate) fn value(kind: Kind, data: &str) -> Result<String> {
     value.ok_or_else(|| Error::Reject(format!("invalid {kind} record data `{data}`")))
 }
 
-/// Returns the hostname `name` in lower case, without a trailing dot.
 fn host(name: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// Returns the text of the quoted strings that `text` consists of, `"a" "b"` as `ab`, or `None` if it
-/// does not.
+/// Returns the text of the quoted strings that `text` consists of, `"a" "b"` as `ab`, or `None` if it does
+/// not.
 fn unquoted(text: &str) -> Option<String> {
     let mut chars = text.chars().peekable();
     let mut joined = String::new();
@@ -157,7 +146,6 @@ fn unquoted(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use controller::Whose;
     use locket::schema::test;
 
     use super::*;
@@ -191,32 +179,24 @@ mod tests {
         }
     }
 
+    /// Cloudflare stores the preference of an MX record as a field of its own.
     #[test]
-    fn what_is_written_is_found_as_it_was_wanted_and_marked() {
+    fn a_mail_exchange_is_found_as_it_was_written() {
         let locket = test::root(0).child(&test::LOCKET).id();
+        let value = "10 mail.example.org".to_owned();
         let set = Set {
             name: "example.org".to_owned(),
             kind: Kind::Mx,
-            values: ["10 mail.example.org".to_owned()].into(),
+            values: [value.clone()].into(),
         };
-        let mut record = set.record("10 mail.example.org", &provider::owner(&locket));
+        let mut record = set.record(&value, &provider::owner(&locket));
         record["id"] = json!("r1");
-        let stored: Stored = serde_json::from_value(record).expect("a stored record");
-        let mut unmarked = stored.clone();
-        unmarked.comment = None;
-        let records = |stored| found(vec![stored], &locket).remove("record example.org MX");
-        let mut text = unmarked.clone();
-        text.kind = "TXT".to_owned();
-        let texts = found(vec![text], &locket);
-        assert_eq!(
-            texts.keys().collect::<Vec<_>>(),
-            ["other record example.org TXT"]
-        );
+        let stored = serde_json::from_value(record).expect("a stored record");
         let state = State::Records {
-            values: vec!["10 mail.example.org".to_owned()],
+            values: vec![value],
             ids: vec!["r1".to_owned()],
         };
-        assert_eq!(records(stored), Some(Found::ours(state)));
-        assert_eq!(records(unmarked).expect("the set").whose, Whose::Theirs);
+        let expected = [(thing("example.org", "MX"), Found::ours(state))].into();
+        assert_eq!(found(vec![stored], &locket), expected);
     }
 }

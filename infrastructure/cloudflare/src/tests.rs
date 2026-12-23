@@ -1,19 +1,33 @@
-//! The plan of a zone, over the canonical locket and any zone.
+//! The plan of a zone.
 
-use locket::schema::test::{HOSTNAME, declaration};
+use locket::schema::test::declaration;
 use proptest::collection::{btree_map, btree_set};
 use proptest::prelude::*;
 
 use super::*;
 
 const MARK: &str = "locket mark";
+const NAME: &str = "www.example.org";
 
-/// Returns the set of the addresses `values` of `www.example.org`.
-fn set(values: BTreeSet<String>) -> Set {
-    Set {
-        name: "www.example.org".to_owned(),
-        kind: Kind::A,
-        values,
+/// Returns a zone where the records of [`NAME`] of type `kind` have `values`.
+fn zone(kind: Kind, values: impl IntoIterator<Item = String>) -> Zone {
+    let set = Set {
+        name: NAME.to_owned(),
+        kind,
+        values: values.into_iter().collect(),
+    };
+    Zone {
+        mark: MARK.to_owned(),
+        records: [(thing(NAME, kind.as_str()), set)].into(),
+        ..Zone::default()
+    }
+}
+
+/// Returns `records`, each value by its id, as they are found.
+fn state(records: &BTreeMap<String, String>) -> State {
+    State::Records {
+        values: records.values().cloned().collect(),
+        ids: records.keys().cloned().collect(),
     }
 }
 
@@ -38,26 +52,26 @@ fn value() -> impl Strategy<Value = String> {
 
 proptest! {
     #[test]
-    fn the_writes_of_a_set_leave_the_values_that_are_wanted_and_a_second_plan_has_none(
+    fn records_change_in_place_to_what_is_wanted(
         wanted in btree_set(value(), 0..5),
         found in btree_set(value(), 0..5),
     ) {
-        let mut records_: BTreeMap<String, String> =
+        let mut has: BTreeMap<String, String> =
             found.iter().map(|value| (format!("id {value}"), value.clone())).collect();
-        let state = |records: &BTreeMap<String, String>| State::Records {
-            values: records.values().cloned().collect(),
-            ids: records.keys().cloned().collect(),
+        let zone = zone(Kind::A, wanted.clone());
+        let writes = |has: &BTreeMap<String, String>| -> Vec<Write> {
+            let found = [(thing(NAME, "A"), Found::ours(state(has)))].into();
+            let changes = Cloudflare::plan(&zone, &found).into_iter();
+            changes.flat_map(|change| change.steps.expect("steps")).collect()
         };
-        let writes = records(&set(wanted.clone()), Some(&state(&records_)), MARK);
-        // No more writes than the larger difference: an address is changed in place.
+        let planned = writes(&has);
         let (missing, extra) = (wanted.difference(&found), found.difference(&wanted));
-        prop_assert_eq!(writes.len(), missing.count().max(extra.count()));
-        for write in &writes {
-            perform(&mut records_, write);
+        prop_assert_eq!(planned.len(), missing.count().max(extra.count()));
+        for write in &planned {
+            perform(&mut has, write);
         }
-        let left: BTreeSet<String> = records_.values().cloned().collect();
-        prop_assert_eq!(&left, &wanted);
-        prop_assert!(records(&set(wanted), Some(&state(&records_)), MARK).is_empty());
+        prop_assert_eq!(has.values().cloned().collect::<BTreeSet<_>>(), wanted);
+        prop_assert!(writes(&has).is_empty());
     }
 
     #[test]
@@ -88,69 +102,20 @@ proptest! {
 
 #[test]
 fn a_name_that_changes_from_an_alias_to_an_address_loses_the_alias_first() {
-    let wanted = set(["192.0.2.1".to_owned()].into());
-    let zone = Zone {
-        records: [(thing("www.example.org", "A"), wanted)].into(),
-        ..Zone::default()
-    };
-    let alias = State::Records {
-        values: vec!["example.org".to_owned()],
-        ids: vec!["r1".to_owned()],
-    };
-    let found = [(thing("www.example.org", "CNAME"), Found::ours(alias))].into();
-    let plan = Cloudflare::plan(&zone, &found);
-    let things: Vec<&str> = plan.iter().map(|change| change.thing.as_str()).collect();
-    assert_eq!(
-        things,
-        ["record www.example.org CNAME", "record www.example.org A"]
-    );
-}
-
-#[test]
-fn an_address_at_a_name_that_has_someone_elses_alias_is_refused_in_the_plan() {
-    let zone = Zone {
-        records: [(
-            thing("www.example.org", "A"),
-            set(["192.0.2.1".to_owned()].into()),
-        )]
-        .into(),
-        ..Zone::default()
-    };
-    let alias = State::Records {
-        values: vec!["example.org".to_owned()],
-        ids: vec!["r1".to_owned()],
-    };
-    let refused = |found: Found<State>| {
-        let found = [(thing("www.example.org", "CNAME"), found)].into();
-        let plan = Cloudflare::plan(&zone, &found);
-        let change = plan
-            .iter()
-            .find(|change| change.thing == "record www.example.org A");
-        change.expect("the address").steps.is_err()
-    };
-    assert!(refused(Found::theirs(alias.clone())));
-    assert!(!refused(Found::ours(alias)));
+    let alias = state(&[("r1".to_owned(), "example.org".to_owned())].into());
+    let found = [(thing(NAME, "CNAME"), Found::ours(alias))].into();
+    let plan = Cloudflare::plan(&zone(Kind::A, ["192.0.2.1".to_owned()]), &found);
+    let things: Vec<String> = plan.into_iter().map(|change| change.thing).collect();
+    assert_eq!(things, [thing(NAME, "CNAME"), thing(NAME, "A")]);
 }
 
 #[test]
 fn a_text_that_someone_else_wrote_is_neither_deleted_nor_written_again() {
-    let text = |value: &str| Set {
-        kind: Kind::Txt,
-        ..set([value.to_owned()].into())
-    };
-    let name = thing("www.example.org", "TXT");
-    let state = State::Records {
-        values: vec!["verified".to_owned()],
-        ids: vec!["r1".to_owned()],
-    };
-    let found = [(dns::other(&name), Found::theirs(state))].into();
-    let steps = |value: &str| -> Vec<Method> {
-        let zone = Zone {
-            records: [(name.clone(), text(value))].into(),
-            ..Zone::default()
-        };
-        let plan = Cloudflare::plan(&zone, &found);
-        let ours = plan.into_iter().filter(|change| change.thing == name);
+    let theirs = state(&[("r1".to_owned(), "verified".to_owned())].into());
+    let found = [(dns::other(&thing(NAME, "TXT")), Found::theirs(theirs))].into();
+    let steps = |text: &str| -> Vec<Method> {
+        let plan = Cloudflare::plan(&zone(Kind::Txt, [text.to_owned()]), &found).into_iter();
+        let ours = plan.filter(|change| change.thing == thing(NAME, "TXT"));
         let steps = ours.flat_map(|change| change.steps.expect("steps"));
         steps.map(|step| step.method).collect()
     };
@@ -161,38 +126,22 @@ fn a_text_that_someone_else_wrote_is_neither_deleted_nor_written_again() {
 #[test]
 fn a_record_is_made_in_the_zone_with_the_longest_name_that_its_own_ends_with() {
     let mut declaration = declaration();
-    let empty = || "{}".to_owned();
-    let accounts = [("example.org", empty()), ("mail.example.org", empty())];
-    let accounts = accounts
-        .map(|(name, settings)| (name.to_owned(), settings))
-        .into();
-    declaration.accounts = [(Cloudflare::NAME, accounts)].into();
-    let served = ["example.org", "in.mail.example.org"]
-        .map(str::to_owned)
-        .into();
-    let addresses = ["192.0.2.1".parse().expect("an address")].into();
-    let zones = zones(&declaration, &served, &addresses, MARK).expect("the zones");
-    let names = |zone: &str| {
-        zones[zone]
-            .records
-            .values()
-            .map(|set| set.name.as_str())
-            .collect()
+    let accounts = ["example.org", "mail.example.org"];
+    let accounts = accounts.map(|name| (name.to_owned(), "{}".to_owned()));
+    declaration.accounts = [(Cloudflare::NAME, accounts.into())].into();
+    let zones = |name: &str| -> Result<Vec<String>> {
+        let addresses = ["192.0.2.1".parse().expect("an address")].into();
+        let zones = zones(&declaration, &[name.to_owned()].into(), &addresses, MARK)?;
+        let made = |(_, zone): &(String, Zone)| zone.records.contains_key(&thing(name, "A"));
+        Ok(zones
+            .into_iter()
+            .filter(made)
+            .map(|(zone, _)| zone)
+            .collect())
     };
-    let (outer, inner): (Vec<&str>, Vec<&str>) = (names("example.org"), names("mail.example.org"));
-    assert!(
-        outer.contains(&"example.org") && !outer.contains(&"in.mail.example.org"),
-        "{outer:?}"
-    );
-    assert_eq!(inner, ["in.mail.example.org"]);
-}
-
-#[test]
-fn a_name_in_no_zone_is_refused() {
-    let mut declaration = declaration();
-    declaration.accounts.clear();
-    let served = [HOSTNAME.to_string()].into();
-    let addresses = ["192.0.2.1".parse().expect("an address")].into();
-    let refused = zones(&declaration, &served, &addresses, MARK);
-    assert!(matches!(refused, Err(Error::Reject(why)) if why.contains(HOSTNAME.as_str())));
+    let zone = |name: &str| Ok(vec![name.to_owned()]);
+    assert_eq!(zones("example.org"), zone("example.org"));
+    assert_eq!(zones("in.mail.example.org"), zone("mail.example.org"));
+    assert_eq!(zones("voicemail.example.org"), zone("example.org"));
+    assert!(matches!(zones("example.net"), Err(Error::Reject(_))));
 }

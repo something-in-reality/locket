@@ -10,10 +10,10 @@ fn fields(fields: &Value) -> Fields {
     fields.as_object().cloned().expect("an object")
 }
 
-/// Returns the owner `acme` that the file `settings` configures.
+/// Returns the owner that the file `settings` configures.
 fn owner(settings: Value) -> Owner {
     Owner::new(
-        "acme",
+        "owner",
         serde_json::from_value(settings).expect("the settings"),
     )
 }
@@ -61,7 +61,7 @@ proptest! {
         mut has in prop::option::of(any_repository()),
         wanted in any_repository(),
     ) {
-        let path = ["repos", "acme", "site"];
+        let path = ["repos", "owner", "site"];
         let stays = |fields: &Fields| fields[ARCHIVED] == json!(true);
         let kept = has.as_ref().filter(|has| stays(has) && stays(&wanted)).cloned();
         for step in repository(&path, has.as_ref(), &wanted) {
@@ -88,13 +88,13 @@ fn a_repositorys_own_fields_are_over_the_shared_ones() {
 #[test]
 fn a_table_that_the_file_leaves_out_is_left_alone() {
     let role = Found::ours(fields(&json!({ "role": "member" })));
-    let found = [("member bob", role.clone()), ("repository old", role)];
+    let found = [("member user", role.clone()), ("repository old", role)];
     let found: Things<Fields> = found.map(|(thing, found)| (thing.to_owned(), found)).into();
     assert!(Github::plan(&owner(json!({})), &found).is_empty());
     assert!(Github::plan(&Owner::default(), &found).is_empty());
     let plan = Github::plan(&owner(json!({ "members": {} })), &found);
     let things: Vec<&str> = plan.iter().map(|change| change.thing.as_str()).collect();
-    assert_eq!(things, ["member bob"]);
+    assert_eq!(things, ["member user"]);
 }
 
 #[test]

@@ -9,22 +9,19 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-/// The API.
 const API: &str = "https://api.github.com/";
 
-/// The header that names the version of the API, and the version.
 const VERSION: (HeaderName, HeaderValue) = (
     HeaderName::from_static("x-github-api-version"),
     HeaderValue::from_static("2022-11-28"),
 );
 
-/// The most objects that one page of a list may have.
+/// The most objects that a page of a list may have.
 const PER_PAGE: &str = "100";
 
-/// The header that counts the requests left until the primary rate limit resets.
+/// The header that counts the requests left until the rate limit resets.
 const REMAINING: &str = "x-ratelimit-remaining";
 
-/// An error response: its message, and each error it lists.
 #[derive(Debug, Deserialize)]
 struct Failure {
     message: String,
@@ -32,8 +29,8 @@ struct Failure {
     errors: Vec<Value>,
 }
 
-/// Returns the reason in the error response `answer`. A 403 or 429 is a rate limit if it says when to
-/// send the request again, or that none is left. A 422 says of a visibility that it was set before.
+/// Returns the reason in the error response `answer`. A 403 or 429 is a rate limit if it says when to send
+/// the request again, or that none is left. A 422 says of a visibility that it was set before.
 fn reason(answer: &Answer) -> Option<Reason> {
     let failure: Option<Failure> = serde_json::from_slice(&answer.body).ok();
     let message = failure.map(|failure| {
@@ -73,12 +70,10 @@ fn next(link: &str) -> Option<String> {
     })
 }
 
-/// The API, called with the token that the declaration seals to the component.
 #[derive(Debug)]
 pub(crate) struct Client(api::Client);
 
 impl Client {
-    /// Creates a client with the token the declaration has now.
     pub(crate) async fn open() -> Result<Client> {
         let token = provider::token().await?;
         let accept = HeaderValue::from_static("application/vnd.github+json");
@@ -86,12 +81,10 @@ impl Client {
         Ok(Client(client.header(VERSION.0, VERSION.1)))
     }
 
-    /// Returns the object at `path`, or `None` if it does not exist.
     pub(crate) async fn find<T: DeserializeOwned>(&self, path: &[&str]) -> Result<Option<T>> {
         Ok(self.0.find(url(API, path, &[]).as_str()).await?)
     }
 
-    /// Returns every object of the list at `path` that `query` selects.
     pub(crate) async fn list<T: DeserializeOwned>(
         &self,
         path: &[&str],
@@ -109,7 +102,6 @@ impl Client {
         Ok(items)
     }
 
-    /// Makes `write`.
     pub(crate) async fn write(&self, permit: &Permit, write: &Write) -> Result<()> {
         let url = url(API, &write.path, &[]);
         let body = write.body.as_ref();
@@ -123,63 +115,42 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use http::HeaderMap;
 
     use super::*;
 
-    /// Returns what GitHub's response with `status`, `headers` and `message` means.
-    fn means(status: StatusCode, headers: &[(&'static str, &str)], message: &str) -> Means {
-        let headers = headers.iter().map(|&(name, value)| {
-            let value = HeaderValue::from_str(value).expect("a value");
-            (HeaderName::from_static(name), value)
-        });
-        let answer = Answer {
-            host: "api.github.com".to_owned(),
-            status,
-            headers: headers.collect::<HeaderMap>(),
-            body: Bytes::from(serde_json::json!({ "message": message }).to_string()),
+    #[test]
+    fn a_rate_limit_is_read_by_its_headers_and_a_visibility_set_before_by_its_message() {
+        let means = |status, header: Option<(HeaderName, u64)>, message: &str| {
+            let headers = header.map(|(name, value)| (name, HeaderValue::from(value)));
+            let answer = Answer {
+                host: "api.github.com".to_owned(),
+                status,
+                headers: headers.into_iter().collect(),
+                body: Bytes::from(serde_json::json!({ "message": message }).to_string()),
+            };
+            reason(&answer).expect("a reason").means
         };
-        reason(&answer).expect("a reason").means
-    }
-
-    #[test]
-    fn a_rate_limit_is_read_by_its_headers_not_its_message() {
-        let limited = "API rate limit exceeded";
-        let forbidden = StatusCode::FORBIDDEN;
+        let limited = |header| means(StatusCode::FORBIDDEN, header, "API rate limit exceeded");
+        let remaining = |left| (HeaderName::from_static(REMAINING), left);
+        assert_eq!(limited(Some(remaining(0))), Means::Refused);
+        assert_eq!(limited(Some((header::RETRY_AFTER, 60))), Means::Refused);
+        assert_eq!(limited(Some(remaining(4999))), Means::Failed);
+        assert_eq!(limited(None), Means::Failed);
+        let set = "Visibility is already private.";
         assert_eq!(
-            means(forbidden, &[(REMAINING, "0")], limited),
-            Means::Refused
-        );
-        assert_eq!(
-            means(forbidden, &[("retry-after", "60")], limited),
-            Means::Refused
-        );
-        assert_eq!(
-            means(forbidden, &[(REMAINING, "4999")], limited),
-            Means::Failed
-        );
-        assert_eq!(means(forbidden, &[], limited), Means::Failed);
-    }
-
-    #[test]
-    fn a_visibility_that_was_set_before_is_done() {
-        let message = "Visibility is already private.";
-        assert_eq!(
-            means(StatusCode::UNPROCESSABLE_ENTITY, &[], message),
+            means(StatusCode::UNPROCESSABLE_ENTITY, None, set),
             Means::Done
         );
     }
 
     #[test]
     fn a_list_is_followed_by_the_link_to_its_next_page() {
-        let link = r#"<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=9>; rel="last""#;
-        assert_eq!(
-            next(link).as_deref(),
-            Some("https://api.github.com/x?page=2")
+        let (page, last) = (
+            "https://api.github.com/x?page=2",
+            "https://api.github.com/x?page=9",
         );
-        assert_eq!(
-            next(r#"<https://api.github.com/x?page=1>; rel="prev""#),
-            None
-        );
+        let link = format!(r#"<{page}>; rel="next", <{last}>; rel="last""#);
+        assert_eq!(next(&link).as_deref(), Some(page));
+        assert_eq!(next(&format!(r#"<{page}>; rel="prev""#)), None);
     }
 }
