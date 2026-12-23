@@ -192,7 +192,7 @@ in
         )
       ) restarts;
 
-      locket.kept = lib.unique (lib.concatMap stateOf (lib.attrValues config.systemd.services));
+      locket.kept.mounted = lib.concatMap stateOf (lib.attrValues config.systemd.services);
 
       assertions = lib.concatLists (
         lib.mapAttrsToList (

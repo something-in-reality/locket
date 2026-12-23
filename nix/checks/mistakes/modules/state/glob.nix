@@ -1,0 +1,1 @@
+{ locket.state = [ "!~/notes/*/drafts" ]; }

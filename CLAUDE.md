@@ -75,6 +75,9 @@ person writes.
   it runs, and its settings, memory and topics.
 - A module tells locket what it needs through `locket.state`, `locket.serve` and `locket.records`, and its buckets
   through `locket.buckets`. A hostname is served by exactly one thing.
+- A host's root starts empty. What outlives a restart, and is backed up, is each service's `StateDirectory` and
+  each folder of `locket.state`; `!` in front of one leaves it out of the backup. The folder of the locket's key is
+  in no backup.
 - A file `<path>.secret` of a module stands opened at `<path>`: in memory, with a link to it. A systemd service restarts
   when a file that its `LoadCredential` names changes.
 - A sealed file, `*.secret`, stays in the declaration as it is in the files, and each host has the key that opens

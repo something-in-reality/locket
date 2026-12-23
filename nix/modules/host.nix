@@ -4,11 +4,9 @@
 #
 # The root is tmpfs, so each boot starts it empty. The disk holds two partitions, found by label:
 # the ESP, mounted at /boot, and `persist`, mounted at /persist. /nix and /etc/machine-id bind from
-# the same paths under /persist, and impermanence binds each path that is kept: what a tmpfs root needs
-# (users' and groups' ids, systemd's state, the journal), the `StateDirectory` of each service, the
-# folders of `locket.state`, the kernel's cache where the service is enabled, hjem's manifest where the
-# host has a user, and so hjem (nix/locket.nix); and each user's ~/.cache, and /tmp, emptied at each boot. A
-# host's credential is on the ESP (nixos.nix).
+# the same paths under /persist, and impermanence binds each folder of `locket.kept.mounted` (kept.nix): what
+# a tmpfs root needs, the `StateDirectory` of each service and the folders of `locket.state`. /tmp is
+# emptied at each boot. A host's credential is on the ESP (nixos.nix).
 #
 # A switch is refused while /persist holds data no kept path holds, as a system that stops
 # keeping a path leaves it there (`system.preSwitchChecks.locket-persistence`).
@@ -88,39 +86,42 @@ in
   # start on every boot for the bind's mount point.
   systemd.suppressedSystemUnits = [ "systemd-machine-id-commit.service" ];
 
-  environment.persistence.${persist} = {
-    hideMounts = true;
-    directories = lib.unique (
-      [
-        "/var/lib/nixos"
-        "/var/lib/systemd"
-        "/var/log"
-        # What a program writes to /tmp, as nix writes each NAR it exports, is not held in memory.
-        {
-          directory = "/tmp";
-          mode = "1777";
-        }
-      ]
-      ++ map (
+  # What a tmpfs root needs of itself, none of it for the backup: users' and groups' ids, systemd's state, the
+  # journal, and what a program writes to /tmp, as nix writes each NAR it exports, which is not held in memory.
+  locket.state = [
+    "!/tmp"
+    "!/var/lib/nixos"
+    "!/var/lib/systemd"
+    "!/var/log"
+    "!~/.cache"
+  ]
+  ++ lib.optional config.services.locket.enable "!/var/cache/${config.systemd.services.locket.serviceConfig.CacheDirectory}"
+  ++ lib.optional (config ? hjem) "!/var/lib/hjem";
+
+  environment.persistence.${persist} =
+    let
+      mode = {
+        "/tmp" = "1777";
+        "/var/lib/private" = "0700";
+      };
+      inherit (config.locket.kept) mounted;
+    in
+    {
+      hideMounts = true;
+      directories = map (
         directory:
-        if directory == "/var/lib/private" then
+        if mode ? ${directory} then
           {
             inherit directory;
-            mode = "0700";
+            mode = mode.${directory};
           }
         else
           directory
-      ) (lib.filter (path: !lib.any (home: isIn home path) (lib.attrValues homes)) config.locket.kept)
-      ++ lib.optional config.services.locket.enable "/var/cache/${config.systemd.services.locket.serviceConfig.CacheDirectory}"
-      ++ lib.optional (config ? hjem) "/var/lib/hjem"
-    );
-    users = lib.mapAttrs (_: home: {
-      directories = [
-        ".cache"
-      ]
-      ++ map (lib.removePrefix "${home}/") (lib.filter (isIn home) config.locket.kept);
-    }) homes;
-  };
+      ) (lib.filter (path: !lib.any (home: isIn home path) (lib.attrValues homes)) mounted);
+      users = lib.mapAttrs (_: home: {
+        directories = map (lib.removePrefix "${home}/") (lib.filter (isIn home) mounted);
+      }) homes;
+    };
   boot.tmp.cleanOnBoot = true;
 
   # The refusal of a system whose /persist holds data it does not keep, which

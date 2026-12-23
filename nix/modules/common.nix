@@ -62,6 +62,8 @@ let
     };
 in
 {
+  imports = [ ./kept.nix ];
+
   options.services.locket = {
     enable = lib.mkEnableOption "locket's kernel, `locketd`";
 
@@ -108,22 +110,6 @@ in
       type = types.nullOr types.str;
       default = null;
       description = "The hostname the locket's relay is served at, as its file's `relay` configures it.";
-    };
-
-    state = mkOption {
-      type = types.listOf (types.strMatching "(~[a-z0-9_-]*)?(/[^/]+)+");
-      default = [ ];
-      example = [
-        "~/.mozilla"
-        "/var/lib/samba"
-      ];
-      description = "The folders that outlive a restart of a NixOS host, whose root is empty at each start: `~/<path>` in the home of each user of the host, `~<user>/<path>` in one user's, and `/<path>` elsewhere. The `StateDirectory` of a service is kept without being named. `~/.cache` is on the disk too. A Mac keeps everything.";
-    };
-
-    kept = mkOption {
-      type = types.listOf types.str;
-      internal = true;
-      description = "Each folder that outlives a restart, by its path: those of `locket.state` and, on NixOS, the `StateDirectory` of each service.";
     };
 
     serve = mkOption {
@@ -239,19 +225,6 @@ in
   };
 
   config = lib.mkIf config.services.locket.enable {
-    locket.kept = lib.concatMap (
-      folder:
-      let
-        named = builtins.match "~([^/]*)/(.+)" folder;
-        user = lib.head named;
-        users = if user == "" then config.locket.users else [ user ];
-      in
-      if named == null then
-        [ folder ]
-      else
-        map (user: "${config.users.users.${user}.home}/${lib.last named}") users
-    ) config.locket.state;
-
     # The command calls the host's own `locketd`, so its version is the kernel's.
     environment.systemPackages = lib.mkIf (config.locket.users != [ ]) [
       config.services.locket.package

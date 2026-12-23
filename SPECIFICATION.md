@@ -51,6 +51,12 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - Each component of locket's runs where its `component.toml` says, and a vendor's controller only if the files name an
   account of it.
 
+## What a host keeps (`nix/modules/kept.nix`)
+
+- A folder outlives a restart if a module names it in `locket.state`, or if it is a service's `StateDirectory`.
+- What a module leaves out of the backup is in none, and a folder that is both for it and left out of it is refused.
+- The folder of the locket's key is in no backup, also where a folder above it is kept.
+
 ## Keys (`core/identity`)
 
 - The locket has one key, which is 24 words on paper. Every other is derived from it by the names of the locket, the host and

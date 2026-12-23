@@ -433,6 +433,94 @@ in
             ];
             got = kept;
           };
+        "`!` keeps a folder that the backup leaves out, and leaves a part out of one that is kept" =
+          let
+            system = nixos [
+              self.nixosModules.host
+              {
+                locket = {
+                  users = [ "user" ];
+                  state = [
+                    "~/.mozilla"
+                    "!~/.mozilla/firefox/*/storage"
+                    "!~/downloads"
+                    "/var/lib/mail/box"
+                    "/var/lib/mail"
+                  ];
+                };
+                users.users.user.isNormalUser = true;
+              }
+            ];
+            got = system.locket.kept;
+          in
+          {
+            holds =
+              lib.all (path: lib.elem path got.mounted) [
+                "/home/user/.mozilla"
+                "/home/user/downloads"
+                "/var/lib/mail"
+              ]
+              && lib.mutuallyExclusive got.mounted [
+                "/home/user/.mozilla/firefox/*/storage"
+                "/var/lib/mail/box"
+              ]
+              && lib.all (path: lib.elem path got.excluded) [
+                "/home/user/.mozilla/firefox/*/storage"
+                "/home/user/downloads"
+              ]
+              && lib.mutuallyExclusive got.excluded [
+                "/home/user/.mozilla"
+                "/var/lib/mail"
+              ];
+            inherit got;
+          };
+        "no backup has the folder of the locket's key, also where a folder above it is kept" =
+          let
+            of =
+              state:
+              (nixos [
+                self.nixosModules.host
+                {
+                  locket = {
+                    users = [ "user" ];
+                    inherit state;
+                  };
+                  users.users = lib.genAttrs [ "user" "other-user" ] (_: {
+                    isNormalUser = true;
+                  });
+                }
+              ]).locket.kept;
+            key = home: "${home}/.config/locket";
+            # The folders of a key that are in one of those kept and that the backup does not leave out.
+            saved =
+              kept:
+              lib.filter
+                (
+                  key:
+                  lib.any (folder: folder == key || lib.hasPrefix "${folder}/" key) kept.mounted
+                  && !lib.elem key kept.excluded
+                )
+                (
+                  map key [
+                    "/home/user"
+                    "/home/other-user"
+                    "/root"
+                  ]
+                );
+            got = map (state: saved (of state)) [
+              [ ]
+              [ "~/.config" ]
+              [ "~other-user/.config" ]
+              [ "/home/user" ]
+              [ "/home" ]
+              [ "/root" ]
+              [ "!~/.config" ]
+            ];
+          in
+          {
+            holds = lib.all (keys: keys == [ ]) got && lib.elem (key "/home/user") (of [ ]).mounted;
+            inherit got;
+          };
         "a NixOS host's pre-switch check reads each path it keeps" = {
           holds = lib.hasInfix "/home/user/notes" cloud.system.preSwitchChecks.locket-persistence;
           got = cloud.system.preSwitchChecks.locket-persistence;
