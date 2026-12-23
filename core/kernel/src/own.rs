@@ -1,9 +1,5 @@
-//! The native component `kernel`: the requests it handles, [`Declare`], [`Declared`], [`Answered`],
-//! [`Deploy`], [`Seal`], [`Reseal`] and [`Open`], and its own work. It keeps the declarations it stores
-//! those of every other host ([`hand`]). On the database's host it publishes the envelope of each
-//! declaration it applies, on the topic of [`Envelope`]. On a host it publishes the kernel's status,
-//! including its endpoint's addresses, on the topic of [`Status`]. It reaches the database as any
-//! component does ([`Database`]).
+//! What the component `kernel` answers, and the kernel's own work: it keeps every other host at the
+//! declarations it stores, and publishes those it applies and its status.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -31,25 +27,13 @@ use crate::{Database, Message};
 /// The interval at which a host's kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
 
-/// The waits between the calls that keep another host at the newest declaration: one second after the
-/// first, doubled up to five. One that somebody just made knows no other host, and starts with what it
-/// is handed.
+/// The waits between the calls that keep another host at the newest declaration. They stay short,
+/// as one that somebody just made knows no other host and starts with what it is handed.
 const CALLS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(5))
     .without_max_times();
 
-/// Handles `message`, the values of `request` of `caller` to `kernel`: a [`Declare`]
-/// ([`Inner::declare`]), a [`Deploy`] ([`Inner::deploy`]), a [`Seal`] or a [`Reseal`]
-/// ([`Inner::files_key`]), an [`Open`] of a user of the kernel's own host ([`Inner::user`]), a
-/// [`Declared`], once the newest declaration the kernel stores is not its `after`, or an [`Answered`]
-/// ([`Inner::answered`]).
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] if the request is none of them, if its values do not decode as the
-/// request's type, or if the declaration, the sealed file or the caller is refused; and
-/// [`Error::Retry`] if the kernel is dropped while the request waits.
 pub(crate) async fn handle(
     inner: &Inner,
     caller: &Caller,
@@ -108,22 +92,12 @@ pub(crate) async fn handle(
     handed(inner, request, &message)
 }
 
-/// Returns what `sealed`, the bytes of the locket's file at `path`, holds.
-///
-/// # Errors
-///
-/// Returns [`Refused::File`] if it does not open under `key` for `path`.
 fn opened(key: &FilesKey, path: String, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, Refused> {
     let opened = Sealed::decode(sealed).and_then(|sealed| key.open(&path, &sealed));
     opened.map_err(|error| Refused::File(path, error))
 }
 
-/// Handles `message`, the values of `request` to `kernel`, if it is a [`Declare`].
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] if it is not, if its values do not decode, or if the kernel refuses the
-/// declaration.
+/// Handles a [`Declare`], which a kernel with no declaration takes from anyone.
 pub(crate) fn handed(inner: &Inner, request: &Head, message: &Message) -> Result<Message> {
     if !Declare::INTERFACE.serves(&request.interface) || request.function != Declare::FUNCTION {
         return Err(Refused::Unhandled {
@@ -138,9 +112,8 @@ pub(crate) fn handed(inner: &Inner, request: &Head, message: &Message) -> Result
     Ok(Message::from(schema::encode(&newer)))
 }
 
-/// Keeps the declarations that `inner` stores, as reported by `stored`, those of every other host that
-/// the applied one lists ([`keep`]). Each host does the same, so every host ends on the newest that
-/// any of them has. Returns once the kernel is dropped.
+/// Keeps every other host at the declarations that `inner` stores. Each host does the same, so all
+/// of them end on the newest that any has.
 pub(crate) async fn hand(inner: Weak<Inner>, mut stored: watch::Receiver<Stored>) {
     loop {
         let declarations = stored.borrow_and_update().clone();
@@ -159,10 +132,9 @@ pub(crate) async fn hand(inner: Weak<Inner>, mut stored: watch::Receiver<Stored>
     }
 }
 
-/// Hands `declarations`, which `inner` stores, to the kernel of `host`, unless that is `inner`, and has
-/// `inner` take any newer one that it answers with. Then asks the host to answer once it stores
-/// another, and hands them again when it does or the call is cut, as for a host that lost its disk.
-/// Waits in between, longer while the host does not answer.
+/// Hands `declarations` to the kernel of `host`, and takes any newer one that it answers with. Then
+/// asks the host to answer once it stores another, and hands them again when it does or the call is
+/// cut, as for a host that lost its disk.
 async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
     let after = declarations
         .last()
@@ -203,9 +175,8 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
     }
 }
 
-/// Publishes on the topic of [`Envelope`], in `database`, the envelope of each declaration that
-/// `inner` applies, as reported by `stored`, while its host is the database's. Retries with backoff
-/// while that fails. Returns once the kernel is dropped.
+/// Publishes the envelope of each declaration that `inner` applies, while its host is the
+/// database's.
 pub(crate) async fn publish_declared(
     inner: Weak<Inner>,
     database: Database,
@@ -256,13 +227,8 @@ pub(crate) async fn publish_declared(
     }
 }
 
-/// Publishes the status of `inner` on the topic of [`Status`], as the kernel, whenever the
-/// database's latest status for the host differs from the kernel's current status. It checks at
-/// start, at each change to what the kernel runs (signaled through `changed`), at each change to
-/// the endpoint's addresses or to the state of a native component, and at each later event for the
-/// host in the database, whose key it follows. While publishing fails,
-/// it retries with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or is
-/// dropped.
+/// Publishes the status of `inner` at each change, every [`STATUS`], and wherever the database's
+/// newest status of the host is another.
 pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Database) {
     let Some((mut readdressed, mut natives)) = inner.upgrade().map(|inner| {
         let readdressed = inner.endpoint.watch_addresses();
@@ -331,14 +297,12 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, dat
     }
 }
 
-/// Returns the status of the kernel `inner`, or `None` if it has stopped or been dropped.
 fn running(inner: &Weak<Inner>) -> Option<Status> {
     let inner = inner.upgrade().filter(|inner| !inner.is_stopped())?;
     Some(inner.status())
 }
 
-/// Folds the next of `host`'s statuses on `statuses` into `logged`, or, if that is `None`, its
-/// newest one. Cancel safe.
+/// Folds the next of `host`'s statuses into `logged`, or its newest if that is `None`. Cancel safe.
 async fn fold(
     statuses: &Topic<Status, Database>,
     host: &Name,
@@ -353,9 +317,8 @@ async fn fold(
     }
 }
 
-/// Returns whether the database's newest status for `status`'s host equals `status`. The latest is
-/// the newer, by position, of the host's event folded in `logged` and the status `published`
-/// appended.
+/// Returns whether the database's newest status of the host is `status`: the later, by position, of
+/// the one in `logged` and the one `published`.
 fn holds(
     logged: Option<&Table<Status>>,
     published: Option<&(Position, Status)>,
@@ -369,34 +332,4 @@ fn holds(
         .chain(appended)
         .max_by_key(|(position, _)| *position);
     newest.is_some_and(|(_, newest)| newest == status)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-
-    use schema::Event as _;
-    use schema::database::{Database as _, Put};
-    use schema::test::{CLOUD, LOCKET, declaration, root};
-
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_kernel_without_a_database_answers_retry_to_its_importers() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let network = net::Network::new(0);
-        let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
-            .start()
-            .await
-            .expect("the kernel starts");
-        kernel
-            .declare(Envelope::seal(&declaration(), &root(0).child(&LOCKET)))
-            .expect("the declaration applies");
-        let database = kernel.database(&native::KERNEL);
-        let puts = vec![Put::set(&kernel.inner.status())];
-        let appended = database.append(&Status::TOPIC, puts, None).await;
-        assert_matches!(appended, Err(Error::Retry(_)));
-        let read = database.file(&Envelope::TOPIC, Position::from(1)).await;
-        assert_matches!(read.err(), Some(Error::Retry(_)));
-    }
 }

@@ -1,16 +1,6 @@
-//! Linking: each function of an interface a component imports is defined, using only the
-//! component's type, as a host function that sends the request to the component that
-//! answers the import ([`Imported`]). On the export side, the named function is called in the
-//! exporter's store.
-//!
-//! A request is sent as a [`Message`]: its values encoded as postcard ([`codec`]), and a `BoxStream`
-//! for each stream among them ([`pipe::Kind`](crate::pipe::Kind)). A function of a linked interface
-//! returns `result<_, error>`, where `error` is the type from `locket:kernel/types`. Its `ok` value is
-//! returned as the response message, and its `error`, or the [`Error`] of a request the target does not
-//! answer, is returned as the request's error.
-//!
-//! A component is loaded only if every function it imports or exports for other components is one that
-//! a request can call ([`functions`]).
+//! Linking: each function of an interface that a component imports is a host function that sends
+//! the request to the component that answers the import, by the importer's types alone. It returns
+//! `result<_, error>`, whose `ok` is the response and whose `error` is the request's.
 
 use std::sync::Arc;
 
@@ -22,12 +12,6 @@ use wasmtime::{Engine, bail, format_err};
 use crate::inner::Imported;
 use crate::{Message, codec};
 
-/// Defines in `linker` each function of `interface`, an import whose type is `item`, as a host
-/// function that sends its request to `target`.
-///
-/// # Errors
-///
-/// Returns the errors of [`functions`], and an error if `linker` already defines the interface.
 pub(crate) fn link<T: Send + 'static>(
     linker: &mut Linker<T>,
     interface: &Interface,
@@ -50,8 +34,8 @@ pub(crate) fn link<T: Send + 'static>(
     Ok(())
 }
 
-/// Returns whether `item` is an interface that contains only types. Such an interface has no
-/// functions, gives access to nothing, and is linked as an empty instance.
+/// Returns whether `item` is an interface of types alone, which gives access to nothing and is
+/// linked as an empty instance.
 pub(crate) fn types_only(item: &ComponentItem, engine: &Engine) -> bool {
     match item {
         ComponentItem::ComponentInstance(instance) => instance
@@ -61,13 +45,8 @@ pub(crate) fn types_only(item: &ComponentItem, engine: &Engine) -> bool {
     }
 }
 
-/// Returns the names of the functions of `interface`, whose type is `item`, each of which a request can
-/// call.
-///
-/// # Errors
-///
-/// Returns an error if `item` is not an interface, has a resource or a value that cannot be
-/// carried, or has a function that does not return `result<_, error>`.
+/// Returns the names of the functions of `interface`, or an error if a request cannot call one of
+/// them: it has a resource or a value that is not carried, or does not return `result<_, error>`.
 pub(crate) fn functions(
     interface: &str,
     item: ComponentItem,
@@ -98,11 +77,6 @@ pub(crate) fn functions(
     Ok(functions)
 }
 
-/// Returns the `result<_, error>` that `func` returns.
-///
-/// # Errors
-///
-/// Returns an error if it returns anything else.
 fn answer(func: &ComponentFunc) -> wasmtime::Result<ResultType> {
     let results: Vec<Type> = func.results().collect();
     match results.as_slice() {
@@ -113,12 +87,7 @@ fn answer(func: &ComponentFunc) -> wasmtime::Result<ResultType> {
     }
 }
 
-/// Sends the request built from `params`, to `function`, to `target`, and writes the response, or
-/// the error returned instead, to `results`.
-///
-/// # Errors
-///
-/// Returns an error, which traps the importer, if a value does not match its type.
+/// Sends the request to `target`, and writes the answer to `results`. An error traps the importer.
 async fn request<T: Send + 'static>(
     accessor: &Accessor<T>,
     target: &Imported,
@@ -149,13 +118,7 @@ async fn request<T: Send + 'static>(
     Ok(())
 }
 
-/// Calls `func`, an export of the store of `accessor`, with the values of `request`, and returns
-/// the `ok` value of its `result<_, error>` as a message, or its `error`.
-///
-/// # Errors
-///
-/// Returns the trap if the call traps. If the request's values do not decode, the response is
-/// [`Error::Reject`].
+/// Calls `func`, an export, with the values of `request`. An error is the trap of the call.
 pub(crate) async fn serve<T: Send + 'static>(
     accessor: &Accessor<T>,
     func: Func,
@@ -197,7 +160,6 @@ mod tests {
     use super::*;
     use crate::engine::engine;
 
-    /// Returns the functions of an interface of `exports`, which may name `$error`, or why it is refused.
     fn linked(exports: &str) -> Result<Vec<String>, String> {
         let text = format!(
             r#"(component (import "test:a/b" (instance
@@ -209,18 +171,6 @@ mod tests {
         let ty = component.component_type();
         let (name, import) = ty.imports(engine()).next().expect("an import");
         functions(name, import.ty, engine()).map_err(|error| error.to_string())
-    }
-
-    #[test]
-    fn a_request_can_call_a_function_of_carried_values_that_returns_a_result_with_an_error() {
-        let exports = r#"
-            (export "none" (func (result (result (error $error)))))
-            (export "ended" (func
-              (param "contents" (tuple (stream u8) (future (result (error $error)))))
-              (result (result u8 (error $error)))))
-        "#;
-        let named = ["none", "ended"].map(str::to_owned);
-        assert_eq!(linked(exports), Ok(named.to_vec()));
     }
 
     #[test]

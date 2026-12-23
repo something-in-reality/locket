@@ -1,9 +1,6 @@
-//! `wasi:http` as the linker carries it. `locket:kernel/apps`, which the kernel serves to the
-//! components of its own host, sends a request to the exported `wasi:http/handler` of the app it
-//! names ([`add_to_linker`]), on any host: the request crosses kernels as a [`Message`], its head
-//! the message's values and its body the message's stream. A request of a component's imported
-//! `wasi:http/client` ([`Client`]) is handled by the component that answers it on the same kernel,
-//! `proxy`, which reaches the internet. The kernel sends nothing to the internet itself.
+//! `wasi:http` between components: a request to the app that `locket:kernel/apps` names, on any
+//! host, and one of `wasi:http/client`, which `proxy` answers on the same host. The kernel sends
+//! nothing to the internet itself.
 
 use std::future::Future;
 use std::sync::Weak;
@@ -50,10 +47,8 @@ mod exported {
     });
 }
 
-/// The bindings of an instance's exported `wasi:http/client`.
 pub(crate) use exported::Client as Exported;
 
-/// The return type of `send_request`: the response and the future of its I/O.
 type Sent = Box<
     dyn Future<
             Output = Result<
@@ -66,7 +61,7 @@ type Sent = Box<
         > + Send,
 >;
 
-/// The head of a request: the values of its message.
+/// The value of a request's message, whose stream is the body.
 #[derive(Serialize, Deserialize)]
 struct RequestHead {
     #[serde(with = "http_serde::method")]
@@ -77,7 +72,7 @@ struct RequestHead {
     headers: HeaderMap,
 }
 
-/// The head of a response: the values of its message.
+/// The value of a response's message, whose stream is the body.
 #[derive(Serialize, Deserialize)]
 struct ResponseHead {
     #[serde(with = "http_serde::status_code")]
@@ -86,7 +81,6 @@ struct ResponseHead {
     headers: HeaderMap,
 }
 
-/// Returns `request` as a message, with its head as the values and its body as the stream.
 pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
     let (parts, body) = request.into_parts();
     let head = RequestHead {
@@ -100,11 +94,6 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
     }
 }
 
-/// Returns the response contained in `message`.
-///
-/// # Errors
-///
-/// Returns [`schema::Error::Reject`] if `message` does not contain a response.
 pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpResponse> {
     let head: ResponseHead = schema::decode(&message.value)?;
     let mut response = http::Response::new(body(message.streams));
@@ -113,12 +102,6 @@ pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpRespo
     Ok(response)
 }
 
-/// Handles the request contained in `message` with the exported `wasi:http/handler` of the
-/// instance of `jobs`, and returns the response.
-///
-/// # Errors
-///
-/// Returns the errors of [`request_of`].
 pub(crate) async fn serve(
     jobs: &Jobs,
     message: Message<Vec<u8>>,
@@ -134,13 +117,8 @@ pub(crate) async fn serve(
     })
 }
 
-/// Returns the request contained in `message`, with `Host` set to the authority of an
-/// absolute-form request that lacks it, as HTTP/1.1 requires (RFC 9112 §3.2).
-///
-/// # Errors
-///
-/// Returns [`schema::Error::Reject`] if `message` does not contain a request, or its headers have no
-/// room for its `Host`.
+/// Returns the request in `message`, with `Host` set to the authority of an absolute-form one that
+/// lacks it, as HTTP/1.1 requires (RFC 9112 §3.2).
 fn request_of(message: Message<Vec<u8>>) -> schema::Result<HttpRequest> {
     let mut head: RequestHead = schema::decode(&message.value)?;
     if let Some(authority) = head.uri.authority()
@@ -157,13 +135,11 @@ fn request_of(message: Message<Vec<u8>>) -> schema::Result<HttpRequest> {
     Ok(request)
 }
 
-/// Returns the bytes of `body` as a pipe, which ends with the body's error if there is one.
 fn pipe(body: WasiBody) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = body.into_data_stream();
     Box::pin(chunks.map(|chunk| chunk.map_err(|error| schema::Error::Retry(error.to_string()))))
 }
 
-/// Returns a body read from the first of `streams`, or an empty body if there is none.
 fn body(streams: Vec<BoxStream<'static, schema::Result<Bytes>>>) -> WasiBody {
     let Some(pipe) = streams.into_iter().next() else {
         return empty();
@@ -176,15 +152,12 @@ fn body(streams: Vec<BoxStream<'static, schema::Result<Bytes>>>) -> WasiBody {
     StreamBody::new(frames).boxed_unsync()
 }
 
-/// Returns a response of `status` with no body.
 pub(crate) fn status(status: StatusCode) -> HttpResponse {
     let mut response = http::Response::new(empty());
     *response.status_mut() = status;
     response
 }
 
-/// Returns the response to a request on which a component's handler failed: the status in the
-/// error if it has one, and `502 Bad Gateway` otherwise.
 pub(crate) fn failed(error: &wasmtime::Error) -> HttpResponse {
     match error.downcast_ref::<wasmtime_wasi_http::ErrorResponse>() {
         Some(response) => status(response.status()),
@@ -192,14 +165,10 @@ pub(crate) fn failed(error: &wasmtime::Error) -> HttpResponse {
     }
 }
 
-/// Returns an empty body.
 fn empty() -> WasiBody {
     Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
-/// Returns the `wasi:http` error of a request the kernel could not deliver:
-/// `destination-unavailable` where it may be sent again later, and `destination-not-found`
-/// otherwise.
 pub(crate) fn unreachable(error: &schema::Error) -> ErrorCode {
     tracing::debug!("a request was not delivered: {error}");
     match error {
@@ -208,11 +177,8 @@ pub(crate) fn unreachable(error: &schema::Error) -> ErrorCode {
     }
 }
 
-/// The hooks of a component's imported `wasi:http/client`. Each request is sent as the component
-/// ([`Inner::fetch`]): to the component that answers the import on this kernel, `proxy`.
 pub(crate) struct Client {
     pub(crate) inner: Weak<Inner>,
-    /// The importing component.
     pub(crate) component: Name,
 }
 
@@ -233,13 +199,8 @@ impl WasiHttpHooks for Client {
     }
 }
 
-/// Defines `locket:kernel/apps` in `linker`. Its `handle` takes the request out of the caller's
-/// table, sends it to the app it names ([`Inner::app`]), and puts the app's response in the table.
-/// A request that the kernel cannot deliver is answered with the error of [`unreachable`].
-///
-/// # Errors
-///
-/// Returns wasmtime's error if the interface is already defined.
+/// Defines `locket:kernel/apps`, whose `handle` takes the request out of the caller's table, sends
+/// it to the app it names, and puts the response in the table.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
     linker.instance(&APPS)?.func_wrap_concurrent(
         "handle",
@@ -292,10 +253,8 @@ mod tests {
     use super::{message_of, request_of};
     use crate::Message;
 
-    /// The headers of a message: the values of each name.
     type Headers = BTreeMap<String, Vec<Vec<u8>>>;
 
-    /// Returns the message of a `GET` of `http://example.org/` with `headers`.
     fn message(headers: &Headers) -> Message {
         Message::from(schema::encode(&("GET", "http://example.org/", headers)))
     }

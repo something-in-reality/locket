@@ -1,11 +1,6 @@
-//! [`Clock`]: the kernel's single clock, which it provides to every instance as `wasi:clocks`
-//! and passes to each native component.
-//!
-//! The monotonic clock is tokio's time, measured from when the kernel starts. Every timer in the
-//! kernel waits on this time, including a guest's `wait-for` and `wait-until`, because
-//! `wasmtime-wasi` sleeps on tokio's timer. Reading the time and waiting for it therefore use the
-//! same source, which is paused in tests. The wall clock is the one passed to the kernel, which on
-//! a host is the system's wall clock ([`SystemWall`]).
+//! The kernel's one clock, which its instances read as `wasi:clocks`. Its monotonic time is
+//! tokio's, on which wasmtime-wasi's timers wait as well, so reading the time and waiting for it
+//! agree where a test pauses it.
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,7 +9,6 @@ use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 use wasmtime_wasi::{HostMonotonicClock, HostWallClock, WasiCtxBuilder};
 
-/// The kernel's clock: tokio's time as the monotonic clock, and a wall clock passed to it.
 #[derive(Clone)]
 pub(crate) struct Clock {
     start: Instant,
@@ -30,7 +24,6 @@ impl fmt::Debug for Clock {
 }
 
 impl Clock {
-    /// Returns a clock with `wall` as its wall clock and a monotonic clock that starts now.
     pub(crate) fn new(wall: impl HostWallClock + Sync + 'static) -> Clock {
         Clock {
             start: Instant::now(),
@@ -38,7 +31,6 @@ impl Clock {
         }
     }
 
-    /// Sets the clock as both the wall clock and the monotonic clock of `wasi`.
     pub(crate) fn give(&self, wasi: &mut WasiCtxBuilder) {
         wasi.wall_clock(self.clone());
         wasi.monotonic_clock(self.clone());
@@ -65,7 +57,6 @@ impl HostMonotonicClock for Clock {
     }
 }
 
-/// The system's wall clock.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SystemWall;
 

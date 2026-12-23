@@ -1,101 +1,6 @@
-//! The kernel: the only native program on a host.
-//!
-//! A kernel delivers a request from a caller to the component that answers it. A request is a
-//! call of one function of an interface: its values, and a `BoxStream` for each stream among them
-//! ([`Message`]). It is handled by an instance's export on this kernel, by a native component, or
-//! by another kernel reached through the kernel's [`net::Endpoint`]. Every request is admitted by
-//! one rule, the declaration's. A request from a component is admitted if the declaration places
-//! the component where it calls from, its world imports the interface, and the target's exports it
-//! ([`Declaration::admits`]). Whoever holds the locket's key may log in to a host, and hand it a
-//! declaration, whatever declaration it has. The kernel's endpoint accepts connections only from
-//! these and the hosts listed in the declaration, and from anyone where it has none, to be handed
-//! one. A user of the host makes a call through its kernel
-//! ([`Kernel::answer`]), which vouches for the users that the declaration gives its host as it does
-//! for its components, for whatever a component exports. The response to a request is the `ok`
-//! value of its function's `result<_, error>`, and the `error` value is the request's error.
-//!
-//! A native component is code in the program that runs the kernel, registered by name
-//! ([`Builder::native`], [`Native`]), which handles each request whose target is its name. The kernel
-//! knows no native component but itself: `locketd` and the tests register `database` and `unsafe`. The kernel
-//! also answers its own interface, `locket:kernel/host`, which receives declarations and returns the
-//! ones it has stored, and reaches the database as any component does
-//! ([`Database`]).
-//! An instance whose world imports `locket:programs/unsafe`, which runs any program of the host as
-//! `root`, has the host's whole filesystem at `/`, and no other instance has.
-//!
-//! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
-//! declaration it applies, whether passed to it directly or published on the topic of
-//! [`Envelope`](schema::declaration::Envelope), which it stores on disk, so a kernel can start
-//! without the database. It runs the newest that its own release of locket made, and stores a newer
-//! one that another release made beside that, whose system the host installs, with the kernel that
-//! runs it. The declaration decides who the kernel admits, and what it runs: the components it
-//! assigns to the host, each acting as itself there. The kernel publishes its status. What a
-//! component writes to its standard output and error, and why an instance ended, go to this
-//! process's standard error, one line each ([`Builder::output`]).
-//!
-//! # Linking a component
-//!
-//! A WebAssembly component is read from the file named by its [`Source`], under the kernel's
-//! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked one import
-//! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
-//! `wasi:clocks`, `wasi:random`, `wasi:config`, `locket:key`, and `wasi:filesystem` for the
-//! component's own directory, `/state`. `wasi:sockets` is linked too, because WASI's own worlds
-//! import it: locket's own components may open sockets, for TCP and names, and an app may not
-//! ([`Builder::network`]). Any other interface is linked to the
-//! one component that exports it, using only the importer's types; a component that imports an
-//! interface it exports reaches its own instance on the host that each request's first value names.
-//! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
-//! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
-//! `wasi:http/client` reaches the component that exports it on its kernel, `proxy`. The kernel has
-//! no HTTP client and no TLS.
-//!
-//! # Instances
-//!
-//! A component runs as one long-lived instance, which handles its requests concurrently, with its
-//! memory limited by the declaration. A guest that computes without awaiting yields its worker to
-//! the runtime at each of wasmtime's epochs, so no instance occupies a worker indefinitely. An
-//! export of `wasi:cli/run` is called once the instance starts. A trap ends the instance, as does a
-//! panic of the kernel's own code while it runs: its requests in flight fail with
-//! [`Error::Retry`](schema::Error::Retry), and a new instance starts after a wait that doubles with
-//! each consecutive trap, up to one minute. Each instance draws randomness of its own. When what a
-//! component's instances are created from changes (its source, world, settings or
-//! memory), the component is replaced once its replacement is running: the new instance loads
-//! alongside the old one, which handles every request until then but one for an interface that only
-//! the new world exports, which is refused for now. A failed load is retried with the same backoff
-//! as a trap.
-//!
-//! # Examples
-//!
-//! Starting a host's kernel:
-//!
-//! ```no_run
-//! use identity::{Credential, Host};
-//! use kernel::{Directories, Kernel};
-//!
-//! # async fn run(
-//! #     credential: Credential<Host>,
-//! #     release: std::path::PathBuf,
-//! #     port: u16,
-//! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! let endpoint = net::Endpoint::builder(credential.seed().endpoint_key())
-//!     .relay(credential.relay().cloned())
-//!     .port(Some(port))
-//!     .bind()
-//!     .await?;
-//! let directories = Directories {
-//!     root: "/".into(),
-//!     state: "/var/lib/locket".into(),
-//! };
-//! let kernel = Kernel::host(credential, endpoint, directories)
-//!     .release(release)
-//!     .start()
-//!     .await?;
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! [`Declaration::admits`]: schema::declaration::Declaration::admits
-//! [`Source`]: schema::declaration::Source
+//! The kernel: the only native program on a host. It runs the components that the newest
+//! declaration places on the host, and delivers each request of a caller to the component that
+//! answers it, here or on another host, if the declaration admits it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -152,10 +57,8 @@ use wire::Sender;
 /// An error that prevents a kernel from starting.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The WebAssembly engine cannot run on this host, or its epoch thread cannot be spawned.
     #[error("failed to create the WebAssembly engine")]
     Engine(#[source] &'static (dyn std::error::Error + Send + Sync)),
-    /// The kernel's state directory cannot be created.
     #[error("failed to create the kernel's state directory")]
     State(#[source] io::Error),
 }
@@ -163,21 +66,17 @@ pub enum Error {
 /// The directories where a kernel stores its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directories {
-    /// The directory that a component that is `root` sees at `/`, and that store
-    /// paths are relative to: `/` on a host.
+    /// What a component that is `root` sees at `/`, and what store paths are relative to: `/` on a
+    /// host.
     pub root: PathBuf,
-    /// The directory containing each component's `/state`, by component name. The kernel's own
-    /// files, including its declaration, are under `kernel`'s directory.
+    /// Each component's `/state`, by component name. The kernel's own files are under `kernel`.
     pub state: PathBuf,
 }
 
-/// A running kernel. Clones share the kernel, which stops each of its components once the last
-/// clone is dropped.
+/// A running kernel. Clones share it, and it stops once the last one is dropped.
 #[derive(Clone)]
 pub struct Kernel {
     inner: Arc<Inner>,
-    /// The kernel's own tasks: handling its endpoint's arrivals and its work with the database.
-    /// They are aborted once the last clone is dropped.
     _tasks: Arc<[AbortOnDropHandle<()>]>,
 }
 
@@ -191,9 +90,7 @@ impl fmt::Debug for Kernel {
 
 impl Kernel {
     /// Returns a builder for the kernel of the host identified by `credential`, which reaches the
-    /// other kernels through `endpoint` and stores its files in `directories`. The kernel runs the
-    /// components the declaration assigns to its host, and it and its components act as
-    /// themselves there.
+    /// other kernels through `endpoint` and stores its files in `directories`.
     pub fn host(
         credential: Credential<Host>,
         endpoint: net::Endpoint,
@@ -202,13 +99,9 @@ impl Kernel {
         Builder::new(Identity(credential), endpoint, directories)
     }
 
-    /// Hands the kernel `signed`, which it stores and runs if it is newer than the one it stores, and
-    /// the locket's key signed it, or a host that has the user who deployed it in the one it runs.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`schema::Error::Reject`] if it is newer, and nobody who may signed it or its body is
-    /// not the declaration its envelope names.
+    /// Hands the kernel `signed`, which it stores and runs if it is newer than the one it stores,
+    /// and the locket's key signed it, or a host that has the user who deployed it in the one it
+    /// runs.
     pub fn declare(&self, signed: Signed) -> Result<()> {
         self.inner.declare(vec![signed]).map(drop)
     }
@@ -237,14 +130,7 @@ impl Kernel {
     }
 
     /// Sends `request` as the component `sender` of this kernel to `target`, on this kernel if
-    /// `host` is `None`, otherwise on the kernel of `host`. Returns the response, which is the
-    /// `ok` value of the function's `result<_, error>`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the function's `error`. Returns [`schema::Error::Retry`] if the kernel has no
-    /// declaration or the target is unreachable, and [`schema::Error::Reject`] if the declaration
-    /// does not connect the caller for the request or the response does not match its type.
+    /// `host` is `None`, otherwise on the kernel of `host`.
     pub async fn request<R: Request>(
         &self,
         sender: &Name,
@@ -259,16 +145,8 @@ impl Kernel {
         Ok(response.try_map(|value| schema::decode(&value))?)
     }
 
-    /// Answers the call that a program of `user`, a user of the kernel's host, makes on
-    /// `connection` ([`net::local`]): a [`Call`](schema::wire::Call), which the kernel makes as the
-    /// user if the declaration gives the host the user and a component exports what it calls. The
-    /// caller of this function vouches that the program runs as the user. Returns once the program
-    /// closes the connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Line::answer`](net::local::Line::answer), for a connection that
-    /// carries no call. A call that is refused is answered so.
+    /// Answers the call that a program makes on `connection` as `user`: the caller of this function
+    /// has made sure that the program runs as them. Returns once the program closes the connection.
     pub async fn answer<C>(&self, user: UserName, connection: C) -> net::Result<()>
     where
         C: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -276,10 +154,7 @@ impl Kernel {
         self.inner.answer(user, connection).await
     }
 
-    /// Stops the kernel, as if its machine were powered off. Each running instance ends, and its
-    /// requests in flight fail with [`schema::Error::Retry`]. The endpoint leaves the network, and
-    /// everything in flight to or from it ends with an error. Each native component is closed.
-    /// The kernel's directories are kept.
+    /// Stops the kernel, as if its machine were powered off.
     pub async fn stop(self) {
         self.inner.stop();
         self.inner.endpoint.close().await;
@@ -296,20 +171,11 @@ pub struct Builder {
     endpoint: net::Endpoint,
     directories: Directories,
     release: Option<PathBuf>,
-    /// The kernel's single clock.
     clock: Clock,
-    /// The seed that every random value of the kernel and its components is derived from: each
-    /// component's WASI randomness. Taken from the operating system's randomness if none is
-    /// given.
     seed: [u8; 32],
-    /// What defines `wasi:sockets` for locket's own components ([`Builder::network`]).
     network: Option<Box<Network>>,
-    /// Takes each line the components write.
     output: Output,
-    /// Whether the kernel's work runs in the order its runtime polls each task
-    /// ([`Builder::ordered`]).
     ordered: bool,
-    /// What creates each native component, by name.
     natives: BTreeMap<Name, native::New>,
 }
 
@@ -324,7 +190,6 @@ impl fmt::Debug for Builder {
 }
 
 impl Builder {
-    /// Returns a builder for the kernel identified by `identity`, with a host's defaults.
     fn new(identity: Identity, endpoint: net::Endpoint, directories: Directories) -> Builder {
         Builder {
             identity,
@@ -340,8 +205,7 @@ impl Builder {
         }
     }
 
-    /// Reads each component of the release from `directory`, as `<name>/component.wasm`. A
-    /// kernel without a release loads none of its components.
+    /// Reads each component of the release from `directory`, as `<name>/component.wasm`.
     pub fn release(self, directory: impl Into<PathBuf>) -> Builder {
         Builder {
             release: Some(directory.into()),
@@ -349,11 +213,8 @@ impl Builder {
         }
     }
 
-    /// Reads the wall time from `wall` instead of the system's wall clock. The kernel has a single
-    /// clock, which its instances read as `wasi:clocks`, `database` uses to timestamp events, and
-    /// tokens use as their issue time. Its wall time comes from `wall`, and its monotonic time is
-    /// tokio's time, which every timer of the kernel and each wait in an instance's `wasi:clocks`
-    /// waits on.
+    /// Reads the wall time from `wall` instead of the system's wall clock. The monotonic time is
+    /// tokio's.
     pub fn clock(self, wall: impl HostWallClock + Sync + 'static) -> Builder {
         Builder {
             clock: Clock::new(wall),
@@ -362,8 +223,7 @@ impl Builder {
     }
 
     /// Derives every random value of the kernel and its components from `seed` instead of the
-    /// operating system's randomness: each component's WASI randomness, derived from the seed,
-    /// the kernel and the component's name, and each native component's seed.
+    /// operating system's randomness.
     pub fn seed(self, seed: u64) -> Builder {
         Builder {
             seed: blake3::derive_key("locket 2026-12-11 kernel seed", &seed.to_le_bytes()),
@@ -371,11 +231,9 @@ impl Builder {
         }
     }
 
-    /// Has `network` define functions of `wasi:sockets` in place of wasmtime-wasi's, which use the
-    /// host's network. It is given the linker of each of locket's own components, with each of
-    /// the two interfaces, and may define some of the interface's functions. Where it
-    /// defines a resource, a component that calls a function of it which `network` leaves out does
-    /// not link.
+    /// Has `network` define functions of `wasi:sockets`, for locket's own components, in place of
+    /// wasmtime-wasi's, which use the host's network. A component that calls a function which
+    /// `network` leaves out, of a resource that it defines, does not link.
     pub fn network(
         self,
         network: impl Fn(&mut Linker<State>, &Interface) -> wasmtime::Result<()> + Send + Sync + 'static,
@@ -397,10 +255,8 @@ impl Builder {
     }
 
     /// Runs the kernel's work in the order its runtime polls each task, as a simulation on a
-    /// single-threaded runtime needs: each file operation of a guest runs in place, and a guest
-    /// continues past each epoch without yielding, so no thread and no operating system timer
-    /// changes the order of its tasks. Otherwise each file operation of a guest runs on tokio's
-    /// blocking threads, and a guest yields its worker at each epoch.
+    /// single-threaded runtime needs: a guest's file operations run in place, and it does not yield
+    /// its worker at an epoch.
     pub fn ordered(self) -> Builder {
         Builder {
             ordered: true,
@@ -408,9 +264,7 @@ impl Builder {
         }
     }
 
-    /// Registers the native component `name`, which `new` creates as the kernel starts, from the
-    /// handle through which it reaches the kernel, and which handles each request whose target is
-    /// `name`.
+    /// Registers the native component `name`, which `new` creates as the kernel starts.
     pub fn native<N: Native>(
         mut self,
         name: Name,
@@ -421,16 +275,7 @@ impl Builder {
         self
     }
 
-    /// Starts the kernel: creates each native component, starts accepting on its endpoint,
-    /// applies its stored declaration, and runs the components the declaration assigns.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error`] if the engine or the state directory cannot be created.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside a tokio runtime.
+    /// Starts the kernel, and runs what its stored declaration places on the host.
     pub async fn start(self) -> std::result::Result<Kernel, Error> {
         engine::create().map_err(Error::Engine)?;
         let inner = Inner::start(self).await?;
@@ -457,27 +302,19 @@ impl Builder {
 /// Takes each line that a component writes.
 type Output = Arc<dyn Fn(&Name, &str) + Send + Sync>;
 
-/// Writes `line`, which `component` wrote, to this process's standard error, whole. A line that
-/// cannot be written is lost: no component waits or fails for its output.
+/// A line that cannot be written is lost: no component waits or fails for its output.
 fn print(component: &Name, line: &str) {
     drop(io::stderr().write_all(format!("{component}: {line}\n").as_bytes()));
 }
 
-/// Returns a seed taken from the operating system's randomness.
-///
-/// # Panics
-///
-/// Panics if the operating system's random source fails.
 fn system_seed() -> [u8; 32] {
     let mut seed = [0; 32];
     getrandom::fill(&mut seed).expect("the operating system's random source fills 32 bytes");
     seed
 }
 
-/// Runs the blocking function `f` on the calling task's thread and returns its result. On a
-/// multi-threaded runtime, the thread's other tasks are first moved to another worker
-/// ([`tokio::task::block_in_place`]). On a single-threaded runtime, which cannot move them, and
-/// outside a runtime, it runs in place.
+/// Runs the blocking function `f` in place, once a multi-threaded runtime has moved the thread's
+/// other tasks to another worker.
 pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
 

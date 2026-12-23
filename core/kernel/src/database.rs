@@ -1,5 +1,5 @@
-//! [`Database`]: the database as a component of this kernel reaches it, on the host that runs
-//! `database`, through `locket:database/read` and `locket:database/write`.
+//! The database as a component of this kernel reaches it, through `locket:database/read` and
+//! `locket:database/write`.
 
 use std::fmt;
 use std::sync::{Arc, Weak};
@@ -15,16 +15,12 @@ use crate::Message;
 use crate::inner::{Imported, Inner};
 use crate::refused::Refused;
 
-/// The waits between attempts to read while the database does not answer: from a quarter of a
-/// second, doubling to ten seconds, without end.
 const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(250))
     .with_max_delay(Duration::from_secs(10))
     .without_max_times();
 
-/// The database as a component of a kernel reaches it: the component writes what is appended. It
-/// does not keep the kernel running: once that stops, each
-/// call fails.
+/// The database as a component of a kernel reaches it: the component writes what is appended.
 #[derive(Clone)]
 pub struct Database {
     kernel: Weak<Inner>,
@@ -40,7 +36,6 @@ impl fmt::Debug for Database {
 }
 
 impl Database {
-    /// Returns the database as the component `component` of `kernel` reaches it.
     pub(crate) fn new(kernel: &Arc<Inner>, component: &Name) -> Database {
         Database {
             kernel: Arc::downgrade(kernel),
@@ -48,11 +43,6 @@ impl Database {
         }
     }
 
-    /// Sends `request` to the database and returns the response.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Imported::call`], and the database's.
     async fn call<R: Request>(
         &self,
         request: impl Into<Message<R>>,
@@ -63,7 +53,6 @@ impl Database {
         Ok(response.try_map(|value| schema::decode(&value))?)
     }
 
-    /// Returns whether the kernel runs.
     fn runs(&self) -> bool {
         let kernel = self.kernel.upgrade();
         kernel.is_some_and(|kernel| !kernel.is_stopped())

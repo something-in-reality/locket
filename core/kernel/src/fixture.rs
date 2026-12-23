@@ -9,7 +9,6 @@ use schema::test::{LOCKET, root};
 
 use crate::{Builder, Directories, Kernel};
 
-/// Returns the directories of a kernel under `directory`.
 fn directories(directory: &Path) -> Directories {
     Directories {
         root: directory.join("root"),
@@ -17,8 +16,6 @@ fn directories(directory: &Path) -> Directories {
     }
 }
 
-/// Returns a builder for the kernel of `host` in the canonical locket, on `network`, which stores
-/// its files under `directory`.
 pub(crate) fn host(network: &net::Network, directory: &Path, host: Name) -> Builder {
     let names = Names {
         locket: LOCKET,

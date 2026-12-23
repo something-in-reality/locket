@@ -1,10 +1,4 @@
-//! Conversions between the values of a store that are carried as streams ([`Kind`]) and a
-//! `BoxStream`, in both directions.
-//!
-//! `out_of` passes a stream's bytes to a consumer that sends them on a bounded channel, and a
-//! future's value to a consumer of its own. The resulting pipe yields the bytes until the stream
-//! ends, then the end. `into` creates a stream whose producer writes the pipe's bytes, and a future
-//! that resolves to how the pipe ended once the stream has ended.
+//! A stream or a future of a store as a `BoxStream` of bytes, and back.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -23,26 +17,20 @@ use wasmtime::component::{
 };
 use wasmtime::{AsContextMut, StoreContextMut, bail};
 
-/// The number of chunks a pipe buffers in flight, in addition to the one each side has.
+/// The number of chunks a pipe buffers, besides the one each side has.
 const DEPTH: usize = 1;
 
-/// What a value that is carried as a stream is, by its type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// A `stream<u8>`: its bytes.
+    /// A `stream<u8>`.
     Bytes,
-    /// A `tuple<stream<u8>, future<result<_, error>>>`: the stream's bytes, then the future's error if
-    /// it has one.
+    /// A `tuple<stream<u8>, future<result<_, error>>>`: the bytes, then the future's error if it
+    /// has one.
     Contents,
     /// A `future<result<exit, error>>`: one chunk, the encoding of an [`Exit`], or the error.
     Exit,
 }
 
-/// Returns `value`, of `store` and of `kind`, as a stream.
-///
-/// # Errors
-///
-/// Returns an error if `value` is not of `store`, or not of `kind`.
 pub(crate) fn out_of<S: AsContextMut>(
     mut store: S,
     kind: Kind,
@@ -70,11 +58,6 @@ pub(crate) fn out_of<S: AsContextMut>(
     Ok(chunks.map(Ok).chain(last).boxed())
 }
 
-/// Returns the value of `future`, a `future<result<T, error>>` of `store`, once it has one.
-///
-/// # Errors
-///
-/// Returns an error if `future` is not of `store`, or of another type.
 fn resolved<T: Lift + Send + Sync + 'static>(
     mut store: impl AsContextMut,
     future: &FutureAny,
@@ -85,16 +68,10 @@ fn resolved<T: Lift + Send + Sync + 'static>(
     Ok(async move { resolved.await.unwrap_or_else(|_| Err(cut())) }.boxed())
 }
 
-/// Returns the error of a stream that is dropped before its end.
 fn cut() -> Error {
     Error::Retry("stream closed early".into())
 }
 
-/// Returns `pipe` as a value of `store` of `kind`.
-///
-/// # Errors
-///
-/// Returns an error if the store has no room for more streams or futures.
 pub(crate) fn into<S: AsContextMut>(
     mut store: S,
     mut pipe: BoxStream<'static, schema::Result<Bytes>>,
@@ -118,11 +95,6 @@ pub(crate) fn into<S: AsContextMut>(
     Ok(Val::Tuple(vec![stream, resolving(store, end)?]))
 }
 
-/// Returns a `future<result<T, error>>` of `store` that resolves to `value`.
-///
-/// # Errors
-///
-/// Returns an error if the store has no room for another future.
 fn resolving<T: Lift + Lower + Send + Sync + 'static>(
     mut store: impl AsContextMut,
     value: impl Future<Output = Result<T, Error>> + Send + 'static,
@@ -131,7 +103,6 @@ fn resolving<T: Lift + Lower + Send + Sync + 'static>(
     Ok(Val::Future(value.try_into_future_any(&mut store)?))
 }
 
-/// A stream producer that writes a pipe's bytes and, when the pipe ends, sends how it ended.
 struct Producer {
     pipe: BoxStream<'static, schema::Result<Bytes>>,
     end: Option<oneshot::Sender<Result<(), Error>>>,
@@ -169,8 +140,6 @@ impl<D> StreamProducer<D> for Producer {
     }
 }
 
-/// A stream consumer that sends the writer's bytes on a bounded channel. The channel ends once
-/// the writer drops its end.
 struct Consumer(mpsc::Sender<Bytes>);
 
 impl<D> StreamConsumer<D> for Consumer {
@@ -205,7 +174,6 @@ impl<D> StreamConsumer<D> for Consumer {
     }
 }
 
-/// A future consumer that sends the value the writer writes.
 struct End<T>(Option<oneshot::Sender<T>>);
 
 impl<D, T: Lift + Send + Sync + 'static> FutureConsumer<D> for End<T> {

@@ -1,10 +1,8 @@
-//! Functions on the interfaces a component imports and exports.
+//! Which interfaces the kernel answers itself.
 
 use schema::{Interface, interface};
 
-/// The interfaces that the kernel answers itself, besides every WASI interface: those of
-/// `locket:key` and `locket:kernel/apps`, each to an import of it at its version or an earlier
-/// compatible one.
+/// Besides every WASI interface. Each is answered at its version or an earlier compatible one.
 const SERVED: [Interface; 4] = [
     interface::key::DERIVE,
     interface::key::OPEN,
@@ -12,15 +10,12 @@ const SERVED: [Interface; 4] = [
     interface::kernel::APPS,
 ];
 
-/// Returns whether the kernel serves `import` itself.
 pub(crate) fn served(import: &Interface) -> bool {
     import.namespace() == "wasi" || SERVED.iter().any(|served| served.serves(import))
 }
 
-/// Returns whether `import` is an interface, at any version, of a WASI package that the kernel
-/// provides to every component, whatever its world imports: `wasi:cli`, `wasi:clocks` and
-/// `wasi:random`. A component's language runtime imports these in addition to its world, and they
-/// give no access to anything outside the component.
+/// Returns whether `import` is of a WASI package that every component gets, whatever its world
+/// imports: a language's runtime imports them, and they reach nothing outside the component.
 pub(crate) fn ambient(import: &Interface) -> bool {
     matches!(import.package(), "wasi:cli" | "wasi:clocks" | "wasi:random")
 }

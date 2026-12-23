@@ -1,4 +1,4 @@
-//! [`Stored`]: the declarations a kernel stores, and which of them it runs.
+//! The declarations that a kernel stores, and which of them it runs.
 
 use std::sync::Arc;
 
@@ -10,7 +10,6 @@ use schema::declaration::{Declaration, Envelope, Signed, Signer, Unopened};
 /// release's, as on a machine made from an older image, runs the newest that it can read.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Stored {
-    /// The format of the kernel's release ([`schema::declaration::format`]).
     format: u32,
     /// Declarations before the one the kernel runs, oldest first: those that a kernel which runs an
     /// older one follows to it, and the newest that another release made, whose kernel runs it if
@@ -25,13 +24,9 @@ pub(crate) struct Stored {
 
 impl Stored {
     /// Returns what a kernel of the release of `format` makes of `kept`, oldest first, which the
-    /// kernel before it on the host stored. That may be of another release, and not all of it is
-    /// read. So only what the locket's key signed is checked, which a file put there by a person
+    /// kernel before it on the host stored. That one may be of another release, so not all of it is
+    /// read, and only what the locket's key signed is checked, as a file that a person put there
     /// is.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Unopened::Signature`] if they are another locket's.
     pub(crate) fn kept(
         kept: Vec<Signed>,
         locket: &Id<Locket>,
@@ -51,13 +46,9 @@ impl Stored {
         Ok(stored)
     }
 
-    /// Returns what the kernel stores once it is handed `handed`, oldest first, by one check of
-    /// each that is newer than the newest it stores by then ([`Envelope::verify`], against the
-    /// newest that it reads); or `None` if it takes none of them.
-    ///
-    /// # Errors
-    ///
-    /// Returns why it takes none, if one of them is newer.
+    /// Returns what the kernel stores once it is handed `handed`, oldest first, or `None` if it
+    /// takes none of them. Each newer one is checked against the newest that the kernel reads by
+    /// then.
     pub(crate) fn take(
         &self,
         handed: Vec<Signed>,
@@ -93,8 +84,7 @@ impl Stored {
         }
     }
 
-    /// Adds `signed`, the newest, whose declaration is `read` if the kernel can read it: the kernel
-    /// runs it, or it waits. Of those before it, the kernel keeps what `before` is for.
+    /// Adds `signed`, the newest, whose declaration is `read` if the kernel can read it.
     fn add(&mut self, signed: Signed, read: Option<Declaration>) {
         let own = |signed: &Signed| signed.envelope.format == self.format;
         let applied = self.applied.as_ref();
@@ -118,24 +108,20 @@ impl Stored {
         self.applied = Some((signed, Arc::new(declaration)));
     }
 
-    /// Returns the declaration the kernel runs.
     pub(crate) fn applied(&self) -> Option<&Declaration> {
         self.applied.as_ref().map(|(_, declaration)| &**declaration)
     }
 
-    /// Returns the declaration the kernel runs, shared.
     pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
         self.applied
             .as_ref()
             .map(|(_, declaration)| declaration.clone())
     }
 
-    /// Returns the envelope of the declaration the kernel runs.
     pub(crate) fn envelope(&self) -> Option<&Envelope> {
         self.applied.as_ref().map(|(signed, _)| &signed.envelope)
     }
 
-    /// Returns the envelope of the newest declaration.
     pub(crate) fn newest(&self) -> Option<&Envelope> {
         let waiting = self.waiting.as_ref().map(|signed| &signed.envelope);
         waiting.or(self.envelope())
@@ -174,26 +160,23 @@ mod tests {
 
     use super::*;
 
-    /// Returns the seed of the canonical locket.
     fn locket() -> Seed<Locket> {
         root(0).child(&LOCKET)
     }
 
-    /// Returns the canonical declaration at `serial`, in which each of `hosts` has the user `alice`.
     fn at(serial: u64, hosts: &[Name]) -> Declaration {
         let mut declaration = declaration();
         declaration.serial = serial;
         for host in hosts {
             let host = declaration.hosts.get_mut(host).expect("a host");
-            host.users.insert("alice".parse().expect("a user"));
+            host.users.insert("user".parse().expect("a user"));
         }
         declaration
     }
 
-    /// Returns `declaration` signed by `host` for its user `alice`.
     fn by(host: &Name, declaration: &Declaration) -> Signed {
         let signer = Signer {
-            user: "alice".parse().expect("a user"),
+            user: "user".parse().expect("a user"),
             host: host.clone(),
         };
         let seed: Seed<Host> = locket().child(host);
@@ -202,13 +185,11 @@ mod tests {
         Signed { envelope, body }
     }
 
-    /// Returns what a kernel that stores `stored` stores once it is handed `handed`.
     fn taken(stored: &Stored, handed: &[Signed]) -> Stored {
         let taken = stored.take(handed.to_vec(), &locket().id());
         taken.expect("they open").expect("one is newer")
     }
 
-    /// Returns the serials that `stored` is handed on as.
     fn serials(stored: &Stored) -> Vec<u64> {
         let all = stored.all().into_iter();
         all.map(|signed| signed.envelope.serial).collect()
@@ -263,8 +244,6 @@ mod tests {
         assert_eq!(serials(&taken(&stored, &[sealed])), [9]);
     }
 
-    /// Returns the canonical declaration at `serial`, made by the release of `format` and signed by
-    /// the locket's key, in a shape that no release here has if not `readable`.
     fn made(serial: u64, format: u32, readable: bool) -> Signed {
         let mut signed = Signed::draft(&at(serial, &[LAPTOP]), None, format);
         if !readable {

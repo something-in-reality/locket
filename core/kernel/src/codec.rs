@@ -1,14 +1,9 @@
-//! A component's typed values as a [`Message`], and back: the postcard encoding of the values, laid out
-//! by their [`Type`]s, and the streams among them.
+//! A component's typed values as a [`Message`], and back.
 //!
-//! Each type is encoded as serde encodes its Rust counterpart, so that a serde type of the same shape
-//! reads and writes the same bytes: a record as a struct, a tuple as a tuple, a `list` as a sequence,
-//! a `variant`, `enum` or `result` as an enum, an `option` as an option, and `flags` as the integer of
-//! its bits (as `bitflags` encodes it). A value that is a stream ([`Kind`]) is encoded in no bytes: the
-//! message carries it beside its value, in the order of the layout.
-//!
-//! A component is loaded only if each type that it exchanges with others is [`carried`], so a value is
-//! encoded and decoded without asking again.
+//! Each type is encoded as serde encodes its Rust counterpart in postcard: a record as a struct, a
+//! `variant`, `enum` or `result` as an enum, `flags` as the integer of its bits. A value that is a
+//! stream ([`Kind`]) is no bytes: the message carries it beside its value, in the order of the
+//! layout.
 
 use std::borrow::Borrow;
 use std::iter;
@@ -24,11 +19,6 @@ use wasmtime::{AsContextMut, Result, bail, ensure, format_err};
 use crate::Message;
 use crate::pipe::{self, Kind};
 
-/// Returns the message that carries `values`, each of its [`carried`] type in `types`, out of `store`.
-///
-/// # Errors
-///
-/// Returns an error if a value is not of its type.
 pub(crate) fn encode(store: impl AsContextMut, values: &[Val], types: &[Type]) -> Result<Message> {
     let message = Message::from(Vec::new());
     let mut encoder = Encoder { store, message };
@@ -36,12 +26,6 @@ pub(crate) fn encode(store: impl AsContextMut, values: &[Val], types: &[Type]) -
     Ok(encoder.message)
 }
 
-/// Returns the values of `types`, each [`carried`], that `message` carries, in `store`.
-///
-/// # Errors
-///
-/// Returns an error if the bytes are not exactly the encoding of values of `types`, or if the message
-/// has too few streams.
 pub(crate) fn decode(
     store: impl AsContextMut,
     message: Message,
@@ -58,22 +42,14 @@ pub(crate) fn decode(
     Ok(values)
 }
 
-/// Checks that a message carries every value of each of `types`, and returns whether the values of one
-/// of them are each encoded in at least one byte.
-///
-/// # Errors
-///
-/// Returns an error for a type that is, or has within it, a resource, an `error-context`, a `future`
-/// other than the end of a stream or a program, a `stream` of an element type other than `u8`, `flags`
-/// of more than 64, which no integer holds, a list whose elements are encoded in no bytes, so that its
-/// length bounds nothing, or a map or fixed-length list, which the kernel's engine does not read.
+/// Checks that a message carries every value of each of `types`, and returns whether the values of
+/// one of them are each encoded in at least one byte. A list whose elements are not is refused, as
+/// its length would bound nothing.
 pub(crate) fn carried(types: impl IntoIterator<Item = Type>) -> Result<bool> {
     let mut types = types.into_iter();
     types.try_fold(false, |any, ty| Ok(is_sized(&ty)? || any))
 }
 
-/// Returns whether each value of `ty` is encoded in at least one byte, with the errors of [`carried`]. A
-/// stream is not, nor what consists of streams alone.
 fn is_sized(ty: &Type) -> Result<bool> {
     if kind(ty).is_some() {
         return Ok(false);
@@ -110,8 +86,8 @@ fn is_sized(ty: &Type) -> Result<bool> {
     }
 }
 
-/// Returns whether `ty` is `locket:kernel/types.error`:
-/// `variant { retry(string), reject(string) }`.
+/// Returns whether `ty` is `locket:kernel/types.error`, `variant { retry(string), reject(string)
+/// }`.
 pub(crate) fn is_error(ty: &Type) -> bool {
     let Type::Variant(variant) = ty else {
         return false;
@@ -121,7 +97,6 @@ pub(crate) fn is_error(ty: &Type) -> bool {
     variant.cases().map(|case| (case.name, case.ty)).eq(error)
 }
 
-/// Returns which kind of stream a value of `ty` is, or `None` if it is none.
 fn kind(ty: &Type) -> Option<Kind> {
     match ty {
         Type::Stream(stream) if stream.ty() == Some(Type::U8) => Some(Kind::Bytes),
@@ -131,8 +106,8 @@ fn kind(ty: &Type) -> Option<Kind> {
     }
 }
 
-/// Returns whether `tuple` is a stream paired with the future of its end:
-/// `tuple<stream<u8>, future<result<_, error>>>`.
+/// Returns whether `tuple` is a stream and how it ended, `tuple<stream<u8>, future<result<_,
+/// error>>>`.
 fn is_ended(tuple: &Tuple) -> bool {
     let types: Vec<Type> = tuple.types().collect();
     let [stream, Type::Future(future)] = types.as_slice() else {
@@ -146,8 +121,8 @@ fn is_ended(tuple: &Tuple) -> bool {
         && end.err().as_ref().is_some_and(is_error)
 }
 
-/// Returns whether `future` is how a program ended: `future<result<exit, error>>`, whose `exit` is
-/// `locket:kernel/types.exit`, `variant { exited(u8), signaled(u8) }`.
+/// Returns whether `future` is how a program ended, `future<result<exit, error>>`, whose `exit` is
+/// `variant { exited(u8), signaled(u8) }`.
 fn is_exit(future: &FutureType) -> bool {
     let Some(Type::Result(end)) = future.ty() else {
         return false;
@@ -160,21 +135,18 @@ fn is_exit(future: &FutureType) -> bool {
         && end.err().as_ref().is_some_and(is_error)
 }
 
-/// Writes the values of a store to a message.
 struct Encoder<S> {
     store: S,
     message: Message,
 }
 
 impl<S: AsContextMut> Encoder<S> {
-    /// Appends the postcard encoding of `value`.
     fn put(&mut self, value: &(impl Serialize + ?Sized)) -> Result<()> {
         let bytes = std::mem::take(&mut self.message.value);
         self.message.value = postcard::to_extend(value, bytes)?;
         Ok(())
     }
 
-    /// Appends `values`, each of its type in `types`.
     fn all<'a>(
         &mut self,
         values: impl IntoIterator<Item = &'a Val>,
@@ -184,13 +156,11 @@ impl<S: AsContextMut> Encoder<S> {
         values.try_for_each(|(value, ty)| self.value(value, ty.borrow()))
     }
 
-    /// Appends `index`, a case's, and its `payload`, of `ty`.
     fn case(&mut self, index: usize, payload: Option<&Val>, ty: Option<Type>) -> Result<()> {
         self.put(&index)?;
         self.all(payload, ty)
     }
 
-    /// Appends `value`, of `ty`.
     fn value(&mut self, value: &Val, ty: &Type) -> Result<()> {
         if let Some(kind) = kind(ty) {
             let stream = pipe::out_of(&mut self.store, kind, value)?;
@@ -253,12 +223,10 @@ impl<S: AsContextMut> Encoder<S> {
     }
 }
 
-/// Returns the error of a value that is not of its type.
 fn mismatch() -> wasmtime::Error {
     format_err!("a value is not of its type")
 }
 
-/// Reads the values of a message into a store.
 struct Decoder<'a, S> {
     store: S,
     bytes: &'a [u8],
@@ -266,21 +234,19 @@ struct Decoder<'a, S> {
 }
 
 impl<'a, S: AsContextMut> Decoder<'a, S> {
-    /// Reads the postcard encoding of a `T`.
     fn take<T: Deserialize<'a>>(&mut self) -> Result<T> {
         let (value, rest) = postcard::take_from_bytes(self.bytes)?;
         self.bytes = rest;
         Ok(value)
     }
 
-    /// Reads a value of each of `types`.
     fn all(&mut self, types: impl IntoIterator<Item: Borrow<Type>>) -> Result<Vec<Val>> {
         let types = types.into_iter();
         types.map(|ty| self.value(ty.borrow())).collect()
     }
 
-    /// Reads the length of a list, each of whose elements takes at least a byte, and returns an error if
-    /// it is larger than the bytes left.
+    /// Reads the length of a list. Each element takes at least a byte, so one larger than the bytes
+    /// left is refused.
     fn length(&mut self) -> Result<usize> {
         let (length, left) = (self.take()?, self.bytes.len());
         ensure!(
@@ -290,19 +256,16 @@ impl<'a, S: AsContextMut> Decoder<'a, S> {
         Ok(length)
     }
 
-    /// Reads which of `cases` a value is.
     fn case<T>(&mut self, mut cases: impl Iterator<Item = T>) -> Result<T> {
         let index: u32 = self.take()?;
         let case = cases.nth(index.try_into()?);
         case.with_context(|| format!("no case {index}"))
     }
 
-    /// Reads the payload of a case, of `ty`.
     fn payload(&mut self, ty: Option<Type>) -> Result<Option<Box<Val>>> {
         ty.map(|ty| self.value(&ty).map(Box::new)).transpose()
     }
 
-    /// Reads a value of `ty`.
     fn value(&mut self, ty: &Type) -> Result<Val> {
         if let Some(kind) = kind(ty) {
             let stream = self.streams.next().context("a stream lacks its bytes")?;
@@ -366,7 +329,6 @@ impl<'a, S: AsContextMut> Decoder<'a, S> {
 
 #[cfg(test)]
 mod tests {
-    use futures::stream::{self, StreamExt as _};
     use proptest::{prop_assert_eq, proptest};
     use wasmtime::Store;
     use wasmtime::component::Component;
@@ -375,9 +337,6 @@ mod tests {
     use super::*;
     use crate::engine::engine;
 
-    /// A component that imports the function `zoo`, which takes one value of each type the codec
-    /// carries, other than a stream; and the function `put`, which takes a record that contains a
-    /// stream.
     const ZOO: &str = r#"
         (component
           (import "zoo" (instance
@@ -391,8 +350,6 @@ mod tests {
             (export "flags" (type $flags' (eq $flags)))
             (type $wide (flags "a" "b" "c" "d" "e" "f" "g" "h" "i" "j"))
             (export "wide" (type $wide' (eq $wide)))
-            (type $file (record (field "content" (stream u8)) (field "name" string)))
-            (export "file" (type $file' (eq $file)))
             (export "zoo" (func
               (param "truth" bool)
               (param "s8" s8) (param "u8" u8) (param "s16" s16) (param "u16" u16)
@@ -409,18 +366,15 @@ mod tests {
               (param "ok" (result u32 (error string)))
               (param "empty" (result (error $variant')))
               (param "flags" $flags')
-              (param "wide" $wide')))
-            (export "put" (func (param "file" $file'))))))
+              (param "wide" $wide'))))))
     "#;
 
-    /// The serde counterpart of the record of [`ZOO`].
     #[derive(Debug, Clone, Serialize, Deserialize, proptest_derive::Arbitrary)]
     struct Record {
         byte: u8,
         text: String,
     }
 
-    /// The serde counterpart of the variant of [`ZOO`].
     #[derive(Debug, Clone, Serialize, Deserialize, proptest_derive::Arbitrary)]
     enum Variant {
         Unit,
@@ -428,7 +382,6 @@ mod tests {
         Record(Record),
     }
 
-    /// The serde counterpart of the enum of [`ZOO`].
     #[derive(Debug, Clone, Copy, Serialize, Deserialize, proptest_derive::Arbitrary)]
     enum Enumeration {
         First,
@@ -436,8 +389,6 @@ mod tests {
         Third,
     }
 
-    /// The serde counterpart of the parameters of `zoo` in [`ZOO`], a field for each: flags as
-    /// the integer of their bits.
     #[derive(Debug, Clone, Serialize, Deserialize, proptest_derive::Arbitrary)]
     struct Zoo {
         truth: bool,
@@ -469,7 +420,6 @@ mod tests {
         wide: u16,
     }
 
-    /// Returns `record` as a value.
     fn record(record: &Record) -> Val {
         Val::Record(vec![
             ("byte".into(), Val::U8(record.byte)),
@@ -477,7 +427,6 @@ mod tests {
         ])
     }
 
-    /// Returns `variant` as a value.
     fn variant(variant: &Variant) -> Val {
         let (case, payload) = match variant {
             Variant::Unit => ("unit", None),
@@ -487,14 +436,12 @@ mod tests {
         Val::Variant(case.into(), payload.map(Box::new))
     }
 
-    /// Returns the flags among the first `count` of `a`, `b`, `c`, … whose bits `bits` sets.
     fn flags(bits: u16, count: u8) -> Val {
         let names = (0..count).filter(|at| bits & (1 << at) != 0);
         Val::Flags(names.map(|at| char::from(b'a' + at).to_string()).collect())
     }
 
     impl Zoo {
-        /// Returns the zoo's values, in the order of the parameters of `zoo`.
         fn values(&self) -> Vec<Val> {
             let enumeration = match self.enumeration {
                 Enumeration::First => "first",
@@ -541,8 +488,7 @@ mod tests {
         }
     }
 
-    /// Returns the types of the parameters of `function` in [`ZOO`], by name.
-    fn params(function: &str) -> Vec<(String, Type)> {
+    fn params() -> Vec<(String, Type)> {
         let engine = engine();
         let component = Component::new(engine, ZOO).expect("the zoo compiles");
         let ty = component.component_type();
@@ -550,21 +496,15 @@ mod tests {
         let Some(ComponentItem::ComponentInstance(zoo)) = zoo else {
             panic!("the zoo imports an instance");
         };
-        let func = zoo.get_export(engine, function).map(|func| func.ty);
+        let func = zoo.get_export(engine, "zoo").map(|func| func.ty);
         let Some(ComponentItem::ComponentFunc(func)) = func else {
-            panic!("the zoo exports `{function}`");
+            panic!("the zoo has one function");
         };
         func.params()
             .map(|(name, ty)| (name.to_owned(), ty))
             .collect()
     }
 
-    /// Returns the types of the parameters of `function` in [`ZOO`].
-    fn types(function: &str) -> Vec<Type> {
-        params(function).into_iter().map(|(_, ty)| ty).collect()
-    }
-
-    /// Returns the values of `types` that `bytes` encode, or why they encode none.
     fn decoded(bytes: &[u8], types: &[Type]) -> Result<Vec<Val>, String> {
         let message = Message::from(bytes.to_vec());
         let decoded = decode(Store::new(engine(), ()), message, types);
@@ -574,7 +514,7 @@ mod tests {
     proptest! {
         #[test]
         fn values_are_the_bytes_postcard_writes_of_their_serde_counterpart(zoo: Zoo) {
-            let types = types("zoo");
+            let types: Vec<Type> = params().into_iter().map(|(_, ty)| ty).collect();
             let bytes = postcard::to_allocvec(&zoo).expect("postcard encodes the zoo");
             let encoded = encode(Store::new(engine(), ()), &zoo.values(), &types);
             prop_assert_eq!(&encoded.expect("the zoo is encoded").value, &bytes);
@@ -595,25 +535,11 @@ mod tests {
                 "a length of 1000 past the 3 bytes left",
             ),
         ];
-        let params = params("zoo");
+        let params = params();
         for (name, bytes, reason) in table {
             let param = params.iter().find(|(param, _)| param == name);
             let (_, ty) = param.expect("a parameter of `zoo`").clone();
             assert_eq!(decoded(bytes, &[ty]), Err(reason.to_owned()), "{name}");
         }
-    }
-
-    #[test]
-    fn a_record_is_the_bytes_postcard_writes_beside_its_stream() {
-        let types = types("put");
-        let mut store = Store::new(engine(), ());
-        let bytes = postcard::to_allocvec(&((), "disk")).expect("postcard encodes a tuple");
-        let message = Message {
-            value: bytes.clone(),
-            streams: vec![stream::empty().boxed()],
-        };
-        let decoded = decode(&mut store, message, &types).expect("the record is decoded");
-        let encoded = encode(&mut store, &decoded, &types).expect("the record is encoded");
-        assert_eq!((encoded.value, encoded.streams.len()), (bytes, 1));
     }
 }

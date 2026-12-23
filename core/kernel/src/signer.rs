@@ -1,7 +1,6 @@
-//! `locket:key`: each component's tokens, signed with its host's P-256 key ([`Signer`]), whose public
-//! half the declaration has. A secret of a name ([`Seed::derive`]) is derived from the component's
-//! seed, a child of its host's, and is all of it a component receives. The host opens each item that
-//! the declaration gives the component there ([`Signer::open`]).
+//! `locket:key`: a component's named secrets, derived from its own seed, a child of its host's; its
+//! tokens, signed with its host's P-256 key, whose public half the declaration has; and its sealed
+//! items.
 
 use std::sync::{Arc, Weak};
 
@@ -16,28 +15,18 @@ use crate::inner::Inner;
 use crate::refused::Refused;
 use crate::state::State;
 
-/// The keys and claims of a component: its host's key, which signs its tokens; its own seed, from
-/// which its named secrets are derived; the tokens' issuer; and the component, as a caller is written,
-/// which is the tokens' subject. The service that accepts a token decides what its subject reaches.
-/// It also opens the items that the declaration gives the component on its host.
 pub(crate) struct Signer {
     key: Arc<p256::ecdsa::SigningKey>,
     seed: Arc<Seed<Component>>,
-    /// The locket's relay as formatted by [`identity::issuer`]. `None` if the locket configures
-    /// no relay.
+    /// `None` if the locket has no relay.
     issuer: Option<String>,
     subject: String,
-    /// The kernel's clock, whose wall time is a token's issue time.
     clock: Clock,
-    /// The kernel, whose declaration and host's seed open an item.
     kernel: Weak<Inner>,
-    /// The component's name, by which the declaration gives it items.
     component: Name,
 }
 
 impl Signer {
-    /// Returns the signer of the component `name` on the kernel `inner`, whose tokens are issued
-    /// at the kernel's wall time.
     pub(crate) fn of(inner: &Arc<Inner>, name: &Name) -> Signer {
         let identity = &inner.identity;
         Signer {
@@ -51,13 +40,8 @@ impl Signer {
         }
     }
 
-    /// Returns the item `item` that the kernel's declaration gives the component on the kernel's host,
-    /// opened, or `None` if it gives it no item of that name there.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] while the kernel has no declaration or has stopped, and
-    /// [`Error::Reject`] if the item does not open.
+    /// Returns the item `item` that the declaration gives the component on this host, opened, or
+    /// `None` if it gives it none.
     pub(crate) fn open(&self, item: &str) -> schema::Result<Option<Vec<u8>>> {
         let kernel = self.kernel.upgrade().ok_or(Refused::Stopped)?;
         let declaration = kernel.declaration().ok_or(Refused::Undeclared)?;
@@ -77,10 +61,6 @@ impl Signer {
     }
 
     /// Returns the component's OIDC ID token for `audience`, issued now.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] if there is no issuer because the locket configures no relay.
     pub(crate) fn token(&self, audience: &str) -> schema::Result<String> {
         let issuer = self.issuer.clone().ok_or(Refused::Unissued)?;
         let issued = HostWallClock::now(&self.clock).as_secs();
@@ -89,25 +69,18 @@ impl Signer {
     }
 }
 
-/// Defines the interfaces of `locket:key` in `linker`, backed by each importer's [`Signer`].
-///
-/// # Errors
-///
-/// Returns wasmtime's error if one is already defined.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
     derive::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)?;
     open::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)?;
     token::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)
 }
 
-/// `locket:key` as linked by bindgen, backed by the importer's [`Signer`].
 struct Served;
 
 impl HasData for Served {
     type Data<'a> = &'a mut Signer;
 }
 
-/// The return type of a function of `locket:key`.
 type Answer<T> = wasmtime::Result<schema::Result<T>>;
 
 impl derive::Host for &mut Signer {}
@@ -155,10 +128,8 @@ mod tests {
     use super::*;
     use crate::{Directories, Kernel};
 
-    /// The wall clock of the kernels of these tests: a fixed time, in seconds since the epoch.
     struct Fixed;
 
-    /// The time [`Fixed`] reads.
     const NOW: u64 = 1_800_000_000;
 
     impl HostWallClock for Fixed {
@@ -171,7 +142,6 @@ mod tests {
         }
     }
 
-    /// A component.
     const PROVIDER: Name = Name::from_static("cloudflare");
 
     #[tokio::test(start_paused = true)]

@@ -1,10 +1,5 @@
-//! A component's settings, as provided through its `wasi:config/store`.
-//!
-//! A setting is a plain value. In addition to its own settings, a component can read
-//! [`schema::setting::LOCKET`] and [`schema::setting::LOCKET_ID`]. On a host's kernel it can also
-//! read [`schema::setting::HOST`], [`schema::setting::RELAY`] if the locket configures a relay, and
-//! [`schema::setting::STATE`] if it has the directory `/state`. What is sealed to a
-//! component it opens through `locket:key` ([`Signer::open`](crate::signer::Signer::open)).
+//! A component's settings, which it reads through `wasi:config/store`, with the locket's name and
+//! id, its host, the relay if there is one, and the path of its state directory if it has one.
 
 use std::path::Path;
 
@@ -13,9 +8,6 @@ use wasmtime_wasi_config::WasiConfigVariables;
 
 use crate::inner::Identity;
 
-/// Returns the settings of an instance created from `instance` on the kernel identified by
-/// `identity`: each of its values, with the locket's name and id, the host's name, the
-/// locket's relay, and `state`, the path of the component's directory where it has one.
 pub(crate) fn variables(
     identity: &Identity,
     instance: &Instance,

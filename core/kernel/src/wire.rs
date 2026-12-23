@@ -1,18 +1,6 @@
-//! Requests between kernels over `net`, and the traffic the kernel's endpoint accepts.
-//!
-//! A request is one message. Its value is the postcard encoding of a [`Request`], which contains
-//! the [`Head`] and the values, and its streams are the request's streams. The response's value
-//! is the postcard encoding of an [`Answer`], which contains the values or the target's error, and
-//! its streams are the response's streams. Both types are defined in `schema` ([`schema::wire`]).
-//! The endpoint accepts connections only from members ([`Members`]): an endpoint whose key is
-//! listed in the declaration the kernel applies, or the locket's key, which is the only member of
-//! a kernel that has no declaration. A request is handled until it is answered or its sender
-//! stops waiting, so the number of requests a member can make the kernel handle is bounded by the
-//! streams its connection has open.
-//!
-//! A request's head carries the serial of the declaration its sender applies. A kernel whose own
-//! declaration is older answers [`Error::Retry`] where it would answer [`Error::Reject`], so a
-//! request that the newer declaration admits is retried until the receiver applies it.
+//! Requests between kernels: one message, whose value is a [`Request`], answered by another, whose
+//! value is an [`Answer`]. A member can make a kernel handle as many at once as its connection has
+//! streams open.
 
 use std::sync::Weak;
 use std::time::Duration;
@@ -29,13 +17,6 @@ use crate::Message;
 use crate::inner::Inner;
 use crate::refused::Refused;
 
-/// Sends `head` with `message`, which contains the values and streams, to the kernel `peer`, of
-/// `host`, on `endpoint`, and returns the response.
-///
-/// # Errors
-///
-/// Returns [`Error::Retry`] if the peer is unreachable or the connection is cut, and the peer's
-/// error otherwise.
 pub(crate) async fn call(
     endpoint: &net::Endpoint,
     (host, peer): (&Name, EndpointId),
@@ -62,12 +43,10 @@ pub(crate) async fn call(
     })
 }
 
-/// The time a kernel is given to answer whether it can be reached ([`answers`]).
+/// The time a kernel is given to answer whether it can be reached.
 const ANSWER: Duration = Duration::from_secs(30);
 
-/// Sends `head`, a request for the declarations that a kernel stores, to the kernel `peer` on
-/// `endpoint`, and returns whether the peer answers within [`ANSWER`]. A refusal is an answer too:
-/// the request reached the peer, and the peer reached this kernel.
+/// Returns whether the kernel `peer` answers within [`ANSWER`]. A refusal is an answer too.
 pub(crate) async fn answers(endpoint: &net::Endpoint, peer: EndpointId, head: Head) -> bool {
     let request = Request {
         head,
@@ -77,8 +56,6 @@ pub(crate) async fn answers(endpoint: &net::Endpoint, peer: EndpointId, head: He
     matches!(tokio::time::timeout(ANSWER, sent).await, Ok(Ok(_)))
 }
 
-/// The members of a kernel's locket, as listed by the declaration the kernel applies. The
-/// kernel's endpoint accepts connections only from them.
 pub(crate) struct Members(pub(crate) Weak<Inner>);
 
 impl net::Members for Members {
@@ -87,9 +64,9 @@ impl net::Members for Members {
     }
 }
 
-/// Passes each request that arrives at `endpoint` to the kernel `inner`, with the peer's
-/// caller. Returns once the endpoint is closed or the kernel is dropped, and then ends each
-/// request it passed on, so the kernel releases the resources it kept for them as it stops.
+/// Passes each request that arrives to the kernel `inner`. Once the endpoint closes or the kernel
+/// is dropped, it ends each of them, so that the kernel lets go of what it kept for them as it
+/// stops.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     let mut handed = JoinSet::new();
     while let Some(incoming) = endpoint.accept().await {
@@ -112,9 +89,8 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     }
 }
 
-/// Returns the response of `inner` to the request in `message`, sent by `peer`: [`Error::Retry`]
-/// in place of [`Error::Reject`] if the request's head names a newer declaration than the one
-/// `inner` applies.
+/// Returns the response to the request in `message`. A refusal is one for now if the request names
+/// a newer declaration than the one `inner` applies, which may admit it.
 async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message {
     encoded(match schema::decode::<Request>(&message.value) {
         Ok(Request { head, values }) => {
@@ -134,7 +110,6 @@ async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message 
     })
 }
 
-/// Returns the message that carries the response `answered`.
 pub(crate) fn encoded(answered: Result<Message>) -> Message {
     match answered {
         Ok(message) => Message {

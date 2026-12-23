@@ -1,6 +1,5 @@
-//! The codec, as the fuzz target `codec` runs it, and the kernel's wasmtime, through which the
-//! target writes its component, so that its version is pinned once. Only cargo-fuzz sets
-//! `cfg(fuzzing)`.
+//! The codec, as the fuzz target `codec` runs it, and the kernel's wasmtime, so that its version is
+//! pinned once. Only cargo-fuzz sets `cfg(fuzzing)`.
 
 pub use wasmtime;
 use wasmtime::Store;

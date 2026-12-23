@@ -1,5 +1,5 @@
-//! The resources an instance of a component can access: its store's [`State`], and the linker for
-//! its imports.
+//! What an instance of a component can reach: its store's [`State`], and the linker for its
+//! imports.
 
 use std::fmt;
 use std::io;
@@ -27,25 +27,21 @@ use crate::inner::Inner;
 use crate::signer::{self, Signer};
 use crate::{Output, engine, link, names, web};
 
-/// The directory of a component's own that it finds its state in, at `wasi:filesystem/preopens`.
+/// The directory of a component's own, as it sees it.
 const STATE: &str = "/state";
 
-/// The contents of an instance's store: its WASI context, the table that contains its resources,
-/// and what the kernel serves it.
+/// The contents of an instance's store.
 pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
-    /// The hooks of `wasi:http/client`.
     pub(crate) client: web::Client,
     config: WasiConfigVariables,
-    /// The signer of `locket:key`: the component's keys.
     pub(crate) signer: Signer,
     pub(crate) memory: Memory,
 }
 
-/// What defines the functions of an interface of `wasi:sockets` in a component's linker
-/// ([`Builder::network`](crate::Builder::network)).
+/// What defines the functions of an interface of `wasi:sockets` in a component's linker.
 pub(crate) type Network =
     dyn Fn(&mut Linker<State>, &Interface) -> wasmtime::Result<()> + Send + Sync;
 
@@ -58,12 +54,6 @@ impl fmt::Debug for State {
 }
 
 impl State {
-    /// Returns the state of a new instance of the component `name`, created from `instance`, on
-    /// `inner`'s host, with randomness of its own ([`randomness`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a directory of the component's cannot be opened.
     pub(crate) fn new(
         inner: &Arc<Inner>,
         name: &Name,
@@ -121,7 +111,6 @@ impl State {
         })
     }
 
-    /// Returns the view of `wasi:config`.
     fn config(&mut self) -> WasiConfig<'_> {
         WasiConfig::from(&self.config)
     }
@@ -136,7 +125,6 @@ impl WasiView for State {
     }
 }
 
-/// `wasi:http/types` and `wasi:http/client`, whose requests use the client's hooks.
 impl WasiHttpView for State {
     fn http(&mut self) -> WasiHttpCtxView<'_> {
         WasiHttpCtxView {
@@ -147,18 +135,8 @@ impl WasiHttpView for State {
     }
 }
 
-/// Returns the linker for the imports of `component`, the component `name` of `assignment` on
-/// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
-/// other import must be in the component's world, or one that a language's runtime adds to it
-/// ([`names::ambient`]). A `wasi:` interface is linked to wasmtime-wasi, with the functions of
-/// `wasi:sockets` that the kernel's [`Network`] defines in place of its own, and `wasi:http/client`
-/// to the component that answers it on this kernel. `locket:key` and `locket:kernel/apps` are the
-/// kernel's ([`names::served`]). Any other import is linked to the component that answers it when
-/// it is called.
-///
-/// # Errors
-///
-/// Returns an error if an import is not in the component's world or cannot be defined.
+/// Returns the linker for the imports of `component`, each of which must be in its world, or one
+/// that a language's runtime adds to it ([`names::ambient`]).
 pub(crate) fn linker(
     inner: &Arc<Inner>,
     assignment: &Assignment,
@@ -208,17 +186,14 @@ pub(crate) fn linker(
     Ok(linker)
 }
 
-/// Returns whether the instances created from `instance` may open sockets: those of locket's own
-/// components may, and an app's may not. For an app, `wasi:sockets` is linked, because WASI's own
-/// worlds import it, and opens nothing.
+/// Returns whether an instance may open sockets. An app's may not: `wasi:sockets` is linked for it,
+/// because WASI's own worlds import it, and opens nothing.
 fn networked(instance: &Instance) -> bool {
     instance.source == Source::Release
 }
 
-/// Returns the randomness seed of a new instance of the component `name` on the kernel `inner`,
-/// derived from the kernel's seed, its host's name, the component's name and the number of
-/// instances the kernel created before it. No two instances of a kernel draw the same randomness:
-/// neither a replacement and the instance it replaces nor two that follow a trap.
+/// Returns the randomness seed of a new instance. No two instances of a kernel draw the same:
+/// neither a replacement and the one it replaces nor two that follow a trap.
 fn randomness(inner: &Inner, name: &Name) -> [u8; 32] {
     let instance = inner
         .instances
@@ -232,21 +207,17 @@ fn randomness(inner: &Inner, name: &Name) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// The size of a table element in wasmtime, in bytes: the size of a pointer.
+/// The bytes of a table's element in wasmtime: a pointer.
 const ELEMENT: usize = size_of::<usize>();
 
-/// The memory an instance uses, in bytes, across its linear memories and its tables, limited by
-/// its declared `memory`. Each table element counts as [`ELEMENT`] bytes. A growth that the
-/// limiter allows but wasmtime then fails to perform remains counted.
+/// The bytes an instance uses, across its linear memories and its tables. A growth that is allowed
+/// and that wasmtime then fails to perform remains counted.
 pub(crate) struct Memory {
     limit: usize,
     used: usize,
 }
 
 impl Memory {
-    /// Grows one memory or table from `current` bytes to `desired` bytes if both `maximum`, the
-    /// memory's or table's own limit, and the instance's limit allow it. Returns whether the
-    /// growth is allowed.
     fn grow(&mut self, current: usize, desired: usize, maximum: Option<usize>) -> bool {
         let used = self.used.saturating_sub(current).saturating_add(desired);
         if used > self.limit || maximum.is_some_and(|maximum| desired > maximum) {
@@ -278,7 +249,6 @@ impl ResourceLimiter for Memory {
     }
 }
 
-/// A component's standard output or error, each line of which `output` takes.
 #[derive(Clone)]
 struct Lines {
     output: Output,
@@ -300,18 +270,15 @@ impl StdoutStream for Lines {
     }
 }
 
-/// The maximum length of a line of output, in bytes. A longer line is split into parts.
+/// In bytes. A longer line is split.
 const LONGEST_LINE: usize = 4096;
 
-/// A writer that splits what a component writes into its lines, the last of which may lack its end.
 struct Writer {
     lines: Lines,
-    /// The line written so far.
     line: Vec<u8>,
 }
 
 impl Writer {
-    /// Outputs the line written so far, and starts the next line.
     fn end(&mut self) {
         let line = std::mem::take(&mut self.line);
         let line = String::from_utf8_lossy(&line);
@@ -366,45 +333,23 @@ mod tests {
     async fn no_two_instances_of_a_component_on_a_kernel_draw_the_same_randomness() {
         let directory = tempfile::tempdir().expect("a directory");
         let network = net::Network::new(0);
-        let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
-            .seed(7)
-            .start()
-            .await
-            .expect("the kernel starts");
-        let first = randomness(&kernel.inner, &SITE);
-        let replacement = randomness(&kernel.inner, &SITE);
+        let kernel = crate::fixture::host(&network, directory.path(), CLOUD).seed(7);
+        let kernel = kernel.start().await.expect("the kernel starts");
+        let [first, replacement] = [0, 1].map(|_| randomness(&kernel.inner, &SITE));
         assert_ne!(first, replacement);
     }
 
     #[test]
     fn tables_and_memories_share_the_declared_memory() {
-        let mut memory = Memory {
-            limit: 1 << 20,
-            used: 0,
-        };
-        assert_eq!(memory.memory_growing(0, 1 << 19, None).ok(), Some(true));
-        let elements = (1 << 19) / ELEMENT;
+        let (half, limit) = (1 << 19, 1 << 20);
+        let mut memory = Memory { limit, used: 0 };
+        let elements = half / ELEMENT;
+        assert_eq!(memory.memory_growing(0, half, None).ok(), Some(true));
+        let past_its_own_maximum = memory.table_growing(0, elements, Some(elements - 1));
+        assert_eq!(past_its_own_maximum.ok(), Some(false));
         assert_eq!(memory.table_growing(0, elements, None).ok(), Some(true));
-        assert_eq!(
-            memory.table_growing(elements, elements + 1, None).ok(),
-            Some(false)
-        );
-        assert_eq!(
-            memory.memory_growing(1 << 19, 1 << 20, None).ok(),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn a_growth_past_its_own_maximum_is_refused_and_not_counted() {
-        let mut memory = Memory {
-            limit: 1 << 20,
-            used: 0,
-        };
-        assert_eq!(
-            memory.memory_growing(0, 1 << 17, Some(1 << 16)).ok(),
-            Some(false)
-        );
-        assert_eq!(memory.memory_growing(0, 1 << 20, None).ok(), Some(true));
+        let more = memory.table_growing(elements, elements + 1, None);
+        assert_eq!(more.ok(), Some(false));
+        assert_eq!(memory.memory_growing(half, limit, None).ok(), Some(false));
     }
 }
