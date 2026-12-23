@@ -30,8 +30,8 @@ interface unsafe {
 /// Getting into a machine: a program runs in a session of the user's own, with their shell, home and
 /// environment, as the machine's own login opens it. Native, on every host.
 ///
-/// The call names no user. A user is the same person on every host, so `alice@laptop` logs in as
-/// `alice`, and is refused where the host does not list them. The locket's own key logs in as `root`,
+/// The call names no user. A user is the same person on every host, so `user@host` logs in as
+/// `user`, and is refused where the host does not list them. The locket's own key logs in as `root`,
 /// for recovery, whatever declaration the host has and if it has none.
 interface login {
     use locket:kernel/types@3.0.0.{error, exit};

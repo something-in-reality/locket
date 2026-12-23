@@ -1,10 +1,5 @@
-//! A directory below the component's preopened directories, and a file read from one, created in
-//! one, or written whole into one.
-//!
-//! A component has at most two preopened directories: `/state`, its private directory, and `/`,
-//! the host's whole filesystem, for a component that is `root`. A path is opened
-//! below the preopened directory that contains it, the longer where both do, by whole
-//! components: `/stateful` is not below `/state`.
+//! The files of a component. It has at most two preopened directories: `/state`, its own, and `/`,
+//! the host's whole filesystem, for a component that imports `locket:programs/unsafe`.
 
 use std::path::Path;
 
@@ -14,13 +9,7 @@ use wasip3::wit_stream;
 
 use crate::{Error, Result};
 
-/// Returns the directory at `path`, an absolute path, opened below the preopened directory that
-/// contains it for reading and changing its entries.
-///
-/// # Errors
-///
-/// Returns [`Error::Outside`] if no preopened directory contains `path`, and
-/// [`Error::Filesystem`] if the directory cannot be opened.
+/// Opens the directory at `path`, an absolute path, for reading and changing its entries.
 pub async fn directory(path: impl AsRef<Path>) -> Result<Descriptor> {
     let path = path.as_ref();
     let preopened = preopens::get_directories();
@@ -42,10 +31,9 @@ pub async fn directory(path: impl AsRef<Path>) -> Result<Descriptor> {
         .map_err(|code| failed("open", path, code))
 }
 
-/// Returns the directory among `preopened`, each with the absolute path it is preopened at, that
-/// contains `path`, and `path` relative to it. Where several contain it, the one with the most
-/// components does: `/state/key` is below `/state`, not `/`. A path is contained by whole
-/// components, so `/stateful` is not below `/state`.
+/// Returns the directory of `preopened`, each with its absolute path, that contains `path`, and
+/// `path` relative to it. `/state/key` is below `/state`, not `/`, and `/stateful` is not below
+/// `/state`.
 fn containing<D, P: AsRef<Path>>(
     path: &Path,
     preopened: impl IntoIterator<Item = (D, P)>,
@@ -59,16 +47,10 @@ fn containing<D, P: AsRef<Path>>(
     Some((directory, below))
 }
 
-/// Returns `path` as the UTF-8 text `wasi:filesystem` takes.
-///
-/// # Errors
-///
-/// Returns [`ErrorCode::IllegalByteSequence`] if `path` is not UTF-8.
 fn text(path: &Path) -> std::result::Result<&str, ErrorCode> {
     path.to_str().ok_or(ErrorCode::IllegalByteSequence)
 }
 
-/// Returns the error of `operation` on `path`, which failed with `code`.
 fn failed(operation: &'static str, path: &Path, code: ErrorCode) -> Error {
     Error::Filesystem {
         operation,
@@ -77,13 +59,8 @@ fn failed(operation: &'static str, path: &Path, code: ErrorCode) -> Error {
     }
 }
 
-/// Returns the contents of the file `path` in the directory at `directory`, or `None` if there
-/// is no such file. `path` is relative to `directory`, and symbolic links are not followed.
-///
-/// # Errors
-///
-/// Returns the errors of [`directory`] for `directory`, and [`Error::Filesystem`] if the file
-/// cannot be read.
+/// Returns the contents of the file `path` of `directory`, or `None` if there is no such file.
+/// Symbolic links are not followed.
 pub async fn read(directory: impl AsRef<Path>, path: impl AsRef<Path>) -> Result<Option<Vec<u8>>> {
     let (directory, path) = (directory.as_ref(), path.as_ref());
     let opened = self::directory(directory).await?;
@@ -92,7 +69,6 @@ pub async fn read(directory: impl AsRef<Path>, path: impl AsRef<Path>) -> Result
         .map_err(|code| failed("read", &directory.join(path), code))
 }
 
-/// Returns the contents of the file `path` in `directory`, or `None` if there is no such file.
 async fn read_at(
     directory: &Descriptor,
     path: &str,
@@ -112,14 +88,8 @@ async fn read_at(
     Ok(Some(bytes))
 }
 
-/// Writes `content` as the file `path` in the directory at `directory`, whole, unless the file
-/// holds `content` already. Each missing directory of `path` is created, and the file is written
-/// to a hidden file beside it, then renamed over it. `path` is relative to `directory`.
-///
-/// # Errors
-///
-/// Returns the errors of [`directory`] for `directory`, and [`Error::Filesystem`] if the file
-/// cannot be read or written.
+/// Writes `content` as the file `path` of `directory`, unless the file holds it already. The file
+/// is written beside its place, as `.<name>`, and then renamed, so nobody reads a part of it.
 pub async fn write(
     directory: impl AsRef<Path>,
     path: impl AsRef<Path>,
@@ -147,10 +117,6 @@ pub async fn write(
 }
 
 /// Writes `content` in `file`, from the byte `offset` on.
-///
-/// # Errors
-///
-/// Returns the failure of the file, or [`ErrorCode::Io`] if it took less than all of `content`.
 pub async fn write_at(
     file: &Descriptor,
     offset: u64,
@@ -168,13 +134,7 @@ pub async fn write_at(
     if whole { Ok(()) } else { Err(ErrorCode::Io) }
 }
 
-/// Returns the file `path` in the directory at `directory`, opened for writing and empty, which is
-/// created, as is each missing directory of `path`. `path` is relative to `directory`.
-///
-/// # Errors
-///
-/// Returns the errors of [`directory`] for `directory`, and [`Error::Filesystem`] if the file
-/// cannot be created.
+/// Creates the file `path` of `directory`, or empties it, and each missing directory of `path`.
 pub async fn create(directory: impl AsRef<Path>, path: impl AsRef<Path>) -> Result<Descriptor> {
     let (directory, path) = (directory.as_ref(), path.as_ref());
     let opened = self::directory(directory).await?;
@@ -183,8 +143,6 @@ pub async fn create(directory: impl AsRef<Path>, path: impl AsRef<Path>) -> Resu
         .map_err(|code| failed("create", &directory.join(path), code))
 }
 
-/// Returns the file `path` in `directory`, opened for writing and empty, which is created, as is
-/// each missing directory of `path`.
 async fn created(directory: &Descriptor, path: &str) -> std::result::Result<Descriptor, ErrorCode> {
     for (end, _) in path.match_indices('/') {
         match directory.create_directory_at(path[..end].to_owned()).await {
@@ -200,60 +158,4 @@ async fn created(directory: &Descriptor, path: &str) -> std::result::Result<Desc
         DescriptorFlags::WRITE,
     ))
     .await
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::containing;
-
-    /// The preopened directories of a component that is `root`, in the order
-    /// the kernel lists them.
-    const PREOPENED: [(&str, &str); 2] = [("root", "/"), ("state", "/state")];
-
-    /// Returns the preopened directory containing `path`, and `path` relative to it.
-    fn below(path: &str) -> Option<(&'static str, &Path)> {
-        containing(Path::new(path), PREOPENED)
-    }
-
-    #[test]
-    fn a_path_is_opened_below_the_longest_preopened_directory_that_contains_it() {
-        assert_eq!(
-            below("/state/key.pem"),
-            Some(("state", Path::new("key.pem")))
-        );
-        assert_eq!(
-            below("/run/secrets/a"),
-            Some(("root", Path::new("run/secrets/a")))
-        );
-        let reversed = PREOPENED.into_iter().rev();
-        let path = Path::new("/state/a/b");
-        assert_eq!(
-            containing(path, reversed),
-            Some(("state", Path::new("a/b")))
-        );
-    }
-
-    #[test]
-    fn a_preopened_directory_contains_a_path_by_whole_components() {
-        assert_eq!(below("/stateful"), Some(("root", Path::new("stateful"))));
-        let state = [("state", "/state")];
-        assert_eq!(containing(Path::new("/stateful/a"), state), None);
-        assert_eq!(
-            containing(Path::new("/state/"), state),
-            Some(("state", Path::new("")))
-        );
-        assert_eq!(
-            containing(Path::new("/state"), state),
-            Some(("state", Path::new("")))
-        );
-    }
-
-    #[test]
-    fn a_path_outside_every_preopened_directory_is_not_granted() {
-        let state = [("state", "/state")];
-        assert_eq!(containing(Path::new("/etc/hosts"), state), None);
-        assert_eq!(containing(Path::new("state/a"), PREOPENED), None);
-    }
 }

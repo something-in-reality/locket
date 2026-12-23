@@ -2859,7 +2859,6 @@ dependencies = [
  "thiserror 2.0.21",
  "wasip3",
  "wit-bindgen",
- "wit-parser 0.264.0",
 ]
 
 [[package]]

@@ -1,5 +1,4 @@
-//! The addresses of `wasi:sockets` as std's, and std's as `wasi:sockets` takes them, for a
-//! component that has the network.
+//! The addresses of `wasi:sockets` as std's, and std's as `wasi:sockets` takes them.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 

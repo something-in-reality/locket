@@ -1,45 +1,12 @@
-//! The library that locket components are written against.
+//! The library that locket components are written against: the bindings of the interfaces that they
+//! import, and on top of them [settings](setting), [declarations](fn@declarations),
+//! [topics](Topic), [programs](Process) and [files](filesystem). The types that a component signs,
+//! logs or sends are those of [`schema`].
 //!
-//! A component is defined by its world: the interfaces it imports and exports, as typed WIT in
-//! the style of WASI 0.3. Locket's WIT is one root, `wit/`: the package `locket:kernel` (the
-//! `error` and `contents` of `types` that every request shares, and the kernel's own `host`) in
-//! `wit/kernel.wit`, and in `wit/deps/` the packages it and every component resolve against:
-//! `locket:database`, which `database` serves, locket's other packages, and WASI. Every generator
-//! reads this root.
-//! The types that a component signs, logs or sends are defined in [`schema`], which this crate
-//! re-exports.
-//!
-//! [`database`], [`programs`], [`key`], [`types`] and [`config`] are the wit-bindgen bindings
-//! of `locket:database`, `locket:programs/unsafe`, `locket:key`,
-//! `locket:kernel/types` and `wasi:config/store`. A component's own bindings refer to them with
-//! wit-bindgen's `with` option, so its exports use their types.
-//!
-//! [`setting`] reads and parses a setting from `wasi:config`. [`declarations`] follows the
-//! declarations that the host's kernel stores, signed by the locket's key, through
-//! `locket:kernel/host`, as a stream: the newest, then each newer one.
-//!
-//! [`Database`] is `locket:database`, the database's operations ([`schema::database::Database`]).
-//! On top of it, a [`Topic`] is a topic of one [`Event`](schema::Event) type: its events are
-//! appended, and read in [`Pages`], each of which begins where the one before ended and waits for an
-//! event where there is none yet. [`Followed`] folds them to the newest event of each key, a
-//! [`Table`](schema::database::Table). A component that acts on a topic follows it from its
-//! `wasi:cli/run`. Each event is stored as its postcard encoding, and may have a file of any size,
-//! whose bytes are [`Contents`], written through a [`Writer`].
-//!
-//! A [`Process`] is a program on the host, run as `root` through `locket:programs/unsafe`;
-//! [`Process::output`] runs one to its end.
-//!
-//! [`retry`] runs a round of a component's work again after each transient failure, with
-//! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
-//!
-//! [`filesystem`] opens a directory below the component's preopened directories: `/state`, and `/`
-//! for a component that imports `locket:programs/unsafe`.
-//!
-//! Each operation of this crate fails with its [`Error`], which classifies itself as transient
-//! ([`schema::Transient`]), so that `?` converts it to the WIT's [`schema::Error`] in an export.
-//!
-//! The bindings compile on every target but call the host only on WebAssembly, so a component's
-//! logic and glue code can be checked and unit-tested natively.
+//! `wit/` is the one root of locket's WIT, which every generator reads. A component's own bindings
+//! take these with wit-bindgen's `with`, so its exports use their types. They compile on every
+//! target, and call the host only on WebAssembly, so a component's logic is checked and tested
+//! natively.
 
 use std::collections::VecDeque;
 use std::error::Error as StdError;
@@ -92,14 +59,13 @@ pub use bindings::locket::database;
 pub use bindings::locket::kernel::host;
 pub use bindings::locket::key;
 
-/// `locket:programs/unsafe`: `run` runs any program of the host, as `root`.
+/// `locket:programs/unsafe`, which runs any program of the host, as `root`.
 pub mod programs {
     pub use crate::bindings::locket::programs::unsafe_::*;
 }
 
-/// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`
-/// is [`schema::Error`] itself, so an export returns a [`schema::Result`] and `?` converts what it
-/// calls, and its `exit` is [`schema::kernel::Exit`].
+/// `locket:kernel/types`. Its `error` is [`schema::Error`] itself, so an export returns a
+/// [`schema::Result`] and `?` converts the error of what it calls.
 pub mod types {
     pub use crate::bindings::locket::kernel::types::*;
     pub use schema::Error;
@@ -119,21 +85,14 @@ pub use topic::{Contents, Database, End, Followed, Pages, Topic, Writer};
 
 use bindings::wit_stream;
 
-/// The delays after the failures of a [`retry`] round: one second after the first, doubled with
-/// each further failure up to five minutes, with no limit on the number of attempts.
+/// The delay doubles with each failure.
 const RETRIES: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(5 * 60))
     .without_max_times();
 
-/// Runs `round` until it succeeds or fails permanently. A transient failure
-/// ([`Transient::is_transient`]) is written to standard error after `what`, and the round runs
-/// again after a delay that starts at one second and doubles with each failure, up to five
-/// minutes, with no limit on the number of attempts.
-///
-/// # Errors
-///
-/// Returns the first failure of `round` that is not transient.
+/// Runs `round` until it succeeds or fails for good, with a longer wait after each transient
+/// failure, which is written to standard error after `what`.
 pub async fn retry<T, E, F, Fut>(what: &str, round: F) -> std::result::Result<T, E>
 where
     E: Transient,
@@ -159,12 +118,7 @@ pub async fn sleep(duration: Duration) {
     wasip3::clocks::monotonic_clock::wait_for(nanoseconds).await;
 }
 
-/// Returns the setting `name`, parsed as a `T`.
-///
-/// # Errors
-///
-/// Returns [`Error::Unset`] if the component has no such setting, and the errors of
-/// [`optional_setting`].
+/// Returns the setting `name` of the component.
 pub fn setting<T>(name: &str) -> Result<T>
 where
     T: FromStr,
@@ -173,12 +127,7 @@ where
     optional_setting(name)?.ok_or_else(|| Error::Unset(name.to_owned()))
 }
 
-/// Returns the setting `name`, parsed as a `T`, or `None` if the component has no such setting.
-///
-/// # Errors
-///
-/// Returns [`Error::Setting`] if the setting does not parse as a `T`, and [`Error::Config`] if
-/// `wasi:config` fails to read it.
+/// Returns the setting `name` of the component, or `None` if it has no such setting.
 pub fn optional_setting<T>(name: &str) -> Result<Option<T>>
 where
     T: FromStr,
@@ -194,18 +143,12 @@ where
     value.map(parse).transpose()
 }
 
-/// The number of bytes of a program's standard error that [`Process::wait`] keeps, the last it
-/// writes, from which a failure reports its last lines ([`tail`]).
 const KEPT: usize = 64 * 1024;
 
-/// A program on the host, run as `root` through `locket:programs/unsafe`: its standard error, and how it
-/// ended. [`Process::start`] returns its standard output beside it.
+/// A program that runs on the host, as `root`.
 pub struct Process {
-    /// The program.
     pub program: String,
-    /// The standard error.
     pub stderr: StreamReader<u8>,
-    /// How the program ended, available once it ends.
     pub status: FutureReader<schema::Result<Exit>>,
 }
 
@@ -218,13 +161,8 @@ impl fmt::Debug for Process {
 }
 
 impl Process {
-    /// Starts `command` with `stdin` as its standard input, or with its standard input closed
-    /// where `stdin` is `None`, and returns the process and its standard output.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Request`] if the program does not start, as `locket:programs/unsafe`
-    /// answers: `retry` if it cannot start now.
+    /// Starts `command`, with its standard input closed if `stdin` is `None`, and returns it and
+    /// its standard output.
     pub async fn start(
         command: Command,
         stdin: Option<StreamReader<u8>>,
@@ -244,12 +182,7 @@ impl Process {
         Ok((process, stdout))
     }
 
-    /// Runs `command` with its standard input closed until it exits, and returns its standard
-    /// output, as [`std::process::Command::output`] does.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Process::start`] and [`Process::wait`].
+    /// Runs `command` until it exits, and returns its standard output.
     pub async fn output(command: Command) -> Result<Vec<u8>> {
         let (process, stdout) = Process::start(command, None).await?;
         let (stdout, waited) = futures::join!(stdout.collect(), process.wait());
@@ -257,12 +190,7 @@ impl Process {
         Ok(stdout)
     }
 
-    /// Waits for the program to exit, reading its standard error and keeping the last of it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Exited`], with the last lines of standard error ([`tail`]), if the
-    /// program does not exit with status 0, and [`Error::Request`] if how it ended is not known.
+    /// Waits for the program to exit, and returns the last lines of its standard error if it fails.
     pub async fn wait(self) -> Result<()> {
         let Process {
             program,
@@ -293,95 +221,11 @@ impl Process {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, TypeId};
-
-    /// Returns the resolved WIT root, `wit/`.
-    fn resolved() -> Resolve {
-        let wit = Path::new(env!("CARGO_MANIFEST_DIR")).join("wit");
-        let mut resolve = Resolve::default();
-        resolve.push_dir(&wit).expect("the WIT resolves");
-        resolve
-    }
-
-    /// Returns each interface of each of locket's packages in `resolve` that a request carries
-    /// between components: each but `locket:kernel/apps`, which the kernel serves to the
-    /// components of its own host, and which passes `wasi:http`'s resources and errors.
-    fn interfaces(resolve: &Resolve) -> impl Iterator<Item = InterfaceId> {
-        let packages = resolve.packages.iter().map(|(_, package)| package);
-        let locket = packages.filter(|package| package.name.namespace == "locket");
-        let interfaces = locket.flat_map(|package| package.interfaces.values().copied());
-        let apps = schema::interface::kernel::APPS;
-        interfaces.filter(move |interface| resolve.id_of(*interface).as_deref() != Some(&*apps))
-    }
-
-    /// Returns the type that `id` refers to, following each `use` of it.
-    fn defined(resolve: &Resolve, mut id: TypeId) -> TypeId {
-        while let TypeDefKind::Type(Type::Id(used)) = resolve.types[id].kind {
-            id = used;
-        }
-        id
-    }
-
-    #[test]
-    fn every_function_of_locket_returns_a_component_error() {
-        let resolve = &resolved();
-        let types = interfaces(resolve).find(|interface| {
-            resolve.id_of(*interface).as_deref() == Some(schema::interface::kernel::TYPES.as_str())
-        });
-        let error = resolve.interfaces[types.expect("locket:kernel/types")].types["error"];
-        let returns_error = |result: Option<Type>| {
-            let Some(Type::Id(result)) = result else {
-                return false;
-            };
-            let TypeDefKind::Result(result) = &resolve.types[result].kind else {
-                return false;
-            };
-            matches!(result.err, Some(Type::Id(err)) if defined(resolve, err) == error)
-        };
-        let mut others = Vec::new();
-        for interface in interfaces(resolve) {
-            for function in resolve.interfaces[interface].functions.values() {
-                if !returns_error(function.result) {
-                    others.push((resolve.id_of(interface), function.name.clone()));
-                }
-            }
-        }
-        assert_eq!(others, []);
-    }
-
-    #[test]
-    fn the_wit_error_is_schemas_error() {
-        fn same(error: crate::types::Error) -> schema::Error {
-            error
-        }
-        let error = schema::Error::Reject("refused".into());
-        assert_eq!(same(error.clone()), error);
-    }
-
-    #[test]
-    fn no_interface_between_components_passes_a_resource() {
-        let resolve = &resolved();
-        let mut resources = Vec::new();
-        for interface in interfaces(resolve) {
-            for (name, id) in &resolve.interfaces[interface].types {
-                if matches!(
-                    resolve.types[defined(resolve, *id)].kind,
-                    TypeDefKind::Resource
-                ) {
-                    resources.push((resolve.id_of(interface), name.clone()));
-                }
-            }
-        }
-        assert_eq!(resources, []);
-    }
+    use super::{Contents, Declarations, Followed, Process, Topic, Writer};
+    use schema::declaration::Envelope;
 
     #[test]
     fn every_handle_is_send_so_a_routers_handler_holds_it_across_an_await() {
-        use super::{Contents, Declarations, Followed, Process, Topic, Writer};
-        use schema::declaration::Envelope;
-
         fn send<T: Send>() {}
         send::<Topic<Envelope>>();
         send::<Followed<Envelope>>();

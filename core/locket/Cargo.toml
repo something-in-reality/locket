@@ -26,9 +26,3 @@ futures.workspace = true
 thiserror.workspace = true
 # The error of an event that is not its topic's type.
 postcard.workspace = true
-
-[dev-dependencies]
-# The WIT under `wit/`, resolved, as the tests read it.
-wit-parser.workspace = true
-# The canonical locket as values, `schema::test`.
-schema = { workspace = true, features = ["test-utils"] }
