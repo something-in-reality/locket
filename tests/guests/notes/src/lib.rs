@@ -93,7 +93,8 @@ async fn show(whole: bool) -> locket::Result<String> {
     {
         let note = String::from_utf8_lossy(&value.unwrap_or_default()).into_owned();
         if whole {
-            let file = Database.file(&topic, position).await?.collect().await?;
+            let file = Database.file(&topic, position, 0).await?;
+            let file = file.collect().await?;
             if file != note.repeat(REPEATED).into_bytes() {
                 continue;
             }

@@ -97,11 +97,16 @@ interface read {
     /// database never gave, as after it is restored from an older copy: the reader starts again.
     next: async func(topic: string, key: option<string>, start: start) -> result<page, error>;
 
-    /// Returns the bytes of the file of the event of `topic` at `position`, verified against its
-    /// hash as they are read: the future resolves `reject` where they do not match.
+    /// Returns the bytes of the file of the event of `topic` at `position`, from the byte `start`
+    /// on: a reader that was interrupted goes on from the number of bytes that it has. Where
+    /// `start` is the file's size there are none.
     ///
-    /// `reject` where the event has no file, or the database no longer keeps it.
-    file: async func(topic: string, position: position) -> result<contents, error>;
+    /// Read from 0, they are verified against the file's hash, and the future resolves `reject`
+    /// where they do not match. A reader that goes on verifies the whole itself.
+    ///
+    /// `reject` where the event has no file, the database no longer keeps it, or `start` is past
+    /// its end.
+    file: async func(topic: string, position: position, start: u64) -> result<contents, error>;
 }
 
 /// Writing a topic.

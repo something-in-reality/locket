@@ -227,8 +227,16 @@ impl Shared {
             let page = self.next(&topic, key.as_deref(), start).await?;
             Ok(Message::from(schema::encode(&page)))
         } else if is::<ReadFile>(&interface, &function) {
-            let ReadFile { topic, position } = schema::decode(&message.value)?;
+            let ReadFile {
+                topic,
+                position,
+                start,
+            } = schema::decode(&message.value)?;
             let topic = self.owned(&by, &topic)?;
+            if start > 0 {
+                let whole = "a file is read from its first byte alone";
+                return Err(schema::Error::Reject(whole.to_owned()));
+            }
             Ok(Message {
                 value: schema::encode(&()),
                 streams: vec![self.file(&topic, position)?],

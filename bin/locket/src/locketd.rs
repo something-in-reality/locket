@@ -117,10 +117,16 @@ impl Database for Locketd {
         Ok(read?.value)
     }
 
-    async fn file(&self, topic: &TopicName, position: Position) -> Result<Self::Contents> {
+    async fn file(
+        &self,
+        topic: &TopicName,
+        position: Position,
+        start: u64,
+    ) -> Result<Self::Contents> {
         let request = ReadFile {
             topic: topic.to_string(),
             position,
+            start,
         };
         let streams = self.call(None, request).await?.streams;
         let file = streams.into_iter().next();

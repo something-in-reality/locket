@@ -78,8 +78,13 @@ impl schema::database::Database for Database {
         page_of(read.when(schema::Error::is_transient).await?)
     }
 
-    async fn file(&self, topic: &TopicName, position: Position) -> schema::Result<Contents> {
-        let (stream, end) = read::file(topic.to_string(), position.into()).await?;
+    async fn file(
+        &self,
+        topic: &TopicName,
+        position: Position,
+        start: u64,
+    ) -> schema::Result<Contents> {
+        let (stream, end) = read::file(topic.to_string(), position.into(), start).await?;
         Ok(Contents { stream, end })
     }
 

@@ -56,10 +56,12 @@ pub trait Database: Clone + Send + Sync + 'static {
         start: Start,
     ) -> impl Future<Output = Result<Page>> + Send;
 
+    /// Returns the bytes of the file of the event of `topic` at `position`, from the byte `start`.
     fn file(
         &self,
         topic: &TopicName,
         position: Position,
+        start: u64,
     ) -> impl Future<Output = Result<Self::Contents>> + Send;
 
     /// Reports an event whose value is not of the topic's type, which a [`Table`] folds as no
@@ -583,7 +585,7 @@ mod tests {
         expect![[r#"
             Append f087f0ce7cb15fd3
             Next f2550ca15b9bcd6b
-            ReadFile 5714f45edc037473
+            ReadFile 6a8e4bd66a6422bb
             Expected 7fbefeeb335a33d2
             Conflict c41715d7ecd23734
             Start 6c10467ae7591d8e

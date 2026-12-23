@@ -108,9 +108,10 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.put(Put::delete::<E>(key)).await
     }
 
-    /// Returns the bytes of the file of the event at `position`, verified as they are read.
-    pub async fn file(&self, position: Position) -> Result<D::Contents> {
-        self.database.file(&E::TOPIC, position).await
+    /// Returns the bytes of the file of the event at `position`, from the byte `start`. From 0 they
+    /// are verified as they are read.
+    pub async fn file(&self, position: Position, start: u64) -> Result<D::Contents> {
+        self.database.file(&E::TOPIC, position, start).await
     }
 
     pub fn pages(&self, start: Start) -> Pages<D> {
@@ -350,7 +351,7 @@ mod tests {
                 .await
         }
 
-        async fn file(&self, _: &TopicName, _: Position) -> Result<()> {
+        async fn file(&self, _: &TopicName, _: Position, _: u64) -> Result<()> {
             Ok(())
         }
 
