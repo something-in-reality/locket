@@ -18,7 +18,7 @@ default-members = ["bin/locket", "bin/locketd", "crates/*", "tests/whole"]
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
-version = "3.0.1"
+version = "3.1.0"
 license = "MIT"
 description = "A capability-based platform for your own machines"
 repository = "https://github.com/something-in-reality/locket"
