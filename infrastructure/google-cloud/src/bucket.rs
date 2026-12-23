@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aws_lc_rs::digest;
 use bytes::Bytes;
-use controller::{Change, Found, Things};
+use controller::{Change, Found, Things, Whose};
 use http::{Method, StatusCode};
 use locket::schema::declaration;
 use provider::http::json;
@@ -29,6 +29,9 @@ const ROLE: &str = "roles/storage.objectAdmin";
 
 /// The most characters of the id of a pool or a provider.
 const LONGEST: usize = 32;
+
+/// Why no bucket gets a writer through a pool that is not the locket's.
+const FOREIGN: &str = "the workload identity pool with the locket's name is somebody else's";
 
 /// The name of the pool as a thing.
 pub(crate) const POOL: &str = "pool";
@@ -117,8 +120,8 @@ fn thing(bucket: &str) -> String {
 /// after the last.
 pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> Vec<Change<Step>> {
     let mut changes = Vec::new();
-    let pool = found.contains_key(POOL);
-    if !wanted.is_empty() && !pool {
+    let pool = found.get(POOL).map(|pool| pool.whose);
+    if !wanted.is_empty() && pool.is_none() {
         changes.push(Change::to(POOL, &State::Pool, vec![Step::MakePool]));
     }
     let nothing = Bucket::default();
@@ -127,7 +130,11 @@ pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> 
             Some(State::Bucket(has)) => has,
             _ => &nothing,
         };
-        changes.extend(change(bucket, wanted, has));
+        let change = change(bucket, wanted, has);
+        changes.extend(change.map(|change| match pool {
+            Some(Whose::Theirs) => change.refused(FOREIGN),
+            _ => change,
+        }));
     }
     for (name, found) in found {
         let State::Bucket(has) = &found.state else {
@@ -147,7 +154,7 @@ pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> 
         }
         changes.push(Change::delete(name, steps));
     }
-    if wanted.is_empty() && pool {
+    if wanted.is_empty() && pool.is_some() {
         changes.push(Change::delete(POOL, vec![Step::DeletePool]));
     }
     changes
@@ -274,7 +281,7 @@ struct Has {
     ours: bool,
     /// The project's number, by which IAM names it.
     number: String,
-    /// Whom the provider of each bucket admits.
+    /// Whom the provider of each bucket admits. None is a bucket's in a pool of somebody else's.
     writers: BTreeMap<String, Writer>,
 }
 
@@ -327,12 +334,16 @@ impl Pool<'_> {
         if pool["state"] == DELETED {
             return Ok(None);
         }
-        let listed: Vec<Value> = self
-            .client
-            .list::<Vec<_>>(&format!("{}/providers", self.url()))
-            .await?;
+        let ours = self.locket.marks(pool["description"].as_str());
+        let listed: Vec<Value> = match ours {
+            true => {
+                let providers = format!("{}/providers", self.url());
+                self.client.list::<Vec<_>>(&providers).await?
+            }
+            false => Vec::new(),
+        };
         Ok(Some(Has {
-            ours: self.locket.marks(pool["description"].as_str()),
+            ours,
             number: self.number().await?,
             writers: listed.iter().filter_map(admitted).collect(),
         }))
@@ -589,6 +600,23 @@ mod tests {
         assert_eq!(steps(stored("US-CENTRAL1", "COLDLINE")), Ok(vec![class]));
         let refused = "a bucket cannot leave its location, US-CENTRAL1".to_owned();
         assert_eq!(steps(stored("US", "NEARLINE")), Err(refused));
+    }
+
+    #[test]
+    fn no_bucket_gets_a_writer_through_a_pool_of_somebody_elses() {
+        let wanted = Wanted {
+            stored: stored("US-CENTRAL1", "NEARLINE"),
+            writer: writer(),
+        };
+        let wanted = [(BACKUP.to_owned(), wanted)].into();
+        let steps = |pool: Found<State>| {
+            let changes = plan(&wanted, &[(POOL.to_owned(), pool)].into());
+            let steps = changes.into_iter().map(|change| change.steps);
+            steps.collect::<Vec<_>>()
+        };
+        assert_eq!(steps(Found::theirs(State::Pool)), [Err(FOREIGN.to_owned())]);
+        let ours = steps(Found::ours(State::Pool));
+        assert!(matches!(ours.as_slice(), [Ok(steps)] if steps.len() == 3));
     }
 
     #[test]
