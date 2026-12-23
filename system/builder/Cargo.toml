@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket.workspace = true
-system.workspace = true
+host.workspace = true
 controller.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true

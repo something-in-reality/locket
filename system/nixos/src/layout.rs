@@ -7,8 +7,8 @@
 
 use std::collections::BTreeMap;
 
+use host::{Error, Result};
 use serde::Deserialize;
-use system::{Error, Result};
 
 /// The file in a system's toplevel that declares what it boots: its bootspec (RFC 0125).
 pub(crate) const BOOTSPEC: &str = "boot.json";

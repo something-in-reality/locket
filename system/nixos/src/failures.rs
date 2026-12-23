@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
+use host::Result;
 use locket::schema::database::Position;
 use locket::schema::nix::tail;
 use locket::schema::programs::LOGIN;
@@ -24,7 +25,6 @@ use locket::schema::service::{Failure, MESSAGE, STARTED, SUCCESS};
 use locket::schema::{Name, Report, setting::HOST};
 use locket::{Command, Process, Topic, setting, sleep};
 use serde::Deserialize;
-use system::Result;
 
 /// The program that reads the journal.
 const JOURNALCTL: &str = "journalctl";

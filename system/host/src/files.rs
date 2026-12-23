@@ -23,7 +23,7 @@ use wasip3::filesystem::types::{
 
 use crate::buckets::Buckets;
 use crate::error::failed;
-use crate::host::{State, Step};
+use crate::things::{State, Step};
 use crate::{Error, Result};
 
 /// The directory of the host's secrets: nix's `locket.secretsDirectory`.

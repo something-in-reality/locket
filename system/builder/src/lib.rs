@@ -24,14 +24,14 @@ use bindings::exports::locket::builder::store::{self as served, Contents};
 use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Found, Permit, Things};
+use host::log::Child;
+use host::store;
 use locket::Declared;
 use locket::key::derive::{Kind, derive};
 use locket::schema::declaration::System;
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
 use locket::schema::{Name, Report};
 use locket::types::Error;
-use system::log::Child;
-use system::store;
 use wit_bindgen::StreamReader;
 use zeroize::Zeroizing;
 
@@ -99,16 +99,16 @@ impl Wanted {
         let systems = declared.envelope.systems.iter().map(|(host, system)| {
             if declaration.builds_own(host) {
                 let derivation = system.derivation.clone();
-                (system::derivation(host), Work::Await(derivation))
+                (host::derivation(host), Work::Await(derivation))
             } else {
-                (system::system(host), build(system.clone()))
+                (host::system(host), build(system.clone()))
             }
         });
         let all = !declared.unread();
         let apps = declaration.components.iter().filter(|_| all);
         let apps = apps.filter_map(|(name, component)| {
             let built = System::from(component.built()?);
-            Some((system::app(name), build(built)))
+            Some((host::app(name), build(built)))
         });
         let keeps = systems.chain(apps).collect();
         Wanted { keeps, all }
@@ -181,18 +181,18 @@ impl Controller for Builder {
 ///
 /// # Errors
 ///
-/// Returns [`system::Error::Uncopied`] where a derivation is not in the store yet, and the errors of
+/// Returns [`host::Error::Uncopied`] where a derivation is not in the store yet, and the errors of
 /// nix and of the links.
-async fn keep(name: &str, work: &Work) -> system::Result<()> {
+async fn keep(name: &str, work: &Work) -> host::Result<()> {
     match work {
         Work::Build(system, key) => {
-            system::realise(system).await?;
+            host::realise(system).await?;
             sign(&system.path, key).await?;
         }
         Work::Await(derivation) => {
             let lacking = store::missing(std::slice::from_ref(derivation)).await?;
             if !lacking.is_empty() {
-                return Err(system::Error::Uncopied(derivation.clone()));
+                return Err(host::Error::Uncopied(derivation.clone()));
             }
         }
     }
@@ -200,10 +200,10 @@ async fn keep(name: &str, work: &Work) -> system::Result<()> {
 }
 
 /// Signs the closure of `path` with the key whose public half is `key`.
-async fn sign(path: &StorePath, key: &PublicKey) -> system::Result<()> {
+async fn sign(path: &StorePath, key: &PublicKey) -> host::Result<()> {
     let secret = Zeroizing::new(derive(SIGNER.to_owned(), Kind::Ed25519).await?);
     let secret = secret.as_slice().try_into();
-    let secret = secret.map_err(|_| system::Error::Invalid {
+    let secret = secret.map_err(|_| host::Error::Invalid {
         what: "ed25519 key",
         value: "a secret of another length".to_owned(),
     })?;

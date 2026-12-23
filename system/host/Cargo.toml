@@ -1,5 +1,5 @@
 [package]
-name = "system"
+name = "host"
 description = "What the system components share: nix run through locket:programs/unsafe, a store path moved between hosts, and a host's files and apps"
 version.workspace = true
 license.workspace = true

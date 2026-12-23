@@ -3,7 +3,7 @@
 //! its apps.
 //!
 //! It is a [`Controller`] with one place, its own host, and the things that it shares with `nixos`
-//! ([`system::host`]). It plans how the Mac switches from what the Mac runs (`switch`). Beside the
+//! ([`host`]). It plans how the Mac switches from what the Mac runs (`switch`). Beside the
 //! controller, it keeps the Mac's tokens fresh ([`refreshing`]).
 
 mod switch;
@@ -17,21 +17,21 @@ use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Permit, Things};
 use futures::future::{Either, select};
+use host::buckets::{Buckets, refreshing};
+use host::{Error, Need, Result};
+use host::{State, Step, Unit, Wanted};
 use locket::schema::database::Position;
 use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Command, Declared, Process, setting, sleep};
-use system::buckets::{Buckets, refreshing};
-use system::host::{self, State, Step, Unit, Wanted};
-use system::{Error, Need, Result};
 
 use crate::switch::{Act, LABEL};
 
 /// The launchd control program.
 const LAUNCHCTL: &str = "launchctl";
 
-/// The file in [`LOGS`](system::log::LOGS) to which the activation's job writes its standard
+/// The file in [`LOGS`](host::log::LOGS) to which the activation's job writes its standard
 /// output and error.
 const ACTIVATION: &str = "activate.log";
 
@@ -227,7 +227,7 @@ mod bindings {
         world: "locket:nix-darwin-component/nix-darwin",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:builder/store@3.0.0": ::system::builder::store,
+            "locket:builder/store@3.0.0": ::host::builder::store,
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,

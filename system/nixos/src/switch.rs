@@ -15,7 +15,7 @@
 //! - By reboot: the profile is set, the counted boot entry installed, and the host rebooted. A boot
 //!   that is not confirmed falls back, and the profile is then set back to the system that runs.
 //!
-//! The host says itself which system it tries ([`begin`](system::host::begin)), until it has
+//! The host says itself which system it tries ([`begin`](host::begin)), until it has
 //! committed to it or given it up. The file [`TRIED`] in [`RUN`], which holds files for the current
 //! boot only, says that the trial began in this boot. A trial that ended without the host running the
 //! system is given up, which refuses the system until a newer declaration.
@@ -34,10 +34,10 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::Duration;
 
+use host::Unit;
+use host::{Error, Need};
 use locket::schema::nix::{StorePath, Systems};
 use serde::Serialize;
-use system::host::Unit;
-use system::{Error, Need};
 
 /// The transient unit of the rollback: its timer, and the service the timer starts to revert.
 pub(crate) const ROLLBACK: &str = "locket-rollback";

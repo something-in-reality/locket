@@ -456,8 +456,8 @@ name = "builder"
 version = "3.1.0"
 dependencies = [
  "controller",
+ "host",
  "locket",
- "system",
  "wasip3",
  "wit-bindgen",
  "zeroize",
@@ -1964,6 +1964,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "host"
+version = "3.1.0"
+dependencies = [
+ "anstream",
+ "controller",
+ "futures",
+ "locket",
+ "postcard",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wasip3",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3254,8 +3270,8 @@ version = "3.1.0"
 dependencies = [
  "controller",
  "futures",
+ "host",
  "locket",
- "system",
  "wasip3",
  "wit-bindgen",
 ]
@@ -3266,10 +3282,10 @@ version = "3.1.0"
 dependencies = [
  "controller",
  "futures",
+ "host",
  "locket",
  "serde",
  "serde_json",
- "system",
  "wasip3",
  "wit-bindgen",
 ]
@@ -4908,22 +4924,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "system"
-version = "3.1.0"
-dependencies = [
- "anstream",
- "controller",
- "futures",
- "locket",
- "postcard",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "wasip3",
- "wit-bindgen",
 ]
 
 [[package]]

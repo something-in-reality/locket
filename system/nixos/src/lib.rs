@@ -2,7 +2,7 @@
 //! after which no other host answers, and places the host's files and apps.
 //!
 //! It is a [`Controller`] with one place, its own host. Beside the things that it shares with
-//! `nix-darwin` ([`system::host`]) it has `boot`, the confirmation of the host's boot, and plans
+//! `nix-darwin` ([`host`]) it has `boot`, the confirmation of the host's boot, and plans
 //! how the host switches from what the host runs (`switch`).
 //!
 //! Beside the controller, it keeps the host's tokens fresh ([`refreshing`]) and publishes the
@@ -24,14 +24,14 @@ use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Permit, Things};
 use futures::future::{Either, select};
+use host::buckets::{Buckets, refreshing};
+use host::{Error, Need, Result};
+use host::{State, Step, Unit, Wanted};
 use locket::schema::database::Position;
 use locket::schema::nix::{NIXOS, STORE, SYSTEM, StorePath, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Declared, Process, setting, sleep};
-use system::buckets::{Buckets, refreshing};
-use system::host::{self, State, Step, Unit, Wanted};
-use system::{Error, Need, Result};
 
 use crate::command::Checks;
 use crate::layout::Layout;
@@ -438,7 +438,7 @@ mod bindings {
         world: "locket:nixos-component/nixos",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:builder/store@3.0.0": ::system::builder::store,
+            "locket:builder/store@3.0.0": ::host::builder::store,
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,

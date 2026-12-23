@@ -10,9 +10,9 @@
 //! failed activation leaves the profile at the new system, and the Mac in whatever state `activate`
 //! left it when it failed. The system is then refused until a newer declaration.
 
+use host::Need;
+use host::Unit;
 use locket::schema::nix::{StorePath, Systems};
-use system::Need;
-use system::host::Unit;
 
 /// The label of the launchd job that activates the system the profile points to.
 pub(crate) const LABEL: &str = "org.nixos.locket-activate";

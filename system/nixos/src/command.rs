@@ -1,4 +1,4 @@
-//! The commands that a NixOS host's switch runs in addition to those of [`system::host`]:
+//! The commands that a NixOS host's switch runs in addition to those of [`host`]:
 //! systemd commands, the assessment of the host's current boot, and the readlink of each system's
 //! [`layout`](crate::layout).
 //!
@@ -8,11 +8,11 @@
 //! ([`log`]). A switch to a new system runs its pre-switch checks; a switch back to the previous
 //! system skips them ([`Checks`]), so the checks cannot block it.
 
+use host::log::LOGS;
+use host::store::READLINK;
+use host::{CURRENT, PROFILE};
 use locket::Command;
 use locket::schema::nix::StorePath;
-use system::host::{CURRENT, PROFILE};
-use system::log::LOGS;
-use system::store::READLINK;
 
 use crate::layout::{BOOTSPEC, FSTAB};
 use crate::switch::{ACTIVATION, ConfirmTimeout, REVERT, ROLLBACK, SWITCH, TIMER};
