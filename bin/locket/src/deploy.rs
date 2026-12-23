@@ -431,8 +431,7 @@ impl Following<'_> {
                 None => "it has no declaration".to_owned(),
             });
         }
-        let components = self.declaration.components.iter();
-        for (name, _) in components.filter(|(_, component)| component.runs_on(host)) {
+        for (name, _) in self.declaration.runs(host) {
             match status.components.get(name) {
                 Some(State::Running) => {}
                 Some(State::Restarting(ended) | State::Replacing(Some(ended))) => {

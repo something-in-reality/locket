@@ -17,7 +17,6 @@ use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
 
-mod assignment;
 mod bindings;
 mod clock;
 mod codec;
@@ -139,6 +138,7 @@ impl Kernel {
         let sender = Sender::Component(sender.clone());
         let head = (self.inner).head(sender, target.clone(), R::INTERFACE, R::FUNCTION);
         let request = request.into().map(|value| schema::encode(&value));
+        let host = host.unwrap_or(self.inner.identity.host());
         let response = self.inner.send(head, host, request).await?;
         Ok(response.try_map(|value| schema::decode(&value))?)
     }

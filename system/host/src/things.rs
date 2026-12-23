@@ -85,9 +85,7 @@ impl Wanted {
         let own = declaration.builds_own(host);
         let built = if own { derivation(host) } else { system(host) };
         let named = declared.envelope.systems.get(host);
-        let components = declaration.components.iter();
-        let apps = components.filter(|(_, component)| component.runs_on(host));
-        let apps = apps.filter_map(|(name, component)| {
+        let apps = declaration.runs(host).filter_map(|(name, component)| {
             let system = System::from(component.built()?);
             Some((app(name), need(system, app(name), false)))
         });

@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use net::Message;
 use schema::wire::Call;
-use schema::{Error, Result, UserName, declaration};
+use schema::{Error, Result, UserName};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::inner::{Inner, sender_on, undeclared};
-use crate::refused::{self, Refused};
+use crate::inner::{Inner, sender_on};
+use crate::refused;
 use crate::wire::{Sender, encoded};
 
 impl Inner {
@@ -37,22 +37,24 @@ impl Inner {
         } = message;
         let sender = Sender::User(user);
         let caller = sender_on(self.identity.host(), &sender);
-        let declaration = self.declaration().ok_or_else(undeclared)?;
-        let answering = || declaration::answering(&declaration.components, &call.interface);
-        let target = call.component.as_ref().or_else(answering);
-        let target = target.ok_or_else(|| Refused::Unanswered(call.interface.clone()))?;
-        refused::admit(Some(&declaration), &caller, target, &call.interface)?;
+        let declaration = self.declared()?;
+        let target = match &call.component {
+            Some(target) => {
+                refused::admit(Some(&declaration), &caller, target, &call.interface)?;
+                target
+            }
+            None => Inner::answering(&declaration, &caller, &call.interface)?,
+        };
         let host = match call.host {
             Some(host) => host,
-            None => (declaration.host(target, self.identity.host()).cloned())
-                .ok_or_else(|| Refused::Unplaced(target.clone()))?,
+            None => self.placed(&declaration, target)?,
         };
         let head = self.head(sender, target.clone(), call.interface, &call.function);
         let message = Message {
             value: call.values,
             streams,
         };
-        self.send(head, Some(&host), message).await
+        self.send(head, &host, message).await
     }
 }
 

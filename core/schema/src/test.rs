@@ -166,14 +166,12 @@ pub fn user() -> Caller {
 /// Returns the status of `host` that runs each of its components.
 #[must_use]
 pub fn status(declaration: &Declaration, host: &Name) -> Status {
-    let placed = declaration.components.iter();
-    let placed = placed.filter(|(_, component)| component.runs_on(host));
     Status {
         host: host.clone(),
         version: identity::VERSION.to_owned(),
         serial: Some(declaration.serial),
         digest: Some(Signed::draft(declaration, None, 0).envelope.digest),
-        components: placed
+        components: (declaration.runs(host))
             .map(|(name, _)| (name.clone(), State::Running))
             .collect(),
         addresses: BTreeSet::new(),

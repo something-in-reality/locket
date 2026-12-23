@@ -137,7 +137,7 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
         let ask = async |interface, function, values: &Vec<u8>| {
             let kernel = Sender::Component(native::KERNEL);
             let head = inner.head(kernel, native::KERNEL, interface, function);
-            let answered = inner.send(head, Some(host), Message::from(values.clone()));
+            let answered = inner.send(head, host, Message::from(values.clone()));
             Ok::<_, Error>(schema::decode::<Vec<Signed>>(&answered.await?.value)?)
         };
         let kept = async {

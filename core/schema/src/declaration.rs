@@ -627,14 +627,17 @@ impl Declaration {
         here.or(component.hosts.first())
     }
 
+    /// Returns each component that runs on `host`.
+    pub fn runs(&self, host: &Name) -> impl Iterator<Item = (&Name, &Component)> {
+        let components = self.components.iter();
+        components.filter(move |(_, component)| component.runs_on(host))
+    }
+
     /// Returns what `host` needs in its store: its system and its apps.
-    pub fn holds<'a>(&'a self, host: &Name) -> impl Iterator<Item = &'a Built> {
+    pub fn holds(&self, host: &Name) -> impl Iterator<Item = &Built> {
         let system = self.hosts.get(host).and_then(|host| host.system.as_ref());
-        let apps = self
-            .components
-            .values()
-            .filter(move |component| component.runs_on(host))
-            .filter_map(Component::built);
+        let apps = self.runs(host);
+        let apps = apps.filter_map(|(_, component)| component.built());
         system.into_iter().chain(apps)
     }
 
@@ -674,16 +677,12 @@ impl Declaration {
     /// Returns each controller that `host` runs: each component of locket's that exports
     /// `locket:controller/look`.
     pub fn controllers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
-        let placed = (self.components.iter())
-            .filter(move |(_, component)| component.runs_on(host) && component.built().is_none());
         let looks = |component: &Component| {
-            component
-                .instance
-                .world
-                .exports(&interface::controller::LOOK)
+            let world = &component.instance.world;
+            component.built().is_none() && world.exports(&interface::controller::LOOK)
         };
-        placed
-            .filter(move |(_, component)| looks(component))
+        let runs = self.runs(host);
+        runs.filter(move |(_, component)| looks(component))
             .map(|(name, _)| name)
     }
 
@@ -706,16 +705,29 @@ impl Declaration {
             Caller::Holder => Err(Refused::Unheld(interface.clone())),
             Caller::Component(Placement { component, host }) => {
                 let placed = self.components.get(component);
-                if !placed.is_some_and(|placed| placed.runs_on(host)) {
-                    return Err(Refused::Unplaced);
+                let placed = placed.filter(|placed| placed.runs_on(host));
+                let placed = placed.ok_or(Refused::Unplaced)?;
+                if !placed.instance.world.imports(interface) {
+                    return Err(Refused::Unimported(interface.clone()));
                 }
-                admits(&self.components, component, target, interface)
+                self.exports(target, interface)
             }
             Caller::User { user, host } => {
                 self.has(host, user)?;
-                exports(&self.components, target, interface)
+                self.exports(target, interface)
             }
         }
+    }
+
+    fn exports(&self, target: &Name, interface: &Interface) -> Result<(), Refused> {
+        let exporter = self.components.get(target);
+        if exporter.is_some_and(|exporter| exporter.instance.world.exports(interface)) {
+            return Ok(());
+        }
+        Err(Refused::Unexported {
+            target: target.clone(),
+            interface: interface.clone(),
+        })
     }
 
     /// Returns whether `topic` is `caller`'s, which alone reads and writes it.
@@ -763,35 +775,6 @@ pub enum Refused {
     Unheld(Interface),
     #[error("`{target}` does not export `{interface}`")]
     Unexported { target: Name, interface: Interface },
-}
-
-/// Checks a call by the component `caller` of `interface` of the component `target`.
-pub fn admits(
-    components: &BTreeMap<Name, Component>,
-    caller: &Name,
-    target: &Name,
-    interface: &Interface,
-) -> Result<(), Refused> {
-    let caller = components.get(caller);
-    if !caller.is_some_and(|caller| caller.instance.world.imports(interface)) {
-        return Err(Refused::Unimported(interface.clone()));
-    }
-    exports(components, target, interface)
-}
-
-fn exports(
-    components: &BTreeMap<Name, Component>,
-    target: &Name,
-    interface: &Interface,
-) -> Result<(), Refused> {
-    let exporter = components.get(target);
-    if exporter.is_some_and(|exporter| exporter.instance.world.exports(interface)) {
-        return Ok(());
-    }
-    Err(Refused::Unexported {
-        target: target.clone(),
-        interface: interface.clone(),
-    })
 }
 
 /// The namespace of locket's own topics.

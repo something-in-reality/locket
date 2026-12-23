@@ -16,12 +16,11 @@ use schema::{Interface, Name};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::error::Context as _;
-use wasmtime::{ResourceLimiter, bail, format_err};
+use wasmtime::{ResourceLimiter, bail};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-use crate::assignment::Assignment;
 use crate::inner::Inner;
 use crate::signer::{self, Signer};
 use crate::{Output, engine, link, names, web};
@@ -137,8 +136,8 @@ impl WasiHttpView for State {
 /// that a language's runtime adds to it ([`names::ambient`]).
 pub(crate) fn linker(
     inner: &Arc<Inner>,
-    assignment: &Assignment,
     name: &Name,
+    declared: &Instance,
     component: &wasmtime::component::Component,
 ) -> wasmtime::Result<Linker<State>> {
     let engine = engine::engine();
@@ -151,10 +150,6 @@ pub(crate) fn linker(
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     signer::add_to_linker(&mut linker)?;
     web::add_to_linker(&mut linker)?;
-    let declared = assignment
-        .run(name)
-        .map(|component| &component.instance)
-        .ok_or_else(|| format_err!("no component `{name}`"))?;
     if let Some(network) = &inner.network
         && networked(declared)
     {

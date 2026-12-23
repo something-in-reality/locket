@@ -40,7 +40,6 @@ use wasmtime_wasi_http::p3::Request as HttpRequestResource;
 use wasmtime_wasi_http::p3::bindings::Service;
 
 use crate::Message;
-use crate::assignment::Assignment;
 use crate::inner::Inner;
 use crate::refused::Refused;
 use crate::state::State;
@@ -203,12 +202,7 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
-    pub(crate) fn start(
-        inner: &Arc<Inner>,
-        assignment: Arc<Assignment>,
-        name: &Name,
-        instance: declaration::Instance,
-    ) -> Slot {
+    pub(crate) fn start(inner: &Arc<Inner>, name: &Name, instance: declaration::Instance) -> Slot {
         let (jobs, received) = mpsc::channel(QUEUED);
         let shown = Shown {
             state: Arc::new(Mutex::new(kernel::State::Loading)),
@@ -216,7 +210,6 @@ impl Slot {
         };
         let task = Task {
             inner: Arc::downgrade(inner),
-            assignment,
             name: name.clone(),
             instance: instance.clone(),
             shown: shown.clone(),
@@ -339,7 +332,6 @@ struct Loaded {
 
 struct Task {
     inner: Weak<Inner>,
-    assignment: Arc<Assignment>,
     name: Name,
     instance: declaration::Instance,
     shown: Shown,
@@ -407,9 +399,9 @@ impl Task {
     /// Returns the component linked, or its state if it does not load.
     fn load(&self) -> impl Future<Output = std::result::Result<Loaded, kernel::State>> + use<> {
         let inner = self.inner.clone();
-        let (name, assignment) = (self.name.clone(), self.assignment.clone());
+        let (name, instance) = (self.name.clone(), self.instance.clone());
         let file = match inner.upgrade() {
-            Some(inner) => file(&inner, &name, &self.instance.source),
+            Some(inner) => file(&inner, &name, &instance.source),
             None => Err(Ended::Stopped),
         };
         let failed = kernel::State::Restarting;
@@ -432,7 +424,7 @@ impl Task {
                 .await
                 .map_err(|error| failed(Ended::Compile(report(error))))?;
             let inner = inner.upgrade().ok_or_else(|| failed(Ended::Stopped))?;
-            let linker = state::linker(&inner, &assignment, &name, &component)
+            let linker = state::linker(&inner, &name, &instance, &component)
                 .map_err(|error| failed(Ended::Link(report(error))))?;
             let pre = linker
                 .instantiate_pre(&component)
@@ -525,7 +517,7 @@ fn exports(
             exports.http = Some(Arc::new(Proxy::P3(handler)));
         } else if interface.eq_ignore_version(&CLIENT) {
             exports.client = Some(Arc::new(web::Exported::new(&mut store, &instance)?));
-        } else if !link::types_only(&export.ty, engine) {
+        } else {
             for function in link::functions(&interface, export.ty, engine)? {
                 let func = func(&function)?;
                 exports.funcs.insert((interface.clone(), function), func);

@@ -139,15 +139,13 @@ pub mod setting {
     pub const LOCKET: &str = "locket";
     /// The public key that verifies the locket's declarations, as 64 hexadecimal digits.
     pub const LOCKET_ID: &str = "locket-id";
-    /// The DNS name of the locket's relay.
-    pub const RELAY: &str = "relay";
     /// The path on the host of the component's `/state`.
     pub const STATE: &str = "state";
     /// The token of a vendor's accounts: an item of the component that makes them.
     pub const TOKEN: &str = "token";
 
     pub fn is_kernels(name: &str) -> bool {
-        matches!(name, HOST | LOCKET | LOCKET_ID | RELAY | STATE)
+        matches!(name, HOST | LOCKET | LOCKET_ID | STATE)
     }
 }
 

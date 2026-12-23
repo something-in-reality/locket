@@ -15,14 +15,13 @@ use identity::{
     Credential, EndpointId, FilesKey, Format as _, Host, Id, Locket, RelayUrl, Sealed, Seed,
 };
 use parking_lot::Mutex;
-use schema::declaration::{Declaration, Signed, Signer, Source, format};
+use schema::declaration::{self, Component, Declaration, Signed, Signer, Source, format};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{Declared, Ended, State, Status};
 use schema::native;
-use schema::{Caller, Error, Interface, Name, Placement, Request as _, Result, UserName};
+use schema::{Caller, Interface, Name, Placement, Request as _, Result, UserName};
 use tokio::sync::{Notify, watch};
 
-use crate::assignment::{Assignment, At};
 use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::native::{Handle, Natives};
@@ -93,7 +92,6 @@ pub(crate) struct Inner {
     pub(crate) lines: Mutex<BTreeMap<UserName, Arc<net::local::Line>>>,
     /// The declaration that the kernel runs and admits requests by.
     applied: watch::Sender<Option<Arc<Declaration>>>,
-    assignment: Mutex<Option<Arc<Assignment>>>,
     stored: watch::Sender<Stored>,
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
@@ -117,7 +115,7 @@ impl fmt::Debug for Inner {
 }
 
 impl Inner {
-    pub(crate) async fn start(builder: Builder) -> std::result::Result<Arc<Inner>, crate::Error> {
+    pub(crate) async fn start(builder: Builder) -> Result<Arc<Inner>, crate::Error> {
         let Builder {
             identity,
             endpoint,
@@ -143,7 +141,6 @@ impl Inner {
             });
             Inner {
                 me: me.clone(),
-                assignment: Mutex::default(),
                 natives: natives.collect(),
                 lines: Mutex::default(),
                 identity,
@@ -213,14 +210,12 @@ impl Inner {
     }
 
     pub(crate) fn serial(&self) -> Option<u64> {
-        self.applied
-            .borrow()
-            .as_ref()
-            .map(|declaration| declaration.serial)
+        self.declaration().map(|declaration| declaration.serial)
     }
 
-    fn assignment(&self) -> Option<Arc<Assignment>> {
-        self.assignment.lock().clone()
+    /// Returns the declaration that the kernel runs, or refuses for want of one.
+    pub(crate) fn declared(&self) -> Result<Arc<Declaration>, Refused> {
+        self.declaration().ok_or(Refused::Undeclared)
     }
 
     pub(crate) fn stored(&self) -> Stored {
@@ -236,11 +231,7 @@ impl Inner {
     pub(crate) fn declare(&self, handed: Vec<Signed>) -> Result<Vec<Signed>> {
         let newest = handed.last().map(|signed| signed.envelope.clone());
         let _declaring = self.declaring.lock();
-        let taken = self.stored().take(handed, &self.identity.locket());
-        if let Some(stored) = taken.map_err(Refused::Invalid)? {
-            self.save(&stored);
-            self.apply(stored);
-        }
+        self.take(handed)?;
         let stored = self.stored.borrow();
         let ours = stored.newest();
         let newer = ours.is_some_and(|ours| newest.is_none_or(|newest| ours.newer(&newest)));
@@ -260,9 +251,17 @@ impl Inner {
             return Err(Refused::overtaken(newest).into());
         }
         let envelope = envelope.sign(Some(signer), self.identity.seed());
-        let taken = stored.take(vec![Signed { envelope, body }], &self.identity.locket());
+        Ok(self.take(vec![Signed { envelope, body }])?)
+    }
+
+    /// Stores and runs what the kernel takes of `handed`, while `declaring` is locked.
+    fn take(&self, handed: Vec<Signed>) -> Result<(), Refused> {
+        let taken = self.stored().take(handed, &self.identity.locket());
         if let Some(stored) = taken.map_err(Refused::Invalid)? {
-            self.save(&stored);
+            let bytes = schema::encode(&stored.all());
+            if let Err(error) = save(&self.stored_file(), &bytes) {
+                tracing::warn!("failed to store the declarations: {error}");
+            }
             self.apply(stored);
         }
         Ok(())
@@ -270,7 +269,7 @@ impl Inner {
 
     /// Returns `caller` if it is a user of the kernel's own host, for whom alone the kernel
     /// vouches.
-    pub(crate) fn user(&self, caller: &Caller) -> std::result::Result<Signer, Refused> {
+    pub(crate) fn user(&self, caller: &Caller) -> Result<Signer, Refused> {
         match caller {
             Caller::User { user, host } if self.identity.host() == host => Ok(Signer {
                 user: user.clone(),
@@ -283,7 +282,7 @@ impl Inner {
     /// Returns the key of the locket's sealed files, which the declaration shares with the kernel's
     /// host.
     pub(crate) fn files_key(&self) -> Result<FilesKey> {
-        let declaration = self.declaration().ok_or(Refused::Undeclared)?;
+        let declaration = self.declared()?;
         let declared = declaration.hosts.get(self.identity.host());
         let declared = declared.ok_or(Refused::Undeclared)?;
         let key = Sealed::decode(&declared.key);
@@ -297,67 +296,54 @@ impl Inner {
         self.stored.send_replace(stored);
         if let Some(declaration) = declaration.filter(|_| !applied) {
             // The slots match the declaration before any request is admitted by it.
-            let assignment = Arc::new(Assignment::of(&declaration, self.identity.host()));
-            *self.assignment.lock() = Some(Arc::clone(&assignment));
-            self.run(&assignment);
+            self.run(&declaration);
             self.applied.send_replace(Some(declaration));
         }
         self.changed.notify_one();
     }
 
-    fn save(&self, stored: &Stored) {
-        let bytes = schema::encode(&stored.all());
-        if let Err(error) = save(&self.stored_file(), &bytes) {
-            tracing::warn!("failed to store the declarations: {error}");
-        }
-    }
-
     pub(crate) fn status(&self) -> Status {
         let declaration = self.declaration();
-        let assignment = self.assignment();
+        let host = self.identity.host();
         let slots = self.slots.lock();
-        let components = assignment
-            .iter()
-            .flat_map(|assignment| assignment.runs())
-            .map(|(name, component)| {
-                let state = match (&component.instance.source, slots.get(name)) {
-                    (Source::Native, _) => self.native_state(name),
-                    (_, Some(placed)) => placed.state(),
-                    (_, None) => State::Loading,
-                };
-                (name.clone(), state)
-            })
-            .collect();
+        let components = declaration.iter().flat_map(|it| it.runs(host));
+        let components = components.map(|(name, component)| {
+            let state = self.state(name, component, slots.get(name));
+            (name.clone(), state)
+        });
         Status {
-            host: self.identity.host().clone(),
+            host: host.clone(),
             version: identity::VERSION.to_owned(),
-            serial: declaration.map(|declaration| declaration.serial),
+            serial: declaration.as_ref().map(|declaration| declaration.serial),
             digest: (self.stored.borrow().envelope()).map(|envelope| envelope.digest.clone()),
-            components,
+            components: components.collect(),
             addresses: self.endpoint.addresses(),
         }
     }
 
-    fn native_state(&self, name: &Name) -> State {
-        match self.natives.get(name) {
-            Some(native) => native.state().borrow().clone(),
-            None if *name == native::KERNEL => State::Running,
-            None => State::Restarting(Ended::Native),
+    fn state(&self, name: &Name, component: &Component, placed: Option<&Placed>) -> State {
+        match (placed, self.natives.get(name), &component.instance.source) {
+            (Some(placed), ..) => placed.state(),
+            (None, Some(native), _) => native.state().borrow().clone(),
+            (None, None, _) if *name == native::KERNEL => State::Running,
+            (None, None, Source::Native) => State::Restarting(Ended::Native),
+            (None, None, Source::Release | Source::Store(_)) => State::Loading,
         }
     }
 
-    fn run(&self, assignment: &Arc<Assignment>) {
+    /// Has the slots run what `declaration` places on the kernel's host.
+    fn run(&self, declaration: &Declaration) {
         let Some(me) = self.me.upgrade() else {
             return;
         };
-        let declared: BTreeMap<_, _> = assignment
-            .runs()
+        let declared: BTreeMap<_, _> = declaration
+            .runs(self.identity.host())
             .map(|(name, component)| (name, &component.instance))
             .filter(|(_, instance)| instance.source != Source::Native)
             .collect();
         let start = |name: &Name| {
             let instance = declared.get(name).expect("a component started is declared");
-            Slot::start(&me, Arc::clone(assignment), name, (*instance).clone())
+            Slot::start(&me, name, (*instance).clone())
         };
         let mut slots = self.slots.lock();
         // Read under the lock that `stop` takes once it has set `stopped`, so no slot starts after
@@ -431,7 +417,7 @@ impl Inner {
         self.deliver(caller, request, message).await
     }
 
-    fn caller(&self, peer: EndpointId, sender: &Sender) -> std::result::Result<Caller, Refused> {
+    fn caller(&self, peer: EndpointId, sender: &Sender) -> Result<Caller, Refused> {
         match self.host_of(peer) {
             Some(host) => Ok(sender_on(&host, sender)),
             None if self.holder(peer) => Ok(Caller::Holder),
@@ -439,71 +425,32 @@ impl Inner {
         }
     }
 
-    /// Returns the component that answers `interface` for `sender`, and the host it is delivered
-    /// on, `None` for this kernel. A component that imports an interface it exports reaches its own
-    /// instance on the host that the request's first value names.
-    pub(crate) fn target(
-        &self,
-        sender: &Name,
+    /// Returns the component that answers `interface` for `caller`, by `declaration`.
+    pub(crate) fn answering<'a>(
+        declaration: &'a Declaration,
+        caller: &Caller,
         interface: &Interface,
-        message: &Raw,
-    ) -> Result<(Name, Option<Name>)> {
-        let assignment = self.assignment().ok_or_else(undeclared)?;
-        let (target, at) = self.answering(&assignment, sender, interface)?;
-        if target == sender {
-            return Ok((target.clone(), Some(self.peer(sender, message)?)));
-        }
-        let host = match at {
-            At::Here => None,
-            At::Host(host) => Some(host.clone()),
-            At::Nowhere if self.declaration().is_none() => return Err(undeclared()),
-            At::Nowhere => return Err(Refused::Unplaced(target.clone()).into()),
-        };
-        Ok((target.clone(), host))
+    ) -> Result<&'a Name, Refused> {
+        let target = declaration::answering(&declaration.components, interface);
+        let target = target.ok_or_else(|| Refused::Unanswered(interface.clone()))?;
+        refused::admit(Some(declaration), caller, target, interface)?;
+        Ok(target)
     }
 
-    fn answering<'a>(
-        &self,
-        assignment: &'a Assignment,
-        sender: &Name,
-        interface: &Interface,
-    ) -> std::result::Result<(&'a Name, &'a At), Refused> {
-        let answering = assignment.answering(interface);
-        let (target, at) = answering.ok_or_else(|| Refused::Unanswered(interface.clone()))?;
-        let admitted = assignment.admits(sender, target, interface);
-        admitted.map_err(|refused| Refused::Denied {
-            caller: self.identity.caller(sender),
-            refused,
-        })?;
-        Ok((target, at))
+    /// Returns the host on which `target` answers this kernel, by `declaration`: its own, if the
+    /// component runs there.
+    pub(crate) fn placed(&self, declaration: &Declaration, target: &Name) -> Result<Name, Refused> {
+        let host = declaration.host(target, self.identity.host()).cloned();
+        host.ok_or_else(|| Refused::Unplaced(target.clone()))
     }
 
-    fn peer(&self, component: &Name, message: &Raw) -> Result<Name> {
-        let named = postcard::take_from_bytes::<String>(&message.value).ok();
-        let host = named.and_then(|(host, _)| host.parse::<Name>().ok());
-        let host = host.ok_or(Refused::Unnamed)?;
-        let declaration = self.declaration().ok_or_else(undeclared)?;
-        let component_runs = declaration.components.get(component);
-        if !component_runs.is_some_and(|placed| placed.runs_on(&host)) {
-            let component = component.clone();
-            return Err(Refused::Elsewhere { component, host }.into());
-        }
-        Ok(host)
-    }
-
-    /// Delivers `message` on this kernel if `host` is `None` or this kernel's host, and otherwise
-    /// on the kernel of `host`.
-    pub(crate) async fn send(
-        &self,
-        request: Head,
-        host: Option<&Name>,
-        message: Raw,
-    ) -> Result<Raw> {
-        let Some(host) = host.filter(|host| self.identity.host() != *host) else {
-            let caller = sender_on(self.identity.host(), &request.sender);
+    /// Delivers `message` on the kernel of `host`.
+    pub(crate) async fn send(&self, request: Head, host: &Name, message: Raw) -> Result<Raw> {
+        if self.identity.host() == host {
+            let caller = sender_on(host, &request.sender);
             return self.deliver(caller, request, message).await;
-        };
-        let declaration = self.declaration().ok_or_else(undeclared)?;
+        }
+        let declaration = self.declared()?;
         let listed = declaration.hosts.get(host);
         let peer = listed.ok_or_else(|| Refused::Unknown(host.clone()))?.id;
         wire::call(&self.endpoint, (host, peer.into()), request, message).await
@@ -516,7 +463,7 @@ impl Inner {
             if self.is_stopped() {
                 return Err(Refused::Stopped.into());
             }
-            let declaration = self.declaration().ok_or_else(undeclared)?;
+            let declaration = self.declared()?;
             let hosts = declaration.hosts.iter();
             let others = hosts.filter(|(name, _)| self.identity.host() != *name);
             let mut asked: FuturesUnordered<_> = others
@@ -561,21 +508,18 @@ impl Inner {
             .await
     }
 
-    fn jobs(&self, target: &Name, interface: &Interface) -> std::result::Result<Jobs, Refused> {
-        let assignment = self.assignment().ok_or(Refused::Undeclared)?;
+    fn jobs(&self, target: &Name, interface: &Interface) -> Result<Jobs, Refused> {
+        let declaration = self.declared()?;
         let slots = self.slots.lock();
         if let Some(placed) = slots.get(target) {
             return placed.jobs(interface);
         }
-        let component = assignment.run(target);
+        let component = declaration.components.get(target);
+        let component = component.filter(|component| component.runs_on(self.identity.host()));
         let component = component.ok_or_else(|| Refused::Absent(target.clone()))?;
-        let state = match component.instance.source {
-            Source::Native => self.native_state(target),
-            Source::Release | Source::Store(_) => State::Loading,
-        };
         Err(Refused::Unready {
             component: target.clone(),
-            state,
+            state: self.state(target, component, None),
         })
     }
 
@@ -605,12 +549,14 @@ impl Inner {
         &self,
         sender: &Name,
         request: web::HttpRequest,
-    ) -> std::result::Result<web::HttpResponse, wasmtime_wasi_http::Error> {
+    ) -> Result<web::HttpResponse, wasmtime_wasi_http::Error> {
         use wasmtime_wasi_http::Error as HttpError;
 
-        let assignment = self.assignment().ok_or(HttpError::DestinationUnavailable)?;
-        let answering = self.answering(&assignment, sender, &HTTP_CLIENT);
-        let (target, _) = answering.map_err(|_| HttpError::HttpRequestDenied)?;
+        let declaration = self.declared();
+        let declaration = declaration.map_err(|_| HttpError::DestinationUnavailable)?;
+        let caller = self.identity.caller(sender);
+        let target = Inner::answering(&declaration, &caller, &HTTP_CLIENT);
+        let target = target.map_err(|_| HttpError::HttpRequestDenied)?;
         let jobs = (self.jobs(target, &HTTP_CLIENT))
             .map_err(|refused| HttpError::from(web::unreachable(&refused.into())))?;
         jobs.client(request).await
@@ -619,21 +565,14 @@ impl Inner {
     /// Sends `request` to the `wasi:http/handler` of `app` as the kernel itself, on the host that
     /// the declaration chooses for this one.
     pub(crate) async fn app(&self, request: web::HttpRequest) -> Result<web::HttpResponse> {
-        let declaration = self.declaration().ok_or_else(undeclared)?;
+        let declaration = self.declared()?;
         let hostname = request.uri().host().unwrap_or_default();
         let app = declaration.app(hostname);
         let app = app.ok_or_else(|| Refused::Unserved(hostname.to_owned()))?;
-        let host = declaration.host(app, self.identity.host()).cloned();
-        let host = host.ok_or_else(|| Refused::Unplaced(app.clone()))?;
-        let head = self.head(
-            Sender::Component(native::KERNEL),
-            app.clone(),
-            HTTP_HANDLER,
-            "handle",
-        );
-        let response = self
-            .send(head, Some(&host), web::message_of(request))
-            .await?;
+        let host = self.placed(&declaration, app)?;
+        let kernel = Sender::Component(native::KERNEL);
+        let head = self.head(kernel, app.clone(), HTTP_HANDLER, "handle");
+        let response = self.send(head, &host, web::message_of(request)).await?;
         web::response_of(response)
     }
 }
@@ -656,15 +595,31 @@ impl Imported {
 
     pub(crate) async fn call(&self, function: &str, message: Raw) -> Result<Raw> {
         let inner = self.inner.upgrade().ok_or(Refused::Stopped)?;
-        let (target, host) = inner.target(&self.sender, &self.interface, &message)?;
-        let head = inner.head(
-            Sender::Component(self.sender.clone()),
-            target,
-            self.interface.clone(),
-            function,
-        );
-        inner.send(head, host.as_ref(), message).await
+        let declaration = inner.declared()?;
+        let caller = inner.identity.caller(&self.sender);
+        let target = Inner::answering(&declaration, &caller, &self.interface)?;
+        let host = if *target == self.sender {
+            named(&declaration, target, &message)?
+        } else {
+            inner.placed(&declaration, target)?
+        };
+        let sender = Sender::Component(self.sender.clone());
+        let head = inner.head(sender, target.clone(), self.interface.clone(), function);
+        inner.send(head, &host, message).await
     }
+}
+
+/// Returns the host that the first value of `message` names, on which `component` runs: that of the
+/// instance which a component that imports an interface it exports calls.
+fn named(declaration: &Declaration, component: &Name, message: &Raw) -> Result<Name, Refused> {
+    let named = postcard::take_from_bytes::<String>(&message.value).ok();
+    let host = named.and_then(|(host, _)| host.parse::<Name>().ok());
+    let host = host.ok_or(Refused::Unnamed)?;
+    if !(declaration.runs(&host)).any(|(name, _)| name == component) {
+        let component = component.clone();
+        return Err(Refused::Elsewhere { component, host });
+    }
+    Ok(host)
 }
 
 /// Writes `bytes` to `path` whole or not at all, readable only by its owner.
@@ -678,15 +633,12 @@ fn save(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     file.commit()
 }
 
-pub(crate) fn undeclared() -> Error {
-    Refused::Undeclared.into()
-}
-
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
 
-    use schema::declaration::Envelope;
+    use schema::Error;
+    use schema::declaration::{Built, Envelope, Platform, WASM, World};
     use schema::test::SITE;
 
     use super::*;
@@ -702,7 +654,7 @@ mod tests {
         };
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.instance.source = source;
-        site.instance.world = schema::declaration::World {
+        site.instance.world = World {
             imports: Vec::new(),
             exports: exports.to_vec(),
         };
@@ -715,7 +667,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("a directory");
         let release = directory.path().join("release");
         std::fs::create_dir_all(release.join(SITE.as_str())).expect("a directory");
-        let wasm = release.join(SITE.as_str()).join(schema::declaration::WASM);
+        let wasm = release.join(SITE.as_str()).join(WASM);
         std::fs::write(wasm, "(component)").expect("the component is written");
         let network = net::Network::new(0);
         let kernel = crate::fixture::host(&network, directory.path(), schema::test::CLOUD)
@@ -736,11 +688,11 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(60), running())
             .await
             .expect("`site` runs");
-        let unfetched = schema::declaration::Built {
+        let unfetched = Built {
             path: schema::test::path("site-2"),
             derivation: schema::nix::Derivation {
                 path: schema::test::path("site-2.drv"),
-                platform: schema::declaration::Platform::Aarch64Linux,
+                platform: Platform::Aarch64Linux,
             },
         };
         let mut second = placed(2, Source::Store(unfetched), &[EXPORT]);
