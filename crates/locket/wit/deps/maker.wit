@@ -1,11 +1,13 @@
 package locket:maker@3.0.0;
 
-/// Asking a maker what there is. Every maker exports it, through the library `maker`.
+/// Asking a maker what it would do. Every maker exports it, through the library `maker`.
 interface look {
     use locket:kernel/types@3.0.0.{error};
 
-    /// Returns each thing that the maker finds now in the places of `declaration`, a declaration's
-    /// body: each as the encoding of an event of `locket.thing.v1`, with the declaration's serial.
-    /// It makes and publishes nothing. Fails where a place cannot be read, and names it.
+    /// Returns what the maker would do if `declaration`, a declaration's body, were deployed: each thing
+    /// that it finds or would make, as the encoding of an event of `locket.thing.v1` with the declaration's
+    /// serial. The event is `settled` where nothing changes, `making` with the change, or `refused`. The
+    /// maker's own event is among them where something is not known, `failing`, or where a place refuses to
+    /// be read, `refused`, and says why. It makes and publishes nothing.
     look: async func(declaration: list<u8>) -> result<list<list<u8>>, error>;
 }

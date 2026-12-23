@@ -8,7 +8,7 @@
 //! every [`LOOK`] for what drifted, and at once where what it read has [changed](Maker::changed).
 //!
 //! Nobody tells a maker what to make. The one call that it answers is `locket:maker/look`, which
-//! returns what it finds for a declaration that nobody has deployed ([`look`]), for a diff of it.
+//! returns what it would do with a declaration that nobody has deployed ([`look`]): `locket diff`.
 //!
 //! Only [`run`] writes, through a maker's [`Maker::make`], and only the steps of a plan: `make` takes
 //! a [`Permit`], which nothing else can create. A client whose writes take one therefore cannot
@@ -27,9 +27,9 @@
 //!   ([`Error::Reject`]) is not made again until a newer declaration, or until the thing is found
 //!   otherwise, as on a machine that lost its disk.
 //! - What was found of each thing, and what is being done about it, is its newest event on
-//!   [`locket.thing.v1`](locket::schema::thing::Thing), caused by the event that led to it. So the
-//!   same loop also runs on the log alone: where the kernel sets [`REHEARSAL`], it finds what the log
-//!   says was last found, and makes nothing, but publishes what it would make. That is `locket diff`.
+//!   [`locket.thing.v1`](locket::schema::thing::Thing), caused by the event that led to it.
+//! - A look finds and plans as a run does, and makes and publishes nothing. So what it returns is what the
+//!   run then makes, as long as nothing else changes.
 //! - What others need to know of a thing and only its place can say, such as a machine's address, is an
 //!   [output](Found::output) of it, which its event carries. It is known once the thing exists, so one
 //!   who needs it waits for the event.
@@ -77,7 +77,6 @@
 //! [`Error::Reject`]: locket::schema::Error::Reject
 //! [`Thing`]: locket::schema::thing::Thing
 //! [`Thing::outputs`]: locket::schema::thing::Thing::outputs
-//! [`REHEARSAL`]: locket::schema::setting::REHEARSAL
 
 mod journal;
 mod json;
@@ -91,7 +90,6 @@ use locket::Declared;
 use locket::schema::database::Position;
 use locket::schema::{Name, Result};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use json::{changed, like};
@@ -125,10 +123,9 @@ pub trait Maker {
     /// declaration no longer has: what the locket made there is deleted.
     type Wanted: Default;
 
-    /// What there is to know of a thing that exists. It is published as JSON, and a rehearsal plans
-    /// from it, so it holds all that [`plan`](Maker::plan) reads, and no secret. A rehearsal has another
-    /// locket's id, so the mark with the locket's is not part of it either: a [`Found`] says whose it is.
-    type State: Serialize + DeserializeOwned;
+    /// What there is to know of a thing that exists. It is published as JSON, so it holds no secret. A
+    /// [`Found`] says whose the thing is, so its mark is not part of it.
+    type State: Serialize;
 
     /// One step of a change. It may be made twice.
     type Step;

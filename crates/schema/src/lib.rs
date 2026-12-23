@@ -181,16 +181,13 @@ pub mod setting {
     /// The path on the host of the component's directory `/state`, at which the programs it runs
     /// read its files. Set only on a host, for a component that has that directory.
     pub const STATE: &str = "state";
-    /// Set, to `true`, where a maker only says what it would make: it finds what the log says was
-    /// last found, and makes nothing.
-    pub const REHEARSAL: &str = "rehearsal";
     /// The token of a vendor's accounts, from the vendor's sealed `token.secret`: an item of the
-    /// component that makes them, and a setting of one that the command's own kernel runs.
+    /// component that makes them, and a setting of one that a test's kernel runs.
     pub const TOKEN: &str = "token";
 
     /// Returns whether `name` is a setting that the kernel provides, which no file configures.
     pub fn is_kernels(name: &str) -> bool {
-        matches!(name, HOST | LOCKET | LOCKET_ID | REHEARSAL | RELAY | STATE)
+        matches!(name, HOST | LOCKET | LOCKET_ID | RELAY | STATE)
     }
 }
 

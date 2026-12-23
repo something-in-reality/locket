@@ -28,8 +28,6 @@ unsafe.workspace = true
 manifest.workspace = true
 # Requests over the socket of the machine's `locketd`, and iroh to recover a host.
 net.workspace = true
-# The simulation a change runs in.
-simulation.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 # The sealed files `seal` writes, each written whole.
@@ -49,8 +47,6 @@ jiff.workspace = true
 # The error of an event that does not decode.
 postcard.workspace = true
 parking_lot.workspace = true
-# The simulation's files.
-tempfile.workspace = true
 rpassword.workspace = true
 # The mode and the size of the terminal that `run` hands to a program on a host.
 rustix.workspace = true
@@ -65,5 +61,7 @@ tokio-util.workspace = true
 # The canonical locket as values.
 schema = { workspace = true, features = ["test-utils"] }
 manifest = { workspace = true, features = ["test-utils"] }
+# The directories of the tests' files.
+tempfile.workspace = true
 # Retries over tokio's paused clock.
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

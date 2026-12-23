@@ -16,7 +16,9 @@ path = "main.rs"
 workspace = true
 
 [dev-dependencies]
+anstream.workspace = true
 bytes.workspace = true
+clap.workspace = true
 futures.workspace = true
 http.workspace = true
 proxy-header.workspace = true

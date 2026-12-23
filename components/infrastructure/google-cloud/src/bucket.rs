@@ -20,8 +20,8 @@ use http::{Method, StatusCode};
 use infrastructure::http::json;
 use locket::schema::declaration;
 use maker::{Change, Found, Things};
+use serde::Serialize;
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::State;
@@ -49,7 +49,7 @@ pub(crate) struct Wanted {
 }
 
 /// Where and how Cloud Storage keeps a bucket, in upper case as it writes both.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Stored {
     pub(crate) location: String,
@@ -68,7 +68,7 @@ impl From<&Buckets> for Stored {
 }
 
 /// Whose token is exchanged for access to a bucket.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Writer {
     pub(crate) issuer: String,
     pub(crate) subject: String,
@@ -88,7 +88,7 @@ impl Writer {
 }
 
 /// What a project has of a host's bucket.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Bucket {
     pub(crate) stored: Option<Stored>,
     /// Whom its provider in the pool admits.

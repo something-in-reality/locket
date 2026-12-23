@@ -1,25 +1,49 @@
 //! The command as a person types it: the one place that calls it.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
-use cli::{Arguments, Attached, Ran, Simulated, Verb};
+use bytes::Bytes;
+use clap::Parser as _;
+use cli::{Arguments, Attached, Connection, Exit, Kernels, Machine, Release};
+use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
+use identity::{RelayUrl, SecretKey};
+use schema::{Name, UserName};
 use simulation::Hosts;
+use tokio::io::AsyncWrite;
 use zeroize::Zeroizing;
 
 use crate::files::ALICE;
+
+/// The bytes that the socket of a host's kernel keeps in each direction.
+const SOCKET: usize = 64 << 10;
 
 /// The machines that a person types the command at.
 #[derive(Clone)]
 pub(crate) struct Command {
     /// The simulation's hosts.
     pub(crate) hosts: Arc<Hosts>,
-    /// The locket's key file.
+    /// The locket's key file, which a machine need not have.
     pub(crate) key: PathBuf,
     /// The locket's directory.
     pub(crate) files: PathBuf,
+}
+
+/// How a command ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Ran {
+    /// Its exit code.
+    pub(crate) code: u8,
+    /// What it wrote to standard output, without styles.
+    pub(crate) out: String,
+    /// What it wrote to standard error, without styles, and the error that it ended with.
+    pub(crate) err: String,
 }
 
 impl Command {
@@ -36,18 +60,15 @@ impl Command {
     /// Deploys the files from `host` at a terminal, where `answer` is typed to what the command asks.
     /// Returns whether it ended as it should, and what it printed.
     pub(crate) async fn deploy_answered(&self, host: &str, answer: &str) -> (bool, String) {
-        let terminal = Typed {
-            answer: answer.to_owned(),
-            shown: Shown::default(),
+        let shown = Written::default();
+        let terminal = Terminal {
+            answer: Some(answer.to_owned()),
+            out: shown.clone(),
+            err: shown,
+            ..Terminal::default()
         };
-        let shown = terminal.shown.clone();
-        let machine = self.at(ALICE, host).machine(Arc::new(terminal));
-        let arguments = Arguments {
-            directory: Some(self.files.clone()),
-            verb: Verb::Deploy { yes: false },
-        };
-        let ended = cli::run(arguments, &machine).await;
-        (matches!(ended, Ok(cli::Exit::Converged)), shown.text())
+        let ran = self.typed(ALICE, host, &["deploy"], terminal).await;
+        (ran.code == 0, ran.out)
     }
 
     /// Runs `program` on `to` by the locket's key, which the machine `from` has.
@@ -84,45 +105,166 @@ impl Command {
         self.run(ALICE, host, &words, "").await
     }
 
-    /// Runs `locket` with `arguments` at `host`, as `user`, with `input` as its standard input.
+    /// Runs `locket` with `arguments` at `host`, as `user`, with `input` as its standard input and no
+    /// terminal.
     async fn run(&self, user: &str, host: &str, arguments: &[&str], input: &str) -> Ran {
-        let on = self.at(user, host);
-        let ran = on.run(&self.files, arguments, input.as_bytes()).await;
-        ran.expect("the machine has a store")
+        let terminal = Terminal {
+            input: Bytes::copy_from_slice(input.as_bytes()),
+            ..Terminal::default()
+        };
+        self.typed(user, host, arguments, terminal).await
     }
 
-    /// Returns `host`, as `user` sits at it.
-    fn at(&self, user: &str, host: &str) -> Simulated {
-        Simulated {
-            hosts: Arc::clone(&self.hosts),
-            host: host.parse().expect("a host's name"),
-            user: user.parse().expect("a user's name"),
-            key: self.key.clone(),
+    /// Runs `locket` with `arguments` at `host`, as `user`, at `terminal`.
+    async fn typed(&self, user: &str, host: &str, arguments: &[&str], terminal: Terminal) -> Ran {
+        let files = self.files.to_str().expect("a path of text");
+        let words = ["locket", "-C", files].into_iter();
+        let words = words.chain(arguments.iter().copied());
+        let ended = match Arguments::try_parse_from(words) {
+            Ok(arguments) => {
+                let machine = self.machine(user, host, terminal.clone());
+                let ran = Box::pin(cli::run(arguments, &machine)).await;
+                ran.map_err(|error| (Exit::from(&error), cli::report(&error)))
+            }
+            Err(error) => Err((Exit::Usage, error.to_string())),
+        };
+        let (exit, error) = match ended {
+            Ok(exit) => (exit, String::new()),
+            Err(ended) => ended,
+        };
+        Ran {
+            code: exit.into(),
+            out: terminal.out.text(),
+            err: terminal.err.text() + &anstream::adapter::strip_str(&error).to_string(),
+        }
+    }
+
+    /// Returns `host` as the machine that the command runs on, as `user` sits at `terminal`. Its programs,
+    /// its files and its `locketd` are the simulation's.
+    fn machine(&self, user: &str, host: &str, terminal: Terminal) -> Machine {
+        let host: Name = host.parse().expect("a host's name");
+        let root = self.hosts.directories(&host).root;
+        // A machine that has not started has a store all the same.
+        let store = self.hosts.nix().root(&host, root.clone());
+        store.expect("the machine has a store");
+        Machine {
+            working: root.clone(),
+            key: Ok(self.key.clone()),
+            proc: Arc::new(self.hosts.programs(&host, &root)),
+            root,
+            release: Ok(Release {
+                components: self.hosts.release().to_owned(),
+            }),
+            kernels: Arc::new(At {
+                hosts: Arc::clone(&self.hosts),
+                host,
+                user: user.parse().expect("a user's name"),
+            }),
+            terminal: Arc::new(terminal),
         }
     }
 }
 
-/// A terminal at which a person types `answer` to whatever is asked.
-struct Typed {
-    answer: String,
-    shown: Shown,
+/// How a user reaches the kernels from a host.
+#[derive(Debug)]
+struct At {
+    hosts: Arc<Hosts>,
+    host: Name,
+    user: UserName,
 }
 
-/// What a terminal shows.
-#[derive(Clone, Default)]
-struct Shown(Arc<Mutex<Vec<u8>>>);
+impl Kernels for At {
+    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>> {
+        let connection = self.hosts.kernel(&self.host).map(|kernel| {
+            let (program, socket) = tokio::io::duplex(SOCKET);
+            let user = self.user.clone();
+            tokio::spawn(async move { kernel.answer(user, socket).await });
+            Box::new(program) as Box<dyn Connection>
+        });
+        let connection = connection.ok_or_else(|| io::ErrorKind::NotFound.into());
+        std::future::ready(connection).boxed()
+    }
 
-impl Shown {
-    fn text(&self) -> String {
-        let shown = self.0.lock().expect("no writer panics");
-        String::from_utf8_lossy(&shown).into_owned()
+    fn endpoint(
+        &self,
+        key: SecretKey,
+        _relay: Option<RelayUrl>,
+    ) -> BoxFuture<'_, net::Result<net::Endpoint>> {
+        let bound = self.hosts.endpoint(key, BTreeSet::new());
+        let bound = bound.map_err(|error| match error {
+            simulation::Error::Endpoint(error) => error,
+            error => unreachable!("an endpoint of the simulation only fails to bind: {error}"),
+        });
+        bound.boxed()
     }
 }
 
-impl Write for Shown {
+/// Where the command reads and writes: a terminal at which a person types `answer` to whatever is asked, or
+/// pipes where there is none.
+#[derive(Clone, Default)]
+struct Terminal {
+    input: Bytes,
+    answer: Option<String>,
+    out: Written,
+    err: Written,
+}
+
+impl cli::Terminal for Terminal {
+    fn out(&self) -> Box<dyn Write + Send> {
+        Box::new(self.out.clone())
+    }
+
+    fn err(&self) -> Box<dyn Write + Send> {
+        Box::new(self.err.clone())
+    }
+
+    fn line(&self, prompt: &str, _echo: bool) -> io::Result<Option<Zeroizing<String>>> {
+        let Some(answer) = &self.answer else {
+            return Ok(None);
+        };
+        writeln!(self.err.clone(), "{prompt}{answer}")?;
+        Ok(Some(Zeroizing::new(answer.clone())))
+    }
+
+    fn input(&self) -> io::Result<Zeroizing<Vec<u8>>> {
+        Ok(Zeroizing::new(self.input.to_vec()))
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.answer.is_some()
+    }
+
+    fn attach(&self) -> io::Result<Attached> {
+        Ok(Attached {
+            screen: None,
+            sizes: stream::empty().boxed(),
+            input: stream::iter([Ok(self.input.clone())]).boxed(),
+            output: Box::pin(self.out.clone()),
+            errors: Box::pin(self.err.clone()),
+        })
+    }
+
+    fn raw(&self) -> io::Result<Box<dyn Any + Send>> {
+        Ok(Box::new(()))
+    }
+}
+
+/// What a command writes, kept.
+#[derive(Clone, Default)]
+struct Written(Arc<Mutex<Vec<u8>>>);
+
+impl Written {
+    /// Returns the text so far, without styles.
+    fn text(&self) -> String {
+        let written = self.0.lock().expect("no writer panics");
+        let text = String::from_utf8_lossy(&written);
+        anstream::adapter::strip_str(&text).to_string()
+    }
+}
+
+impl Write for Written {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("no writer panics").extend(bytes);
-        Ok(bytes.len())
+        self.0.lock().expect("no writer panics").write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -130,33 +272,20 @@ impl Write for Shown {
     }
 }
 
-impl cli::Terminal for Typed {
-    fn out(&self) -> Box<dyn Write + Send> {
-        Box::new(self.shown.clone())
+impl AsyncWrite for Written {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(self.get_mut().write(bytes))
     }
 
-    fn err(&self) -> Box<dyn Write + Send> {
-        Box::new(self.shown.clone())
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 
-    fn line(&self, prompt: &str, _echo: bool) -> io::Result<Option<Zeroizing<String>>> {
-        writeln!(self.shown.clone(), "{prompt}{}", self.answer)?;
-        Ok(Some(Zeroizing::new(self.answer.clone())))
-    }
-
-    fn input(&self) -> io::Result<Zeroizing<Vec<u8>>> {
-        Ok(Zeroizing::default())
-    }
-
-    fn is_terminal(&self) -> bool {
-        true
-    }
-
-    fn attach(&self) -> io::Result<Attached> {
-        Err(io::Error::other("no program runs at this terminal"))
-    }
-
-    fn raw(&self) -> io::Result<Box<dyn Any + Send>> {
-        Ok(Box::new(()))
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 }

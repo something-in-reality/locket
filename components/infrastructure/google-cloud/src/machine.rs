@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use infrastructure::disk::CONTENTS;
 use locket::schema::declaration::{Image, Platform, Ports};
 use maker::{Change, Found, Things, Whose};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::State;
 use crate::settings::{Settings, Zone};
@@ -42,7 +42,7 @@ pub(crate) struct Wanted {
 }
 
 /// What a project has of a host's machine.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Machine {
     /// Its instance.
@@ -57,7 +57,7 @@ pub(crate) struct Machine {
 }
 
 /// What a machine's disk is made from, for as long as it is being made.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Staged {
     /// Whether the staging bucket exists.
     pub(crate) bucket: bool,
@@ -75,7 +75,7 @@ impl Staged {
 }
 
 /// A machine's instance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Instance {
     pub(crate) platform: Platform,

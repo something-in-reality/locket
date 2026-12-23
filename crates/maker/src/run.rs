@@ -9,16 +9,16 @@ use std::time::Duration;
 use futures::future::{Either, select};
 use futures::{Stream, StreamExt as _};
 use locket::schema::database::Position;
-use locket::schema::declaration::Declaration;
-use locket::schema::setting::{HOST, REHEARSAL};
-use locket::schema::thing::{self, At, Key, Stage, Thing, Whose};
+use locket::schema::declaration::{Declaration, Signed};
+use locket::schema::setting::HOST;
+use locket::schema::thing::{self, Key, Stage, Thing, Whose};
 use locket::schema::{Error, Name, Result};
-use locket::{Declared, declarations, optional_setting, setting};
+use locket::{Declared, declarations, setting};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::journal::{Cause, Journal, Locket, World};
-use crate::{Change, Found, Maker, Permit, Things, like, plan};
+use crate::{Change, Maker, Permit, like, plan};
 
 /// The time between two looks for what drifted.
 pub const LOOK: Duration = Duration::from_secs(15 * 60);
@@ -40,6 +40,10 @@ const UNCHANGED: &str = "it was made, and is found as it was before";
 /// [undeployed](Declaration::undeployed).
 pub(crate) const UNDEPLOYED: &str = "it waits for the first `locket deploy`, which shows it";
 
+/// What a [`look`] does not know where the database does not answer.
+pub(crate) const SILENT: &str =
+    "the database does not answer, and only it says what was made before";
+
 /// Makes what the newest declaration says exists, with `maker`, for as long as the component runs: the
 /// whole of its `wasi:cli/run`. A newer declaration ends what an older one began.
 ///
@@ -52,19 +56,25 @@ pub(crate) const UNDEPLOYED: &str = "it waits for the first `locket deploy`, whi
 ///
 /// Never panics: the declarations never end.
 pub async fn run<M: Maker>(maker: M) -> locket::Result<Infallible> {
-    let host = setting(HOST)?;
-    let rehearses = optional_setting(REHEARSAL)?.unwrap_or(false);
-    follow(&maker, &Locket, declarations(), host, rehearses).await
+    follow(&maker, &Locket, declarations(), setting(HOST)?).await
 }
 
-/// Returns each thing that `maker` finds now in the places of the declaration whose encoding is `body`,
-/// each as the encoding of its event: the whole of a component's `locket:maker/look`. Nothing is made
-/// or published. `maker` is one of its own, so that the one that [runs](run) keeps what it has read.
+/// Returns what `maker` would do with the declaration whose encoding is `body`: the whole of a component's
+/// `locket:maker/look`. Nothing is made or published.
+///
+/// The answer is the encoding of the event of each thing, at the stage that [`run`] would first give it:
+/// [`Stage::Settled`] where nothing changes, [`Stage::Making`] with the change, or [`Stage::Refused`]. It
+/// is found and planned as [`run`] does, so also in each place that a declaration had and this one does
+/// not. The maker's own event is part of the answer where the answer is not all of it, and says why:
+/// [`Stage::Failing`] where something is not known yet, and [`Stage::Refused`] where a place refuses to be
+/// read.
+///
+/// `maker` is one of its own, so that the one that [runs](run) keeps what it has read.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] for a body that does not decode, and the maker's error of a place, which
-/// names it.
+/// Returns [`Error::Reject`] for a body that does not decode, and the error of the setting or of the
+/// declarations that the kernel does not answer.
 ///
 /// # Panics
 ///
@@ -73,47 +83,13 @@ pub async fn look<M: Maker>(maker: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
     let declaration: Declaration = locket::schema::decode(&body)
         .map_err(|error| Error::Reject(format!("the declaration does not decode: {error}")))?;
     let newest = declarations().next().await.expect(ENDLESS)?;
-    let mut declared = Declared::clone(&newest);
-    declared.envelope.serial = declaration.serial;
-    declared.declaration = Arc::new(declaration);
-    let things = looked(&maker, &declared, &setting(HOST)?).await?;
+    let declared = Declared {
+        envelope: Signed::draft(&declaration, Some(&newest.envelope)).envelope,
+        declaration: Arc::new(declaration),
+    };
+    let mut following = Following::new(&maker, &Locket, setting(HOST)?);
+    let things = following.look(&declared).await;
     Ok(things.iter().map(locket::schema::encode).collect())
-}
-
-/// Returns each thing that `maker`, on `host`, finds in the places of `declared` ([`look`]).
-pub(crate) async fn looked<M: Maker>(
-    maker: &M,
-    declared: &Declared,
-    host: &Name,
-) -> Result<Vec<Thing>> {
-    let mut things = Vec::new();
-    for (place, wanted) in maker.wanted(declared).await? {
-        let found = maker.find(&place, &wanted).await.map_err(|error| {
-            let named = |why| format!("{place}: {why}");
-            match error {
-                Error::Retry(why) => Error::Retry(named(why)),
-                Error::Reject(why) => Error::Reject(named(why)),
-            }
-        })?;
-        for (name, found) in found {
-            things.push(Thing {
-                key: Key {
-                    host: host.clone(),
-                    maker: M::NAME,
-                    thing: Some(At {
-                        place: place.clone(),
-                        name,
-                    }),
-                },
-                serial: declared.declaration.serial,
-                found: Some(state(&found.state)?.to_string()),
-                outputs: found.outputs,
-                whose: found.whose,
-                stage: Stage::Settled,
-            });
-        }
-    }
-    Ok(things)
 }
 
 /// Runs `maker` on `host` in `world`, for each of `declarations` ([`run`]).
@@ -122,19 +98,8 @@ pub(crate) async fn follow<M: Maker, W: World, E>(
     world: &W,
     mut declarations: impl Stream<Item = Result<Arc<Declared>, E>> + Unpin,
     host: Name,
-    rehearses: bool,
 ) -> Result<Infallible, E> {
-    let own = Key {
-        host,
-        maker: M::NAME,
-        thing: None,
-    };
-    let mut following = Following {
-        maker,
-        journal: Journal::new(world, own),
-        rehearses,
-        unread: BTreeMap::new(),
-    };
+    let mut following = Following::new(maker, world, host);
     let mut newest = declarations.next().await.expect(ENDLESS)?;
     loop {
         let newer = {
@@ -149,11 +114,9 @@ pub(crate) async fn follow<M: Maker, W: World, E>(
 }
 
 /// A maker as it follows the declarations.
-struct Following<'a, M, W> {
+pub(crate) struct Following<'a, M, W> {
     maker: &'a M,
     journal: Journal<'a, W>,
-    /// Whether it finds what the log says, and makes nothing.
-    rehearses: bool,
     /// Why each place that cannot be read refuses.
     unread: BTreeMap<String, String>,
 }
@@ -167,25 +130,92 @@ struct Pass {
     cause: Option<Cause>,
 }
 
-impl<M: Maker, W: World> Following<'_, M, W> {
+impl Pass {
+    /// Returns the pass of `M` that nothing but `declared` caused.
+    fn of<M: Maker>(declared: &Declared) -> Pass {
+        Pass {
+            serial: declared.envelope.serial,
+            refuses: M::OUTSIDE && declared.declaration.undeployed(),
+            cause: None,
+        }
+    }
+}
+
+/// What is to be done about a thing.
+struct Planned<S> {
+    /// The thing's name.
+    name: String,
+    /// Its event: [`Stage::Settled`], [`Stage::Making`] or [`Stage::Refused`].
+    thing: Thing,
+    /// The steps of the change that it is to be made.
+    steps: Vec<S>,
+}
+
+impl<'a, M: Maker, W: World> Following<'a, M, W> {
+    pub(crate) fn new(maker: &'a M, world: &'a W, host: Name) -> Following<'a, M, W> {
+        let own = Key {
+            host,
+            maker: M::NAME,
+            thing: None,
+        };
+        Following {
+            maker,
+            journal: Journal::new(world, own),
+            unread: BTreeMap::new(),
+        }
+    }
+
+    /// Returns what the first pass for `declared` would do ([`look`]), and makes and records nothing.
+    pub(crate) async fn look(&mut self, declared: &Declared) -> Vec<Thing> {
+        let read = self.journal.sync(false).await;
+        let read = read.is_ok() && !self.journal.is_away();
+        let mut things = Vec::new();
+        let mut unknown = (!read).then(|| SILENT.to_owned());
+        let mut refused = None;
+        let pass = Pass::of::<M>(declared);
+        match self.maker.wanted(declared).await {
+            Err(Error::Retry(why)) => drop(unknown.get_or_insert(why)),
+            Err(Error::Reject(why)) => refused = Some(why),
+            Ok(wanted) => {
+                for place in self.places(&wanted) {
+                    let wanted = wanted.get(&place);
+                    let named = |why| format!("{place}: {why}");
+                    match self.planned(&place, wanted, &pass).await {
+                        Ok(planned) => things.extend(planned.into_iter().map(|it| it.thing)),
+                        Err(Error::Reject(why)) if wanted.is_some() => {
+                            refused.get_or_insert(named(why));
+                        }
+                        Err(Error::Retry(why) | Error::Reject(why)) => {
+                            unknown.get_or_insert(named(why));
+                        }
+                    }
+                }
+            }
+        }
+        let own = match (refused, unknown) {
+            (Some(why), _) => Some(self.own(pass.serial, |change| Stage::Refused(change, why))),
+            (None, Some(why)) => Some(self.own(pass.serial, |change| Stage::Failing(change, why))),
+            (None, None) => None,
+        };
+        things.extend(own);
+        things
+    }
+
     /// Makes what `declared` wants, and looks again every [`LOOK`] and at each change of what it read, and
     /// sooner where a place could not be read or the database has not taken every event: neither keeps a
     /// host from repairing itself.
     async fn make(&mut self, declared: &Declared) -> Infallible {
-        let serial = declared.envelope.serial;
-        self.own(serial, Stage::Making);
-        let mut pass = Pass {
-            serial,
-            refuses: M::OUTSIDE && declared.declaration.undeployed(),
-            cause: Some(Cause::Own(self.journal.maker().clone())),
-        };
+        let mut pass = Pass::of::<M>(declared);
+        let serial = pass.serial;
+        self.say(serial, Stage::Making);
+        pass.cause = Some(Cause::Own(self.journal.maker().clone()));
         let mut short = SHORTEST;
         loop {
             // The places left to make, or `None` for all of them.
             let mut left = None;
             let mut wait = SHORTEST;
             while let Err(failed) = self.pass(declared, &pass, &mut left).await {
-                self.own(serial, |change| Stage::Failing(change, failed));
+                self.say(serial, |change| Stage::Failing(change, failed));
                 if let Some(changed) = self.wait(wait).await {
                     pass.cause = Some(Cause::Event(changed));
                     left = None;
@@ -195,12 +225,12 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                 }
             }
             let refused = self.refusal(serial);
-            self.own(serial, |change| match refused {
+            self.say(serial, |change| match refused {
                 Some(why) => Stage::Refused(change, why),
                 None => Stage::Settled,
             });
             self.journal.refresh();
-            let synced = self.journal.sync(self.waits()).await;
+            let synced = self.journal.sync(M::WAITS).await;
             let sent = synced.is_ok() && self.journal.is_sent();
             let time = if sent && self.unread.is_empty() {
                 short = SHORTEST;
@@ -225,11 +255,6 @@ impl<M: Maker, W: World> Following<'_, M, W> {
         }
     }
 
-    /// Returns whether nothing is made before the database answers.
-    fn waits(&self) -> bool {
-        M::WAITS || self.rehearses
-    }
-
     /// Returns the first refusal for the declaration of `serial`, if there is one: of a place to be
     /// read, or of a change.
     fn refusal(&self, serial: u64) -> Option<String> {
@@ -246,22 +271,34 @@ impl<M: Maker, W: World> Following<'_, M, W> {
         })
     }
 
-    /// Records the maker itself, at the stage that `stage` returns for the declaration of `serial`.
-    fn own(&mut self, serial: u64, stage: impl FnOnce(thing::Change) -> Stage) {
+    /// Records the maker's [own](Following::own) event.
+    fn say(&mut self, serial: u64, stage: impl FnOnce(thing::Change) -> Stage) {
+        let own = self.own(serial, stage);
+        self.journal.record(own, None);
+    }
+
+    /// Returns the event of the maker itself, at the stage that `stage` returns for the declaration of
+    /// `serial`.
+    fn own(&self, serial: u64, stage: impl FnOnce(thing::Change) -> Stage) -> Thing {
         let change = thing::Change {
             from: None,
             to: Some(json!({ "declaration": serial }).to_string()),
             loses: None,
         };
-        let own = Thing {
+        Thing {
             key: self.journal.maker().clone(),
             serial,
             found: None,
             outputs: BTreeMap::new(),
             whose: Whose::Ours,
             stage: stage(change),
-        };
-        self.journal.record(own, None);
+        }
+    }
+
+    /// Returns each place that is `wanted`, and each that has a thing with an event.
+    fn places(&self, wanted: &BTreeMap<String, M::Wanted>) -> BTreeSet<String> {
+        let known = self.journal.things().map(|(at, _)| at.place.clone());
+        wanted.keys().cloned().chain(known).collect()
     }
 
     /// Makes what `declared` wants in each place that is `left`, and leaves there those that failed.
@@ -277,10 +314,10 @@ impl<M: Maker, W: World> Following<'_, M, W> {
         left: &mut Option<BTreeSet<String>>,
     ) -> Result<(), String> {
         self.journal.refresh();
-        let synced = self.journal.sync(self.waits()).await;
+        let synced = self.journal.sync(M::WAITS).await;
         synced.map_err(|error| error.to_string())?;
         self.unread.clear();
-        let mut wanted = match self.maker.wanted(declared).await {
+        let wanted = match self.maker.wanted(declared).await {
             Ok(wanted) => wanted,
             Err(Error::Retry(why)) => return Err(why),
             Err(Error::Reject(why)) => {
@@ -288,13 +325,11 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                 return Ok(());
             }
         };
-        let known = self.journal.things().map(|(at, _)| at.place.clone());
-        let places = wanted.keys().cloned().chain(known).collect();
-        let places = left.take().unwrap_or(places);
+        let places = left.take().unwrap_or_else(|| self.places(&wanted));
         let mut failures = BTreeMap::new();
         for place in places {
-            let made = match wanted.remove(&place) {
-                Some(wanted) => self.place(&place, &wanted, pass, true).await,
+            let made = match wanted.get(&place) {
+                Some(wanted) => self.place(&place, Some(wanted), pass).await,
                 None => self.undeclared(&place, pass).await,
             };
             match made {
@@ -314,8 +349,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
     /// Deletes what the locket made in `place`, which the declaration no longer has, and forgets it.
     /// A place that refuses to be read is forgotten as it is.
     async fn undeclared(&mut self, place: &str, pass: &Pass) -> Result<()> {
-        let nothing = M::Wanted::default();
-        let refused = match self.place(place, &nothing, pass, false).await {
+        let refused = match self.place(place, None, pass).await {
             Err(Error::Reject(why)) => {
                 eprintln!("`{place}` is no longer declared, and cannot be read: {why}");
                 true
@@ -331,131 +365,134 @@ impl<M: Maker, W: World> Following<'_, M, W> {
         for key in gone {
             self.journal.remove(&key, None);
         }
-        self.journal.sync(self.waits()).await
+        self.journal.sync(M::WAITS).await
     }
 
-    /// Makes `wanted` in `place`, until a plan has nothing left to make but what is refused. Records
-    /// each thing found there, or where the place is not `declared`, each that is the locket's.
+    /// Returns what is to be done about each thing in `place`: first each that is as `wanted`, then each
+    /// change, in the order to make them. `wanted` is `None` for a place that the declaration no longer
+    /// has, of which nothing is returned that is not the locket's.
+    async fn planned(
+        &self,
+        place: &str,
+        wanted: Option<&M::Wanted>,
+        pass: &Pass,
+    ) -> Result<Vec<Planned<M::Step>>> {
+        let nothing = M::Wanted::default();
+        let wants = wanted.unwrap_or(&nothing);
+        let mut found = self.maker.find(place, wants).await?;
+        let mut changes = plan::<M>(wants, &mut found, |name| {
+            let newest = self.journal.newest(&self.journal.key(place, name));
+            newest.is_some_and(|newest| newest.whose == Whose::Ours)
+        });
+        if pass.refuses {
+            let refused = changes.into_iter().map(|change| change.refused(UNDEPLOYED));
+            changes = refused.collect();
+        }
+        let changed: BTreeSet<String> = changes.iter().map(|change| change.thing.clone()).collect();
+        let settled = found.iter().filter(|(name, found)| {
+            !changed.contains(*name) && (wanted.is_some() || found.whose == Whose::Ours)
+        });
+        let settled = settled.map(|(name, _)| (name.clone(), None));
+        let changes = changes.into_iter();
+        let changes = changes.map(|change| (change.thing.clone(), Some(change)));
+        let planned = settled.chain(changes).map(|(name, change)| {
+            let there = found.get(&name);
+            let shown = there.map(|found| state(&found.state)).transpose()?;
+            let (stage, steps) = match change {
+                None => (Stage::Settled, Vec::new()),
+                Some(change) => {
+                    let written = written(&change, shown.as_ref());
+                    match change.steps {
+                        Ok(steps) => (Stage::Making(written), steps),
+                        Err(why) => (Stage::Refused(written, why), Vec::new()),
+                    }
+                }
+            };
+            let thing = Thing {
+                key: self.journal.key(place, &name),
+                serial: pass.serial,
+                found: shown.as_ref().map(Value::to_string),
+                outputs: there.map(|found| found.outputs.clone()).unwrap_or_default(),
+                whose: there.map_or(Whose::Ours, |found| found.whose),
+                stage,
+            };
+            Ok(Planned { name, thing, steps })
+        });
+        planned.collect()
+    }
+
+    /// Makes `wanted` in `place`, until a plan has nothing left to make but what is refused. Records each
+    /// thing that is [planned](Following::planned), and the removal of each that is not there any more.
     ///
     /// # Errors
     ///
     /// Returns the first failure, once every other thing is made: [`Error::Retry`], or the refusal to
     /// read the place.
-    async fn place(
-        &mut self,
-        place: &str,
-        wanted: &M::Wanted,
-        pass: &Pass,
-        declared: bool,
-    ) -> Result<()> {
+    async fn place(&mut self, place: &str, wanted: Option<&M::Wanted>, pass: &Pass) -> Result<()> {
         let cause = pass.cause.as_ref();
         let mut made: Vec<(String, thing::Change)> = Vec::new();
         // Each thing whose change was refused here, after steps that may have changed what is found.
         let mut refused = BTreeSet::new();
         loop {
-            let mut found = if self.rehearses {
-                self.remembered(place)?
-            } else {
-                self.maker.find(place, wanted).await?
-            };
-            let mut changes = plan::<M>(wanted, &mut found, |name| {
-                let newest = self.journal.newest(&self.journal.key(place, name));
-                newest.is_some_and(|newest| newest.whose == Whose::Ours)
-            });
-            if pass.refuses {
-                let refused = changes.into_iter().map(|change| change.refused(UNDEPLOYED));
-                changes = refused.collect();
+            let planned = self.planned(place, wanted, pass).await?;
+            let there: BTreeSet<&Key> = planned.iter().map(|planned| &planned.thing.key).collect();
+            let gone = self.journal.at(place).map(|(_, thing)| &thing.key);
+            let gone: Vec<Key> = gone.filter(|key| !there.contains(key)).cloned().collect();
+            for key in gone {
+                self.journal.remove(&key, cause);
             }
-            self.settle(place, &found, &changes, pass, declared);
             let mut again = false;
             let mut failed = None;
-            for change in changes {
-                let key = self.journal.key(place, &change.thing);
-                let found = found.get(&change.thing);
-                let shown = found.map(|found| state(&found.state)).transpose()?;
-                let written = written(&change, shown.as_ref());
-                let thing = |stage| Thing {
-                    key: key.clone(),
-                    serial: pass.serial,
-                    found: shown.as_ref().map(Value::to_string),
-                    outputs: found.map(|found| found.outputs.clone()).unwrap_or_default(),
-                    whose: found.map_or(Whose::Ours, |found| found.whose),
+            for Planned { name, thing, steps } in planned {
+                let Stage::Making(change) = thing.stage.clone() else {
+                    self.journal.record(thing, cause);
+                    continue;
+                };
+                let at = |stage| Thing {
                     stage,
+                    ..thing.clone()
                 };
-                let newest = self.journal.newest(&key);
+                let newest = self.journal.newest(&thing.key);
                 let newest = newest.filter(|newest| newest.serial == pass.serial);
-                let before = newest.and_then(|newest| match &newest.stage {
-                    Stage::Refused(before, why)
-                        if *before == written
-                            || before.to == written.to && refused.contains(&change.thing) =>
+                let newest = newest.map(|newest| newest.stage.clone());
+                match newest {
+                    Some(Stage::Refused(before, why))
+                        if before == change
+                            || before.to == change.to && refused.contains(&name) =>
                     {
-                        Some(why.clone())
-                    }
-                    _ => None,
-                });
-                let failing = newest.is_some_and(|newest| {
-                    matches!(&newest.stage, Stage::Failing(failing, _) if *failing == written)
-                });
-                let steps = match change.steps {
-                    Err(why) => Err(why),
-                    Ok(steps) => before.map_or(Ok(steps), Err),
-                };
-                let steps = match steps {
-                    Ok(steps) => steps,
-                    Err(why) => {
-                        self.journal
-                            .record(thing(Stage::Refused(written, why)), cause);
+                        self.journal.record(at(Stage::Refused(change, why)), cause);
                         continue;
                     }
-                };
-                if self.rehearses {
-                    let to = written.to.clone();
-                    self.journal.record(thing(Stage::Making(written)), cause);
-                    match to {
-                        None => self.journal.remove(&key, None),
-                        to => self.journal.record(
-                            Thing {
-                                found: to,
-                                ..thing(Stage::Settled)
-                            },
-                            None,
-                        ),
+                    _ if made
+                        .iter()
+                        .any(|made| (&made.0, &made.1) == (&name, &change)) =>
+                    {
+                        failed.get_or_insert(format!("{name}: {UNCHANGED}"));
+                        let failing = Stage::Failing(change, UNCHANGED.to_owned());
+                        self.journal.record(at(failing), cause);
+                        continue;
                     }
-                    continue;
+                    Some(Stage::Failing(failing, _)) if failing == change => {}
+                    _ => self.journal.record(thing.clone(), cause),
                 }
-                if made
-                    .iter()
-                    .any(|(name, made)| *name == change.thing && *made == written)
-                {
-                    failed.get_or_insert(format!("{}: {UNCHANGED}", change.thing));
-                    let failing = Stage::Failing(written, UNCHANGED.to_owned());
-                    self.journal.record(thing(failing), cause);
-                    continue;
-                }
-                if !failing {
-                    let making = thing(Stage::Making(written.clone()));
-                    self.journal.record(making, cause);
-                }
-                self.journal.sync(self.waits()).await?;
+                self.journal.sync(M::WAITS).await?;
                 match self.steps(place, &steps).await {
                     Ok(()) => {
-                        made.push((change.thing, written));
+                        made.push((name, change));
                         again = true;
                     }
                     Err(Error::Retry(why)) => {
-                        failed.get_or_insert(format!("{}: {why}", change.thing));
-                        self.journal
-                            .record(thing(Stage::Failing(written, why)), None);
+                        failed.get_or_insert(format!("{name}: {why}"));
+                        self.journal.record(at(Stage::Failing(change, why)), None);
                     }
                     Err(Error::Reject(why)) => {
-                        self.journal
-                            .record(thing(Stage::Refused(written, why)), None);
-                        refused.insert(change.thing);
+                        self.journal.record(at(Stage::Refused(change, why)), None);
+                        refused.insert(name);
                         again = true;
                     }
                 }
             }
-            self.journal.sync(self.waits()).await?;
+            self.journal.sync(M::WAITS).await?;
             if let Some(why) = failed {
                 return Err(Error::Retry(why));
             }
@@ -471,70 +508,6 @@ impl<M: Maker, W: World> Following<'_, M, W> {
             self.maker.make(place, step, &Permit(())).await?;
         }
         Ok(())
-    }
-
-    /// Records each thing `found` in `place` that no change is planned for, and the removal of each
-    /// that is gone.
-    fn settle(
-        &mut self,
-        place: &str,
-        found: &Things<M::State>,
-        changes: &[Change<M::Step>],
-        pass: &Pass,
-        declared: bool,
-    ) {
-        let planned: BTreeSet<&str> = changes.iter().map(|change| change.thing.as_str()).collect();
-        let settled = |name: &str| !planned.contains(name);
-        let shown = |found: &Found<M::State>| declared || found.whose == Whose::Ours;
-        for (name, found) in found
-            .iter()
-            .filter(|(name, found)| settled(name) && shown(found))
-        {
-            let Ok(found_state) = state(&found.state) else {
-                continue;
-            };
-            let thing = Thing {
-                key: self.journal.key(place, name),
-                serial: pass.serial,
-                found: Some(found_state.to_string()),
-                outputs: found.outputs.clone(),
-                whose: found.whose,
-                stage: Stage::Settled,
-            };
-            self.journal.record(thing, pass.cause.as_ref());
-        }
-        let gone = self
-            .journal
-            .at(place)
-            .filter(|(name, _)| settled(name) && !found.get(*name).is_some_and(shown));
-        let gone: Vec<Key> = gone.map(|(_, thing)| thing.key.clone()).collect();
-        for key in gone {
-            self.journal.remove(&key, pass.cause.as_ref());
-        }
-    }
-
-    /// Returns what the log says was last found in `place`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] for a state that is not the maker's.
-    fn remembered(&self, place: &str) -> Result<Things<M::State>> {
-        let things = self.journal.at(place).filter_map(|(name, thing)| {
-            let state = thing.found.as_ref()?;
-            let state = serde_json::from_str(state).map_err(|error| {
-                Error::Reject(format!(
-                    "the log's state of `{name}` does not parse: {error}"
-                ))
-            });
-            let (outputs, whose) = (thing.outputs.clone(), thing.whose);
-            let found = state.map(|state| Found {
-                state,
-                outputs,
-                whose,
-            });
-            Some(found.map(|found| (name.to_owned(), found)))
-        });
-        things.collect()
     }
 }
 

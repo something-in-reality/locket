@@ -35,7 +35,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use locket::schema::nix::{StorePath, Systems};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use system::host::Unit;
 use system::{Error, Need};
 
@@ -108,7 +108,7 @@ pub(crate) fn counted(status: &str) -> Result<bool, Error> {
 }
 
 /// What is found of the host's boot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Boot {
     /// It is confirmed, or needs no confirmation.
@@ -120,7 +120,7 @@ pub(crate) enum Boot {
 }
 
 /// What is found of the host's systems, while no unit changes them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Host {
     /// The systems that the host runs, boots and tries.
     #[serde(flatten)]

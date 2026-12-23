@@ -11,7 +11,7 @@
 //! What is found and what is wanted are JSON, which only the maker of a thing reads. [`Thing`]'s
 //! `Display` writes one as a line of a plan.
 //!
-//! [`Look`], of `locket:maker/look`, asks a maker what it finds now for a declaration that is not
+//! [`Look`], of `locket:maker/look`, asks a maker what it would do with a declaration that is not
 //! deployed.
 
 use std::collections::BTreeMap;

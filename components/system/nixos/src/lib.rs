@@ -101,7 +101,7 @@ impl<'a> Nixos<'a> {
 }
 
 /// What is found of a thing of a NixOS host's own.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(untagged)]
 enum Own {
     /// The system.

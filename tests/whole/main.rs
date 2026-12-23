@@ -23,7 +23,6 @@
 //!
 //! - A locket with no relay issues no token.
 //! - Clients from the internet use up none of the hosts' connections.
-//! - The diff says what it could not ask of a host and takes from the log.
 //! - A copy to the builder that fails still follows the hosts.
 //! - `run` is called once, and a component reads its settings.
 //! - Conditional appends from two hosts form one history, and a conflict names the newest position.

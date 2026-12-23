@@ -18,7 +18,7 @@
 "components/edge" = ["crates/locket"]
 "components/infrastructure/*" = ["crates/locket", "crates/maker", "crates/infrastructure"]
 "components/system/*" = ["crates/locket", "crates/maker", "crates/system"]
-"bin/locket" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel", "crates/unsafe", "crates/manifest", "crates/simulation"]
+"bin/locket" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel", "crates/unsafe", "crates/manifest"]
 "bin/locketd" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel", "crates/database", "crates/unsafe"]
 "tests/whole" = ["*"]
 "tests/guests/*" = ["crates/locket"]

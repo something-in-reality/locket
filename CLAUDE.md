@@ -30,7 +30,7 @@ the reference. Read this file whole before changing anything: it is short so tha
 5. **Facts go through the database, bytes move by a call.** A build stays on the builder, and hosts copy it.
 6. **Everything that makes something works one way**: find what exists, plan with a pure function, make the plan.
    Doing it twice changes nothing the second time.
-7. **A diff is a test.** Both run the change in the simulation, on the code that runs on the hosts.
+7. **A diff is a plan.** The hosts' own code makes it, from what they find now, and makes nothing.
 8. **Native code has one door, `unsafe`.** What can do anything to a host imports it, so its world says so.
 9. **Every secret is derived by name** from one key, or sealed if somebody else issued it. A host generates none.
 10. **Delegate.** Nix builds and switches, the operating system logs people in, the hypervisor runs guests,
@@ -154,7 +154,8 @@ A build, a host's system, a sealed file on it, a machine, a DNS record, a bucket
 *maker* is an ordinary component that makes them, and `maker::run` is the loop of all of them: follow the declaration,
 `find`, `plan`, publish each change, make it, look again. What fails for now is tried again. What is refused waits for a
 newer declaration, or for the thing to be found otherwise. The maker's own event, `settled` or `refused`, is what a
-deploy follows. A maker looks for drift every fifteen minutes.
+deploy follows. A maker looks for drift every fifteen minutes. Asked about a declaration that is not deployed
+(`locket:maker/look`), it finds and plans the same way, and makes and publishes nothing.
 
 | Maker | Runs on | Makes |
 |---|---|---|
@@ -190,19 +191,17 @@ components. A host's own software reaches the internet as on any machine.
 
 ## The command
 
-`locket` is a caller of its own machine's `locketd`, as the user who types it. It evaluates the files, runs the change in
-the simulation, prints what happened there, asks, gives the builder the derivations, and hands the declaration over. The
-rest is the hosts' work, so closing the terminal stops nothing. Where the builder does not answer, the hosts have the
-declaration without it, and a later `locket deploy` gives it the derivations.
+`locket` is a caller of its own machine's `locketd`, as the user who types it. It evaluates the files, asks each maker what
+it would do, prints that, asks the person, gives the builder the derivations, and hands the declaration over. The rest is
+the hosts' work, so closing the terminal stops nothing. Where the builder does not answer, the hosts have the declaration
+without it, and a later `locket deploy` gives it the derivations.
 
 `diff`, `deploy`, `log`, `run`, `seal`, `key`, `new`. Exit codes: 0 done, 1 refused or failed, 2 usage, 75 some host does
 not run it yet, 130 interrupted, and for `run` the program's own.
 
-- The simulation starts from what the makers find now (`locket:maker/look`), and from their last events where one does not
-  answer, which the diff says. A maker in it makes nothing, and logs what it would make. No key of the locket's is in it,
-  and its id is another, so what a maker publishes of a thing says whose the thing is, and never the id.
-- Where the simulation does not run the change, `diff` fails, and `deploy` says so and still asks: a deploy may be the
-  repair.
+- `diff` prints how the declaration differs, then what each maker would do. What does not run yet, as on a new host, has
+  only the first. A maker that does not answer, or waits for something to exist, is a note. A refusal fails the diff.
+- The same files are deployed again where something was refused, or where a maker would change what it had settled.
 - Only `key`, `new` and a deploy that adds a host need the locket's key.
 
 ## The tree

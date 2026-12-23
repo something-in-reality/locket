@@ -1,9 +1,9 @@
 //! The `locket` command: a caller of the `locketd` on its own machine.
 //!
 //! [`run`] runs what a person types, [`Arguments`], on a [`Machine`], and returns how it ended. The
-//! command evaluates the locket's files with nix into a declaration, runs the change in the simulation
-//! and prints it, asks, and hands the declaration to this machine's `locketd`. The rest is the hosts'
-//! work, which it shows from their events.
+//! command evaluates the locket's files with nix into a declaration, asks the hosts' makers what they
+//! would do with it and prints that, asks, and hands the declaration to this machine's `locketd`. The
+//! rest is the hosts' work, which it shows from their events.
 //!
 //! Everything outside the process belongs to the machine: its programs, its directories, the locket's
 //! key where it has it, its `locketd`, and the [`Terminal`]. [`Machine::this`] is the one that this
@@ -22,6 +22,7 @@ use schema::kernel::Exit as Ended;
 
 mod change;
 mod deploy;
+mod diff;
 mod error;
 mod files;
 mod key;
@@ -32,15 +33,12 @@ mod login;
 mod machine;
 mod new;
 mod nix;
-mod rehearsal;
 mod release;
-mod simulated;
 mod story;
 
 pub use crate::error::{Refusal, report};
 pub use crate::machine::{Attached, Connection, Kernels, Machine, Terminal, Unset, Writer};
 pub use crate::release::Release;
-pub use crate::simulated::{Ran, Simulated};
 
 /// Run a locket: its machines, its apps and what they need
 #[derive(Debug, Parser)]
@@ -159,7 +157,7 @@ pub enum KeyAction {
 pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit> {
     let within = arguments.directory.as_deref();
     match arguments.verb {
-        Verb::Diff => deploy::diff(machine, within).await,
+        Verb::Diff => diff::diff(machine, within).await,
         Verb::Deploy { yes } => deploy::deploy(machine, within, yes).await,
         Verb::Log { host, follow } => log::log(machine, host.as_ref(), follow).await,
         Verb::Run {

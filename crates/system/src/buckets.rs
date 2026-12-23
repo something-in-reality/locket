@@ -176,7 +176,8 @@ fn files_of(name: &str, access: Option<&Access>) -> [(String, Content); 4] {
     let paths = ["url", "token", "credential.json", "environment"];
     let paths = paths.map(|file| format!("buckets/{name}/{file}"));
     let Some(Access { url, audience }) = access else {
-        return paths.map(|path| (path, Content::Awaited(name.to_owned())));
+        let why = format!("the maker of the bucket `{name}` has not said how to reach it");
+        return paths.map(|path| (path, Content::Awaited(why.clone())));
     };
     let [address, token, credential, environment] = paths;
     let exchanged = json!({
@@ -239,9 +240,9 @@ mod tests {
         host.buckets.insert("backup".to_owned(), bucket);
         let buckets = Buckets::default();
         let awaited = buckets.wanted(&declaration, &CLOUD);
-        let awaits = Ok(Content::Awaited("backup".to_owned()));
         assert_eq!(awaited.len(), 4);
-        assert!(awaited.values().all(|content| *content == awaits));
+        let awaits = |content: &_| matches!(content, Ok(Content::Awaited(_)));
+        assert!(awaited.values().all(awaits));
 
         let access = Access {
             url: "gs://acme-example-cloud-backup".to_owned(),

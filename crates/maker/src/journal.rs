@@ -211,6 +211,11 @@ impl<'w, W: World> Journal<'w, W> {
         }
     }
 
+    /// Returns whether the database did not answer when it was last asked.
+    pub(crate) fn is_away(&self) -> bool {
+        self.away
+    }
+
     /// Returns whether every recorded event is sent.
     pub(crate) fn is_sent(&self) -> bool {
         self.unsent.is_empty()

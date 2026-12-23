@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use cli::Ran;
 use futures::future::{BoxFuture, FutureExt as _};
 use identity::{EndpointId, SecretKey};
 use schema::certificate::Certificate;
@@ -27,7 +26,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 use tokio_rustls::rustls;
 
-use crate::command::Command;
+use crate::command::{Command, Ran};
 use crate::files::{App, CLOUD, Files, Host, LAPTOP, Port, RELAY, SPARE, VM, ZONE};
 use crate::nix::{self, Evaluated};
 use crate::notes::Shown;

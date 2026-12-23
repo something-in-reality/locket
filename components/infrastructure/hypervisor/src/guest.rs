@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 const LABEL: &str = "locket";
 
 /// A guest's definition, and whether it runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Guest {
     /// The limit of its memory, or `None` for the Mac's less what macOS keeps.
     pub(crate) memory: Option<ByteSize>,

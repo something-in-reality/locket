@@ -41,13 +41,13 @@ async fn answers(life: &Life, limit: Duration) -> Result<(), Broken> {
     })
 }
 
-/// The bounds are the waits as they are, rounded up. Of the first deploy's, thirty seconds are for the
+/// The bounds are the waits as they are, rounded up. Of the first deploy's, twenty seconds are for the
 /// database, whose host the deploy makes, and ten for the makers that act without it.
 #[test]
 fn a_deploy_waits_no_longer_than_it_must() {
     live(Files::new(), async |life| {
         life.watch();
-        deploys(life, Duration::from_secs(50)).await?;
+        deploys(life, Duration::from_secs(40)).await?;
         answers(life, Duration::from_secs(10)).await?;
         life.pass(Duration::from_secs(300)).await;
         life.tell("the vm's configuration changes");

@@ -166,6 +166,13 @@ pub(crate) fn drawn(seed: u64, edits: usize) -> Vec<Step> {
     steps
 }
 
+/// Draws the last edits of a day from `seed`, for a time when everything works.
+pub(crate) fn last(seed: u64) -> Vec<Step> {
+    let mut random = StdRng::seed_from_u64(seed ^ 0x6c61_7374);
+    let edits = random.random_range(1..5);
+    (0..edits).map(|_| Step::Edit(edit(&mut random))).collect()
+}
+
 /// Draws the steps of a short day from `seed`: a change is deployed while the network is cut between
 /// two hosts, one host restarts, and notes are written throughout.
 pub(crate) fn short(seed: u64) -> Vec<Step> {

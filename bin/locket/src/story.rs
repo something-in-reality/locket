@@ -1,6 +1,6 @@
 //! What the hosts do, as they tell it in events: [`Events`] reads each of locket's own topics as one
-//! sequence, and [`Story`] folds them to the lines that a person reads. `deploy`, `log` and the
-//! simulation all tell a change with these.
+//! sequence, and [`Story`] folds them to the lines that a person reads. `diff`, `deploy` and `log` all
+//! tell a change with these.
 
 use std::collections::{BTreeMap, BTreeSet};
 

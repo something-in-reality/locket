@@ -89,7 +89,7 @@ struct Zone {
 }
 
 /// What there is of a thing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 enum State {
     /// The values of the records of one name and type, and the id of each.

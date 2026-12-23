@@ -8,7 +8,7 @@ use std::rc::Rc;
 use tokio::task::LocalSet;
 
 use crate::files::{Files, LAPTOP};
-use crate::guarantees::{Broken, at_any_moment, in_the_end, once_mended, the_first_two};
+use crate::guarantees::{Broken, as_shown, at_any_moment, in_the_end, once_mended, the_first_two};
 use crate::life::{LONG, Life, telling, told};
 use crate::steps::{self, Step};
 use crate::world::Over;
@@ -77,13 +77,13 @@ fn day(seed: u64, steps: &[Step]) -> Result<(), String> {
         steps::mend(life).await;
         life.settle().await;
         once_mended(life).await?;
-        let ended = life.deploy(LAPTOP, LONG).await;
-        if !ended.as_ref().is_some_and(|ended| ended.code == 0) {
-            return Err(Broken {
-                guarantee: "a_deploy_succeeds_once_everything_works",
-                why: format!("{ended:?}"),
-            });
+        as_shown(life).await?;
+        for step in steps::last(seed) {
+            life.tell(step.to_string());
+            step.take(life).await;
         }
+        steps::mend(life).await;
+        as_shown(life).await?;
         in_the_end(life).await
     })
 }

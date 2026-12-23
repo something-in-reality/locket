@@ -64,7 +64,7 @@ pub struct Wanted {
 }
 
 /// What is found of a thing of a host, where `S` is what a platform finds of its own things.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum State<S> {
     /// The host's system, or another thing of its platform.

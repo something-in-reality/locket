@@ -16,7 +16,7 @@ use locket::filesystem::write;
 use locket::schema::Name;
 use locket::{Declared, key};
 use maker::{Change, Things};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
@@ -46,7 +46,7 @@ pub enum Content {
     Bytes(Vec<u8>),
     /// A token for this audience.
     Token(String),
-    /// What the maker of the bucket of this name has not said yet.
+    /// What is not known yet, for this reason.
     Awaited(String),
 }
 
@@ -56,20 +56,20 @@ impl fmt::Debug for Content {
         match self {
             Content::Bytes(_) => f.write_str("Bytes(..)"),
             Content::Token(audience) => f.debug_tuple("Token").field(audience).finish(),
-            Content::Awaited(bucket) => f.debug_tuple("Awaited").field(bucket).finish(),
+            Content::Awaited(why) => f.debug_tuple("Awaited").field(why).finish(),
         }
     }
 }
 
 /// What is found of a file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Placed {
     /// Whether it holds what is wanted. Of a token, and of what is awaited, any file does.
     pub current: bool,
 }
 
 /// Returns the files that `declared` has for `host`, whose component `maker` places them: those of its
-/// `buckets`, and each secret, opened.
+/// `buckets`, and each secret, opened where the kernel runs a declaration that has it.
 ///
 /// # Errors
 ///
@@ -87,8 +87,10 @@ pub(crate) async fn wanted(
     for (path, _) in sealed.filter(|(_, item)| item.0.contains_key(host)) {
         let opened = match key::open::open(path.clone()).await {
             Ok(Some(opened)) => Ok(Content::Bytes(opened)),
-            // The kernel stores a newer declaration, which has no such item.
-            Ok(None) => continue,
+            // The kernel opens what is in the declaration that it runs, and this is another one.
+            Ok(None) => Ok(Content::Awaited(
+                "the declaration that the host runs has no such secret".to_owned(),
+            )),
             Err(error) if error.is_transient() => return Err(error.into()),
             Err(error) => Err(error.to_string()),
         };
@@ -171,9 +173,8 @@ pub(crate) async fn place(path: &str, content: &Content) -> Result<()> {
             token = key::token::token(audience.clone()).await?;
             token.as_bytes()
         }
-        Content::Awaited(bucket) => {
-            let why = format!("the maker of the bucket `{bucket}` has not said how to reach it");
-            return Err(Error::from(locket::schema::Error::Retry(why)));
+        Content::Awaited(why) => {
+            return Err(Error::from(locket::schema::Error::Retry(why.clone())));
         }
     };
     let _writing = WRITING.lock().await;

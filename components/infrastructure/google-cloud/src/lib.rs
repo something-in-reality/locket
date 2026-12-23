@@ -20,7 +20,7 @@ use locket::schema::declaration::Declaration;
 use locket::schema::{Name, Report, Result};
 use locket::{Declared, setting};
 use maker::{Change, Maker, Permit, Things};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::client::Client;
 use crate::machine::{Listed, Locket, Making};
@@ -65,7 +65,7 @@ struct Wanted {
 }
 
 /// What a project has of the locket's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum State {
     /// The network of the locket's machines.

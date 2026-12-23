@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use crate::command::Ran;
 use crate::files::{ALICE, App, BOB, CLOUD, Files, LAPTOP, RELAY, SPARE, VM};
 use crate::life::{LONG, Life};
 use crate::nix::PLACED;
@@ -51,6 +52,12 @@ pub(crate) async fn once_mended(life: &Life) -> Result<(), Broken> {
     at_any_moment(life).await
 }
 
+/// Deploys the files, once nothing fails any more, and checks that the hosts do what a diff shows.
+pub(crate) async fn as_shown(life: &Life) -> Result<(), Broken> {
+    each!(life: a_deploy_makes_what_a_diff_shows);
+    Ok(())
+}
+
 /// Checks what holds once nothing fails any more and the files are deployed.
 pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
     at_any_moment(life).await?;
@@ -65,6 +72,7 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         each_machine_exists_once,
         a_login_runs_as_its_user_and_ends_with_the_programs_code,
         a_secret_is_on_its_readers_and_nowhere_else,
+        a_diff_of_what_is_deployed_shows_nothing,
         a_second_deploy_makes_nothing,
     );
     at_any_moment(life).await
@@ -234,6 +242,108 @@ async fn every_host_catches_up_by_itself(life: &Life) -> Result<(), String> {
     let caught_up = async || behind().is_none().then_some(());
     life.until(LONG, caught_up).await;
     behind().map_or(Ok(()), Err)
+}
+
+/// Runs a diff, which makes nothing and publishes nothing.
+async fn diffs(life: &Life) -> Result<Ran, String> {
+    let all = async || {
+        let mut events = life.world.events().await;
+        events.retain(|(_, event)| !event.contains("says it runs"));
+        (life.world.made(), events)
+    };
+    let before = all().await;
+    let diff = life.world.command.diff(LAPTOP).await;
+    let after = all().await;
+    holds(before == after, || {
+        format!("a diff: {before:?} became {after:?}")
+    })?;
+    holds(diff.code == 0, || format!("the diff: {diff:?}"))?;
+    Ok(diff)
+}
+
+/// Returns what a diff that printed `out` shows that the makers do.
+pub(crate) fn shown(out: &str) -> BTreeSet<String> {
+    let lines = out.lines().filter_map(|line| line.split_once(' '));
+    let changes = lines.filter(|(mark, _)| ["+", "~", "-"].contains(mark));
+    // How the declaration differs is not what a maker does.
+    let own = ["host ", "component ", "account ", "builder: ", "edge: "];
+    let made = changes.filter(|(_, said)| !own.iter().any(|own| said.starts_with(own)));
+    made.map(|(_, said)| said.to_owned()).collect()
+}
+
+/// Returns what the log says that the makers made since the newest deploy, of which a diff had `shown` some.
+/// The log says once that a change begins, so one of those that began before is made if it is over since.
+pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<String> {
+    const BEGINS: [&str; 5] = [
+        "Building ",
+        "Switching ",
+        "Creating ",
+        "Changing ",
+        "Deleting ",
+    ];
+    const ENDS: [&str; 5] = ["Built ", "Switched ", "Created ", "Changed ", "Deleted "];
+    fn says(line: &str, verbs: [&str; 5]) -> Option<String> {
+        let mut verbs = verbs.iter();
+        let (_, said) = verbs.find_map(|verb| line.split_once(verb))?;
+        // The event that it results from is not what it is.
+        Some(said.split(" (after ").next().unwrap_or(said).to_owned())
+    }
+    let log = life.world.command.log(LAPTOP).await.out;
+    let lines: Vec<&str> = log.lines().collect();
+    let newest = lines.iter().rposition(|line| line.contains(" Deploying "));
+    let (before, since) = lines.split_at(newest.unwrap_or(0));
+    let mut made: BTreeSet<String> = since.iter().filter_map(|line| says(line, BEGINS)).collect();
+    for ended in since.iter().filter_map(|line| says(line, ENDS)) {
+        let is = |begun: &String| *begun == ended || begun.starts_with(&format!("{ended}, "));
+        if !made.iter().any(is) {
+            let mut begun = before.iter().rev().filter_map(|line| says(line, BEGINS));
+            made.extend(begun.find(is).filter(|begun| shown.contains(begun)));
+        }
+    }
+    made
+}
+
+/// The makers make what a diff shows, and nothing else but what follows from it:
+///
+/// - What a new host makes of itself, which nobody is there to say.
+/// - What a host makes once it has booted the new kernel of the system that is shown: it keeps the boot,
+///   and writes its files again.
+/// - A file whose secret is sealed again, which shows as a change of the declaration.
+async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
+    // The makers end what they were at.
+    life.pass(LONG).await;
+    let follows = || life.world.seen(LAPTOP).and_then(|seen| seen.follows);
+    let before = follows();
+    let diff = diffs(life).await?;
+    let ended = life.deploy(LAPTOP, LONG).await;
+    holds(ended.as_ref().is_some_and(|ended| ended.code == 0), || {
+        format!("the deploy ends with {ended:?} after {diff:?}")
+    })?;
+    let (Some((serial, before)), Some((next, files))) = (before, follows()) else {
+        return Err("the laptop has no declaration".to_owned());
+    };
+    let shown = shown(&diff.out);
+    let mut made = match serial == next {
+        true => BTreeSet::new(),
+        false => made(life, &shown).await,
+    };
+    let sealed = diff.out.contains(&format!("~secret {PLACED}"));
+    let shows = |begin: &str| shown.iter().any(|it| it.starts_with(begin));
+    let follows = |made: &String| {
+        let its_own = files.hosts.keys().any(|host| {
+            let begins = |of: &str| made.starts_with(&format!("nixos {host}: {of}"));
+            let booted = ["boot, tried ", "system, tries ", "file "]
+                .into_iter()
+                .any(begins);
+            let boots = shows(&format!("nixos {host}: system, boots "));
+            begins("") && !before.hosts.contains_key(host) || booted && boots
+        });
+        its_own || sealed && made.contains(&format!(": file {PLACED}, "))
+    };
+    made.retain(|made| shown.contains(made) || !follows(made));
+    holds(shown == made, || {
+        format!("it shows {shown:#?}, and makes {made:#?}: {diff:?}")
+    })
 }
 
 // In the end.
@@ -425,6 +535,16 @@ async fn a_secret_is_on_its_readers_and_nowhere_else(life: &Life) -> Result<(), 
         })?;
     }
     Ok(())
+}
+
+async fn a_diff_of_what_is_deployed_shows_nothing(life: &Life) -> Result<(), String> {
+    let diff = diffs(life).await?;
+    let serial = life.world.seen(LAPTOP).and_then(|seen| seen.serial());
+    let nothing = format!(
+        "note: nothing changes since deploy {}\n",
+        serial.unwrap_or(0)
+    );
+    holds(diff.out == nothing, || format!("{diff:?}"))
 }
 
 async fn a_second_deploy_makes_nothing(life: &Life) -> Result<(), String> {

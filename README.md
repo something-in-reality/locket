@@ -36,7 +36,7 @@ that need it.
 
 | | |
 |---|---|
-| `locket diff` | What a deploy would do: your locket runs the change in a simulation, on the code your hosts run |
+| `locket diff` | What a deploy would do: each host is asked what it would change |
 | `locket deploy` | Shows that, asks, and hands it over. Your hosts do the rest |
 | `locket log [host]` | What happened, and why |
 | `locket run <host>` | A shell on a host. With a program after it, that program |
@@ -70,7 +70,7 @@ nothing can replace it. `locket.nix` shows how to add a host. A whole locket, wi
 | `crates/locket` | What a component is written against, and the WIT of every interface |
 | `crates/net`, `crates/kernel` | Connections between hosts; delivery of calls, and the sandbox |
 | `crates/database`, `crates/unsafe` | The two native components |
-| `crates/manifest`, `crates/simulation` | From files to a declaration; the locket in one process, for `diff` and the tests |
+| `crates/manifest`, `crates/simulation` | From files to a declaration; the locket in one process, for the tests |
 | `crates/maker`, `crates/system`, `crates/infrastructure` | The loop of everything that makes something, and what its kinds share |
 | `components/` | `edge`, and the makers of builds, systems, accounts and machines |
 | `tests/whole` | An owner's days with a locket, in an order drawn from a seed |

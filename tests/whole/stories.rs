@@ -1,11 +1,13 @@
 //! Whole lives of one thing, written out.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
+use crate::command::Command;
 use crate::days::live;
 use crate::files::{ALICE, App, BOB, CLOUD, Files, Host, LAPTOP, SPARE, VM};
-use crate::guarantees::{Broken, at_any_moment, in_the_end, once_mended};
+use crate::guarantees::{Broken, at_any_moment, in_the_end, made, once_mended, shown};
 use crate::life::{LONG, Life};
 use crate::ports;
 
@@ -19,26 +21,19 @@ const SOON: Duration = Duration::from_secs(2 * 60);
 /// The characters of a line of `locket log` that say when it happened.
 const TIME: usize = "Jan 01 00:00:00 ".len();
 
-/// What a deploy warns where its change did not run in the command's own simulation.
-const UNSIMULATED: &str = "the simulation did not run this change";
-
-/// Deploys the files from the laptop, which must end with `code`, and have run in the simulation.
+/// Deploys the files from the laptop, which must end with `code`.
 pub(crate) async fn deploys(life: &Life, code: u8) -> Result<(), Broken> {
     let ended = life.deploy(LAPTOP, LONG).await;
     let ended = ended.ok_or_else(|| Broken {
         guarantee: "a_deploy_ends_as_the_hosts_do",
         why: format!("it does not end in {LONG:?}"),
     })?;
-    let guarantee = if ended.code != code {
-        "a_deploy_ends_as_the_hosts_do"
-    } else if ended.out.contains(UNSIMULATED) {
-        "a_deploy_first_runs_in_the_simulation"
-    } else {
-        return Ok(());
-    };
     let (ends, out, err) = (ended.code, ended.out, ended.err);
+    if ends == code {
+        return Ok(());
+    }
     Err(Broken {
-        guarantee,
+        guarantee: "a_deploy_ends_as_the_hosts_do",
         why: format!("it ends with {ends}, not {code}, and says:\n{out}{err}"),
     })
 }
@@ -74,9 +69,7 @@ fn a_deploy_first_shows_what_it_changes() {
         life.world.edit(|files| files.host(VM).revision = 2).await;
         let ended = life.deploy(LAPTOP, LONG).await;
         let out = ended.map(|ended| ended.out).unwrap_or_default();
-        // A change that does not run in the command's own simulation is deployed all the same.
-        let warned = out.contains(UNSIMULATED);
-        match out.contains("system-vm-2") && !warned {
+        match out.contains("system-vm-2") {
             true => Ok(()),
             false => Err(Broken {
                 guarantee: "a_deploy_first_shows_what_it_changes",
@@ -112,6 +105,17 @@ fn a_guest_an_app_and_a_name_come_and_go() {
         in_the_end(life).await?;
         life.tell("all of it goes");
         life.world.edit(|files| *files = Files::new()).await;
+        let diff = life.world.command.diff(LAPTOP).await;
+        for gone in [
+            "- hypervisor laptop: machine spare, and everything on its disk",
+            "- cloudflare example.org: record mail.example.org TXT",
+            "- cloudflare example.org: record diary.example.org A",
+        ] {
+            assert!(
+                diff.out.lines().any(|line| line == gone),
+                "{gone}: {diff:?}"
+            );
+        }
         deploys(life, 0).await?;
         in_the_end(life).await?;
         life.tell("the guest comes back");
@@ -122,6 +126,31 @@ fn a_guest_an_app_and_a_name_come_and_go() {
         let new = |line: &str| line.starts_with("+ ") && line.contains("machine spare");
         assert!(diff.code == 0, "the diff: {diff:?}");
         assert!(diff.out.lines().any(new), "the guest is new: {diff:?}");
+        deploys(life, 0).await?;
+        in_the_end(life).await
+    });
+}
+
+#[test]
+fn a_machine_without_the_lockets_key_shows_a_new_host_and_does_not_deploy_it() {
+    live(Files::new(), async |life| {
+        deploys(life, 0).await?;
+        let arrives = |files: &mut Files| drop(files.hosts.insert(SPARE.to_owned(), Host::new()));
+        life.world.edit(arrives).await;
+        let command = Command {
+            key: life.world.command.files.join("no-key"),
+            ..life.world.command.clone()
+        };
+        let (diff, deployed) = (command.diff(LAPTOP).await, command.deploy(LAPTOP).await);
+        assert_eq!((diff.code, deployed.code), (0, 1), "{diff:?} {deployed:?}");
+        assert_eq!(diff.out, deployed.out, "both show the same");
+        let new = "hypervisor laptop: machine spare, ";
+        let new = shown(&diff.out)
+            .into_iter()
+            .any(|said| said.starts_with(new));
+        assert!(new, "the guest is new: {diff:?}");
+        let serial = life.world.seen(LAPTOP).and_then(|seen| seen.serial());
+        assert_eq!(serial, Some(2), "it is not deployed");
         deploys(life, 0).await?;
         in_the_end(life).await
     });
@@ -628,6 +657,22 @@ fn a_deploy_while_the_databases_host_is_down() {
         life.tell("the cloud is turned off");
         life.world.stop(CLOUD).await;
         life.world.edit(|files| files.host(VM).revision = 2).await;
+        let asked = Instant::now();
+        let diff = life.world.command.diff(LAPTOP).await;
+        assert!(
+            asked.elapsed() < Duration::from_secs(30),
+            "nobody waits longer"
+        );
+        assert_eq!(diff.code, 0, "it shows what is known: {diff:?}");
+        for said in [
+            "~ nixos vm: system, ",
+            "note: nixos on cloud cannot say yet all that it would do: ",
+            "note: cloudflare on vm cannot say yet all that it would do: ",
+            "warning: this lacks what was refused before and which hosts lag",
+        ] {
+            let says = diff.out.lines().any(|line| line.starts_with(said));
+            assert!(says, "{said}: {diff:?}");
+        }
         let ended = life.deploy(LAPTOP, Duration::from_secs(5 * 60)).await;
         assert_eq!(ended, None, "it waits for the cloud");
         let serial = |host: &str| life.world.seen(host).and_then(|seen| seen.serial());
@@ -759,18 +804,6 @@ fn nothing_outside_the_hosts_changes_until_a_deploy_has_shown_it() {
     });
 }
 
-/// Returns what `lines` say after one of `begins`, less the event that it results from.
-fn after<'a>(lines: impl Iterator<Item = &'a str>, begins: &[&str]) -> BTreeSet<&'a str> {
-    let said = lines.filter_map(|line| {
-        let mut begins = begins.iter();
-        let (_, said) = begins.find_map(|begin| line.split_once(begin))?;
-        Some(said.split(" (after ").next().unwrap_or(said))
-    });
-    said.collect()
-}
-
-/// What the makers find of the guest, the bucket and the record says that they are this locket's, whose
-/// key the simulation does not have.
 #[test]
 fn a_diff_shows_what_the_deploy_makes_and_nothing_else() {
     fn spf(text: &str) -> (String, String) {
@@ -799,20 +832,8 @@ fn a_diff_shows_what_the_deploy_makes_and_nothing_else() {
             assert_eq!(diff.code, 0, "the diff: {diff:?}");
             deploys(life, 0).await?;
             in_the_end(life).await?;
-            let mut shown = after(diff.out.lines(), &["+ ", "~ ", "- "]);
-            // How the declaration differs comes first.
-            shown.retain(|said| !said.starts_with("host ") && !said.starts_with("component "));
-            let log = life.world.command.log(LAPTOP).await.out;
-            let newest = log.lines().rev();
-            let newest = newest.take_while(|line| !line.contains(" Deploying "));
-            let begins = [
-                "Building ",
-                "Switching ",
-                "Creating ",
-                "Changing ",
-                "Deleting ",
-            ];
-            let made = after(newest, &begins);
+            let shown = shown(&diff.out);
+            let made = made(life, &shown).await;
             assert_eq!(shown, made, "what is shown is what is made: {diff:?}");
             assert_eq!(shown.len(), changes, "{shown:?}");
         }

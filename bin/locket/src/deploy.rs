@@ -1,14 +1,12 @@
-//! `locket diff` and `locket deploy`.
+//! `locket deploy`.
 //!
-//! Both plan the same way ([`Plan::read`]) and print the same [`Plan`]: how the declaration of the
-//! locket's files differs from the one that this machine runs, and what the hosts do about it in the
-//! simulation. Where the person agrees, `deploy` hands the declaration to this machine's `locketd`,
-//! which signs it as theirs and passes it on. Every host then moves to it on its own, with or without
-//! this command, which only [follows](follow) their events until each runs it, or says why not.
+//! It prints what `locket diff` does ([`Plan`]). Where the person agrees, it hands the declaration to this
+//! machine's `locketd`, which signs it as theirs and passes it on. Every host then moves to it on its own,
+//! with or without this command, which only [follows](follow) their events until each runs it, or says why
+//! not.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::io::Write;
 use std::path::Path;
 use std::pin::pin;
@@ -18,7 +16,6 @@ use anyhow::{Context as _, Result, anyhow};
 use backon::BackoffBuilder as _;
 use futures::StreamExt as _;
 use futures::stream;
-use identity::{Root, Seed};
 use kernel::Message;
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope, Signed};
@@ -28,15 +25,13 @@ use schema::thing::{self, Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::Instant;
 
-use crate::change::{Evaluated, changes};
-use crate::line::{Line, Mark, elapsed};
+use crate::diff::Plan;
+use crate::line::{Line, elapsed};
 use crate::locketd::{Locketd, WAITS};
-use crate::rehearsal::{self, Observed};
-use crate::story::{Event, Events, Says, Story, described, subject};
-use crate::{Exit, Machine, Refusal, key};
+use crate::story::{Event, Events, Says, Story};
+use crate::{Exit, Machine, Refusal};
 
-/// How long the command waits for what may not come: the database's answer before a deploy, and the
-/// builder's copy of the derivations.
+/// How long the builder's copy of the derivations is waited for before the declaration is handed over.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long the database may be silent before the person is told so.
@@ -49,23 +44,6 @@ const QUIET: Duration = Duration::from_secs(1200);
 
 /// How long a host that makes one thing is waited for while it is heard from, as for a build.
 const LONG: Duration = Duration::from_secs(3600);
-
-/// Prints what a deploy of the files that `within` finds would do.
-///
-/// # Errors
-///
-/// Returns the errors of [`Plan::read`], and the simulation's where the change does not run in it.
-pub(crate) async fn diff(machine: &Machine, within: Option<&Path>) -> Result<Exit> {
-    let plan = Plan::read(machine, within).await?;
-    write!(machine.terminal.out(), "{plan}")?;
-    let ran = plan.ran.as_ref();
-    ran.map_err(|error| anyhow!("{error:#}"))?;
-    Ok(if plan.refused() {
-        Exit::Failed
-    } else {
-        Exit::Converged
-    })
-}
 
 /// Prints what a deploy of the files that `within` finds does, asks unless `yes`, and deploys them:
 /// hands the declaration to this machine's `locketd`, and follows the hosts until each runs it.
@@ -83,8 +61,8 @@ pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) 
     let locketd = machine.locketd();
     // Whether the builder has what it builds.
     let mut given = false;
-    let envelope = if plan.moves() {
-        let declaration = plan.declaration.as_ref();
+    let envelope = if let Some(next) = &plan.next {
+        let declaration = next.as_ref();
         let declaration = declaration.map_err(|what| Refusal::Keyless(what.clone()))?;
         if !yes {
             ask(machine).await?;
@@ -98,8 +76,8 @@ pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) 
     } else {
         plan.before.envelope.clone()
     };
-    let declaration = match &plan.declaration {
-        Ok(declaration) if plan.moves() => declaration,
+    let declaration = match &plan.next {
+        Some(Ok(declaration)) => declaration,
         _ => &plan.running,
     };
     // The builder that did not answer in time has it once it does.
@@ -148,186 +126,13 @@ async fn ask(machine: &Machine) -> Result<()> {
     }
 }
 
-/// What a deploy of the files does. Its `Display` is what `diff` and `deploy` print.
-#[derive(Debug)]
-struct Plan {
-    /// The declaration that this machine runs, which the new one is made from.
-    before: Signed,
-    /// That declaration.
-    running: Declaration,
-    /// The declaration that the files make, or what of it only the locket's key makes, which is not on
-    /// this machine.
-    declaration: Result<Declaration, String>,
-    /// How the files' declaration differs from the running one.
-    changes: Vec<Line>,
-    /// What the hosts did about it in the simulation, or why the simulation did not run it.
-    ran: Result<Vec<Event>>,
-    /// Why the running declaration is deployed again where the files make no other.
-    again: Option<String>,
-    /// The hosts that do not run the running declaration yet, as far as the database says.
-    behind: Vec<Name>,
-    /// What the person ought to know: of the files, and of what the simulation could not know.
-    notes: Vec<Line>,
-}
-
-impl Plan {
-    /// Evaluates the files that `within` finds on `machine`, and runs the change from what the
-    /// machine's `locketd` and the database say is.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refusal::Locketd`] if this machine runs no `locketd` that answers,
-    /// [`Refusal::Undeclared`] if that has no declaration, the errors of [`Evaluated::read`], and
-    /// [`Refusal::Manifest`] if the files make no declaration.
-    async fn read(machine: &Machine, within: Option<&Path>) -> Result<Plan> {
-        let evaluated = Evaluated::read(machine, within).await?;
-        let locketd = machine.locketd();
-        let mut declared = locketd.declared(None).await.map_err(Refusal::Locketd)?;
-        let newer = declared.split_off(declared.len().min(1));
-        if let Some(newer) = newer.first() {
-            let by = by(&newer.envelope);
-            return Err(anyhow!(
-                "{by} deployed with a newer version of locket than this one"
-            ));
-        }
-        let before = declared.pop().ok_or(Refusal::Undeclared)?;
-        let running = before
-            .read()
-            .context("failed to read the running declaration")?;
-        let stand = rehearsal::stand();
-        let root = key::held(machine)?;
-        let made = |root: Option<&Seed<Root>>| evaluated.declare(root, Some(&running));
-        let (made, keyless) = match made(root.as_ref()) {
-            // What only the key makes has a stand-in, so that the change can be shown without it.
-            Err(manifest::Error::Keyless(what)) => (made(Some(&stand)), Some(what)),
-            made => (made, None),
-        };
-        let (declaration, notes) = made.map_err(Refusal::Manifest)?;
-        let changes = changes(&running, &declaration);
-        let notes = notes.iter().map(|note| Line::warning(note.to_string()));
-        let mut notes: Vec<Line> = notes.collect();
-        let observed = Observed::read(&locketd, &running, &declaration, PATIENCE).await;
-        notes.extend(observed.notes.iter().cloned());
-        let again = match changes.is_empty() {
-            true if running.undeployed() => Some("nobody has deployed these files yet".to_owned()),
-            true => observed.again(&running).map(|why| {
-                let serial = running.serial;
-                format!("the files are those of deploy {serial}, but {why}")
-            }),
-            false => None,
-        };
-        let behind = observed.behind(&before.envelope, &running);
-        let ran = if changes.is_empty() && again.is_none() {
-            Ok(Vec::new())
-        } else {
-            let ran = rehearsal::run(machine, evaluated, &running, &declaration, observed).await;
-            ran.map(|(events, more)| {
-                notes.extend(more);
-                events
-            })
-        };
-        Ok(Plan {
-            before,
-            running,
-            declaration: match keyless {
-                Some(what) => Err(what),
-                None => Ok(declaration),
-            },
-            changes,
-            ran,
-            again,
-            behind,
-            notes,
-        })
-    }
-
-    /// Returns whether the deploy signs a declaration: the files make another than the running one, or
-    /// that is deployed again.
-    fn moves(&self) -> bool {
-        !self.changes.is_empty() || self.again.is_some()
-    }
-
-    /// Returns the newest event of each thing that a maker changes or refuses to in the simulation, in
-    /// the order of their names, which is the same at each run.
-    fn made(&self) -> BTreeMap<&thing::Key, &Stage> {
-        let events = self.ran.iter().flatten();
-        let made = events.filter_map(|event| match &event.says {
-            Says::Makes(Thing { key, stage, .. }) => {
-                let made = key.thing.is_some() && stage.change().is_some();
-                made.then_some((key, stage))
-            }
-            _ => None,
-        });
-        made.collect()
-    }
-
-    /// Returns whether a maker refuses a change in the simulation.
-    fn refused(&self) -> bool {
-        let made = self.made();
-        made.values()
-            .any(|stage| matches!(stage, Stage::Refused(..)))
-    }
-}
-
-impl fmt::Display for Plan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for line in &self.changes {
-            writeln!(f, "{line}")?;
-        }
-        for (key, stage) in self.made() {
-            writeln!(f, "{}", planned(key, stage))?;
-        }
-        if let Err(error) = &self.ran {
-            let text = format!("the simulation did not run this change: {error:#}");
-            writeln!(f, "{}", Line::warning(text))?;
-        }
-        for note in &self.notes {
-            writeln!(f, "{note}")?;
-        }
-        let serial = self.running.serial;
-        match &self.again {
-            Some(why) => writeln!(f, "{}", Line::note(why.clone())),
-            None if self.changes.is_empty() => {
-                let mut text = format!("nothing changes since deploy {serial}");
-                if !self.behind.is_empty() {
-                    text = format!("{text}, which {} does not run yet", self.behind.join(", "));
-                }
-                writeln!(f, "{}", Line::note(text))
-            }
-            None => Ok(()),
-        }
-    }
-}
-
-/// Returns the line that shows what a maker does about the thing `key` at `stage`.
-fn planned(key: &thing::Key, stage: &Stage) -> Line {
-    match stage {
-        Stage::Failing(_, why) | Stage::Refused(_, why) => {
-            Line::error(format!("{}: {why}", subject(key)))
-        }
-        Stage::Settled => Line::change(Mark::Change, subject(key)),
-        Stage::Making(change) => {
-            let mark = match (&change.from, &change.to) {
-                (None, _) => Mark::New,
-                (Some(_), None) => Mark::Remove,
-                (Some(_), Some(_)) => Mark::Change,
-            };
-            Line::change(mark, described(key, change))
-        }
-    }
-}
-
 /// Hands `declaration`, made from the one of the envelope `before`, to `locketd`, which signs it as
 /// the user's and runs it. Returns its envelope, not signed.
 ///
 /// # Errors
 ///
 /// Returns why `locketd` refuses it.
-pub(crate) async fn hand(
-    locketd: &Locketd,
-    before: &Envelope,
-    declaration: &Declaration,
-) -> Result<Envelope> {
+async fn hand(locketd: &Locketd, before: &Envelope, declaration: &Declaration) -> Result<Envelope> {
     let Signed { envelope, body } = Signed::draft(declaration, Some(before));
     let request = Deploy {
         envelope: envelope.clone(),
@@ -393,7 +198,7 @@ fn passes(error: &anyhow::Error) -> bool {
 /// # Errors
 ///
 /// Returns the database's error if it refuses to be read, and that of `out`.
-pub(crate) async fn follow(
+async fn follow(
     locketd: &Locketd,
     envelope: &Envelope,
     declaration: &Declaration,
@@ -463,7 +268,7 @@ pub(crate) async fn follow(
 }
 
 /// Returns who deployed the declaration of `envelope`.
-fn by(envelope: &Envelope) -> String {
+pub(crate) fn by(envelope: &Envelope) -> String {
     let signer = envelope.signer.as_ref();
     signer.map_or("the locket's key".to_owned(), ToString::to_string)
 }

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 use identity::{Root, Seed};
@@ -17,16 +17,14 @@ use crate::{Machine, Refusal, files};
 /// The locket's files, and what nix evaluates them to.
 #[derive(Debug)]
 pub(crate) struct Evaluated {
-    /// The locket's directory.
-    pub(crate) directory: PathBuf,
-    /// Its files.
+    /// The files.
     pub(crate) files: Files,
     /// The locket and each of its hosts, as nix printed them.
-    pub(crate) printed: Printed,
+    printed: Printed,
     /// Each app, as its flake evaluates.
-    pub(crate) apps: BTreeMap<Name, Flake>,
+    apps: BTreeMap<Name, Flake>,
     /// Each component of this build's release.
-    pub(crate) release: BTreeMap<Name, Definition>,
+    release: BTreeMap<Name, Definition>,
 }
 
 impl Evaluated {
@@ -45,7 +43,6 @@ impl Evaluated {
         let apps = apps.collect::<Result<_, _>>().map_err(Refusal::Nix)?;
         Ok(Evaluated {
             files: files::read(&directory, printed.locket.clone())?,
-            directory,
             printed,
             apps,
             release: machine.release.clone()?.definitions()?,
