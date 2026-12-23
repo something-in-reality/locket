@@ -81,6 +81,23 @@ fn a_deploy_first_shows_what_it_changes() {
 }
 
 #[test]
+fn a_host_switches_more_often_in_one_boot_than_its_menu_has_entries() {
+    live(Files::new(), async |life| {
+        deploys(life, 0).await?;
+        // The vm restarts for the first, which boots another Linux, and for none after it.
+        for revision in [4, 5, 6, 7, 5, 6, 7] {
+            let change = |files: &mut Files| files.host(VM).revision = revision;
+            life.world.edit(change).await;
+            deploys(life, 0).await?;
+        }
+        life.tell("the vm restarts, into the last of them");
+        life.world.stop(VM).await;
+        life.world.start(VM).await;
+        in_the_end(life).await
+    });
+}
+
+#[test]
 fn a_guest_an_app_and_a_name_come_and_go() {
     live(Files::new(), async |life| {
         deploys(life, 0).await?;

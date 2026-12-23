@@ -2,9 +2,8 @@
 # systemd service `locket`, started at boot and restarted whenever it exits. Importing the module
 # changes nothing until `services.locket.enable` is set; host.nix is the profile of the disk and
 # boot a host of a locket has. It runs as root: the `nixos` component switches the host's system
-# through `proc` with nix, systemctl and systemd-bless-boot from the service's PATH. Each file it
-# creates is root's alone; its state directory holds the kernel's declaration and store and each
-# component's state.
+# through `proc` with nix and systemctl from the service's PATH. Each file it creates is root's
+# alone; its state directory holds the kernel's declaration and store and each component's state.
 #
 # Its credential is systemd's credential `locket`, which the unit loads (`LoadCredential=`) from
 # `services.locket.credential`, by default /loader/credentials/locket.cred on the ESP, where
@@ -49,13 +48,6 @@ let
   # confirmation.
   confirmTimeout = (lib.importTOML ../../system/nixos/component.toml).settings."confirm-timeout";
 
-  # systemd-bless-boot, which systemd keeps below lib/systemd, as a program of a PATH.
-  bless = pkgs.linkFarm "systemd-bless-boot" [
-    {
-      name = "bin/systemd-bless-boot";
-      path = "${config.systemd.package}/lib/systemd/systemd-bless-boot";
-    }
-  ];
 in
 {
   imports = [
@@ -82,10 +74,7 @@ in
           unitConfig.RequiresMountsFor = [ cfg.credential ];
           # A switch that changes the unit restarts it in place.
           stopIfChanged = false;
-          path = [
-            config.nix.package
-            bless
-          ];
+          path = [ config.nix.package ];
           startLimitIntervalSec = 0;
           serviceConfig = {
             # The kernel tells systemd once it serves, so a start within an activation succeeds only
@@ -177,11 +166,10 @@ in
           RemainAfterExit = true;
           TimeoutStartSec = confirmTimeout;
         };
-        path = [ bless ];
         # systemd calls a boot that used its entry's last try `dirty`. A host each of whose entries has
         # been tried has none to go back to, so it keeps the boot.
         script = ''
-          case "$(systemd-bless-boot status)" in
+          case "$(${config.systemd.package}/lib/systemd/systemd-bless-boot status)" in
             indeterminate | dirty) ;;
             *) exit 0 ;;
           esac

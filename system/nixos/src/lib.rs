@@ -379,9 +379,8 @@ async fn settled() -> Result<Host> {
 
 /// Returns what is found of the host's boot, which runs one of `systems`.
 async fn boot(systems: &Systems) -> Result<Boot> {
-    let assessment = Process::output(command::assessment()).await?;
-    let counted = switch::counted(&String::from_utf8_lossy(&assessment))?;
-    if !counted || locket::filesystem::read(RUN, CONFIRMED).await?.is_some() {
+    let job = Process::output(command::checking()).await?;
+    if job.trim_ascii().is_empty() || locket::filesystem::read(RUN, CONFIRMED).await?.is_some() {
         return Ok(Boot::Confirmed);
     }
     let kept = locket::filesystem::read(STATE, KEPT).await?;

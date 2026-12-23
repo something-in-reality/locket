@@ -21,9 +21,9 @@
 //! system is given up, which refuses the system until a newer declaration.
 //!
 //! A counted boot is confirmed as a thing of its own, whichever system the host booted: once another
-//! host has answered, the file [`CONFIRMED`] is written in [`RUN`]. `locket-boot-check.service` alone
-//! decides whether the boot is kept. It waits for the file before `boot-complete.target`, after which
-//! systemd marks the boot as good. If the file does not come, the check fails, the host reboots, and
+//! host has answered, the file [`CONFIRMED`] is written in [`RUN`]. [`CHECK`] alone decides whether the
+//! boot is kept, and a boot awaits its confirmation for as long as the check runs. It waits for the file
+//! before `boot-complete.target`, after which systemd marks the boot as good. If the file does not come, the check fails, the host reboots, and
 //! systemd-boot falls back to the previous entry.
 //!
 //! The entry of a system that was switched to in place is counted too, and is first booted whenever the
@@ -54,11 +54,14 @@ pub(crate) const REVERT: &str = "locket-rollback.service";
 /// The service that activates the system under the rollback.
 pub(crate) const ACTIVATION: &str = "locket-switch.service";
 
+/// The service that waits for the current boot's confirmation where the boot is counted, and
+/// reboots the host if none comes.
+pub(crate) const CHECK: &str = "locket-boot-check.service";
+
 /// The directory of the kernel's files for the current boot, which the host's module creates.
 pub(crate) const RUN: &str = "/run/locket";
 
-/// The file in [`RUN`] whose existence confirms the current boot; `locket-boot-check.service`
-/// waits for it.
+/// The file in [`RUN`] whose existence confirms the current boot, which [`CHECK`] waits for.
 pub(crate) const CONFIRMED: &str = "confirmed";
 
 /// The file in [`RUN`] whose existence says that the host began its trial in this boot.
@@ -71,7 +74,7 @@ pub(crate) const STATE: &str = "/state";
 pub(crate) const KEPT: &str = "kept";
 
 /// The setting that contains the [`ConfirmTimeout`], in seconds. The host's module uses it as the
-/// maximum time `locket-boot-check.service` waits for a counted boot to be confirmed.
+/// maximum time that [`CHECK`] waits for a counted boot to be confirmed.
 pub(crate) const CONFIRM_TIMEOUT: &str = "confirm-timeout";
 
 /// How long a switch, in place or by reboot, waits for another host to answer before it reverts.
@@ -86,24 +89,6 @@ impl FromStr for ConfirmTimeout {
         s.trim()
             .parse()
             .map(|seconds| ConfirmTimeout(Duration::from_secs(seconds)))
-    }
-}
-
-/// Returns whether `status`, the output of `systemd-bless-boot status`, says that the host's boot is
-/// counted, and marked neither good nor bad yet. systemd calls such a boot `dirty` where its entry has no
-/// try left, as in each boot of an entry that is counted for one.
-///
-/// # Errors
-///
-/// Returns [`Error::Invalid`] for a status that systemd does not have.
-pub(crate) fn counted(status: &str) -> Result<bool, Error> {
-    match status.trim() {
-        "indeterminate" | "dirty" => Ok(true),
-        "clean" | "good" | "bad" => Ok(false),
-        other => Err(Error::Invalid {
-            what: "boot assessment",
-            value: other.to_owned(),
-        }),
     }
 }
 
@@ -417,17 +402,5 @@ mod tests {
             (REVERT.to_owned(), Unit::Inactive),
         ];
         assert_eq!(units(shown), expected.into());
-    }
-
-    #[test]
-    fn only_a_counted_boot_that_is_not_marked_awaits_confirmation() {
-        let counted = |status| counted(status).ok();
-        for status in ["indeterminate\n", "dirty\n"] {
-            assert_eq!(counted(status), Some(true), "{status}");
-        }
-        for status in ["clean", "good", "bad"] {
-            assert_eq!(counted(status), Some(false), "{status}");
-        }
-        assert_eq!(counted("unknown"), None);
     }
 }

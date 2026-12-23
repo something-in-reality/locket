@@ -1,6 +1,5 @@
 //! The commands that a NixOS host's switch runs in addition to those of [`host`]:
-//! systemd commands, the assessment of the host's current boot, and the readlink of each system's
-//! [`layout`](crate::layout).
+//! systemd commands, and the readlink of each system's [`layout`](crate::layout).
 //!
 //! A system is activated by its own `switch-to-configuration`, in a transient unit started by
 //! `systemd-run` as `nixos-rebuild` does, so an activation survives the kernel it restarts. The
@@ -15,17 +14,13 @@ use locket::Command;
 use locket::schema::nix::StorePath;
 
 use crate::layout::{BOOTSPEC, FSTAB};
-use crate::switch::{ACTIVATION, ConfirmTimeout, REVERT, ROLLBACK, SWITCH, TIMER};
+use crate::switch::{ACTIVATION, CHECK, ConfirmTimeout, REVERT, ROLLBACK, SWITCH, TIMER};
 
 /// The systemd control program.
 pub(crate) const SYSTEMCTL: &str = "systemctl";
 
 /// The program that starts a transient unit.
 pub(crate) const SYSTEMD_RUN: &str = "systemd-run";
-
-/// The program that prints the assessment of the host's current boot. The kernel's unit finds it
-/// on its `PATH`.
-pub(crate) const SYSTEMD_BLESS_BOOT: &str = "systemd-bless-boot";
 
 /// The transient unit that installs a system's boot entry.
 pub(crate) const BOOT: &str = "locket-boot";
@@ -63,9 +58,10 @@ pub(crate) fn show() -> Command {
     Command::new(SYSTEMCTL, ["show", property, TIMER, REVERT, ACTIVATION])
 }
 
-/// Returns the command that prints the assessment of the host's current boot.
-pub(crate) fn assessment() -> Command {
-    Command::new(SYSTEMD_BLESS_BOOT, ["status"])
+/// Returns the command that prints the number of [`CHECK`]'s job, or nothing where it has none.
+/// systemd queues the job with the boot, and it ends with the check.
+pub(crate) fn checking() -> Command {
+    Command::new(SYSTEMCTL, ["show", "--property=Job", "--value", CHECK])
 }
 
 /// Returns the name of the file in [`LOGS`] to which the transient unit `unit` writes its

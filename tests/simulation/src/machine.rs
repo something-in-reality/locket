@@ -2,14 +2,16 @@
 //!
 //! The machine runs a system, and its profile names the system it boots. It runs the programs a
 //! switch invokes: `readlink` on the system's links, `nix-env` on the profile, systemd's
-//! `systemd-run`, `systemctl` and `systemd-bless-boot` on NixOS, and `launchctl` on the
+//! `systemd-run` and `systemctl` on NixOS, and `launchctl` on the
 //! activation job on a Mac. systemd's units are modelled under the names the switch uses; the
 //! rollback timer elapses on tokio's clock. A boot empties `/run`, and on NixOS each path the host's
 //! profile does not persist.
 //!
 //! A NixOS machine boots as systemd-boot does: the newest entry that has a try left or is marked
 //! good. The entry of a system is counted for one boot, and marked good once the file that confirms the
-//! boot exists. If the file does not exist after `CHECK`, the machine boots again.
+//! boot exists. If the file does not exist after `CHECK`, the machine boots again. The menu has an
+//! entry for each of the newest generations of the profile, `ENTRIES` of them, whichever of them
+//! the machine booted.
 //!
 //! Each change is recorded as an [`Op`]. An
 //! invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
@@ -17,6 +19,7 @@
 //! whose name is loaded, as systemd does: the rollback's timer while it is armed, and the
 //! activation while it runs, or after it failed until its failure is reset.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -57,6 +60,10 @@ const ACTIVATION: &str = "locket-switch.service";
 /// How long the host's check of a counted boot waits for its confirmation: `confirm-timeout`'s default.
 const CHECK: Duration = Duration::from_secs(600);
 
+/// The number of generations that the boot menu has an entry of: `nixosModules.host`'s
+/// `configurationLimit`.
+const ENTRIES: usize = 4;
+
 /// The file whose existence confirms the current boot, relative to the host's root.
 const CONFIRMED: &str = "run/locket/confirmed";
 
@@ -83,6 +90,9 @@ const PERSISTED: [&str; 10] = [
 
 /// The transient unit that installs a system's boot entry.
 const BOOT: &str = "locket-boot";
+
+/// The service that waits for the confirmation of a counted boot.
+const CHECKING: &str = "locket-boot-check.service";
 
 /// The units that `systemctl` is invoked on.
 const UNITS: [&str; 3] = [TIMER, REVERT, ACTIVATION];
@@ -222,10 +232,11 @@ struct Inner {
     failing: bool,
     /// The rollback timer, while it is armed.
     timer: Option<AbortOnDropHandle<()>>,
-    /// The boot entries, the newest last, each the system it boots and its mark.
-    entries: Vec<(StorePath, Mark)>,
-    /// The entry of the current boot if it is counted, that is, was not marked good when it booted.
-    counted: Option<usize>,
+    /// The boot entries, by generation, each the system it boots and its mark.
+    entries: BTreeMap<u32, (StorePath, Mark)>,
+    /// The generation of the current boot's entry if that is counted, that is, was not marked good
+    /// when it booted.
+    counted: Option<u32>,
     /// The check of the current boot, until it is confirmed.
     check: Option<AbortOnDropHandle<()>>,
     /// nix-darwin's activation job, and its run while there is one.
@@ -289,7 +300,7 @@ impl Machine {
         };
         let inner = Inner {
             state,
-            entries: vec![(system.clone(), Mark::Good)],
+            entries: [(1, (system.clone(), Mark::Good))].into(),
             activation: Activation::Inactive,
             activating: system,
             log: None,
@@ -332,12 +343,12 @@ impl Machine {
     #[must_use]
     pub fn settled(&self) -> bool {
         let inner = self.inner.lock();
-        let mut entries = inner.entries.iter().enumerate().rev();
+        let mut entries = inner.entries.iter().rev();
         let runs = entries.find(|(_, (system, _))| *system == inner.state.current);
         !inner.nixos
             || runs.is_some_and(|(entry, (_, mark))| {
                 let confirmed = || inner.root.join(CONFIRMED).exists();
-                *mark == Mark::Good || inner.counted == Some(entry) && confirmed()
+                *mark == Mark::Good || inner.counted == Some(*entry) && confirmed()
             })
     }
 
@@ -560,14 +571,9 @@ impl Machine {
                 inner.ops.push(Op::Rebooted);
                 Output::ok(String::new())
             }
-            ("systemd-bless-boot", ["status"]) => {
-                let confirmed = root.join(CONFIRMED).exists();
-                let assessment = match (inner.counted, confirmed) {
-                    (None, _) => "clean",
-                    (Some(_), false) => "dirty",
-                    (Some(_), true) => "good",
-                };
-                Output::ok(format!("{assessment}\n"))
+            ("systemctl", ["show", "--property=Job", "--value", CHECKING]) => {
+                let runs = inner.counted.is_some() && !root.join(CONFIRMED).exists();
+                Output::ok(if runs { "1\n" } else { "\n" })
             }
             ("systemd-run", _) => self.transient(&mut inner, words)?,
             ("journalctl", words) => journal(&inner.journal, words),
@@ -679,12 +685,15 @@ impl Machine {
             }
             (BOOT, None) => {
                 // The entry of a generation keeps its mark.
-                if inner
-                    .entries
-                    .last()
-                    .is_none_or(|(newest, _)| *newest != system)
-                {
-                    inner.entries.push((system.clone(), Mark::Untried));
+                let newest = inner.entries.last_key_value();
+                let (newest, (boots, _)) = newest.expect("a machine has an entry");
+                if *boots != system {
+                    let generation = newest + 1;
+                    let entry = (system.clone(), Mark::Untried);
+                    inner.entries.insert(generation, entry);
+                }
+                while inner.entries.len() > ENTRIES {
+                    inner.entries.pop_first();
                 }
                 inner.ops.push(Op::Installed(system));
             }
@@ -806,15 +815,19 @@ async fn activate(machine: Weak<Mutex<Inner>>) {
     inner.job = Job::Ended(Some(status));
 }
 
-/// Returns the entry of `entries` that systemd-boot picks, and uses its try: the newest that has a try
-/// left or is marked good, or the newest of all where there is none.
-fn picked(entries: &mut [(StorePath, Mark)]) -> usize {
-    let bootable = entries.iter().rposition(|(_, mark)| *mark != Mark::Tried);
-    let picked = bootable.unwrap_or(entries.len() - 1);
-    if entries[picked].1 == Mark::Untried {
-        entries[picked].1 = Mark::Tried;
+/// Returns the generation of the entry of `entries` that systemd-boot picks, with what it boots and its
+/// mark, and uses its try: the newest that has a try left or is marked good, or the newest of all where
+/// there is none.
+fn picked(entries: &mut BTreeMap<u32, (StorePath, Mark)>) -> (u32, StorePath, Mark) {
+    let mut newest = entries.iter().rev();
+    let bootable = newest.find(|(_, (_, mark))| *mark != Mark::Tried);
+    let picked = bootable.or(entries.last_key_value());
+    let generation = *picked.expect("a machine has an entry").0;
+    let (system, mark) = entries.get_mut(&generation).expect("it is picked");
+    if *mark == Mark::Untried {
+        *mark = Mark::Tried;
     }
-    picked
+    (generation, system.clone(), *mark)
 }
 
 /// Starts a boot of `inner`, with no transient units and no file that confirms it. The entry of the
@@ -827,16 +840,18 @@ fn booted(inner: &mut Inner) -> io::Result<()> {
     if inner.nixos {
         if let Some(before) = inner.counted.take()
             && inner.root.join(CONFIRMED).exists()
+            && let Some((_, mark)) = inner.entries.get_mut(&before)
         {
-            inner.entries[before].1 = Mark::Good;
+            *mark = Mark::Good;
         }
-        let untried = matches!(inner.entries.last(), Some((_, Mark::Untried)));
+        let newest = inner.entries.last_key_value();
+        let untried = matches!(newest, Some((_, (_, Mark::Untried))));
         let mut entry = picked(&mut inner.entries);
         if inner.failing_boots && untried {
             entry = picked(&mut inner.entries);
         }
-        let (system, mark) = inner.entries[entry].clone();
-        inner.counted = (mark != Mark::Good).then_some(entry);
+        let (generation, system, mark) = entry;
+        inner.counted = (mark != Mark::Good).then_some(generation);
         inner.state.current = system;
     } else {
         inner.state.current = inner.state.profile.clone();
