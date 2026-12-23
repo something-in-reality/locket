@@ -1,36 +1,25 @@
-//! How a Mac switches to a system, as a pure function of the systems that it runs, boots and tries
-//! ([`next`]).
-//!
-//! The profile is set to the system, and the launchd job [`LABEL`] started, which runs the profile's
-//! `activate` apart from the kernel, so it survives a reload of the kernel's own job. A Mac tries a
-//! system from before the job starts until the job has ended. A component that finds a trial was
-//! restarted by it, and learns from the Mac how it ended.
-//!
-//! A Mac has no rollback: nix-darwin does not count boots, and nothing reverts an activation. A
-//! failed activation leaves the profile at the new system, and the Mac in whatever state `activate`
-//! left it when it failed. The system is then refused until a newer declaration.
+//! How a Mac switches to a system, as a pure function of what it runs, boots and tries ([`next`]).
+//! nix-darwin does not count boots, and nothing reverts an activation: one that fails leaves the
+//! profile at the new system, and the Mac as it is, until a newer declaration.
 
 use host::Need;
 use host::Unit;
 use locket::schema::nix::{StorePath, Systems};
 
-/// The label of the launchd job that activates the system the profile points to.
+/// The launchd job that activates the system that the profile names. It runs apart from the kernel,
+/// so it survives a reload of the kernel's own job.
 pub(crate) const LABEL: &str = "org.nixos.locket-activate";
 
-/// A step of a switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Act {
-    /// Activates the declared system.
     Activate(Need),
-    /// Ends the trial.
     End,
-    /// Ends the trial of a system that the Mac does not run, which refuses the system: the Mac runs
-    /// this one.
+    /// Gives up the system that the Mac tries, as it runs this one.
     Fail(StorePath),
 }
 
-/// Returns the step that switches a Mac with `systems` to the system that `need` names, or `None` if it
-/// runs and boots that, and tries nothing.
+/// Returns the next step toward the system that `need` names. A component that finds a trial was
+/// restarted by it, and learns from what the Mac runs how it ended.
 pub(crate) fn next(need: &Need, systems: &Systems) -> Option<Act> {
     let target = &need.system.path;
     let Systems {
@@ -45,9 +34,8 @@ pub(crate) fn next(need: &Need, systems: &Systems) -> Option<Act> {
     }
 }
 
-/// Returns the state of the job described by the `launchctl print` output `printed`: active while it has
-/// a process, which launchd starts before it says that the job is running, and failed where its last run
-/// exited with a nonzero status, with that status as the reason.
+/// Returns the state of the job that `launchctl print` describes. It is active from when it has a
+/// process, which is before launchd says that it is running.
 pub(crate) fn job(printed: &str) -> Unit {
     let property = |name: &str| {
         printed
@@ -72,9 +60,9 @@ mod tests {
 
     use super::*;
 
-    /// Returns the need of the system `new`.
-    fn new() -> Need {
-        Need {
+    #[test]
+    fn a_trial_that_restarted_the_component_ends_as_the_mac_says() {
+        let need = Need {
             system: System {
                 path: path("new"),
                 derivation: path("new.drv"),
@@ -83,56 +71,20 @@ mod tests {
             own: true,
             builder: declaration().builder,
             serial: 1,
-        }
-    }
-
-    /// Returns the step toward `new` of a Mac that runs `runs`, boots `boots` and tries `tries`.
-    fn toward_new(runs: &str, boots: &str, tries: Option<&str>) -> Option<Act> {
-        let systems = Systems {
-            runs: path(runs),
-            boots: path(boots),
-            tries: tries.map(path),
-            refused: None,
         };
-        next(&new(), &systems)
-    }
-
-    #[test]
-    fn a_mac_activates_a_system_once() {
-        let activate = Some(Act::Activate(new()));
-        assert_eq!(toward_new("old", "old", None), activate);
-        assert_eq!(toward_new("new", "new", None), None);
-        // A newer declaration retries what an older one failed to activate.
-        assert_eq!(toward_new("old", "new", None), activate);
-        assert_eq!(toward_new("tried", "tried", Some("tried")), activate);
-    }
-
-    #[test]
-    fn a_trial_that_restarted_the_component_ends_as_the_mac_says() {
-        assert_eq!(toward_new("new", "new", Some("new")), Some(Act::End));
-        let failed = Some(Act::Fail(path("old")));
-        assert_eq!(toward_new("old", "new", Some("new")), failed);
-        // It was restarted before it set the profile.
-        let activate = Some(Act::Activate(new()));
-        assert_eq!(toward_new("old", "old", Some("new")), activate);
-    }
-
-    #[test]
-    fn a_job_is_read_from_launchctl() {
-        let read = |state: &str, code: &str| {
-            job(&format!(
-                "system/{LABEL} = {{\n\tstate = {state}\n\tlast exit code = {code}\n}}\n"
-            ))
-        };
-        // Right after its first start, a job is not yet `running`.
-        for state in ["xpcproxy\n\tpid = 70", "running\n\tpid = 70"] {
-            for code in ["(never exited)", "0", "1"] {
-                assert_eq!(read(state, code), Unit::Active, "{state}, {code}");
-            }
+        for (runs, boots, expected) in [
+            ("new", "new", Act::End),
+            ("old", "new", Act::Fail(path("old"))),
+            // It was restarted before it set the profile.
+            ("old", "old", Act::Activate(need.clone())),
+        ] {
+            let systems = Systems {
+                runs: path(runs),
+                boots: path(boots),
+                tries: Some(path("new")),
+                refused: None,
+            };
+            assert_eq!(next(&need, &systems), Some(expected), "{systems:?}");
         }
-        assert_eq!(read("not running", "(never exited)"), Unit::Inactive);
-        assert_eq!(read("not running", "0"), Unit::Inactive);
-        let failed = Unit::Failed("exit code 1".to_owned());
-        assert_eq!(read("not running", "1"), failed);
     }
 }

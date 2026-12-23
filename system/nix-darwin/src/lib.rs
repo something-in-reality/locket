@@ -1,10 +1,6 @@
-//! `nix-darwin`: switches a Mac to the system that the declaration configures, as `darwin-rebuild
-//! switch` does, with no rollback, and places the Mac's files, a guest's credential among them, and
-//! its apps.
-//!
-//! It is a [`Controller`] with one place, its own host, and the things that it shares with `nixos`
-//! ([`host`]). It plans how the Mac switches from what the Mac runs (`switch`). Beside the
-//! controller, it keeps the Mac's tokens fresh ([`refreshing`]).
+//! `nix-darwin`: switches a Mac to its declared system, as `darwin-rebuild switch` does, and places
+//! its files, a guest's credential among them, and its apps. Beside that it keeps the Mac's tokens
+//! fresh.
 
 mod switch;
 
@@ -28,17 +24,12 @@ use locket::{Command, Declared, Process, setting, sleep};
 
 use crate::switch::{Act, LABEL};
 
-/// The launchd control program.
 const LAUNCHCTL: &str = "launchctl";
 
-/// The file in [`LOGS`](host::log::LOGS) to which the activation's job writes its standard
-/// output and error.
 const ACTIVATION: &str = "activate.log";
 
-/// The wait between two looks at the job while it is changing the Mac.
 const POLL: Duration = Duration::from_secs(5);
 
-/// The component: it exports `wasi:cli/run`.
 struct Component;
 
 impl run::Guest for Component {
@@ -55,7 +46,6 @@ impl look::Guest for Component {
     }
 }
 
-/// Runs the controller, with what runs beside it.
 async fn running() -> locket::Result<Infallible> {
     let buckets = Buckets::default();
     let making = pin!(controller::run(Darwin::here(&buckets)?));
@@ -65,20 +55,12 @@ async fn running() -> locket::Result<Infallible> {
     }
 }
 
-/// The controller of a Mac.
 struct Darwin<'a> {
-    /// The Mac.
     host: Name,
-    /// The Mac's buckets.
     buckets: &'a Buckets,
 }
 
 impl<'a> Darwin<'a> {
-    /// Returns the controller of the Mac that the component runs on, whose buckets are `buckets`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a setting that is not there.
     fn here(buckets: &'a Buckets) -> locket::Result<Darwin<'a>> {
         let host = setting(HOST)?;
         Ok(Darwin { host, buckets })
@@ -118,7 +100,7 @@ impl Controller for Darwin<'_> {
         self.buckets.changed().await
     }
 
-    /// Returns the files, the apps, and then the switch, so that a system starts with what it needs.
+    /// Returns the switch last, so that a system starts with its files and apps.
     fn plan(wanted: &Wanted, found: &Things<State<Systems>>) -> Vec<Change<Step<Act>>> {
         let mut changes = host::files(wanted, found);
         changes.extend(host::apps(wanted, found));
@@ -155,13 +137,7 @@ impl Controller for Darwin<'_> {
     }
 }
 
-/// Sets the profile to the system that `need` names, starts the activation's job, and waits until the
-/// job has ended.
-///
-/// # Errors
-///
-/// Returns [`Error::GivenUp`] with the job's last lines if the job failed, or with the system that the
-/// Mac runs after it if that is another, and the errors of the programs that may pass.
+/// Activates the system that `need` names, and waits until the activation has ended.
 async fn activate(need: &Need) -> Result<()> {
     let target = &need.system.path;
     host::begin(need).await?;
@@ -185,23 +161,19 @@ async fn activate(need: &Need) -> Result<()> {
     }
 }
 
-/// Ends the trial of a system that the Mac gives up for `why`, and returns the error that says so.
 async fn give_up(why: &Error) -> Error {
     host::give_up(Report::new(why).to_string()).await
 }
 
-/// Returns the service target of the activation's job in launchd's system domain.
 fn service() -> String {
     format!("system/{LABEL}")
 }
 
-/// Returns the command that starts the activation's job if it is not running.
 fn kickstart() -> Command {
     Command::new(LAUNCHCTL, ["kickstart".to_owned(), service()])
 }
 
-/// Waits until the activation's job is not running, and returns why its last run failed, if it did:
-/// the last lines of its output, or its exit status where it wrote none.
+/// Waits until the activation's job is not running, and returns why its last run failed, if it did.
 async fn job() -> Result<Option<String>> {
     loop {
         let print = Command::new(LAUNCHCTL, ["print".to_owned(), service()]);
@@ -213,7 +185,6 @@ async fn job() -> Result<Option<String>> {
     }
 }
 
-/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![expect(
         unsafe_code,

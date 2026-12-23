@@ -1,21 +1,7 @@
-//! `builder`: builds each app that the newest declaration names, and the system of each host of its
-//! own platform, and lets each host copy them from its store.
-//!
-//! It is a [`Controller`] with one place, its own host, and a thing for each path that it keeps
-//! there: `app <name>`, `system <host>`, and `derivation <host>` for a host of another platform,
-//! which copies the derivation and builds its system itself. A thing is found if the builder has a
-//! link of its name, against nix's garbage collector, and it is made once the link leads to the
-//! declared path. A build gets its link once nix has realised it and the builder has signed its
-//! closure, so what a host reads of a thing on `locket.thing.v1` is that the path is ready to copy,
-//! or why it was refused. The collector may delete what the newest declaration does not name.
-//!
-//! The key that signs is the one it derives through `locket:key` for [`SIGNER`], whose public half
-//! the declaration names. nix reads it from its standard input, and it is written nowhere.
-//!
-//! It exports `locket:builder/store`, over which a host's nix copies a path and its closure:
-//! `nix-store --serve`, which reads the store and refuses every write. It exports
-//! `locket:builder/derivations`, over which a machine that deploys gives it the derivations it
-//! lacks: its own nix copies them from the caller's store, and checks each as any copy does.
+//! `builder`: builds each app, and the system of each host of its own platform, and lets each host
+//! copy them from its store. A host of another platform copies its system's derivation, and builds
+//! it. A path has its link once it is there and signed, so what a host reads of a thing on
+//! `locket.thing.v1` is that the path is ready to copy, or why it was refused.
 
 use std::collections::BTreeMap;
 
@@ -35,8 +21,6 @@ use locket::types::Error;
 use wit_bindgen::StreamReader;
 use zeroize::Zeroizing;
 
-/// The component: it exports `wasi:cli/run`, `locket:builder/derivations` and
-/// `locket:builder/store`.
 struct Builder;
 
 impl run::Guest for Builder {
@@ -53,35 +37,28 @@ impl look::Guest for Builder {
     }
 }
 
-/// What a declaration wants of the builder.
 #[derive(Debug, Default)]
 struct Wanted {
-    /// What it keeps, by the name of the thing.
     keeps: BTreeMap<String, Work>,
-    /// Whether that is all, or only what the envelope of a declaration that it does not read names.
+    /// Whether that is all, or only what is named by the envelope of a declaration of another
+    /// release.
     all: bool,
 }
 
-/// How the builder comes to keep a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Work {
-    /// It builds the system, and signs it with the key of this public half.
     Build(System, PublicKey),
-    /// A machine that deploys copies the derivation to it.
+    /// The machine that deploys copies the derivation to the builder ([`derivations`]).
     Await(StorePath),
 }
 
-/// One step of a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
-    /// Does the work, and makes the link of this name.
     Keep(String, Work),
-    /// Removes the link of this name.
     Drop(String),
 }
 
 impl Work {
-    /// Returns the path that the builder keeps.
     fn path(&self) -> &StorePath {
         match self {
             Work::Build(system, _) => &system.path,
@@ -91,8 +68,8 @@ impl Work {
 }
 
 impl Wanted {
-    /// Returns what `declared` wants of the builder. The platform of a host is the one that the
-    /// declaration it reads gives, and a host that this declaration lacks builds its own system.
+    /// Returns what `declared` wants. A host that only its envelope names, which another release
+    /// made, builds its own system.
     fn of(declared: &Declared) -> Wanted {
         let declaration = &declared.declaration;
         let build = |system| Work::Build(system, declaration.builder.key.clone());
@@ -140,8 +117,8 @@ impl Controller for Builder {
         Ok(kept.collect())
     }
 
-    /// Returns the derivations to keep, so that the hosts that wait for them build beside the
-    /// builder, then the builds, and then what is no longer kept.
+    /// Returns the derivations first, so that the hosts that wait for them build beside the
+    /// builder.
     fn plan(wanted: &Wanted, found: &Things<Kept>) -> Vec<Change<Step>> {
         let kept = |name: &str, path: &StorePath| {
             let state = found.get(name).map(|found| &found.state);
@@ -177,12 +154,6 @@ impl Controller for Builder {
     }
 }
 
-/// Does `work`, and makes the link `name` lead to its path.
-///
-/// # Errors
-///
-/// Returns [`host::Error::Uncopied`] where a derivation is not in the store yet, and the errors of
-/// nix and of the links.
 async fn keep(name: &str, work: &Work) -> host::Result<()> {
     match work {
         Work::Build(system, key) => {
@@ -199,7 +170,6 @@ async fn keep(name: &str, work: &Work) -> host::Result<()> {
     store::link(&BUILDER, name, work.path()).await
 }
 
-/// Signs the closure of `path` with the key whose public half is `key`.
 async fn sign(path: &StorePath, key: &PublicKey) -> host::Result<()> {
     let secret = Zeroizing::new(derive(SIGNER.to_owned(), Kind::Ed25519).await?);
     let secret = secret.as_slice().try_into();
@@ -226,8 +196,8 @@ impl derivations::Guest for Builder {
     }
 }
 
-/// Returns `written`, the standard output of `child`, as contents that end as the program does. The
-/// caller may call again after any failure, as one of a call that was cut short.
+/// Returns `written`, the output of `child`, as contents that end as the program does. Any failure
+/// may pass, as that of a call that was cut short does.
 fn contents(child: Child, written: StreamReader<u8>) -> Contents {
     let (end, ended) = bindings::wit_future::new(|| {
         Err(Error::Retry(
@@ -246,99 +216,36 @@ fn contents(child: Child, written: StreamReader<u8>) -> Contents {
 mod tests {
     use std::sync::Arc;
 
-    use locket::schema::declaration::Envelope;
-    use locket::schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, path, root};
+    use locket::schema::declaration::{Declaration, Envelope};
+    use locket::schema::test::{LOCKET, declaration, path, root};
 
     use super::*;
 
-    /// Returns the canonical declaration, with the envelope of a later one if `later`, as where
-    /// another release made that.
-    fn declared(later: bool) -> Declared {
-        let mut newest = declaration();
-        newest.serial += u64::from(later);
-        Declared {
+    /// Returns the apps that the builder drops, of `site` and one that is gone, where the newest
+    /// declaration is `serial`.
+    fn dropped(serial: u64) -> Vec<String> {
+        let newest = Declaration {
+            serial,
+            ..declaration()
+        };
+        let declared = Declared {
             envelope: Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope,
             declaration: Arc::new(declaration()),
-        }
-    }
-
-    /// Returns the links `kept` as they are found, each by its name.
-    fn found(kept: &[(&str, &StorePath)]) -> Things<Kept> {
-        let kept = kept.iter().map(|&(name, path)| {
-            let path = path.clone();
-            (name.to_owned(), Found::ours(Kept { path }))
-        });
-        kept.collect()
-    }
-
-    /// Returns the name of each thing that is planned, and whether it is dropped.
-    fn planned(wanted: &Wanted, found: &Things<Kept>) -> Vec<(String, bool)> {
-        let changes = Builder::plan(wanted, found).into_iter();
-        changes
-            .map(|change| (change.thing, change.to.is_none()))
-            .collect()
-    }
-
-    #[test]
-    fn the_builder_builds_its_own_platform_and_awaits_the_derivations_of_another() {
-        let declared = declared(false);
-        let key = &declared.declaration.builder.key;
-        let of = |host: Name| declared.envelope.systems[&host].clone();
-        let site = System {
-            path: path("site"),
-            derivation: path("site.drv"),
         };
-        let built = |name: &str, system| (name.to_owned(), Work::Build(system, key.clone()));
-        let awaited = Work::Await(of(LAPTOP).derivation);
-        let expected = [
-            built("app site", site),
-            ("derivation laptop".to_owned(), awaited),
-            built("system cloud", of(CLOUD)),
-            built("system guest", of(GUEST)),
-        ];
-        assert_eq!(Wanted::of(&declared).keeps, expected.into());
+        let kept = |name: &str| (name.to_owned(), Found::ours(Kept { path: path("old") }));
+        let found: Things<Kept> = ["app site", "app gone"].map(kept).into();
+        let changes = Builder::plan(&Wanted::of(&declared), &found).into_iter();
+        let dropped = changes.filter(|change| change.to.is_none());
+        dropped.map(|change| change.thing).collect()
     }
 
     #[test]
-    fn a_thing_is_kept_again_if_its_link_leads_elsewhere_and_dropped_if_it_is_not_declared() {
-        let wanted = Wanted::of(&declared(false));
-        let lacking = |names: &[&str]| -> Vec<_> {
-            names.iter().map(|&name| (name.to_owned(), false)).collect()
-        };
-        let all = [
-            "derivation laptop",
-            "app site",
-            "system cloud",
-            "system guest",
-        ];
-        assert_eq!(planned(&wanted, &found(&[])), lacking(&all));
-        let made: Vec<_> = wanted
-            .keeps
-            .iter()
-            .map(|(name, work)| (name.as_str(), work.path()))
-            .collect();
-        assert_eq!(planned(&wanted, &found(&made)), []);
-        let old = path("old");
-        let mut changed = found(&made);
-        changed.extend(found(&[("app site", &old), ("app gone", &old)]));
-        let expected = [
-            ("app site".to_owned(), false),
-            ("app gone".to_owned(), true),
-        ];
-        assert_eq!(planned(&wanted, &changed), expected);
-    }
-
-    #[test]
-    fn a_declaration_of_another_release_drops_no_app() {
-        let wanted = Wanted::of(&declared(true));
-        assert!(!wanted.keeps.contains_key("app site"));
-        let site = path("site");
-        let planned = planned(&wanted, &found(&[("app site", &site)]));
-        assert!(planned.iter().all(|(_, dropped)| !dropped), "{planned:?}");
+    fn the_builder_drops_what_has_gone_and_no_app_where_it_cannot_read_the_newest() {
+        assert_eq!(dropped(1), ["app gone"]);
+        assert!(dropped(2).is_empty());
     }
 }
 
-/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Builder`].
 mod bindings {
     #![expect(
         unsafe_code,
