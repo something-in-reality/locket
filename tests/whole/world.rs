@@ -330,6 +330,14 @@ impl World {
         lines.collect()
     }
 
+    /// Returns whether `text` is in a file of the database, or in a line that a component wrote.
+    pub(crate) fn records(&self, text: &str) -> bool {
+        let files = files_below(&self.database(CLOUD)).into_iter();
+        let mut files = files.filter_map(|file| std::fs::read(file).ok());
+        let holds = |file: Vec<u8>| file.windows(text.len()).any(|part| part == text.as_bytes());
+        files.any(holds) || self.log().iter().any(|line| line.contains(text))
+    }
+
     /// Returns the contents of the file `path` of `host`, if it is there.
     pub(crate) fn file(&self, host: &str, path: &str) -> Option<String> {
         let root = self.hosts.directories(&name(host)).root;

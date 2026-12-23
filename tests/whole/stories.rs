@@ -9,6 +9,7 @@ use crate::days::live;
 use crate::files::{ALICE, App, BOB, CLOUD, Files, Host, LAPTOP, SPARE, VM};
 use crate::guarantees::{Broken, at_any_moment, in_the_end, made, once_mended, shown};
 use crate::life::{LONG, Life};
+use crate::nix::SECRET;
 use crate::ports;
 
 /// A day.
@@ -502,6 +503,20 @@ fn a_user_leaves() {
             .await;
         deploys(life, 0).await?;
         in_the_end(life).await?;
+        life.tell("the secret's file is copied to another path, where it does not open");
+        let command = &life.world.command;
+        let (from, to) = (
+            command.files.join(SECRET),
+            "users/alice/secrets/token.secret",
+        );
+        let copy = command.files.join(to);
+        std::fs::create_dir_all(copy.parent().expect("a directory")).expect("a directory");
+        std::fs::copy(from, &copy).expect("a copy");
+        let read = command.read(ALICE, LAPTOP, to).await;
+        std::fs::remove_file(copy).expect("the copy is there");
+        let helps = format!("run `locket seal {to} --from <OLD>`");
+        assert_eq!((read.code, read.out.as_str()), (1, ""));
+        assert!(read.err.contains(&helps), "{read:?}");
         life.tell("bob leaves the vm");
         life.world
             .edit(|files| _ = files.host(VM).users.remove(BOB))

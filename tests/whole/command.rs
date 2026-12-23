@@ -14,6 +14,8 @@ use cli::{Arguments, Attached, Connection, Exit, Kernels, Machine, Release};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use identity::{RelayUrl, SecretKey};
+use net::Message;
+use schema::key::Open;
 use schema::{Name, UserName};
 use simulation::Hosts;
 use tokio::io::AsyncWrite;
@@ -96,6 +98,35 @@ impl Command {
     /// Seals `value` as the file `path` of the files.
     pub(crate) async fn seal(&self, host: &str, path: &str, value: &str) -> Ran {
         self.run(ALICE, host, &["seal", path], value).await
+    }
+
+    /// Prints what the file `path` of the files holds, at `host`, which does not have the locket's key.
+    pub(crate) async fn read(&self, user: &str, host: &str, path: &str) -> Ran {
+        let keyless = Command {
+            key: self.files.join("absent"),
+            ..self.clone()
+        };
+        keyless.run(user, host, &["read", path], "").await
+    }
+
+    /// Returns what the kernel of `to` answers `user` of `from` who asks it what the file `path` of the
+    /// files holds.
+    pub(crate) async fn open(
+        &self,
+        user: &str,
+        from: &str,
+        to: &str,
+        path: &str,
+    ) -> schema::Result<Vec<u8>> {
+        let request = Open {
+            path: path.to_owned(),
+            sealed: std::fs::read(self.files.join(path)).expect("a sealed file"),
+        };
+        let machine = self.machine(user, from, Terminal::default());
+        let connection = machine.kernels.local().await.expect("the host is on");
+        let to = to.parse().expect("a host's name");
+        let answer = net::local::request(connection, None, Some(&to), Message::from(request));
+        Ok(answer.await?.value)
     }
 
     /// Writes what `host` needs to start with nobody to ask to `directory`.

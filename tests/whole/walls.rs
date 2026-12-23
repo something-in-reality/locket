@@ -17,7 +17,7 @@ const SITE: &str = "api.github.com";
 const INSIDE: &str = "inside.example.net";
 
 /// What an app tries, and what it is answered: a part of the answer, or of the error.
-const TRIES: [(&str, Result<&str, &str>); 12] = [
+const TRIES: [(&str, Result<&str, &str>); 13] = [
     ("directories", Ok("/state")),
     ("write//state/note", Ok("written")),
     ("write//state/../note", Err("NotPermitted")),
@@ -32,6 +32,10 @@ const TRIES: [(&str, Result<&str, &str>); 12] = [
     (
         "fetch/https/inside.example.net/",
         Err("DestinationIpProhibited"),
+    ),
+    (
+        "open/accounts/cloudflare/token.secret",
+        Err("is not a user of this host"),
     ),
 ];
 

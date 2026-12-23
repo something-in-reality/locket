@@ -16,4 +16,5 @@ bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 locket.workspace = true
+wit-bindgen.workspace = true
 wasip3 = { workspace = true, features = ["http-compat"] }

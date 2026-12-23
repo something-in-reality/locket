@@ -1865,6 +1865,7 @@ dependencies = [
  "http-body-util",
  "locket",
  "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]

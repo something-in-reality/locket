@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::command::Ran;
 use crate::files::{ALICE, App, BOB, CLOUD, Files, LAPTOP, RELAY, SPARE, VM};
 use crate::life::{LONG, Life};
-use crate::nix::PLACED;
+use crate::nix::{PLACED, SECRET};
 use crate::world::{self, Answer, Seen, World, record};
 
 /// A guarantee that does not hold.
@@ -73,6 +73,7 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         a_login_runs_as_its_user_and_ends_with_the_programs_code,
         a_secret_is_on_its_readers_and_nowhere_else,
         a_diff_of_what_is_deployed_shows_nothing,
+        a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log,
         a_second_deploy_makes_nothing,
     );
     at_any_moment(life).await
@@ -545,6 +546,40 @@ async fn a_diff_of_what_is_deployed_shows_nothing(life: &Life) -> Result<(), Str
         serial.unwrap_or(0)
     );
     holds(diff.out == nothing, || format!("{diff:?}"))
+}
+
+async fn a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log(
+    life: &Life,
+) -> Result<(), String> {
+    let files = life.world.files();
+    let (Some(secret), command) = (files.secret, &life.world.command) else {
+        return Ok(());
+    };
+    for (from, declared) in &files.hosts {
+        for user in [ALICE, BOB] {
+            let listed = declared.users.contains(user);
+            let read = command.read(user, from, SECRET).await;
+            let expected = if listed { (0, &*secret) } else { (1, "") };
+            holds((read.code, &*read.out) == expected, || {
+                format!("`{user}` reads the secret `{secret}` on `{from}`: {read:?}")
+            })?;
+            for to in files.hosts.keys() {
+                let opened = command.open(user, from, to, SECRET).await;
+                let right = match &opened {
+                    Ok(value) => listed && from == to && *value == secret.as_bytes(),
+                    Err(error) => {
+                        !(listed && from == to) && matches!(error, schema::Error::Reject(_))
+                    }
+                };
+                holds(right, || {
+                    format!("`{user}` of `{from}` asks `{to}` for the secret: {opened:?}")
+                })?;
+            }
+        }
+    }
+    holds(!life.world.records(&secret), || {
+        format!("the secret `{secret}` is in the database or in a component's log")
+    })
 }
 
 async fn a_second_deploy_makes_nothing(life: &Life) -> Result<(), String> {
