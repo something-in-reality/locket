@@ -4,6 +4,9 @@
 # are those of `locket key credential`, and a user of it deploys each of `systems`, without the locket's
 # key but where a host joins.
 #
+# The disk has the release of locket `before`, whose command makes the first files. The command of this one
+# deploys the systems, each of which is this one's, so the first of them is an upgrade.
+#
 # A host keeps a system once another host of the locket has answered it. The locket has the machine
 # alone, which is then answered at once, or the host `other` too, which does not exist, so that nobody
 # ever answers. A reboot ends QEMU, and the test starts it again from the same disk and firmware
@@ -26,8 +29,9 @@ let
   inherit (inputs.nixpkgs) lib;
 
   linux = "aarch64-linux";
-  locket = self.lib.outputs { self = ./switching; };
-  machine = locket.nixosConfigurations.machine;
+
+  # The release of locket before this one.
+  before = builtins.getFlake "github:something-in-reality/locket/aaa341cbcab7ee9f25a0a5550d129c222ee14ded";
 
   # The file of the machine that has what its command's nix prints.
   evaluation = "/etc/printed.json";
@@ -36,17 +40,21 @@ let
   # takes to start `nixos`.
   confirmTimeout = 60;
 
-  # The command, whose nix evaluates nothing.
+  # The machine by the release of locket `flake`.
+  machine = flake: (flake.lib.outputs { self = ./switching; }).nixosConfigurations.machine;
+
+  # The command of the release `flake`, whose nix evaluates nothing.
   command =
-    pkgs:
+    flake: pkgs:
     pkgs.writeShellApplication {
       name = "locket";
       runtimeInputs = [ (pkgs.writeShellScriptBin "nix" "exec cat ${evaluation}") ];
-      text = ''exec ${lib.getExe self.packages.${linux}.default} "$@"'';
+      text = ''exec ${lib.getExe flake.packages.${linux}.default} "$@"'';
     };
 
-  # What each system of the machine has beside a host's.
+  # What each system of the machine by the release `flake` has beside a host's.
   test =
+    flake:
     {
       config,
       pkgs,
@@ -58,9 +66,11 @@ let
       imports = [ "${modulesPath}/testing/test-instrumentation.nix" ];
 
       # A host's own command line, less the console `hvc0`, which the driver's shell uses.
-      boot.kernelParams = lib.mkForce (lib.remove "console=hvc0" machine.config.boot.kernelParams);
+      boot.kernelParams = lib.mkForce (
+        lib.remove "console=hvc0" (machine flake).config.boot.kernelParams
+      );
 
-      environment.systemPackages = [ (lib.hiPrio (command pkgs)) ];
+      environment.systemPackages = [ (lib.hiPrio (command flake pkgs)) ];
 
       systemd.services.locket-boot-check.serviceConfig.TimeoutStartSec = lib.mkForce confirmTimeout;
 
@@ -74,23 +84,25 @@ let
       };
     };
 
-  # The machine's system with `module`.
+  # The machine's system by the release `flake`, with `module`.
   system =
-    module:
-    machine.extendModules {
+    flake: module:
+    (machine flake).extendModules {
       modules = [
-        test
+        (test flake)
         module
       ];
     };
 
   # The systems the machine is declared, by name.
-  systems = lib.mapAttrs (_: module: (system module).config.system.build.toplevel) {
+  systems = lib.mapAttrs (_: module: (system self module).config.system.build.toplevel) {
     # Changes a unit, and `locketd`'s own, so the activation restarts it.
     next = {
       systemd.services.beside.environment.SYSTEM = "next";
       systemd.services.locket.environment.SYSTEM = "next";
     };
+    # Changes the unit again.
+    later.systemd.services.beside.environment.SYSTEM = "later";
     # Has a unit that does not start, so its activation fails.
     broken =
       { pkgs, ... }:
@@ -109,18 +121,18 @@ let
 
   # The disk, with the system the machine first boots, and the others in its store.
   disk =
-    (system {
-      imports = [ ./modules/image.nix ];
+    (system before {
+      imports = [ "${before}/nix/modules/image.nix" ];
       image.repart.compression.enable = lib.mkForce false;
       system.extraDependencies = lib.attrValues systems;
     }).config;
 
-  # The flake's `locket` with the machine's system `toplevel`, as the command reads it: with the
-  # machine alone, and with the host `other`.
+  # The flake's `locket` by the release `flake`, with the machine's system `toplevel`, as the command reads
+  # it: with the machine alone, and with the host `other`.
   printed =
-    toplevel:
+    flake: toplevel:
     let
-      evaluated = locket.locket;
+      evaluated = (flake.lib.outputs { self = ./switching; }).locket;
       host = evaluated.hosts.machine // {
         system = {
           path = toplevel.outPath;
@@ -170,7 +182,9 @@ in
               };
               files = lib.mapAttrs (
                 name: toplevel:
-                lib.mapAttrs (hosts: json: "${pkgs.writeText "${name}-${hosts}.json" json}") (printed toplevel)
+                lib.mapAttrs (hosts: json: "${pkgs.writeText "${name}-${hosts}.json" json}") (
+                  printed (if name == "first" then before else self) toplevel
+                )
               ) declared;
               derivations = map (toplevel: builtins.unsafeDiscardOutputDependency toplevel.drvPath) (
                 lib.attrValues declared
@@ -251,18 +265,19 @@ in
                   machine.succeed(f"nix-store --register-validity < {FILES}/registration")
 
 
-              def deploying(name: str, hosts: str) -> str:
+              def deploying(name: str, hosts: str, locket: str = "locket") -> str:
                   """Has nix print the flake with the system `name`, in a locket of `hosts`, and returns the
-                  command by which alice deploys it. Only the key makes the credential of `other`."""
+                  command by which alice deploys it with the program `locket`. Only the key makes the
+                  credential of `other`."""
                   machine.succeed(f"ln -sfn {FILES}/{name}-{hosts}.json ${evaluation}")
                   key = f"{KEY} " if hosts == "unanswered" else ""
-                  return f"su - alice -c '{key}locket -C {FILES}/locket deploy --yes'"
+                  return f"su - alice -c '{key}{locket} -C {FILES}/locket deploy --yes'"
 
 
-              def deploy(name: str) -> tuple[int, str]:
+              def deploy(name: str, locket: str = "locket") -> tuple[int, str]:
                   """Deploys the system `name` in a locket of the machine alone, and returns how the deploy
                   ended and what it printed."""
-                  return machine.execute(f"{deploying(name, 'alone')} 2>&1")
+                  return machine.execute(f"{deploying(name, 'alone', locket)} 2>&1")
 
 
               def begin(name: str, hosts: str) -> None:
@@ -320,9 +335,12 @@ in
               machine.succeed("install -D /root/first/declarations /var/lib/locket/kernel/declarations")
               machine.wait_for_unit("locket.service")
 
-              with subtest("a system is switched to in place, confirmed and recorded"):
+              with subtest("the release before installs this one, whose system is switched to in place"):
+                  ended, printed = deploy("first")
+                  t.assertEqual(ended, 0, printed)
                   before = machine.succeed("systemctl show --property=MainPID locket")
-                  ended, printed = deploy("next")
+                  ended, printed = deploy("next", "${lib.getExe (command self pkgs)}")
+                  print(printed)
                   t.assertEqual(ended, 0, printed)
                   runs("next")
                   t.assertEqual(entries("next"), ["+1"])
@@ -344,10 +362,10 @@ in
 
               with subtest("a host reboots by itself out of a system in which nobody answers"):
                   # It falls back to a system that it has switched to in place, whose entry it never booted.
-                  ended, printed = deploy("first")
+                  ended, printed = deploy("later")
                   t.assertEqual(ended, 0, printed)
-                  runs("first")
-                  t.assertEqual((entries("first")[-1], entries("rebooted")), ("+1", []))
+                  runs("later")
+                  t.assertEqual((entries("later"), entries("rebooted")), (["+1"], []))
 
                   begin("rebooted", "unanswered")
                   reboots(300)
@@ -356,7 +374,7 @@ in
                   t.assertEqual((assessment(), entries("rebooted")), ("dirty", ["+0-1"]))
 
                   reboots(CONFIRM + 60)
-                  stays("first")
+                  stays("later")
                   t.assertEqual(entries("rebooted"), ["+0-1"])
                   machine.wait_until_fails("grep '\"ended\":null' /var/lib/locket/nixos/trial", timeout=dt.timedelta(minutes=1))
                   trial = json.loads(machine.succeed("cat /var/lib/locket/nixos/trial"))
