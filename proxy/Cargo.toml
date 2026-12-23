@@ -41,8 +41,6 @@ rcgen.workspace = true
 x509-parser.workspace = true
 # The PROXY protocol version 2 header a forwarded connection begins with.
 proxy-header.workspace = true
-# The SHA-256 of a challenge's key authorization.
-aws-lc-rs.workspace = true
 
 [dev-dependencies]
 locket = { workspace = true, features = ["test-utils"] }
