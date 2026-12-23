@@ -49,10 +49,12 @@ const BEFORE: u32 = 1;
 /// The machines that a person installs.
 const INSTALLED: [&str; 2] = [LAPTOP, VM];
 
-/// The records of the zone that the owner wrote by hand, before the locket was.
-const BY_HAND: [(&str, &str, &str); 2] = [
-    ("A", "old.example.org", "192.0.2.1"),
-    ("CNAME", "blog.example.org", "elsewhere.example.net"),
+/// The records of the zone before the locket was: two that the owner wrote by hand, and one with the
+/// mark of another locket.
+const BY_HAND: [(&str, &str, &str, bool); 3] = [
+    ("A", "old.example.org", "192.0.2.1", false),
+    ("CNAME", "blog.example.org", "elsewhere.example.net", false),
+    ("A", "another.example.org", "192.0.2.2", true),
 ];
 
 /// A repository that the owner made by hand.
@@ -193,8 +195,10 @@ impl World {
             vendors: Arc::new(Vendors::new(seed, acme)),
             net,
         });
-        for (kind, hostname, content) in BY_HAND {
-            (hosts.vendors().cloudflare.lock()).add(kind, hostname, content, None);
+        let other = format!("locket {}", root().child(&name("other")).id().to_z32());
+        for (kind, hostname, content, marked) in BY_HAND {
+            let mark = marked.then_some(other.as_str());
+            (hosts.vendors().cloudflare.lock()).add(kind, hostname, content, mark);
         }
         (hosts.vendors().github.lock().owner()).add(REPOSITORY, false);
         let command = Command {
@@ -572,9 +576,9 @@ impl World {
         told.collect()
     }
 
-    /// Returns the records that the owner wrote by hand, as [`Made::records`] names them.
+    /// Returns the records that are not the locket's, as [`Made::records`] names them.
     pub(crate) fn by_hand() -> Vec<String> {
-        let records = BY_HAND.map(|(kind, name, content)| record(kind, name, content));
+        let records = BY_HAND.map(|(kind, name, content, _)| record(kind, name, content));
         records.into()
     }
 
