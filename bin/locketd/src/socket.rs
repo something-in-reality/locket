@@ -1,7 +1,6 @@
-//! The socket through which the programs of a host reach its kernel ([`net::local`]).
-//!
-//! Every user of the host may connect to it. The operating system says which user a program runs
-//! as, so the user needs no key, and the declaration what the user may call.
+//! The socket through which the programs of a host reach its kernel ([`net::local`]). Every user
+//! may connect, and needs no key: the operating system says which user a program runs as, and the
+//! declaration what that user may call.
 
 use std::fs::Permissions;
 use std::io;
@@ -15,30 +14,21 @@ use schema::{Report, UserName};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
 
-/// How long the socket waits before it accepts again once it failed to, as where the process has as
-/// many files open as it may.
+/// The wait after the socket failed to accept, as where the process has as many files open as it
+/// may.
 const WAIT: Duration = Duration::from_secs(1);
 
-/// The user of a program that connects has no name that a declaration gives a user.
 #[derive(Debug, thiserror::Error)]
 enum Nameless {
-    /// The operating system does not say who the user is.
     #[error("failed to read the user of a program")]
     Unread(#[source] io::Error),
-    /// No user has the id.
     #[error("no user has the id {0}")]
     Unknown(u32),
-    /// The user's name is not one that a declaration has.
     #[error("invalid name of the user {0}")]
     Invalid(u32, #[source] schema::ParseError),
 }
 
-/// Opens the socket at `path` for every user of the host, in the place of one that an earlier
-/// process left.
-///
-/// # Errors
-///
-/// Returns an error if the earlier socket cannot be removed, or this one not bound.
+/// Opens the socket at `path`, in the place of one that an earlier process left.
 pub(crate) fn open(path: &Path) -> io::Result<UnixListener> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -49,7 +39,6 @@ pub(crate) fn open(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// Answers the call of each program that connects to `listener`, as its user, through `kernel`.
 pub(crate) async fn serve(listener: UnixListener, kernel: &Kernel) {
     let mut answering = JoinSet::new();
     loop {
@@ -77,10 +66,6 @@ pub(crate) async fn serve(listener: UnixListener, kernel: &Kernel) {
 }
 
 /// Returns the user that the program at the other end of `connection` ran as when it connected.
-///
-/// # Errors
-///
-/// Returns [`Nameless`] where the user has no name that a declaration gives a user.
 async fn user(connection: &UnixStream) -> Result<UserName, Nameless> {
     let id = connection.peer_cred().map_err(Nameless::Unread)?.uid();
     // The host's directory of users may be a service, which is asked and waited for.
