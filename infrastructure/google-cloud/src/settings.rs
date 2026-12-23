@@ -1,4 +1,4 @@
-//! A machine's settings, the options of `machine.nix` less its account ([`Settings`]).
+//! A machine's settings, the options of `machine.nix` less its account.
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,21 +9,17 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-/// The settings of a machine: `{ zone = "us-central1-a"; machine-type = "c4a-standard-1"; disk = "50GiB"; }`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Settings {
-    /// The zone of the instance.
     pub(crate) zone: Zone,
-    /// The instance's machine type, as Compute Engine names it.
     pub(crate) machine_type: String,
     /// The size of the boot disk in GiB, or `None` for the image's.
     #[serde(default, deserialize_with = "gib")]
     pub(crate) disk: Option<u64>,
 }
 
-/// Reads a size that is a positive whole number of GiB, the unit in which Compute Engine sizes a disk, or
-/// null.
+/// Reads a size that is a positive whole number of GiB, or null.
 fn gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
     const GIB: u64 = 1 << 30;
     let Some(text) = Option::<String>::deserialize(deserializer)? else {
@@ -37,21 +33,19 @@ fn gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Err
     }
 }
 
-/// A Compute Engine zone, `<region>-<letter>`: `us-central1-a`.
+/// A Compute Engine zone, `<region>-<letter>`, as `us-central1-a`.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub(crate) struct Zone(String);
 
 impl Zone {
-    /// Returns the zone's region: `us-central1`.
     pub(crate) fn region(&self) -> &str {
         self.0
             .rsplit_once('-')
             .map_or(&self.0, |(region, _)| region)
     }
 
-    /// Returns the zone's name.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -60,12 +54,6 @@ impl Zone {
 impl FromStr for Zone {
     type Err = ParseError;
 
-    /// Parses `<region>-<letter>`, where the region is lower-case words and digits joined by `-`
-    /// and ending in a digit: `us-central1-a`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ParseError`] for any other text.
     fn from_str(text: &str) -> Result<Zone, ParseError> {
         let refused = || ParseError::new("zone: `<region>-<letter>`, as `us-central1-a`", text);
         let (region, letter) = text.rsplit_once('-').ok_or_else(refused)?;
@@ -88,7 +76,6 @@ impl FromStr for Zone {
 }
 
 impl fmt::Display for Zone {
-    /// Writes the zone's name.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }

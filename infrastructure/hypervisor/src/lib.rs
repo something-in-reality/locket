@@ -1,19 +1,9 @@
-//! `hypervisor`: makes the guests of a Mac of the locket.
+//! `hypervisor`: makes the guests of a Mac of the locket, each a directory of the app Hypervisor of the
+//! Mac's user, with a disk and a `config.toml`.
 //!
-//! It runs on each Mac, and makes each machine whose `machine.hypervisor.host` is its own, as a
-//! [`Controller`] whose one place is that Mac. The Mac has Hypervisor, an app of its user's, which runs
-//! a guest from a directory of the guest's name with two files, `disk.raw` and `config.toml`, and whose
-//! program `hypervisor` lists, starts and stops guests.
-//!
-//! A new guest's disk is its platform's image with its host's credential written on it
-//! ([`provider::disk`]). It is written beside its place as it arrives, and renamed once it is whole and
-//! its image is the one declared; then the guest's `config.toml` is written, and the guest is started.
-//! It boots, reads its credential, and joins the locket. This is the one time that the controller
-//! starts a guest: its user decides when it runs, and it has a changed `config.toml` from its next
-//! start.
-//!
-//! Hypervisor knows nothing of who made a guest. It is the locket's if this controller made it, as its
-//! newest event says ([`Controller::ADOPTS`]), and only then is it deleted.
+//! It starts a guest once, as it makes it: from then on its user decides when it runs, and a changed
+//! `config.toml` counts from its next start. Hypervisor does not know who made a guest, so one is the
+//! locket's if this controller's newest event says that it made it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -33,16 +23,12 @@ use crate::guest::{Guest, List, State, Step, Wanted};
 
 mod guest;
 
-/// The program that runs the Mac's guests.
 const HYPERVISOR: &str = "hypervisor";
 
-/// A guest's disk, in its directory.
 const DISK: &str = "disk.raw";
 
-/// The file that configures a guest, in its directory.
 const CONFIG: &str = "config.toml";
 
-/// The component, and the controller of the guests of its Mac.
 struct Hypervisor;
 
 impl run::Guest for Hypervisor {
@@ -72,7 +58,6 @@ impl Controller for Hypervisor {
     type State = Guest;
     type Step = Step;
 
-    /// Returns the guests that `declared` places on this Mac.
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>> {
         let mac: String = setting(HOST)?;
         let hosts = declared.declaration.hosts.iter();
@@ -170,21 +155,13 @@ impl Controller for Hypervisor {
     }
 }
 
-/// Returns what the hypervisor lists.
-///
-/// # Errors
-///
-/// Returns [`Error::Retry`] where the program fails, as while the Mac's user is not logged in.
+/// Returns what the hypervisor lists. It fails while the Mac's user is not logged in, which may pass.
 async fn list() -> Result<List> {
     let printed = Process::output(Command::new(HYPERVISOR, ["list", "--json"])).await;
     List::read(&printed.map_err(retried)?)
 }
 
 /// Returns whether the guest `name` has a disk in its directory below `guests`.
-///
-/// # Errors
-///
-/// Returns the failure of the file where it cannot be told.
 async fn has_disk(guests: &Descriptor, name: &str) -> Result<bool> {
     let disk = format!("{name}/{DISK}");
     match guests.stat_at(PathFlags::empty(), disk.clone()).await {
@@ -194,12 +171,8 @@ async fn has_disk(guests: &Descriptor, name: &str) -> Result<bool> {
     }
 }
 
-/// Makes `file` in the directory of the guest `name`, below `guests`. `write` writes it to a hidden file
-/// beside it, which is given to the owner of `guests`, as the guest's directory is, and renamed.
-///
-/// # Errors
-///
-/// Returns the errors of `write`, of the files and of the programs.
+/// Makes `file` of the guest `name`, below `guests`: `write` writes a hidden file beside it, which is given
+/// to the owner of `guests`, the Mac's user, and renamed once it is whole.
 async fn place(
     guests: &str,
     name: &str,
@@ -221,7 +194,7 @@ async fn place(
     renamed.await.map_err(failed("write", name))
 }
 
-/// Returns the function that makes an error of the failure of `operation` on a file at `path`.
+/// Returns the function that makes an error of the failure of `operation` on the file at `path`.
 fn failed(operation: &'static str, path: &str) -> impl Fn(ErrorCode) -> Error {
     move |code| {
         let error = locket::Error::Filesystem {
@@ -238,7 +211,6 @@ fn retried(error: locket::Error) -> Error {
     Error::Retry(Report::new(&error).to_string())
 }
 
-/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Hypervisor`].
 mod bindings {
     #![expect(
         unsafe_code,

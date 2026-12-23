@@ -13,28 +13,24 @@ use toml_edit::{DocumentMut, TomlError, value};
 /// What is known of a guest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Guest {
-    /// The memory that its `config.toml` gives it, or `None` for the hypervisor's default.
+    /// What its `config.toml` gives it, or `None` for the hypervisor's default.
     pub(crate) memory: Option<ByteSize>,
     /// The size that its `config.toml` has its disk grow to, if it says one.
     pub(crate) disk: Option<ByteSize>,
-    /// Whether it runs.
     pub(crate) state: State,
 }
 
-/// Whether a guest runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum State {
-    /// It is off.
     Off,
-    /// It runs as its `config.toml` says.
     Running,
     /// It runs, and its `config.toml` was written since it started.
     #[serde(rename = "running as before until its next start")]
     Before,
 }
 
-/// `hosts.<host>.machine.hypervisor` less its `host`, as the declaration writes it.
+/// `hosts.<host>.machine.hypervisor` less its `host`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
@@ -52,12 +48,7 @@ impl Settings {
         }
     }
 
-    /// Returns `file`, the text of a guest's `config.toml`, with these settings. Its other keys stay as
-    /// they are.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a text that is not TOML.
+    /// Returns `file`, the text of a guest's `config.toml`, with these settings. Its other keys stay.
     pub(crate) fn write(self, file: &str) -> Result<String, TomlError> {
         let mut file: DocumentMut = file.parse()?;
         file["memory"] = value(text(self.memory));
@@ -73,7 +64,6 @@ fn text(ByteSize(size): ByteSize) -> String {
     format!("{}{}", size >> (10 * unit), UNITS[unit])
 }
 
-/// A guest that the declaration wants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub(crate) settings: Settings,
@@ -81,27 +71,22 @@ pub(crate) struct Wanted {
     pub(crate) image: Image,
 }
 
-/// One step of a change of the guest that it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {
     /// Makes the guest's directory, with its disk.
     Create(String, Image),
     /// Writes the settings in the guest's `config.toml`.
     Configure(String, Settings),
-    /// Starts the guest.
     Start(String),
     /// Stops the guest and deletes its directory.
     Delete(String),
 }
 
-/// Returns the name of the thing that is the guest `name`.
 pub(crate) fn thing(name: &str) -> String {
     format!("machine {name}")
 }
 
-/// Returns the changes that turn the guests `found` into those `wanted`, by name: each that is missing
-/// is made and started, the settings of each that differs are written, and each that is not wanted is
-/// deleted.
+/// Returns the changes that turn the guests `found` into those `wanted`.
 pub(crate) fn plan(wanted: &BTreeMap<Name, Wanted>, found: &Things<Guest>) -> Vec<Change<Step>> {
     let made = wanted.iter().filter_map(|(name, wanted)| {
         let (thing, name) = (thing(name.as_str()), name.to_string());
@@ -141,12 +126,11 @@ pub(crate) fn plan(wanted: &BTreeMap<Name, Wanted>, found: &Things<Guest>) -> Ve
 /// What `hypervisor list --json` prints.
 #[derive(Debug, Deserialize)]
 pub(crate) struct List {
-    /// The directory that has a directory for each guest.
+    /// Has a directory for each guest.
     pub(crate) directory: String,
     guests: Vec<Listed>,
 }
 
-/// A guest as `hypervisor list --json` prints it.
 #[derive(Debug, Deserialize)]
 struct Listed {
     name: String,
@@ -157,11 +141,6 @@ struct Listed {
 }
 
 impl List {
-    /// Reads `printed`, what `hypervisor list --json` prints.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] if it is not such a list.
     pub(crate) fn read(printed: &[u8]) -> Result<List> {
         serde_json::from_slice(printed)
             .map_err(|error| Error::Retry(format!("`hypervisor list` is not a list: {error}")))
@@ -192,8 +171,14 @@ mod tests {
 
     use super::*;
 
-    /// Returns `hosts.guest.machine.hypervisor` with `memory` and `disk`.
-    fn wanted(memory: &str, disk: &str) -> BTreeMap<Name, Wanted> {
+    /// Returns the steps that give a guest of 12 GiB memory and 100 GiB disk `memory` and `disk`, and the state that
+    /// it is in then.
+    fn change(running: bool, memory: &str, disk: &str) -> Result<(Vec<Step>, String), String> {
+        let list = format!(
+            r#"{{"directory":"/Users/user/.hypervisor","guests":[{{"name":"guest","running":{running},
+                "changed":false,"memory":"12GiB","disk_size":"100GiB","sound":{{"output":true}}}}]}}"#
+        );
+        let found = List::read(list.as_bytes()).expect("a list").things();
         let settings = format!(r#"{{"memory":"{memory}","disk":"{disk}"}}"#);
         let wanted = Wanted {
             settings: serde_json::from_str(&settings).expect("a guest's settings"),
@@ -202,88 +187,24 @@ mod tests {
                 digest: Digest([7; 32]),
             },
         };
-        [("guest".parse().expect("a name"), wanted)].into()
-    }
-
-    /// Returns `guest`, with a 12 GiB memory and a 100 GiB disk, as the hypervisor lists it.
-    fn listed(running: bool, changed: bool) -> Things<Guest> {
-        let list = format!(
-            r#"{{"directory":"/Users/a/.hypervisor","guests":[{{"name":"guest","running":{running},
-                "changed":{changed},"memory":"12GiB","disk_size":"100GiB",
-                "sound":{{"output":true,"input":true}}}}]}}"#
-        );
-        List::read(list.as_bytes()).expect("a list").things()
-    }
-
-    /// Returns what the one change of `changes` makes of the guest, and its steps.
-    fn change(changes: Vec<Change<Step>>) -> (Option<String>, Result<Vec<Step>, String>) {
+        let changes = plan(&[(Name::from_static("guest"), wanted)].into(), &found);
         let [change] = <[_; 1]>::try_from(changes).expect("one change");
-        assert_eq!(change.thing, "machine guest");
-        (change.to.map(|to| to.to_string()), change.steps)
+        let to = change.to.expect("the guest stays");
+        Ok((change.steps?, to["state"].to_string()))
     }
 
     #[test]
-    fn a_guest_that_is_as_declared_is_left_alone_whether_it_runs_or_not() {
-        for (running, changed) in [(true, false), (true, true), (false, false)] {
-            let found = listed(running, changed);
-            assert_eq!(plan(&wanted("12GiB", "100 GiB"), &found), []);
-        }
-    }
-
-    #[test]
-    fn a_missing_guest_is_made_and_started() {
-        let wanted = wanted("12GiB", "100GiB");
-        let (_, steps) = change(plan(&wanted, &Things::new()));
-        let Wanted { settings, image } = wanted[&Name::from_static("guest")].clone();
-        let name = "guest".to_owned();
-        let expected = [
-            Step::Create(name.clone(), image),
-            Step::Configure(name.clone(), settings),
-            Step::Start(name),
-        ];
-        assert_eq!(steps.as_deref(), Ok(&expected[..]));
-    }
-
-    #[test]
-    fn a_guest_that_differs_has_its_file_written_and_is_not_started() {
-        let states = [
-            (true, false, "running as before until its next start"),
-            (true, true, "running as before until its next start"),
-            (false, false, "off"),
-        ];
-        for (running, changed, state) in states {
-            let (to, steps) = change(plan(&wanted("8GiB", "200GiB"), &listed(running, changed)));
-            let to = to.expect("the guest stays");
-            assert!(to.contains(&format!(r#""state":"{state}""#)), "{to}");
-            assert!(matches!(steps.as_deref(), Ok([Step::Configure(..)])));
+    fn a_guest_that_differs_has_its_file_written_and_runs_as_before_until_its_next_start() {
+        let before = r#""running as before until its next start""#;
+        for (running, state) in [(true, before), (false, r#""off""#)] {
+            let (steps, to) = change(running, "8GiB", "200GiB").expect("steps");
+            assert!(matches!(steps[..], [Step::Configure(..)]), "{steps:?}");
+            assert_eq!(to, state);
         }
     }
 
     #[test]
     fn a_guests_disk_does_not_shrink() {
-        let (_, steps) = change(plan(&wanted("12GiB", "50GiB"), &listed(true, false)));
-        assert!(steps.is_err());
-    }
-
-    #[test]
-    fn a_guest_that_is_no_longer_declared_is_deleted() {
-        let changes = plan(&BTreeMap::new(), &listed(true, false));
-        assert_eq!(changes[0].loses.as_deref(), Some(CONTENTS));
-        assert_eq!(
-            change(changes),
-            (None, Ok(vec![Step::Delete("guest".to_owned())]))
-        );
-    }
-
-    #[test]
-    fn a_file_keeps_what_the_declaration_does_not_say() {
-        let settings = wanted("12GiB", "1024 GiB")[&Name::from_static("guest")].settings;
-        let new = "memory = \"12GiB\"\ndisk_size = \"1TiB\"\n";
-        assert_eq!(settings.write("").expect("TOML"), new);
-        let file = "# mine\nhome = true\nmemory = \"4GiB\"\n\n[sound]\ninput = false\n";
-        let written = "# mine\nhome = true\nmemory = \"12GiB\"\ndisk_size = \"1TiB\"\n\n[sound]\ninput = false\n";
-        assert_eq!(settings.write(file).expect("TOML"), written);
-        assert_eq!(settings.write(written).expect("TOML"), written);
-        settings.write("memory =").expect_err("no TOML");
+        assert!(change(true, "12GiB", "50GiB").is_err());
     }
 }

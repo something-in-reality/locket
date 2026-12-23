@@ -1,8 +1,7 @@
-//! What a project has of the locket's machines, as its resources say.
+//! What a project has of the locket's machines.
 //!
-//! A resource is the locket's by its label `locket`, whose value is the locket's id, or, of a kind without
-//! labels, by its description, the locket's owner text. An instance, a staging bucket and a boot image are
-//! labelled with their host too; an address and a firewall rule name it, `<locket>-<host>`.
+//! An instance, a staging bucket and a boot image are the locket's by their label. An address, a firewall
+//! rule and a network have no labels, and are by their description.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +15,6 @@ use crate::client::{Client, STORAGE};
 use crate::error::Result;
 use crate::wire::{self, Aggregated};
 
-/// The label of a resource of the locket's, whose value is the locket's id in z-base-32.
 pub(crate) const LOCKET: &str = "locket";
 
 /// The label of an instance or a staging bucket whose value is its host.
@@ -31,7 +29,7 @@ const READY: &str = "READY";
 /// The status of a stopped instance.
 const STOPPED: &str = "TERMINATED";
 
-/// The locket whose machines are made: its name, which its resources' names begin with, and its id, which
+/// The locket whose machines are made: its name, with which its resources' names begin, and its id, which
 /// marks them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Locket {
@@ -45,32 +43,26 @@ impl Locket {
         format!("{}-{host}", self.name)
     }
 
-    /// Returns the name of the image that the disk of the machine of `host` is made from.
     pub(crate) fn boot(&self, host: &str) -> String {
         format!("{}-boot", self.machine(host))
     }
 
-    /// Returns the name of the staging bucket of the machine of `host` in `project`.
     pub(crate) fn staging(&self, project: &str, host: &str) -> String {
         format!("{project}-{}", self.machine(host))
     }
 
-    /// Returns the value of the label [`LOCKET`].
     pub(crate) fn label(&self) -> String {
         self.id.to_z32()
     }
 
-    /// Returns the description of a resource of the locket's.
     pub(crate) fn owner(&self) -> String {
         provider::owner(&self.id)
     }
 
-    /// Returns whether `labels` are those of a resource of the locket's.
     pub(crate) fn labels(&self, labels: &BTreeMap<String, String>) -> bool {
         labels.get(LOCKET) == Some(&self.label())
     }
 
-    /// Returns whether `description` is that of a resource of the locket's.
     pub(crate) fn marks(&self, description: Option<&str>) -> bool {
         description.is_some_and(|description| provider::is_owner(description, &self.id))
     }
@@ -79,7 +71,6 @@ impl Locket {
 /// The resources of a project that machines are made of, as it lists them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Listed {
-    /// The project's id.
     pub(crate) project: String,
     pub(crate) instances: Vec<wire::Instance>,
     pub(crate) firewalls: Vec<wire::Firewall>,
@@ -90,11 +81,6 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
-    /// Reads them from the project of `client`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of the project's APIs.
     pub(crate) async fn read(client: &Client) -> Result<Listed> {
         let project = client.project().to_owned();
         let (instances, addresses) = (
@@ -121,7 +107,6 @@ impl Listed {
     }
 }
 
-/// What a project has with the names of the machine of one host.
 #[derive(Default)]
 struct Has {
     machine: Machine,
@@ -217,7 +202,6 @@ pub(crate) fn found<'a>(
     machines.chain(network).collect()
 }
 
-/// Returns `state` as the locket's if `ours`, and as someone else's otherwise.
 fn marked(state: State, ours: bool) -> Found<State> {
     if ours {
         Found::ours(state)
@@ -238,7 +222,6 @@ fn read(instance: &wire::Instance) -> Option<Instance> {
     })
 }
 
-/// Returns the platform whose machines boot an image of `architecture`, as Compute Engine names it.
 fn platform(architecture: &str) -> Option<Platform> {
     [Platform::Aarch64Linux, Platform::X8664Linux]
         .into_iter()
@@ -254,7 +237,6 @@ pub(crate) fn architecture(platform: Platform) -> Option<&'static str> {
     }
 }
 
-/// Returns the ports that `rule` admits.
 fn admitted(rule: &wire::Firewall) -> Ports {
     let of = |protocol: &str| {
         let allowed = rule

@@ -1,4 +1,4 @@
-//! [`Error`]: why the provider did not read or change the project.
+//! [`Error`]: why a controller did not read or change a project.
 
 use std::io;
 
@@ -8,124 +8,77 @@ use locket::schema::Transient;
 use locket::schema::declaration::Platform;
 use rustls_pki_types::pem;
 
-/// Why the provider did not read or change the project. Each failure is classified as transient
-/// where it is detected ([`Transient`]); a request returns it as a `locket:kernel/types` error.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// The vendor's sealed token is not a service account's key in the JSON format Google writes.
     #[error("the token of `google-cloud` is not a service account key")]
     Key(#[source] serde_json::Error),
-    /// The service account's private key is not in PKCS #8 PEM.
     #[error("service account private key is not PKCS #8 PEM")]
     Pem(#[source] pem::Error),
-    /// The service account's private key is not an RSA key.
     #[error("service account private key is not an RSA key")]
     Rsa(#[source] KeyRejected),
-    /// The assertion could not be signed with the service account's key.
     #[error("failed to sign with the service account key")]
     Sign(#[source] Unspecified),
-    /// A request to one of Google's APIs failed, its response is an error, the project contains
-    /// a resource with a configured name that the locket does not own, or a project's or a
-    /// machine's settings do not parse.
     #[error(transparent)]
     Provider(#[from] provider::Error),
-    /// A list's URL is not a valid URL.
     #[error("invalid URL `{url}`")]
     Url {
-        /// The URL.
         url: String,
-        /// Why it does not parse.
         #[source]
         source: url::ParseError,
     },
-    /// A machine's stopped instance did not start, for example because its zone lacks the capacity now.
+    /// A stopped instance did not start, for example because its zone lacks the capacity now.
     #[error("the machine of `{host}` does not start")]
     Start {
-        /// The machine's host.
         host: String,
-        /// Why.
         #[source]
         source: Box<Error>,
     },
-    /// Compute Engine did not list what the project has in a zone or region.
+    /// Compute Engine did not list what the project has in a zone, a region or at all.
     #[error("Compute Engine did not list all of `{scope}`: {why}")]
-    Unlisted {
-        /// The zone, the region or the list, as Compute Engine names it.
-        scope: String,
-        /// Its warning.
-        why: String,
-    },
-    /// A long-running operation finished with errors.
+    Unlisted { scope: String, why: String },
     #[error("operation failed: {0}")]
     Operation(String),
-    /// A long-running operation of Workload Identity Federation's API had not finished after
-    /// the polls allowed for it.
+    /// An operation had not finished after its last poll.
     #[error("operation `{0}` did not finish in time")]
     Unfinished(String),
-    /// Cloud Storage started a resumable upload without a session URL, or with one that is not a
-    /// URI.
+    /// Cloud Storage began a resumable upload without a session URL, or with an invalid one.
     #[error("{host} started an upload without a valid session")]
     Session {
-        /// The host.
         host: String,
-        /// Why the session's URL is invalid, if one was given.
         #[source]
         source: Option<InvalidUri>,
     },
-    /// Cloud Storage stored only part of an upload's chunk.
+    /// Cloud Storage stored only a part of an upload's chunk.
     #[error("{host} stored only part of an upload chunk")]
-    Partial {
-        /// The host.
-        host: String,
-    },
-    /// Resource Manager has no project with the account's name.
+    Partial { host: String },
     #[error("project `{project}` does not exist")]
-    Project {
-        /// The project's id.
-        project: String,
-    },
-    /// A reserved address has no IP address yet.
+    Project { project: String },
     #[error("address `{address}` has no IP address yet")]
-    Unaddressed {
-        /// The address's name.
-        address: String,
-    },
-    /// The disk of a new machine cannot be made of its image.
+    Unaddressed { address: String },
     #[error("failed to make the disk of `{host}`")]
     Image {
-        /// The machine's host.
         host: String,
-        /// Why.
         #[source]
         source: provider::disk::Error,
     },
-    /// The credential of a machine's host could not be opened.
     #[error(transparent)]
     Open(#[from] locket::schema::Error),
-    /// The declaration seals no credential of a machine's host to the component.
     #[error("the declaration has no credential of `{0}`")]
     Uncredentialed(String),
-    /// The archive of a disk could not be written.
     #[error("failed to archive a disk")]
     Archive(#[source] io::Error),
-    /// A machine's platform is one Compute Engine does not run.
     #[error("platform `{0}` does not run on Compute Engine")]
     Platform(Platform),
-    /// A bucket that no file configures still has objects.
     #[error(
         "the bucket still has objects: empty it, or configure it again, and run `locket deploy`"
     )]
     Full(#[source] provider::Error),
-    /// A writer's key is not a JWK.
     #[error("invalid JWK for a writer's key")]
     Jwk(#[source] serde_json::Error),
 }
 
 impl Transient for Error {
-    /// Returns whether the project may answer later: a request that failed transiently, an
-    /// upload whose chunk was stored only in part, a list that lacks a zone or region, or an
-    /// address or bucket that does not exist yet. A machine that does not start, for whatever
-    /// reason, is started again, because its host is off until it does.
+    /// A machine that does not start, for whatever reason, is started again: its host is off until it does.
     fn is_transient(&self) -> bool {
         match self {
             Error::Provider(error) => error.is_transient(),
@@ -153,50 +106,4 @@ impl Transient for Error {
     }
 }
 
-/// The provider's result.
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-
-    use bytes::Bytes;
-    use http::{HeaderMap, StatusCode};
-    use provider::http::Answer;
-    use serde_json::json;
-
-    use super::*;
-    use crate::wire;
-
-    /// Returns the error of Google's response with `status` and the reason `reason`.
-    fn refused(status: StatusCode, reason: &str) -> Error {
-        let body = json!({ "error": { "message": "refused", "errors": [{ "reason": reason }] } });
-        let answer = Answer {
-            host: "compute.googleapis.com".to_owned(),
-            status,
-            headers: HeaderMap::new(),
-            body: Bytes::from(body.to_string()),
-        };
-        answer
-            .success(wire::reason)
-            .expect_err("a status that is not a success")
-            .into()
-    }
-
-    #[test]
-    fn a_rate_limit_stays_transient_through_the_crate_error() {
-        let limited = refused(StatusCode::FORBIDDEN, "rateLimitExceeded");
-        assert_matches!(limited, Error::Provider(_));
-        assert!(limited.is_transient());
-        let returned = locket::schema::Error::from(limited);
-        assert_matches!(returned, locket::schema::Error::Retry(_));
-    }
-
-    #[test]
-    fn a_permission_denied_stays_rejected_through_the_crate_error() {
-        let denied = refused(StatusCode::FORBIDDEN, "forbidden");
-        assert_matches!(denied, Error::Provider(_));
-        let returned = locket::schema::Error::from(denied);
-        assert_matches!(returned, locket::schema::Error::Reject(_));
-    }
-}

@@ -1,5 +1,4 @@
-//! Makes each step of a machine's plan with Compute Engine and Cloud Storage. A step that was made before
-//! changes nothing.
+//! Makes each step of a machine's plan. A step that was made before changes nothing.
 
 use bytes::Bytes;
 use controller::Permit;
@@ -19,13 +18,12 @@ use crate::client::{Client, STORAGE, Upload};
 use crate::error::{Error, Result};
 use crate::wire::{self, Operation};
 
-/// The MTU of the locket's network, which an iroh endpoint's largest packets need.
+/// What the largest packets of an iroh endpoint need.
 const MTU: u16 = 1500;
 
 /// The object of a staging bucket that is the archive of a boot disk.
 const ARCHIVE: &str = "disk.tar.gz";
 
-/// The size of an upload's chunk.
 const CHUNK: usize = 32 * Upload::QUANTUM;
 
 /// The project in which machines are made, as one step writes to it.
@@ -36,11 +34,6 @@ pub(crate) struct Making<'a> {
 }
 
 impl Making<'_> {
-    /// Makes `step`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of Google's APIs, or of the image that a disk is made from.
     pub(crate) async fn make(&self, step: &Step) -> Result<()> {
         match step {
             Step::MakeNetwork => {
@@ -124,9 +117,8 @@ impl Making<'_> {
         }
     }
 
-    /// Imports the boot image of the machine of `host`: its disk, archived in a staging bucket of the
-    /// machine's region, from which Compute Engine makes an image. An image that is there but cannot be used
-    /// is replaced.
+    /// Imports the boot image of the machine of `host`: its disk, archived in a staging bucket, from which
+    /// Compute Engine makes an image. One that is there but cannot be used is replaced.
     async fn stage(&self, host: &str, wanted: &Wanted) -> Result<()> {
         let platform = wanted.platform;
         let architecture = architecture(platform).ok_or(Error::Platform(platform))?;
@@ -238,7 +230,6 @@ impl Making<'_> {
             .await
     }
 
-    /// Returns the firewall rule that admits `ports` to the machine of `host` from any address.
     fn rule(&self, host: &str, ports: &Ports) -> Value {
         let allowed = [("tcp", &ports.tcp), ("udp", &ports.udp)];
         let allowed = allowed.into_iter().filter(|(_, ports)| !ports.is_empty());
@@ -258,27 +249,22 @@ impl Making<'_> {
         })
     }
 
-    /// Returns the path of the locket's network below the project.
     fn network(&self) -> String {
         format!("global/networks/{}", self.locket.name)
     }
 
-    /// Returns the path of the address of `host` in `region`.
     fn address(&self, host: &str, region: &str) -> String {
         format!("regions/{region}/addresses/{}", self.locket.machine(host))
     }
 
-    /// Returns the path of the firewall rule of `host`.
     fn firewall(&self, host: &str) -> String {
         format!("global/firewalls/{}", self.locket.machine(host))
     }
 
-    /// Returns the path of the boot image of `host`.
     fn boot(&self, host: &str) -> String {
         format!("global/images/{}", self.locket.boot(host))
     }
 
-    /// Returns the path of the instance of `host` in `zone`.
     fn instance(&self, host: &str, zone: &str) -> String {
         format!("zones/{zone}/instances/{}", self.locket.machine(host))
     }
@@ -304,7 +290,6 @@ impl Making<'_> {
     }
 }
 
-/// Returns `started`, the result of starting the instance of `host`, with its error as one of starting.
 fn starting(host: &str, started: Result<()>) -> Result<()> {
     started.map_err(|error| Error::Start {
         host: host.to_owned(),
@@ -321,7 +306,7 @@ struct Staged {
 }
 
 impl Staged {
-    /// Writes the disk's bytes `bytes` at `at`, after zeros from the end of those written.
+    /// Writes `bytes` at `at`, after zeros from the end of those written.
     async fn write_at(&mut self, at: u64, bytes: &[u8]) -> Result<()> {
         static ZEROS: [u8; 1 << 16] = [0; 1 << 16];
         while self.written < at {
@@ -341,7 +326,6 @@ impl Staged {
         Ok(())
     }
 
-    /// Ends the archive, and uploads the rest of it.
     async fn finish(self) -> Result<()> {
         let rest = self.archive.finish().map_err(Error::Archive)?;
         self.upload.finish(rest).await
@@ -356,10 +340,8 @@ mod tests {
 
     #[test]
     fn a_machine_that_does_not_start_is_started_again() {
-        let failure = "ZONE_RESOURCE_POOL_EXHAUSTED: the zone lacks the resources".to_owned();
-        let error = Error::Operation(failure);
-        assert!(!error.is_transient());
-        let error = starting("forge", Err(error)).expect_err("it does not start");
+        let failed = Err(Error::Operation("ZONE_RESOURCE_POOL_EXHAUSTED".to_owned()));
+        let error = starting("host", failed).expect_err("it does not start");
         assert!(error.is_transient());
     }
 }

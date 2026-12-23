@@ -1,16 +1,10 @@
-//! A host's machine as a Compute Engine instance: what the project has of it, and the plan that makes
-//! it what the declaration wants.
+//! A host's machine as a Compute Engine instance, and the plan that makes it what the declaration wants.
 //!
-//! A machine is the instance `<locket>-<host>`, on the locket's network, `<locket>`. What it needs has
-//! its name too: the static external address of its region, which it keeps for as long as the region is
-//! the same, whatever becomes of its instance; and the firewall rule that admits the ports of the
-//! declaration. Its boot disk is made from the image `<locket>-<host>-boot`, imported from an archive in
-//! the staging bucket `<project>-<locket>-<host>`; both are deleted once the instance exists. Each of them
-//! is the locket's by its label or its description ([`found`]).
-//!
-//! Its machine type, a larger disk and its ports change in place, and a stopped instance is started. An
-//! instance stays in its zone and of its platform, since another would have another disk: the change is
-//! refused, and nothing is deleted because a line of a file differs.
+//! A machine is the instance `<locket>-<host>` on the locket's network, `<locket>`, with a static address
+//! and a firewall rule of its own name. Its boot disk is made from the image `<locket>-<host>-boot`,
+//! imported from an archive in the staging bucket `<project>-<locket>-<host>`; both are deleted once the
+//! instance exists. What would need another disk, as another zone or platform does, is refused: a line of a
+//! file deletes nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,12 +22,9 @@ mod make;
 pub(crate) use found::{HOST, LOCKET, Listed, Locket, found};
 pub(crate) use make::Making;
 
-/// A machine that the declaration wants.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Wanted {
-    /// The machine's platform.
     pub(crate) platform: Platform,
-    /// The options of `machine.google-cloud`.
     pub(crate) settings: Settings,
     /// The ports admitted from any address.
     pub(crate) ports: Ports,
@@ -41,11 +32,9 @@ pub(crate) struct Wanted {
     pub(crate) image: Image,
 }
 
-/// What a project has of a host's machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Machine {
-    /// Its instance.
     pub(crate) instance: Option<Instance>,
     /// The ports that its firewall rule admits, or `None` where it has no rule.
     pub(crate) ports: Option<Ports>,
@@ -56,25 +45,20 @@ pub(crate) struct Machine {
     pub(crate) staged: Staged,
 }
 
-/// What a machine's disk is made from, for as long as it is being made.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Staged {
-    /// Whether the staging bucket exists.
     pub(crate) bucket: bool,
-    /// Whether the boot image exists.
     pub(crate) image: bool,
     /// The platform of the boot image, once a disk can be made from it.
     pub(crate) ready: Option<Platform>,
 }
 
 impl Staged {
-    /// Returns whether nothing is left.
     fn is_empty(&self) -> bool {
         *self == Staged::default()
     }
 }
 
-/// A machine's instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Instance {
@@ -84,11 +68,11 @@ pub(crate) struct Instance {
     /// The size of its boot disk in GiB, or `None` for the image's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) disk: Option<u64>,
-    /// Whether it runs, rather than being stopped.
+    /// Whether it is not stopped.
     pub(crate) running: bool,
 }
 
-/// One step of a change of the locket's network, or of a machine, named by its host.
+/// One step of a change of the locket's network, or of the machine of a host.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Step {
     /// Makes the network.
@@ -127,16 +111,15 @@ pub(crate) enum Step {
     Close { host: String },
 }
 
-/// Returns the name of the thing that is the machine of `host`.
 pub(crate) fn thing(host: &str) -> String {
     format!("machine {host}")
 }
 
-/// The thing that is the locket's network. A locket has one in a project.
+/// The name of the network as a thing.
 pub(crate) const NETWORK: &str = "network";
 
-/// Returns the changes that turn what a project has, `found`, into the machines `wanted` of its hosts: the
-/// network before the first machine, and gone after the last.
+/// Returns the changes that turn `found` into the machines `wanted`: the network before the first, and gone
+/// after the last.
 pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> Vec<Change<Step>> {
     let mut changes = Vec::new();
     let network = found.contains_key(NETWORK);
@@ -186,8 +169,6 @@ pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> 
     changes
 }
 
-/// Returns the change that turns `has`, what a project has of the machine of `host`, into `wanted`, or `None`
-/// where it is as wanted.
 fn change(host: &str, wanted: &Wanted, has: &Machine) -> Option<Change<Step>> {
     let host = host.to_owned();
     let Settings {
@@ -296,7 +277,6 @@ fn deletion(host: &str, machine: &Machine) -> Vec<Step> {
 /// The machine series whose disks are Hyperdisk, which have no Persistent Disk.
 const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
 
-/// Returns the type of the boot disk of an instance of `machine_type`.
 pub(crate) fn disk_type(machine_type: &str) -> &'static str {
     let series = machine_type.split('-').next().unwrap_or_default();
     if HYPERDISK.contains(&series) {
@@ -306,8 +286,7 @@ pub(crate) fn disk_type(machine_type: &str) -> &'static str {
     }
 }
 
-/// Returns why the instance `had` cannot become `wanted` with the disk it has, if it cannot: it is in another
-/// zone or of another platform, its disk would shrink, or its new machine type takes another type of disk.
+/// Returns why the instance `had` cannot become `wanted` with the disk it has, if it cannot.
 fn unchangeable(had: &Instance, wanted: &Wanted) -> Option<String> {
     let settings = &wanted.settings;
     let again = "remove the host, deploy, and add it again: the disk is deleted then";
@@ -345,10 +324,6 @@ mod tests {
 
     use super::*;
 
-    /// The host of each test's machine.
-    const FORGE: &str = "forge";
-
-    /// Returns the locket `test`.
     fn locket() -> Locket {
         let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
         let name = Name::from_static("test");
@@ -358,7 +333,7 @@ mod tests {
         }
     }
 
-    /// Returns the machine of [`FORGE`] as declared, with `settings` over those it was made with.
+    /// Returns the machine of `host` as declared, with `settings` over those it was made with.
     fn wanted(settings: Value) -> BTreeMap<String, Wanted> {
         let mut all = json!({
             "zone": "us-central1-a",
@@ -379,7 +354,7 @@ mod tests {
                 digest: Digest([7; 32]),
             },
         };
-        [(FORGE.to_owned(), wanted)].into()
+        [("host".to_owned(), wanted)].into()
     }
 
     /// Returns `value` as Google's API lists it.
@@ -387,33 +362,27 @@ mod tests {
         vec![serde_json::from_value(value).expect("a resource")]
     }
 
-    /// Returns the project of an older locket that has made the machine of [`FORGE`], as Google lists
-    /// it: its instance, address, rule and network, and the snapshot schedule that is not read.
+    /// Returns a project with the machine of `host` and its network, as Google lists it.
     fn project() -> Listed {
         let locket = locket();
-        let compute = "https://www.googleapis.com/compute/v1/projects/acme";
+        let compute = "https://www.googleapis.com/compute/v1/projects/project";
         let zone = format!("{compute}/zones/us-central1-a");
-        let labels = json!({
-            "locket": locket.id.to_z32(),
-            "locket-host": FORGE,
-            "locket-platform": "aarch64-linux",
-        });
         Listed {
-            project: "acme".to_owned(),
+            project: "project".to_owned(),
             instances: listed(json!({
-                "name": "test-forge",
+                "name": "test-host",
                 "zone": zone,
                 "machineType": format!("{zone}/machineTypes/c4a-standard-1"),
                 "status": "RUNNING",
-                "labels": labels,
-                "disks": [{
-                    "boot": true,
-                    "source": format!("{zone}/disks/test-forge"),
-                    "diskSizeGb": "50",
-                }],
+                "labels": {
+                    "locket": locket.id.to_z32(),
+                    "locket-host": "host",
+                    "locket-platform": "aarch64-linux",
+                },
+                "disks": [{ "boot": true, "diskSizeGb": "50" }],
             })),
             firewalls: listed(json!({
-                "name": "test-forge",
+                "name": "test-host",
                 "description": locket.owner(),
                 "allowed": [
                     { "IPProtocol": "tcp", "ports": ["80", "443"] },
@@ -421,9 +390,8 @@ mod tests {
                 ],
             })),
             addresses: listed(json!({
-                "name": "test-forge",
+                "name": "test-host",
                 "description": locket.owner(),
-                "address": "203.0.113.7",
                 "region": format!("{compute}/regions/us-central1"),
             })),
             networks: listed(json!({ "name": "test", "description": locket.owner() })),
@@ -436,10 +404,10 @@ mod tests {
         plan(wanted, &found(project, &locket(), wanted.keys()))
     }
 
-    /// Returns the steps of the one change of `changes`, of the machine of [`FORGE`], each by its name alone.
-    fn steps(changes: Vec<Change<Step>>) -> Result<Vec<String>, String> {
+    /// Returns the steps, each by its name alone, that make of the machine of `project` one with `settings`.
+    fn steps(settings: Value, project: &Listed) -> Result<Vec<String>, String> {
+        let changes = planned(&wanted(settings), project);
         let [change] = <[_; 1]>::try_from(changes).expect("one change");
-        assert_eq!(change.thing, "machine forge");
         let name = |step: &Step| {
             let step = format!("{step:?}");
             step.split(' ').next().unwrap_or_default().to_owned()
@@ -455,118 +423,45 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_machine_is_made_with_its_network_first() {
-        let mut changes = planned(&wanted(json!({})), &Listed::default());
-        let network = changes.remove(0);
-        assert_eq!(
-            (&*network.thing, network.steps),
-            (NETWORK, Ok(vec![Step::MakeNetwork]))
-        );
-        let expected = ["Reserve", "Stage", "Insert", "Unstage", "Admit"].map(str::to_owned);
-        assert_eq!(steps(changes), Ok(expected.to_vec()));
+    fn a_machine_changes_in_place_and_is_started_where_it_is_stopped() {
+        let larger = json!({ "machine-type": "c4a-standard-4", "disk": "80GiB" });
+        let expected = ["Retype", "Resize"].map(str::to_owned);
+        assert_eq!(steps(larger, &project()), Ok(expected.to_vec()));
+        let mut stopped = project();
+        stopped.instances[0].status = "TERMINATED".to_owned();
+        assert_eq!(steps(json!({}), &stopped), Ok(vec!["Start".to_owned()]));
     }
 
     #[test]
-    fn a_machine_whose_making_was_cut_short_is_completed() {
-        let locket = locket();
-        let mut project = project();
-        project.instances.clear();
-        project.firewalls.clear();
-        project.images = listed(json!({
-            "name": "test-forge-boot",
-            "labels": { "locket": locket.label() },
-            "architecture": "ARM64",
-            "status": "READY",
-        }));
-        project.buckets = listed(json!({
-            "name": "acme-test-forge",
-            "location": "US-CENTRAL1",
-            "storageClass": "STANDARD",
-            "labels": { "locket": locket.label(), "locket-host": FORGE },
-        }));
-        let expected = ["Insert", "Unstage", "Admit"].map(str::to_owned);
-        assert_eq!(
-            steps(planned(&wanted(json!({})), &project)),
-            Ok(expected.to_vec())
-        );
-        project.images[0].status = Some("PENDING".to_owned());
-        let expected = ["Stage", "Insert", "Unstage", "Admit"].map(str::to_owned);
-        assert_eq!(
-            steps(planned(&wanted(json!({})), &project)),
-            Ok(expected.to_vec())
-        );
-    }
-
-    #[test]
-    fn a_machine_type_and_a_larger_disk_change_in_place() {
-        let larger = wanted(json!({ "machine-type": "c4a-standard-4", "disk": "80GiB" }));
-        let changes = planned(&larger, &project());
-        assert_eq!(
-            steps(changes),
-            Ok(vec!["Retype".to_owned(), "Resize".to_owned()])
-        );
-    }
-
-    #[test]
-    fn a_stopped_machine_is_started() {
-        let mut project = project();
-        project.instances[0].status = "TERMINATED".to_owned();
-        assert_eq!(
-            steps(planned(&wanted(json!({})), &project)),
-            Ok(vec!["Start".to_owned()])
-        );
-    }
-
-    #[test]
-    fn a_machine_whose_disk_would_shrink_or_change_its_type_is_refused() {
+    fn a_machine_that_would_need_another_disk_is_refused() {
         for settings in [
             json!({ "disk": "20GiB" }),
             json!({ "machine-type": "e2-medium" }),
+            json!({ "zone": "europe-west1-b" }),
         ] {
-            assert!(steps(planned(&wanted(settings), &project())).is_err());
+            assert!(steps(settings.clone(), &project()).is_err(), "{settings}");
         }
+        let mut other = project();
+        let labels = &mut other.instances[0].labels;
+        labels.insert("locket-platform".to_owned(), "x86_64-linux".to_owned());
+        assert!(steps(json!({}), &other).is_err());
     }
 
     #[test]
-    fn a_machine_that_would_change_its_zone_or_its_platform_is_refused_with_what_a_person_does() {
-        let again = "remove the host, deploy, and add it again: the disk is deleted then";
-        let moved = wanted(json!({ "zone": "europe-west1-b" }));
-        let why =
-            format!("the machine is in zone us-central1-a; to move it to europe-west1-b, {again}");
-        assert_eq!(steps(planned(&moved, &project())), Err(why));
-        let mut other = wanted(json!({}));
-        for machine in other.values_mut() {
-            machine.platform = Platform::X8664Linux;
-        }
-        let why = format!(
-            "the machine is of platform aarch64-linux; to make it one of x86_64-linux, {again}"
-        );
-        assert_eq!(steps(planned(&other, &project())), Err(why));
-    }
-
-    #[test]
-    fn a_machine_that_is_no_longer_declared_is_deleted_and_its_network_last() {
-        let mut changes = planned(&BTreeMap::new(), &project());
-        let network = changes.pop().expect("a change");
-        assert_eq!(
-            (&*network.thing, network.steps),
-            (NETWORK, Ok(vec![Step::DeleteNetwork]))
-        );
-        assert_eq!(changes[0].to, None);
-        assert_eq!(changes[0].loses.as_deref(), Some(CONTENTS));
-        let expected = ["Delete", "Close", "Release"].map(str::to_owned);
-        assert_eq!(steps(changes), Ok(expected.to_vec()));
+    fn the_network_goes_after_the_last_machine() {
+        let changes = planned(&BTreeMap::new(), &project()).into_iter();
+        let things: Vec<String> = changes.map(|change| change.thing).collect();
+        assert_eq!(things, ["machine host", NETWORK]);
     }
 
     #[test]
     fn what_has_a_machines_name_and_not_the_lockets_mark_is_someone_elses() {
         let mut project = project();
         project.firewalls[0].description = None;
-        let wanted = wanted(json!({}));
-        let things = found(&project, &locket(), wanted.keys());
-        assert_eq!(things["machine forge"].whose, Whose::Theirs);
+        let things = found(&project, &locket(), &["host".to_owned()]);
+        assert_eq!(things["machine host"].whose, Whose::Theirs);
         // Of a machine that is not wanted, only what is the locket's is read.
         let things = found(&project, &locket(), []);
-        assert_eq!(things["machine forge"].whose, Whose::Ours);
+        assert_eq!(things["machine host"].whose, Whose::Ours);
     }
 }

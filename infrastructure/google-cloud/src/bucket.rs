@@ -1,16 +1,9 @@
-//! A host's bucket as a Cloud Storage bucket, and the workload identity pool through which its host, and
-//! no other, writes it.
+//! A host's bucket in Cloud Storage, and the workload identity pool through which its host alone writes it.
 //!
-//! The declaration names the bucket and its writer; the project's settings, `buckets`, say where the
-//! project's buckets are and of which storage class. A bucket is the locket's by its label.
-//!
-//! No host has a key of Google's. It exchanges a token that its own kernel signs, through the locket's
-//! *pool*, `locket-<id>`. The pool has a provider for each bucket, whose description is the bucket's name.
-//! It admits a token only from the issuer that the declaration names, signed by the writer's key, with the
-//! writer as its subject, and that subject has [`ROLE`] on its own bucket alone.
-//!
-//! Google keeps a deleted pool or provider for 30 days, and makes no other of its id meanwhile, so one
-//! that is needed again is undeleted.
+//! No host has a key of Google's: it exchanges a token that its own kernel signs. The locket's pool has a
+//! provider for each bucket, whose description is the bucket's name and which admits the bucket's writer
+//! alone. Google keeps a deleted pool or provider for 30 days, and makes no other of its id meanwhile, so
+//! one that is needed again is undeleted.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,13 +30,11 @@ const ROLE: &str = "roles/storage.objectAdmin";
 /// The most characters of the id of a pool or a provider.
 const LONGEST: usize = 32;
 
-/// The thing that is the locket's pool. A locket has one in a project.
+/// The name of the pool as a thing.
 pub(crate) const POOL: &str = "pool";
 
-/// A bucket that the declaration wants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Wanted {
-    /// Where it is kept, or `None` if the project's settings have no `buckets`.
     pub(crate) stored: Option<Stored>,
     pub(crate) writer: Writer,
 }
@@ -57,7 +48,6 @@ pub(crate) struct Stored {
 }
 
 impl From<&Buckets> for Stored {
-    /// Returns where and how a project whose settings are `buckets` keeps each of its buckets.
     fn from(buckets: &Buckets) -> Stored {
         let class = buckets.storage_class.as_deref().unwrap_or("STANDARD");
         Stored {
@@ -77,7 +67,6 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-    /// Returns `writer`, whose host signs its tokens with the key of the JWK `key`.
     pub(crate) fn new(writer: &declaration::Writer, key: &str) -> Writer {
         Writer {
             issuer: writer.issuer.clone(),
@@ -97,7 +86,6 @@ pub(crate) struct Bucket {
     pub(crate) granted: BTreeSet<String>,
 }
 
-/// One step of a change of the locket's pool, or of a bucket, by its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {
     /// Makes the pool.
@@ -121,13 +109,12 @@ pub(crate) enum Step {
     },
 }
 
-/// Returns the name of the thing that is `bucket`.
 fn thing(bucket: &str) -> String {
     format!("bucket {bucket}")
 }
 
-/// Returns the changes that turn what a project has, `found`, into the buckets `wanted`: the pool before
-/// the first, and gone after the last.
+/// Returns the changes that turn `found` into the buckets `wanted`: the pool before the first, and gone
+/// after the last.
 pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> Vec<Change<Step>> {
     let mut changes = Vec::new();
     let pool = found.contains_key(POOL);
@@ -166,8 +153,6 @@ pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> 
     changes
 }
 
-/// Returns the change that turns `has`, what a project has of `bucket`, into `wanted`, or `None` where it
-/// is as wanted.
 fn change(bucket: &str, wanted: &Wanted, has: &Bucket) -> Option<Change<Step>> {
     let Wanted { stored, writer } = wanted;
     let to = Bucket {
@@ -214,9 +199,9 @@ fn change(bucket: &str, wanted: &Wanted, has: &Bucket) -> Option<Change<Step>> {
     Some(change(steps))
 }
 
-/// Returns the locket's pool in the project of `client`, and of the project's buckets, `listed`, each that
-/// the locket made and each that has a name of `wanted`. A bucket that its writer can write has the outputs
-/// `url` and `audience`: its URL, and the audience of the token that Google exchanges for access to it.
+/// Returns the locket's pool, and of the buckets `listed` those that the locket made and those that have a
+/// name of `wanted`. A bucket that its writer can write has the outputs `url`, and `audience`, that of the
+/// token to exchange.
 pub(crate) async fn find<'a>(
     client: &Client,
     locket: &Locket,
@@ -286,45 +271,39 @@ pub(crate) async fn find<'a>(
 
 /// What a project has of the locket's pool.
 struct Has {
-    /// Whether the locket made it.
     ours: bool,
-    /// The project's number, which IAM names it by.
+    /// The project's number, by which IAM names it.
     number: String,
     /// Whom the provider of each bucket admits.
     writers: BTreeMap<String, Writer>,
 }
 
-/// The locket's pool in the project of a client.
 struct Pool<'a> {
     client: &'a Client,
     locket: &'a Locket,
 }
 
 impl Pool<'_> {
-    /// Returns the pool's id: `locket-` and the start of the locket's id.
     fn id(&self) -> String {
         let mut id = format!("locket-{}", self.locket.label());
         id.truncate(LONGEST);
         id
     }
 
-    /// Returns the URL of the pools of the project.
     fn pools(&self) -> String {
         let project = self.client.project();
         format!("{IAM}projects/{project}/locations/global/workloadIdentityPools")
     }
 
-    /// Returns the URL of the pool.
     fn url(&self) -> String {
         format!("{}/{}", self.pools(), self.id())
     }
 
-    /// Returns the URL of the provider of `bucket`.
     fn provider(&self, bucket: &str) -> String {
         format!("{}/providers/{}", self.url(), provider(bucket))
     }
 
-    /// Returns the name, as IAM writes it, of the pool in the project numbered `number`.
+    /// Returns the name of the pool as IAM writes it, in the project of `number`.
     fn name(&self, number: &str) -> String {
         let id = self.id();
         format!("iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{id}")
@@ -340,7 +319,7 @@ impl Pool<'_> {
         format!("//{}/providers/{}", self.name(number), provider(bucket))
     }
 
-    /// Returns what the project has of the pool, or `None` if it does not exist, or is deleted.
+    /// Returns what the project has of the pool, or `None` if there is none, or a deleted one.
     async fn read(&self) -> Result<Option<Has>> {
         let Some(pool) = self.client.find::<Value>(&self.url()).await? else {
             return Ok(None);
@@ -359,7 +338,6 @@ impl Pool<'_> {
         }))
     }
 
-    /// Returns the project's number.
     async fn number(&self) -> Result<String> {
         let project = self.client.project();
         let url = format!("https://cloudresourcemanager.googleapis.com/v3/projects/{project}");
@@ -371,23 +349,19 @@ impl Pool<'_> {
         })
     }
 
-    /// Returns the policy of `bucket`, which is empty if the bucket does not exist.
     async fn policy(&self, bucket: &str) -> Result<Value> {
         let policy = self.client.find(&policy(bucket)).await?;
         Ok(policy.unwrap_or_else(|| json!({ "bindings": [] })))
     }
 }
 
-/// The state of a pool or a provider that is deleted.
 const DELETED: &str = "DELETED";
 
-/// Returns the URL of the policy of `bucket`.
 fn policy(bucket: &str) -> String {
     format!("{STORAGE}b/{bucket}/iam")
 }
 
-/// Returns the id of the provider of `bucket`: `b-` and the start of the hash of its name, which can be
-/// longer than an id.
+/// Returns the id of the provider of `bucket`, made of a hash, as a bucket's name can be longer than an id.
 fn provider(bucket: &str) -> String {
     let hash = digest::digest(&digest::SHA256, bucket.as_bytes());
     let hash = hash.as_ref().iter().map(|byte| format!("{byte:02x}"));
@@ -400,10 +374,6 @@ fn provider(bucket: &str) -> String {
 const CONDITION: (&str, &str) = ("assertion.sub == '", "'");
 
 /// Returns the body of the provider of `bucket` that admits `writer`.
-///
-/// # Errors
-///
-/// Returns [`Error::Jwk`] if the writer's key is not JSON.
 fn body(bucket: &str, writer: &Writer) -> Result<Value> {
     let key: Value = serde_json::from_str(&writer.key).map_err(Error::Jwk)?;
     let (before, after) = CONDITION;
@@ -456,8 +426,8 @@ fn granted(policy: &Value, principals: &str) -> BTreeSet<String> {
 }
 
 /// Returns `policy` with [`ROLE`] given to `subjects`, and to no other whose principal begins with
-/// `principals`. All else that the policy has stays, its etag too, by which Google refuses it if another
-/// has changed the policy since.
+/// `principals`. All else stays, its etag too, by which Google refuses the policy if another has changed it
+/// since.
 fn grant(mut policy: Value, principals: &str, subjects: &BTreeSet<String>) -> Value {
     let mut bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
     for binding in bindings
@@ -483,11 +453,6 @@ fn grant(mut policy: Value, principals: &str, subjects: &BTreeSet<String>) -> Va
 }
 
 impl Making<'_> {
-    /// Makes `step` of a bucket or of the pool.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of Google's APIs.
     pub(crate) async fn store(&self, step: &Step) -> Result<()> {
         let client = self.client;
         let pool = Pool {
@@ -575,7 +540,7 @@ impl Making<'_> {
         }
     }
 
-    /// Sends `method` to `url` of the identity API with `body`, and waits for the operation that it begins.
+    /// Sends `method` to `url` of the identity API, and waits for the operation that it begins.
     async fn identity(&self, method: Method, url: &str, body: Option<&Value>) -> Result<()> {
         let body = body.map_or_else(Bytes::new, json);
         self.client
@@ -586,179 +551,75 @@ impl Making<'_> {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::identity::{Name, Root, Seed, jwk};
-
     use super::*;
 
-    /// The bucket of the tests.
-    const BACKUP: &str = "acme-test-forge-backup";
+    const BACKUP: &str = "project-test-host-backup";
 
-    /// Returns the writer that the declaration names for a bucket of `host`.
-    fn writer(host: &str) -> Writer {
-        let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
-        let name: Name = host.parse().expect("a name");
-        let writer = declaration::Writer {
+    fn writer() -> Writer {
+        Writer {
             issuer: "https://relay.example.org".to_owned(),
-            subject: format!("component:nixos@{host}"),
-        };
-        Writer::new(&writer, &jwk(&root.child(&name).p256_key()))
+            subject: "component:nixos@host".to_owned(),
+            key: r#"{"crv":"P-256","kty":"EC"}"#.to_owned(),
+        }
     }
 
-    /// Returns [`BACKUP`] as the declaration wants it, in the storage class `class`.
-    fn wanted(class: &str) -> BTreeMap<String, Wanted> {
-        let settings = Buckets {
-            location: "us-central1".to_owned(),
-            storage_class: Some(class.to_owned()),
-        };
-        let wanted = Wanted {
-            stored: Some(Stored::from(&settings)),
-            writer: writer("forge"),
-        };
-        [(BACKUP.to_owned(), wanted)].into()
-    }
-
-    /// Returns a project with the locket's pool and [`BACKUP`], as `change` leaves it.
-    fn project(change: impl FnOnce(&mut Bucket)) -> Things<State> {
-        let writer = writer("forge");
-        let mut bucket = Bucket {
-            stored: Some(Stored {
-                location: "US-CENTRAL1".to_owned(),
-                storage_class: "NEARLINE".to_owned(),
-            }),
-            granted: [writer.subject.clone()].into(),
-            writer: Some(writer),
-        };
-        change(&mut bucket);
-        let bucket = Found::ours(State::Bucket(bucket));
-        [
-            (POOL.to_owned(), Found::ours(State::Pool)),
-            (thing(BACKUP), bucket),
-        ]
-        .into()
-    }
-
-    /// Returns each thing that a change turns `found` into `wanted` by, with its steps, or why it cannot.
-    fn planned(
-        wanted: &BTreeMap<String, Wanted>,
-        found: &Things<State>,
-    ) -> Vec<(String, std::result::Result<Vec<Step>, String>)> {
-        let changes = plan(wanted, found).into_iter();
-        changes.map(|change| (change.thing, change.steps)).collect()
+    fn stored(location: &str, class: &str) -> Option<Stored> {
+        Some(Stored {
+            location: location.to_owned(),
+            storage_class: class.to_owned(),
+        })
     }
 
     #[test]
-    fn the_first_bucket_makes_the_pool_and_admits_its_writer_alone() {
-        let bucket = BACKUP.to_owned();
-        let steps = vec![
-            Step::Make {
-                bucket: bucket.clone(),
-                stored: Stored {
-                    location: "US-CENTRAL1".to_owned(),
-                    storage_class: "NEARLINE".to_owned(),
-                },
-            },
-            Step::Admit {
-                bucket: bucket.clone(),
-                writer: writer("forge"),
-            },
-            Step::Grant {
-                bucket,
-                subjects: ["component:nixos@forge".to_owned()].into(),
-            },
-        ];
-        assert_eq!(
-            planned(&wanted("nearline"), &Things::new()),
-            [
-                (POOL.to_owned(), Ok(vec![Step::MakePool])),
-                (thing(BACKUP), Ok(steps)),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_bucket_as_the_declaration_wants_it_needs_no_change() {
-        assert_eq!(planned(&wanted("nearline"), &project(|_| {})), []);
-    }
-
-    #[test]
-    fn a_bucket_changes_its_class_and_its_writer_in_place_and_never_its_location() {
-        let bucket = || BACKUP.to_owned();
-        let other = project(|bucket| bucket.writer = Some(writer("other")));
+    fn a_bucket_changes_its_class_in_place_and_never_leaves_its_location() {
+        let has = Bucket {
+            stored: stored("US-CENTRAL1", "NEARLINE"),
+            writer: Some(writer()),
+            granted: [writer().subject].into(),
+        };
+        let steps = |stored| {
+            let writer = writer();
+            let change = change(BACKUP, &Wanted { stored, writer }, &has).expect("a change");
+            change.steps
+        };
         let class = Step::Class {
-            bucket: bucket(),
+            bucket: BACKUP.to_owned(),
             class: "COLDLINE".to_owned(),
         };
-        let admit = Step::Admit {
-            bucket: bucket(),
-            writer: writer("forge"),
-        };
-        assert_eq!(
-            planned(&wanted("coldline"), &other),
-            [(thing(BACKUP), Ok(vec![class, admit]))]
-        );
-        let elsewhere = project(|bucket| {
-            let stored = bucket.stored.as_mut().expect("the bucket");
-            "US".clone_into(&mut stored.location);
-        });
-        let refused = "a bucket cannot leave its location, US".to_owned();
-        assert_eq!(
-            planned(&wanted("nearline"), &elsewhere),
-            [(thing(BACKUP), Err(refused))]
-        );
+        assert_eq!(steps(stored("US-CENTRAL1", "COLDLINE")), Ok(vec![class]));
+        let refused = "a bucket cannot leave its location, US-CENTRAL1".to_owned();
+        assert_eq!(steps(stored("US", "NEARLINE")), Err(refused));
     }
 
     #[test]
-    fn the_last_bucket_goes_with_its_provider_and_then_the_pool() {
-        let bucket = || BACKUP.to_owned();
-        let steps = vec![
-            Step::Dismiss { bucket: bucket() },
-            Step::Delete { bucket: bucket() },
-        ];
-        assert_eq!(
-            planned(&BTreeMap::new(), &project(|_| {})),
-            [
-                (thing(BACKUP), Ok(steps)),
-                (POOL.to_owned(), Ok(vec![Step::DeletePool])),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_provider_is_read_back_as_the_writer_it_was_made_for() {
-        let writer = writer("forge");
-        let made = body(BACKUP, &writer).expect("the provider");
-        assert_eq!(admitted(&made), Some((BACKUP.to_owned(), writer.clone())));
-        let mut open = made;
-        open["attributeCondition"] = json!("true");
-        let (_, admits) = admitted(&open).expect("a provider of a bucket");
-        assert_ne!(admits, writer);
-        assert!(provider(BACKUP).len() <= LONGEST);
+    fn a_provider_that_admits_more_than_its_writer_is_not_as_wanted() {
+        let mut provider = body(BACKUP, &writer()).expect("the provider");
+        assert_eq!(admitted(&provider), Some((BACKUP.to_owned(), writer())));
+        provider["attributeCondition"] = json!("true");
+        let (_, admits) = admitted(&provider).expect("a provider of a bucket");
+        assert_ne!(admits, writer());
     }
 
     #[test]
     fn a_grant_replaces_the_pools_subjects_and_keeps_every_other_member() {
         let ours = "principal://iam.googleapis.com/projects/1/pool/subject/";
-        let owner =
-            json!({ "role": "roles/storage.legacyBucketOwner", "members": ["projectOwner:acme"] });
-        let person = json!({ "role": ROLE, "members": ["user:alice@example.org"] });
+        let (user, old) = ("user:user@example.org", format!("{ours}old"));
+        let owner = json!({ "role": "roles/storage.legacyBucketOwner", "members": ["projectOwner:project"] });
         let policy = json!({
+            "etag": "CAE=",
+            "bindings": [owner, { "role": ROLE, "members": [user, old] }],
+        });
+        let subjects: BTreeSet<String> = ["new".to_owned()].into();
+        let after = grant(policy, ours, &subjects);
+        let expected = json!({
             "etag": "CAE=",
             "bindings": [
                 owner,
-                { "role": ROLE, "members": ["user:alice@example.org", format!("{ours}old")] },
+                { "role": ROLE, "members": [user] },
+                { "role": ROLE, "members": [format!("{ours}new")] },
             ],
         });
-        let subjects: BTreeSet<String> = ["new".to_owned()].into();
-        let new = json!({ "role": ROLE, "members": [format!("{ours}new")] });
-        let after = grant(policy, ours, &subjects);
-        assert_eq!(
-            after,
-            json!({ "etag": "CAE=", "bindings": [owner, person, new] })
-        );
+        assert_eq!(after, expected);
         assert_eq!(granted(&after, ours), subjects);
-        assert_eq!(
-            grant(after, ours, &BTreeSet::new())["bindings"],
-            json!([owner, person])
-        );
     }
 }

@@ -1,17 +1,9 @@
 //! `google-cloud`: makes the machines and the buckets of the locket's Google Cloud projects.
 //!
-//! It is a [`Controller`] whose place is a project, `accounts.google-cloud.<project>`. Its things
-//! are the machines of the hosts whose `machine.google-cloud.account` is the project, on the
-//! locket's network there (`machine`), and the buckets that hosts' modules configure in it
-//! (`locket.buckets`), with the pool through which each host writes its own (`bucket`). It runs on
-//! the builder's host, and calls Google's APIs through `wasi:http/client` as the service account
-//! whose JSON key the declaration seals to it, which needs Compute Admin, Storage Admin, Workload
-//! Identity Pool Admin and Browser in the project. It obtains the service account's access token
-//! for each step.
-//!
-//! What it makes is labelled `locket` with the locket's id in z-base-32, or names the locket as its
-//! [owner](provider::owner) in its description. A name that it needs and that exists in the project
-//! without the mark is someone else's, which it never changes.
+//! A place is a project. The service account whose JSON key the declaration seals to the component needs
+//! Compute Admin, Storage Admin, Workload Identity Pool Admin and Browser there. What the component makes
+//! is the locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a
+//! description.
 
 use std::collections::BTreeMap;
 
@@ -36,7 +28,6 @@ mod machine;
 mod settings;
 mod wire;
 
-/// The component.
 struct Component;
 
 impl run::Guest for Component {
@@ -53,19 +44,16 @@ impl look::Guest for Component {
     }
 }
 
-/// The controller of what is in the locket's projects.
 struct GoogleCloud;
 
-/// What the declaration wants of a project.
 #[derive(Debug, Default)]
 struct Wanted {
-    /// The machines, by host.
+    /// By host.
     machines: BTreeMap<String, machine::Wanted>,
-    /// The buckets, by name.
+    /// By name.
     buckets: BTreeMap<String, bucket::Wanted>,
 }
 
-/// What a project has of the locket's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum State {
@@ -79,12 +67,9 @@ enum State {
     Bucket(bucket::Bucket),
 }
 
-/// One step of a change of a project.
 #[derive(Debug)]
 enum Step {
-    /// A step of a machine, or of the network.
     Machine(machine::Step),
-    /// A step of a bucket, or of the pool.
     Bucket(bucket::Step),
 }
 
@@ -135,12 +120,6 @@ impl Controller for GoogleCloud {
     }
 }
 
-/// Returns what `declaration` wants of each project: the machines and the buckets of its hosts.
-///
-/// # Errors
-///
-/// Returns [`provider::Error::Settings`] for the settings of a project or a machine that do not
-/// parse.
 fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
     let projects = declaration
         .accounts
@@ -184,13 +163,11 @@ fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
     Ok(wanted)
 }
 
-/// Returns a client of `project`, as the service account whose key the declaration seals to the component.
 async fn client(project: &str) -> Result<Client> {
     let key = auth::key(&provider::token().await?)?;
     Ok(Client::new(project.to_owned(), key))
 }
 
-/// Returns the locket named by the settings.
 fn locket() -> Result<Locket> {
     Ok(Locket {
         name: setting(locket::schema::setting::LOCKET)?,
@@ -198,7 +175,6 @@ fn locket() -> Result<Locket> {
     })
 }
 
-/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![expect(
         unsafe_code,
