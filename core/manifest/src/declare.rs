@@ -134,6 +134,7 @@ impl Manifest<'_> {
             proxy: locket.proxy.clone(),
             accounts: BTreeMap::new(),
             components,
+            losing: BTreeSet::new(),
         };
         let table = Table::of(&declaration)?;
         certify(&mut declaration, &table);

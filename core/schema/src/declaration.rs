@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 use crate::database::{Hash, Put};
 use crate::dns::Record;
 use crate::interface::programs;
+use crate::thing::Key;
 use crate::{
     Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, TopicName,
     UserName, interface, nix,
@@ -239,6 +240,9 @@ pub struct Declaration {
     /// options as JSON, which only that component reads.
     pub accounts: BTreeMap<Name, BTreeMap<String, String>>,
     pub components: BTreeMap<Name, Component>,
+    /// Each thing that whoever deployed it named as lost. A controller changes no other in a way
+    /// that loses what cannot be made again.
+    pub losing: BTreeSet<Key>,
 }
 
 /// Where the locket keeps its events, their files and its hosts' backups.
@@ -1459,6 +1463,7 @@ mod tests {
             proxy: None,
             accounts: BTreeMap::new(),
             components: BTreeMap::new(),
+            losing: BTreeSet::new(),
         }
     }
 
@@ -1499,7 +1504,7 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 98f1ee73fe1850b9
+            Declaration 503e6498a245839d
             Host 27538d1e0eb0d7cb
             Platform 4ca45adfd164c8cd
             Machine 317b7ea56b40e7be

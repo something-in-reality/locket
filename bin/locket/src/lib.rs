@@ -23,6 +23,7 @@ mod line;
 mod locketd;
 mod log;
 mod login;
+mod loss;
 mod machine;
 mod new;
 mod nix;
@@ -64,9 +65,12 @@ pub enum Verb {
     Deploy {
         /// The locket [default: the directory's only one]
         locket: Option<Name>,
-        /// Deploy without asking
+        /// Deploy without asking, unless something would be lost that cannot be made again
         #[arg(short, long)]
         yes: bool,
+        /// Lose what cannot be made again of the thing KEY, as `locket diff` shows it
+        #[arg(long, value_name = "KEY")]
+        losing: Vec<String>,
     },
     /// Show everything that happened, and why
     Log {
@@ -178,7 +182,11 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
     let within = |locket| Within { directory, locket };
     match arguments.verb {
         Verb::Diff { locket } => diff::diff(machine, within(locket)).await,
-        Verb::Deploy { locket, yes } => deploy::deploy(machine, within(locket), yes).await,
+        Verb::Deploy {
+            locket,
+            yes,
+            losing,
+        } => deploy::deploy(machine, within(locket), yes, &losing).await,
         Verb::Log { host, follow } => log::log(machine, host.as_ref(), follow).await,
         Verb::Run {
             recover,

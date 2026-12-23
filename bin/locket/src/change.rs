@@ -62,6 +62,14 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
     let mut lines = roots(from, to);
     let hosts = (&from.hosts, &to.hosts);
     lines.extend(compared("host", hosts, host));
+    let [had, has] = [from, to].map(writers);
+    let ended = had
+        .into_iter()
+        .filter(|(bucket, _)| !has.contains_key(bucket));
+    lines.extend(ended.map(|((host, bucket), writer)| {
+        let text = format!("access of `{writer}` to the bucket {bucket} of {host}");
+        Line::change(Mark::Remove, text)
+    }));
     let components = (&from.components, &to.components);
     lines.extend(compared("component", components, component));
     let none = BTreeMap::new();
@@ -94,6 +102,7 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
         let serial = to.serial;
         let from = Declaration {
             serial,
+            losing: to.losing.clone(),
             ..from.clone()
         };
         from == *to
@@ -133,6 +142,15 @@ pub(crate) fn unlike(from: &Declaration, to: &Declaration) -> Option<&'static st
 
 fn shown(value: impl Debug) -> String {
     format!("{value:?}")
+}
+
+/// Returns whose tokens open each bucket, by its host and its name.
+fn writers(declaration: &Declaration) -> BTreeMap<(&Name, &String), &String> {
+    let buckets = declaration.hosts.iter().flat_map(|(name, host)| {
+        let buckets = host.buckets.iter();
+        buckets.map(move |(bucket, it)| ((name, bucket), &it.writer.subject))
+    });
+    buckets.collect()
 }
 
 /// A component that is `root` can do anything that its hosts can.
@@ -251,6 +269,7 @@ fn entries<K: Ord + fmt::Display, V: PartialEq>(
 #[cfg(test)]
 mod tests {
     use schema::Retention;
+    use schema::declaration::{Bucket, Writer};
     use schema::interface::programs;
     use schema::test::{LAPTOP, SITE, VM};
 
@@ -276,6 +295,17 @@ mod tests {
         let topic = "notes.note.v1".parse().expect("a topic");
         let site = running.components.get_mut(&SITE).expect("site");
         site.topics.insert(topic, Retention::Forever);
+        let bucket = Bucket {
+            provider: Name::from_static("google-cloud"),
+            place: "acme".to_owned(),
+            name: "acme-backup".to_owned(),
+            writer: Writer {
+                issuer: "https://relay.example.org".to_owned(),
+                subject: "component:nixos@vm".to_owned(),
+            },
+        };
+        let vm = running.hosts.get_mut(&VM).expect("vm");
+        vm.buckets.insert("backup".to_owned(), bucket);
         let mut next = running.clone();
         next.serial += 1;
         assert_eq!(told(&running, &next), Vec::<String>::new());
@@ -285,6 +315,7 @@ mod tests {
         laptop.key.push(0);
         let vm = next.hosts.get_mut(&VM).expect("vm");
         vm.system = None;
+        vm.buckets.clear();
         vm.records = [("example.org".parse().expect("a hostname"), Vec::new())].into();
         next.builder.host = LAPTOP;
         let site = next.components.get_mut(&SITE).expect("site");
@@ -294,7 +325,9 @@ mod tests {
             "+ component site: root",
             "~ host laptop",
             "~ host vm: its image's system",
+            "~ host vm: -bucket backup",
             "~ host vm: +records of example.org",
+            "- access of `component:nixos@vm` to the bucket backup of vm",
             "~ component site: -topic notes.note.v1",
             "+ account cloudflare example.org",
             "~ builder: laptop",

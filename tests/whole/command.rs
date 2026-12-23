@@ -52,8 +52,21 @@ pub(crate) struct Ran {
 }
 
 impl Command {
+    /// Deploys the files from `host`, and once more with the options that the command says name what is lost.
     pub(crate) async fn deploy(&self, host: &str) -> Ran {
-        self.run(USER, host, &["deploy", "--yes"], "").await
+        let ran = self.deploy_losing(host, &[]).await;
+        let Some(options) = ran.err.split('`').find(|it| it.starts_with("--losing ")) else {
+            return ran;
+        };
+        let keys = options.split('"').skip(1).step_by(2);
+        self.deploy_losing(host, &keys.collect::<Vec<_>>()).await
+    }
+
+    /// Deploys the files from `host` without asking, and names each of `losing`.
+    pub(crate) async fn deploy_losing(&self, host: &str, losing: &[&str]) -> Ran {
+        let losing = losing.iter().flat_map(|&key| ["--losing", key]);
+        let words: Vec<&str> = ["deploy", "--yes"].into_iter().chain(losing).collect();
+        self.run(USER, host, &words, "").await
     }
 
     /// Deploys the files from `host` without a terminal at which to ask.

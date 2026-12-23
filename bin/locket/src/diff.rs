@@ -22,6 +22,7 @@ use crate::change::{Evaluated, changes, unlike};
 use crate::files::Within;
 use crate::line::{Line, Mark};
 use crate::locketd::Locketd;
+use crate::loss::Losses;
 use crate::story::{Events, Story, described, subject};
 use crate::{Exit, Machine, Refusal, key};
 
@@ -46,6 +47,7 @@ pub(crate) struct Plan {
     pub(crate) next: Next,
     refused: bool,
     lines: Vec<Line>,
+    pub(crate) losses: Losses,
 }
 
 #[derive(Debug)]
@@ -92,6 +94,7 @@ impl Plan {
                 next: next(declaration),
                 refused: false,
                 lines: notes,
+                losses: Losses::default(),
             });
         };
         if before.format != evaluated.format()
@@ -117,8 +120,16 @@ impl Plan {
             false => None,
         };
         let moves = !lines.is_empty() || again.is_some();
+        let mut losses = BTreeMap::new();
         if moves {
-            lines.extend(makes.iter().filter_map(planned));
+            for (key, stage) in &makes {
+                match stage.change() {
+                    Some(change) if change.loses.is_some() => {
+                        losses.insert(key.clone(), change.clone());
+                    }
+                    _ => lines.extend(planned((key, stage))),
+                }
+            }
             notes.extend(again.map(Line::note));
         } else {
             let mut text = format!("nothing changes since deploy {}", running.serial);
@@ -137,13 +148,17 @@ impl Plan {
             },
             refused: moves && makes.values().any(refuses),
             lines,
+            losses: Losses::new(losses),
         })
     }
 }
 
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.lines.iter().try_for_each(|line| writeln!(f, "{line}"))
+        self.lines
+            .iter()
+            .try_for_each(|line| writeln!(f, "{line}"))?;
+        self.losses.fmt(f)
     }
 }
 
@@ -263,15 +278,18 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
             "{subject} cannot say yet all that it would do: {why}"
         ))),
         Stage::Refused(_, why) => Some(Line::error(format!("{subject}: {why}"))),
-        Stage::Making(change) => {
-            let mark = match (&change.from, &change.to) {
-                (None, _) => Mark::New,
-                (Some(_), None) => Mark::Remove,
-                (Some(_), Some(_)) => Mark::Change,
-            };
-            Some(Line::change(mark, described(key, change)))
-        }
+        Stage::Making(change) => Some(changed(key, change)),
     }
+}
+
+/// Returns the line of what a controller does to the thing `key`.
+pub(crate) fn changed(key: &Key, change: &Change) -> Line {
+    let mark = match (&change.from, &change.to) {
+        (None, _) => Mark::New,
+        (Some(_), None) => Mark::Remove,
+        (Some(_), Some(_)) => Mark::Change,
+    };
+    Line::change(mark, described(key, change))
 }
 
 #[cfg(test)]

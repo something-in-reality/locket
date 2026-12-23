@@ -38,6 +38,6 @@ in
 
     repositories =
       table { site.description = "The site"; }
-        "The repositories, by name, each with its own fields. One that was configured, and is no longer, is deleted; `archived = true` keeps it, read-only.";
+        "The repositories, by name, each with its own fields. One that was configured, and is no longer, is deleted by a deploy that names it (`locket deploy --losing`); `archived = true` keeps it, read-only.";
   };
 }

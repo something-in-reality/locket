@@ -89,18 +89,21 @@ pub(crate) struct Following<'a, M, W> {
 }
 
 /// What a pass serves. A look for what drifted has no cause.
-struct Pass {
+struct Pass<'a> {
     serial: u64,
     /// Whether each change is refused, as nobody was shown it.
     refuses: bool,
+    /// Each thing that may lose what cannot be made again.
+    losing: &'a BTreeSet<Key>,
     cause: Option<Cause>,
 }
 
-impl Pass {
-    fn of<M: Controller>(declared: &Declared) -> Pass {
+impl Pass<'_> {
+    fn of<M: Controller>(declared: &Declared) -> Pass<'_> {
         Pass {
             serial: declared.envelope.serial,
             refuses: M::OUTSIDE && declared.declaration.undeployed(),
+            losing: &declared.declaration.losing,
             cause: None,
         }
     }
@@ -260,7 +263,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     async fn pass(
         &mut self,
         declared: &Declared,
-        pass: &Pass,
+        pass: &Pass<'_>,
         left: &mut Option<BTreeSet<String>>,
     ) -> Result<(), String> {
         self.journal.refresh();
@@ -298,7 +301,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
 
     /// Deletes what the locket made in `place`, which the declaration no longer has, and forgets
     /// it. One that refuses to be read is forgotten as it is.
-    async fn undeclared(&mut self, place: &str, pass: &Pass) -> Result<()> {
+    async fn undeclared(&mut self, place: &str, pass: &Pass<'_>) -> Result<()> {
         let refused = match self.place(place, None, pass).await {
             Err(Error::Reject(why)) => {
                 eprintln!("`{place}` is no longer declared, and cannot be read: {why}");
@@ -325,7 +328,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         &self,
         place: &str,
         wanted: Option<&M::Wanted>,
-        pass: &Pass,
+        pass: &Pass<'_>,
     ) -> Result<Vec<Planned<M::Step>>> {
         let nothing = M::Wanted::default();
         let wants = wanted.unwrap_or(&nothing);
@@ -338,6 +341,21 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             let refused = changes.into_iter().map(|change| change.refused(UNDEPLOYED));
             changes = refused.collect();
         }
+        let changes: Vec<Change<M::Step>> = changes
+            .into_iter()
+            .map(|change| {
+                let key = self.journal.key(place, &change.thing);
+                match &change.loses {
+                    Some(what) if !pass.losing.contains(&key) => {
+                        let why = format!(
+                            "{what} would go with it, and nobody deployed that with `--losing \"{key}\"`"
+                        );
+                        change.refused(why)
+                    }
+                    _ => change,
+                }
+            })
+            .collect();
         let changed: BTreeSet<String> = changes.iter().map(|change| change.thing.clone()).collect();
         let settled = found.iter().filter(|(name, found)| {
             !changed.contains(*name) && (wanted.is_some() || found.whose == Whose::Ours)
@@ -373,7 +391,12 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
 
     /// Makes `wanted` in `place`, until a plan has nothing left to make but what is refused, and
     /// returns the first failure once every other thing is made.
-    async fn place(&mut self, place: &str, wanted: Option<&M::Wanted>, pass: &Pass) -> Result<()> {
+    async fn place(
+        &mut self,
+        place: &str,
+        wanted: Option<&M::Wanted>,
+        pass: &Pass<'_>,
+    ) -> Result<()> {
         let cause = pass.cause.as_ref();
         let mut made: Vec<(String, thing::Change)> = Vec::new();
         // Each thing whose change was refused here, after steps that may have changed what is

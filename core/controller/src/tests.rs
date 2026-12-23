@@ -12,7 +12,7 @@ use locket::Declared;
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Envelope};
 use locket::schema::test::{LAPTOP, LOCKET, root};
-use locket::schema::thing::{Key, Stage, Thing};
+use locket::schema::thing::{At, Key, Stage, Thing};
 use locket::schema::{Error, Name, Result};
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
@@ -35,6 +35,9 @@ type Places<T> = BTreeMap<String, BTreeMap<String, T>>;
 /// The place whose things carry no mark.
 const UNMARKED: &str = "there";
 
+/// The number that cannot be made again.
+const KEPT: &str = "kept";
+
 /// What the account refuses.
 const REFUSED: u8 = 9;
 
@@ -54,6 +57,8 @@ enum Answer {
 #[derive(Debug, Default)]
 struct Toy {
     wanted: BTreeMap<u64, Places<u8>>,
+    /// The names that the declaration of each serial names as lost.
+    losing: BTreeMap<u64, Vec<&'static str>>,
     account: RefCell<Places<Found<Number>>>,
     log: RefCell<Vec<Written>>,
     answers: RefCell<Vec<Answer>>,
@@ -106,9 +111,19 @@ impl Toy {
         newest
     }
 
-    fn declared(serial: u64) -> Declared {
+    fn declared(&self, serial: u64) -> Declared {
+        let losing = self.losing.get(&serial).into_iter().flatten();
+        let losing = losing.map(|name| Key {
+            host: LAPTOP,
+            controller: Toy::NAME,
+            thing: Some(At {
+                place: "here".to_owned(),
+                name: (*name).to_owned(),
+            }),
+        });
         let declaration = Declaration {
             serial,
+            losing: losing.collect(),
             ..Declaration::default()
         };
         Declared {
@@ -123,7 +138,7 @@ impl Toy {
             let names = numbers.keys().map(|name| (place.clone(), name.clone()));
             self.ever.borrow_mut().extend(names);
         }
-        let declared = stream::iter([Ok::<_, Infallible>(Arc::new(Toy::declared(serial)))]);
+        let declared = stream::iter([Ok::<_, Infallible>(Arc::new(self.declared(serial)))]);
         let run = follow(self, self, declared.chain(stream::pending()), LAPTOP);
         assert!(run.now_or_never().is_none(), "a controller never ends");
     }
@@ -228,8 +243,13 @@ impl Controller for Toy {
             Some(Change::to(name, &to, steps))
         });
         let unwanted = found.iter().filter(|(name, _)| !wanted.contains_key(*name));
-        let deleted =
-            unwanted.map(|(name, _)| Change::delete(name, vec![Step::Delete(name.clone())]));
+        let deleted = unwanted.map(|(name, _)| {
+            let change = Change::delete(name, vec![Step::Delete(name.clone())]);
+            match name.as_str() {
+                KEPT => change.losing("all that it holds"),
+                _ => change,
+            }
+        });
         set.chain(deleted).collect()
     }
 
@@ -447,4 +467,36 @@ fn a_change_that_is_refused_is_made_once_until_the_thing_is_found_otherwise() {
     toy.account.borrow_mut().clear();
     toy.run(2);
     assert_eq!(toy.writes.get(), 4);
+}
+
+#[test]
+fn what_cannot_be_made_again_goes_only_with_a_declaration_that_names_it() {
+    let nothing: Places<u8> = [("here".to_owned(), Numbers::new())].into();
+    let kept = Found::ours(Number { value: Some(1) });
+    let account = [(KEPT.to_owned(), kept.clone()), ("one".to_owned(), kept)];
+    let toy = Toy {
+        wanted: [(2, nothing.clone()), (3, nothing.clone()), (4, nothing)].into(),
+        losing: [(3, vec!["one"]), (4, vec![KEPT])].into(),
+        account: RefCell::new([("here".to_owned(), account.into())].into()),
+        ..Toy::default()
+    };
+    let left = |toy: &Toy| {
+        toy.account.borrow()["here"]
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for serial in [2, 3] {
+        toy.run(serial);
+        assert_eq!(left(&toy), [KEPT]);
+        let newest = toy.newest().into_iter();
+        let mut things = newest.filter(|(key, _)| key.thing.is_some());
+        let (key, thing) = things.next().expect("it is told");
+        let Stage::Refused(_, why) = thing.stage else {
+            panic!("{thing:?}");
+        };
+        assert!(why.contains(&format!("--losing \"{key}\"")), "{why}");
+    }
+    toy.run(4);
+    assert_eq!(left(&toy), Vec::<String>::new());
 }

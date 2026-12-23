@@ -150,6 +150,7 @@ impl Default for Declaration {
             proxy: Some(CLOUD),
             accounts: BTreeMap::new(),
             components,
+            losing: BTreeSet::new(),
         }
     }
 }

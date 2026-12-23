@@ -36,6 +36,7 @@ pub(crate) const STORIES: [&[Story]; 2] = [
         ("the vm switches often, and restarts", |life| {
             often(life).boxed_local()
         }),
+        ("a machine is taken out", |life| lost(life).boxed_local()),
         ("a configuration is bad", |life| bad(life).boxed_local()),
         ("two deploys are made at once", |life| {
             both(life).boxed_local()
@@ -158,6 +159,40 @@ async fn asked(life: &Life) -> Result<(), Broken> {
     life.deployed.borrow_mut().push(life.world.files());
     let (deployed, shown) = command.deploy_answered(LAPTOP, "y").await;
     must(deployed, "a_deploy_ends_as_the_hosts_do", shown)
+}
+
+/// What cannot be made again goes only once the owner names it, here a machine with its disk.
+async fn lost(life: &Life) -> Result<(), Broken> {
+    let guarantee = "what_cannot_be_made_again_goes_only_once_it_is_named";
+    let command = &life.world.command;
+    let add = |files: &mut Files| {
+        files.hosts.entry(SPARE.to_owned()).or_default();
+    };
+    life.world.edit(add).await;
+    deploys(life, 0).await?;
+    let there = || {
+        let made = life.world.made();
+        let mut machines = made.instances().into_iter().chain(made.guests);
+        machines.any(|machine| machine == SPARE)
+    };
+    must(there(), "a_deploy_ends_as_the_hosts_do", life.world.made())?;
+    let remove = |files: &mut Files| drop(files.hosts.remove(SPARE));
+    life.world.edit(remove).await;
+    let diff = command.diff(LAPTOP).await;
+    let named = |said: &str| said.contains("--losing \"") && said.contains("/machine spare\"");
+    must(named(&diff.out) && diff.code == 1, guarantee, diff)?;
+    for wrong in [&[][..], &[SPARE], &["machine spare"]] {
+        let ran = command.deploy_losing(LAPTOP, wrong).await;
+        let shown = ran.err.contains("/machine spare");
+        must(ran.code == 1 && shown, guarantee, (wrong, ran))?;
+    }
+    let (deployed, shown) = command.deploy_answered(LAPTOP, "y").await;
+    let asks = shown.contains("to lose everything on its disk");
+    must(asks && !deployed, guarantee, shown)?;
+    life.pass(SOON).await;
+    must(there(), guarantee, life.world.made())?;
+    deploys(life, 0).await?;
+    must(!there(), guarantee, life.world.made())
 }
 
 /// The vm keeps a system only once another host has answered it, and does not try it again.

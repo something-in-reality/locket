@@ -41,35 +41,49 @@ const QUIET: Duration = Duration::from_secs(1200);
 /// How long a host that makes one thing is waited for while it is heard from, as for a build.
 const LONG: Duration = Duration::from_secs(3600);
 
-pub(crate) async fn deploy(machine: &Machine, within: Within<'_>, yes: bool) -> Result<Exit> {
+pub(crate) async fn deploy(
+    machine: &Machine,
+    within: Within<'_>,
+    yes: bool,
+    losing: &[String],
+) -> Result<Exit> {
     let started = Instant::now();
-    let plan = Plan::read(machine, within).await?;
+    let mut plan = Plan::read(machine, within).await?;
+    plan.losses.name(losing)?;
     let mut out = machine.terminal.out();
     write!(out, "{plan}")?;
     let locketd = machine.locketd();
     // Whether the builder has what it builds.
     let mut given = false;
-    let (envelope, declaration) = match &plan.next {
-        Next::Nothing(running) => (plan.before, running),
-        Next::Keyless(what) => return Err(Refusal::Keyless(what.clone()).into()),
-        Next::Deploys(declaration) => {
+    let Plan {
+        before,
+        next,
+        mut losses,
+        ..
+    } = plan;
+    let (envelope, declaration) = match next {
+        Next::Nothing(running) => (before, running),
+        Next::Keyless(what) => return Err(Refusal::Keyless(what).into()),
+        Next::Deploys(mut declaration) => {
             if !yes {
+                losses.ask(machine).await?;
                 ask(machine).await?;
             }
-            let copying = copied(machine, declaration);
+            declaration.losing = losses.agreed()?;
+            let copying = copied(machine, &declaration);
             if let Ok(copied) = tokio::time::timeout(PATIENCE, copying).await {
                 copied.context("failed to give the builder what it builds")?;
                 given = true;
             }
             let format = machine.release.clone()?.format();
-            let draft = Signed::draft(declaration, Some(&plan.before), format);
+            let draft = Signed::draft(&declaration, Some(&before), format);
             (hand(&locketd, draft).await?, declaration)
         }
     };
     // The builder that did not answer in time has it once it does.
-    let mut copying = pin!(copied(machine, declaration));
+    let mut copying = pin!(copied(machine, &declaration));
     let exit = {
-        let mut following = pin!(follow(&locketd, &envelope, declaration, &mut out));
+        let mut following = pin!(follow(&locketd, &envelope, &declaration, &mut out));
         loop {
             tokio::select! {
                 exit = &mut following => break exit?,
