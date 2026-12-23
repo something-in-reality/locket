@@ -274,7 +274,9 @@ fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
             Some(Line::status(verbs(&thing.key, change).0, text).into())
         }
         Stage::Settled => {
-            let change = before.and_then(|before| before.stage.change())?;
+            // A newer deploy took a change back that leaves the thing as it was.
+            let before = before.filter(|before| before.found != thing.found)?;
+            let change = before.stage.change()?;
             Some(over(verbs(&thing.key, change).1, subject))
         }
         Stage::Failing(_, reason) => {
@@ -363,8 +365,11 @@ mod tests {
 
     use super::{Event, Says, Story};
 
-    /// Returns what a story tells of `stages`, each of the same record in turn, without styles.
-    fn told(stages: impl IntoIterator<Item = Option<Stage>>) -> Vec<(String, bool)> {
+    /// Returns what a story tells of `stages`, each of the same record as it is found, in turn, without
+    /// styles.
+    fn told(
+        stages: impl IntoIterator<Item = Option<(Option<&'static str>, Stage)>>,
+    ) -> Vec<(String, bool)> {
         let key = Key {
             host: schema::test::GUEST,
             controller: Name::from_static("cloudflare"),
@@ -377,10 +382,10 @@ mod tests {
         let told = stages.into_iter().flat_map(|stage| {
             let says = match stage {
                 None => Says::Gone(key.clone()),
-                Some(stage) => Says::Makes(Thing {
+                Some((found, stage)) => Says::Makes(Thing {
                     key: key.clone(),
                     serial: 1,
-                    found: None,
+                    found: found.map(str::to_owned),
                     outputs: BTreeMap::new(),
                     whose: Whose::Ours,
                     stage,
@@ -411,12 +416,14 @@ mod tests {
         };
         let failing = Stage::Failing(created.clone(), "timed out".to_owned());
         let stages = [
-            Stage::Settled,
-            Stage::Making(created),
-            failing.clone(),
-            failing,
-            Stage::Settled,
-            Stage::Making(deleted),
+            (None, Stage::Making(created.clone())),
+            (None, failing.clone()),
+            (None, failing),
+            // Another deploy takes it back, and one more wants it again.
+            (None, Stage::Settled),
+            (None, Stage::Making(created)),
+            (Some("made"), Stage::Settled),
+            (Some("made"), Stage::Making(deleted)),
         ];
         let subject = "cloudflare example.org: record www.example.org A";
         let expected = [
@@ -426,6 +433,10 @@ mod tests {
             ),
             (
                 format!("warning: {subject}: timed out; trying again"),
+                false,
+            ),
+            (
+                format!("    Creating {subject}, content 192.0.2.1, proxied true"),
                 false,
             ),
             (format!("     Created {subject}"), true),

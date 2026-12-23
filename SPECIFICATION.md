@@ -50,3 +50,10 @@ What is wrong in the files is refused with its reason, and nothing changes.
   locket's key.
 - Each component of locket's runs where its `component.toml` says, and a vendor's controller only if the files name an
   account of it.
+
+## Not kept yet
+
+- **Every host knows the locket's relay.** Its address is in a host's credential, which is written as the host is made. A
+  host made before the relay issues no tokens, so a deploy that gives it a bucket does not end.
+- **A certificate's key is only on the hosts that need it.** A host that no longer serves a hostname keeps its key and chain.
+  They may go only once the host has switched, because the service of the system before restarts when they change.
