@@ -7,17 +7,17 @@ let
   word = pattern: description: types.strMatching pattern // { inherit description; };
 
   # The module of each vendor that declares options of `kind`,
-  # `components/infrastructure/<vendor>/<kind>.nix`, by vendor.
+  # `infrastructure/<vendor>/<kind>.nix`, by vendor.
   declared =
     kind:
-    lib.mapAttrs (vendor: _: ../../components/infrastructure + "/${vendor}/${kind}.nix") (
-      lib.filterAttrs (
-        vendor: _: builtins.pathExists (../../components/infrastructure + "/${vendor}/${kind}.nix")
-      ) (builtins.readDir ../../components/infrastructure)
+    lib.mapAttrs (vendor: _: ../../infrastructure + "/${vendor}/${kind}.nix") (
+      lib.filterAttrs (vendor: _: builtins.pathExists (../../infrastructure + "/${vendor}/${kind}.nix")) (
+        builtins.readDir ../../infrastructure
+      )
     );
 
   # The option of each vendor that declares options of `kind`, as
-  # `components/infrastructure/<vendor>/<kind>.nix` declares them, by vendor.
+  # `infrastructure/<vendor>/<kind>.nix` declares them, by vendor.
   vendors =
     kind:
     lib.mapAttrs (
@@ -45,7 +45,7 @@ in
   vendor = kind: types.attrTag (vendors kind);
 
   # Each vendor's accounts by name, `{ <vendor> = { <account> = { … }; }; }`, with the options
-  # `components/infrastructure/<vendor>/account.nix` declares.
+  # `infrastructure/<vendor>/account.nix` declares.
   accounts = types.submodule {
     options = lib.mapAttrs (
       vendor: module:

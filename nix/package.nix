@@ -51,7 +51,7 @@
               ) (builtins.readDir (../. + "/${directory}"))
             );
         in
-        lib.listToAttrs (crates "components" ++ crates "system");
+        lib.listToAttrs (crates "components" ++ crates "infrastructure" ++ crates "system");
 
       # The workspace's Cargo sources, its WIT, each `component.toml`, and the lock files the
       # crates include; less the launcher and the fuzz targets, which are no members.

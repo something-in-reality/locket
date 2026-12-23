@@ -17,7 +17,7 @@ set -euo pipefail
 
 case "${1-}" in
   crates)
-    dirname components/*/component.toml components/*/*/component.toml system/*/component.toml
+    dirname {components,infrastructure,system}/*/component.toml
     ;;
   packages)
     shift

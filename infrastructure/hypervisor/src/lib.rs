@@ -198,7 +198,7 @@ mod bindings {
     use super::Hypervisor;
 
     wit_bindgen::generate!({
-        path: ["../../../core/locket/wit", "world.wit"],
+        path: ["../../core/locket/wit", "world.wit"],
         world: "locket:hypervisor-component/hypervisor",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,

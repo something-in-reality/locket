@@ -46,6 +46,7 @@ fn the_sources_hold_no_symbolic_link_so_every_generator_reads_the_one_wit_root()
         "core",
         "crates",
         "fuzz",
+        "infrastructure",
         "nix",
         "system",
         "tests",
@@ -102,6 +103,7 @@ fn no_source_writes_a_locket_interface_by_name_and_version_but_a_bindgen_with_ke
         "core",
         "crates",
         "fuzz",
+        "infrastructure",
         "system",
         "tests",
     ] {

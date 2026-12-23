@@ -214,7 +214,8 @@ bin/{locket, locketd, launcher}
 core/{identity, schema, locket, net, kernel, database, unsafe, manifest, maker}
 system/{builder, nixos, nix-darwin, system}
 crates/infrastructure
-components/{edge, infrastructure/{cloudflare, github, google-cloud, hypervisor}}
+infrastructure/{cloudflare, github, google-cloud, hypervisor}
+components/edge
 tests/{whole, simulation, guests}  fuzz/  nix/
 ```
 

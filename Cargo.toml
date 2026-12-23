@@ -6,7 +6,7 @@ members = [
   "core/*",
   "crates/*",
   "components/edge",
-  "components/infrastructure/*",
+  "infrastructure/*",
   "system/*",
   "tests/simulation",
   "tests/whole",

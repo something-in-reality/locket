@@ -178,7 +178,7 @@ fn release() -> BTreeMap<Name, Definition> {
     };
     let crate_of = |path: &PathBuf| path.join(Component::FILE).is_file();
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let areas = ["components", "system"].map(|folder| entries(&top.join(folder)));
+    let areas = ["components", "infrastructure", "system"].map(|folder| entries(&top.join(folder)));
     let directories = areas.into_iter().flatten().flat_map(|path| {
         if crate_of(&path) {
             vec![path]
