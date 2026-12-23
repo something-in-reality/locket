@@ -1,7 +1,5 @@
-//! The files of [`DIRECTORY`], each a thing `file <path>`: a module's secret at `<name>`, a user's
-//! at `<user>/<name>`, a guest's credential at `<guest>.cred`, and a bucket's access at
-//! `buckets/<bucket>/<file>`. What is published of one is whether it is current, never its
-//! contents.
+//! The files of [`DIRECTORY`], each a thing `file <path>`: a sealed file, opened, and a bucket's access
+//! at `buckets/<bucket>/<file>`. What is published of one is whether it is current, never its contents.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,12 +19,13 @@ use crate::error::failed;
 use crate::things::{State, Step};
 use crate::{Error, Result};
 
-/// The directory of the host's secrets: nix's `locket.secretsDirectory`.
+/// The directory of the host's secrets, as `nix/module.nix` has it.
 pub const DIRECTORY: &str = "/run/secrets";
 
 const FILE: &str = "file ";
 
-/// Held by each write, as two of one file would share the hidden file that a write goes through.
+/// Held by each write, as two of one file would share the partial file that a write goes through, and
+/// while the files are listed, so that a partial one that is found is of a write that never ended.
 static WRITING: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
 
 /// The files that a host is to have, by path, or why one cannot be placed.
@@ -93,7 +92,7 @@ pub(crate) async fn wanted(
 }
 
 fn plain_names(path: &str) -> bool {
-    let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains('\0');
+    let plain = |part: &str| !["", ".", ".."].contains(&part) && !part.contains('\0');
     path.split('/').all(plain)
 }
 
@@ -162,9 +161,9 @@ pub(crate) async fn remove(path: &str) -> Result<()> {
     }
 }
 
-/// Returns each file below [`DIRECTORY`], by path, with its contents. One whose name begins with a
-/// period is a write that has not ended.
+/// Returns each file below [`DIRECTORY`], by path, with its contents.
 async fn present() -> Result<BTreeMap<String, Vec<u8>>> {
+    let _writing = WRITING.lock().await;
     let directory = locket::filesystem::directory(DIRECTORY).await?;
     let mut files = BTreeMap::new();
     let mut pending: Vec<(String, Option<Descriptor>)> = vec![(String::new(), None)];
@@ -174,8 +173,7 @@ async fn present() -> Result<BTreeMap<String, Vec<u8>>> {
         let entries = entries.collect().await;
         end.await
             .map_err(|code| failed("list", Path::new(DIRECTORY).join(&prefix), code))?;
-        let entries = entries.into_iter();
-        for entry in entries.filter(|entry| !entry.name.starts_with('.')) {
+        for entry in entries {
             let path = format!("{prefix}{}", entry.name);
             match entry.type_ {
                 DescriptorType::RegularFile => {
@@ -208,9 +206,9 @@ mod tests {
 
     #[test]
     fn a_path_that_leaves_the_directory_is_not_plain() {
-        for path in ["../etc/passwd", "a//b", ".hidden", ""] {
+        for path in ["../etc/passwd", "a//b", "a/.", ""] {
             assert!(!plain_names(path), "{path}");
         }
-        assert!(plain_names("buckets/backup/token"));
+        assert!(plain_names("users/user/.config/token"));
     }
 }

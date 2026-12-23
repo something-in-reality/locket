@@ -103,8 +103,8 @@ pub async fn write(
             return Ok(());
         }
         let partial = match path.rsplit_once('/') {
-            Some((parent, name)) => format!("{parent}/.{name}"),
-            None => format!(".{path}"),
+            Some((parent, name)) => format!("{parent}/.{name}.part"),
+            None => format!(".{path}.part"),
         };
         let file = created(&opened, &partial).await?;
         write_at(&file, 0, content.to_vec()).await?;
