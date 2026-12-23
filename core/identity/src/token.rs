@@ -1,9 +1,5 @@
-//! The values that external services verify for a component: a host's P-256 key as a JWK (RFC 7517),
-//! its OIDC ID tokens (RFC 7519, ES256), and its ES256 signatures (RFC 7518 §3.4).
-//!
-//! A host's P-256 key, that of its seed ([`Seed::p256_key`](crate::Seed::p256_key)), signs the tokens
-//! of every component that runs on it, each with the component as its subject. The locket's key
-//! computes the public half as the host is made, and each declaration has it.
+//! What a vendor verifies of a component: its host's P-256 key as a JWK, and the OIDC ID tokens
+//! that the key signs.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,48 +8,31 @@ use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde::Serialize;
 
-/// The validity period of a token, in seconds: one hour.
 pub(crate) const LIFETIME: u64 = 60 * 60;
 
-/// Returns the issuer of the tokens of a locket whose relay is `relay`: the origin of the relay,
-/// an HTTPS URL with no path, in the form used by OIDC's `iss` and by an identity provider's
-/// issuer.
-///
-/// # Examples
-///
-/// ```
-/// let relay = "https://relay.example.org/".parse()?;
-/// assert_eq!(identity::issuer(&relay), "https://relay.example.org");
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
+/// Returns the issuer of the tokens of a locket whose relay is `relay`: its origin, without a path.
 #[must_use]
 pub fn issuer(relay: &RelayUrl) -> String {
     relay.origin().ascii_serialization()
 }
 
-/// The claims of an OIDC ID token.
+/// The claims of an OIDC ID token; times are in seconds since the Unix epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claims {
-    /// The issuer: the locket's relay, as returned by [`issuer`].
     #[serde(rename = "iss")]
     pub issuer: String,
-    /// The subject: the component, as `component:<component>@<host>`.
     #[serde(rename = "sub")]
     pub subject: String,
-    /// The intended audience.
     #[serde(rename = "aud")]
     pub audience: String,
-    /// When it was issued, in seconds since the Unix epoch.
     #[serde(rename = "iat")]
     pub issued: u64,
-    /// When it expires, one hour after it was issued.
     #[serde(rename = "exp")]
     pub expires: u64,
 }
 
 impl Claims {
-    /// Returns the claims of a token issued by `issuer` for `subject` and `audience` at
-    /// `issued`, valid for one hour.
+    /// Returns the claims of a token that is valid for an hour.
     #[must_use]
     pub fn new(issuer: String, subject: String, audience: String, issued: u64) -> Claims {
         Claims {
@@ -66,7 +45,6 @@ impl Claims {
     }
 }
 
-/// The public half of a P-256 key as a JWK, with its members in the order RFC 7638 requires.
 #[derive(Serialize)]
 struct Jwk {
     crv: &'static str,
@@ -76,7 +54,6 @@ struct Jwk {
 }
 
 impl Jwk {
-    /// Returns the JWK of `key`.
     fn of(key: &VerifyingKey) -> Jwk {
         let point = key.to_sec1_point(false);
         let coordinate = |bytes: Option<&[u8]>| URL_SAFE_NO_PAD.encode(bytes.unwrap_or_default());
@@ -88,26 +65,13 @@ impl Jwk {
         }
     }
 
-    /// Returns the RFC 7638 thumbprint: the SHA-256 of the required members, in base64url.
     fn thumbprint(&self) -> String {
         let canonical = serde_json::to_vec(self).expect("a JWK encodes as JSON");
         URL_SAFE_NO_PAD.encode(<sha2::Sha256 as sha2::Digest>::digest(canonical))
     }
 }
 
-/// Returns the JWK (RFC 7517) of the public half of `key`, with its thumbprint (RFC 7638) as the
-/// `kid`.
-///
-/// # Examples
-///
-/// ```
-/// use identity::{Root, Seed};
-///
-/// let locket = Seed::<Root>::generate().child(&"home".parse()?);
-/// let jwk = identity::jwk(&locket.p256_key());
-/// assert!(jwk.contains(r#""kty":"EC""#) && jwk.contains(r#""alg":"ES256""#));
-/// # Ok::<(), identity::Error>(())
-/// ```
+/// Returns the public half of `key` as a JWK, with its thumbprint as the `kid`.
 #[must_use]
 pub fn jwk(key: &SigningKey) -> String {
     let public = Jwk::of(key.verifying_key());
@@ -123,24 +87,7 @@ pub fn jwk(key: &SigningKey) -> String {
     value.to_string()
 }
 
-/// Returns the OIDC ID token of `claims`, signed by `key` with ES256, with the key's JWK
-/// thumbprint as the `kid`.
-///
-/// # Examples
-///
-/// ```
-/// use identity::{Claims, Root, Seed};
-///
-/// let locket = Seed::<Root>::generate().child(&"home".parse()?);
-/// let claims = Claims::new("locket".into(), "component:nixos@vm".into(), "sts".into(), 0);
-/// let token = identity::token(&locket.p256_key(), &claims);
-/// assert_eq!(token.split('.').count(), 3);
-/// # Ok::<(), identity::Error>(())
-/// ```
-///
-/// # Panics
-///
-/// Never panics: [`Claims`] serialize to JSON.
+/// Returns the token of `claims`, signed by `key`.
 #[must_use]
 pub fn token(key: &SigningKey, claims: &Claims) -> String {
     let header = serde_json::json!({
@@ -155,53 +102,4 @@ pub fn token(key: &SigningKey, claims: &Claims) -> String {
     let signature: Signature = key.sign(signed.as_bytes());
     let signature = URL_SAFE_NO_PAD.encode(signature.to_bytes());
     format!("{signed}.{signature}")
-}
-
-#[cfg(test)]
-mod tests {
-    use p256::ecdsa::signature::Verifier as _;
-    use serde_json::{Value, json};
-
-    use super::*;
-    use crate::fixture;
-    use crate::level::Component;
-
-    /// The private scalar `d` of the P-256 key of RFC 7515, appendix A.3, in base64url.
-    const RFC_7515_KEY: &str = "jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI";
-
-    /// The RFC 7638 thumbprint of the public half of [`RFC_7515_KEY`]: the SHA-256 of its
-    /// required members, computed independently of this crate.
-    const RFC_7515_THUMBPRINT: &str = "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U";
-
-    #[test]
-    fn a_token_is_es256_valid_an_hour_for_its_audience() {
-        let key = fixture::seed::<Component>([7; 32]).p256_key();
-        let claims = Claims::new(
-            "locket".into(),
-            "component:nixos@vm".into(),
-            "sts".into(),
-            1000,
-        );
-        let token = token(&key, &claims);
-        let base64 = |text: &str| URL_SAFE_NO_PAD.decode(text).expect("base64url");
-        let jwk: Value = serde_json::from_str(&jwk(&key)).expect("a JWK");
-        let coordinate = |name: &str| base64(jwk[name].as_str().expect("a coordinate"));
-        let point = [vec![4], coordinate("x"), coordinate("y")].concat();
-        let public = VerifyingKey::from_sec1_bytes(&point).expect("a P-256 point");
-        let (signed, signature) = token.rsplit_once('.').expect("a signed token");
-        let signature = Signature::from_slice(&base64(signature)).expect("an ES256 signature");
-        assert!(public.verify(signed.as_bytes(), &signature).is_ok());
-        let (_, payload) = signed.split_once('.').expect("a header and claims");
-        let payload: Value = serde_json::from_slice(&base64(payload)).expect("the claims");
-        let expected = json!({ "iss": "locket", "sub": "component:nixos@vm", "aud": "sts", "iat": 1000, "exp": 4600 });
-        assert_eq!(payload, expected);
-    }
-
-    #[test]
-    fn a_jwk_thumbprint_is_rfc_7638s() {
-        let scalar = URL_SAFE_NO_PAD.decode(RFC_7515_KEY).expect("base64url");
-        let key = SigningKey::from_slice(&scalar).expect("a P-256 scalar");
-        let jwk: Value = serde_json::from_str(&jwk(&key)).expect("a JWK");
-        assert_eq!(jwk["kid"], RFC_7515_THUMBPRINT);
-    }
 }

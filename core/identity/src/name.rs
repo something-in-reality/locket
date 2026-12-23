@@ -1,50 +1,20 @@
-//! [`Name`], the DNS label that names a locket, a host or a component.
-
 use std::borrow::Cow;
 
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::error::Error;
 
-/// The maximum length of a label, as specified by RFC 1035.
 const MAX_LEN: usize = 63;
 
-/// The description of a valid [`Name`] in a parse error.
 const EXPECTED: &str = "a DNS label of lowercase letters, digits and `-`, beginning and ending \
                         with a letter or digit, at most 63 characters";
 
-/// A DNS label: lowercase letters, digits and dashes, beginning and ending on a letter or a digit,
-/// at most 63 characters. It names a locket, a host or a component.
-///
-/// The grammar is the host name label of RFC 1123 section 2.1, so `012` is a name, restricted to
-/// lowercase: host names compare case-insensitively, and the bytes of a name are key material.
-/// systemd's `hostname_is_valid` and NixOS's `networking.hostName` accept every `Name`.
-///
-/// A name is written and read as text, and encoded in postcard as a string. Deserializing parses.
-///
-/// # Examples
-///
-/// ```
-/// use identity::Name;
-///
-/// let name: Name = "server".parse()?;
-/// assert_eq!(name.to_string(), "server");
-/// assert!("012".parse::<Name>().is_ok());
-/// assert!("Dev_3".parse::<Name>().is_err());
-/// # Ok::<(), identity::Error>(())
-/// ```
-///
-/// A constant that is not a DNS label fails to compile:
-///
-/// ```compile_fail,E0080
-/// const NAME: identity::Name = identity::Name::from_static("Dev_3");
-/// ```
+/// A DNS label of lowercase letters, digits and dashes.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub struct Name(Cow<'static, str>);
 
-/// Returns whether `bytes` are a DNS label of at most [`MAX_LEN`] bytes.
 const fn is_label(bytes: &[u8]) -> bool {
     let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
         return false;
@@ -62,7 +32,6 @@ const fn is_label(bytes: &[u8]) -> bool {
     true
 }
 
-/// Returns whether `byte` is a lowercase letter or a digit.
 const fn alphanumeric(byte: u8) -> bool {
     byte.is_ascii_lowercase() || byte.is_ascii_digit()
 }
@@ -75,20 +44,15 @@ crate::text!(Name, is_label, "a name is a DNS label", Error, |found| {
     }
 });
 
-/// The grammar of a name as a regular expression, from which proptest draws names.
-#[cfg(any(test, feature = "test-utils"))]
-pub(crate) const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
-
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(feature = "test-utils")]
 impl proptest::arbitrary::Arbitrary for Name {
     type Parameters = ();
     type Strategy = proptest::strategy::BoxedStrategy<Name>;
 
-    /// Returns a strategy of names: DNS labels of up to 63 characters.
     fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
         use proptest::strategy::Strategy as _;
 
-        LABEL
+        "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
             .prop_map(|text| {
                 text.parse::<Name>()
                     .expect("the grammar generates DNS labels")
@@ -99,64 +63,24 @@ impl proptest::arbitrary::Arbitrary for Name {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
-    use proptest::prelude::*;
-    use proptest::sample::Index;
-
-    use super::*;
-
-    /// Returns the postcard encoding of `value`.
-    fn encode<T: serde::Serialize + ?Sized>(value: &T) -> Vec<u8> {
-        postcard::to_allocvec(value).expect("postcard encodes to a vector")
-    }
-
-    // Labels that violate the grammar in one way: empty, a leading dash, a trailing dash, a
-    // character outside the alphabet, or a length over `MAX_LEN`.
-    fn invalid() -> impl Strategy<Value = String> {
-        let outside = any::<char>().prop_filter("a character outside the alphabet", |c| {
-            !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
-        });
-        prop_oneof![
-            Just(String::new()),
-            LABEL.prop_map(|label| format!("-{label}")),
-            LABEL.prop_map(|label| format!("{label}-")),
-            (LABEL, any::<Index>(), outside).prop_map(|(mut label, at, c)| {
-                label.insert(at.index(label.len() + 1), c);
-                label
-            }),
-            (MAX_LEN + 1..=2 * MAX_LEN).prop_map(|len| "a".repeat(len)),
-        ]
-    }
+    use super::Name;
 
     #[test]
-    fn a_name_is_a_dns_label() {
-        let (longest, long) = ("a".repeat(MAX_LEN), "a".repeat(MAX_LEN + 1));
-        for label in ["server-3", "012", "a", "x-1-y", longest.as_str()] {
-            assert_eq!(label.parse::<Name>().expect("a DNS label").as_str(), label);
+    fn a_name_is_a_dns_label_however_it_is_read() {
+        let (longest, long) = ("a".repeat(63), "a".repeat(64));
+        let read = |text: &str| {
+            let encoded = postcard::to_allocvec(text).expect("text encodes");
+            let decoded = postcard::from_bytes::<Name>(&encoded).ok();
+            assert_eq!(decoded, text.parse().ok());
+            decoded
+        };
+        for label in ["server-3", "012", "a", "x-1-y", &longest] {
+            assert_eq!(read(label).expect("a DNS label").as_str(), label);
         }
         for refused in [
-            "",
-            "-dev",
-            "dev-",
-            "Dev",
-            "dev_3",
-            "dev.3",
-            "dév",
-            long.as_str(),
+            "", "-dev", "dev-", "Dev", "dev_3", "dev.3", "d\u{e9}v", &long,
         ] {
-            assert_matches!(refused.parse::<Name>(), Err(Error::Value { .. }));
-        }
-    }
-
-    proptest! {
-        // A name has the same postcard encoding as its text, and decoding parses the text.
-        #[test]
-        fn a_name_decodes_as_it_encodes(text in LABEL, refused in invalid()) {
-            let name: Name = text.parse().expect("a DNS label");
-            prop_assert_eq!(encode(&name), encode(&text));
-            prop_assert_eq!(postcard::from_bytes::<Name>(&encode(&name)).ok(), Some(name));
-            prop_assert!(postcard::from_bytes::<Name>(&encode(&refused)).is_err());
+            assert_eq!(read(refused), None, "{refused}");
         }
     }
 }

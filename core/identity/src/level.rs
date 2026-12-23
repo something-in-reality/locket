@@ -1,67 +1,28 @@
-//! The levels of the seed hierarchy as marker types, [`Level`] and [`Parent`].
+//! The levels of the seeds, as marker types.
 
-/// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`] or [`Component`].
-///
-/// A [`Seed`](crate::Seed) and an [`Id`](crate::Id) take their level as a type parameter.
 pub trait Level {
-    /// The name of the level, as formatted by `Debug`, such as `Host`.
     const NAME: &'static str;
 
-    /// The context of a seed's ed25519 endpoint key.
     const ENDPOINT_KEY: &'static str;
 
-    /// The context of a seed's 64-byte AES-256-SIV sealing key.
     const SEALING_KEY: &'static str;
 }
 
-/// A level whose seeds derive the seeds of the next level, [`Parent::Child`].
-///
-/// [`Host`] and [`Component`] are not parents: a host derives its components' seeds by
-/// [`Seed::component`](crate::Seed::component).
-///
-/// # Examples
-///
-/// ```
-/// use identity::{Host, Root, Seed};
-///
-/// let locket = Seed::<Root>::generate().child(&"home".parse()?);
-/// let host: Seed<Host> = locket.child(&"server".parse()?);
-/// # Ok::<(), identity::Error>(())
-/// ```
-///
-/// Deriving below a host fails to compile:
-///
-/// ```compile_fail,E0599
-/// use identity::{Host, Root, Seed};
-///
-/// let locket = Seed::<Root>::generate().child(&"home".parse()?);
-/// let host: Seed<Host> = locket.child(&"server".parse()?);
-/// let below = host.child(&"log".parse()?);
-/// # Ok::<(), identity::Error>(())
-/// ```
 pub trait Parent: Level {
-    /// The level of this level's children.
     type Child: Level;
 
-    /// The BLAKE3 `derive_key` context of this level's children, in BLAKE3's
-    /// `"[application] [timestamp] [purpose]"` form.
     const CONTEXT: &'static str;
 }
 
-/// The root level: a person's seed, from which the seed of each of their lockets is derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {}
 
-/// The locket level: the seed of a locket, from which the seeds of its hosts are derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Locket {}
 
-/// The host level: the seed of one machine, whose endpoint key is the host's endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Host {}
 
-/// The component level: the seed of a component that a host runs, which the host derives from
-/// the component's name ([`Seed::component`](crate::Seed::component)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Component {}
 

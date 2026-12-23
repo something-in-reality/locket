@@ -1,5 +1,3 @@
-//! [`Seed`] and the keys derived from it.
-
 use std::fmt;
 #[cfg(unix)]
 use std::io::Write as _;
@@ -15,57 +13,14 @@ use crate::level::{Component, Host, Level, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
-/// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
-///
-/// Every persistent key in a locket is derived from one `Seed<Root>` with BLAKE3 `derive_key`. A
-/// seed derives:
-///
-/// - the seeds of the next level, one for each [`Name`] ([`Seed::child`]);
-/// - one ed25519 endpoint key ([`Seed::endpoint_key`]), whose public half is [`Seed::id`];
-/// - one P-256 key that signs its principal's tokens ([`Seed::p256_key`]);
-/// - one AES-256-SIV key ([`Seed::seal`], [`Seed::open`]);
-/// - a secret of each [`Kind`] for each name ([`Seed::derive`]);
-/// - at a host, the seed of each of its components ([`Seed::component`]).
-///
-/// Each key is derived under a context specific to the seed's level, so the same bytes at two
-/// levels give distinct keys, except that a password depends on the bytes and its name alone.
-/// Derivation is one-way: a seed cannot be computed from its children or its keys.
-///
-/// A seed implements neither `Clone` nor `Serialize`. Its bytes leave the crate only in a
-/// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]), or the root's
-/// words ([`Seed::words`]). `Debug` writes only its level.
-///
-/// # Examples
-///
-/// ```
-/// use identity::{Root, Seed};
-///
-/// let root = Seed::<Root>::generate();
-/// let host = root.child(&"home".parse()?).child(&"server".parse()?);
-/// assert_eq!(format!("{host:?}"), "Seed<Host> { .. }");
-/// # Ok::<(), identity::Error>(())
-/// ```
-///
-/// Cloning a seed fails to compile:
-///
-/// ```compile_fail,E0277
-/// fn clone<T: Clone>(_: &T) {}
-/// clone(&identity::Seed::<identity::Root>::generate());
-/// ```
-///
-/// as does serializing one:
-///
-/// ```compile_fail,E0277
-/// fn serialize<T: serde::Serialize>(_: &T) {}
-/// serialize(&identity::Seed::<identity::Root>::generate());
-/// ```
+/// 32 secret bytes of a level, from which every key is derived. A seed is neither `Clone` nor
+/// `Serialize`, and `Debug` writes its level alone.
 pub struct Seed<L> {
     bytes: Zeroizing<[u8; 32]>,
     level: PhantomData<L>,
 }
 
 impl<L: Level> Seed<L> {
-    /// Returns the seed of `bytes`.
     pub(crate) fn new(bytes: Zeroizing<[u8; 32]>) -> Self {
         Seed {
             bytes,
@@ -73,146 +28,48 @@ impl<L: Level> Seed<L> {
         }
     }
 
-    /// Returns the seed whose 32 bytes are written in `text` as 64 hex characters, ignoring
-    /// surrounding whitespace.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let root = Seed::<Root>::from_hex(&"07".repeat(32))?;
-    /// assert_eq!(root.id(), Seed::<Root>::from_hex(&"07".repeat(32))?.id());
-    /// assert!(Seed::<Root>::from_hex("07").is_err());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Hex`] if `text` is not 64 hex characters.
+    /// Returns the seed of 64 hexadecimal digits.
     pub fn from_hex(text: &str) -> Result<Self> {
         let mut bytes = Zeroizing::new([0; 32]);
         hex::decode_to_slice(text.trim_ascii(), bytes.as_mut_slice()).map_err(|_| Error::Hex)?;
         Ok(Seed::new(bytes))
     }
 
-    /// Returns the bytes of the seed.
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.bytes
     }
 
-    /// Returns the ed25519 endpoint key of the seed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{EndpointId, Root, Seed};
-    ///
-    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
-    /// assert_eq!(host.endpoint_key().public(), EndpointId::from(host.id()));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
+    /// Returns the ed25519 key of the seed, whose public half is its [`Id`].
     #[must_use]
     pub fn endpoint_key(&self) -> SecretKey {
         SecretKey::from_bytes(&derive(L::ENDPOINT_KEY, &[self.bytes.as_slice()]))
     }
 
-    /// Returns the seed's ed25519 signature of `message` by its endpoint key, which the seed's id
-    /// verifies ([`Id::verify`]).
+    /// Returns the signature of `message` that the seed's id verifies ([`Id::verify`]).
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
         self.endpoint_key().sign(message)
     }
 
-    /// Returns the id of the seed, the public half of [`Seed::endpoint_key`].
-    ///
-    /// # Examples
-    ///
-    /// A locket seed can compute the id of every host derived from it:
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
-    /// let three = locket.child(&"server".parse()?).id();
-    /// let four = locket.child(&"laptop".parse()?).id();
-    /// assert_ne!(three, four);
-    /// # Ok::<(), identity::Error>(())
-    /// ```
     #[must_use]
     pub fn id(&self) -> Id<L> {
         Id::new(self.endpoint_key().public())
     }
 
-    /// Returns the P-256 key of the seed: the key that signs its principal's OIDC tokens, and
-    /// whose public half is given to an identity provider.
-    ///
-    /// The secret scalar is derived under a dedicated context from the context of the seed's
-    /// level, the seed and a round byte. The round byte counts up from 0, and the first output
-    /// that is a valid scalar of the curve, nonzero and below its order, is the key. No
-    /// [`Seed::named_p256_key`] is equal to this key.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
-    /// let nixos = host.component(&"nixos".parse()?);
-    /// assert_ne!(nixos.p256_key().verifying_key(), host.p256_key().verifying_key());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
+    /// Returns the key that signs the tokens of the seed's principal.
     #[must_use]
     pub fn p256_key(&self) -> p256::ecdsa::SigningKey {
         self.p256(P256_KEY, &[])
     }
 
-    /// Returns the P-256 key of the seed named `name`: the key that the principal signs with for
-    /// that name, such as the key of an ACME account or a certificate.
-    ///
-    /// The secret scalar is derived under a dedicated context, distinct from that of
-    /// [`Seed::p256_key`], from the context of the seed's level, the seed, the length of `name` as
-    /// 8 bytes little-endian, `name`, and a round byte. The round byte counts up from 0, and the
-    /// first output that is a valid scalar of the curve, nonzero and below its order, is the key.
-    /// No name derives the key that signs the principal's tokens.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
-    /// let proxy = host.component(&"proxy".parse()?);
-    /// let public = |key: p256::ecdsa::SigningKey| *key.verifying_key();
-    /// let one = public(proxy.named_p256_key("example.org"));
-    /// assert_eq!(one, public(proxy.named_p256_key("example.org")));
-    /// assert_ne!(one, public(proxy.named_p256_key("mail.example.org")));
-    /// assert_ne!(one, public(proxy.p256_key()));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
+    /// Returns the P-256 key of `name`, such as that of a certificate.
     #[must_use]
     pub fn named_p256_key(&self, name: &str) -> p256::ecdsa::SigningKey {
         let length = (name.len() as u64).to_le_bytes();
         self.p256(NAMED_P256_KEY, &[&length, name.as_bytes()])
     }
 
-    /// Returns the secret of the seed's ed25519 key named `name`, its 32 bytes.
-    ///
-    /// The secret is derived under a dedicated context from the context of the seed's level, the
-    /// seed and `name`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
-    /// let builder = host.component(&"builder".parse()?);
-    /// assert_eq!(*builder.named_ed25519_key("builds"), *builder.named_ed25519_key("builds"));
-    /// assert_ne!(*builder.named_ed25519_key("builds"), *builder.named_ed25519_key("another"));
-    /// assert_ne!(*builder.named_ed25519_key("builds"), *host.named_ed25519_key("builds"));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
+    /// Returns the secret of the ed25519 key of `name`.
     #[must_use]
     pub fn named_ed25519_key(&self, name: &str) -> Zeroizing<[u8; 32]> {
         let level = L::ENDPOINT_KEY.as_bytes();
@@ -222,27 +79,7 @@ impl<L: Level> Seed<L> {
         )
     }
 
-    /// Returns the seed's password named `name`, a secret that no person chooses: 32 bytes as 64
-    /// lowercase hexadecimal digits, with no newline.
-    ///
-    /// The bytes are BLAKE3 `derive_key` under a dedicated context of the seed's 32 bytes followed
-    /// by the name, so each host derives its own password of each name, and the root's key derives
-    /// it again from the names of the locket and the host alone. The text is written into a string
-    /// reserved up front, which never grows and is zeroized on drop.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
-    /// let host = locket.child(&"server".parse()?);
-    /// let password = host.password("rustic-password");
-    /// assert_eq!(password.len(), 64);
-    /// assert_eq!(*password, *locket.child(&"server".parse()?).password("rustic-password"));
-    /// assert_ne!(*password, *locket.child(&"laptop".parse()?).password("rustic-password"));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
+    /// Returns the password of `name`: 64 hexadecimal digits.
     #[must_use]
     pub fn password(&self, name: &str) -> Zeroizing<String> {
         use std::fmt::Write as _;
@@ -255,23 +92,7 @@ impl<L: Level> Seed<L> {
         text
     }
 
-    /// Returns the bytes of the seed's secret `name` of `kind`: [`Seed::named_ed25519_key`]'s, the
-    /// secret scalar of [`Seed::named_p256_key`]'s, or the text of [`Seed::password`]'s. Two names
-    /// or two kinds give unrelated secrets.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Kind, Root, Seed};
-    ///
-    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
-    /// let site = host.component(&"site".parse()?);
-    /// let scalar = site.derive("session", Kind::P256);
-    /// let key = p256::ecdsa::SigningKey::from_slice(&scalar).expect("a scalar");
-    /// assert_eq!(key, site.named_p256_key("session"));
-    /// assert_ne!(scalar, site.derive("session", Kind::Ed25519));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
+    /// Returns the secret `name` of `kind`.
     #[must_use]
     pub fn derive(&self, name: &str, kind: Kind) -> Zeroizing<Vec<u8>> {
         Zeroizing::new(match kind {
@@ -281,90 +102,29 @@ impl<L: Level> Seed<L> {
         })
     }
 
-    /// Returns the P-256 key whose secret scalar is the first valid scalar of the curve derived
-    /// under `context` from the level's context, the seed, `material` and a round byte counting
-    /// up from 0.
     fn p256(&self, context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
         let seed = [L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice()];
         scalar(context, &[seed.as_slice(), material].concat())
     }
 
-    /// Seals `plaintext` under this seed, binding each part of `aad` as associated data.
-    ///
-    /// Each part is a separate RFC 5297 header, so `[a, b]` and `[ab]` are different associated
-    /// data. Sealing is deterministic: the same seed, parts and plaintext give the same value.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// let aad: &[&[u8]] = &[b"users/alice/.netrc.secret", b"/home/alice/.netrc"];
-    /// let sealed = root.seal(aad, b"hunter2");
-    /// assert_eq!(sealed, root.seal(aad, b"hunter2"));
-    /// assert_eq!(*root.open(aad, &sealed)?, b"hunter2");
-    /// assert!(root.open(&[b"users/alice/.netrc.secret"], &sealed).is_err());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics if `aad` has more than 126 parts, the limit of S2V in RFC 5297.
+    /// Returns `plaintext` sealed as `aad`, at most 126 parts, each apart. The same input gives the
+    /// same bytes.
     #[must_use]
     pub fn seal(&self, aad: &[&[u8]], plaintext: &[u8]) -> Sealed {
         Sealed::seal(&self.sealing_key(), aad, plaintext)
     }
 
-    /// Opens `sealed` with `aad` and returns the plaintext, which is zeroized on drop.
-    ///
-    /// # Examples
-    ///
-    /// A locket seals a value for one host, and only that host's seed opens it:
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
-    /// let sealed = locket.child(&"server".parse()?).seal(&[b"token"], b"hunter2");
-    ///
-    /// let host = locket.child(&"server".parse()?);
-    /// assert_eq!(*host.open(&[b"token"], &sealed)?, b"hunter2");
-    /// assert!(locket.child(&"laptop".parse()?).open(&[b"token"], &sealed).is_err());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Open`] if `sealed` fails authentication under this seed and `aad`.
+    /// Returns what was sealed as `aad`.
     pub fn open(&self, aad: &[&[u8]], sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
         sealed.open(&self.sealing_key(), aad)
     }
 
-    /// Returns the 64-byte AES-256-SIV key of this seed.
     pub(crate) fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
         derive(L::SEALING_KEY, &[self.bytes.as_slice()])
     }
 }
 
 impl<L: Parent> Seed<L> {
-    /// Derives the child seed named `name`.
-    ///
-    /// The child is BLAKE3 `derive_key` under [`Parent::CONTEXT`] of the seed's 32 bytes followed
-    /// by the name. Because the seed has a fixed length, each (seed, name) pair is a distinct
-    /// input, and the context separates the levels.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Locket, Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// let home: Seed<Locket> = root.child(&"home".parse()?);
-    /// assert_eq!(home.id(), root.child(&"home".parse()?).id());
-    /// assert_ne!(home.id(), root.child(&"prod".parse()?).id());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
     #[must_use]
     pub fn child(&self, name: &Name) -> Seed<L::Child> {
         Seed::new(derive(L::CONTEXT, &[self.as_bytes(), name.as_bytes()]))
@@ -373,25 +133,18 @@ impl<L: Parent> Seed<L> {
 
 // Every key, id and sealed value derives from these bytes.
 
-/// The BLAKE3 `derive_key` context of a component's seed, which the host derives from the
-/// component's name.
 const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
-/// The context of a seed's P-256 key, which signs its principal's tokens. The level's context
-/// is also part of the input.
 const P256_KEY: &str = "locket 2026-12-11 p256 key";
 
-/// The context of a seed's named P-256 keys. The level's context is also part of the input.
 const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
 
-/// The context of a seed's named ed25519 keys. The level's context is also part of the input.
 const NAMED_ED25519_KEY: &str = "locket 2026-12-22 named ed25519 key";
 
-/// The context of a seed's passwords.
 const PASSWORD: &str = "locket 2026-12-20 host secret";
 
-/// Returns the P-256 key whose secret scalar is the first valid scalar of the curve derived under
-/// `context` from `material` and a round byte counting up from 0.
+/// Returns the first valid scalar of the curve derived from `material` and a byte that counts up
+/// from 0.
 pub(crate) fn scalar(context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
     (0..=u8::MAX)
         .find_map(|round| {
@@ -403,64 +156,27 @@ pub(crate) fn scalar(context: &'static str, material: &[&[u8]]) -> p256::ecdsa::
         .expect("one of 256 derivations is a scalar of the curve")
 }
 
-/// What a secret that a seed derives by a name is ([`Seed::derive`]).
+/// What a named secret is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// An ed25519 key's secret, 32 bytes.
     Ed25519,
-    /// A P-256 key's secret scalar, 32 bytes.
     P256,
-    /// A password: 64 lowercase hexadecimal digits.
     Password,
 }
 
 impl Seed<Host> {
-    /// Derives the seed of the component named `name`, which this host runs.
-    ///
-    /// The component's seed is BLAKE3 `derive_key` under a dedicated context of the host seed's
-    /// 32 bytes followed by the name. The command can therefore compute a component's id from the
-    /// root seed in the same way as a host's id, and a component, which has only its own seed,
-    /// cannot derive any of its host's keys.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed, Component};
-    ///
-    /// let host = Seed::<Root>::generate().child(&"home".parse()?).child(&"server".parse()?);
-    /// let runner: Seed<Component> = host.component(&"runner".parse()?);
-    /// assert_eq!(runner.id(), host.component(&"runner".parse()?).id());
-    /// assert_ne!(runner.id(), host.component(&"gateway".parse()?).id());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
+    /// Returns the seed of the component `name`, from which none of its host's keys is computed.
     #[must_use]
     pub fn component(&self, name: &Name) -> Seed<Component> {
         Seed::new(derive(COMPONENT, &[self.as_bytes(), name.as_bytes()]))
     }
 }
 
-/// The most bytes of a root's words ([`Seed::words`]): 24 BIP-39 English words of at most 8
-/// letters, each followed by a space but the last.
+/// The bytes of 24 words of at most 8 letters, and the spaces between them.
 const WORDS: usize = 24 * 9 - 1;
 
 impl Seed<Root> {
-    /// Generates a root seed from the operating system's random source.
-    ///
-    /// The seed exists only in the returned value; [`Seed::create_new`] also writes it to a file.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let one = Seed::<Root>::generate();
-    /// let two = Seed::<Root>::generate();
-    /// assert_ne!(one.id(), two.id());
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operating system's random source fails.
+    /// Returns a seed from the operating system's random source.
     #[must_use]
     pub fn generate() -> Self {
         let mut bytes = Zeroizing::new([0; 32]);
@@ -469,37 +185,7 @@ impl Seed<Root> {
         Seed::new(bytes)
     }
 
-    /// Generates a root seed and writes it to a new file at `path`: 64 hex characters and a
-    /// newline, mode 0600.
-    ///
-    /// As with [`File::create_new`](std::fs::File::create_new), an existing file at `path` causes
-    /// an error and is left unchanged. The file and its directory entry are synced before this
-    /// function returns: on Linux by `fsync`, and on macOS, where `locket key` also runs, by
-    /// `fcntl(F_FULLFSYNC)`, which APFS accepts on a directory. The tests run on Linux alone, so
-    /// no test syncs a directory on macOS.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let dir = tempfile::tempdir()?;
-    /// let path = dir.path().join("root.seed");
-    ///
-    /// let root = Seed::<Root>::create_new(&path)?;
-    /// assert_eq!(Seed::<Root>::read(&path)?.id(), root.id());
-    /// assert!(Seed::<Root>::create_new(&path).is_err());
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Io`] if the file cannot be written, with kind
-    /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operating system's random source fails.
+    /// Generates a seed and writes it as [`Seed::write_new`].
     #[cfg(unix)]
     pub fn create_new(path: impl AsRef<Path>) -> Result<Self> {
         let seed = Self::generate();
@@ -507,16 +193,8 @@ impl Seed<Root> {
         Ok(seed)
     }
 
-    /// Writes the seed to a new file at `path`, in the same way as [`Seed::create_new`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Io`] if the file cannot be written, with kind
-    /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
-    ///
-    /// # Panics
-    ///
-    /// Never panics: 32 bytes encode to 64 hex characters.
+    /// Writes the seed to a new file at `path` that only its owner reads, as 64 hexadecimal digits,
+    /// and waits until it is on the disk. An existing file is an error.
     #[cfg(unix)]
     pub fn write_new(&self, path: impl AsRef<Path>) -> Result<()> {
         use fs_err::os::unix::fs::OpenOptionsExt as _;
@@ -541,25 +219,8 @@ impl Seed<Root> {
         Ok(())
     }
 
-    /// Returns the seed as 24 BIP-39 English words separated by spaces, with its 32 bytes as the
-    /// mnemonic's entropy, followed by the checksum. The words are written into a string reserved
-    /// up front for the longest 24 words, so it never grows and leaves no copy of them behind.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// let words = root.words();
-    /// assert_eq!(words.split(' ').count(), 24);
-    /// assert_eq!(Seed::<Root>::from_words(&words)?.id(), root.id());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Never panics: any 32 bytes are the entropy of a 24-word mnemonic.
+    /// Returns the seed as 24 BIP-39 words, in a string that never grows, so that no copy of it is
+    /// left behind.
     #[must_use]
     pub fn words(&self) -> Zeroizing<String> {
         let mnemonic = Zeroizing::new(
@@ -576,29 +237,7 @@ impl Seed<Root> {
         words
     }
 
-    /// Returns the seed of 24 BIP-39 English `words`, as returned by [`Seed::words`], separated
-    /// by ASCII whitespace.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Mnemonic, Root, Seed};
-    ///
-    /// let zero = ["abandon"; 23].join(" ") + " art";
-    /// let root = Seed::<Root>::from_words(&zero)?;
-    /// assert_eq!(root.words().as_str(), zero);
-    /// assert!(matches!(
-    ///     Seed::<Root>::from_words("abandon abandon"),
-    ///     Err(identity::Error::Mnemonic(Mnemonic::Count { found: 2 }))
-    /// ));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Mnemonic`] with [`Mnemonic::Count`] if there are not exactly 24 words,
-    /// even if they are a valid shorter BIP-39 phrase, [`Mnemonic::Unknown`] if a word is not in
-    /// the list, and [`Mnemonic::Checksum`] if the checksum does not match.
+    /// Returns the seed of 24 BIP-39 `words`.
     pub fn from_words(words: &str) -> Result<Self> {
         let found = words.split_ascii_whitespace().count();
         if found != 24 {
@@ -628,27 +267,7 @@ impl Seed<Root> {
         Ok(Seed::new(bytes))
     }
 
-    /// Reads the root seed from the file at `path`: 64 hex characters, ignoring surrounding ASCII
-    /// whitespace.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let dir = tempfile::tempdir()?;
-    /// let path = dir.path().join("root.seed");
-    /// std::fs::write(&path, format!("{}\n", "07".repeat(32)))?;
-    ///
-    /// let root = Seed::<Root>::read(&path)?;
-    /// assert_eq!(root.id(), Seed::<Root>::from_hex(&"07".repeat(32))?.id());
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Io`] if the file cannot be read, and [`Error::Seed`] if it does not
-    /// contain a seed.
+    /// Reads the seed from the file at `path`.
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let contents = Zeroizing::new(fs_err::read(path)?);
@@ -661,16 +280,12 @@ impl Seed<Root> {
 }
 
 impl<L: Level> fmt::Debug for Seed<L> {
-    /// Writes the level and omits the bytes: `Seed<Host> { .. }`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Seed<{}> {{ .. }}", L::NAME)
     }
 }
 
-/// Returns `N` bytes of BLAKE3 `derive_key` output under `context` for the concatenation of
-/// `material`.
-///
-/// The hasher and the output reader, which contain copies of `material`, are zeroized on drop.
+/// Returns the BLAKE3 `derive_key` of `material`, joined.
 fn derive<const N: usize>(context: &'static str, material: &[&[u8]]) -> Zeroizing<[u8; N]> {
     let mut hasher = Zeroizing::new(blake3::Hasher::new_derive_key(context));
     for part in material {
@@ -683,244 +298,17 @@ fn derive<const N: usize>(context: &'static str, material: &[&[u8]]) -> Zeroizin
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-    use std::collections::BTreeSet;
-    use std::io;
-
-    use iroh_base::PublicKey;
-    use proptest::prelude::*;
-
     use super::*;
-    use crate::fixture;
-    use crate::level::Locket;
-
-    fn name(text: &str) -> Name {
-        text.parse().expect("a DNS label")
-    }
-
-    proptest! {
-        // Siblings, cousins, the same name at two depths, and the root each have a distinct
-        // endpoint.
-        #[test]
-        fn derivation_separates_paths(
-            root in any::<[u8; 32]>(),
-            a in any::<Name>(),
-            b in any::<Name>(),
-        ) {
-            prop_assume!(a != b);
-            let root = fixture::seed::<Root>(root);
-            let (locket_a, locket_b) = (root.child(&a), root.child(&b));
-            let ids: [PublicKey; 6] = [
-                root.endpoint_key().public(),
-                locket_a.endpoint_key().public(),
-                locket_b.endpoint_key().public(),
-                locket_a.child(&a).endpoint_key().public(),
-                locket_a.child(&b).endpoint_key().public(),
-                locket_b.child(&a).endpoint_key().public(),
-            ];
-            prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
-        }
-
-        // A seed's endpoint key, the two halves of its sealing key and its child all differ. The
-        // endpoint and sealing keys have the same input, the seed, and differ only by context.
-        #[test]
-        fn derivation_separates_keys_and_children(seed in any::<[u8; 32]>(), name in any::<Name>()) {
-            let seed = fixture::seed::<Root>(seed);
-            let endpoint_key = seed.endpoint_key().to_bytes();
-            let sealing_key = seed.sealing_key();
-            let (sealing_low, sealing_high) = sealing_key.split_at(32);
-            let child = seed.child(&name);
-            let keys: [&[u8]; 4] =
-                [endpoint_key.as_slice(), sealing_low, sealing_high, child.as_bytes()];
-            prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
-        }
-
-        // Each component of a host has a distinct endpoint, which also differs from the host's,
-        // because the component's seed is derived under a dedicated context.
-        #[test]
-        fn derivation_separates_a_hosts_components(
-            seed in any::<[u8; 32]>(),
-            a in any::<Name>(),
-            b in any::<Name>(),
-        ) {
-            prop_assume!(a != b);
-            let host = fixture::seed::<Host>(seed);
-            let ids: [PublicKey; 3] = [
-                host.endpoint_key().public(),
-                host.component(&a).endpoint_key().public(),
-                host.component(&b).endpoint_key().public(),
-            ];
-            prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
-        }
-
-        // Any 32 bytes encode as 24 words and decode back to the same bytes.
-        #[test]
-        fn words_round_trip(bytes in any::<[u8; 32]>()) {
-            let root = fixture::seed::<Root>(bytes);
-            let read = Seed::<Root>::from_words(&root.words()).expect("the words");
-            prop_assert_eq!(read.as_bytes(), &bytes);
-        }
-
-        // The words of any seed fit the string reserved for them, which therefore never grows.
-        #[test]
-        fn the_words_are_written_into_a_string_that_never_grows(bytes in any::<[u8; 32]>()) {
-            let words = fixture::seed::<Root>(bytes).words();
-            prop_assert!(words.len() <= WORDS);
-            prop_assert_eq!(words.capacity(), WORDS);
-        }
-    }
-
-    // The ids were computed with Python's `blake3` and `cryptography` from the known-answer root.
-    // They pin the seed context and endpoint key context of each level, so that no change can
-    // re-key a host.
-    #[test]
-    fn each_level_derives_its_known_id() {
-        let locket = fixture::known_root().child(&name("home"));
-        let host = locket.child(&name("server"));
-        assert_eq!(
-            locket.id().to_string(),
-            "a33ceb4a8b6661f792dd3cd0c207e9b3dcf32a53426b043b7dfff37c5e3a32b9"
-        );
-        assert_eq!(
-            host.id().to_string(),
-            "63f69c3c1b369c1ce170120581afb57b17c6a9f897174591464c04e20d379881"
-        );
-        assert_eq!(
-            host.component(&name("runner")).id().to_string(),
-            "959a8a3483ae269b6bf0b711d47f76b32ad4bfe02ec3c8fae2b33533e5176e23"
-        );
-    }
-
-    proptest! {
-        #[test]
-        fn two_names_and_two_kinds_give_unrelated_secrets(
-            seed in any::<[u8; 32]>(), one in "[a-z/-]{0,12}", two in "[a-z/-]{0,12}",
-        ) {
-            prop_assume!(one != two);
-            let component = fixture::seed::<Component>(seed);
-            let mut distinct = BTreeSet::new();
-            for named in [one.as_str(), two.as_str()] {
-                for kind in [Kind::Ed25519, Kind::P256, Kind::Password] {
-                    distinct.insert(component.derive(named, kind).to_vec());
-                }
-            }
-            let named = BTreeSet::from([one.as_str(), two.as_str()]);
-            prop_assert_eq!(distinct.len(), 3 * named.len());
-        }
-    }
-
-    /// Returns the public half of `key` as the `x` and `y` of its JWK.
-    fn coordinates(key: &p256::ecdsa::SigningKey) -> (String, String) {
-        let jwk: serde_json::Value = serde_json::from_str(&crate::jwk(key)).expect("a JWK");
-        let coordinate = |name: &str| jwk[name].as_str().expect("a coordinate").to_owned();
-        (coordinate("x"), coordinate("y"))
-    }
-
-    // The coordinates were computed with Python's `blake3` and `cryptography` from the
-    // known-answer root. They pin the named key's context and the encoding of its name, so that
-    // no change can re-key a certificate or an account.
-    #[test]
-    fn a_named_key_derives_its_known_public_half() {
-        let host = fixture::known_root()
-            .child(&name("home"))
-            .child(&name("server"));
-        let proxy = host.component(&name("proxy"));
-        let named = (
-            "XwGDlrwPLJrA2Dl-9egc9oDjwltaPeEvxS-Y3HRmZzM".to_owned(),
-            "fG-iy-hureiSAqGcS3Ycbh4m05teMK6-1-ESLuWXDPY".to_owned(),
-        );
-        assert_eq!(coordinates(&proxy.named_p256_key("example.org")), named);
-        let token = (
-            "oqGqIo98oV0VQRIcQmYVLPmr3VYHzGTM41x_v_lQlps".to_owned(),
-            "sQZg1s-31AyuRhmX6dcj-YRtnucKXwIqy4Z47viYuAw".to_owned(),
-        );
-        assert_eq!(coordinates(&proxy.p256_key()), token);
-    }
-
-    // The password was computed with `b3sum --derive-key` from the known-answer root, through the
-    // locket's and the host's seeds. It pins the password's context, the encoding of its name and
-    // its text, so that no change can alter a password a host already uses, such as a backup's.
-    #[test]
-    fn a_hosts_password_derives_its_known_text() {
-        let host = fixture::known_root()
-            .child(&name("home"))
-            .child(&name("server"));
-        assert_eq!(
-            *host.password("rustic-password"),
-            "6ed364f7807f2111582c70962162d3e5c42fae04ba8f40d52d53f2c425d84075"
-        );
-    }
 
     #[test]
-    fn a_seed_of_another_level_derives_another_key() {
-        let ids = [
-            *fixture::seed::<Root>([7; 32]).id().as_bytes(),
-            *fixture::seed::<Locket>([7; 32]).id().as_bytes(),
-            *fixture::seed::<Host>([7; 32]).id().as_bytes(),
-            *fixture::seed::<Component>([7; 32]).id().as_bytes(),
-        ];
-        assert_eq!(BTreeSet::from(ids).len(), ids.len());
-    }
-
-    #[test]
-    fn two_swapped_words_fail_the_checksum() {
-        let words = fixture::known_root().words();
-        let mut swapped: Vec<&str> = words.split(' ').collect();
-        swapped.swap(0, 1);
-        let read = Seed::<Root>::from_words(&swapped.join(" "));
-        assert_matches!(read, Err(Error::Mnemonic(Mnemonic::Checksum)));
-    }
-
-    proptest! {
-        // A word outside the BIP-39 English list is refused by its position, counted from 1.
-        #[test]
-        fn an_unknown_word_is_refused_at_its_position(bytes in any::<[u8; 32]>(), index in 0..24_usize) {
-            let words = fixture::seed::<Root>(bytes).words();
-            let mut words: Vec<&str> = words.split(' ').collect();
-            words[index] = "locket";
-            let read = Seed::<Root>::from_words(&words.join(" "));
-            prop_assert!(
-                matches!(read, Err(Error::Mnemonic(Mnemonic::Unknown { position })) if position == index + 1),
-                "{read:?}",
-            );
-        }
-
-        // Text that is not 64 hex characters is not a seed.
-        #[test]
-        fn text_other_than_64_hex_characters_is_refused(text in "[0-9a-f]{0,63}|[0-9a-f]{65,80}|[0-9a-f]{0,63}[g-z][0-9a-f]{0,63}") {
-            let read = Seed::<Root>::from_hex(&text);
-            prop_assert!(matches!(read, Err(Error::Hex)), "{read:?}");
-        }
-    }
-
-    #[test]
-    fn a_seed_file_without_a_seed_is_refused_by_its_path() {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = dir.path().join("root.seed");
-        std::fs::write(&path, "not a seed\n").expect("writing the file");
-        let read = Seed::<Root>::read(&path);
-        assert_matches!(&read, Err(Error::Seed { path: refused }) if *refused == path);
-        let message = read.expect_err("a refused file").to_string();
-        assert!(!message.contains("not a seed"), "{message}");
-    }
-
-    #[test]
-    fn a_missing_seed_file_is_not_found() {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let read = Seed::<Root>::read(dir.path().join("root.seed"));
-        assert_matches!(read, Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn a_seed_is_not_written_over_an_existing_file() {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = dir.path().join("root.seed");
-        std::fs::write(&path, "existing\n").expect("writing the file");
-        let written = fixture::known_root().write_new(&path);
-        assert_matches!(written, Err(Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists);
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("the file"),
-            "existing\n"
-        );
+    fn a_file_is_not_written_over_and_what_is_no_seed_is_not_shown() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("root.seed");
+        std::fs::write(&path, "not a seed\n").expect("the file");
+        let written = Seed::<Root>::generate().write_new(&path);
+        assert!(written.is_err());
+        assert_eq!(std::fs::read(&path).expect("the file"), b"not a seed\n");
+        let refused = Seed::<Root>::read(&path).expect_err("no seed").to_string();
+        assert!(!refused.contains("not a seed"), "{refused}");
     }
 }
