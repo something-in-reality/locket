@@ -47,6 +47,8 @@ mod admit;
 mod disk;
 mod error;
 mod files;
+#[cfg(test)]
+mod guarantees;
 mod store;
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -507,7 +509,6 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
     use std::collections::BTreeSet;
     use std::fs;
     use std::io::{self, Read as _, Write as _};
@@ -533,7 +534,6 @@ mod tests {
 
     use super::{Database, Open, RETAIN};
     use crate::disk::cut;
-    use crate::error::Error;
 
     /// The topic whose events a copy must hold, each with a file.
     const NOTES: TopicName = TopicName::from_static("test.notes.v1");
@@ -729,15 +729,6 @@ mod tests {
         cut::full(false);
         tokio::time::sleep(RETAIN).await;
         assert_eq!(values(), [None], "the event is removed once there is room");
-    }
-
-    #[test]
-    fn a_directory_is_open_once_at_a_time() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let open = Open::new(directory.path(), 0).expect("opened");
-        assert_matches!(Open::new(directory.path(), 0), Err(Error::Lock(_)));
-        drop(open);
-        assert_matches!(Open::new(directory.path(), 0), Ok(_));
     }
 
     #[test]

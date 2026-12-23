@@ -728,9 +728,6 @@ fn fill(
 }
 
 #[cfg(test)]
-mod model;
-
-#[cfg(test)]
 mod tests {
     use std::assert_matches;
     use std::os::unix::fs::MetadataExt as _;
@@ -740,41 +737,17 @@ mod tests {
 
     use super::*;
     use crate::disk::cut;
-
-    const NOTES: TopicName = TopicName::from_static("test.notes.v1");
-
-    /// Returns a put of `value` as the newest value of `key`.
-    fn note(key: &str, value: impl Into<Vec<u8>>) -> Put {
-        Put {
-            key: Some(key.to_owned()),
-            value: Some(value.into()),
-            file: None,
-            expected: None,
-        }
-    }
-
-    /// Appends `puts` to [`NOTES`] at time 1000.
-    fn append(store: &Store, puts: Vec<Put>) -> Result<Appended, Error> {
-        store.append(alice(), 1000, &NOTES, puts, None)
-    }
+    use crate::guarantees::{self, NOTES, append, note};
 
     /// Applies the retention `retention` to `store` at time 1000.
     fn retain(store: &Store, retention: Retention) -> Result<(), Error> {
         store.retain(&alice(), 1000, |_| retention)
     }
 
-    /// Returns each value that the store in `directory`, opened, holds of [`NOTES`], in order.
+    /// Returns each value that the store in `directory`, opened, holds.
     fn values(directory: &Path) -> Vec<Vec<u8>> {
         let store = Store::open(directory, 1000).expect("the store opens");
-        let (mut values, mut start) = (Vec::new(), Start::All);
-        loop {
-            let page = store.page(&NOTES, None, start).expect("a page");
-            values.extend(page.events.into_iter().filter_map(|event| event.value));
-            if page.last {
-                return values;
-            }
-            start = Start::After(page.next);
-        }
+        guarantees::values(&store)
     }
 
     /// Returns a directory whose store holds the notes 0 to 3, one append each, and the file.
@@ -794,52 +767,6 @@ mod tests {
         let file = tempfile::tempfile()?;
         file.write_all_at(bytes, 0)?;
         read(file)
-    }
-
-    #[test]
-    fn a_page_ends_at_256_events_or_a_mebibyte_and_the_next_begins_after_it() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let store = Store::open(directory.path(), 0).expect("the store opens");
-        let small = append(&store, (0..256).map(|_| note("small", [0])).collect());
-        let small = small.expect("appended").expect("no conflict");
-        let large = vec![0; 400 << 10];
-        let large = append(&store, vec![note("large", large); 4]);
-        let large = large.expect("appended").expect("no conflict");
-        let mut start = Start::All;
-        let mut pages = Vec::new();
-        loop {
-            let page = store.page(&NOTES, None, start).expect("a page");
-            pages.push((page.events[0].position, page.events.len(), page.last));
-            if page.last {
-                assert_eq!(page.next, *store.stored().borrow());
-                break;
-            }
-            start = Start::After(page.next);
-        }
-        let fourth = Position::from(u64::from(large) + 3);
-        assert_eq!(
-            pages,
-            [(small, 256, false), (large, 3, false), (fourth, 1, true)]
-        );
-    }
-
-    #[test]
-    fn a_page_of_the_newest_holds_each_keys_value_and_no_removal() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let store = Store::open(directory.path(), 0).expect("the store opens");
-        let removal = Put {
-            value: None,
-            ..note("b", [])
-        };
-        let puts = vec![note("a", [1]), note("b", [2]), note("a", [3]), removal];
-        assert_matches!(append(&store, puts), Ok(Ok(_)));
-        let newest = |key| {
-            let page = store.page(&NOTES, key, Start::Newest).expect("a page");
-            let events = page.events.into_iter();
-            events.map(|event| event.value).collect::<Vec<_>>()
-        };
-        assert_eq!(newest(None), [Some(vec![3])]);
-        assert_eq!(newest(Some("b")), []);
     }
 
     #[test]
@@ -986,32 +913,6 @@ mod tests {
     }
 
     #[test]
-    fn an_event_whose_sync_failed_is_on_the_disk_once_another_is_appended_to_the_opened_store() {
-        cut::record();
-        // A disk that is full while the store is opened refuses to write the event again.
-        for full in [false, true] {
-            let (directory, _) = noted();
-            let store = Store::open(directory.path(), 1000).expect("the store opens");
-            cut::fail(0);
-            assert_matches!(append(&store, vec![note("a", [4])]), Err(Error::Io(_)));
-            drop(store);
-            assert_matches!(Store::open(directory.path(), 1000), Err(Error::Io(_)));
-            cut::succeed();
-            cut::full(full);
-            let store = Store::open(directory.path(), 1000).expect("the store opens");
-            cut::full(false);
-            assert_matches!(append(&store, vec![note("a", [5])]), Ok(Ok(_)));
-            let left = tempfile::tempdir().expect("a directory");
-            cut::power(directory.path(), left.path());
-            assert_eq!(
-                values(left.path()),
-                [[0], [1], [2], [3], [4], [5]],
-                "{full}"
-            );
-        }
-    }
-
-    #[test]
     fn a_full_disk_refuses_an_append_and_leaves_the_file_as_it_is() {
         let directory = tempfile::tempdir().expect("a directory");
         let store = Store::open(directory.path(), 0).expect("the store opens");
@@ -1056,27 +957,5 @@ mod tests {
         assert_eq!(values(directory.path()).pop(), Some(vec![7; 1 << 19]));
         let store = Store::open(directory.path(), 0).expect("the store opens");
         assert_eq!(*store.stored().borrow(), last, "positions go on");
-    }
-
-    #[test]
-    fn a_position_of_the_database_that_an_older_copy_is_of_is_not_the_copys() {
-        let (directory, file) = noted();
-        let original = Store::open(directory.path(), 1000).expect("the store opens");
-        let shared = *original.stored().borrow();
-        let lost = append(&original, vec![note("a", [4]), note("a", [5])]);
-        let lost = lost.expect("appended").expect("no conflict").next();
-        let copy = tempfile::tempdir().expect("a directory");
-        fs::write(copy.path().join("events"), file).expect("written");
-        let copy = Store::open(copy.path(), 2000).expect("the copy opens");
-        let after = |position| copy.page(&NOTES, None, Start::After(position));
-        assert_matches!(after(lost), Err(Error::Elsewhere(position)) if position == lost);
-        let begun = *copy.stored().borrow();
-        assert_matches!(after(begun), Ok(page) if page.next == begun);
-        let appended = append(&copy, vec![note("a", [6])]);
-        assert_matches!(appended, Ok(Ok(position)) if position == begun.next());
-        assert_matches!(after(lost), Err(Error::Elsewhere(_)));
-        assert_matches!(after(begun), Ok(page) if page.events.len() == 1);
-        assert_matches!(after(begun.next().next()), Err(Error::Elsewhere(_)));
-        assert!(lost > shared);
     }
 }

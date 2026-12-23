@@ -12,8 +12,8 @@ use schema::database::{Conflict, Expected, Position, Put, Start};
 use schema::test::alice;
 use schema::{Retention, TopicName};
 
-use super::{Appended, Store};
 use crate::disk::cut;
+use crate::store::{Appended, Store};
 
 /// A compacted topic of the model.
 const COMPACTED: TopicName = TopicName::from_static("test.compacted.v1");
