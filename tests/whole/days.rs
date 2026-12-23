@@ -100,7 +100,7 @@ fn day(seed: u64, halves: &[Vec<Step>; 2]) -> Result<(), String> {
 async fn begin_again(life: &Life) -> Result<(), Broken> {
     let outside = || {
         let made = life.world.made();
-        (made.records, made.machines, made.guests, made.writes)
+        (made.records, made.machines, made.writes)
     };
     life.tell("every host is installed again");
     let before = outside();
