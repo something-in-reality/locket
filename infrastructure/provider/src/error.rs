@@ -8,75 +8,55 @@ use wasip3::http::types::ErrorCode;
 
 use crate::http::Reason;
 
-/// Why a controller did not read or change a vendor's account: settings that do not parse, a
-/// request to the vendor's API that failed, or a response that is an error.
+/// Why a controller did not read or change a vendor's account.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Settings that do not parse as the vendor's type.
     #[error("invalid settings for {what}")]
     Settings {
-        /// What the settings are of, such as ``machine `forge` ``.
         what: String,
-        /// Why they do not parse.
         #[source]
         source: serde_json::Error,
     },
-    /// The request is not a valid HTTP request: its URI or a header's value is invalid.
+    /// The request is not valid HTTP.
     #[error("invalid request to `{uri}`")]
     Invalid {
-        /// The request's URI.
         uri: String,
-        /// Why the request is invalid.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The host did not respond, or its response did not arrive complete.
+    /// The host did not respond, or its response did not arrive whole.
     #[error("no response from {host}")]
     Unanswered {
-        /// The host.
         host: String,
-        /// The failure `wasi:http` reported.
         #[source]
         source: ErrorCode,
     },
-    /// The host refused the request without acting on it: it limited the rate (429, or a
-    /// reason the host marks as a refusal) or was unavailable (503).
+    /// The host did not act on the request: its status is 429 or 503, or its reason means
+    /// [`Means::Refused`](crate::http::Means::Refused).
     #[error("{host} refused the request with {}: {}", .status.as_u16(), .reason.message)]
     Refused {
-        /// The host.
         host: String,
-        /// The status.
         status: StatusCode,
-        /// The host's reason.
         reason: Reason,
-        /// How long the host asked to wait before the request is sent again (`Retry-After` in
-        /// seconds), if it asked.
+        /// The host's `Retry-After`, if it is a number of seconds.
         after: Option<Duration>,
     },
-    /// The host answered with a status that is not a success, and did not refuse the request.
+    /// Any other status that is no success.
     #[error("{host} answered {}: {}", .status.as_u16(), .reason.message)]
     Status {
-        /// The host.
         host: String,
-        /// The status.
         status: StatusCode,
-        /// The host's reason.
         reason: Reason,
     },
-    /// The response's body is not the JSON of the expected type.
     #[error("failed to decode response from {host}")]
     Decode {
-        /// The host.
         host: String,
-        /// Why the body does not decode.
         #[source]
         source: serde_json::Error,
     },
 }
 
 impl Transient for Error {
-    /// Returns whether the same request may succeed later: the host did not respond, it refused
-    /// the request, or it failed (5xx).
     fn is_transient(&self) -> bool {
         match self {
             Error::Unanswered { .. } | Error::Refused { .. } => true,

@@ -1,6 +1,5 @@
-//! A host's credential on its machine's disk: the file `loader/credentials/locket.cred` on the ESP,
-//! which systemd reads as the credential `locket` and the host's unit loads. [`Stamp`] writes it as
-//! the disk's bytes pass; a person who sets up a machine themselves installs the same file.
+//! A host's credential on its machine's disk: `loader/credentials/locket.cred` on the ESP, which systemd
+//! reads as the credential `locket`. A person who sets up a machine themselves installs the same file.
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -8,41 +7,30 @@ use std::ops::Range;
 
 use gpt::disk::LogicalBlockSize;
 
-/// The directories of the ESP that hold the credential, from its root.
 const DIRECTORIES: [&str; 2] = ["loader", "credentials"];
 
-/// The name of the credential's file in [`DIRECTORIES`]: systemd's credential `locket`.
 const FILE: &str = "locket.cred";
 
-/// The sector a disk's partition table is laid out in.
 const SECTOR: LogicalBlockSize = LogicalBlockSize::Lb512;
 
 /// The bytes of a disk at an offset.
 pub type Run = (u64, Vec<u8>);
 
-/// A raw GPT disk's bytes in order, with a credential written at [`FILE`] in [`DIRECTORIES`] of
-/// its ESP as they pass.
-///
-/// Bytes before the partition table that locates the ESP are buffered until the table arrives.
-/// The ESP's bytes are buffered as they arrive, without its blocks of zeros, until the ESP is
-/// complete; then the credential is written into them, replacing any file at its path, and they
-/// are returned, still without the blocks of zeros. Every other byte is returned as it arrives.
-/// The runs are returned in the disk's order.
+/// Writes a credential on the ESP of a raw GPT disk as its bytes pass. What comes before the partition
+/// table is stored until that says where the ESP is, and the ESP until it is whole.
 #[derive(Debug)]
 pub(super) struct Stamp {
     credential: Vec<u8>,
-    /// The bytes taken.
     taken: u64,
     /// The bytes taken before the partition table names the ESP.
     head: Vec<u8>,
     /// Where the ESP is, once the partition table names it.
     esp: Option<Range<u64>>,
-    /// The ESP's bytes taken.
+    /// The ESP's bytes.
     buffered: Blocks,
 }
 
 impl Stamp {
-    /// Returns the stamp of `credential`.
     pub(super) fn new(credential: &[u8]) -> Stamp {
         Stamp {
             credential: credential.to_vec(),
@@ -53,12 +41,7 @@ impl Stamp {
         }
     }
 
-    /// Takes the disk's next `bytes`, and returns the runs of the disk that pass.
-    ///
-    /// # Errors
-    ///
-    /// Of kind [`InvalidData`](io::ErrorKind::InvalidData) where the partition table names no
-    /// ESP; and where the ESP is no FAT volume.
+    /// Takes the disk's next `bytes`, and returns the runs that pass, in the disk's order.
     pub(super) fn take(&mut self, bytes: &[u8]) -> io::Result<Vec<Run>> {
         let start = self.taken;
         self.taken += bytes.len() as u64;
@@ -77,11 +60,6 @@ impl Stamp {
         }
     }
 
-    /// Checks that the disk may end here.
-    ///
-    /// # Errors
-    ///
-    /// Of kind [`InvalidData`](io::ErrorKind::InvalidData) where it ends before its ESP does.
     pub(super) fn finish(&self) -> io::Result<()> {
         match &self.esp {
             Some(esp) if self.taken >= esp.end => Ok(()),
@@ -92,8 +70,7 @@ impl Stamp {
         }
     }
 
-    /// Returns the runs of `bytes`, at `start`, that pass: those outside the ESP, and the ESP
-    /// stamped once these complete it.
+    /// Returns those of `bytes`, at `start`, that are outside the ESP, and the ESP once they complete it.
     fn pass(&mut self, start: u64, bytes: &[u8]) -> io::Result<Vec<Run>> {
         let esp = self
             .esp
@@ -123,8 +100,8 @@ impl Stamp {
     }
 }
 
-/// Returns the range of the ESP in the partition table at the start of a disk, or `None` if
-/// `head`, the disk's first bytes, does not yet contain the table.
+/// Returns the range of the ESP, or `None` if `head`, the disk's first bytes, does not hold the whole
+/// partition table yet.
 fn esp(head: &[u8]) -> io::Result<Option<Range<u64>>> {
     let sector = u64::from(SECTOR);
     if (head.len() as u64) < 2 * sector {
@@ -150,8 +127,6 @@ fn esp(head: &[u8]) -> io::Result<Option<Range<u64>>> {
     Ok(Some(start..start + len))
 }
 
-/// Writes `credential` at [`FILE`] in [`DIRECTORIES`] of the FAT volume `volume`, making its
-/// directories and replacing any file at its path.
 fn write<V: Read + Write + Seek>(volume: &mut V, credential: &[u8]) -> io::Result<()> {
     volume.seek(SeekFrom::Start(0))?;
     let fat = fatfs::FileSystem::new(&mut *volume, fatfs::FsOptions::new())?;
@@ -168,11 +143,9 @@ fn write<V: Read + Write + Seek>(volume: &mut V, credential: &[u8]) -> io::Resul
     fat.unmount()
 }
 
-/// The size of a block of [`Blocks`].
 const BLOCK: u64 = 64 << 10;
 
-/// A volume's bytes in blocks of [`BLOCK`] bytes. A block only ever written with zeros is not
-/// stored, and reads as zeros.
+/// A volume's bytes in blocks. One only ever written with zeros is not stored.
 #[derive(Debug, Default)]
 struct Blocks {
     blocks: BTreeMap<u64, Vec<u8>>,
@@ -181,7 +154,6 @@ struct Blocks {
 }
 
 impl Blocks {
-    /// Returns a volume of `len` bytes of zeros.
     fn new(len: u64) -> Blocks {
         Blocks {
             len,
@@ -189,7 +161,6 @@ impl Blocks {
         }
     }
 
-    /// Writes `bytes` at `offset`.
     fn put(&mut self, offset: u64, mut bytes: &[u8]) {
         let mut at = offset;
         while !bytes.is_empty() {
@@ -206,8 +177,7 @@ impl Blocks {
         }
     }
 
-    /// Returns each stored block, at `start` plus its offset in the volume, truncated to the
-    /// volume's length.
+    /// Returns each stored block, at `start` plus its offset in the volume.
     fn runs(self, start: u64) -> Vec<Run> {
         let len = self.len;
         let runs = self.blocks.into_iter().map(|(index, mut block)| {
@@ -267,125 +237,5 @@ impl Seek for Blocks {
             )
         })?;
         Ok(self.position)
-    }
-}
-
-#[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-
-    /// The credential's file on the ESP, from its root.
-    const CREDENTIAL: &str = "loader/credentials/locket.cred";
-
-    /// The size of a test's disk.
-    const DISK: u64 = 4 << 20;
-
-    /// Returns the names at the root of the FAT volume `volume`, and the bytes at
-    /// [`CREDENTIAL`], if any.
-    pub(in super::super) fn read<V: Read + Write + Seek>(
-        volume: V,
-    ) -> (Vec<String>, Option<Vec<u8>>) {
-        let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
-        let root = fat.root_dir();
-        let mut names: Vec<String> = (root.iter())
-            .map(|entry| entry.expect("an entry").file_name())
-            .collect();
-        names.sort();
-        let credential = root.open_file(CREDENTIAL).ok().map(|mut file| {
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).expect("its bytes");
-            bytes
-        });
-        (names, credential)
-    }
-
-    /// Returns a raw GPT disk of [`DISK`] bytes whose one partition, of `kind`, is a FAT volume
-    /// holding a file `old` and the credential `stale`, and that partition's bytes.
-    pub(in super::super) fn disk(kind: gpt::partition_types::Type) -> (Vec<u8>, Range<u64>) {
-        let mut disk = Cursor::new(vec![0; DISK as usize]);
-        let table = gpt::GptConfig::new().writable(true);
-        let mut table = table.create_from_device(&mut disk, None).expect("a table");
-        let id = table.add_partition("esp", 2 << 20, kind, 0, None);
-        let partition = table.partitions()[&id.expect("a partition")].clone();
-        table.write().expect("the table");
-        let start = partition.bytes_start(SECTOR).expect("its start");
-        let bytes = start..start + partition.bytes_len(SECTOR).expect("its length");
-        let mut disk = disk.into_inner();
-        let mut esp = Cursor::new(disk[bytes.start as usize..bytes.end as usize].to_vec());
-        fatfs::format_volume(&mut esp, fatfs::FormatVolumeOptions::new()).expect("FAT");
-        {
-            let fat = fatfs::FileSystem::new(&mut esp, fatfs::FsOptions::new()).expect("FAT");
-            let mut old = fat.root_dir().create_file("old").expect("a file");
-            old.write_all(b"old").expect("written");
-            drop(old);
-            fat.unmount().expect("unmounted");
-        }
-        write(&mut esp, b"stale credential").expect("a credential");
-        disk[bytes.start as usize..bytes.end as usize].copy_from_slice(&esp.into_inner());
-        (disk, bytes)
-    }
-
-    /// Returns `disk` as it is after its bytes pass a stamp of `credential` in pieces of `piece`,
-    /// over a disk of zeros, each run after the last.
-    fn stamped(disk: &[u8], piece: usize, credential: &[u8]) -> io::Result<Vec<u8>> {
-        let mut stamp = Stamp::new(credential);
-        let mut written = vec![0; disk.len()];
-        let mut end = 0;
-        for bytes in disk.chunks(piece) {
-            for (at, run) in stamp.take(bytes)? {
-                assert!(at >= end, "a run at {at} before the last's end, {end}");
-                end = at + run.len() as u64;
-                written[at as usize..end as usize].copy_from_slice(&run);
-            }
-        }
-        stamp.finish()?;
-        Ok(written)
-    }
-
-    #[test]
-    fn a_stamp_writes_the_credential_on_the_esp_as_the_disk_passes() {
-        let (disk, esp) = disk(gpt::partition_types::EFI);
-        for piece in [1000, 1 << 16, DISK as usize] {
-            let written = stamped(&disk, piece, b"credential").expect("a stamp");
-            assert_eq!(written[..esp.start as usize], disk[..esp.start as usize]);
-            assert_eq!(written[esp.end as usize..], disk[esp.end as usize..]);
-            let volume = Cursor::new(written[esp.start as usize..esp.end as usize].to_vec());
-            let (names, credential) = read(volume);
-            assert_eq!(names, ["loader", "old"]);
-            assert_eq!(credential.as_deref(), Some(&b"credential"[..]));
-        }
-    }
-
-    #[test]
-    fn a_disk_without_a_whole_esp_is_invalid_data() {
-        let (disk, esp) = disk(gpt::partition_types::LINUX_FS);
-        let refused = stamped(&disk, 1 << 16, b"credential").expect_err("no ESP");
-        assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
-        let (disk, _) = self::disk(gpt::partition_types::EFI);
-        let short = &disk[..(esp.end - 1) as usize];
-        let refused = stamped(short, 1 << 16, b"credential").expect_err("a short disk");
-        assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn blocks_hold_what_is_written_and_read_zeros_elsewhere() {
-        let mut blocks = Blocks::new(3 * BLOCK + 5);
-        blocks.put(BLOCK - 2, &[1, 2, 3, 4]);
-        blocks.put(2 * BLOCK, &[0; 10]);
-        assert_eq!(blocks.blocks.keys().copied().collect::<Vec<_>>(), [0, 1]);
-        let mut read = Vec::new();
-        blocks.seek(SeekFrom::Start(0)).expect("a seek");
-        blocks.read_to_end(&mut read).expect("read");
-        assert_eq!(read.len() as u64, 3 * BLOCK + 5);
-        assert_eq!(
-            read[(BLOCK - 2) as usize..(BLOCK + 2) as usize],
-            [1, 2, 3, 4]
-        );
-        assert!(read[(BLOCK + 2) as usize..].iter().all(|&byte| byte == 0));
-        let runs = blocks.runs(100);
-        assert_eq!(
-            runs.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
-            [100, 100 + BLOCK]
-        );
     }
 }

@@ -1,5 +1,4 @@
-//! A platform's image: the file at a URL that the declaration names, a raw disk compressed as one
-//! zstd frame (RFC 8878) that says the disk's size. [`Image`] decompresses it as it arrives.
+//! A platform's image: a raw disk compressed as one zstd frame (RFC 8878) that says the disk's size.
 
 use std::fmt;
 use std::io::Read as _;
@@ -12,28 +11,24 @@ use sha2::{Digest as _, Sha256};
 
 use super::Error;
 
-/// The number of the disk's bytes decompressed at a time.
 const CHUNK: usize = 1 << 20;
 
-/// The maximum size of a zstd frame header.
+/// The most bytes of a zstd frame's header.
 const HEADER: usize = 18;
 
-/// The maximum size of a zstd block with its header, plus the checksum that follows a frame's
-/// last block.
+/// The most bytes of a zstd block with its header, and of the checksum after a frame's last block.
 const BLOCK: usize = 3 + (128 << 10) + 4;
 
-/// An image being read from `file`, the chunks of its compressed bytes.
 pub(super) struct Image<S> {
     file: S,
-    /// The SHA-256 of the bytes read so far, and the one the file has as declared.
+    /// The hash of the bytes read so far.
     read: Sha256,
     declared: Digest,
-    /// The bytes read so far. The bytes from `at` onward are not yet decompressed.
+    /// The bytes read, of which those before `at` are decompressed.
     input: Vec<u8>,
     at: usize,
     decoder: FrameDecoder,
     output: Vec<u8>,
-    /// The disk's bytes decompressed so far.
     written: u64,
 }
 
@@ -47,13 +42,6 @@ impl<S> fmt::Debug for Image<S> {
 }
 
 impl<S: Stream<Item = Result<Bytes, crate::Error>> + Unpin> Image<S> {
-    /// Opens the image in `file`, whose digest is declared as `declared`, and reads the header of
-    /// its frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Invalid`] if `file` is not a zstd frame, [`Error::Unsized`] if its frame does
-    /// not say the disk's size, and the failure of `file`.
     pub(super) async fn new(file: S, declared: Digest) -> Result<Image<S>, Error> {
         let mut image = Image {
             file,
@@ -75,21 +63,13 @@ impl<S: Stream<Item = Result<Bytes, crate::Error>> + Unpin> Image<S> {
         Ok(image)
     }
 
-    /// Returns the size of the disk in bytes, as the image's frame says.
     pub(super) fn size(&self) -> u64 {
         self.decoder.content_size()
     }
 
-    /// Returns the next bytes of the disk, or `None` at its end, once the file is read whole and is
-    /// the one declared. One block is decompressed at a time, so the decoder stores only the frame's
-    /// window and one block.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Invalid`] or [`Error::Read`] if the image is not a valid zstd frame,
-    /// [`Error::Truncated`] if it ends before its frame, [`Error::Size`] if it does not contain the
-    /// number of bytes its frame says, [`Error::Digest`] if the file is not the one declared, and the
-    /// failure of the file.
+    /// Returns the next bytes of the disk, or `None` at its end, once the file is read whole and is the one
+    /// declared. One block is decompressed at a time, so the decoder stores only the frame's window and one
+    /// block.
     pub(super) async fn next(&mut self) -> Result<Option<&[u8]>, Error> {
         loop {
             let written = self.decoder.read(&mut self.output).map_err(Error::Read)?;
@@ -133,8 +113,7 @@ impl<S: Stream<Item = Result<Bytes, crate::Error>> + Unpin> Image<S> {
         }
     }
 
-    /// Appends the file's next bytes to the input, after the bytes not yet decompressed, and returns
-    /// whether there were any.
+    /// Appends the file's next bytes to the input, and returns whether there were any.
     async fn fill(&mut self) -> Result<bool, Error> {
         self.input.drain(..self.at);
         self.at = 0;

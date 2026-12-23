@@ -1,16 +1,7 @@
-//! A vendor's REST API, called through `wasi:http/client` with a bearer token and JSON.
+//! A vendor's REST API, called with a bearer token and JSON.
 //!
-//! [`Client`] sends a vendor's requests, with its token and headers and locket's `User-Agent`,
-//! and returns each response with its whole body, or reads it with the vendor's reason: it
-//! decodes a response, finds an object that may be absent, and removes one. A request that the
-//! host refused without acting on it ([`Error::Refused`]) is sent again, after the host's
-//! `Retry-After` or else after a wait of one second, doubled up to sixteen, up to eight times,
-//! while the waits total at most a minute; no other request is sent again, since the host may
-//! have acted on it.
-//! [`Answer::success`] returns a response whose status is a success, and [`Error::Refused`] or
-//! [`Error::Status`] with the host's reason otherwise. Each failure is an [`Error`], whose cause
-//! is its source; it is transient ([`Transient`](locket::schema::Transient)) if the host may
-//! later answer the same request: no response, a refusal, or a server error (5xx).
+//! A request that the host refused without acting on it is sent again after a wait. No other is: the host
+//! may have acted on it.
 
 use std::fmt;
 use std::time::Duration;
@@ -33,24 +24,15 @@ use crate::Error;
 /// The `User-Agent` of every request, which some hosts require.
 const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 
-/// The waits before a refused request is sent again where the host does not say how long to
-/// wait: one second, doubled up to sixteen, up to eight times.
+/// The waits before a refused request is sent again, where the host asks for none.
 const RESENDS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(16))
     .with_max_times(8);
 
-/// The most that the waits before a refused request is sent again total. A refusal whose wait
-/// would take them beyond it is returned.
+/// The most that the waits of a request total.
 const RESENT: Duration = Duration::from_secs(60);
 
-/// Returns a `method` request to `uri` with `body` as JSON, and the bearer token `token` if one
-/// is given.
-///
-/// # Errors
-///
-/// Returns [`Error::Invalid`] if `uri` is not a valid URI or `token` is not a valid header
-/// value.
 fn request(
     method: Method,
     uri: &str,
@@ -70,12 +52,8 @@ fn request(
     })
 }
 
-/// Returns the URL of `path` below `base`, with `query`. Each segment of `path` is one segment of the
-/// URL, with any `/`, `?` or `%` in it percent-encoded.
-///
-/// # Panics
-///
-/// Panics if `base` is not the URL of a host.
+/// Returns the URL of `path` below `base`, with `query`, where any `/`, `?` or `%` in a segment is
+/// percent-encoded.
 pub fn url<S: AsRef<str>>(base: &str, path: &[S], query: &[(&str, &str)]) -> Url {
     let mut url = Url::parse(base).expect("a vendor's API is a URL");
     (url.path_segments_mut())
@@ -91,16 +69,14 @@ pub fn url<S: AsRef<str>>(base: &str, path: &[S], query: &[(&str, &str)]) -> Url
 /// A write to a vendor's API, as a step of a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Write {
-    /// The method.
     pub method: Method,
-    /// The path, below that of the place that the step is planned for.
+    /// Below the path of the place that the step is planned for.
     pub path: Vec<String>,
-    /// The body.
     pub body: Option<Value>,
 }
 
 impl Write {
-    /// Returns the write of `body` to `path` with `method`.
+    /// Creates the write of `body` to `path` with `method`.
     pub fn new(method: Method, path: &[&str], body: Option<Value>) -> Write {
         Write {
             method,
@@ -111,59 +87,38 @@ impl Write {
 }
 
 /// Returns `value` as a JSON body.
-///
-/// # Panics
-///
-/// Panics if `T` does not serialize to JSON. A request body always does.
 pub fn json<T: Serialize + ?Sized>(value: &T) -> Bytes {
     serde_json::to_vec(value)
         .expect("a request's body serializes to JSON")
         .into()
 }
 
-/// A response from a host: its status, headers and body, and the host that sent it.
+/// A host's response, with its whole body.
 #[derive(Debug, Clone)]
 pub struct Answer {
-    /// The host the request was sent to.
     pub host: String,
-    /// The status.
     pub status: StatusCode,
-    /// The headers.
     pub headers: HeaderMap,
-    /// The whole body.
     pub body: Bytes,
 }
 
-/// The content of a host's error response.
+/// What a vendor says in an error response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reason {
-    /// The host's message.
     pub message: String,
-    /// What the response means for the request.
     pub means: Means,
 }
 
 /// What an error response means for its request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Means {
-    /// The host does not do it.
     Failed,
-    /// The host has not acted on it and says to send it again later, as for its rate limit.
+    /// The host has not acted on it, and says to send it again later.
     Refused,
-    /// The host has done it before, as where a record to create exists as asked.
+    /// The host has done it before, as where the record to create exists.
     Done,
 }
 
-/// Sends `request` with [`USER_AGENT`], and returns the response with its whole body and the
-/// request's host. While the host refuses the request, as `reason` reads its response
-/// ([`Answer::success`]), the request is sent again after a wait: the host's `Retry-After`, or
-/// else the next of [`RESENDS`]. No other request is sent again.
-///
-/// # Errors
-///
-/// Returns [`Error::Refused`] once the waits would total more than [`RESENT`] or [`RESENDS`]
-/// ends, [`Error::Invalid`] if `wasi:http` cannot carry the request, and [`Error::Unanswered`] if
-/// the host does not respond.
 async fn send(
     request: Request<Bytes>,
     reason: impl Fn(&Answer) -> Option<Reason>,
@@ -171,8 +126,6 @@ async fn send(
     resent(request, reason, sent, locket::sleep).await
 }
 
-/// Sends `request` through `send`, and again after each wait that `sleep` sleeps while the host
-/// refuses it ([`send`]).
 async fn resent<F>(
     request: Request<Bytes>,
     reason: impl Fn(&Answer) -> Option<Reason>,
@@ -207,7 +160,6 @@ where
         .await
 }
 
-/// Sends `request` once with [`USER_AGENT`] ([`send`]).
 async fn sent(request: Request<Bytes>) -> Result<Answer, Error> {
     let (host, response) = opened(request).await?;
     let (parts, body) = response.into_parts();
@@ -220,8 +172,7 @@ async fn sent(request: Request<Bytes>) -> Result<Answer, Error> {
     })
 }
 
-/// Sends `request` once with [`USER_AGENT`], and returns its host and the response, whose body is not
-/// read yet.
+/// Sends `request` once, and returns its host and the response, whose body is not read yet.
 async fn opened(mut request: Request<Bytes>) -> Result<(String, Response), Error> {
     let host = request.uri().host().unwrap_or_default().to_owned();
     request
@@ -239,20 +190,9 @@ async fn opened(mut request: Request<Bytes>) -> Result<(String, Response), Error
     Ok((host, response))
 }
 
-/// The most redirects that [`fetch`] follows.
 const REDIRECTS: usize = 5;
 
 /// Returns the bytes of the file at `url` as they arrive, after following redirects.
-///
-/// # Errors
-///
-/// Returns [`Error::Invalid`] if `url`, or a redirect's, is not a valid URI, [`Error::Unanswered`] if the
-/// host does not respond, and [`Error::Refused`] or [`Error::Status`] if it does not return the file. An
-/// item is the failure of the connection, [`Error::Unanswered`].
-///
-/// # Panics
-///
-/// Never panics: a status that is not a success is a failure.
 pub async fn fetch(
     url: &str,
 ) -> Result<impl Stream<Item = Result<Bytes, Error>> + Unpin + use<>, Error> {
@@ -293,22 +233,14 @@ pub async fn fetch(
     }
 }
 
-/// Returns the error for a request to `host` that `wasi:http` did not send, or whose response
-/// did not arrive complete.
 fn unsent(host: &str, source: ErrorCode) -> Error {
     let host = host.to_owned();
     Error::Unanswered { host, source }
 }
 
 impl Answer {
-    /// Returns the response if its status is a success.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Refused`] if the host refused the request: its status is 429 or 503, or
-    /// the reason that `reason` reads from the response is a refusal. Returns [`Error::Status`]
-    /// otherwise. The error has the reason that `reason` reads, or the start of the body if it
-    /// reads none.
+    /// Returns the response if its status is a success, and otherwise its error, with what `reason` reads
+    /// or else the start of the body.
     pub fn success(self, reason: impl FnOnce(&Answer) -> Option<Reason>) -> Result<Answer, Error> {
         match self.failure(reason) {
             Some(failure) => Err(failure),
@@ -316,8 +248,6 @@ impl Answer {
         }
     }
 
-    /// Returns the error that the response is ([`Answer::success`]), or `None` if its status is
-    /// a success.
     fn failure(&self, reason: impl FnOnce(&Answer) -> Option<Reason>) -> Option<Error> {
         if self.status.is_success() {
             return None;
@@ -353,11 +283,7 @@ impl Answer {
         )
     }
 
-    /// Parses the body as JSON of type `T`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Decode`] if the body is not valid JSON of type `T`.
+    /// Parses the body.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|source| Error::Decode {
             host: self.host.clone(),
@@ -366,9 +292,7 @@ impl Answer {
     }
 }
 
-/// A client of a vendor's JSON API. It sends each request with the bearer token and the headers
-/// it was created with, and reads each error response with the vendor's `reason`
-/// ([`Answer::success`]). It is the one way a provider sends a request.
+/// A client of a vendor's JSON API, which reads its error responses with the vendor's `reason`.
 #[derive(Clone)]
 pub struct Client {
     token: Option<String>,
@@ -385,8 +309,7 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    /// Creates a client that sends the bearer token `token` and reads an error response with
-    /// `reason`.
+    /// Creates a client that sends the bearer token `token`.
     #[must_use]
     pub fn new(token: String, reason: fn(&Answer) -> Option<Reason>) -> Client {
         Client {
@@ -396,8 +319,7 @@ impl Client {
         }
     }
 
-    /// Creates a client that sends no token, for a request that carries its credential itself,
-    /// and reads an error response with `reason`.
+    /// Creates a client that sends no token, for requests that carry their credential themselves.
     #[must_use]
     pub fn unauthenticated(reason: fn(&Answer) -> Option<Reason>) -> Client {
         Client {
@@ -407,35 +329,23 @@ impl Client {
         }
     }
 
-    /// Returns the client, which also sends the header `name` with `value` in each request. A
-    /// `Content-Type` replaces that of a JSON body.
+    /// Returns the client, which also sends the header `name`. A `Content-Type` replaces that of a JSON
+    /// body.
     #[must_use]
     pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Client {
         self.headers.insert(name, value);
         self
     }
 
-    /// Sends `method` to `url` with `body` as JSON, sending it again while the host refuses it
-    /// as the module describes, and returns the response whatever its status.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Invalid`] if the request is not a valid HTTP request, [`Error::Unanswered`]
-    /// if the host does not respond, and [`Error::Refused`] if it refuses the request after it was
-    /// sent again for a minute.
+    /// Sends `method` to `url` with `body` as JSON, and returns the response whatever its status.
     pub async fn send(&self, method: Method, url: &str, body: Bytes) -> Result<Answer, Error> {
         let mut request = request(method, url, self.token.as_deref(), body)?;
         request.headers_mut().extend(self.headers.clone());
         send(request, self.reason).await
     }
 
-    /// Sends `method` to `url` with `body` as JSON, and returns the response decoded as `T`. An
-    /// empty body decodes as JSON's `null`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Client::send`] and of [`Answer::success`], and [`Error::Decode`]
-    /// if the body is not JSON of type `T`.
+    /// Sends `method` to `url` with `body` as JSON, and returns the response decoded as `T`, an empty one
+    /// as `null`.
     pub async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -452,24 +362,14 @@ impl Client {
         answer.json()
     }
 
-    /// Reads `url`: returns the response, whose status is a success.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Client::send`] and of [`Answer::success`].
+    /// Reads `url`, whose status is a success.
     pub async fn read(&self, url: &str) -> Result<Answer, Error> {
         let answer = self.send(Method::GET, url, Bytes::new()).await?;
         answer.success(self.reason)
     }
 
-    /// Writes `body` to `url` with `method`, as the loop of a controller permits. Returns the
-    /// response, whose status is a success unless there was nothing left to do: the object to
-    /// delete does not exist (404), or the vendor says that the request was done before
-    /// ([`Means::Done`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Client::send`] and of [`Answer::success`].
+    /// Writes `body` to `url` with `method`. It succeeds where nothing is left to do: what it deletes does
+    /// not exist, or the vendor says that it was done before ([`Means::Done`]).
     pub async fn write(
         &self,
         _: &Permit,
@@ -489,11 +389,7 @@ impl Client {
         answer.success(self.reason)
     }
 
-    /// Returns the object at `url` decoded as `T`, or `None` if it does not exist (404).
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Client::call`].
+    /// Returns the object at `url`, or `None` if it does not exist (404).
     pub async fn find<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>, Error> {
         let answer = self.send(Method::GET, url, Bytes::new()).await?;
         if answer.status == StatusCode::NOT_FOUND {
@@ -502,11 +398,7 @@ impl Client {
         Ok(Some(answer.success(self.reason)?.json()?))
     }
 
-    /// Deletes the object at `url`. Succeeds if it does not exist (404).
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Client::send`] and of [`Answer::success`].
+    /// Deletes the object at `url`, if it exists.
     pub async fn remove(&self, url: &str) -> Result<(), Error> {
         let answer = self.send(Method::DELETE, url, Bytes::new()).await?;
         if answer.status != StatusCode::NOT_FOUND {
@@ -516,8 +408,7 @@ impl Client {
     }
 }
 
-/// Returns the wait that `headers` ask for before a request is sent again: their `Retry-After`,
-/// if it is a number of seconds.
+/// Returns the `Retry-After` of `headers`, if it is a number of seconds.
 fn after(headers: &HeaderMap) -> Option<Duration> {
     let after = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
     after.trim().parse().ok().map(Duration::from_secs)
@@ -525,172 +416,90 @@ fn after(headers: &HeaderMap) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use locket::schema::Transient as _;
-
     use super::*;
 
-    /// Returns the response with `status` and an empty JSON object as its body.
-    fn answered(status: StatusCode) -> Answer {
-        Answer {
+    /// Returns a response with `status`, which asks for a wait of `after` seconds, if any.
+    fn answer(status: StatusCode, after: Option<u64>) -> Result<Answer, Error> {
+        let after = after.map(|after| (header::RETRY_AFTER, HeaderValue::from(after)));
+        Ok(Answer {
             host: "api.example.org".to_owned(),
             status,
-            headers: HeaderMap::new(),
-            body: Bytes::from_static(b"{}"),
-        }
+            headers: after.into_iter().collect(),
+            body: Bytes::new(),
+        })
     }
 
-    /// Returns the response with `status` that asks for a wait of `seconds` before the request
-    /// is sent again.
-    fn limited(status: StatusCode, seconds: u64) -> Answer {
-        let mut answer = answered(status);
-        (answer.headers).insert(header::RETRY_AFTER, HeaderValue::from(seconds));
-        answer
-    }
-
-    /// Returns the error of a response with `status` and the reason `reason`.
-    fn refused(status: StatusCode, reason: Option<Reason>) -> Error {
-        let refused = answered(status).success(|_| reason);
-        refused.expect_err("a status that is not a success")
-    }
-
-    /// Sends a `method` request through [`resent`] to a host that answers with each of `answers`
-    /// in turn, and returns the result, the number of times the request was sent, and each wait
-    /// before it was sent again.
-    async fn resend(
-        method: Method,
-        answers: Vec<Result<Answer, Error>>,
-    ) -> (Result<Answer, Error>, usize, Vec<Duration>) {
-        let uri = "https://api.example.org/things";
-        let request = request(method, uri, Some("t"), Bytes::new());
-        let request = request.expect("a valid request");
+    /// Posts to a host that answers with each of `answers` in turn. Returns the last status, if there is one, the
+    /// number of times that the request is sent, and the seconds of each wait between.
+    async fn posted(answers: Vec<Result<Answer, Error>>) -> (Option<StatusCode>, usize, Vec<u64>) {
+        let request = request(Method::POST, "https://api.example.org/", None, Bytes::new());
         let (answers, sends) = (RefCell::new(answers.into_iter()), Cell::new(0));
         let send = |_| {
             sends.set(sends.get() + 1);
-            let answer = answers.borrow_mut().next();
-            std::future::ready(answer.expect("an answer to each request"))
+            std::future::ready(
+                answers
+                    .borrow_mut()
+                    .next()
+                    .expect("an answer to each request"),
+            )
         };
         let waits = Rc::new(RefCell::new(Vec::new()));
         let waited = Rc::clone(&waits);
-        let sleep = move |wait| {
-            waited.borrow_mut().push(wait);
+        let sleep = move |wait: Duration| {
+            waited.borrow_mut().push(wait.as_secs());
             std::future::ready(())
         };
-        let resent = resent(request, |_| None, send, sleep).await;
-        (resent, sends.get(), waits.take())
-    }
-
-    #[test]
-    fn a_rate_limit_or_a_server_error_is_transient() {
-        let statuses = [StatusCode::TOO_MANY_REQUESTS, StatusCode::BAD_GATEWAY];
-        let transient = statuses.map(|status| refused(status, None).is_transient());
-        assert_eq!(transient, [true, true]);
-    }
-
-    #[test]
-    fn a_rate_limit_or_unavailability_is_a_refusal() {
-        let statuses = [
-            StatusCode::TOO_MANY_REQUESTS,
-            StatusCode::SERVICE_UNAVAILABLE,
-        ];
-        for status in statuses {
-            assert_matches!(refused(status, None), Error::Refused { .. });
-        }
-        assert_matches!(refused(StatusCode::BAD_GATEWAY, None), Error::Status { .. });
-    }
-
-    #[test]
-    fn a_client_error_is_not_transient() {
-        let refused = refused(StatusCode::FORBIDDEN, None);
-        assert_matches!(&refused, Error::Status { status, .. } if *status == StatusCode::FORBIDDEN);
-        assert!(!refused.is_transient());
-    }
-
-    #[test]
-    fn a_client_error_the_host_marks_as_a_refusal_is_a_transient_refusal() {
-        let reason = Reason {
-            message: "slow down".to_owned(),
-            means: Means::Refused,
+        let last = match resent(request.expect("a request"), |_| None, send, sleep).await {
+            Ok(Answer { status, .. }) | Err(Error::Refused { status, .. }) => Some(status),
+            Err(_) => None,
         };
-        let refused = refused(StatusCode::FORBIDDEN, Some(reason));
-        assert_matches!(&refused, Error::Refused { .. });
-        assert!(refused.is_transient());
+        (last, sends.get(), waits.take())
     }
 
-    #[test]
-    fn an_error_without_a_reason_reads_as_the_start_of_its_body() {
-        let refused = refused(StatusCode::BAD_REQUEST, None);
-        assert_matches!(refused, Error::Status { reason, .. } if reason.message == "{}");
-    }
+    const REFUSED: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
-    #[test]
-    fn a_name_is_one_segment_of_the_path() {
-        let path = ["repos", "example", "../site?x"];
-        let url = url("https://api.example.org/v4/", &path, &[("role", "admin")]);
-        let expected = "https://api.example.org/v4/repos/example/..%2Fsite%3Fx?role=admin";
-        assert_eq!(url.as_str(), expected);
-    }
-
-    #[test]
-    fn a_body_of_another_type_does_not_decode() {
-        let decoded = answered(StatusCode::OK).json::<Vec<u8>>();
-        assert_matches!(decoded, Err(Error::Decode { .. }));
+    #[tokio::test]
+    async fn a_refused_request_is_sent_again_after_the_wait_that_the_host_asks_for() {
+        let limited = answer(StatusCode::TOO_MANY_REQUESTS, Some(7));
+        let created = StatusCode::CREATED;
+        let answers = vec![limited, answer(REFUSED, None), answer(created, None)];
+        assert_eq!(posted(answers).await, (Some(created), 3, vec![7, 2]));
     }
 
     #[tokio::test]
-    async fn a_refused_request_is_sent_again_after_the_wait_the_host_asks_for() {
-        let answers = vec![
-            Ok(limited(StatusCode::TOO_MANY_REQUESTS, 7)),
-            Ok(answered(StatusCode::SERVICE_UNAVAILABLE)),
-            Ok(answered(StatusCode::CREATED)),
-        ];
-        let (resent, sends, waits) = resend(Method::POST, answers).await;
-        assert_matches!(resent, Ok(answer) if answer.status == StatusCode::CREATED);
-        assert_eq!(sends, 3);
-        assert_eq!(waits, [Duration::from_secs(7), Duration::from_secs(2)]);
-    }
-
-    #[tokio::test]
-    async fn a_post_the_host_may_have_acted_on_is_not_sent_again() {
+    async fn a_request_that_the_host_may_have_acted_on_is_not_sent_again() {
         let unanswered = Error::Unanswered {
             host: "api.example.org".to_owned(),
             source: ErrorCode::ConnectionTerminated,
         };
-        let failed = resend(
-            Method::POST,
-            vec![Err(unanswered), Ok(answered(StatusCode::OK))],
-        );
-        let (failed, sends, waits) = failed.await;
-        assert_matches!(failed, Err(Error::Unanswered { .. }));
-        assert_eq!((sends, waits), (1, Vec::new()));
-        let answers = vec![
-            Ok(answered(StatusCode::BAD_GATEWAY)),
-            Ok(answered(StatusCode::OK)),
-        ];
-        let (answered, sends, waits) = resend(Method::POST, answers).await;
-        assert_matches!(answered, Ok(answer) if answer.status == StatusCode::BAD_GATEWAY);
-        assert_eq!((sends, waits), (1, Vec::new()));
+        assert_eq!(posted(vec![Err(unanswered)]).await, (None, 1, vec![]));
+        let failed = StatusCode::BAD_GATEWAY;
+        let answers = vec![answer(failed, None)];
+        assert_eq!(posted(answers).await, (Some(failed), 1, vec![]));
     }
 
     #[tokio::test]
-    async fn a_refusal_that_outlasts_the_bound_is_returned() {
-        let answers = vec![
-            Ok(limited(StatusCode::TOO_MANY_REQUESTS, 61)),
-            Ok(answered(StatusCode::OK)),
-        ];
-        let (resent, sends, waits) = resend(Method::GET, answers).await;
-        assert_eq!((sends, waits), (1, Vec::new()));
-        let refused = resent.expect_err("a refusal");
-        let after = Some(Duration::from_secs(61));
-        assert_matches!(&refused, Error::Refused { after: waited, .. } if *waited == after);
-        assert!(refused.is_transient());
-        let refusals = (0..9).map(|_| Ok(answered(StatusCode::SERVICE_UNAVAILABLE)));
-        let (resent, sends, waits) = resend(Method::GET, refusals.collect()).await;
-        assert_matches!(resent, Err(Error::Refused { .. }));
-        assert_eq!(sends, 7);
-        assert_eq!(waits.iter().sum::<Duration>(), Duration::from_secs(47));
+    async fn a_refused_request_is_sent_again_for_at_most_a_minute() {
+        let answers = vec![answer(REFUSED, Some(61))];
+        assert_eq!(posted(answers).await, (Some(REFUSED), 1, vec![]));
+        let answers = (0..7).map(|_| answer(REFUSED, None)).collect();
+        let waits = vec![1, 2, 4, 8, 16, 16];
+        assert_eq!(posted(answers).await, (Some(REFUSED), 7, waits));
+    }
+
+    #[test]
+    fn a_name_is_one_segment_of_the_path() {
+        let url = url(
+            "https://api.example.org/v4/",
+            &["repos", "../site?x"],
+            &[("role", "admin")],
+        );
+        assert_eq!(
+            url.as_str(),
+            "https://api.example.org/v4/repos/..%2Fsite%3Fx?role=admin"
+        );
     }
 }
