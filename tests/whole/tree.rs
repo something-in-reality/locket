@@ -37,22 +37,25 @@ fn links(directory: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Returns each folder of the tree at `top`, but for `target` and what is hidden.
+fn folders(top: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(top).expect("the tree reads");
+    let entries = entries.map(|entry| entry.expect("an entry of the tree"));
+    let folders = entries.filter(|entry| {
+        let name = entry.file_name();
+        let kept = name != "target" && !name.to_string_lossy().starts_with('.');
+        kept && entry.file_type().expect("the entry's type").is_dir()
+    });
+    folders.map(|entry| entry.path()).collect()
+}
+
 #[test]
 fn the_sources_hold_no_symbolic_link_so_every_generator_reads_the_one_wit_root() {
     let top = &top();
-    let found: Vec<PathBuf> = [
-        "bin",
-        "core",
-        "fuzz",
-        "infrastructure",
-        "nix",
-        "proxy",
-        "system",
-        "tests",
-    ]
-    .iter()
-    .flat_map(|directory| links(&top.join(directory)))
-    .collect();
+    let found: Vec<PathBuf> = folders(top)
+        .iter()
+        .flat_map(|folder| links(folder))
+        .collect();
     assert_eq!(found, Vec::<PathBuf>::new());
 }
 
@@ -96,16 +99,8 @@ fn versioned_names(text: &str) -> Vec<String> {
 fn no_source_writes_a_locket_interface_by_name_and_version_but_a_bindgen_with_key() {
     let top = &top();
     let mut found = Vec::new();
-    for directory in [
-        "bin",
-        "core",
-        "fuzz",
-        "infrastructure",
-        "proxy",
-        "system",
-        "tests",
-    ] {
-        for path in sources(&top.join(directory)) {
+    for folder in folders(top) {
+        for path in sources(&folder) {
             let text = std::fs::read_to_string(&path).expect("a source reads");
             for name in versioned_names(&text) {
                 found.push(format!("{}: {name}", relative(top, &path)));
