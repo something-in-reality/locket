@@ -42,11 +42,11 @@ fn the_sources_hold_no_symbolic_link_so_every_generator_reads_the_one_wit_root()
     let top = &top();
     let found: Vec<PathBuf> = [
         "bin",
-        "components",
         "core",
         "fuzz",
         "infrastructure",
         "nix",
+        "proxy",
         "system",
         "tests",
     ]
@@ -98,10 +98,10 @@ fn no_source_writes_a_locket_interface_by_name_and_version_but_a_bindgen_with_ke
     let mut found = Vec::new();
     for directory in [
         "bin",
-        "components",
         "core",
         "fuzz",
         "infrastructure",
+        "proxy",
         "system",
         "tests",
     ] {

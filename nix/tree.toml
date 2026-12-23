@@ -15,7 +15,7 @@
 "core/maker" = ["core/locket"]
 "infrastructure/provider" = ["core/locket", "core/maker"]
 "system/system" = ["core/locket", "core/maker"]
-"components/edge" = ["core/locket"]
+"proxy/*" = ["core/locket"]
 "infrastructure/*" = ["core/locket", "core/maker", "infrastructure/provider"]
 "system/*" = ["core/locket", "core/maker", "system/system"]
 "bin/locket" = ["core/identity", "core/schema", "core/net", "core/kernel", "core/unsafe", "core/manifest"]

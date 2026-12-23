@@ -3,8 +3,8 @@
 # gate build and lay it out.
 #
 #   component.sh crates
-#       Prints each component's crate directory in the workspace: each crate of a tool that has a
-#       `component.toml`.
+#       Prints each component's crate directory in the workspace: each folder of the tree, or of
+#       one of its folders, that has a `component.toml`.
 #   component.sh packages <crate>[#<name>]...
 #       Prints cargo's `-p` of the package of each crate directory, by its path:
 #       `-p path+file://<directory>[#<name>]`, the name being the directory's own where none is
@@ -17,7 +17,8 @@ set -euo pipefail
 
 case "${1-}" in
   crates)
-    dirname {components,infrastructure,system}/*/component.toml
+    shopt -s nullglob
+    dirname */component.toml */*/component.toml
     ;;
   packages)
     shift

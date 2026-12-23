@@ -75,7 +75,7 @@ nothing can replace it. `locket.nix` shows how to add a host. A whole locket, wi
 | `core/maker` | The loop of everything that makes something |
 | `system/` | The makers of builds and of each host's system |
 | `infrastructure/` | The makers of accounts and machines, and what they share |
-| `components/edge` | What faces the internet |
+| `proxy/edge` | What faces the internet |
 | `tests/simulation` | The locket in one process, with a stand-in for each system outside it |
 | `tests/whole` | An owner's days with a locket, in an order drawn from a seed |
 | `nix/` | The package, the images, the modules, and the options of the files |

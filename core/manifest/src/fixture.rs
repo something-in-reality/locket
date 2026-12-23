@@ -169,24 +169,19 @@ pub(crate) fn cloud() -> Machine {
 /// The definition of each component of locket's release, read once for every test.
 static RELEASE: LazyLock<BTreeMap<Name, Definition>> = LazyLock::new(release);
 
-/// Returns the definition of each crate of a tool that has a `component.toml`.
+/// Returns the definition of each component of locket's release: each folder of the tree, or of one of
+/// its folders, that has a `component.toml`.
 fn release() -> BTreeMap<Name, Definition> {
-    let entries = |directory: &Path| -> Vec<PathBuf> {
-        let entries = std::fs::read_dir(directory).expect("the release's components");
-        let entries = entries.map(|entry| entry.expect("a component's directory").path());
-        entries.collect()
+    let within = |folder: &PathBuf| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(folder).expect("a folder of the tree");
+        let paths = entries.map(|entry| entry.expect("an entry of a folder").path());
+        paths.filter(|path| path.is_dir()).collect()
     };
-    let crate_of = |path: &PathBuf| path.join(Component::FILE).is_file();
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let areas = ["components", "infrastructure", "system"].map(|folder| entries(&top.join(folder)));
-    let directories = areas.into_iter().flatten().flat_map(|path| {
-        if crate_of(&path) {
-            vec![path]
-        } else {
-            entries(&path).into_iter().filter(crate_of).collect()
-        }
-    });
-    (directories)
+    let folders = within(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let crates = folders.iter().flat_map(within);
+    let crates = crates.chain(folders.iter().cloned());
+    crates
+        .filter(|path| path.join(Component::FILE).is_file())
         .map(|directory| {
             let name = directory.file_name().and_then(|name| name.to_str());
             let name = name.expect("a name").parse().expect("a component's name");

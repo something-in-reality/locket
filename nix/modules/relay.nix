@@ -20,7 +20,7 @@
 }:
 let
   # The edge's settings, from its `component.toml`.
-  settings = (lib.importTOML ../../components/edge/component.toml).settings;
+  settings = (lib.importTOML ../../proxy/edge/component.toml).settings;
   name = config.locket.relay;
   # The relay's HTTPS, on the loopback address, which the edge forwards the relay's name to.
   https = 7843;
