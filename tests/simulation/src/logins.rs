@@ -23,7 +23,6 @@ use crate::hosts::Hosts;
 /// the shell itself.
 #[derive(Debug)]
 pub(crate) struct Login {
-    /// The unit it runs in, where systemd runs it.
     unit: Option<String>,
     user: String,
     program: String,
@@ -32,8 +31,6 @@ pub(crate) struct Login {
 }
 
 impl Login {
-    /// Returns the login that `command` opens on a machine that runs `system`, or `None` if it opens
-    /// none.
     pub(crate) fn of(command: &Command, system: System) -> Option<Login> {
         let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
         match (system, command.program.as_str(), words.as_slice()) {
@@ -61,8 +58,6 @@ impl Login {
         }
     }
 
-    /// Returns the login that `systemd-run` opens with `words`: a service whose PAM service is
-    /// `login`.
     fn service(words: &[&str]) -> Option<Login> {
         let end = words.iter().position(|word| *word == "--")?;
         let (options, program) = (&words[..end], &words[end + 1..]);
@@ -85,7 +80,6 @@ impl Login {
         })
     }
 
-    /// Runs the login on `machine` without a terminal.
     pub(crate) fn spawn(self, hosts: &Hosts, machine: &Name) -> Process {
         let (stdin, mut input) = tokio::io::duplex(1 << 16);
         let (mut output, stdout) = tokio::io::duplex(1 << 16);
@@ -120,7 +114,6 @@ impl Login {
         }
     }
 
-    /// Runs the shell of the login on `machine`, on the terminal `screen`.
     pub(crate) fn show(self, hosts: &Hosts, machine: &Name, screen: Screen) -> Shown {
         let (shown, output) = mpsc::unbounded_channel();
         let (exited, ran) = oneshot::channel();

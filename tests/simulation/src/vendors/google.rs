@@ -37,8 +37,6 @@ const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 /// The maximum validity of an assertion in seconds, from its issue time to its expiry.
 const LIFETIME: u64 = 3600;
 
-/// Returns Google's response to a request that lacks an access token issued by Google for the
-/// principal the API accepts.
 pub(super) fn unauthenticated() -> http::Response<Bytes> {
     let message = "Request had invalid authentication credentials. Expected OAuth 2 access \
                    token, login cookie or other valid authentication credential.";
@@ -48,10 +46,6 @@ pub(super) fn unauthenticated() -> http::Response<Bytes> {
     )
 }
 
-/// Returns Google's response to `request` when it is refused with `refusal`: Cloud Storage's XML
-/// API answers with its own errors, and every other API with Google's JSON error. A rate limit is
-/// `429 Too Many Requests` with the status `RESOURCE_EXHAUSTED`, or Compute Engine's `403
-/// Forbidden` with the reason `rateLimitExceeded`. Neither has a `Retry-After`.
 pub(super) fn declined(request: &http::Request<Bytes>, refusal: Refusal) -> http::Response<Bytes> {
     let path = request.uri().path();
     let xml = request.uri().host() == Some("storage.googleapis.com")
@@ -83,7 +77,6 @@ pub(super) fn declined(request: &http::Request<Bytes>, refusal: Refusal) -> http
     }
 }
 
-/// Returns the OAuth 2.0 error `error` rejecting a grant, with `description`.
 fn ungranted(error: &str, description: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::BAD_REQUEST,
@@ -91,22 +84,17 @@ fn ungranted(error: &str, description: &str) -> http::Response<Bytes> {
     )
 }
 
-/// The role that a bucket's policy grants to a principal to read and write its objects.
 const OBJECT_ADMIN: &str = "roles/storage.objectAdmin";
 
-/// The path of a project's workload identity pools, below the project.
 const POOLS: &str = "locations/global/workloadIdentityPools";
 
-/// The last-modified time the XML API reports for every object, in header format.
 const MODIFIED: &str = "Thu, 01 Jan 2026 00:00:00 GMT";
 
-/// The last-modified time the XML API reports for every object, in listing format.
 const LISTED: &str = "2026-01-01T00:00:00.000Z";
 
 /// The header that names a copy's source as a percent-encoded `<bucket>/<object>`.
 const COPY_SOURCE: &str = "x-goog-copy-source";
 
-/// Returns the query parameters of `request`, by name.
 fn query(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
     let query = request.uri().query().unwrap_or_default();
     url::form_urlencoded::parse(query.as_bytes())
@@ -114,7 +102,6 @@ fn query(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Returns a completed IAM long-running operation whose response is `response`.
 fn done(response: &Value) -> http::Response<Bytes> {
     let name = response["name"].as_str().unwrap_or_default();
     answer(
@@ -123,12 +110,10 @@ fn done(response: &Value) -> http::Response<Bytes> {
     )
 }
 
-/// Returns whether `resource`, a pool or a pool's provider, is not deleted.
 fn active(resource: &Value) -> bool {
     resource["state"] != "DELETED"
 }
 
-/// Returns Google's response for a resource `what` that already exists.
 pub(super) fn conflict(what: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::CONFLICT,
@@ -137,7 +122,7 @@ pub(super) fn conflict(what: &str) -> http::Response<Bytes> {
 }
 
 /// Returns IAM's error for a pool provider whose OIDC issuer is not an HTTPS URL, as Google
-/// documents `oidc.issuerUri`. Returns `None` if `provider` has an HTTPS issuer.
+/// documents `oidc.issuerUri`.
 fn unissued(provider: &Value) -> Option<http::Response<Bytes>> {
     let issuer = provider["oidc"]["issuerUri"].as_str().unwrap_or_default();
     let https = url::Url::parse(issuer).is_ok_and(|url| url.scheme() == "https");
@@ -147,7 +132,6 @@ fn unissued(provider: &Value) -> Option<http::Response<Bytes>> {
     (!https).then(|| answer(StatusCode::BAD_REQUEST, &error))
 }
 
-/// Returns the Security Token Service's error rejecting an exchange, with `description`.
 fn refused(description: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::BAD_REQUEST,
@@ -155,7 +139,6 @@ fn refused(description: &str) -> http::Response<Bytes> {
     )
 }
 
-/// Returns the XML API's error `code` with `status`.
 fn failed(status: StatusCode, code: &str) -> http::Response<Bytes> {
     let mut response = http::Response::new(Bytes::from(format!(
         "<?xml version='1.0' encoding='UTF-8'?><Error><Code>{code}</Code></Error>"
@@ -164,7 +147,6 @@ fn failed(status: StatusCode, code: &str) -> http::Response<Bytes> {
     response
 }
 
-/// Returns a response with `status` whose body is `value` serialized as XML.
 fn xml(status: StatusCode, value: &impl Serialize) -> http::Response<Bytes> {
     let text = quick_xml::se::to_string(value).expect("the answer serializes as XML");
     let mut response = http::Response::new(Bytes::from(text));
@@ -182,7 +164,6 @@ fn tag(content: &[u8]) -> String {
     format!("\"{hex}\"")
 }
 
-/// Returns `response` with the header `name` set to `value`.
 fn with(
     mut response: http::Response<Bytes>,
     name: header::HeaderName,
@@ -193,7 +174,6 @@ fn with(
     response
 }
 
-/// An XML API bucket listing.
 #[derive(Serialize)]
 #[serde(rename = "ListBucketResult", rename_all = "PascalCase")]
 struct Listing {
@@ -203,7 +183,6 @@ struct Listing {
     contents: Vec<Listed>,
 }
 
-/// An object in a [`Listing`].
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct Listed {
@@ -214,7 +193,6 @@ struct Listed {
     e_tag: String,
 }
 
-/// The response to starting a multipart upload.
 #[derive(Serialize)]
 #[serde(rename = "InitiateMultipartUploadResult", rename_all = "PascalCase")]
 struct Initiated {
@@ -223,21 +201,18 @@ struct Initiated {
     upload_id: String,
 }
 
-/// The request that completes a multipart upload, listing the parts in order.
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Completion {
     part: Vec<Part>,
 }
 
-/// A part listed in a [`Completion`].
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Part {
     part_number: u32,
 }
 
-/// The response to completing a multipart upload.
 #[derive(Serialize)]
 #[serde(rename = "CompleteMultipartUploadResult", rename_all = "PascalCase")]
 struct Completed {
@@ -248,15 +223,10 @@ struct Completed {
 }
 
 impl Google {
-    /// Returns the prefix of the IAM name of each workload identity pool of the project.
     fn pooled(&self) -> String {
         format!("projects/{}/{POOLS}", self.number)
     }
 
-    /// Responds to a request to the OAuth 2.0 token endpoint at `now`. A JWT bearer grant is
-    /// exchanged for an access token of the service account if its assertion is signed with
-    /// RS256 by the service account's key, issued by the service account for the endpoint with a
-    /// scope, and valid at `now` for at most an hour.
     pub(super) fn assertion(
         &mut self,
         request: &http::Request<Bytes>,
@@ -305,9 +275,6 @@ impl Google {
         )
     }
 
-    /// Responds to a request to the project's Workload Identity Federation API, which creates,
-    /// reads, updates and deletes a pool and its providers. Each change returns an operation
-    /// that is already complete.
     pub(super) fn iam(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().to_owned();
         let below = format!("/v1/projects/{}/{POOLS}", self.project);
@@ -460,8 +427,6 @@ impl Google {
         }
     }
 
-    /// Returns IAM's error for a change to the providers of `pool` if the pool does not exist or
-    /// is deleted, and `None` otherwise.
     fn unchangeable(&self, pool: &str) -> Option<http::Response<Bytes>> {
         match self.pools.get(pool) {
             None => Some(absent(pool)),
@@ -470,9 +435,7 @@ impl Google {
         }
     }
 
-    /// Responds to a Security Token Service token exchange (RFC 8693) at `now`. A JWT that a
-    /// pool's provider accepts for the provider's audience at `now` is exchanged for an access
-    /// token of the principal of its subject in the pool.
+    /// Responds to a Security Token Service token exchange (RFC 8693) at `now`.
     pub(super) fn exchange(
         &mut self,
         request: &http::Request<Bytes>,
@@ -532,7 +495,6 @@ impl Google {
         admitted(existing, audience, token, now)
     }
 
-    /// Returns the policy of `bucket`. Until a policy is set, it grants nothing.
     pub(super) fn policy(&self, bucket: &str) -> Value {
         self.iam.get(bucket).cloned().unwrap_or_else(|| {
             json!({
@@ -544,8 +506,6 @@ impl Google {
         })
     }
 
-    /// Returns whether `request` carries an access token of a principal that the policy of
-    /// `bucket` grants access to its objects.
     fn grants(&self, request: &http::Request<Bytes>, bucket: &str) -> bool {
         let bearer = request.headers().get(header::AUTHORIZATION);
         let bearer = bearer.and_then(|value| value.to_str().ok());
@@ -564,9 +524,6 @@ impl Google {
         })
     }
 
-    /// Responds to a request to Cloud Storage's XML API at `/<bucket>/<object>`. It supports
-    /// listing a bucket, and writing an object whole or in parts, copying it, reading it whole or
-    /// as a range, and deleting it.
     pub(super) fn xml(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/');
         let (bucket, object) = path.split_once('/').unwrap_or((path, ""));
@@ -667,7 +624,6 @@ impl Google {
         }
     }
 
-    /// Returns the listing of each object in `bucket` whose name begins with `prefix`.
     fn listing(&self, bucket: &str, prefix: &str) -> http::Response<Bytes> {
         let contents: Vec<Listed> = (self.objects.iter())
             .filter(|((of, name), _)| of == bucket && name.starts_with(prefix))
@@ -687,7 +643,6 @@ impl Google {
         xml(StatusCode::OK, &listing)
     }
 
-    /// Responds to a read of the object `key`, either whole or the range given in `request`.
     fn read(
         &self,
         request: &http::Request<Bytes>,
@@ -731,8 +686,6 @@ impl Google {
     }
 }
 
-/// Returns the claims of `assertion` if it is a JWT whose header specifies RS256 and whose
-/// signature is verified by the public key of `key`, a private key as PKCS #8 in PEM.
 fn signed(assertion: &str, key: &str) -> Option<Value> {
     let mut parts = assertion.split('.');
     let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);
@@ -754,10 +707,7 @@ fn signed(assertion: &str, key: &str) -> Option<Value> {
     read(claims)
 }
 
-/// Returns the subject of `token` if `provider` accepts it for `audience` at `now`. The token must
-/// be a JWT whose `kid` names a key in the provider's JWKS, whose ES256 signature that key
-/// verifies, whose issuer is the provider's issuer, whose audience is `audience`, which expires
-/// after `now`, and whose subject meets the provider's attribute condition ([`conditioned`]).
+/// Returns the subject of `token` if `provider` accepts it for `audience` at `now`.
 fn admitted(provider: &Value, audience: &str, token: &str, now: Duration) -> Option<String> {
     let mut parts = token.split('.');
     let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);
@@ -787,8 +737,7 @@ fn admitted(provider: &Value, audience: &str, token: &str, now: Duration) -> Opt
 }
 
 /// Returns whether the attribute condition of `provider`, if it has one, admits a token whose
-/// subject is `subject`. The one condition modelled is `assertion.sub == '<subject>'`; any other
-/// admits nothing.
+/// subject is `subject`.
 fn conditioned(provider: &Value, subject: &str) -> bool {
     let Some(condition) = provider["attributeCondition"].as_str() else {
         return true;

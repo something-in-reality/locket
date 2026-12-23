@@ -132,10 +132,6 @@ fn shrunk(seed: u64, mut halves: [Vec<Step>; 2], mut failure: String) -> String 
 }
 
 /// Returns the seeds in `LOCKET_SEEDS`, such as `7,8` or `1..200`, or a few.
-///
-/// # Panics
-///
-/// Panics if a seed is not a number.
 pub(crate) fn seeds() -> Vec<u64> {
     let Ok(seeds) = std::env::var("LOCKET_SEEDS") else {
         return vec![1, 2, 3];
@@ -147,11 +143,8 @@ pub(crate) fn seeds() -> Vec<u64> {
     }
 }
 
-/// Lives `story` with `files` in a new world for each seed.
-///
-/// # Panics
-///
-/// Panics if a guarantee is broken, after it has told what happened.
+/// Lives `story` with `files` in a new world for each seed, and panics with what happened if a
+/// guarantee is broken.
 pub(crate) fn live(files: Files, story: impl AsyncFn(&Life) -> Result<(), Broken>) {
     for seed in seeds() {
         let files = files.clone();

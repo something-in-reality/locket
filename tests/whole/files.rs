@@ -29,15 +29,13 @@ pub(crate) const RELAY: &str = "relay.example.org";
 /// What the files say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Files {
-    /// Each host, by name.
     pub(crate) hosts: BTreeMap<String, Host>,
-    /// Each app, by name.
     pub(crate) apps: BTreeMap<String, App>,
     /// The text of the text record of each hostname that `cloud`'s modules declare.
     pub(crate) records: BTreeMap<String, String>,
     /// What hosts' modules serve, by hostname and public port.
     pub(crate) ports: BTreeMap<(String, u16), Port>,
-    /// the other user's secret, which each of their hosts reads.
+    /// The other user's secret, which each of their hosts reads.
     pub(crate) secret: Option<String>,
     /// Whether `cloud` has a bucket for its backups.
     pub(crate) backups: bool,
@@ -45,31 +43,25 @@ pub(crate) struct Files {
     pub(crate) abroad: bool,
 }
 
-/// A host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Host {
     /// The revision of its configuration. Every fourth has another Linux kernel, to which the
     /// host restarts, and every hundredth is of another release of locket.
     pub(crate) revision: u32,
-    /// Its users.
     pub(crate) users: BTreeSet<String>,
 }
 
 /// An app, which keeps notes in a topic of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct App {
-    /// The revision of its code.
     pub(crate) revision: u32,
-    /// The host that it runs on.
     pub(crate) host: String,
 }
 
 /// Where a public port of a hostname leads: to a port of a host's loopback address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Port {
-    /// The host.
     pub(crate) host: String,
-    /// The port there.
     pub(crate) to: u16,
     /// Where TLS ends: `terminate`, `passthrough` or `raw`.
     pub(crate) tls: String,
@@ -78,12 +70,10 @@ pub(crate) struct Port {
 }
 
 impl App {
-    /// Returns the hostname at which the app `name` answers.
     pub(crate) fn hostname(name: &str) -> String {
         format!("{name}.{ZONE}")
     }
 
-    /// Returns the topic of the app `name`.
     pub(crate) fn topic(name: &str) -> String {
         format!("{name}.note.v1")
     }
@@ -111,11 +101,6 @@ impl Default for Files {
 }
 
 impl Files {
-    /// Returns the host `name`, to edit it.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the files have no such host.
     pub(crate) fn host(&mut self, name: &str) -> &mut Host {
         self.hosts.get_mut(name).expect("the files have the host")
     }

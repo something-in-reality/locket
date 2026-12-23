@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// Returns the workspace's root.
 fn top() -> PathBuf {
     let own = Path::new(env!("CARGO_MANIFEST_DIR"));
     let top = own.ancestors().nth(2);
@@ -12,7 +11,6 @@ fn top() -> PathBuf {
         .to_owned()
 }
 
-/// Returns `path` relative to `top`.
 fn relative(top: &Path, path: &Path) -> String {
     path.strip_prefix(top)
         .expect("a source of the workspace is below its root")
@@ -20,7 +18,6 @@ fn relative(top: &Path, path: &Path) -> String {
         .into_owned()
 }
 
-/// Returns each symbolic link below `directory`, but not below a directory named `target`.
 fn links(directory: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let entries = std::fs::read_dir(directory)
@@ -37,7 +34,6 @@ fn links(directory: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Returns each folder of the tree at `top`, but for `target` and what is hidden.
 fn folders(top: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(top).expect("the tree reads");
     let entries = entries.map(|entry| entry.expect("an entry of the tree"));
@@ -59,7 +55,6 @@ fn the_sources_hold_no_symbolic_link_so_every_generator_reads_the_one_wit_root()
     assert_eq!(found, Vec::<PathBuf>::new());
 }
 
-/// Returns each Rust source below `directory`, but not below a directory named `target`.
 fn sources(directory: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let entries = std::fs::read_dir(directory)

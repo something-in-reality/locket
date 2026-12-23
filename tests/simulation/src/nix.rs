@@ -39,16 +39,12 @@ use crate::serve::Info;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Boot {
-    /// The path of its Linux image.
     pub kernel: String,
-    /// The path of its initrd.
     pub initrd: String,
-    /// The parameters of its kernel.
     pub kernel_params: Vec<String>,
 }
 
 impl Default for Boot {
-    /// Returns what every system boots that is not given another ([`Nix::boot`]).
     fn default() -> Boot {
         Boot {
             kernel: "/nix/store/a-linux/bzImage".to_owned(),
@@ -58,64 +54,42 @@ impl Default for Boot {
     }
 }
 
-/// The digits of nix's base-32 alphabet.
 const BASE32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 
-/// The kind of content at a store path.
 #[derive(Debug, Clone)]
 enum Content {
-    /// A host's system.
     System,
-    /// An app's build, as the path of its WebAssembly.
     App(PathBuf),
     /// An app's source, containing its world, the `deps/` of its own packages, and
     /// `component.toml`.
     Source(PathBuf),
-    /// A derivation.
     Derivation,
 }
 
 /// The files of the locket's directory, as nix evaluates them.
 pub trait Files: Send + Sync {
-    /// Returns the locket's file, as nix evaluates it.
     fn locket(&self) -> Locket;
 
-    /// Returns the output of `#locket` for the directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns nix's error if the files do not evaluate.
     fn printed(&self) -> Result<Printed, String>;
 
-    /// Returns the directory with the files of `source`, an app's source in the output of
-    /// `#locket`: its `world.wit`, the `deps/` of its own packages, and its `component.toml`.
     fn source(&self, source: &StorePath) -> PathBuf;
 
-    /// Returns the WebAssembly of `build`, an app's build in the output of `#locket`.
     fn component(&self, build: &StorePath) -> PathBuf;
 }
 
-/// The state of the in-memory nix.
 #[derive(Debug, Default)]
 struct State {
-    /// The content of each path.
     contents: BTreeMap<StorePath, Content>,
-    /// The output of each derivation.
     outputs: BTreeMap<StorePath, StorePath>,
-    /// Each machine's store.
     stores: BTreeMap<Name, BTreeSet<StorePath>>,
-    /// The directories under which each machine's store is realised.
     roots: BTreeMap<Name, Vec<PathBuf>>,
-    /// Each derivation built, with the machine that built it, in order.
     builds: Vec<(Name, StorePath)>,
-    /// The derivations whose builds fail.
     failing: BTreeSet<StorePath>,
-    /// Whether builds wait for [`Nix::release`].
     holding: bool,
     /// The builds, and the paths of a copy, that wait for [`Nix::release`].
     paused: Vec<oneshot::Sender<()>>,
     /// The number of paths that copies from a machine's store send before the next waits for
-    /// [`Nix::release`]. Copies from any other store do not wait.
+    /// [`Nix::release`].
     sending: BTreeMap<Name, usize>,
     /// The public key of each key that signed a path in a machine's store, as nix writes it.
     signers: BTreeMap<(Name, StorePath), BTreeSet<String>>,
@@ -123,18 +97,15 @@ struct State {
     boots: BTreeMap<StorePath, Boot>,
     /// The release of locket that each system runs, if it is not that of the images.
     releases: BTreeMap<StorePath, PathBuf>,
-    /// The paths each path refers to, for paths that have references.
     references: BTreeMap<StorePath, Vec<StorePath>>,
-    /// Each path `nix copy` added, with the machine it added it to, in order.
     copied: Vec<(Name, StorePath)>,
     /// The machines whose `nix copy` fails, as it does while the daemon does not answer.
     unanswered: BTreeSet<Name>,
 }
 
-/// An in-memory nix. Clones share the same state.
+/// An in-memory nix.
 #[derive(Clone)]
 pub struct Nix {
-    /// The locket's directory.
     directory: PathBuf,
     files: Arc<dyn Files>,
     state: Arc<Mutex<State>>,
@@ -150,8 +121,8 @@ impl fmt::Debug for Nix {
 }
 
 impl Nix {
-    /// Creates a nix that evaluates the locket's directory `directory`, an absolute path, to
-    /// what `files` evaluate to.
+    /// Creates a nix that evaluates the locket's directory `directory`, an absolute path, to what
+    /// `files` evaluate to.
     #[must_use]
     pub fn new(directory: PathBuf, files: Arc<dyn Files>) -> Nix {
         Nix {
@@ -167,13 +138,11 @@ impl Nix {
         self.files.locket()
     }
 
-    /// Records the derivation of `system`, whose output an evaluation or a build of it then
-    /// knows.
+    /// Records the derivation of `system`, whose output an evaluation or a build of it then knows.
     pub fn instantiate(&self, system: &System) {
         instantiate(&mut self.state.lock(), system);
     }
 
-    /// Records each derivation of `printed`, the output of `#locket`, and the files of each app.
     fn register(&self, printed: &Printed) {
         let mut state = self.state.lock();
         for evaluation in printed.hosts.values() {
@@ -200,7 +169,6 @@ impl Nix {
         self.state.lock().releases.insert(path.clone(), release);
     }
 
-    /// Returns the release of locket that the system `path` runs, if one is set.
     pub(crate) fn brought(&self, path: &StorePath) -> Option<PathBuf> {
         self.state.lock().releases.get(path).cloned()
     }
@@ -238,7 +206,6 @@ impl Nix {
         self.state.lock().paused.len()
     }
 
-    /// Returns once a copy from the store of `machine` may send its next path.
     pub(crate) async fn sent(&self, machine: &Name) {
         let released = {
             let mut state = self.state.lock();
@@ -301,16 +268,11 @@ impl Nix {
         state.stores.get(machine).cloned().unwrap_or_default()
     }
 
-    /// Returns whether a `nix copy` on `machine` reaches its daemon ([`Nix::answer_copies`]).
     pub(crate) fn answers(&self, machine: &Name) -> bool {
         !self.state.lock().unanswered.contains(machine)
     }
 
     /// Adds the path of `info` to the store of `machine`, as a copy that has received it does.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
     pub(crate) fn copy(&self, machine: &Name, info: Info) -> io::Result<()> {
         let Info { path, signers, .. } = info;
         let mut state = self.state.lock();
@@ -321,18 +283,13 @@ impl Nix {
         add(&mut state, machine, [path])
     }
 
-    /// Records that `path` refers to `references`. Its closure then contains them, a build of it
-    /// makes them, and a copy adds them with it where the store lacks them.
+    /// Records that `path` refers to `references`.
     pub fn refer(&self, path: &StorePath, references: &[StorePath]) {
         let mut state = self.state.lock();
         state.references.insert(path.clone(), references.to_vec());
     }
 
     /// Also realises the store of `machine` under `root`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
     pub fn root(&self, machine: &Name, root: PathBuf) -> io::Result<()> {
         let mut state = self.state.lock();
         let stored: Vec<StorePath> = state
@@ -351,10 +308,6 @@ impl Nix {
     }
 
     /// Adds `paths` to the store of `machine`, realised under each of its roots.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
     pub fn add(
         &self,
         machine: &Name,
@@ -364,7 +317,6 @@ impl Nix {
         add(&mut state, machine, paths)
     }
 
-    /// Empties the store of `machine` and forgets its roots, as for a recreated machine.
     pub(crate) fn forget(&self, machine: &Name) {
         let mut state = self.state.lock();
         state.stores.remove(machine);
@@ -372,8 +324,8 @@ impl Nix {
         state.signers.retain(|(signer, _), _| signer != machine);
     }
 
-    /// Returns the system of the image that the machine of `host` is created from, and puts it in the
-    /// machine's store, which is realised once the host starts ([`Nix::root`]).
+    /// Returns the system of the image that the machine of `host` is created from, and puts it in
+    /// the machine's store, which is realised once the host starts ([`Nix::root`]).
     pub(crate) fn booted(&self, host: &Name) -> StorePath {
         let system = path(&format!("system-{host}-0"));
         let mut state = self.state.lock();
@@ -383,15 +335,6 @@ impl Nix {
         system
     }
 
-    /// Runs `nix` with `words` on `machine`, where its standard input is `stdin`. The modelled
-    /// invocations, each after nix's global options, are `eval --json` on the locket's flake,
-    /// `build --no-link` on a derivation's outputs, `build --out-link` on a path in
-    /// the store, `store sign` of a path's closure with the key on standard input, and `derivation
-    /// show`. Any other invocation exits unsuccessfully.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file of the simulation that is not read or written.
     pub(crate) async fn nix(
         &self,
         machine: &Name,
@@ -427,7 +370,7 @@ impl Nix {
     }
 
     /// Prints `derivations` as `nix derivation show` does: of a system's, the attributes with which
-    /// NixOS links what it boots. Fails if the store of `machine` lacks one.
+    /// NixOS links what it boots.
     fn show(&self, machine: &Name, derivations: &[&str]) -> Output {
         let state = self.state.lock();
         let mut shown = serde_json::Map::new();
@@ -455,14 +398,6 @@ impl Nix {
         Output::ok(json!({ "derivations": shown, "version": 4 }).to_string())
     }
 
-    /// Evaluates `installable` as `nix eval --json` does. The supported attributes are `.locket`
-    /// and `.locket.locket` of the locket's flake, whose first dot has nix look nowhere else. An
-    /// evaluation fetches each app's source and instantiates each derivation into the store of
-    /// `machine`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
     fn eval(&self, machine: &Name, installable: &str) -> io::Result<Output> {
         let Some((flake, attribute)) = installable.split_once('#') else {
             return Ok(unknown(installable));
@@ -490,9 +425,6 @@ impl Nix {
         Ok(Output::ok(json.expect("what nix prints is JSON")))
     }
 
-    /// Signs each path of the closure of `path` in the store of `machine` with the key `secret`, as
-    /// `nix store sign` does. The public key is that of the key's secret half, whichever public key
-    /// is written beside it, as each signature is of the secret half.
     fn sign(&self, machine: &Name, path: &str, secret: &[u8]) -> Output {
         let path = match self.valid(machine, path) {
             Ok(path) => path,
@@ -515,7 +447,6 @@ impl Nix {
         Output::ok(Vec::new())
     }
 
-    /// Returns the store path `path`, or nix's error if the store of `machine` lacks it.
     fn valid(&self, machine: &Name, path: &str) -> Result<StorePath, Output> {
         let [path] = <[StorePath; 1]>::try_from(store_paths(&[path])?).expect("one path");
         match self.holds(machine, &path) {
@@ -527,12 +458,6 @@ impl Nix {
         }
     }
 
-    /// Realises `installable` and prints its output, as `nix build --no-link --print-out-paths`
-    /// does. `installable` is the outputs of a derivation, as `<derivation>^*` or `^out`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
     async fn realise(&self, machine: &Name, installable: &str) -> io::Result<Output> {
         let derivation = (installable.strip_suffix("^*"))
             .or_else(|| installable.strip_suffix("^out"))
@@ -544,12 +469,6 @@ impl Nix {
         self.build(machine, &derivation).await
     }
 
-    /// Builds `derivation` in the store of `machine`, after paused builds are released, unless the
-    /// store has its output.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
     async fn build(&self, machine: &Name, derivation: &StorePath) -> io::Result<Output> {
         let waiting = {
             let mut state = self.state.lock();
@@ -592,8 +511,6 @@ impl Nix {
         Ok(Output::ok(format!("{output}\n")))
     }
 
-    /// Runs `nix-store` with `words` on `machine`: `--check-validity --print-invalid`, the one
-    /// invocation modelled besides `--serve` ([`serve`](crate::serve::serve)).
     pub(crate) fn nix_store(&self, machine: &Name, words: &[&str]) -> Output {
         let words = match words {
             ["--log-format", _, words @ ..] => words,
@@ -611,8 +528,6 @@ impl Nix {
         }
     }
 
-    /// Returns what the store of `machine` says of each path of the closure of `paths`. Each appears
-    /// once, after the paths it refers to.
     pub(crate) fn closure(&self, machine: &Name, paths: &[StorePath]) -> Vec<Info> {
         let state = self.state.lock();
         let mut closure = Vec::new();
@@ -644,12 +559,8 @@ impl Nix {
         closure.into_iter().map(info).collect()
     }
 
-    /// Under each root of `machine`, links `link` to `path`, as `nix build --out-link` makes a root of
-    /// the garbage collector for a path in the store, a derivation as it is.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a link that cannot be written.
+    /// Under each root of `machine`, links `link` to `path`, as `nix build --out-link` makes a root
+    /// of the garbage collector for a path in the store, a derivation as it is.
     fn root_at(&self, machine: &Name, link: &str, path: &str) -> io::Result<Output> {
         let path = match self.valid(machine, path) {
             Ok(path) => path,
@@ -667,13 +578,11 @@ impl Nix {
         Ok(Output::ok(Vec::new()))
     }
 
-    /// Returns the platform of `host` in the locket's file, or `None` if it has no such host.
     pub(crate) fn configured(&self, host: &Name) -> Option<Platform> {
         Some(self.locket().hosts.get(host)?.platform)
     }
 }
 
-/// Returns the store paths `words`, or nix's error for the first that is not one.
 fn store_paths(words: &[&str]) -> Result<Vec<StorePath>, Output> {
     let parsed = words.iter().map(|word| {
         let invalid =
@@ -683,14 +592,11 @@ fn store_paths(words: &[&str]) -> Result<Vec<StorePath>, Output> {
     parsed.collect()
 }
 
-/// Returns the output of `program` run with `words`, which the stand-in does not model.
 fn unmodelled(program: &str, words: &[&str]) -> Output {
     let error = format!("error: not modelled: {program} {}", words.join(" "));
     Output::failed(&error, 1)
 }
 
-/// Returns the store path of `name`: `/nix/store/<digest>-<name>`, where the digest is 32
-/// characters of nix's base-32 alphabet derived from `name`.
 fn path(name: &str) -> StorePath {
     let digest = digest(&SHA256, name.as_bytes());
     let digest: String = (digest.as_ref().iter())
@@ -700,18 +606,15 @@ fn path(name: &str) -> StorePath {
     path.expect("a digest of nix's base-32 alphabet and a name of the stand-in are a store path")
 }
 
-/// Returns nix's error for the flake `reference`, which it cannot find.
 fn unknown(reference: &str) -> Output {
     Output::failed(&format!("error: cannot find flake '{reference}'"), 1)
 }
 
-/// Returns nix's error for an attribute that the flake `flake` does not provide.
 fn unprovided(flake: &str, attribute: &str) -> Output {
     let message = format!("error: flake '{flake}' does not provide attribute '{attribute}'");
     Output::failed(&message, 1)
 }
 
-/// Records the output of the derivation of `system`.
 fn instantiate(state: &mut State, system: &System) {
     state.contents.insert(system.path.clone(), Content::System);
     state
@@ -722,11 +625,6 @@ fn instantiate(state: &mut State, system: &System) {
         .insert(system.derivation.clone(), system.path.clone());
 }
 
-/// Adds `paths` to the store of `machine`, realising each under each of the machine's roots.
-///
-/// # Errors
-///
-/// Returns the error of a file that cannot be written.
 fn add(
     state: &mut State,
     machine: &Name,
@@ -746,11 +644,6 @@ fn add(
     Ok(())
 }
 
-/// Writes the files of `path` under `root`.
-///
-/// # Errors
-///
-/// Returns the error of a file that cannot be written.
 fn realise(state: &State, root: &Path, path: &StorePath) -> io::Result<()> {
     let directory = root.join(path.as_str().trim_start_matches('/'));
     match state.contents.get(path) {
@@ -781,11 +674,6 @@ fn realise(state: &State, root: &Path, path: &StorePath) -> io::Result<()> {
     }
 }
 
-/// Links `link` to `target`, unless `link` already exists.
-///
-/// # Errors
-///
-/// Returns the error of a link that cannot be written.
 pub(crate) fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     match fs_err::os::unix::fs::symlink(target, link) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),

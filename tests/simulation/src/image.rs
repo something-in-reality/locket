@@ -18,10 +18,6 @@ static IMAGE: LazyLock<Bytes> =
     LazyLock::new(|| crate::vendors::frame(&crate::vendors::disk()).into());
 
 /// Returns the published image of each Linux platform, as nix prints them.
-///
-/// # Panics
-///
-/// Never panics: a SHA-256 digest has 32 bytes.
 #[must_use]
 pub fn published() -> BTreeMap<Platform, manifest::Image> {
     let hash = digest(&SHA256, &IMAGE).as_ref().try_into();
@@ -38,7 +34,6 @@ pub fn published() -> BTreeMap<Platform, manifest::Image> {
         .collect()
 }
 
-/// Returns what the host of `request`, one of [`RELEASES`], answers.
 pub(crate) fn answer(request: &http::Request<Bytes>) -> http::Response<Bytes> {
     let path = request.uri().path();
     let mut response = http::Response::new(Bytes::new());

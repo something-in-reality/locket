@@ -17,12 +17,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::acme::provider;
 
-/// Sends `request` over `io` using HTTP/1.1 and returns the response. The connection is served
-/// until the response is read.
-///
-/// # Errors
-///
-/// Returns the error of the connection, or of a response that is not HTTP/1.1.
+/// Sends `request` over `io` using HTTP/1.1 and returns the response.
 pub async fn exchange<T>(
     io: T,
     request: http::Request<Full<Bytes>>,
@@ -51,10 +46,6 @@ pub struct Trusted {
 
 impl Trusted {
     /// Creates a verifier that trusts `ca` at the time `at` since the Unix epoch.
-    ///
-    /// # Panics
-    ///
-    /// Panics if rustls does not accept `ca` as a root.
     #[must_use]
     pub fn new(ca: &CertificateDer<'static>, at: Duration) -> Trusted {
         let mut roots = RootCertStore::empty();

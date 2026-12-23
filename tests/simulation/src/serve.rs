@@ -17,7 +17,6 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStrea
 use crate::nix::Nix;
 use crate::programs::Output;
 
-/// What a copy asks of the store it reads.
 #[derive(Debug, Serialize, Deserialize)]
 enum Ask {
     /// The [`Info`] of each path of the closure of these, each after the paths it refers to.
@@ -26,23 +25,14 @@ enum Ask {
     Contents(StorePath),
 }
 
-/// What a store says of one of its paths.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Info {
-    /// The path.
     pub(crate) path: StorePath,
     /// Whether the path's contents determine it.
     pub(crate) addressed: bool,
-    /// The public key of each key that signed the path, as nix writes it.
     pub(crate) signers: BTreeSet<String>,
 }
 
-/// Answers what a copy asks of the store of `machine`, until `asked` ends, as `nix-store --serve`
-/// does.
-///
-/// # Errors
-///
-/// Returns the error of `answers`, once the copy has ended.
 pub(crate) async fn serve(
     nix: &Nix,
     machine: &Name,
@@ -74,10 +64,6 @@ pub(crate) async fn serve(
 
 /// Runs the shell with `words`, where they are the script that joins its standard streams to a `nix
 /// copy`: the copy asks on `asks` and reads the answers from `answered`.
-///
-/// # Errors
-///
-/// Returns the error of `asks`, once the other store has ended.
 pub(crate) async fn copy(
     nix: &Nix,
     machine: &Name,
@@ -135,8 +121,6 @@ pub(crate) async fn copy(
     Ok(Output::ok(Vec::new()))
 }
 
-/// Writes `ask` to `asks` and returns the line that answers it, or `None` where the answers end
-/// before it is whole.
 async fn ask(
     asks: &mut DuplexStream,
     answered: &mut Lines<BufReader<DuplexStream>>,
@@ -146,7 +130,6 @@ async fn ask(
     answered.next_line().await
 }
 
-/// Writes `line` and a newline to `to`.
 async fn say(to: &mut DuplexStream, line: &str) -> io::Result<()> {
     to.write_all(format!("{line}\n").as_bytes()).await
 }

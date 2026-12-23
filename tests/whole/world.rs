@@ -35,13 +35,11 @@ use crate::notes::Shown;
 /// The time at which a world begins: 2026-01-01T00:00:00Z.
 const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 
-/// Where the clients on the internet are.
 const PHONE: &str = "phone";
 
 /// The address of the clients.
 const PHONES: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
 
-/// How long a client waits for an answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The format of the release before this one.
@@ -85,38 +83,30 @@ impl Endpoints for Loopback {
 
 /// A locket in its world.
 pub(crate) struct World {
-    /// The seed from which everything random is drawn, and every key derived.
     pub(crate) seed: u64,
-    /// The command.
     pub(crate) command: Command,
     files: Evaluated,
     /// Whether the machines' images have the release of locket before this one.
     before: bool,
-    /// Each host's configurations that do not build.
     broken: RefCell<BTreeSet<(String, u32)>>,
     /// The files that each machine was last installed with.
     first: RefCell<BTreeMap<String, Files>>,
-    /// Each declaration that a host has followed, by its serial.
     declarations: RefCell<BTreeMap<u64, Declaration>>,
     hosts: Arc<Hosts>,
     network: net::Network,
     directory: tempfile::TempDir,
-    /// When the clocks of the world began.
     pub(crate) began: Instant,
 }
 
-/// What is seen of a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Seen {
     /// The declaration that it follows, if it has one: its serial, and the files that it says, but
     /// for the other user's secret.
     pub(crate) follows: Option<(u64, Files)>,
-    /// The revision of the configuration that it runs: 0 for the system of its image.
     pub(crate) runs: Option<u32>,
     /// The revision of the configuration that it keeps, to which it goes back from one that it tries,
     /// once it is known to.
     pub(crate) keeps: Option<u32>,
-    /// How often it has booted.
     pub(crate) boots: u32,
     /// Whether a boot of what it runs was confirmed. If its power goes before, it may start with what it
     /// ran before that.
@@ -126,7 +116,6 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
-    /// Returns the serial of the declaration that the host follows.
     pub(crate) fn serial(&self) -> Option<u64> {
         self.follows.as_ref().map(|(serial, _)| *serial)
     }
@@ -137,12 +126,9 @@ impl Seen {
     }
 }
 
-/// What a client on the internet is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Answer {
-    /// `200 OK`, with a body.
     Ok(String),
-    /// Another status, with its body.
     Refused(u16, String),
     /// No connection, no certificate of that name, or no answer in time.
     None(String),
@@ -245,12 +231,10 @@ impl World {
         self.first.borrow().get(host).cloned()
     }
 
-    /// Returns the files.
     pub(crate) fn files(&self) -> Files {
         self.files.files().clone()
     }
 
-    /// Edits the files.
     pub(crate) async fn edit(&self, edit: impl FnOnce(&mut Files)) {
         let mut files = self.files();
         edit(&mut files);
@@ -301,7 +285,6 @@ impl World {
         *self.files.mistake() = mistake;
     }
 
-    /// Returns how often nix has evaluated the files.
     pub(crate) fn evaluations(&self) -> usize {
         self.files.evaluations()
     }
@@ -378,11 +361,6 @@ impl World {
         hosts.collect()
     }
 
-    /// Looks at each host.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a part of the simulation has failed.
     pub(crate) fn look(&self) {
         match self.hosts.tasks().reap() {
             // The host was turned on while it restarted.
@@ -414,7 +392,6 @@ impl World {
         files.any(holds) || self.log().iter().any(|line| line.contains(text))
     }
 
-    /// Returns the contents of the file `path` of `host`, if it is there.
     pub(crate) fn file(&self, host: &str, path: &str) -> Option<String> {
         let root = self.hosts.directories(&name(host)).root;
         std::fs::read_to_string(root.join(path.trim_start_matches('/'))).ok()
@@ -435,7 +412,6 @@ impl World {
         google.admits(audience, &file("token")?, self.hosts.clock().now())
     }
 
-    /// Returns the hypervisor of the laptop.
     pub(crate) fn hypervisor(&self) -> Arc<Hypervisor> {
         self.hosts.hypervisor(&name(LAPTOP))
     }
@@ -578,7 +554,6 @@ impl World {
         self.hypervisor().guests().get(guest).map(String::as_str) == Some(config)
     }
 
-    /// Returns the address of the machine in the cloud.
     pub(crate) fn address(&self) -> String {
         let addresses = self.hosts.addresses(&name(CLOUD));
         addresses
@@ -611,7 +586,6 @@ impl World {
         }
     }
 
-    /// Asks the app `app` for `path`.
     pub(crate) async fn get(&self, app: &str, path: &str) -> Answer {
         self.ask(http::Method::GET, &App::hostname(app), path).await
     }
@@ -625,7 +599,6 @@ impl World {
         }
     }
 
-    /// Returns what the app `app` shows, if it answers.
     pub(crate) async fn notes(&self, app: &str) -> Option<Shown> {
         match self.get(app, "/").await {
             Answer::Ok(shown) => Some(Shown::read(&shown)),
@@ -655,10 +628,6 @@ impl World {
     }
 
     /// Connects to `port` of `hostname` from the internet.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the name does not resolve, or nothing listens there.
     pub(crate) fn connect(&self, hostname: &str, port: u16) -> io::Result<Connection> {
         let address = self.hosts.vendors().resolve(hostname)?;
         let address = address.first().expect("a name resolves to an address");
@@ -705,7 +674,6 @@ impl World {
 
     // What goes wrong.
 
-    /// Returns whether the machine `host` exists, on or off.
     pub(crate) fn exists(&self, host: &str) -> bool {
         let known = self.followed().contains_key(host);
         let made = || {
@@ -718,7 +686,6 @@ impl World {
         known && (host != SPARE || made())
     }
 
-    /// Returns whether `host` is on.
     pub(crate) fn runs(&self, host: &str) -> bool {
         self.hosts.kernel(&name(host)).is_some()
     }
@@ -729,7 +696,6 @@ impl World {
         started.unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
     }
 
-    /// Turns `host` off.
     pub(crate) async fn stop(&self, host: &str) {
         self.hosts.stop(&name(host)).await;
     }
@@ -886,17 +852,14 @@ impl World {
         }
     }
 
-    /// Returns the directory of the database on `host`.
     fn database(&self, host: &str) -> PathBuf {
         self.hosts.directories(&name(host)).state.join("database")
     }
 
-    /// Cuts the network between `a` and `b`.
     pub(crate) fn split(&self, a: &str, b: &str) {
         self.network.partition(self.id(a), self.id(b));
     }
 
-    /// Heals the network between `a` and `b`.
     pub(crate) fn heal(&self, a: &str, b: &str) {
         self.network.heal(self.id(a), self.id(b));
     }
@@ -928,7 +891,6 @@ impl World {
         self.hosts.nix().fail(&nix::system(host, revision).1);
     }
 
-    /// Returns each host's configurations whose build fails.
     pub(crate) fn broken(&self) -> BTreeSet<(String, u32)> {
         self.broken.borrow().clone()
     }
@@ -993,24 +955,16 @@ impl World {
 /// Everything that has been made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Made {
-    /// Each record of the zone.
     pub(crate) records: Vec<String>,
-    /// Each thing in the cloud's account.
     pub(crate) machines: Vec<String>,
-    /// Each guest of the laptop.
     pub(crate) guests: Vec<String>,
-    /// The number of requests to the vendors that write.
     pub(crate) writes: usize,
-    /// The number of builds.
     pub(crate) builds: usize,
-    /// The number of systems activated.
     pub(crate) activations: usize,
-    /// The number of certificates issued.
     pub(crate) certificates: usize,
 }
 
 impl Made {
-    /// Returns the host of each machine in the cloud.
     pub(crate) fn instances(&self) -> Vec<String> {
         let instances = self.machines.iter();
         let named = instances.filter_map(|thing| thing.strip_prefix("instances "));
@@ -1019,7 +973,6 @@ impl Made {
     }
 }
 
-/// Returns the name of the package at `path`.
 fn short(path: &StorePath) -> &str {
     path.as_str().split_once('-').map_or("", |(_, name)| name)
 }
@@ -1080,7 +1033,6 @@ pub(crate) fn record(kind: &str, name: &str, content: &str) -> String {
     format!("record \"{kind}\" \"{name}\" \"{content}\"")
 }
 
-/// Returns the name `name`.
 fn name(name: &str) -> Name {
     name.parse().expect("a name")
 }
@@ -1097,7 +1049,6 @@ fn tear(whole: &Path, left: &Path, torn: u8) {
     }
 }
 
-/// Replaces the database's directory `to` with a copy of `from`.
 fn replace(from: &Path, to: &Path) {
     drop(std::fs::remove_dir_all(to));
     std::fs::create_dir_all(to).expect("a directory");
@@ -1109,7 +1060,6 @@ fn replace(from: &Path, to: &Path) {
     database::cut::record_from(to);
 }
 
-/// Returns each file below `directory`, in order.
 fn files_below(directory: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut unread = vec![directory.to_owned()];

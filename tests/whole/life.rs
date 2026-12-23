@@ -51,7 +51,6 @@ pub(crate) fn told(line: &str) {
 
 /// A world and what its owner remembers of it.
 pub(crate) struct Life {
-    /// The world.
     pub(crate) world: Rc<World>,
     /// The notes written to each app.
     pub(crate) books: RefCell<BTreeMap<String, Book>>,
@@ -67,7 +66,6 @@ pub(crate) struct Life {
     deploying: RefCell<BTreeMap<String, JoinHandle<Ran>>>,
     /// A copy of the database, and the notes that were acknowledged before it was begun.
     backup: RefCell<Option<(PathBuf, BTreeMap<String, usize>)>>,
-    /// The number of the next note.
     notes: Cell<u32>,
     began: Instant,
     told: RefCell<Vec<String>>,
@@ -127,7 +125,6 @@ impl Life {
         }
     }
 
-    /// Tells what happens now.
     pub(crate) fn tell(&self, what: impl AsRef<str>) {
         let passed = self.began.elapsed().as_secs();
         let (hours, minutes, seconds) = (passed / 3600, passed / 60 % 60, passed % 60);
@@ -216,7 +213,6 @@ impl Life {
         self.seen_wrong.borrow().clone()
     }
 
-    /// Lets `time` pass.
     pub(crate) async fn pass(&self, time: Duration) {
         self.until(time, async || None::<()>).await;
     }
@@ -322,7 +318,6 @@ impl Life {
         Some(ended)
     }
 
-    /// Waits until no deploy runs.
     pub(crate) async fn settle(&self) {
         let hosts: Vec<String> = self.deploying.borrow().keys().cloned().collect();
         for host in hosts {
@@ -330,11 +325,6 @@ impl Life {
         }
     }
 
-    /// Waits until no deploy from `host` runs.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the one that runs does not end.
     async fn settled(&self, host: &str) {
         if self.deploying.borrow().contains_key(host) {
             let ended = self.ended(host, 2 * LONG).await;
@@ -362,7 +352,6 @@ impl Life {
         with(self.books.borrow_mut().entry(app.to_owned()).or_default())
     }
 
-    /// Backs the database up.
     pub(crate) async fn back_up(&self) {
         let books = self.books.borrow().clone().into_iter();
         let books = books.map(|(app, book)| (app, book.acknowledged.len()));

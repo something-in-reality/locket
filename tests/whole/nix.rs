@@ -44,7 +44,6 @@ struct State {
 }
 
 impl Evaluated {
-    /// Returns `files`, as nix evaluates them, with the sources of its apps below `sources`.
     pub(crate) fn new(files: Files, sources: PathBuf) -> Evaluated {
         Evaluated(Arc::new(State {
             files: Mutex::new(files),
@@ -54,12 +53,10 @@ impl Evaluated {
         }))
     }
 
-    /// Returns the files.
     pub(crate) fn files(&self) -> MutexGuard<'_, Files> {
         self.0.files.lock().expect("no test panics while it edits")
     }
 
-    /// Returns what is wrong in the files.
     pub(crate) fn mistake(&self) -> MutexGuard<'_, Option<Mistake>> {
         self.0
             .mistake
@@ -67,13 +64,11 @@ impl Evaluated {
             .expect("no test panics while it edits")
     }
 
-    /// Returns how often the files have been evaluated.
     pub(crate) fn evaluations(&self) -> usize {
         self.0.evaluations.load(Ordering::Relaxed)
     }
 }
 
-/// Returns `workspace/<path>`.
 pub(crate) fn workspace(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -90,17 +85,14 @@ pub(crate) fn app(app: &str, revision: u32) -> (StorePath, StorePath) {
     package(&format!("app-{app}-{revision}"))
 }
 
-/// Returns the path and the derivation of the package `name`.
 fn package(name: &str) -> (StorePath, StorePath) {
     (path(name), path(&format!("{name}.drv")))
 }
 
-/// Returns the store path of `name`.
 fn path(name: &str) -> StorePath {
     schema::test::path(name)
 }
 
-/// Returns the guest in `tests/guests` that the app `app` is built from.
 fn guest(app: &str) -> &'static str {
     match app {
         INTRUDER | SMUGGLER => "intruder",
@@ -148,7 +140,6 @@ pub(crate) fn boots(revision: u32) -> Boot {
     }
 }
 
-/// Returns the nix platform of `host`.
 fn platform(host: &str) -> &'static str {
     match host {
         LAPTOP => "aarch64-darwin",
@@ -156,7 +147,6 @@ fn platform(host: &str) -> &'static str {
     }
 }
 
-/// Returns whether the machine of `host` is in the cloud.
 pub(crate) fn in_the_cloud(files: &Files, host: &str) -> bool {
     host == CLOUD || host == SPARE && files.abroad
 }
@@ -275,7 +265,6 @@ fn printed(files: &Files) -> Value {
     })
 }
 
-/// Returns the value that `json`, which nix prints, is read as.
 fn read<T: serde::de::DeserializeOwned>(json: Value) -> T {
     serde_json::from_value(json).expect("what nix prints")
 }

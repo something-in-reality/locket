@@ -36,10 +36,8 @@ use crate::error::Result;
 use crate::hosts::Hosts;
 use crate::programs::Output;
 
-/// The link to the system a NixOS host runs.
 const CURRENT: &str = "/run/current-system";
 
-/// The profile a host boots.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
 
 /// The name of the timer and service that revert an unconfirmed switch.
@@ -48,20 +46,16 @@ const ROLLBACK: &str = "locket-rollback";
 /// The name of the transient unit an activation runs in.
 const SWITCH: &str = "locket-switch";
 
-/// The rollback timer.
 const TIMER: &str = "locket-rollback.timer";
 
-/// The rollback service.
 const REVERT: &str = "locket-rollback.service";
 
-/// The unit an activation runs in.
 const ACTIVATION: &str = "locket-switch.service";
 
-/// How long the host's check of a counted boot waits for its confirmation: `confirm-timeout`'s default.
+/// How long the host's check of a counted boot waits: `confirm-timeout`'s default.
 const CHECK: Duration = Duration::from_secs(600);
 
-/// The number of generations that the boot menu has an entry of: `nixosModules.host`'s
-/// `configurationLimit`.
+/// The generations that the boot menu has an entry of: `nixosModules.host`'s `configurationLimit`.
 const ENTRIES: usize = 4;
 
 /// The file whose existence confirms the current boot, relative to the host's root.
@@ -73,8 +67,7 @@ const RUN: &str = "run";
 
 /// The paths below a NixOS host's root that a boot keeps, as `nixosModules.host` configures them:
 /// the ESP, the disk's `persist` partition, what binds from it (`/nix`, `/etc/machine-id`), and
-/// each path of `environment.persistence."/persist"`. The root is a memory filesystem, so a boot
-/// empties every other path; `/tmp` is persisted but emptied at each boot.
+/// each path of `environment.persistence."/persist"`.
 const PERSISTED: [&str; 10] = [
     "boot",
     "persist",
@@ -88,19 +81,14 @@ const PERSISTED: [&str; 10] = [
     "var/lib/hjem",
 ];
 
-/// The transient unit that installs a system's boot entry.
 const BOOT: &str = "locket-boot";
 
-/// The service that waits for the confirmation of a counted boot.
 const CHECKING: &str = "locket-boot-check.service";
 
-/// The units that `systemctl` is invoked on.
 const UNITS: [&str; 3] = [TIMER, REVERT, ACTIVATION];
 
-/// The properties of a unit that `systemctl show` prints.
 const SHOWN: &str = "--property=Id,ActiveState,Result";
 
-/// The directory to which a transient unit writes its output, relative to the host's root.
 const LOGS: &str = "var/log/locket";
 
 /// The options that `systemd-run` accepts in addition to `--unit=`, `--on-active=` and the limit of
@@ -115,7 +103,6 @@ const OPTIONS: [&str; 7] = [
     "--collect",
 ];
 
-/// The service target of nix-darwin's activation job.
 const JOB: &str = "system/org.nixos.locket-activate";
 
 /// How long launchd takes to start nix-darwin's activation job.
@@ -124,7 +111,6 @@ const STARTS: Duration = Duration::from_secs(1);
 /// How long nix-darwin's activation job runs.
 const RUNS: Duration = Duration::from_secs(20);
 
-/// The file in [`LOGS`] that nix-darwin's activation job writes its output to.
 const OUTPUT: &str = "activate.log";
 
 /// The last line a failing activation writes.
@@ -133,40 +119,26 @@ pub const FAILURE: &str = "error: the unit `sshd.service` failed to start";
 /// A change applied to a machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
-    /// The profile was set to the system.
     Profile(StorePath),
-    /// The system was activated and is now running.
     Activated(StorePath),
-    /// The rollback timer was armed to elapse after the duration.
     Armed(Duration),
-    /// The rollback timer was stopped before it elapsed.
     Disarmed,
-    /// The rollback reverted the machine to the system named by its profile.
     Reverted(StorePath),
-    /// A boot entry was installed for the system.
     Installed(StorePath),
-    /// The machine was told to reboot.
     Rebooted,
 }
 
 /// The systems a machine runs and boots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
-    /// The system that is running.
     pub current: StorePath,
-    /// The system named by the profile, which the machine boots.
     pub profile: StorePath,
-    /// The system being activated, while an activation is running.
     pub activating: Option<StorePath>,
-    /// Whether the current boot is confirmed: the file that confirms it exists.
     pub confirmed: bool,
-    /// The number of times the machine has booted since it was created.
     pub boots: u32,
-    /// The id of the current boot, as in Linux's `/proc/sys/kernel/random/boot_id`.
     pub boot_id: String,
 }
 
-/// The state of the activation unit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Activation {
     #[default]
@@ -175,36 +147,28 @@ enum Activation {
     Failed,
 }
 
-/// What systemd says of a unit of the machine, as its journal keeps it.
 #[derive(Debug)]
 struct Entry {
     unit: String,
     said: Said,
 }
 
-/// What systemd says of a unit.
 #[derive(Debug)]
 enum Said {
-    /// It failed: systemd's word for why, and what the run that failed wrote.
     Failed(String, String),
-    /// It started.
     Started,
     /// Its start was skipped, as a condition of it is not met.
     Skipped,
 }
 
-/// What launchd says of nix-darwin's activation job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Job {
-    /// It does not run. Its last run since the boot, if there was one, exited with this status.
     Ended(Option<u8>),
     /// Its process is there, and is not the job's program yet, for [`STARTS`].
     Starting,
-    /// It runs, for [`RUNS`].
     Running,
 }
 
-/// What systemd-boot's count says of a boot entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     /// It has one try left.
@@ -215,51 +179,40 @@ enum Mark {
     Good,
 }
 
-/// The mutable state of a machine.
 #[derive(Debug)]
 struct Inner {
     host: Name,
     hosts: Weak<Hosts>,
     state: State,
     activation: Activation,
-    /// The system that the activation unit activates.
     activating: StorePath,
-    /// The file to which the activation unit writes its output.
     log: Option<PathBuf>,
-    /// The host's root, below which its files are.
     root: PathBuf,
     /// Whether an activation waits for [`Machine::finish`].
     holding: bool,
     /// Whether an activation fails and writes [`FAILURE`].
     failing: bool,
-    /// The rollback timer, while it is armed.
     timer: Option<AbortOnDropHandle<()>>,
-    /// The boot entries, by generation, each the system it boots and its mark.
     entries: BTreeMap<u32, (StorePath, Mark)>,
     /// The generation of the current boot's entry if that is counted, that is, was not marked good
     /// when it booted.
     counted: Option<u32>,
     /// The check of the current boot, until it is confirmed.
     check: Option<AbortOnDropHandle<()>>,
-    /// nix-darwin's activation job, and its run while there is one.
     job: Job,
     run: Option<AbortOnDropHandle<()>>,
-    /// Whether the machine was told to reboot and has not booted since.
     rebooting: bool,
     /// Whether the first boot of the newest entry fails, and falls back to the entry before.
     failing_boots: bool,
     /// Whether the machine runs NixOS, whose root is a memory filesystem.
     nixos: bool,
-    /// The clock that times each activation.
     clock: Paused,
     ops: Vec<Op>,
-    /// What systemd says of the machine's units, in order.
     journal: Vec<Entry>,
-    /// Each system activated, with the time of the wall clock at which it was activated.
     activations: Vec<(Duration, StorePath)>,
 }
 
-/// A host's machine. Clones share the same state.
+/// A host's machine.
 #[derive(Clone)]
 pub struct Machine {
     host: Name,
@@ -276,15 +229,11 @@ impl std::fmt::Debug for Machine {
     }
 }
 
-/// Returns the id of the boot numbered `boots`.
 fn boot_id(boots: u32) -> String {
     format!("{boots:08x}-0000-4000-8000-000000000000")
 }
 
 impl Machine {
-    /// Creates the machine of `host`, whose files are below `root`, which runs and boots `system`
-    /// from an uncounted boot, NixOS if `nixos` is true and macOS otherwise, and times each
-    /// activation by `clock`.
     pub(crate) fn new(
         host: Name,
         (system, nixos): (StorePath, bool),
@@ -342,8 +291,8 @@ impl Machine {
         }
     }
 
-    /// Returns whether the machine boots the system that runs until another is installed, whenever its
-    /// power goes: a boot of it was confirmed. A Mac always does.
+    /// Returns whether the machine boots the system that runs until another is installed, whenever
+    /// its power goes: a boot of it was confirmed.
     #[must_use]
     pub fn settled(&self) -> bool {
         let inner = self.inner.lock();
@@ -379,15 +328,12 @@ impl Machine {
         self.inner.lock().timer.is_some()
     }
 
-    /// Returns each operation that changed the machine, in order. Operations that only read
-    /// state are not included.
+    /// Returns each operation that changed the machine, in order.
     #[must_use]
     pub fn ops(&self) -> Vec<Op> {
         self.inner.lock().ops.clone()
     }
 
-    /// Returns each system activated, in order, with the time of the wall clock at which it was
-    /// activated.
     pub(crate) fn activations(&self) -> Vec<(Duration, StorePath)> {
         self.inner.lock().activations.clone()
     }
@@ -398,11 +344,6 @@ impl Machine {
     }
 
     /// Ends the paused activation, and stops pausing later ones.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Files`](crate::Error::Files) if the output of a failing activation cannot
-    /// be written.
     pub fn finish(&self) -> Result<()> {
         let mut inner = self.inner.lock();
         inner.holding = false;
@@ -419,13 +360,8 @@ impl Machine {
         self.inner.lock().failing = false;
     }
 
-    /// Stops the host's kernel, boots the machine (`Machine::restart`), and starts the kernel again.
-    /// The boot empties `/run`, and on NixOS each path the host's profile does not persist.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Files`](crate::Error::Files) if a file cannot be removed, and the errors
-    /// of [`Hosts::start`].
+    /// Stops the host's kernel, boots the machine (`Machine::restart`), and starts the kernel
+    /// again.
     pub async fn boot(&self) -> Result<()> {
         let hosts = self.hosts.upgrade();
         if let Some(hosts) = &hosts {
@@ -439,12 +375,7 @@ impl Machine {
         }
     }
 
-    /// Empties the files a boot does not keep: `/run`, and on NixOS each path below the root
-    /// that [`PERSISTED`] does not name.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be removed.
+    /// Empties the files a boot does not keep.
     pub(crate) fn empty(&self) -> io::Result<()> {
         let (root, nixos) = {
             let inner = self.inner.lock();
@@ -457,17 +388,12 @@ impl Machine {
         }
     }
 
-    /// Makes the first boot of each entry installed from now on fail. systemd-boot falls back to the
-    /// entry before, with the machine's profile unchanged.
+    /// Makes the first boot of each entry installed from now on fail. systemd-boot falls back to
+    /// the entry before, with the machine's profile unchanged.
     pub fn fail_boots(&self) {
         self.inner.lock().failing_boots = true;
     }
 
-    /// Boots the machine if it was told to reboot and has not booted since. Returns whether it booted.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be removed.
     pub(crate) fn rebooting(&self) -> io::Result<bool> {
         let rebooting = std::mem::take(&mut self.inner.lock().rebooting);
         if rebooting {
@@ -476,12 +402,8 @@ impl Machine {
         Ok(rebooting)
     }
 
-    /// Boots the machine: a Mac into the system that its profile names, and NixOS from the entry that
-    /// systemd-boot picks, whose check starts if the boot is counted.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be removed.
+    /// Boots the machine: a Mac into the system that its profile names, and NixOS from the entry
+    /// that systemd-boot picks, whose check starts if the boot is counted.
     fn restart(&self) -> io::Result<()> {
         let mut inner = self.inner.lock();
         booted(&mut inner)?;
@@ -492,8 +414,8 @@ impl Machine {
         Ok(())
     }
 
-    /// Reboots the machine, as `locket-boot-check.service` does, unless its boot is confirmed within
-    /// [`CHECK`]. A machine whose kernel is stopped is off, and is checked once it is on again.
+    /// Reboots the machine, as `locket-boot-check.service` does, unless its boot is confirmed
+    /// within [`CHECK`].
     async fn check(self) {
         loop {
             tokio::time::sleep(CHECK).await;
@@ -513,11 +435,6 @@ impl Machine {
         }
     }
 
-    /// Runs `program` with the arguments `words` on the machine. `root` is the host's root.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
     pub(crate) fn run(&self, program: &str, words: &[&str], root: &Path) -> io::Result<Output> {
         let mut inner = self.inner.lock();
         Ok(match (program, words) {
@@ -607,14 +524,6 @@ impl Machine {
         })
     }
 
-    /// Runs `systemd-run` with `words`, which starts the rollback timer, an activation, or the
-    /// installation of a boot entry, and refuses a unit whose name is loaded. An activation
-    /// writes its output to the file in [`LOGS`] named after its unit where its options name that
-    /// file for both its standard output and its standard error.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
     fn transient(&self, inner: &mut Inner, words: &[&str]) -> io::Result<Output> {
         let refused = || {
             let error = format!("error: not modelled: systemd-run {}", words.join(" "));
@@ -715,9 +624,6 @@ impl Machine {
     }
 }
 
-/// Prints what `journalctl` does of `entries`, in order: the lines of one run, where `words` select a
-/// run, and otherwise systemd's records with the ids that `words` name, of every unit or the one that
-/// they name, from the cursor, which is an entry's place, or after it, or from the first.
 fn journal(entries: &[Entry], words: &[&str]) -> Output {
     let value = |name: &str| words.iter().find_map(|word| word.strip_prefix(name));
     if let Some(run) = value("_SYSTEMD_INVOCATION_ID=") {
@@ -759,20 +665,13 @@ fn journal(entries: &[Entry], words: &[&str]) -> Output {
     Output::ok(records.collect::<String>())
 }
 
-/// Reverts `inner` to the system named by its profile, as the rollback service does. The timer
-/// stays armed until it elapses or is stopped.
+/// Reverts `inner` to the system named by its profile, as the rollback service does.
 fn revert(inner: &mut Inner) {
     let profile = inner.state.profile.clone();
     switched(inner, profile.clone());
     inner.ops.push(Op::Reverted(profile));
 }
 
-/// Ends the running activation. The machine then runs the activated system, unless activations
-/// are set to fail, in which case the activation is marked failed.
-///
-/// # Errors
-///
-/// Returns the error of an activation's output that cannot be written.
 fn end(inner: &mut Inner) -> io::Result<()> {
     if inner.activation != Activation::Running {
         return Ok(());
@@ -788,8 +687,6 @@ fn end(inner: &mut Inner) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes `system` the one that `inner` runs. Its `locketd` starts in place of the one that runs, if
-/// it is of another release of locket.
 fn switched(inner: &mut Inner, system: StorePath) {
     let before = std::mem::replace(&mut inner.state.current, system);
     if let Some(hosts) = inner.hosts.upgrade()
@@ -799,15 +696,12 @@ fn switched(inner: &mut Inner, system: StorePath) {
     }
 }
 
-/// Records that `inner` activated `system`, now.
 fn activated(inner: &mut Inner, system: StorePath) {
     let now = inner.clock.now();
     inner.activations.push((now, system.clone()));
     inner.ops.push(Op::Activated(system));
 }
 
-/// Runs nix-darwin's activation job, which goes on where the machine's kernel is stopped. A run whose
-/// output cannot be written fails.
 async fn activate(machine: Weak<Mutex<Inner>>) {
     tokio::time::sleep(STARTS).await;
     if let Some(inner) = machine.upgrade() {
@@ -830,9 +724,9 @@ async fn activate(machine: Weak<Mutex<Inner>>) {
     inner.job = Job::Ended(Some(status));
 }
 
-/// Returns the generation of the entry of `entries` that systemd-boot picks, with what it boots and its
-/// mark, and uses its try: the newest that has a try left or is marked good, or the newest of all where
-/// there is none.
+/// Returns the generation of the entry of `entries` that systemd-boot picks, with what it boots and
+/// its mark, and uses its try: the newest that has a try left or is marked good, or the newest of
+/// all where there is none.
 fn picked(entries: &mut BTreeMap<u32, (StorePath, Mark)>) -> (u32, StorePath, Mark) {
     let mut newest = entries.iter().rev();
     let bootable = newest.find(|(_, (_, mark))| *mark != Mark::Tried);
@@ -845,12 +739,7 @@ fn picked(entries: &mut BTreeMap<u32, (StorePath, Mark)>) -> (u32, StorePath, Ma
     (generation, system.clone(), *mark)
 }
 
-/// Starts a boot of `inner`, with no transient units and no file that confirms it. The entry of the
-/// boot before is marked good first if that file exists.
-///
-/// # Errors
-///
-/// Returns the error of a file that cannot be removed.
+/// Starts a boot of `inner`, with no transient units and no file that confirms it.
 fn booted(inner: &mut Inner) -> io::Result<()> {
     if inner.nixos {
         if let Some(before) = inner.counted.take()
@@ -882,10 +771,6 @@ fn booted(inner: &mut Inner) -> io::Result<()> {
 
 /// Removes each path below `root.join(below)` that [`PERSISTED`] does not name, keeping each
 /// directory that contains a path it names.
-///
-/// # Errors
-///
-/// Returns the error of a file that cannot be removed.
 fn emptied(root: &Path, below: &Path) -> io::Result<()> {
     let Ok(entries) = std::fs::read_dir(root.join(below)) else {
         return Ok(());
@@ -905,11 +790,6 @@ fn emptied(root: &Path, below: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the file or directory `path`, if it exists.
-///
-/// # Errors
-///
-/// Returns the error if it exists and cannot be removed.
 fn removed(path: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => fs_err::remove_dir_all(path),
@@ -918,7 +798,6 @@ fn removed(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Returns the output of `systemctl show` for the rollback units and the activation unit.
 fn shown(inner: &Inner) -> String {
     let timer = if inner.timer.is_some() {
         "active"
@@ -938,8 +817,6 @@ fn shown(inner: &Inner) -> String {
     .join("\n")
 }
 
-/// Returns the files that the `systemd-run` option `option` names for a unit's standard output
-/// and its standard error, relative to the root, each where it names one.
 fn output(option: &str) -> [Option<&str>; 2] {
     ["StandardOutput", "StandardError"].map(|stream| {
         option
@@ -949,11 +826,6 @@ fn output(option: &str) -> [Option<&str>; 2] {
     })
 }
 
-/// Writes [`FAILURE`] as the last line of the file `log`, as a failing activation does.
-///
-/// # Errors
-///
-/// Returns the error of the file.
 fn written(log: &Path) -> io::Result<()> {
     if let Some(directory) = log.parent() {
         fs_err::create_dir_all(directory)?;

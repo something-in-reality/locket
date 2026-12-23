@@ -17,10 +17,6 @@ const DIRECTORY: &str = "directory";
 const ROOTS: &str = "roots";
 
 /// Returns the name of each component of the release in the directory `release`, in order.
-///
-/// # Errors
-///
-/// Returns [`Error::Files`] if the directory cannot be read.
 pub fn components(release: &Path) -> Result<Vec<Name>> {
     let mut names = Vec::new();
     for entry in fs_err::read_dir(release)? {
@@ -36,14 +32,8 @@ pub fn components(release: &Path) -> Result<Vec<Name>> {
     Ok(names)
 }
 
-/// Writes to the directory `to` the release that a simulation's kernels load their components
-/// from: each component of the release in `from`. The component with the settings `directory` and
-/// `roots` orders certificates from the stand-in `acme` and trusts its CA for the internet.
-///
-/// # Errors
-///
-/// Returns [`Error::Files`] if a file is not read or written, and [`Error::Release`] if a
-/// `component.toml` is not TOML.
+/// Writes to the directory `to` the release that a simulation's kernels load their components from:
+/// each component of the release in `from`.
 pub fn release(from: &Path, to: &Path, acme: &Directory) -> Result<()> {
     for name in components(from)? {
         let (from, to) = (from.join(name.as_str()), to.join(name.as_str()));
@@ -61,12 +51,7 @@ pub fn release(from: &Path, to: &Path, acme: &Directory) -> Result<()> {
     Ok(())
 }
 
-/// Returns the `component.toml` `text`. If it declares the settings `directory` and `roots`, they
-/// are the directory and the CA of `acme`.
-///
-/// # Errors
-///
-/// Returns TOML's error if `text` is not TOML.
+/// Returns the `component.toml` `text`.
 fn pointed(text: &str, acme: &Directory) -> Result<String, toml::de::Error> {
     let mut table: Table = text.parse()?;
     let settings = table.get_mut("settings").and_then(Value::as_table_mut);

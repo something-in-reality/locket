@@ -29,7 +29,6 @@ pub(crate) type Leads = (&'static str, u16, u16, &'static str, bool);
 /// The port at which other mail servers bring mail.
 pub(crate) const SMTP: Leads = (MAIL, 25, 10025, "raw", true);
 
-/// Each public port of the mail server.
 const PORTS: [Leads; 5] = [
     SMTP,
     (MAIL, 587, 10587, "raw", false),
@@ -38,7 +37,6 @@ const PORTS: [Leads; 5] = [
     (IMAP, 8443, 28443, "passthrough", false),
 ];
 
-/// How long a client waits.
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Returns what the modules of `host` serve where it has the mail server.

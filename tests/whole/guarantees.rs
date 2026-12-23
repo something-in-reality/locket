@@ -15,9 +15,7 @@ use crate::world::{self, Answer, Seen, World, record};
 /// A guarantee that does not hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Broken {
-    /// The guarantee.
     pub(crate) guarantee: &'static str,
-    /// What was seen instead.
     pub(crate) why: String,
 }
 
@@ -102,7 +100,6 @@ pub(crate) async fn the_first_two(life: &Life) -> Result<(), Broken> {
     Ok(())
 }
 
-/// Fails with what `why` returns unless `holds`.
 fn holds(holds: bool, why: impl FnOnce() -> String) -> Result<(), String> {
     if holds { Ok(()) } else { Err(why()) }
 }
@@ -260,7 +257,6 @@ async fn every_host_catches_up_by_itself(life: &Life) -> Result<(), String> {
     behind().map_or(Ok(()), Err)
 }
 
-/// Runs a diff at `from`, which makes nothing and publishes nothing.
 async fn diffs(life: &Life, from: &str) -> Result<Ran, String> {
     changes_nothing(life, life.world.command.diff(from)).await
 }
@@ -585,7 +581,6 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
     })
 }
 
-/// Returns the records that `files` declare, where the cloud has `address`.
 fn records(files: &Files, address: &str) -> Vec<String> {
     let names = files.apps.keys().map(|app| App::hostname(app));
     let names = names.chain([RELAY.to_owned()]);

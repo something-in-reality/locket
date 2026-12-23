@@ -6,9 +6,7 @@ use std::collections::BTreeSet;
 /// and each that it may or may not have kept.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Book {
-    /// Each note acknowledged, in the order in which they were, with its position.
     pub(crate) acknowledged: Vec<(u64, String)>,
-    /// Each note tried.
     pub(crate) tried: BTreeSet<String>,
     /// The number of notes acknowledged that a restored backup does not have.
     pub(crate) lost: BTreeSet<u64>,
@@ -17,18 +15,12 @@ pub(crate) struct Book {
 /// What an app shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shown {
-    /// The revision of the app that answered.
     pub(crate) revision: u32,
-    /// Each note, with its position.
     pub(crate) notes: Vec<(u64, String)>,
 }
 
 impl Shown {
     /// Reads what the app `notes` answers: its release, then a line for each note.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `text` is not that.
     pub(crate) fn read(text: &str) -> Shown {
         let mut lines = text.lines();
         let release = lines.next().and_then(|line| line.strip_prefix("release "));

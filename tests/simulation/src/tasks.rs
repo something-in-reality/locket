@@ -5,23 +5,18 @@ use tokio::task::JoinSet;
 
 use crate::error::{Error, Result};
 
-/// The tasks a simulation runs beside its kernels: the internet's services and each
-/// connection they accept, each challenge the ACME directory validates, each program a host runs,
-/// and each machine that reboots or is created. They are aborted when the simulation is dropped.
+/// The tasks a simulation runs beside its kernels: the internet's services and each connection they
+/// accept, each challenge the ACME directory validates, each program a host runs, and each machine
+/// that reboots or is created.
 #[derive(Debug, Default)]
 pub struct Tasks(Mutex<JoinSet<Result<()>>>);
 
 impl Tasks {
-    /// Starts `task`.
     pub(crate) fn spawn(&self, task: impl Future<Output = Result<()>> + Send + 'static) {
         self.0.lock().spawn(task);
     }
 
     /// Removes each task that has ended.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a task that failed, and [`Error::Task`] for one that panicked.
     pub fn reap(&self) -> Result<()> {
         loop {
             let ended = self.0.lock().try_join_next();

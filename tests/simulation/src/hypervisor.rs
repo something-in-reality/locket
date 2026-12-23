@@ -16,23 +16,19 @@ use serde_json::{Value, json};
 use crate::hosts::Hosts;
 use crate::programs::Output;
 
-/// The directory of a Mac's guests, below its root.
 const DIRECTORY: &str = "/Users/user/.hypervisor";
 
-/// The Mac's user and their group.
 const OWNER: &str = "501:20";
 
 /// The guests of a Mac.
 #[derive(Debug)]
 pub struct Hypervisor {
-    /// The directory of the guests.
     directory: PathBuf,
     /// The text of `config.toml` with which each guest that runs has started, by the guest's name.
     running: Mutex<BTreeMap<String, String>>,
 }
 
 impl Hypervisor {
-    /// Returns the hypervisor of the Mac whose filesystem is at `root`.
     pub(crate) fn new(root: PathBuf) -> Hypervisor {
         Hypervisor {
             directory: root.join(DIRECTORY.trim_start_matches('/')),
@@ -52,11 +48,8 @@ impl Hypervisor {
         guests.collect()
     }
 
-    /// Makes the guest `name`, with the text `config` and an empty disk, as a person does, or deletes it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that is not written.
+    /// Makes the guest `name`, with the text `config` and an empty disk, as a person does, or
+    /// deletes it.
     pub fn write(&self, name: &str, config: Option<&str>) -> io::Result<()> {
         let directory = self.directory.join(name);
         let Some(config) = config else {
@@ -67,11 +60,6 @@ impl Hypervisor {
         fs_err::write(directory.join("config.toml"), config)
     }
 
-    /// Runs `program`, for a Mac of `hosts`, with the words of `words`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that is not read or written.
     pub(crate) async fn run(
         &self,
         hosts: &Hosts,
@@ -113,14 +101,12 @@ impl Hypervisor {
         Ok(ran)
     }
 
-    /// Returns the file at `path`, an absolute path of the Mac, below the guests' directory.
     fn path(&self, path: &str) -> PathBuf {
         let below = path.strip_prefix(DIRECTORY);
         let below = below.unwrap_or_else(|| panic!("`{path}` is no guest's"));
         self.directory.join(below.trim_start_matches('/'))
     }
 
-    /// Returns what `list --json` prints.
     fn list(&self) -> Value {
         let running = self.running.lock();
         let guests = self.guests().into_iter().filter_map(|(name, config)| {

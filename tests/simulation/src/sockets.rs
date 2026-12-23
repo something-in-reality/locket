@@ -31,22 +31,13 @@ use wasmtime_wasi::p3::bindings::sockets::types::{
 
 use crate::internet::{Connection, Reach};
 
-/// The most bytes one read of a connection takes.
 const CAPACITY: usize = 64 * 1024;
 
-/// What a socket function answers, as the linker takes it.
 type Answer<T> = wasmtime::Result<(Result<T, ErrorCode>,)>;
 
-/// How a direction of a connection ended, once it has.
 type End = FutureReader<Result<(), ErrorCode>>;
 
 impl Reach {
-    /// Defines in `linker` the functions of `interface`, one of the two of `wasi:sockets`, that the
-    /// locket's components call.
-    ///
-    /// # Errors
-    ///
-    /// Returns wasmtime's error if a function cannot be defined.
     pub(crate) fn link<T: WasiView + 'static>(
         &self,
         linker: &mut Linker<T>,
@@ -132,7 +123,6 @@ impl Reach {
         )
     }
 
-    /// Returns the addresses of `name`, a DNS name or an IP address.
     fn resolve(&self, name: &str) -> Result<Vec<IpAddress>, LookupError> {
         let resolved = match name.parse::<IpAddr>() {
             Ok(address) => vec![address],
@@ -143,33 +133,25 @@ impl Reach {
     }
 }
 
-/// Returns the TCP socket `socket` of the store whose data is `state`.
 fn get<'a, T: WasiView>(state: &'a mut T, socket: &Resource<Tcp>) -> wasmtime::Result<&'a mut Tcp> {
     Ok(state.ctx().table.get_mut(socket)?)
 }
 
-/// A TCP socket.
 struct Tcp {
     family: IpAddressFamily,
     phase: Phase,
 }
 
-/// Where a TCP socket is in its life.
 enum Phase {
-    /// Created, and not bound.
     Unbound,
-    /// Bound to an address, on which it listens once it listens.
     Bound(SocketAddr),
-    /// Listening on an address.
     Listening(SocketAddr),
-    /// Connected, with each direction until `receive` or `send` takes it.
     Connected {
         local: SocketAddr,
         peer: SocketAddr,
         received: Option<ReadHalf<DuplexStream>>,
         sent: Option<WriteHalf<DuplexStream>>,
     },
-    /// Closed by a failed connect.
     Closed,
 }
 
@@ -186,12 +168,10 @@ impl From<Connection> for Phase {
 }
 
 impl Tcp {
-    /// Returns whether `address` is of the socket's family.
     fn has(&self, address: SocketAddr) -> bool {
         address.is_ipv4() == (self.family == IpAddressFamily::Ipv4)
     }
 
-    /// Binds the socket to `address`.
     fn bind(&mut self, address: SocketAddr) -> Result<(), ErrorCode> {
         if !self.has(address) {
             return Err(ErrorCode::InvalidArgument);
@@ -203,7 +183,6 @@ impl Tcp {
         Ok(())
     }
 
-    /// Connects the socket to `address` over the network that `reach` reaches.
     fn connect(&mut self, reach: &Reach, address: SocketAddr) -> Result<(), ErrorCode> {
         if !self.has(address) || address.ip().is_unspecified() || address.port() == 0 {
             return Err(ErrorCode::InvalidArgument);
@@ -216,7 +195,6 @@ impl Tcp {
         Ok(())
     }
 
-    /// Listens on the address the socket is bound to, or on every address of its family.
     fn listen(&mut self, reach: &Reach) -> Result<Accepting, ErrorCode> {
         let address = match self.phase {
             Phase::Bound(address) => address,
@@ -233,7 +211,6 @@ impl Tcp {
     }
 }
 
-/// `send`: sends `data` on the connection of `socket`.
 fn send<T: WasiView + 'static>(
     mut store: StoreContextMut<'_, T>,
     (socket, mut data): (Resource<Tcp>, StreamReader<u8>),
@@ -253,7 +230,6 @@ fn send<T: WasiView + 'static>(
     Ok((ended(store, end)?,))
 }
 
-/// `receive`: returns the bytes that the connection of `socket` receives, and their end.
 fn receive<T: WasiView + 'static>(
     mut store: StoreContextMut<'_, T>,
     (socket,): (Resource<Tcp>,),
@@ -283,7 +259,6 @@ fn ended<T: 'static>(
     FutureReader::new(store, ended)
 }
 
-/// The stream of a listening socket's accepted connections, each a connected socket.
 struct Accepting {
     accepted: mpsc::UnboundedReceiver<Connection>,
     family: IpAddressFamily,
@@ -314,8 +289,6 @@ impl<T: WasiView + 'static> StreamProducer<T> for Accepting {
     }
 }
 
-/// The bytes a connection receives. A connection in memory only ends, so nothing is sent on
-/// `_failed`.
 struct Receiving {
     received: ReadHalf<DuplexStream>,
     _failed: oneshot::Sender<ErrorCode>,
@@ -348,10 +321,8 @@ impl<T> StreamProducer<T> for Receiving {
     }
 }
 
-/// The bytes a connection sends, whose sending side is shut down once they end.
 struct Sending {
     sent: WriteHalf<DuplexStream>,
-    /// Sends the error that stops the bytes.
     failed: Option<oneshot::Sender<ErrorCode>>,
 }
 
@@ -410,7 +381,6 @@ mod tests {
     use crate::Vendors;
     use crate::acme::{Directory, First};
 
-    /// A component's store, with nothing but its resources.
     struct Table(WasiCtx, ResourceTable);
 
     impl WasiView for Table {

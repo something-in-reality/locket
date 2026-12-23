@@ -32,12 +32,9 @@ use crate::image;
 use crate::tasks::Tasks;
 use crate::vendors::{Cloudflare, Failures, Github, Google, Vendor as _};
 
-/// The address that a name served by a stand-in resolves to if no other is configured. It is
-/// in TEST-NET-1 (RFC 5737) and is not a local address. The internet's services listen on it, as
-/// on every address no machine of the simulation has.
+/// The address that a name served by a stand-in resolves to if no other is configured.
 pub const SERVICES: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 
-/// The place of the internet's services on the network.
 pub(crate) const INTERNET: &str = "internet";
 
 /// The names the internet's services answer at [`SERVICES`], each on port 443.
@@ -59,22 +56,14 @@ const EPHEMERAL: u16 = 49_152;
 /// The stand-ins for the services a kernel connects to on the internet.
 #[derive(Debug)]
 pub struct Vendors {
-    /// DNS.
     pub dns: Mutex<Dns>,
-    /// The Cloudflare account.
     pub cloudflare: Mutex<Cloudflare>,
-    /// The Google Cloud projects.
     pub google: Mutex<Google>,
-    /// GitHub.
     pub github: Mutex<Github>,
-    /// The ACME directory.
     pub acme: Arc<Directory>,
 }
 
-/// The stand-in for DNS. A name resolves to the addresses configured for it; otherwise
-/// to [`SERVICES`] if a stand-in serves it; and otherwise to the addresses of its `A` and `AAAA`
-/// records in the zones of the Cloudflare account, as the locket's providers write them. It also
-/// records each connection the internet's services accepted.
+/// The stand-in for DNS.
 #[derive(Debug, Default)]
 pub struct Dns {
     /// The addresses of each name configured, which take the place of any other.
@@ -110,10 +99,6 @@ impl Vendors {
     /// Returns the addresses `name` resolves to on the internet: those configured for it
     /// ([`Dns::names`]); [`SERVICES`] for a name a stand-in serves; and otherwise the addresses of
     /// its records in the Cloudflare account's zones.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`io::ErrorKind::NotFound`] if `name` resolves to nothing.
     pub fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
         if let Some(addresses) = self.dns.lock().names.get(name) {
             return Ok(addresses.clone());
@@ -130,7 +115,6 @@ impl Vendors {
     }
 }
 
-/// The stand-in that serves a host.
 enum Vendor {
     Acme,
     Cloudflare,
@@ -140,7 +124,6 @@ enum Vendor {
 }
 
 impl Vendor {
-    /// Returns the stand-in that serves `host`, or `None` if no stand-in does.
     fn of(host: &str) -> Option<Vendor> {
         match host {
             ACME => Some(Vendor::Acme),
@@ -156,20 +139,15 @@ impl Vendor {
 /// A socket listening on one address, and the connections it accepts.
 #[derive(Debug)]
 pub struct Listener {
-    /// The address it listens on, with the port the network chose if it was asked for port 0.
     pub local: SocketAddr,
-    /// Each connection it accepts.
     pub accepted: mpsc::UnboundedReceiver<Connection>,
 }
 
 /// A connection, accepted or connected.
 #[derive(Debug)]
 pub struct Connection {
-    /// The address of this end.
     pub local: SocketAddr,
-    /// The address of the peer.
     pub peer: SocketAddr,
-    /// The bytes it receives and sends.
     pub io: DuplexStream,
 }
 
@@ -177,23 +155,19 @@ pub struct Connection {
 #[derive(Debug, Default)]
 pub struct Net {
     places: Mutex<BTreeMap<String, Place>>,
-    /// The number of ports places have connected or listened from.
     ephemeral: AtomicU16,
 }
 
-/// A machine on the network.
 #[derive(Debug, Default)]
 struct Place {
     addresses: BTreeSet<IpAddr>,
-    /// Each listener, by the address it listens on: an unspecified address listens on each of
-    /// the place's addresses of its family and on its family's loopback, as WASI's sockets do,
-    /// whose IPv6 sockets are IPv6 alone.
+    /// Each listener, by the address it listens on: an unspecified address listens on each of the
+    /// place's addresses of its family and on its family's loopback, as WASI's sockets do, whose
+    /// IPv6 sockets are IPv6 alone.
     listeners: BTreeMap<(IpAddr, u16), mpsc::UnboundedSender<Connection>>,
 }
 
 impl Place {
-    /// Returns the sender of the listener that a connection to `address` reaches, removing each
-    /// listener that is closed.
     fn listener(&mut self, address: SocketAddr) -> Option<mpsc::UnboundedSender<Connection>> {
         self.listeners.retain(|_, sender| !sender.is_closed());
         let ip = address.ip().to_canonical();
@@ -219,11 +193,6 @@ impl Net {
     }
 
     /// Listens on `address` at `place`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`io::ErrorKind::AddrNotAvailable`] for an address the place does not have, and
-    /// [`io::ErrorKind::AddrInUse`] for a port another listener of the place holds.
     pub fn listen(&self, place: &str, address: SocketAddr) -> io::Result<Listener> {
         let mut places = self.places.lock();
         let at = places.entry(place.to_owned()).or_default();
@@ -254,10 +223,6 @@ impl Net {
     }
 
     /// Connects from `place` to `address`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`io::ErrorKind::ConnectionRefused`] if nothing listens there.
     pub fn connect(&self, place: &str, address: SocketAddr) -> io::Result<Connection> {
         let mut places = self.places.lock();
         let ip = address.ip().to_canonical();
@@ -289,15 +254,13 @@ impl Net {
         Ok(connection(source, address, near))
     }
 
-    /// Returns the next port a place connects or listens from.
     fn port(&self) -> u16 {
         let next = self.ephemeral.fetch_add(1, Ordering::Relaxed);
         EPHEMERAL + next % (u16::MAX - EPHEMERAL)
     }
 }
 
-/// The network as one place sees it, over which the kernel of the place serves `wasi:sockets`. Its
-/// names resolve on the internet ([`Vendors::resolve`]).
+/// The network as one place sees it, over which the kernel of the place serves `wasi:sockets`.
 #[derive(Debug, Clone)]
 pub(crate) struct Reach {
     pub(crate) net: Arc<Net>,
@@ -305,8 +268,6 @@ pub(crate) struct Reach {
     pub(crate) vendors: Arc<Vendors>,
 }
 
-/// The internet's services: each stand-in, at [`SERVICES`] on port 443. An instance created by
-/// the Google stand-in joins its host, as the machine would when it boots.
 #[derive(Clone)]
 pub(crate) struct Internet {
     pub(crate) vendors: Arc<Vendors>,
@@ -315,12 +276,6 @@ pub(crate) struct Internet {
 }
 
 impl Internet {
-    /// Serves the stand-ins on port 443 of the internet's addresses, in `tasks`, each connection
-    /// in a task of the simulation.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the port is taken.
     pub(crate) fn serve(self, tasks: &Tasks) {
         self.net.place(INTERNET, BTreeSet::from([SERVICES]));
         let unspecified = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
@@ -341,8 +296,6 @@ impl Internet {
         });
     }
 
-    /// Serves one connection: TLS, then HTTP/1.1 requests, each answered by the stand-in for its
-    /// host.
     async fn connection(self, connection: Connection, tls: Arc<ServerConfig>) {
         let Ok(stream) = TlsAcceptor::from(tls).accept(connection.io).await else {
             return;
@@ -360,8 +313,6 @@ impl Internet {
         drop(served);
     }
 
-    /// Returns the response of the stand-in for the host of `request`, or `404 Not Found` if
-    /// there is none.
     async fn respond(
         &self,
         request: http::Request<hyper::body::Incoming>,
@@ -383,8 +334,6 @@ impl Internet {
         answered.map(Full::new)
     }
 
-    /// Returns the response of the stand-in for the host of `request`, or `None` if there is
-    /// none.
     fn answer(&self, request: &http::Request<Bytes>) -> Option<http::Response<Bytes>> {
         let vendors = &self.vendors;
         let hosts = self.hosts.upgrade()?;
@@ -426,9 +375,7 @@ impl Internet {
     }
 }
 
-/// Returns `answer`, a vendor's answer to `request`, as the client receives it: `502 Bad Gateway`
-/// where the vendor's `failures` lose the answer to a request it acted on, one that is not a read
-/// and that it answered with success.
+/// Returns `answer`, a vendor's answer to `request`, as the client receives it.
 fn delivered(
     answer: http::Response<Bytes>,
     request: &http::Request<Bytes>,
@@ -447,7 +394,6 @@ fn delivered(
 mod tests {
     use super::*;
 
-    /// Returns the network with the places `a`, at 198.18.0.1, and `b`, at 198.18.0.2.
     fn net() -> Net {
         let net = Net::default();
         let at = |address: [u8; 4]| BTreeSet::from([IpAddr::from(address)]);
@@ -457,7 +403,6 @@ mod tests {
         net
     }
 
-    /// Returns `text` as a socket address.
     fn address(text: &str) -> SocketAddr {
         text.parse().expect("a socket address")
     }

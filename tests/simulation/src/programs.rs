@@ -23,19 +23,14 @@ use crate::hosts::Hosts;
 use crate::logins::Login;
 use crate::serve;
 
-/// The output of a program and its exit status.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Output {
-    /// The program's standard output.
     pub(crate) stdout: Vec<u8>,
-    /// The program's standard error.
     pub(crate) stderr: Vec<u8>,
-    /// The program's exit status.
     pub(crate) status: u8,
 }
 
 impl Output {
-    /// Returns an output of `stdout` with status 0.
     pub(crate) fn ok(stdout: impl Into<Vec<u8>>) -> Output {
         Output {
             stdout: stdout.into(),
@@ -43,7 +38,6 @@ impl Output {
         }
     }
 
-    /// Returns an output of `stderr` with `status`.
     pub(crate) fn failed(stderr: &str, status: u8) -> Output {
         Output {
             stderr: stderr.into(),
@@ -53,9 +47,8 @@ impl Output {
     }
 }
 
-/// The programs of `machine`, which is either a host or the machine the command runs on; the
-/// latter is the Mac of that name if the locket declares one. The files of the machine's store
-/// are under `root`.
+/// The programs of `machine`, which is either a host or the machine the command runs on; the latter
+/// is the Mac of that name if the locket declares one.
 pub struct Programs {
     pub(crate) machine: Name,
     pub(crate) root: PathBuf,
@@ -149,12 +142,6 @@ impl Proc for Programs {
     }
 }
 
-/// Runs `program` with `words` on `machine`, whose store's files are under `root`, with `stdin` as its
-/// input. An invocation that is not modelled fails at once and names its arguments.
-///
-/// # Errors
-///
-/// Returns the error of a file of the simulation that is not read or written.
 async fn run(
     hosts: &Hosts,
     (machine, root): (&Name, &Path),

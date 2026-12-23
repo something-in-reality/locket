@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use wasmtime_wasi::HostWallClock;
 
-/// A clock driven by tokio's time, which the runtime of a simulation pauses. Every kernel of a
-/// simulation reads the same clock, a host's wall clock perhaps skewed ([`Paused::skewed`]).
+/// A clock driven by tokio's time, which the runtime of a simulation pauses.
 #[derive(Debug, Clone, Copy)]
 pub struct Paused {
     epoch: Duration,
@@ -23,8 +22,8 @@ impl Paused {
         }
     }
 
-    /// Returns this clock with its wall clock `offset` milliseconds ahead, or behind if `offset`
-    /// is negative.
+    /// Returns this clock with its wall clock `offset` milliseconds ahead, or behind if `offset` is
+    /// negative.
     #[must_use]
     pub fn skewed(self, offset: i64) -> Paused {
         let by = Duration::from_millis(offset.unsigned_abs());

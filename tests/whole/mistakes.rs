@@ -6,12 +6,10 @@ use serde_json::{Value, json};
 
 use crate::nix::workspace;
 
-/// Something wrong in the files.
 #[derive(Clone, Copy)]
 pub(crate) struct Mistake {
     /// What the command says of it. It refuses the files, unless this is a warning.
     pub(crate) says: &'static str,
-    /// Makes it in what nix prints.
     pub(crate) nix: fn(&mut Value),
     /// Makes it in a file of the source of `notes`: what is replaced there, and by what.
     source: Option<[&'static str; 3]>,
@@ -39,7 +37,6 @@ impl Mistake {
     }
 }
 
-/// Returns a mistake in what nix evaluates.
 fn nix(says: &'static str, nix: fn(&mut Value)) -> Mistake {
     Mistake {
         says,
@@ -50,7 +47,6 @@ fn nix(says: &'static str, nix: fn(&mut Value)) -> Mistake {
     }
 }
 
-/// Returns a mistake in `file` of an app's source, where `to` stands in place of `from`.
 fn source(says: &'static str, file: &'static str, from: &'static str, to: &'static str) -> Mistake {
     Mistake {
         source: Some([file, from, to]),
@@ -58,17 +54,14 @@ fn source(says: &'static str, file: &'static str, from: &'static str, to: &'stat
     }
 }
 
-/// Returns a forward of TLS that ends at the proxy, to a port of a host.
 fn forward() -> Value {
     json!({ "port": 8080, "tls": "terminate", "proxy": false })
 }
 
-/// Returns an app on `vm` with no hostname.
 fn app() -> Value {
     json!({ "host": "vm", "hostnames": [] })
 }
 
-/// Returns each mistake.
 pub(crate) fn mistakes() -> Vec<Mistake> {
     const FILE: &str = "component.toml";
     const WORLD: &str = "world.wit";

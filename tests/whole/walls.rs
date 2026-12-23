@@ -47,7 +47,6 @@ fn with(name: &str) -> Files {
     files
 }
 
-/// Returns `text` as an address.
 fn ip(text: &str) -> IpAddr {
     text.parse().expect("an address")
 }

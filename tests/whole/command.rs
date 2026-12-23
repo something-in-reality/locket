@@ -30,7 +30,6 @@ const SOCKET: usize = 64 << 10;
 /// The machines that a person types the command at.
 #[derive(Clone)]
 pub(crate) struct Command {
-    /// The simulation's hosts.
     pub(crate) hosts: Arc<Hosts>,
     /// The locket's key file, which the laptop alone has.
     pub(crate) key: PathBuf,
@@ -39,14 +38,12 @@ pub(crate) struct Command {
     /// The releases of locket that the files lock, one after another, each a directory in this one
     /// by its number.
     pub(crate) releases: PathBuf,
-    /// What nix evaluates the files to.
     pub(crate) evaluated: Evaluated,
 }
 
 /// How a command ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Ran {
-    /// Its exit code.
     pub(crate) code: u8,
     /// What it wrote to standard output, without styles.
     pub(crate) out: String,
@@ -55,7 +52,6 @@ pub(crate) struct Ran {
 }
 
 impl Command {
-    /// Deploys the files from `host`.
     pub(crate) async fn deploy(&self, host: &str) -> Ran {
         self.run(USER, host, &["deploy", "--yes"], "").await
     }
@@ -85,18 +81,15 @@ impl Command {
             .await
     }
 
-    /// Prints what a deploy from `host` would change.
     pub(crate) async fn diff(&self, host: &str) -> Ran {
         self.run(USER, host, &["diff"], "").await
     }
 
-    /// Runs `program` on `to` as `user`, who sits at `from`.
     pub(crate) async fn login(&self, user: &str, from: &str, to: &str, program: &str) -> Ran {
         let words = ["run", to].into_iter().chain(program.split(' '));
         self.run(user, from, &words.collect::<Vec<_>>(), "").await
     }
 
-    /// Returns everything that `locket log` prints at `host`.
     pub(crate) async fn log(&self, host: &str) -> Ran {
         self.run(USER, host, &["log"], "").await
     }
@@ -135,7 +128,6 @@ impl Command {
         Ok(answer.await?.value)
     }
 
-    /// Prints the secret `name` that `host` derives, at the laptop.
     pub(crate) async fn derived(&self, host: &str, name: &str) -> Ran {
         self.run(USER, LAPTOP, &["key", "secret", host, name], "")
             .await
@@ -309,12 +301,10 @@ impl cli::Terminal for Terminal {
     }
 }
 
-/// What a command writes, kept.
 #[derive(Clone, Default)]
 struct Written(Arc<Mutex<Vec<u8>>>);
 
 impl Written {
-    /// Returns the text so far, without styles.
     fn text(&self) -> String {
         let written = self.0.lock().expect("no writer panics");
         let text = String::from_utf8_lossy(&written);

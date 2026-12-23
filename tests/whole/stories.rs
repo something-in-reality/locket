@@ -13,10 +13,8 @@ use crate::guarantees::{Broken, once_mended};
 use crate::life::{LONG, Life};
 use crate::ports;
 
-/// A story, and what it tells.
 pub(crate) type Story = (&'static str, for<'a> fn(&'a Life) -> Told<'a>);
 
-/// What becomes of a story.
 type Told<'a> = LocalBoxFuture<'a, Result<(), Broken>>;
 
 /// The stories of each half of a day. Those of the second need what the first deploys.

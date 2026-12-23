@@ -18,7 +18,6 @@ use crate::stories::{STORIES, Story};
 /// The app that comes and goes.
 const DIARY: &str = "diary";
 
-/// A step.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
     /// Something happens while nothing else is wrong.
@@ -29,39 +28,28 @@ pub(crate) enum Step {
     Deploy(&'static str, u64),
     /// The owner deploys from the laptop, and interrupts it after so many milliseconds.
     Interrupt(u64),
-    /// A user runs a program on the second host from the first.
     Login(&'static str, &'static str, &'static str),
-    /// Somebody writes so many notes to an app.
     Write(&'static str, u8),
-    /// So many minutes pass.
     Wait(u64),
-    /// A host is turned off.
     Stop(&'static str),
-    /// A host that is off is turned on.
     Start(&'static str),
     /// `locketd` restarts on a host, and its machine does not.
     Restart(&'static str),
     /// The power of a host fails, while so many more writes reach its disk, of the last of which so
     /// much is torn. It comes back after so many minutes.
     PowerCut(&'static str, usize, u8, u64),
-    /// A host loses its disk.
     Lose(&'static str),
-    /// The database is backed up.
     BackUp,
     /// The database's host loses its disk, and the backup is restored.
     Restore,
-    /// The network is cut between two hosts.
     Split(&'static str, &'static str),
-    /// The network heals between two hosts.
     Heal(&'static str, &'static str),
     /// The network loses so many in a hundred messages, and delays each for up to so many
     /// milliseconds.
     Weather(u8, u64),
     /// The next configuration of a host does not build.
     BreakBuild(&'static str),
-    /// Activations fail on a host, or work again.
     Activations(&'static str, bool),
-    /// The vendors fail now and then, or work again.
     Vendors(bool),
     /// Somebody hands a host the oldest declaration again.
     Replay(&'static str),
@@ -69,12 +57,9 @@ pub(crate) enum Step {
     Forge(&'static str),
 }
 
-/// An edit of the files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
-    /// A host's configuration changes.
     Host(&'static str),
-    /// An app has a new revision.
     App(&'static str),
     /// The app `diary` is added to a host, moved to it, or removed.
     Diary(Option<&'static str>),
@@ -86,9 +71,7 @@ pub(crate) enum Edit {
     Mail(Option<&'static str>),
     /// `cloud` has a bucket for its backups from now on.
     Backups,
-    /// the other user's secret has a new value.
     Secret(u8),
-    /// The other user is a user of a host, or is not.
     OtherUser(&'static str, bool),
     /// The files are again what they were so many deploys ago.
     Undo(usize),
@@ -191,7 +174,6 @@ pub(crate) fn drawn(seed: u64) -> [Vec<Step>; 2] {
     [half(0), half(1)]
 }
 
-/// Returns a step of each of `kinds`, in an order drawn from `random`.
 fn dealt(random: &mut StdRng, kinds: &[Kind]) -> Vec<Step> {
     let mut steps: Vec<Step> = kinds.iter().map(|kind| kind(random)).collect();
     steps.shuffle(random);
@@ -230,12 +212,10 @@ pub(crate) fn short(seed: u64) -> Vec<Step> {
     ]
 }
 
-/// Returns one of `from`.
 fn any<'a, T>(random: &mut StdRng, from: &'a [T]) -> &'a T {
     from.choose(random).expect("something to choose from")
 }
 
-/// Returns one of the hosts.
 fn host(random: &mut StdRng) -> &'static str {
     any(random, &HOSTS)
 }
@@ -246,13 +226,11 @@ fn pair(random: &mut StdRng) -> (&'static str, &'static str) {
     *any(random, &pairs)
 }
 
-/// Draws a power cut of the host `of`.
 fn power(random: &mut StdRng, of: &'static str) -> Step {
     let (writes, torn) = (random.random_range(0..6), random.random());
     Step::PowerCut(of, writes, torn, random.random_range(0..40))
 }
 
-/// A kind of step, whose particulars are drawn.
 type Kind = fn(&mut StdRng) -> Step;
 
 /// What goes wrong in a day, and comes right again.
@@ -327,11 +305,6 @@ const USES: [Kind; 6] = [
 ];
 
 impl Step {
-    /// Takes the step.
-    ///
-    /// # Errors
-    ///
-    /// Returns the guarantee that a story finds broken.
     pub(crate) async fn take(&self, life: &Life) -> Result<(), Broken> {
         let world = &life.world;
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
@@ -432,7 +405,6 @@ impl Step {
 }
 
 impl Edit {
-    /// Makes the edit in `files`, where `earlier` are those of each deploy so far.
     fn make(&self, files: &mut Files, earlier: &[Files]) {
         match self {
             Edit::Host(host) => {

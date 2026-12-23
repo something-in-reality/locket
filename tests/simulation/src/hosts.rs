@@ -46,18 +46,14 @@ const IMAGE: [&str; 6] = [
     "var/log/locket",
 ];
 
-/// The file on a host that contains the id of the current boot.
 const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
 
-/// The network that addresses machines installed by a person: 198.18.0.0/15, reserved by
-/// RFC 2544.
+/// The network that addresses machines installed by a person: 198.18.0.0/15, reserved by RFC 2544.
 const INSTALLED: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
 
-/// The network on which the kernels of a simulation reach each other: in memory
-/// ([`net::Network`]), or one that a caller provides.
+/// The network on which the kernels of a simulation reach each other: in memory ([`net::Network`]),
+/// or one that a caller provides.
 pub trait Endpoints: Send + Sync {
-    /// Binds the endpoint of a kernel with the key `key`, on a machine whose IP addresses are
-    /// `addresses`.
     fn bind(
         &self,
         key: SecretKey,
@@ -78,14 +74,10 @@ impl Endpoints for net::Network {
 /// What the kernel of a host has been seen to do with its declarations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied {
-    /// It applied a declaration.
     Declaration {
-        /// The declaration's serial.
         serial: u64,
-        /// The host that the declaration puts the database on.
         database: Name,
     },
-    /// Its host lost its disk, and it started again with no declaration.
     Lost,
 }
 
@@ -93,17 +85,13 @@ pub enum Applied {
 /// of it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
-    /// The host.
     pub host: Name,
-    /// The component.
     pub component: Name,
-    /// The line, without its end.
     pub line: String,
 }
 
 /// The hosts of a simulation, and the services each one connects to.
 pub struct Hosts {
-    /// The simulation's directory. Each host's directory is `hosts/<host>` under it.
     directory: PathBuf,
     root: Seed<Root>,
     locket: Name,
@@ -115,13 +103,10 @@ pub struct Hosts {
     nix: Nix,
     internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
-    /// Each Mac's hypervisor.
     hypervisors: Mutex<BTreeMap<Name, Arc<Hypervisor>>>,
-    /// Each running host's kernel.
     running: Mutex<BTreeMap<Name, Kernel>>,
     /// What each host's kernel has been seen to apply, in order.
     applied: Mutex<BTreeMap<Name, Vec<Applied>>>,
-    /// Every line the hosts' kernels have output, in order.
     lines: Arc<Mutex<Vec<Line>>>,
     tasks: Tasks,
     me: Weak<Hosts>,
@@ -137,29 +122,19 @@ impl std::fmt::Debug for Hosts {
 
 /// The parts that a simulation's hosts are created from.
 pub struct Parts {
-    /// The simulation's directory, an absolute path without symbolic links, as nix resolves the
-    /// path of a flake.
     pub directory: PathBuf,
-    /// The locket's root key.
     pub root: Seed<Root>,
-    /// The locket's name.
     pub locket: Name,
-    /// The network between the kernels.
     pub endpoints: Arc<dyn Endpoints>,
     /// The release of locket in the machines' images, and in each system that is not given another
     /// ([`Nix::bring`]), laid out by [`release`](crate::release()).
     pub release: PathBuf,
-    /// The seed of every random value.
     pub seed: u64,
-    /// The clock, which the internet reads.
     pub clock: Paused,
     /// The most that a host's wall clock is ahead of `clock`, or behind it.
     pub skew: Duration,
-    /// The nix that every host and the command run.
     pub nix: Nix,
-    /// The vendors and the ACME directory.
     pub vendors: Arc<Vendors>,
-    /// The network that serves `wasi:sockets`.
     pub net: Arc<Net>,
 }
 
@@ -175,13 +150,9 @@ impl std::fmt::Debug for Parts {
 }
 
 impl Hosts {
-    /// Returns how far the wall clock of `host` is ahead of the simulation's, in milliseconds,
-    /// or behind it where negative: drawn from the seed and the host's name, within
-    /// [`Parts::skew`], and zero if that is zero.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the skew is longer than 292 million years.
+    /// Returns how far the wall clock of `host` is ahead of the simulation's, in milliseconds, or
+    /// behind it where negative: drawn from the seed and the host's name, within [`Parts::skew`],
+    /// and zero if that is zero.
     #[must_use]
     pub fn skew(&self, host: &Name) -> i64 {
         if self.skew.is_zero() {
@@ -197,10 +168,6 @@ impl Hosts {
 
     /// Creates the hosts described by `parts`, none of them running, and serves the internet's
     /// services.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside a tokio runtime, or if the internet of `parts` is served already.
     #[must_use]
     pub fn new(parts: Parts) -> Arc<Hosts> {
         let hosts = Arc::new_cyclic(|me: &Weak<Hosts>| Hosts {
@@ -284,7 +251,6 @@ impl Hosts {
         }
     }
 
-    /// Returns the operating system of `host`: macOS on a Mac of the locket, otherwise NixOS.
     pub(crate) fn system(&self, host: &Name) -> System {
         match self.nix.locket().hosts.get(host).map(|host| host.platform) {
             Some(Platform::Aarch64Darwin) => System::Darwin,
@@ -292,8 +258,7 @@ impl Hosts {
         }
     }
 
-    /// Returns the machine of `host`. The machine is created on first use, running the system of
-    /// its image.
+    /// Returns the machine of `host`.
     #[must_use]
     pub fn machine(&self, host: &Name) -> Machine {
         let mut machines = self.machines.lock();
@@ -340,8 +305,6 @@ impl Hosts {
         self.applied.lock().clone()
     }
 
-    /// Records that the kernel of `host` applies `declaration`, if it applies one and it is not
-    /// the one it was last seen to apply.
     fn seen(&self, host: &Name, declaration: Option<&Declaration>) {
         let Some(declaration) = declaration else {
             return;
@@ -382,10 +345,6 @@ impl Hosts {
 
     /// Binds the endpoint of a kernel with the key `key`, on a machine whose addresses are
     /// `addresses`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Endpoint`] if the network does not bind it.
     pub async fn endpoint(
         &self,
         key: SecretKey,
@@ -396,8 +355,7 @@ impl Hosts {
     }
 
     /// Returns the programs of `machine`, which is either a host or the machine the command runs
-    /// on; the latter is the Mac of that name if the locket declares one. The files of the
-    /// machine's store are under `root`.
+    /// on; the latter is the Mac of that name if the locket declares one.
     #[must_use]
     pub fn programs(&self, machine: &Name, root: &Path) -> Programs {
         Programs {
@@ -407,10 +365,7 @@ impl Hosts {
         }
     }
 
-    /// Returns the IP addresses of the machine of `host`. For a machine created by a vendor's
-    /// stand-in, this is the address the stand-in lists for it. For a machine installed by a
-    /// person, it is the address in 198.18.0.0/15 whose low 17 bits are taken from the first bytes of
-    /// the endpoint id derived from the host's credential.
+    /// Returns the IP addresses of the machine of `host`.
     #[must_use]
     pub fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
@@ -424,8 +379,6 @@ impl Hosts {
         BTreeSet::from([address])
     }
 
-    /// Returns what defines `wasi:sockets` for the components of the kernel of the place `place`:
-    /// the network as that place reaches it.
     fn network(
         &self,
         place: &str,
@@ -439,11 +392,6 @@ impl Hosts {
     }
 
     /// Connects the client on the internet at `place` ([`Net::place`]) to `address`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if nothing listens there, or the network of the cloud's machine at the address
-    /// does not admit its port.
     pub fn connect(&self, place: &str, address: SocketAddr) -> io::Result<Connection> {
         if !self.vendors().google.lock().reaches(address) {
             return Err(io::ErrorKind::TimedOut.into());
@@ -455,11 +403,6 @@ impl Hosts {
     /// returns the response: resolves the name in the request's URI, connects to the first of its
     /// addresses at which something listens, and trusts the ACME directory's CA at the current
     /// time.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the name does not resolve, nothing listens at its addresses, the
-    /// certificate is not one the CA issued for the name, or the connection fails.
     pub async fn fetch(
         &self,
         place: &str,
@@ -480,28 +423,17 @@ impl Hosts {
         client::exchange(stream, request.map(Full::new)).await
     }
 
-    /// Returns the credential of `host`, derived from the root key, with the locket's relay, as
-    /// a person writes it when installing the machine.
     fn credential(&self, host: &Name) -> Credential<identity::Host> {
         self.nix.locket().credential(&self.root, host)
     }
 
-    /// Returns the path below a host's root of its credential, on its ESP.
     fn on_disk() -> &'static Path {
         let path = Path::new(Credential::<identity::Host>::PATH);
         path.strip_prefix("/")
             .expect("the credential's path is absolute")
     }
 
-    /// Starts the kernel of `host` from its directories, as at boot. The kernel runs the
-    /// declaration it has stored, with the credential on the host's disk, or for a machine a
-    /// person installs, the credential they write.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Running`] if the host is already running, [`Error::Credential`] if the
-    /// credential on its disk is not a host's, [`Error::Files`] if its files are not written, and
-    /// [`Error::Endpoint`] and [`Error::Kernel`] if its kernel does not start.
+    /// Starts the kernel of `host` from its directories, as at boot.
     pub async fn start(&self, host: &Name) -> Result<()> {
         if self.kernel(host).is_some() {
             return Err(Error::Running(host.clone()));
@@ -560,8 +492,7 @@ impl Hosts {
         Ok(())
     }
 
-    /// Stops the kernel of `host`, as if its machine were powered off. Returns whether it was
-    /// running.
+    /// Stops the kernel of `host`, as if its machine were powered off.
     pub async fn stop(&self, host: &Name) -> bool {
         let kernel = self.running.lock().remove(host);
         match kernel {
@@ -575,10 +506,6 @@ impl Hosts {
     }
 
     /// Stops and starts the kernel of `host`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Hosts::start`].
     pub async fn reboot(&self, host: &Name) -> Result<()> {
         self.stop(host).await;
         self.start(host).await
@@ -598,23 +525,14 @@ impl Hosts {
         }
     }
 
-    /// Stops `host`, empties its directories, recreates its machine, and starts it. The host then
-    /// behaves as a new machine waiting for a declaration.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Files`] if its files are not removed, and the errors of [`Hosts::start`].
+    /// Stops `host`, empties its directories, recreates its machine, and starts it.
     pub async fn lose(&self, host: &Name) -> Result<()> {
         self.deleted(host).await?;
         self.start(host).await
     }
 
-    /// Stops `host`, and empties its directories, its bodies and its machine, as when its machine is
-    /// deleted, and does the same to each guest that it runs.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Files`] if its files are not removed.
+    /// Stops `host`, and empties its directories, its bodies and its machine, as when its machine
+    /// is deleted, and does the same to each guest that it runs.
     pub(crate) async fn deleted(&self, host: &Name) -> Result<()> {
         let guests = self.hypervisor(host).guests().into_keys();
         for guest in guests.filter_map(|guest| guest.parse().ok()) {
@@ -635,8 +553,6 @@ impl Hosts {
         Ok(())
     }
 
-    /// Restarts the kernel of `host` in a task of the simulation, if it runs, as the activation of
-    /// a system with another `locketd` does.
     pub(crate) fn restarted(&self, host: &Name) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
@@ -649,8 +565,6 @@ impl Hosts {
         }
     }
 
-    /// Starts `host` in a task of the simulation, as a machine starts once it is created with
-    /// `credential` on its ESP: by its vendor, or by its Mac's hypervisor.
     pub(crate) fn joined(&self, host: &Name, credential: Vec<u8>) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
@@ -659,8 +573,8 @@ impl Hosts {
         }
     }
 
-    /// Starts `host`, a machine created with `credential` on its ESP, if the files declare it and it
-    /// is not running. It boots with that credential.
+    /// Starts `host`, a machine created with `credential` on its ESP, if the files declare it and
+    /// it is not running.
     async fn join(&self, host: &Name, credential: Vec<u8>) -> Result<()> {
         if self.nix.configured(host).is_none() || self.kernel(host).is_some() {
             return Ok(());
