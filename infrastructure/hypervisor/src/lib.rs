@@ -143,7 +143,14 @@ impl Controller for Hypervisor {
                 })
                 .await
             }
-            Step::Start(name) => Ok(output(HYPERVISOR, &["start", name]).await.map(drop)?),
+            Step::Start(name) => {
+                let started = output(HYPERVISOR, &["start", name]).await.map(drop);
+                // Nothing starts it again: a guest that is off is as it was declared.
+                started.map_err(|error| {
+                    let why = Report::new(&error);
+                    Error::Reject(format!("created, but does not start: {why}"))
+                })
+            }
             Step::Delete(name) => {
                 output(HYPERVISOR, &["stop", name]).await.map_err(retried)?;
                 // The disk goes first, so that what is left of a directory is never a guest.

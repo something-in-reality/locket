@@ -239,8 +239,13 @@ fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
         Stage::Settled => {
             // A newer deploy took a change back that leaves the thing as it was.
             let before = before.filter(|before| before.found != thing.found)?;
-            let change = before.stage.change()?;
-            Some(over(verbs(&thing.key, change).1, subject))
+            match &before.stage {
+                Stage::Making(change) | Stage::Failing(change, _) => {
+                    Some(over(verbs(&thing.key, change).1, subject))
+                }
+                // Its refusal has said what became of it.
+                Stage::Refused(..) | Stage::Settled => None,
+            }
         }
         Stage::Failing(_, reason) => {
             Some(Line::warning(format!("{subject}: {reason}; trying again")).into())
@@ -360,6 +365,18 @@ mod tests {
         let plain = |line: String| anstream::adapter::strip_str(&line).to_string();
         let told = told.map(|told| (plain(told.line.to_string()), told.over));
         told.collect()
+    }
+
+    #[test]
+    fn a_change_that_is_refused_halfway_is_not_told_as_made() {
+        let refused = Stage::Refused(Change::default(), "created, but does not start".to_owned());
+        let stages = [(None, refused), (Some("off"), Stage::Settled)];
+        let subject = "cloudflare example.org: record www.example.org A";
+        let expected = [(
+            format!("error: {subject}: created, but does not start"),
+            false,
+        )];
+        assert_eq!(told(stages.map(Some)), expected);
     }
 
     #[test]
