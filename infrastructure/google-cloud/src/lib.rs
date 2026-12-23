@@ -7,11 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use bindings::exports::locket::controller::look;
-use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Permit, Things};
 use locket::schema::declaration::Declaration;
-use locket::schema::{Name, Report, Result};
+use locket::schema::{Name, Result};
 use locket::{Declared, setting};
 use serde::Serialize;
 
@@ -28,21 +26,7 @@ mod machine;
 mod settings;
 mod wire;
 
-struct Component;
-
-impl run::Guest for Component {
-    async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = controller::run(GoogleCloud).await;
-        eprintln!("google-cloud stopped: {}", Report::new(&error));
-        Err(())
-    }
-}
-
-impl look::Guest for Component {
-    async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
-        controller::look(GoogleCloud, declaration).await
-    }
-}
+controller::export!(GoogleCloud);
 
 struct GoogleCloud;
 
@@ -174,35 +158,4 @@ fn locket() -> Result<Locket> {
         name: setting(locket::schema::setting::LOCKET)?,
         id: setting(locket::schema::setting::LOCKET_ID)?,
     })
-}
-
-mod bindings {
-    #![expect(
-        unsafe_code,
-        reason = "wit-bindgen generates the canonical ABI's unsafe glue"
-    )]
-
-    use super::Component;
-
-    wit_bindgen::generate!({
-        path: ["../../core/locket/wit", "world.wit"],
-        world: "locket:google-cloud-component/google-cloud",
-        with: {
-            "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:database/types@3.0.0": ::locket::database::types,
-            "locket:database/read@3.0.0": ::locket::database::read,
-            "locket:database/write@3.0.0": ::locket::database::write,
-            "locket:key/open@3.0.0": ::locket::key::open,
-            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
-            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:http/types@0.3.2": ::wasip3::http::types,
-            "wasi:http/client@0.3.2": ::wasip3::http::client,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
-            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-        },
-    });
-
-    export!(Component with_types_in self);
 }

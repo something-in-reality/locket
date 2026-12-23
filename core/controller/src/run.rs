@@ -39,7 +39,11 @@ pub(crate) const SILENT: &str =
 /// Makes what the newest declaration says exists, with `controller`, for as long as the component
 /// runs: the whole of its `wasi:cli/run`. A newer declaration ends what an older one began.
 pub async fn run<M: Controller>(controller: M) -> locket::Result<Infallible> {
-    follow(&controller, &Locket, declarations(), setting(HOST)?).await
+    let making = pin!(follow(&controller, &Locket, declarations(), setting(HOST)?));
+    match select(making, pin!(controller.beside())).await {
+        Either::Left((stopped, _)) => stopped,
+        Either::Right((never, _)) => match never {},
+    }
 }
 
 /// Returns what `controller`, one of its own, would do with the declaration whose encoding is

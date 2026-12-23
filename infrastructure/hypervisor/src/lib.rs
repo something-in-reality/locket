@@ -17,8 +17,6 @@ use locket::{Command, Declared, Process, key, setting};
 use provider::disk;
 use wasip3::filesystem::types::{Descriptor, ErrorCode, PathFlags};
 
-use crate::bindings::exports::locket::controller::look;
-use crate::bindings::exports::wasi::cli::run;
 use crate::guest::{Guest, List, State, Step, Wanted};
 
 mod guest;
@@ -31,19 +29,7 @@ const CONFIG: &str = "config.toml";
 
 struct Hypervisor;
 
-impl run::Guest for Hypervisor {
-    async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = controller::run(Hypervisor).await;
-        eprintln!("hypervisor stopped: {}", Report::new(&error));
-        Err(())
-    }
-}
-
-impl look::Guest for Hypervisor {
-    async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
-        controller::look(Hypervisor, declaration).await
-    }
-}
+controller::export!(Hypervisor);
 
 impl Controller for Hypervisor {
     const NAME: Name = Name::from_static(HYPERVISOR);
@@ -216,36 +202,4 @@ fn failed(operation: &'static str, path: &str) -> impl Fn(ErrorCode) -> Error {
 /// Returns `error` as one that may pass.
 fn retried(error: locket::Error) -> Error {
     Error::Retry(Report::new(&error).to_string())
-}
-
-mod bindings {
-    #![expect(
-        unsafe_code,
-        reason = "wit-bindgen generates the canonical ABI's unsafe glue"
-    )]
-
-    use super::Hypervisor;
-
-    wit_bindgen::generate!({
-        path: ["../../core/locket/wit", "world.wit"],
-        world: "locket:hypervisor-component/hypervisor",
-        with: {
-            "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:database/types@3.0.0": ::locket::database::types,
-            "locket:database/read@3.0.0": ::locket::database::read,
-            "locket:database/write@3.0.0": ::locket::database::write,
-            "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:programs/unsafe@3.0.0": ::locket::programs,
-            "locket:key/open@3.0.0": ::locket::key::open,
-            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
-            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
-            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:http/types@0.3.2": ::wasip3::http::types,
-            "wasi:http/client@0.3.2": ::wasip3::http::client,
-        },
-    });
-
-    export!(Hypervisor with_types_in self);
 }

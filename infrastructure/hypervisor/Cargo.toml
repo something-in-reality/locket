@@ -22,4 +22,3 @@ bytesize = { workspace = true, features = ["serde"] }
 # A guest's `config.toml`, whose other keys stay as its user wrote them.
 toml_edit.workspace = true
 wasip3.workspace = true
-wit-bindgen.workspace = true

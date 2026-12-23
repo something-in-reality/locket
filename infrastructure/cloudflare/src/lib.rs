@@ -12,8 +12,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use bindings::exports::locket::controller::look;
-use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Found, Permit, Things, Whose, changed};
 use http::Method;
 use locket::schema::database::Position;
@@ -21,7 +19,7 @@ use locket::schema::declaration::Declaration;
 use locket::schema::dns::{Kind, Record};
 use locket::schema::proxy::Table;
 use locket::schema::setting::LOCKET_ID;
-use locket::schema::{Error, Name, Report, Result};
+use locket::schema::{Error, Name, Result};
 use locket::{Declared, setting};
 use provider::http::Write;
 use serde::{Deserialize, Serialize};
@@ -33,21 +31,7 @@ use crate::proxy::Proxy;
 
 const BOTS: &str = "bot-management";
 
-struct Component;
-
-impl run::Guest for Component {
-    async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = controller::run(Cloudflare::default()).await;
-        eprintln!("{}", Report::new(&error));
-        Err(())
-    }
-}
-
-impl look::Guest for Component {
-    async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
-        controller::look(Cloudflare::default(), declaration).await
-    }
-}
+controller::export!(Cloudflare::default());
 
 #[derive(Debug, Default)]
 struct Cloudflare {
@@ -313,35 +297,6 @@ fn zones(
         set.values.insert(dns::value(kind, &value)?);
     }
     Ok(zones)
-}
-
-mod bindings {
-    #![expect(
-        unsafe_code,
-        reason = "wit-bindgen generates the canonical ABI's unsafe glue"
-    )]
-
-    use super::Component;
-
-    wit_bindgen::generate!({
-        path: ["../../core/locket/wit", "world.wit"],
-        world: "locket:cloudflare-component/cloudflare",
-        with: {
-            "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:database/types@3.0.0": ::locket::database::types,
-            "locket:database/read@3.0.0": ::locket::database::read,
-            "locket:database/write@3.0.0": ::locket::database::write,
-            "locket:key/open@3.0.0": ::locket::key::open,
-            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
-            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:http/types@0.3.2": ::wasip3::http::types,
-            "wasi:http/client@0.3.2": ::wasip3::http::client,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-        },
-    });
-
-    export!(Component with_types_in self);
 }
 
 #[cfg(test)]

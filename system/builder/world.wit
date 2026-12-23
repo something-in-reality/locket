@@ -8,16 +8,11 @@ package locket:builder-component;
 /// store through `locket:builder/store`, and a machine that deploys copies derivations to it through
 /// `locket:builder/derivations`.
 world builder {
+    include locket:controller/controller@3.0.0;
     import wasi:filesystem/preopens@0.3.2;
-    import wasi:config/store@0.2.0-rc.1;
-    import locket:database/read@3.0.0;
-    import locket:database/write@3.0.0;
-    import locket:kernel/host@3.0.0;
     import locket:programs/unsafe@3.0.0;
     import locket:key/derive@3.0.0;
 
-    export wasi:cli/run@0.3.2;
-    export locket:controller/look@3.0.0;
     export locket:builder/derivations@3.0.0;
     export locket:builder/store@3.0.0;
 }

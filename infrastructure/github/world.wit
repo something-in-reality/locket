@@ -4,13 +4,7 @@ package locket:github-component;
 /// opens the owners' token through `locket:key`, calls GitHub's API through `wasi:http/client`, and
 /// publishes what it finds and makes on `locket.thing.v1`.
 world github {
+    include locket:controller/controller@3.0.0;
     import wasi:http/client@0.3.2;
-    import wasi:config/store@0.2.0-rc.1;
-    import locket:database/read@3.0.0;
-    import locket:database/write@3.0.0;
-    import locket:kernel/host@3.0.0;
     import locket:key/open@3.0.0;
-
-    export wasi:cli/run@0.3.2;
-    export locket:controller/look@3.0.0;
 }

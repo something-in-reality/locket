@@ -458,7 +458,6 @@ dependencies = [
  "controller",
  "host",
  "locket",
- "wasip3",
  "wit-bindgen",
  "zeroize",
 ]
@@ -657,8 +656,6 @@ dependencies = [
  "provider",
  "serde",
  "serde_json",
- "wasip3",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -736,6 +733,8 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -1776,8 +1775,6 @@ dependencies = [
  "provider",
  "serde",
  "serde_json",
- "wasip3",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -1814,7 +1811,6 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "wasip3",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -2093,7 +2089,6 @@ dependencies = [
  "serde_json",
  "toml_edit",
  "wasip3",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -3238,11 +3233,8 @@ name = "nix-darwin"
 version = "0.0.0"
 dependencies = [
  "controller",
- "futures",
  "host",
  "locket",
- "wasip3",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -3255,8 +3247,6 @@ dependencies = [
  "locket",
  "serde",
  "serde_json",
- "wasip3",
- "wit-bindgen",
 ]
 
 [[package]]

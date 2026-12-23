@@ -44,10 +44,14 @@
 //!         Ok(std::fs::create_dir_all(path)?)
 //!     }
 //! }
+//!
+//! controller::export!(Directories);
 //! ```
 //!
 //! [thing]: locket::schema::thing::Thing
 
+#[doc(hidden)]
+pub mod exported;
 mod journal;
 mod json;
 mod run;
@@ -55,6 +59,7 @@ mod run;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use locket::Declared;
 use locket::schema::database::Position;
@@ -115,6 +120,12 @@ pub trait Controller {
     /// is no longer the newest, and returns the newer one's place, the cause of what is then made.
     /// It may be dropped and called again at any time.
     async fn changed(&self) -> Position {
+        std::future::pending().await
+    }
+
+    /// Does what the component does beside its things, for as long as it runs. The default is
+    /// nothing.
+    async fn beside(&self) -> Infallible {
         std::future::pending().await
     }
 

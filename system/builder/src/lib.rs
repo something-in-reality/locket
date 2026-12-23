@@ -7,8 +7,6 @@ use std::collections::BTreeMap;
 
 use bindings::exports::locket::builder::derivations;
 use bindings::exports::locket::builder::store::{self as served, Contents};
-use bindings::exports::locket::controller::look;
-use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Found, Permit, Things};
 use host::log;
 use host::store;
@@ -23,19 +21,7 @@ use zeroize::Zeroizing;
 
 struct Builder;
 
-impl run::Guest for Builder {
-    async fn run() -> Result<(), ()> {
-        let Err(error) = controller::run(Builder).await;
-        eprintln!("builder stopped: {}", Report::new(&error));
-        Err(())
-    }
-}
-
-impl look::Guest for Builder {
-    async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>, Error> {
-        controller::look(Builder, declaration).await
-    }
-}
+controller::export!(Builder);
 
 #[derive(Debug, Default)]
 struct Wanted {
@@ -255,22 +241,16 @@ mod bindings {
     use super::Builder;
 
     wit_bindgen::generate!({
-        path: ["../../core/locket/wit", "world.wit"],
-        world: "locket:builder-component/builder",
-        with: {
-            "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:database/types@3.0.0": ::locket::database::types,
-            "locket:database/read@3.0.0": ::locket::database::read,
-            "locket:database/write@3.0.0": ::locket::database::write,
-            "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:programs/unsafe@3.0.0": ::locket::programs,
-            "locket:key/derive@3.0.0": ::locket::key::derive,
-            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
-            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
-            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-        },
+        inline: "
+            package locket:exported;
+
+            world exported {
+                export locket:builder/derivations@3.0.0;
+                export locket:builder/store@3.0.0;
+            }
+        ",
+        path: ["../../core/locket/wit"],
+        with: { "locket:kernel/types@3.0.0": ::locket::types },
     });
 
     export!(Builder with_types_in self);

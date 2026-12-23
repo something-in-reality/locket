@@ -17,7 +17,6 @@ locket.workspace = true
 host.workspace = true
 controller.workspace = true
 wit-bindgen.workspace = true
-wasip3.workspace = true
 # The key that signs each build, erased once it has signed.
 zeroize.workspace = true
 

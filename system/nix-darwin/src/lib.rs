@@ -6,13 +6,9 @@ mod switch;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::pin::pin;
 use std::time::Duration;
 
-use bindings::exports::locket::controller::look;
-use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Permit, Things};
-use futures::future::{Either, select};
 use host::buckets::{Buckets, refreshing};
 use host::{Error, Need, Result};
 use host::{State, Step, Unit, Wanted};
@@ -30,44 +26,21 @@ const ACTIVATION: &str = "activate.log";
 
 const POLL: Duration = Duration::from_secs(5);
 
-struct Component;
+controller::export!(Darwin::here()?);
 
-impl run::Guest for Component {
-    async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = running().await;
-        eprintln!("nix-darwin stopped: {}", Report::new(&error));
-        Err(())
-    }
-}
-
-impl look::Guest for Component {
-    async fn look(declaration: Vec<u8>) -> locket::schema::Result<Vec<Vec<u8>>> {
-        controller::look(Darwin::here(&Buckets::default())?, declaration).await
-    }
-}
-
-async fn running() -> locket::Result<Infallible> {
-    let buckets = Buckets::default();
-    let making = pin!(controller::run(Darwin::here(&buckets)?));
-    match select(making, pin!(refreshing(&buckets))).await {
-        Either::Left((stopped, _)) => stopped,
-        Either::Right((never, _)) => match never {},
-    }
-}
-
-struct Darwin<'a> {
+struct Darwin {
     host: Name,
-    buckets: &'a Buckets,
+    buckets: Buckets,
 }
 
-impl<'a> Darwin<'a> {
-    fn here(buckets: &'a Buckets) -> locket::Result<Darwin<'a>> {
-        let host = setting(HOST)?;
+impl Darwin {
+    fn here() -> locket::Result<Darwin> {
+        let (host, buckets) = (setting(HOST)?, Buckets::default());
         Ok(Darwin { host, buckets })
     }
 }
 
-impl Controller for Darwin<'_> {
+impl Controller for Darwin {
     const NAME: Name = NIX_DARWIN;
 
     // The database may run on a guest of this Mac, or be what a switch repairs.
@@ -82,7 +55,7 @@ impl Controller for Darwin<'_> {
         &self,
         declared: &Declared,
     ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
-        let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host, self.buckets).await?;
+        let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host, &self.buckets).await?;
         Ok([(self.host.to_string(), wanted)].into())
     }
 
@@ -98,6 +71,10 @@ impl Controller for Darwin<'_> {
 
     async fn changed(&self) -> Position {
         self.buckets.changed().await
+    }
+
+    async fn beside(&self) -> Infallible {
+        refreshing(&self.buckets).await
     }
 
     /// Returns the switch last, so that a system starts with its files and apps.
@@ -183,36 +160,4 @@ async fn job() -> Result<Option<String>> {
             ended => return ended.failure(ACTIVATION).await,
         }
     }
-}
-
-mod bindings {
-    #![expect(
-        unsafe_code,
-        reason = "wit-bindgen generates the canonical ABI's unsafe glue"
-    )]
-
-    use super::Component;
-
-    wit_bindgen::generate!({
-        path: ["../../core/locket/wit", "world.wit"],
-        world: "locket:nix-darwin-component/nix-darwin",
-        with: {
-            "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:builder/store@3.0.0": ::host::builder::store,
-            "locket:database/types@3.0.0": ::locket::database::types,
-            "locket:database/read@3.0.0": ::locket::database::read,
-            "locket:database/write@3.0.0": ::locket::database::write,
-            "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:key/open@3.0.0": ::locket::key::open,
-            "locket:key/token@3.0.0": ::locket::key::token,
-            "locket:programs/unsafe@3.0.0": ::locket::programs,
-            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
-            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
-            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-        },
-    });
-
-    export!(Component with_types_in self);
 }

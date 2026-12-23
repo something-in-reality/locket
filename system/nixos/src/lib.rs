@@ -7,12 +7,11 @@ mod failures;
 mod switch;
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::future::pending;
 use std::pin::pin;
 use std::time::Duration;
 
-use bindings::exports::locket::controller::look;
-use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Permit, Things};
 use futures::future::{Either, select};
 use host::buckets::{Buckets, refreshing};
@@ -34,45 +33,20 @@ const BOOT: &str = "boot";
 
 const POLL: Duration = Duration::from_secs(5);
 
-struct Component;
+controller::export!(Nixos::here()?);
 
-impl run::Guest for Component {
-    async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = running().await;
-        eprintln!("nixos stopped: {}", Report::new(&error));
-        Err(())
-    }
-}
-
-impl look::Guest for Component {
-    async fn look(declaration: Vec<u8>) -> locket::schema::Result<Vec<Vec<u8>>> {
-        controller::look(Nixos::here(&Buckets::default())?, declaration).await
-    }
-}
-
-async fn running() -> locket::Result<std::convert::Infallible> {
-    let buckets = Buckets::default();
-    let nixos = Nixos::here(&buckets)?;
-    let making = pin!(controller::run(nixos));
-    let (tokens, failures) = (pin!(refreshing(&buckets)), pin!(failures::publishing()));
-    match select(making, select(tokens, failures)).await {
-        Either::Left((stopped, _)) => stopped,
-        Either::Right((Either::Left((never, _)) | Either::Right((never, _)), _)) => match never {},
-    }
-}
-
-struct Nixos<'a> {
+struct Nixos {
     host: Name,
     period: ConfirmTimeout,
-    buckets: &'a Buckets,
+    buckets: Buckets,
 }
 
-impl<'a> Nixos<'a> {
-    fn here(buckets: &'a Buckets) -> locket::Result<Nixos<'a>> {
+impl Nixos {
+    fn here() -> locket::Result<Nixos> {
         Ok(Nixos {
             host: setting(HOST)?,
             period: setting(CONFIRM_TIMEOUT)?,
-            buckets,
+            buckets: Buckets::default(),
         })
     }
 }
@@ -90,7 +64,7 @@ enum Own {
     Boot(Boot),
 }
 
-impl Controller for Nixos<'_> {
+impl Controller for Nixos {
     const NAME: Name = NIXOS;
 
     // The database may run on this host, or be what a switch repairs.
@@ -105,7 +79,7 @@ impl Controller for Nixos<'_> {
         &self,
         declared: &Declared,
     ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
-        let wanted = Wanted::of(declared, &NIXOS, &self.host, self.buckets).await?;
+        let wanted = Wanted::of(declared, &NIXOS, &self.host, &self.buckets).await?;
         Ok([(self.host.to_string(), wanted)].into())
     }
 
@@ -122,6 +96,14 @@ impl Controller for Nixos<'_> {
 
     async fn changed(&self) -> Position {
         self.buckets.changed().await
+    }
+
+    async fn beside(&self) -> Infallible {
+        let tokens = pin!(refreshing(&self.buckets));
+        select(tokens, pin!(failures::publishing()))
+            .await
+            .factor_first()
+            .0
     }
 
     /// Returns the files, the confirmation of the boot, the apps, and then the switch, so that a
@@ -179,7 +161,7 @@ impl Controller for Nixos<'_> {
     }
 }
 
-impl Nixos<'_> {
+impl Nixos {
     /// Performs `act`. A trial that fails for good is undone, and given up.
     async fn act(&self, act: &Act) -> Result<()> {
         match act {
@@ -393,36 +375,4 @@ async fn boots(system: &str) -> Result<Boots> {
             value: files.into_owned(),
         }),
     }
-}
-
-mod bindings {
-    #![expect(
-        unsafe_code,
-        reason = "wit-bindgen generates the canonical ABI's unsafe glue"
-    )]
-
-    use super::Component;
-
-    wit_bindgen::generate!({
-        path: ["../../core/locket/wit", "world.wit"],
-        world: "locket:nixos-component/nixos",
-        with: {
-            "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:builder/store@3.0.0": ::host::builder::store,
-            "locket:database/types@3.0.0": ::locket::database::types,
-            "locket:database/read@3.0.0": ::locket::database::read,
-            "locket:database/write@3.0.0": ::locket::database::write,
-            "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:key/open@3.0.0": ::locket::key::open,
-            "locket:key/token@3.0.0": ::locket::key::token,
-            "locket:programs/unsafe@3.0.0": ::locket::programs,
-            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
-            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
-            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-        },
-    });
-
-    export!(Component with_types_in self);
 }
