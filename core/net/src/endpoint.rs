@@ -1,5 +1,4 @@
-//! [`Endpoint`] on iroh or in memory, the [`Builder`] for an endpoint on iroh, the [`Members`]
-//! an endpoint accepts connections from, and the traffic that arrives at it ([`Incoming`]).
+//! [`Endpoint`], on iroh or in memory, and what arrives at it.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -18,20 +17,12 @@ use crate::iroh::Loopback;
 use crate::memory::Port;
 use crate::{Message, Result};
 
-/// An endpoint for communication between kernels: either on iroh with a secret key, or on a
-/// [`Network`](crate::Network) in memory. Clones share the endpoint.
-///
-/// On iroh, a message is one bidirectional QUIC stream, and each stream the message carries is a
-/// separate unidirectional QUIC stream. Connecting to a peer times out after 30 seconds. The endpoint
-/// uses the fastest of its relays, iroh's and the locket's, as its home relay, and resolves a
-/// peer's id through each of them. No address is published.
-///
-/// It accepts connections only from members ([`Endpoint::admit`]), and from no peer until its
-/// members are set.
+/// An endpoint for communication between kernels: on iroh with a secret key, or on a
+/// [`Network`](crate::Network) in memory. Clones share it. It accepts no peer until its members are
+/// set ([`Endpoint::admit`]), and publishes no address: a peer is found through its relays.
 #[derive(Clone)]
 pub struct Endpoint(Kind);
 
-/// The transport an endpoint runs on.
 #[derive(Clone)]
 enum Kind {
     Iroh(Arc<Iroh>),
@@ -44,58 +35,37 @@ impl fmt::Debug for Endpoint {
     }
 }
 
-/// A message that arrived at an endpoint, with the peer that sent it and the [`Responder`] that
-/// sends its response.
-///
-/// # Examples
-///
-/// Answering each message with its own value, until the endpoint closes:
-///
-/// ```no_run
-/// # async fn echo(endpoint: net::Endpoint) {
-/// while let Some(net::Incoming { message, responder, .. }) = endpoint.accept().await {
-///     responder.respond(net::Message::from(message.value));
-/// }
-/// # }
-/// ```
+/// A message that arrived, the peer that sent it, and what sends its response.
 #[derive(Debug)]
 pub struct Incoming {
-    /// The peer that sent the message.
     pub peer: EndpointId,
-    /// The message.
     pub message: Message,
-    /// Sends the response.
     pub responder: Responder,
 }
 
-/// Sends the response to one [`Incoming`] message. Dropping it unanswered ends the peer's call
-/// with an error.
+/// Sends the response to one [`Incoming`] message. Dropping it unanswered ends the peer's call with
+/// an error.
 #[derive(Debug)]
 pub struct Responder(oneshot::Sender<Message>);
 
 impl Responder {
-    /// Returns the responder whose response `answer` receives.
     pub(crate) fn new(answer: oneshot::Sender<Message>) -> Responder {
         Responder(answer)
     }
 
-    /// Sends `response` to the peer as the message's response. A response to a peer that has
-    /// stopped waiting for it ([`Responder::cancelled`]) is dropped, and so are its streams.
+    /// Sends `response` to the peer, or drops it with its streams if the peer has stopped waiting.
     pub fn respond(self, response: Message) {
         drop(self.0.send(response));
     }
 
-    /// Returns once the peer has stopped waiting for the response: its call was dropped, or the
-    /// connection that carried the message was cut. A handler stops then, as its response would
-    /// be dropped.
+    /// Returns once the peer has stopped waiting for the response, or the connection was cut.
     pub async fn cancelled(&mut self) {
         self.0.closed().await;
     }
 }
 
-/// The peers an endpoint accepts connections from: its members.
+/// The peers an endpoint accepts connections from.
 pub trait Members: Send + Sync + 'static {
-    /// Returns whether `peer` is a member.
     fn contains(&self, peer: EndpointId) -> bool;
 }
 
@@ -108,8 +78,7 @@ where
     }
 }
 
-/// The members an endpoint accepts connections from. It contains no members until they are set.
-/// Clones share the members.
+/// Contains no members until they are set. Clones share the members.
 #[derive(Clone, Default)]
 pub(crate) struct Admission(Arc<RwLock<Option<Box<dyn Members>>>>);
 
@@ -120,12 +89,10 @@ impl fmt::Debug for Admission {
 }
 
 impl Admission {
-    /// Sets the members to `members`.
     pub(crate) fn set(&self, members: impl Members) {
         *self.0.write() = Some(Box::new(members));
     }
 
-    /// Returns whether `peer` is a member.
     pub(crate) fn contains(&self, peer: EndpointId) -> bool {
         let members = self.0.read();
         members
@@ -134,20 +101,17 @@ impl Admission {
     }
 }
 
-/// The queue of arrivals that an endpoint returns, in order and one at a time. While one arrival
-/// waits to be taken, later arrivals wait behind it. Clones share the queue.
+/// The arrivals, one at a time: while one waits to be taken, later ones wait behind it.
 #[derive(Debug, Clone)]
 pub(crate) struct Inbox(Arc<Mutex<mpsc::Receiver<Incoming>>>);
 
 impl Inbox {
-    /// Returns the inbox and the sender that delivers arrivals to it.
     pub(crate) fn new() -> (mpsc::Sender<Incoming>, Inbox) {
         let (sender, receiver) = mpsc::channel(1);
         (sender, Inbox(Arc::new(Mutex::new(receiver))))
     }
 
-    /// Returns the next arrival, or `None` once the endpoint is closed and every arrival has been
-    /// taken.
+    /// Returns `None` once the endpoint is closed and every arrival has been taken.
     pub(crate) async fn next(&self) -> Option<Incoming> {
         self.0.lock().await.recv().await
     }
@@ -167,13 +131,12 @@ impl Endpoint {
         }
     }
 
-    /// Returns the endpoint on `port` of an in-memory network.
     pub(crate) fn memory(port: Port) -> Endpoint {
         Endpoint(Kind::Memory(port))
     }
 
-    /// Closes the endpoint, like a machine that is powered off: it leaves the network, and every
-    /// message in flight to or from it ends with an error. Its clones are closed too.
+    /// Closes the endpoint and its clones, like a machine that is powered off: every message in
+    /// flight to or from it ends with an error.
     pub async fn close(&self) {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.close().await,
@@ -190,8 +153,8 @@ impl Endpoint {
         }
     }
 
-    /// Accepts connections only from the peers in `members`, replacing the previous members. A
-    /// connection from a peer that is no longer a member is closed at its next message.
+    /// Accepts connections only from the peers in `members`. One from a peer that is no longer a
+    /// member is closed at its next message.
     pub fn admit(&self, members: impl Members) {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.admit(members),
@@ -199,9 +162,8 @@ impl Endpoint {
         }
     }
 
-    /// Returns the endpoint's IP addresses. On iroh, these are the addresses of its interfaces and
-    /// the addresses its relays observe it at, which are public if it is reachable from the
-    /// internet. In memory, these are the addresses it joined the network with.
+    /// Returns the endpoint's IP addresses: on iroh, those of its interfaces, and those its relays
+    /// observe it at, which are public if it is reachable from the internet.
     #[must_use]
     pub fn addresses(&self) -> BTreeSet<IpAddr> {
         match &self.0 {
@@ -210,8 +172,7 @@ impl Endpoint {
         }
     }
 
-    /// Returns a stream of [`Endpoint::addresses`]: the current addresses, then each change. The
-    /// stream ends once the last clone of the endpoint is dropped.
+    /// Returns a stream of [`Endpoint::addresses`]: the current addresses, then each change.
     pub fn watch_addresses(&self) -> BoxStream<'static, BTreeSet<IpAddr>> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.watch_addresses(),
@@ -224,16 +185,6 @@ impl Endpoint {
     }
 
     /// Sends `message` to `peer` and returns the response.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::Connect`](crate::Error::Connect), [`Error::TimedOut`](crate::Error::TimedOut)
-    ///   and [`Error::Unreachable`](crate::Error::Unreachable) if the peer is not reached.
-    /// - [`Error::Refused`](crate::Error::Refused) if this endpoint is not one of the peer's
-    ///   members.
-    /// - [`Error::Cut`](crate::Error::Cut) if the connection is cut before the response.
-    /// - [`Error::Limit`](crate::Error::Limit) and [`Error::Decode`](crate::Error::Decode) if
-    ///   the message or its response exceeds a limit or is not a valid frame.
     pub async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.call(peer, message).await,
@@ -241,8 +192,8 @@ impl Endpoint {
         }
     }
 
-    /// Returns the next message that arrives from a member. Returns `None` once the endpoint is closed. Concurrent callers each receive a
-    /// different arrival. Arrivals wait until a caller takes them.
+    /// Returns the next message that arrives from a member, or `None` once the endpoint is closed.
+    /// Of concurrent callers, each receives a different one.
     pub async fn accept(&self) -> Option<Incoming> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.accept().await,
@@ -279,14 +230,12 @@ impl Builder {
         Builder { relay, ..self }
     }
 
-    /// Binds UDP port `port` on IPv4 if it is `Some`, as a host's endpoint binds the port its
-    /// firewall opens. If it is `None`, binds any port the system picks.
+    /// Binds UDP port `port` on IPv4, or any port the system picks if it is `None`.
     pub fn port(self, port: Option<u16>) -> Builder {
         Builder { port, ..self }
     }
 
-    /// Binds only on loopback, with no relay, and discovers the other endpoints of `loopback`
-    /// and is discovered by them.
+    /// Binds only on loopback, with no relay. The endpoints of `loopback` find each other.
     #[cfg(feature = "test-utils")]
     pub fn loopback(self, loopback: &Loopback) -> Builder {
         Builder {
@@ -306,11 +255,6 @@ impl Builder {
     }
 
     /// Binds the endpoint.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Bind`](crate::Error::Bind) if the endpoint cannot bind, for example because
-    /// another socket is bound to its port.
     pub async fn bind(self) -> Result<Endpoint> {
         let iroh = Iroh::bind(self).await?;
         Ok(Endpoint(Kind::Iroh(Arc::new(iroh))))
@@ -333,8 +277,8 @@ pub(crate) mod tests {
     use crate::iroh::{SLOT, WINDOW};
     use crate::{Error, FRAME, Network};
 
-    /// Returns what `step` returns. Panics after ten seconds of real time, naming its caller: a step on
-    /// loopback takes milliseconds.
+    /// Panics after ten seconds of real time, naming its caller: a step on loopback takes
+    /// milliseconds.
     #[track_caller]
     pub(crate) fn soon<F: Future>(step: F) -> impl Future<Output = F::Output> {
         let caller = Location::caller();
@@ -366,7 +310,6 @@ pub(crate) mod tests {
         pairs
     }
 
-    /// Answers the first message `b` receives with the message that `answer` returns for it.
     fn answering(b: &Endpoint, answer: impl FnOnce(Message) -> Option<Message> + Send + 'static) {
         let b = b.clone();
         tokio::spawn(async move {
@@ -391,25 +334,65 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_message_whose_head_is_longer_than_a_frame_is_refused() {
+    async fn a_peer_is_refused_unless_it_is_a_member_as_it_calls() {
         for (a, b) in pairs().await {
-            let refused = soon(a.call(b.id(), Message::from(vec![0; FRAME]))).await;
-            assert_matches!(refused, Err(Error::Limit { limit: FRAME }));
+            let peer = a.id();
+            for member in [false, true, false] {
+                b.admit(move |id| member && id == peer);
+                if member {
+                    answering(&b, Some);
+                }
+                let called = soon(a.call(b.id(), Message::from(vec![1]))).await;
+                if member {
+                    assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
+                } else {
+                    assert_matches!(called, Err(Error::Refused { peer }) if peer == b.id());
+                }
+            }
         }
     }
 
     #[tokio::test]
-    async fn a_message_declaring_more_streams_than_a_connections_window_holds_is_refused() {
-        let streams = WINDOW / SLOT + 1;
+    async fn a_message_past_a_limit_is_refused() {
         for (a, b) in pairs().await {
+            let streams = (0..=WINDOW / SLOT).map(|_| futures::stream::empty().boxed());
+            let many = Message {
+                value: Vec::new(),
+                streams: streams.collect(),
+            };
+            for message in [Message::from(vec![0; FRAME]), many] {
+                let refused = soon(a.call(b.id(), message)).await;
+                assert_matches!(refused, Err(Error::Limit { limit: FRAME }));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_streams_chunks_arrive_as_frames_up_to_its_first_error() {
+        for (a, b) in pairs().await {
+            let (read, chunks) = oneshot::channel();
+            answering(&b, move |mut message| {
+                let stream = message.streams.remove(0);
+                let lengths = stream.map(|chunk| chunk.map(|chunk| chunk.len()));
+                tokio::spawn(async move { drop(read.send(lengths.collect::<Vec<_>>().await)) });
+                Some(Message::from(Vec::new()))
+            });
+            let ended = schema::Error::Reject("refused".into());
+            let written = [
+                Ok(Bytes::new()),
+                Ok(Bytes::from(vec![7; FRAME + 1])),
+                Ok(Bytes::new()),
+                Err(ended.clone()),
+                Ok(Bytes::from_static(b"after")),
+            ];
             let message = Message {
                 value: Vec::new(),
-                streams: (0..streams)
-                    .map(|_| futures::stream::empty().boxed())
-                    .collect(),
+                streams: vec![futures::stream::iter(written).boxed()],
             };
-            let refused = soon(a.call(b.id(), message)).await;
-            assert_matches!(refused, Err(Error::Limit { limit }) if limit == WINDOW as usize);
+            let called = soon(a.call(b.id(), message)).await;
+            assert_matches!(called, Ok(_));
+            let lengths = soon(chunks).await.expect("the stream is read");
+            assert_eq!(lengths, [Ok(FRAME), Ok(1), Err(ended)]);
         }
     }
 
@@ -422,32 +405,6 @@ pub(crate) mod tests {
             answering(&b, |_| None);
             let none = soon(a.call(b.id(), Message::from(vec![2]))).await;
             assert_matches!(none, Err(Error::Cut(_)));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_stream_ends_at_its_first_error() {
-        for (a, b) in pairs().await {
-            let (read, chunks) = oneshot::channel();
-            answering(&b, move |mut message| {
-                let stream = message.streams.remove(0);
-                tokio::spawn(async move { drop(read.send(stream.collect::<Vec<_>>().await)) });
-                Some(Message::from(Vec::new()))
-            });
-            let ended = schema::Error::Reject("refused".into());
-            let written = [
-                Ok(Bytes::from_static(b"before")),
-                Err(ended.clone()),
-                Ok(Bytes::from_static(b"after")),
-            ];
-            let message = Message {
-                value: Vec::new(),
-                streams: vec![futures::stream::iter(written).boxed()],
-            };
-            let called = soon(a.call(b.id(), message)).await;
-            assert_matches!(called, Ok(_));
-            let chunks = soon(chunks).await.expect("the stream is read");
-            assert_eq!(chunks, [Ok(Bytes::from_static(b"before")), Err(ended)]);
         }
     }
 
@@ -483,32 +440,6 @@ pub(crate) mod tests {
             assert_matches!(called, Ok(_));
             let dropped = soon(dropped).await;
             assert_matches!(dropped, Err(_));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_streams_chunks_arrive_as_frames_none_empty() {
-        for (a, b) in pairs().await {
-            let (read, chunks) = oneshot::channel();
-            answering(&b, move |mut message| {
-                let stream = message.streams.remove(0);
-                tokio::spawn(async move {
-                    let lengths: Vec<_> =
-                        stream.map(|chunk| chunk.map(|c| c.len())).collect().await;
-                    drop(read.send(lengths));
-                });
-                Some(Message::from(Vec::new()))
-            });
-            let chunks_sent = [Bytes::new(), Bytes::from(vec![7; FRAME + 1]), Bytes::new()];
-            let stream = futures::stream::iter(chunks_sent.map(Ok)).boxed();
-            let message = Message {
-                value: Vec::new(),
-                streams: vec![stream],
-            };
-            let called = soon(a.call(b.id(), message)).await;
-            assert_matches!(called, Ok(_));
-            let lengths = soon(chunks).await.expect("the stream is read");
-            assert_eq!(lengths, [Ok(FRAME), Ok(1)]);
         }
     }
 }

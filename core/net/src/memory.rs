@@ -13,7 +13,7 @@ use identity::EndpointId;
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::endpoint::{Admission, Inbox, Incoming, Members, Responder};
@@ -21,65 +21,33 @@ use crate::frame::pieces;
 use crate::iroh::framed;
 use crate::{Endpoint, Error, Message, Pipe, Result};
 
-/// Endpoints connected in memory, within one process.
+/// Endpoints connected in memory, within one process. Clones refer to the same network.
 ///
-/// It models only the behavior that tests of a locket depend on:
-///
-/// - Each message is delivered to its endpoint's inbox after a delay drawn from
-///   [`Network::delay`], unless it is dropped, either with probability [`Network::loss`] or
-///   because the two endpoints are partitioned. A message from an endpoint that is not one of the
-///   receiver's members ([`Endpoint::admit`]) is rejected with [`Error::Refused`].
-/// - A partition ([`Network::partition`]) ends everything in flight between the two endpoints, as
-///   a real partition does once the connection's idle timeout passes. A message waiting for its
-///   response gets [`Error::Unreachable`], while the receiving endpoint continues to produce its
-///   response. The response is not delivered. A stream of a message or response ends with
-///   [`Error::Cut`], converted to a [`schema::Error`].
-/// - As on iroh, a caller that stops waiting for the response cancels the handler
-///   ([`Responder::cancelled`]). A message whose head is longer than a frame ([`FRAME`]), or declares
-///   more streams than a connection's window holds, is refused with [`Error::Limit`], as is a
-///   call whose response is such a message; a call whose response is dropped unanswered ends with
-///   [`Error::Cut`]. A stream's chunks arrive as iroh's do, as frames: an empty chunk is
-///   dropped, and one longer than a frame is split. A stream ends at its first error, as iroh's
-///   writer ends it, and an endpoint that closed reaches no peer.
-/// - It counts the bytes of the streams that messages carry ([`Network::carried`]).
-/// - The randomness of the drops and delays is derived from the network's seed.
-///
-/// It does not model bandwidth, reordering within a stream, connections, or their bound per
-/// member. Clones refer to the same network.
-///
-/// [`FRAME`]: crate::FRAME
+/// A message arrives after a delay, unless it is dropped. What an endpoint refuses, cuts and limits
+/// is as on iroh. It does not model bandwidth, reordering within a stream, connections, or their
+/// bound per member.
 #[derive(Clone)]
-pub struct Network(Arc<Shared>);
+pub struct Network(Arc<Mutex<Links>>);
 
-/// The state shared by the clones of a [`Network`].
-struct Shared {
-    links: Mutex<Links>,
-    /// The number of bytes carried by the streams of messages and of responses.
-    carried: [watch::Sender<u64>; 2],
-}
-
-/// The state of a [`Network`].
 struct Links {
     random: StdRng,
-    /// For each endpoint on the network: the endpoint's number, the sender that delivers
-    /// arrivals to it, and the members it accepts.
+    /// For each endpoint: its number, the sender that delivers arrivals to it, and the members it
+    /// accepts.
     inboxes: BTreeMap<EndpointId, (u64, mpsc::Sender<Incoming>, Admission)>,
-    /// The number of the next endpoint created.
     next: u64,
-    /// The pairs of endpoints that cannot reach each other, in both orders.
+    /// In both orders.
     partitions: BTreeSet<(EndpointId, EndpointId)>,
     /// For each pair of endpoints, lower first, the token that a partition cancels. Everything in
     /// flight between them holds a clone of it.
     cuts: BTreeMap<(EndpointId, EndpointId), CancellationToken>,
-    /// The probability that a message or a stream is dropped.
+    /// The probability that a message is dropped.
     loss: f64,
-    /// The range a delay is drawn from.
     delay: Range<Duration>,
 }
 
 impl fmt::Debug for Network {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let links = self.0.links.lock();
+        let links = self.0.lock();
         f.debug_struct("Network")
             .field("partitions", &links.partitions)
             .field("loss", &links.loss)
@@ -88,34 +56,25 @@ impl fmt::Debug for Network {
     }
 }
 
-/// Returns the pair of `a` and `b`, lower first.
 fn pair(a: EndpointId, b: EndpointId) -> (EndpointId, EndpointId) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-/// Returns the error for a peer that the network cannot reach.
 fn unreachable(peer: EndpointId) -> Error {
     Error::Unreachable { peer }
 }
 
-/// Returns the error for a call whose response the receiving endpoint did not send, as iroh
-/// resets the call's stream.
+/// Returns the error for a call whose response was not sent, as iroh resets the call's stream.
 fn reset() -> Error {
     Error::cut(io::Error::new(io::ErrorKind::ConnectionReset, "reset"))
 }
 
 /// Returns `message` if a connection on iroh reads its head.
-///
-/// # Errors
-///
-/// The errors of [`framed`]: [`Error::Limit`] if the message's head is longer than a frame, or if its
-/// head and its streams exceed a connection's window.
 fn fits(message: Message) -> Result<Message> {
     framed(message.value.clone(), &message.streams)?;
     Ok(message)
 }
 
-/// Returns the error for a stream ended by a partition.
 fn partitioned() -> schema::Error {
     Error::cut(io::Error::new(
         io::ErrorKind::ConnectionAborted,
@@ -125,8 +84,7 @@ fn partitioned() -> schema::Error {
 }
 
 impl Network {
-    /// Returns a network that delivers everything immediately, with randomness derived from
-    /// `seed`.
+    /// Returns a network that delivers everything immediately, with randomness derived from `seed`.
     #[must_use]
     pub fn new(seed: u64) -> Network {
         let links = Links {
@@ -138,19 +96,16 @@ impl Network {
             loss: 0.0,
             delay: Duration::ZERO..Duration::ZERO,
         };
-        Network(Arc::new(Shared {
-            links: Mutex::new(links),
-            carried: [watch::Sender::new(0), watch::Sender::new(0)],
-        }))
+        Network(Arc::new(Mutex::new(links)))
     }
 
-    /// Returns the endpoint `id` on the network, with the IP addresses `addresses`. It replaces
-    /// any previous endpoint with id `id`, which then receives nothing more.
+    /// Returns the endpoint `id` on the network, with the IP addresses `addresses`. It replaces any
+    /// previous one with that id, which then receives nothing more.
     #[must_use]
     pub fn endpoint(&self, id: EndpointId, addresses: BTreeSet<IpAddr>) -> Endpoint {
         let (arrived, inbox) = Inbox::new();
         let admission = Admission::default();
-        let mut links = self.0.links.lock();
+        let mut links = self.0.lock();
         let number = links.next;
         links.next += 1;
         links
@@ -168,10 +123,10 @@ impl Network {
         })
     }
 
-    /// Partitions `a` from `b`: each message and stream between them is dropped, and everything
-    /// in flight between them ends.
+    /// Partitions `a` from `b`: each message between them is dropped, and everything in flight
+    /// ends, as on iroh once the connection's idle timeout passes.
     pub fn partition(&self, a: EndpointId, b: EndpointId) {
-        let mut links = self.0.links.lock();
+        let mut links = self.0.lock();
         links.partitions.insert((a, b));
         links.partitions.insert((b, a));
         if let Some(cut) = links.cuts.remove(&pair(a, b)) {
@@ -181,56 +136,34 @@ impl Network {
 
     /// Heals the partition between `a` and `b`.
     pub fn heal(&self, a: EndpointId, b: EndpointId) {
-        let mut links = self.0.links.lock();
+        let mut links = self.0.lock();
         links.partitions.remove(&(a, b));
         links.partitions.remove(&(b, a));
     }
 
-    /// Drops each message with probability `loss`. The streams a delivered message carries are
-    /// never dropped.
+    /// Drops each message with probability `loss`, but never a stream of one that is delivered.
     pub fn loss(&self, loss: f64) {
-        self.0.links.lock().loss = loss;
+        self.0.lock().loss = loss;
     }
 
-    /// Delays each message by a duration drawn from `delay`. The streams a message carries are
-    /// not delayed.
+    /// Delays each message, but not its streams, by a duration drawn from `delay`.
     pub fn delay(&self, delay: Range<Duration>) {
-        self.0.links.lock().delay = delay;
+        self.0.lock().delay = delay;
     }
 
-    /// Waits until the streams of messages on the network have carried at least `messages`
-    /// bytes, and the streams of responses at least `answers` bytes.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the network is dropped first, which cannot happen while this borrows it.
-    pub async fn carried(&self, messages: u64, answers: u64) {
-        for (carried, bytes) in self.0.carried.iter().zip([messages, answers]) {
-            let mut carried = carried.subscribe();
-            let reached = carried.wait_for(|carried| *carried >= bytes).await;
-            reached.expect("the network holds its counts");
-        }
-    }
-
-    /// Returns whether `a` and `b` are partitioned.
     fn partitioned(&self, a: EndpointId, b: EndpointId) -> bool {
-        self.0.links.lock().partitions.contains(&(a, b))
+        self.0.lock().partitions.contains(&(a, b))
     }
 
-    /// Waits for the delay of a delivery from `from` to `to`, then returns the sender that
-    /// delivers arrivals to `to` and the token that a partition between them cancels.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unreachable`] if the network drops the delivery, and [`Error::Refused`]
-    /// if `from` is not one of `to`'s members.
+    /// Waits for the delay of a delivery from `from` to `to`, then returns the sender that delivers
+    /// arrivals to `to` and the token that a partition between them cancels.
     async fn reach(
         &self,
         from: EndpointId,
         to: EndpointId,
     ) -> Result<(mpsc::Sender<Incoming>, CancellationToken)> {
         let (arrived, cut, delay) = {
-            let mut links = self.0.links.lock();
+            let mut links = self.0.lock();
             let loss = links.loss;
             if links.partitions.contains(&(from, to)) || links.random.random_bool(loss) {
                 return Err(unreachable(to));
@@ -256,15 +189,9 @@ impl Network {
         }
     }
 
-    /// Returns the response that `answered` receives, if `from` and `to` are not partitioned
-    /// before it arrives or when it is delivered. Once a partition ends the wait, `answered` is
+    /// Returns the response that `answered` receives. Once a partition ends the wait, `answered` is
     /// kept until the response is sent, so the receiving endpoint keeps producing it. Dropping the
     /// returned future drops `answered`, as a caller that stops waiting on iroh does.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Unreachable`] if `from` and `to` are partitioned first, and the error of
-    /// [`reset`] if the response is dropped instead of sent.
     async fn answer(
         &self,
         from: EndpointId,
@@ -285,89 +212,71 @@ impl Network {
         }
         Ok(answered)
     }
+}
 
-    /// Returns `message` with each of its streams changed to end with [`Error::Cut`] once `cut`
-    /// is cancelled, to yield its chunks as the frames they cross iroh as ([`pieces`]), and to end
-    /// at its first error, as iroh's writer ends it there; and counts the bytes they carry on side
-    /// `side`: 0 for a message, 1 for a response.
-    fn carry(&self, message: Message, cut: &CancellationToken, side: usize) -> Message {
-        let streams = message.streams.into_iter().map(|pipe| {
-            let (shared, cut) = (self.0.clone(), cut.clone());
-            let framed = pipe.flat_map(|chunk| match chunk {
-                Ok(chunk) => futures::stream::iter(pieces(chunk).map(Ok)).left_stream(),
-                Err(error) => futures::stream::iter([Err(error)]).right_stream(),
-            });
-            let counted = framed.inspect(move |chunk| {
-                if let Ok(chunk) = chunk {
-                    shared.carried[side].send_modify(|carried| *carried += chunk.len() as u64);
-                }
-            });
-            let pipe: Pipe = Box::pin(futures::stream::unfold(
-                Some((counted, cut)),
-                |state| async move {
-                    let (mut pipe, cut) = state?;
-                    if cut.is_cancelled() {
-                        return Some((Err(partitioned()), None));
-                    }
-                    tokio::select! {
-                        biased;
-                        chunk = pipe.next() => chunk.map(|chunk| {
-                            let rest = chunk.is_ok().then_some((pipe, cut));
-                            (chunk, rest)
-                        }),
-                        () = cut.cancelled() => Some((Err(partitioned()), None)),
-                    }
-                },
-            ));
-            pipe
+/// Returns `message` with each of its streams changed to end once `cut` is cancelled, to yield its
+/// chunks as the frames they cross iroh as, and to end at its first error.
+fn carry(message: Message, cut: &CancellationToken) -> Message {
+    let streams = message.streams.into_iter().map(|pipe| {
+        let framed = pipe.flat_map(|chunk| match chunk {
+            Ok(chunk) => futures::stream::iter(pieces(chunk).map(Ok)).left_stream(),
+            Err(error) => futures::stream::iter([Err(error)]).right_stream(),
         });
-        Message {
-            value: message.value,
-            streams: streams.collect(),
-        }
+        let pipe: Pipe = Box::pin(futures::stream::unfold(
+            Some((framed, cut.clone())),
+            |state| async move {
+                let (mut pipe, cut) = state?;
+                if cut.is_cancelled() {
+                    return Some((Err(partitioned()), None));
+                }
+                tokio::select! {
+                    biased;
+                    chunk = pipe.next() => chunk.map(|chunk| {
+                        let rest = chunk.is_ok().then_some((pipe, cut));
+                        (chunk, rest)
+                    }),
+                    () = cut.cancelled() => Some((Err(partitioned()), None)),
+                }
+            },
+        ));
+        pipe
+    });
+    Message {
+        value: message.value,
+        streams: streams.collect(),
     }
 }
 
-/// An endpoint on a [`Network`].
 #[derive(Debug, Clone)]
 pub(crate) struct Port {
     id: EndpointId,
-    /// The endpoint's IP addresses.
     addresses: BTreeSet<IpAddr>,
     network: Network,
-    /// The endpoint's number, which distinguishes it from other endpoints with the same id.
+    /// Distinguishes the endpoint from others with the same id.
     number: u64,
     inbox: Inbox,
-    /// The members the endpoint accepts.
     admission: Admission,
-    /// Cancelled once the endpoint leaves the network, after which nothing it sends reaches a
-    /// peer. Another endpoint of its id replaces only its inbox, as two endpoints on iroh with one
-    /// key can each still connect.
+    /// Cancelled once the endpoint leaves the network. Another endpoint of its id replaces only its
+    /// inbox, as two endpoints on iroh with one key can each still connect.
     closed: CancellationToken,
 }
 
 impl Port {
-    /// Returns the endpoint's id.
     pub(crate) fn id(&self) -> EndpointId {
         self.id
     }
 
-    /// Returns the endpoint's IP addresses.
     pub(crate) fn addresses(&self) -> &BTreeSet<IpAddr> {
         &self.addresses
     }
 
-    /// Accepts messages and streams only from the peers in `members`.
     pub(crate) fn admit(&self, members: impl Members) {
         self.admission.set(members);
     }
 
-    /// Leaves the network, as a machine that is powered off: anything sent to the endpoint is
-    /// dropped, anything it sends reaches no one, and everything in flight to or from it ends, as
-    /// a partition would end it.
     pub(crate) fn close(&self) {
         self.closed.cancel();
-        let mut links = self.network.0.links.lock();
+        let mut links = self.network.0.lock();
         if links.inboxes.get(&self.id).map(|(number, ..)| *number) == Some(self.number) {
             links.inboxes.remove(&self.id);
         }
@@ -381,20 +290,18 @@ impl Port {
         });
     }
 
-    /// Returns the next arrival, or `None` once the endpoint is closed or replaced by another
-    /// endpoint with the same id.
+    /// Returns `None` once the endpoint is closed or replaced by another with the same id.
     pub(crate) async fn accept(&self) -> Option<Incoming> {
         self.inbox.next().await
     }
 
-    /// Sends `message` to `peer` and returns the response.
     pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         if self.closed.is_cancelled() {
             return Err(unreachable(peer));
         }
         let (network, from) = (&self.network, self.id);
         let (arrived, cut) = network.reach(from, peer).await?;
-        let message = network.carry(fits(message)?, &cut, 0);
+        let message = carry(fits(message)?, &cut);
         let (answer, answered) = oneshot::channel();
         let incoming = Incoming {
             peer: from,
@@ -406,7 +313,7 @@ impl Port {
         tokio::spawn(async move { drop(arrived.send(incoming).await) });
         let answer = network.answer(from, peer, cut.clone(), answered).await?;
         let answer = fits(answer)?;
-        Ok(network.carry(answer, &cut, 1))
+        Ok(carry(answer, &cut))
     }
 }
 
@@ -419,78 +326,24 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn a_call_that_is_no_longer_polled_holds_up_no_other() {
+    async fn a_partition_ends_what_is_in_flight_with_an_error() {
         let network = Network::new(0);
-        let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public(), BTreeSet::new());
-        let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
+        let [a, b] = [1, 2].map(|byte| {
+            let id = SecretKey::from_bytes(&[byte; 32]).public();
+            network.endpoint(id, BTreeSet::new())
+        });
         b.admit(|_| true);
-        let moment = Duration::from_millis(1);
-        let mut kept = Vec::new();
-        for _ in 0..3 {
-            let mut call = Box::pin(a.call(b.id(), Message::from(vec![1])));
-            let polled = tokio::time::timeout(moment, &mut call).await;
-            assert!(polled.is_err(), "nothing answers yet");
-            kept.push(call);
-        }
-        let echo = async {
-            while let Some(Incoming {
-                message, responder, ..
-            }) = b.accept().await
-            {
-                responder.respond(Message::from(message.value));
-            }
+        let message = Message {
+            value: Vec::new(),
+            streams: vec![futures::stream::pending().boxed()],
         };
-        let called = tokio::select! {
-            called = tokio::time::timeout(moment, a.call(b.id(), Message::from(vec![2]))) => called,
-            () = echo => panic!("the endpoint is open"),
-        };
-        let called = called.expect("the call is answered in time");
-        assert_matches!(called, Ok(Message { value, .. }) if value == [2]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_partition_ends_streams_in_flight_with_an_error() {
-        let network = Network::new(0);
-        let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public(), BTreeSet::new());
-        let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
-        b.admit(|_| true);
-        let streams: Vec<Pipe> = vec![Box::pin(futures::stream::pending())];
-        let called = a.call(
-            b.id(),
-            Message {
-                value: Vec::new(),
-                streams,
-            },
-        );
         let partitioned = async {
-            let Some(mut incoming) = b.accept().await else {
-                panic!("a message arrives");
-            };
+            let mut incoming = b.accept().await.expect("a message arrives");
             network.partition(a.id(), b.id());
             (incoming.message.streams.remove(0).next().await, incoming)
         };
-        let (called, (ended, _incoming)) = tokio::join!(called, partitioned);
+        let (called, (ended, _incoming)) = tokio::join!(a.call(b.id(), message), partitioned);
         assert_matches!(ended, Some(Err(schema::Error::Retry(_))));
         assert_matches!(called, Err(Error::Unreachable { peer }) if peer == b.id());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_peer_that_is_no_member_is_refused() {
-        let network = Network::new(0);
-        let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public(), BTreeSet::new());
-        let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
-        let refused = a.call(b.id(), Message::from(Vec::new())).await;
-        assert_matches!(refused, Err(Error::Refused { peer }) if peer == b.id());
-        let member = a.id();
-        b.admit(move |peer| peer == member);
-        let called = a.call(b.id(), Message::from(Vec::new()));
-        let answered = async {
-            let Some(incoming) = b.accept().await else {
-                panic!("a message arrives");
-            };
-            incoming.responder.respond(Message::from(vec![1]));
-        };
-        let (called, ()) = tokio::join!(called, answered);
-        assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
     }
 }

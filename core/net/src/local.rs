@@ -1,18 +1,12 @@
 //! A message over one connection of bytes, such as a Unix socket: how a program of a host reaches
-//! its kernel.
-//!
-//! A connection carries one message and its answer. It is multiplexed by yamux, whose window for
-//! each stream keeps a stream that nobody reads from stopping the others. The caller opens the
-//! first stream, writes the message's head on it as one frame, and reads the head of the answer.
-//! Each stream that the message or its answer carries is a stream of the connection, opened by the
-//! side that writes it, with the frames of a stream between two endpoints: its [`StreamName`],
-//! whose `message` is 0, its chunks, and its end.
+//! its kernel. A connection carries one message and its answer, multiplexed by yamux, whose window
+//! for each stream keeps a stream that nobody reads from stopping the others. The caller opens the
+//! first stream, for the heads. Each stream that the message or its answer carries is one of the
+//! connection, with the frames of a stream between two endpoints, whose name's `message` is 0.
 //!
 //! The caller closes the connection, once it has dropped each stream of the answer. The other side
-//! then drops what it still does for the message. It never closes the connection itself after its
-//! answer, because a caller that is still writing would then lose the end of the answer.
-//!
-//! A [`Line`] bounds what the connections of one user cost.
+//! never does after its answer, because a caller that is still writing would then lose the end of
+//! it.
 
 use std::future::poll_fn;
 use std::sync::Arc;
@@ -44,19 +38,11 @@ const STREAMS: usize = 64;
 /// The most connections of one [`Line`] at a time. One more is closed.
 const CONNECTIONS: usize = 64;
 
-/// A stream of a connection.
 type Stream = Compat<yamux::Stream>;
 
-/// Makes the call `request` on `connection`, a connection to the kernel of the program's host, as the
-/// user who runs the program, and returns its answer ([`call`]). The component `component` of `host`
-/// answers it: where they are `None`, the one component that users are connected to for the
-/// interface, on the host that the declaration places it on for this host.
-///
-/// # Errors
-///
-/// Returns the function's `error`; [`schema::Error::Retry`] if the connection is cut, or the kernel
-/// has no declaration or does not reach the component; and [`schema::Error::Reject`] if the
-/// declaration does not connect the user for the call.
+/// Makes the call `request` on `connection` as the user who runs the program, and returns its
+/// answer. The component `component` of `host` answers it: where they are `None`, the one component
+/// that exports the interface, on the host that the declaration chooses for this one.
 pub async fn request<C, R>(
     connection: C,
     component: Option<&Name>,
@@ -84,11 +70,6 @@ where
 
 /// Sends `message` on `connection`, and returns its answer. The connection is closed once each
 /// stream of the answer is dropped, and each stream of the message is read until then.
-///
-/// # Errors
-///
-/// Returns [`Error::Cut`] if the connection is closed before the answer, and [`Error::Limit`] for a
-/// message that is too long.
 pub async fn call<C>(connection: C, message: Message) -> Result<Message>
 where
     C: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -121,8 +102,6 @@ where
 #[derive(Debug)]
 pub struct Line {
     connections: Semaphore,
-    /// The heads of their messages, which together keep the window of one connection between two
-    /// endpoints.
     heads: Heads,
 }
 
@@ -139,12 +118,6 @@ impl Line {
     /// Reads the message that arrives on `connection`, answers it with what `handle` returns, and
     /// returns once the caller closes the connection. What `handle` is doing by then is dropped,
     /// and so are the streams of its answer.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Limit`] where the user has as many connections as one may, and for a
-    /// message or an answer that is too long; and [`Error::Cut`] or [`Error::Decode`] for a
-    /// connection that carries no message.
     pub async fn answer<C, F>(&self, connection: C, handle: impl FnOnce(Message) -> F) -> Result<()>
     where
         C: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -180,11 +153,6 @@ impl Line {
     }
 }
 
-/// Returns the frame of the head of a message of `value` and `streams`.
-///
-/// # Errors
-///
-/// Returns [`Error::Limit`] if it is too long, or carries more streams than a connection.
 fn head(value: Vec<u8>, streams: &[Pipe]) -> Result<Bytes> {
     if streams.len() >= STREAMS {
         return Err(Error::Limit { limit: STREAMS });
@@ -197,7 +165,6 @@ fn head(value: Vec<u8>, streams: &[Pipe]) -> Result<Bytes> {
 struct Streams(mpsc::Sender<oneshot::Sender<yamux::Stream>>);
 
 impl Streams {
-    /// Opens a stream.
     async fn open(&self) -> Result<Stream> {
         let (sender, opened) = oneshot::channel();
         // A connection that is closed drops the sender, and `opened` ends.
@@ -206,8 +173,8 @@ impl Streams {
     }
 }
 
-/// Returns what opens the streams of `connection`, those the other side opens, and what moves
-/// their bytes, until each [`Streams`] is dropped or the other side closes the connection.
+/// Returns what opens the streams of `connection`, those the other side opens, and what moves their
+/// bytes, until each [`Streams`] is dropped or the other side closes the connection.
 fn multiplex<C>(
     connection: C,
     mode: yamux::Mode,
@@ -251,8 +218,6 @@ where
     (Streams(open), arrived, driver)
 }
 
-/// Writes each of `pipes` on a stream of its own, in a task of `tasks`, until it ends or its reader
-/// drops it.
 fn write(tasks: &mut JoinSet<()>, streams: &Streams, pipes: Vec<Pipe>) {
     for (index, pipe) in (0..).zip(pipes) {
         let streams = streams.clone();
@@ -267,7 +232,6 @@ fn write(tasks: &mut JoinSet<()>, streams: &Streams, pipes: Vec<Pipe>) {
     }
 }
 
-/// Returns a pipe of each of the `count` streams that a message carries, among those that arrive.
 fn receive(tasks: &mut JoinSet<()>, mut arrived: mpsc::Receiver<Stream>, count: u32) -> Vec<Pipe> {
     let (mut senders, receivers): (Vec<_>, Vec<_>) = (0..count)
         .map(|_| {
@@ -301,15 +265,12 @@ mod tests {
 
     use super::*;
 
-    /// The bytes that a connection of the tests keeps in each direction.
     const BUFFER: usize = 64 << 10;
 
-    /// Returns a stream of `count` chunks of 16 KiB.
     fn chunks(count: usize) -> Pipe {
         stream::iter((0..count).map(|_| Ok(Bytes::from(vec![7; 16 << 10])))).boxed()
     }
 
-    /// Returns a stream that never yields, and what ends once it is dropped.
     fn endless() -> (Pipe, oneshot::Receiver<()>) {
         let (kept, dropped) = oneshot::channel::<()>();
         let pending = stream::poll_fn(move |_| {
@@ -319,7 +280,6 @@ mod tests {
         (pending.boxed(), dropped)
     }
 
-    /// Returns the number of bytes `pipe` yields.
     async fn length(mut pipe: Pipe) -> usize {
         let mut length = 0;
         while let Some(chunk) = pipe.next().await {
@@ -328,8 +288,6 @@ mod tests {
         length
     }
 
-    /// Sends `message` to a [`Line`] that answers it with `handle`, and returns the answer with the
-    /// task of the line's side.
     async fn answered<F>(
         message: Message,
         handle: impl FnOnce(Message) -> F + Send + 'static,

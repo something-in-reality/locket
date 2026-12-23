@@ -1,6 +1,5 @@
-//! The readers of what a peer sends on a connection, a message's head and a stream that a message
-//! carries, and the table of the streams that arrive on a connection, as the fuzz target `streams`
-//! runs them. Only cargo-fuzz sets `cfg(fuzzing)`.
+//! The readers of what a peer sends on a connection, and the table of the streams that arrive on
+//! it, as the fuzz target `streams` runs them. Only cargo-fuzz sets `cfg(fuzzing)`.
 
 use std::io;
 use std::sync::{Arc, LazyLock};
@@ -19,7 +18,7 @@ use crate::iroh::{Heads, Slots, WINDOW, charge, chunks, name, write_stream};
 /// The bytes of a connection's window that each stream a head declares keeps until it arrives.
 pub const SLOT: usize = crate::iroh::SLOT as usize;
 
-/// The runtime the readers run on, whose clock bounds the time a head takes to arrive.
+/// Its clock bounds the time a head takes to arrive.
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -27,9 +26,9 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     runtime.expect("a runtime is built")
 });
 
-/// Returns the head that a connection reads from `bytes`, the start of a message's stream, and
-/// the bytes of the connection's window that the head keeps: for its frame, and for the streams it
-/// declares. Returns `None` if the connection refuses the head.
+/// Returns the head that a connection reads from `bytes`, and the bytes of the connection's window
+/// that it keeps: for its frame, and for the streams it declares. Returns `None` if the connection
+/// refuses it.
 pub fn head(bytes: &[u8]) -> Option<(MessageHead, usize, usize)> {
     RUNTIME.block_on(async {
         let (head, frame, declared) = Heads::default().read(bytes).await.ok()?;
@@ -37,8 +36,8 @@ pub fn head(bytes: &[u8]) -> Option<(MessageHead, usize, usize)> {
     })
 }
 
-/// Returns the stream that a connection reads from `bytes`, a stream that a message carries: its
-/// name, then its chunks and how it ends; or `None` if it has no name.
+/// Returns the name, the chunks and the end that a connection reads from `bytes`, a stream that a
+/// message carries, or `None` if it has no name.
 pub fn stream(bytes: &[u8]) -> Option<(StreamName, Vec<schema::Result<Bytes>>)> {
     RUNTIME.block_on(async {
         let mut frames = FramedRead::new(io::Cursor::new(bytes.to_vec()), codec());
@@ -47,12 +46,7 @@ pub fn stream(bytes: &[u8]) -> Option<(StreamName, Vec<schema::Result<Bytes>>)> 
     })
 }
 
-/// Returns the bytes of the stream named `name` whose writer yields `chunks`, as the writer of a
-/// stream that a message carries writes them.
-///
-/// # Panics
-///
-/// Panics if a chunk is not written to memory.
+/// Returns the bytes of the stream named `name` whose writer yields `chunks`.
 pub fn written(name: StreamName, chunks: Vec<schema::Result<Bytes>>) -> Vec<u8> {
     RUNTIME.block_on(async {
         let mut frames = FramedWrite::new(Vec::new(), codec());
@@ -63,8 +57,8 @@ pub fn written(name: StreamName, chunks: Vec<schema::Result<Bytes>>) -> Vec<u8> 
     })
 }
 
-/// The table of the streams that arrive on a connection, each stream a number, and the
-/// connection's window.
+/// The table of the streams that arrive on a connection, each stream a number, and the connection's
+/// window.
 #[derive(Debug)]
 pub struct Table {
     slots: Slots<u32>,
@@ -90,16 +84,15 @@ impl Table {
         u64::from(id)
     }
 
-    /// Delivers the stream `stream`, named `name`, to the receiver that expects it, keeps it if
-    /// its message's head is unread, and drops it otherwise.
+    /// Delivers the stream `stream`, named `name`, to the receiver that expects it, keeps it if its
+    /// message's head is unread, and drops it otherwise.
     pub fn arrive(&mut self, name: StreamName, stream: u32) {
         self.slots.arrive(name.message, name.index, stream);
     }
 
-    /// Records that the head of the message `id`, with no value, was read and declares `count`
-    /// streams, and returns a receiver of each stream. Returns `None` and forgets the message if
-    /// the head's charge exceeds the window, or if the window has no room for it now, where a
-    /// connection would wait.
+    /// Records that the head of the message `id` was read and declares `count` streams, and returns
+    /// a receiver of each. Returns `None` and forgets the message if the window has no room for the
+    /// head, where a connection would wait or refuse it.
     pub fn read(&mut self, id: u64, count: u32) -> Option<Vec<oneshot::Receiver<u32>>> {
         let charged = charge(0, count).ok();
         let window = self.window.clone();
@@ -111,8 +104,8 @@ impl Table {
         Some(self.slots.read(id, count, Some(declared)))
     }
 
-    /// Returns the bytes of the window that the streams expected keep, and the bytes acquired
-    /// from the window.
+    /// Returns the bytes of the window that the streams expected keep, and the bytes acquired from
+    /// it.
     pub fn window(&self) -> (usize, usize) {
         let acquired = WINDOW as usize - self.window.available_permits();
         (self.slots.declared(), acquired)
