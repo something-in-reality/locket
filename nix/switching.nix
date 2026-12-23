@@ -220,9 +220,11 @@ in
 
 
               def runs(name: str) -> None:
-                  """Checks that the machine runs the system `name`, and that its profile names it."""
-                  for link in ["/run/current-system", "/nix/var/nix/profiles/system"]:
-                      t.assertEqual(machine.succeed(f"readlink -f {link}").strip(), SYSTEMS[name], link)
+                  """Checks that the machine runs the system `name`, and that its profile comes to name it: after a
+                  boot that fell back, `nixos` sets it."""
+                  t.assertEqual(machine.succeed("readlink -f /run/current-system").strip(), SYSTEMS[name])
+                  profile = "readlink -f /nix/var/nix/profiles/system"
+                  machine.wait_until_succeeds(f"test $({profile}) = {SYSTEMS[name]}", timeout=dt.timedelta(minutes=1))
 
 
               def entries(name: str) -> list[str]:
@@ -259,7 +261,7 @@ in
                   # Of each, the path, what derived it, and the number of its references.
                   with open("evaluated/registration", "w") as file:
                       file.writelines(f"{path}\n\n0\n" for path in found)
-                  machine.succeed("mkdir /tmp/shared && mount -t 9p -o trans=virtio shared /tmp/shared")
+                  machine.succeed("mkdir /tmp/shared && mount -t virtiofs shared /tmp/shared")
                   machine.copy_from_host("evaluated", FILES)
                   machine.succeed(f"tar -C /persist -xf {FILES}/derivations")
                   machine.succeed(f"nix-store --register-validity < {FILES}/registration")
