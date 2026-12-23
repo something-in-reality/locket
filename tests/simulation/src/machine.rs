@@ -579,15 +579,6 @@ impl Machine {
                 let runs = inner.counted.is_some() && !root.join(CONFIRMED).exists();
                 Output::ok(if runs { "1\n" } else { "\n" })
             }
-            // What locket 3.1.0 asks of a boot.
-            ("systemd-bless-boot", ["status"]) => {
-                let confirmed = root.join(CONFIRMED).exists();
-                Output::ok(match (inner.counted, confirmed) {
-                    (None, _) => "clean\n",
-                    (Some(_), false) => "dirty\n",
-                    (Some(_), true) => "good\n",
-                })
-            }
             ("systemd-run", _) => self.transient(&mut inner, words)?,
             ("journalctl", words) => journal(&inner.journal, words),
             ("launchctl", ["kickstart", JOB]) => {

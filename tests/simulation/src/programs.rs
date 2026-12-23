@@ -85,14 +85,12 @@ impl Proc for Programs {
             "readlink",
             "systemctl",
             "systemd-run",
-            "systemd-bless-boot",
             "journalctl",
             "launchctl",
             "hypervisor",
             "stat",
             "chown",
             "rm",
-            "test",
         ];
         if !known.contains(&command.program.as_str()) {
             return Err(io::ErrorKind::NotFound.into());
@@ -166,11 +164,9 @@ async fn run(
     Ok(match program {
         "nix" => hosts.nix().nix(machine, words, &stdin).await?,
         "nix-store" => hosts.nix().nix_store(machine, words),
-        "hypervisor" | "stat" | "chown" | "rm" | "test" => {
-            let before = schema::declaration::format(&hosts.release(machine)) == 1;
+        "hypervisor" | "stat" | "chown" | "rm" => {
             let hypervisor = hosts.hypervisor(machine);
-            let ran = hypervisor.run(hosts, (program, words), &stdin, before);
-            ran.await?
+            hypervisor.run(hosts, (program, words)).await?
         }
         program => {
             let machined = hosts.machine(machine);

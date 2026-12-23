@@ -31,7 +31,7 @@ let
   linux = "aarch64-linux";
 
   # The release of locket before this one.
-  before = builtins.getFlake "github:something-in-reality/locket/aaa341cbcab7ee9f25a0a5550d129c222ee14ded";
+  before = builtins.getFlake "github:something-in-reality/locket/070fa90b93280867bfdef9b99983e3c5e96c3d38";
 
   # The file of the machine that has what its command's nix prints.
   evaluation = "/etc/printed.json";

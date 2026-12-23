@@ -2,9 +2,9 @@
 //! one.
 //!
 //! The hosts begin with the components of the release before, whose directory `LOCKET_BEFORE` is,
-//! as the gate sets it, and with a declaration as that release makes it. Without it, two releases
-//! have the same components, and differ in their format alone. What runs the components is this
-//! release's kernel in both.
+//! as the gate sets it, and with a declaration of another format. Without it, two releases have the
+//! same components, and differ in their format alone. What runs the components is this release's
+//! kernel in both.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -30,7 +30,6 @@ fn before_with(files: &Files, story: impl AsyncFn(&Life) -> Result<(), Broken>) 
             life.tell("the first files are deployed by the release before");
             life.world.deploy_first();
             the_first_two(life).await?;
-            life.world.copy_certificates();
             story(life).await
         };
         let lived = lived(seed, files.clone(), Over::Memory, before.as_deref(), story);
@@ -79,9 +78,6 @@ fn a_guest_that_the_release_before_made_stays_as_it_is_and_is_the_lockets() {
         let guests = || life.world.hypervisor().guests();
         let made = guests();
         assert!(made.contains_key(SPARE), "the guest is made: {made:?}");
-        life.tell("a person replaces the Mac's app, which the release before does not understand");
-        life.world.hypervisor().replace();
-        life.pass(LONG).await;
         life.world.edit(next).await;
         let diff = life.world.command.diff(LAPTOP).await;
         assert!(!diff.out.contains("machine spare"), "no change: {diff:?}");

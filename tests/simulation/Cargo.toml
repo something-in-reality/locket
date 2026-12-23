@@ -57,8 +57,6 @@ wasmtime.workspace = true
 # The image a machine is made from, and where its credential is stamped.
 gpt.workspace = true
 fatfs.workspace = true
-# That image, as the hypervisor decompresses it.
-ruzstd.workspace = true
 # The archive a provider stages a credential's volume in.
 flate2.workspace = true
 tar.workspace = true

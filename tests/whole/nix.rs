@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use schema::declaration::Declaration;
 use schema::nix::StorePath;
-use schema::proxy::PROXY;
 use serde_json::{Value, json};
 use simulation::Boot;
 
@@ -103,24 +101,6 @@ fn world(app: &str, revision: &str) -> String {
     let unsaid = unsaid.find(|(of, _)| app == SMUGGLER && of.to_string() == revision);
     let says = |line: &&str| unsaid.is_none_or(|(_, unsaid)| !line.contains(unsaid));
     world.lines().filter(says).collect::<Vec<_>>().join("\n")
-}
-
-/// Makes `declaration` what locket 3.1.0 makes of the same files, in which the proxy is `edge` and
-/// what a controller exports is `locket:maker/look`.
-pub(crate) fn before(declaration: &mut Declaration) {
-    if let Some(proxy) = declaration.components.remove(&PROXY) {
-        let edge = "edge".parse().expect("a name");
-        declaration.components.insert(edge, proxy);
-    }
-    for component in declaration.components.values_mut() {
-        let world = &mut component.instance.world;
-        for interface in world.imports.iter_mut().chain(&mut world.exports) {
-            let named = interface.to_string();
-            let named = named.replace("locket:proxy/proxy", "locket:edge/edge");
-            let named = named.replace("locket:controller/", "locket:maker/");
-            *interface = named.parse().expect("an interface");
-        }
-    }
 }
 
 /// Returns the revision of the system or the app at `path`: 0 for an image's system.

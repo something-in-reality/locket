@@ -4750,7 +4750,6 @@ dependencies = [
  "rand",
  "rcgen",
  "rustls",
- "ruzstd",
  "schema",
  "serde",
  "serde_json",

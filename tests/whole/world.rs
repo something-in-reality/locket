@@ -43,7 +43,7 @@ const PHONES: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
 /// How long a client waits for an answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// The format of locket 3.1.0.
+/// The format of the release before this one.
 const BEFORE: u32 = 1;
 
 /// The machines that a person installs.
@@ -758,13 +758,10 @@ impl World {
         self.start(host).await;
     }
 
-    /// Returns `declaration`, signed with the locket's key, as the release in the machines' images
-    /// makes it.
-    fn signed(&self, mut declaration: Declaration) -> Signed {
+    /// Returns `declaration`, signed with the locket's key, in the format of the release in the
+    /// machines' images.
+    fn signed(&self, declaration: Declaration) -> Signed {
         let key = schema::test::root(self.seed).child(&name(nix::NAME));
-        if self.before {
-            nix::before(&mut declaration);
-        }
         let format = if self.before { BEFORE } else { 0 };
         let Signed { envelope, body } = Signed::draft(&declaration, None, format);
         let envelope = envelope.sign(None, &key);
@@ -783,20 +780,6 @@ impl World {
         kernel
             .declare(self.signed(first))
             .expect("the host takes it");
-    }
-
-    /// Gives the state of what the release before calls `edge` to the component that it is in this
-    /// one, on each host that is on, as a person does before they deploy this one.
-    pub(crate) fn copy_certificates(&self) {
-        for host in self.hosts.running().into_keys() {
-            let state = self.hosts.directories(&host).state;
-            for file in files_below(&state.join("edge")) {
-                let below = file.strip_prefix(state.join("edge")).expect("below it");
-                let to = state.join("proxy").join(below);
-                std::fs::create_dir_all(to.parent().expect("a directory")).expect("a directory");
-                std::fs::copy(&file, to).expect("it is copied");
-            }
-        }
     }
 
     /// Copies the database while it runs, a file each second, as a backup does. Returns the copy.
