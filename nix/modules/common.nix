@@ -255,7 +255,7 @@ in
               owner = mkOption {
                 type = types.nullOr types.str;
                 default = null;
-                example = "alice";
+                example = "user";
                 description = "The user who reads the file: `users/<owner>/secrets/<name>.secret`, or else a part's; null for a part's, which a unit reads.";
               };
               path = mkOption {
@@ -280,7 +280,7 @@ in
       default = { };
       example = {
         resend-key.restartUnits = [ "mail.service" ];
-        git-token.owner = "alice";
+        git-token.owner = "user";
       };
       description = "The sealed files the host reads, by name.";
     };
@@ -294,7 +294,7 @@ in
               owner = mkOption {
                 type = types.nullOr types.str;
                 default = null;
-                example = "alice";
+                example = "user";
                 description = "The user who reads the file; null for a file a unit reads.";
               };
               path = mkOption {

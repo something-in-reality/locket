@@ -38,7 +38,7 @@ in
     users = mkOption {
       type = types.listOf user;
       default = [ ];
-      example = [ "alice" ];
+      example = [ "user" ];
       description = "The host's users. A user's configuration of their own, if they have one, is `users/<user>/`. A host with none has nobody who acts from it.";
     };
   };
