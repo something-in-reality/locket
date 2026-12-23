@@ -10,13 +10,11 @@ failed service all work this way.
 
 ## Concepts
 
-| | |
-|---|---|
-| **Declaration** | What should be: your files as one document, signed by the machine you deployed from |
-| **Host** | A machine. Each runs the same program, `locketd`, which runs what the newest declaration says |
-| **Component** | A program, placed on hosts. Its WIT world says what it calls and what it offers, and it can reach nothing else. An *app* is a component that you write |
-| **User** | A person on a host. You are the same user on each host that lists you |
-| **Event** | Something that happened, in one ordered log. All state is derived from it, and the backup of the host that keeps it is the second copy |
+A **declaration** says what should be: your files as one document, signed by the machine that you deployed from. Each
+**host** is a machine, and runs `locketd`, which runs what the newest declaration says. A **component** is a program
+placed on hosts, and an *app* is one that you write. You are the same **user** on each host that lists you. What happens
+is an **event** in one ordered log, from which all state is derived. [`CLAUDE.md`](CLAUDE.md) is the design, short enough
+to read whole.
 
 Components are WebAssembly, written against WASI 0.3. One of them is a door to everything else: `unsafe`
 runs any program on its host, so what can do anything to a machine says so in its world.
@@ -59,23 +57,3 @@ $ nix run github:something-in-reality/locket -- new home
 This writes a flake, `locket.nix` and a first module, and creates the key. Keep a copy of the key somewhere else:
 nothing can replace it. `locket.nix` shows how to add a host. A whole locket, with every word you can write, is
 `nix/checks/locket.nix`, and `nix build github:something-in-reality/locket#options` is the reference.
-
-## The tree
-
-[`CLAUDE.md`](CLAUDE.md) is the design, short enough to read whole.
-
-| Path | Contents |
-|---|---|
-| `bin/` | `locket`, the command; `locketd`, which each host runs; `launcher`, which starts it on a Mac |
-| `core/identity`, `core/schema` | The key; everything that is signed, stored or sent |
-| `core/locket` | What a component is written against, and the WIT of every interface |
-| `core/net`, `core/kernel` | Connections between hosts; delivery of calls, and the sandbox |
-| `core/database`, `core/unsafe` | The two native components |
-| `core/manifest` | From files to a declaration |
-| `core/controller` | The loop of everything that makes something |
-| `system/` | The controllers of builds and of each host's system |
-| `infrastructure/` | The controllers of accounts and machines, and what they share |
-| `proxy` | What faces the internet |
-| `tests/simulation` | The locket in one process, with a stand-in for each system outside it |
-| `tests/whole` | An owner's days with a locket, in an order drawn from a seed |
-| `nix/` | The package, the images, the modules, and the options of the files |
