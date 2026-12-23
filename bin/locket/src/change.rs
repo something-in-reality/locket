@@ -252,76 +252,50 @@ mod tests {
 
     use super::*;
 
-    fn shown(change: impl FnOnce(&mut Declaration)) -> Vec<String> {
-        let running = Declaration::default();
-        let mut declaration = running.clone();
-        change(&mut declaration);
-        plain(&changes(&running, &declaration))
-    }
-
-    fn plain(lines: &[Line]) -> Vec<String> {
-        let lines = lines.iter().map(ToString::to_string);
+    fn told(from: &Declaration, to: &Declaration) -> Vec<String> {
+        let lines = changes(from, to).into_iter().map(|line| line.to_string());
         let lines = lines.map(|line| anstream::adapter::strip_str(&line).to_string());
         lines.collect()
     }
 
     #[test]
-    fn a_component_that_becomes_root_or_no_longer_is_has_a_line_of_its_own() {
-        let root = |declaration: &mut Declaration| {
-            let site = declaration.components.get_mut(&SITE).expect("site");
-            site.instance.world.imports.push(programs::UNSAFE);
-        };
-        assert_eq!(shown(root), ["+ component site: root", "~ component site"]);
-        let running = Declaration::default();
-        let mut before = running.clone();
-        root(&mut before);
-        assert_eq!(
-            plain(&changes(&before, &running)),
-            ["- component site: root", "~ component site"]
-        );
-    }
-
-    #[test]
     fn a_change_names_what_differs_of_each_part_and_nothing_else() {
-        let mut running = Declaration::default();
         let zones = |zones: &[&str]| {
             let zones = zones.iter();
             let zones = zones.map(|zone| ((*zone).to_owned(), "{}".to_owned()));
             [(Name::from_static("cloudflare"), zones.collect())].into()
         };
-        running.accounts = zones(&["example.com"]);
+        let mut running = Declaration {
+            accounts: zones(&["example.com"]),
+            ..Declaration::default()
+        };
         let topic = "notes.note.v1".parse().expect("a topic");
         let site = running.components.get_mut(&SITE).expect("site");
         site.topics.insert(topic, Retention::Forever);
-        let mut declaration = running.clone();
-        declaration.serial += 1;
-        assert_eq!(
-            plain(&changes(&running, &declaration)),
-            Vec::<String>::new()
-        );
-        declaration.accounts = zones(&["example.com", "example.org"]);
-        let vm = declaration.hosts.get_mut(&VM).expect("vm");
+        let mut next = running.clone();
+        next.serial += 1;
+        assert_eq!(told(&running, &next), Vec::<String>::new());
+        next.accounts = zones(&["example.com", "example.org"]);
+        let laptop = next.hosts.get_mut(&LAPTOP).expect("laptop");
+        // It has no words of its own.
+        laptop.key.push(0);
+        let vm = next.hosts.get_mut(&VM).expect("vm");
         vm.system = None;
         vm.records = [("example.org".parse().expect("a hostname"), Vec::new())].into();
-        declaration.builder.host = LAPTOP;
-        let site = declaration.components.get_mut(&SITE).expect("site");
+        next.builder.host = LAPTOP;
+        let site = next.components.get_mut(&SITE).expect("site");
         site.topics.clear();
+        site.instance.world.imports.push(programs::UNSAFE);
         let expected = [
+            "~ host laptop",
             "~ host vm: its image's system",
             "~ host vm: +records of example.org",
+            "+ component site: root",
             "~ component site: -topic notes.note.v1",
             "+ account cloudflare example.org",
             "~ builder: laptop",
         ];
-        assert_eq!(plain(&changes(&running, &declaration)), expected);
-    }
-
-    #[test]
-    fn a_difference_that_has_no_words_of_its_own_has_a_line_all_the_same() {
-        let key = |declaration: &mut Declaration| {
-            let vm = declaration.hosts.get_mut(&VM).expect("vm");
-            vm.key.push(0);
-        };
-        assert_eq!(shown(key), ["~ host vm"]);
+        assert_eq!(told(&running, &next), expected);
+        assert!(told(&next, &running).contains(&"- component site: root".to_owned()));
     }
 }
