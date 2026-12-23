@@ -2,8 +2,8 @@
 //!
 //! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store, and a copy from
 //! another store, with the shell that joins it to its call, by [`serve`](crate::serve); and the
-//! programs of a switch by the machine's [`Machine`](crate::machine::Machine). `hypervisor` is the
-//! machine's [`Hypervisor`](crate::Hypervisor), and `test -e` looks for a file below its root. A
+//! programs of a switch by the machine's [`Machine`](crate::machine::Machine). `hypervisor` and
+//! the programs that act on its guests' files are the machine's [`Hypervisor`](crate::Hypervisor). A
 //! login is a [`Login`], the one program that runs on a terminal. Any other program is not found, and
 //! an invocation that a stand-in does not model exits unsuccessfully, as the real program would
 //! reject it.
@@ -89,6 +89,9 @@ impl Proc for Programs {
             "journalctl",
             "launchctl",
             "hypervisor",
+            "stat",
+            "chown",
+            "rm",
             "test",
         ];
         if !known.contains(&command.program.as_str()) {
@@ -163,12 +166,12 @@ async fn run(
     Ok(match program {
         "nix" => hosts.nix().nix(machine, words, &stdin).await?,
         "nix-store" => hosts.nix().nix_store(machine, words),
-        "hypervisor" => hosts.hypervisor(machine).run(hosts, words, &stdin).await,
-        "test" => match words {
-            ["-e", path] if root.join(path.trim_start_matches('/')).exists() => Output::default(),
-            ["-e", _] => Output::failed("", 1),
-            _ => Output::failed("test: an expression that the stand-in does not model", 2),
-        },
+        "hypervisor" | "stat" | "chown" | "rm" | "test" => {
+            let before = schema::declaration::format(&hosts.release(machine)) == 1;
+            let hypervisor = hosts.hypervisor(machine);
+            let ran = hypervisor.run(hosts, (program, words), &stdin, before);
+            ran.await?
+        }
         program => {
             let machined = hosts.machine(machine);
             let output = machined.run(program, words, root)?;

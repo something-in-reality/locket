@@ -315,7 +315,9 @@ impl Hosts {
     #[must_use]
     pub fn hypervisor(&self, mac: &Name) -> Arc<Hypervisor> {
         let mut hypervisors = self.hypervisors.lock();
-        Arc::clone(hypervisors.entry(mac.clone()).or_default())
+        let hypervisor = hypervisors.entry(mac.clone());
+        let new = || Arc::new(Hypervisor::new(self.directories(mac).root));
+        Arc::clone(hypervisor.or_insert_with(new))
     }
 
     /// Returns the kernel of `host`, or `None` if it is not running.
@@ -595,12 +597,17 @@ impl Hosts {
     }
 
     /// Stops `host`, and empties its directories, its bodies and its machine, as when its machine is
-    /// deleted.
+    /// deleted, and does the same to each guest that it runs.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Files`] if its files are not removed.
     pub(crate) async fn deleted(&self, host: &Name) -> Result<()> {
+        let guests = self.hypervisor(host).guests().into_keys();
+        for guest in guests.filter_map(|guest| guest.parse().ok()) {
+            Box::pin(self.deleted(&guest)).await?;
+        }
+        self.hypervisors.lock().remove(host);
         self.stop(host).await;
         self.applied
             .lock()

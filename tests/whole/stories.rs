@@ -799,10 +799,49 @@ fn two_deploys_at_once_on_hosts_that_do_not_reach_each_other() {
 }
 
 #[test]
+fn a_guest_that_a_person_made_is_configured_and_never_deleted_or_started() {
+    live(Files::new(), async |life| {
+        deploys(life, 0).await?;
+        life.tell("a person makes two guests, and declares one");
+        let hypervisor = life.world.hypervisor();
+        for guest in [SPARE, "mine"] {
+            let made = hypervisor.make(guest, "sound = { input = false }\n");
+            made.expect("the guest's files are written");
+        }
+        life.world
+            .edit(|files| _ = files.hosts.insert(SPARE.to_owned(), Host::new()))
+            .await;
+        let diff = life.world.command.diff(LAPTOP).await;
+        let configured = |line: &str| line.starts_with("~ hypervisor laptop: machine spare, ");
+        assert!(diff.out.lines().any(configured), "it is there: {diff:?}");
+        let configured = || life.world.hypervisor().guests()[SPARE].contains("memory = ");
+        life.deploy(LAPTOP, LONG).await;
+        assert!(configured(), "the deploy writes its file");
+        life.pass(LONG).await;
+        let guests = hypervisor.guests();
+        assert!(
+            guests[SPARE].starts_with("sound = { input = false }\n"),
+            "{guests:?}"
+        );
+        assert_eq!(guests["mine"], "sound = { input = false }\n");
+        assert_eq!(life.world.seen(SPARE), None, "nobody starts it");
+        life.tell("it is not declared any more");
+        life.world
+            .edit(|files| drop(files.hosts.remove(SPARE)))
+            .await;
+        let diff = life.world.command.diff(LAPTOP).await;
+        assert!(!diff.out.contains("machine spare"), "it stays: {diff:?}");
+        life.deploy(LAPTOP, LONG).await;
+        life.pass(LONG).await;
+        assert_eq!(hypervisor.guests(), guests, "both stay as they are");
+        Ok(())
+    });
+}
+
+#[test]
 fn nothing_outside_the_hosts_changes_until_a_deploy_has_shown_it() {
     live(Files::new(), async |life| {
         let arrive = |files: &mut Files| {
-            files.hosts.insert(SPARE.to_owned(), Host::new());
             let text = "v=spf1 -all".to_owned();
             files.records.insert("mail.example.org".to_owned(), text);
         };
@@ -814,7 +853,7 @@ fn nothing_outside_the_hosts_changes_until_a_deploy_has_shown_it() {
             (made.records, made.machines, made.guests, made.writes)
         };
         let before = outside();
-        life.tell("every host is installed again, from files without the guest and the record");
+        life.tell("every host is installed again, from files without the record");
         life.world.edit(|files| *files = Files::new()).await;
         life.begin_again().await;
         life.pass(Duration::from_secs(60 * 60)).await;
@@ -823,13 +862,8 @@ fn nothing_outside_the_hosts_changes_until_a_deploy_has_shown_it() {
         assert_eq!(outside(), before, "nothing changes from first files");
         let diff = life.world.command.diff(LAPTOP).await;
         assert_eq!(diff.code, 0, "the diff: {diff:?}");
-        for gone in ["record mail.example.org TXT", "machine spare"] {
-            let shown = diff
-                .out
-                .lines()
-                .any(|line| line.starts_with("- ") && line.contains(gone));
-            assert!(shown, "`{gone}` goes: {diff:?}");
-        }
+        let gone = |line: &str| line == "- cloudflare example.org: record mail.example.org TXT";
+        assert!(diff.out.lines().any(gone), "the record goes: {diff:?}");
         assert_eq!(outside(), before, "nothing changes from a diff");
         deploys(life, 0).await?;
         in_the_end(life).await

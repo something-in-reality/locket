@@ -21,7 +21,7 @@ use schema::thing::{Stage, Thing};
 use schema::{Event, Name};
 use simulation::acme::{Directory, First};
 use simulation::vendors::{self, Failing, Vendor as _};
-use simulation::{Applied, Connection, Endpoints, Hosts, Paused};
+use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 use tokio_rustls::rustls;
@@ -380,18 +380,22 @@ impl World {
         google.admits(audience, &file("token")?, self.hosts.clock().now())
     }
 
+    /// Returns the hypervisor of the laptop.
+    pub(crate) fn hypervisor(&self) -> Arc<Hypervisor> {
+        self.hosts.hypervisor(&name(LAPTOP))
+    }
+
     /// Returns everything made so far, outside the hosts and on them: each thing in the vendors'
     /// accounts, and the number of writes to them, builds, activations and certificates.
     pub(crate) fn made(&self) -> Made {
         let vendors = self.hosts.vendors();
         let cloudflare = vendors.cloudflare.lock();
         let google = vendors.google.lock();
-        let hypervisor = self.hosts.hypervisor(&name(LAPTOP));
         let activations = self.hosts.activations().into_iter();
         Made {
             records: cloudflare.things(),
             machines: google.things(),
-            guests: hypervisor.guests().into_keys().collect(),
+            guests: self.hypervisor().guests().into_keys().collect(),
             writes: cloudflare.writes().len() + google.writes().len(),
             builds: self.hosts.nix().builds().len(),
             activations: activations.map(|(_, activated)| activated.len()).sum(),

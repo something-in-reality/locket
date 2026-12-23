@@ -139,12 +139,11 @@ let
 
   # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
   # kernel's module, with the kernel enabled, and its name, users, locket and relay; on a Mac, the
-  # program `hypervisor`, which the component of its name runs, where the Mac has a primary user,
-  # whose guests they are; on a guest of a Mac, the hypervisor's guest module, without its sshd, as a
-  # person gets in through `locketd`; on the proxy, where it runs NixOS, the relay, and the firewall
-  # admitting HTTP, HTTPS and every host's `locket.serve` public ports; each part of its `modules` and
-  # of its users, refused by the module system where of another class; and, with users, hjem placing
-  # their parts' and their own `home/`.
+  # app Hypervisor, whose program the component `hypervisor` runs, where the Mac has a primary user,
+  # whose guests they are; on a guest of a Mac, the app's guest module; on the proxy, where it runs
+  # NixOS, the relay, and the firewall admitting HTTP, HTTPS and every host's `locket.serve` public
+  # ports; each part of its `modules` and of its users, refused by the module system where of another
+  # class; and, with users, hjem placing their parts' and their own `home/`.
   system =
     name: host:
     let
@@ -206,7 +205,6 @@ let
         ]
         ++ lib.optionals (class == "nixos" && host ? machine.hypervisor) [
           self.inputs.hypervisor.nixosModules.guest
-          (lib.setDefaultModuleLocation file { hypervisor.ssh.enable = lib.mkDefault false; })
         ]
         ++ lib.optional (class == "nixos" && name == locket.proxy or null) (
           lib.setDefaultModuleLocation file {

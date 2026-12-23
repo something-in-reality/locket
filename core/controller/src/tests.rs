@@ -343,13 +343,15 @@ impl Controller for Toy {
     }
 }
 
-/// The controller of numbers as one of its own host, which does not wait for the database.
+/// The controller of numbers as one of its own host, which does not wait for the database, and to which
+/// what nothing marks belongs only if it made it.
 struct Impatient<'a>(&'a Toy);
 
 impl Controller for Impatient<'_> {
     const NAME: Name = Toy::NAME;
     const WAITS: bool = false;
     const OUTSIDE: bool = false;
+    const ADOPTS: bool = false;
 
     type Wanted = Numbers;
     type State = Number;
@@ -890,4 +892,35 @@ fn a_thing_that_nothing_marks_is_deleted_only_once_a_declaration_has_wanted_it()
     toy.run(3);
     let account = toy.account.borrow();
     assert_eq!(account[UNMARKED].keys().collect::<Vec<_>>(), ["two"]);
+}
+
+#[test]
+fn a_controller_that_does_not_adopt_deletes_only_what_it_made() {
+    let place = |wanted: &[(&str, u8)]| -> Places<u8> {
+        let numbers = wanted
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), *value));
+        [(UNMARKED.to_owned(), numbers.collect())].into()
+    };
+    let both = place(&[("found", 1), ("made", 2)]);
+    // The database answers, or it is away as the controller begins.
+    for answers in [vec![], vec![Answer::Away]] {
+        let toy = Toy {
+            wanted: [(1, both.clone()), (2, both.clone()), (3, place(&[]))].into(),
+            ..Toy::default()
+        };
+        let by_hand = Found::unmarked(Number { value: Some(7) });
+        let there = [("found".to_owned(), by_hand)].into();
+        let mut account = toy.account.borrow_mut();
+        account.insert(UNMARKED.to_owned(), there);
+        drop(account);
+        toy.run_as(&Impatient(&toy), 1);
+        let value = |name: &str| toy.account.borrow()[UNMARKED][name].state.value;
+        assert_eq!([value("found"), value("made")], [Some(1), Some(2)]);
+        toy.answers.replace(answers);
+        toy.run_as(&Impatient(&toy), 2);
+        toy.run_as(&Impatient(&toy), 3);
+        let account = toy.account.borrow();
+        assert_eq!(account[UNMARKED].keys().collect::<Vec<_>>(), ["found"]);
+    }
 }

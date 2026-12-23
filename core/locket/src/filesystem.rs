@@ -137,25 +137,35 @@ pub async fn write(
             None => format!(".{path}"),
         };
         let file = created(&opened, &partial).await?;
-        let (mut stream, reader) = wit_stream::new::<u8>();
-        let done = file.write_via_stream(reader, 0);
-        let content = content.to_vec();
-        let fed = async move {
-            let rest = stream.write_all(content).await;
-            drop(stream);
-            rest.is_empty()
-        };
-        let (whole, done) = futures::join!(fed, async { done.await });
-        done?;
-        if !whole {
-            return Err(ErrorCode::Io);
-        }
+        write_at(&file, 0, content.to_vec()).await?;
         drop(file);
         opened.rename_at(partial, &opened, path.to_owned()).await
     };
     written
         .await
         .map_err(|code| failed("write", &directory.join(path), code))
+}
+
+/// Writes `content` in `file`, from the byte `offset` on.
+///
+/// # Errors
+///
+/// Returns the failure of the file, or [`ErrorCode::Io`] if it took less than all of `content`.
+pub async fn write_at(
+    file: &Descriptor,
+    offset: u64,
+    content: Vec<u8>,
+) -> std::result::Result<(), ErrorCode> {
+    let (mut stream, reader) = wit_stream::new::<u8>();
+    let done = file.write_via_stream(reader, offset);
+    let fed = async move {
+        let rest = stream.write_all(content).await;
+        drop(stream);
+        rest.is_empty()
+    };
+    let (whole, done) = futures::join!(fed, async { done.await });
+    done?;
+    if whole { Ok(()) } else { Err(ErrorCode::Io) }
 }
 
 /// Returns the file `path` in the directory at `directory`, opened for writing and empty, which is

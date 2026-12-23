@@ -20,10 +20,7 @@ provider.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytesize = { workspace = true, features = ["serde"] }
-futures.workspace = true
+# A guest's `config.toml`, whose other keys stay as its user wrote them.
+toml_edit.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true
-
-[dev-dependencies]
-# A frame read as the hypervisor reads it.
-ruzstd.workspace = true

@@ -174,10 +174,12 @@ is not deployed (`locket:controller/look`), it finds and plans the same way, and
 | `nixos`, `nix-darwin` | each host | The host's system, its apps' files, its sealed files, its buckets' access |
 | `cloudflare`, `github` | the builder's host | Records and zone settings; repositories |
 | `google-cloud` | the builder's host | Machines and buckets |
-| `hypervisor` | the Mac that a guest names | Guests |
+| `hypervisor` | the Mac that a guest names | Guests, as directories of the app Hypervisor |
 
 - A thing carries the locket's mark where its vendor has a place for one, and one without is somebody else's: never
-  changed, never deleted. A thing's *outputs* are the facts that only its vendor knows, for whoever needs them.
+  changed, never deleted. A guest has no place for one: it is the locket's if the controller's events say that it made
+  it, and any other is never deleted. A thing's *outputs* are the facts that only its vendor knows, for whoever needs
+  them.
 - `builder`, `nixos` and `nix-darwin` do not wait for the database, because they may be what repairs its host.
 - **A host copies a build** from the builder by nix's own protocol, over a call. The host's nix checks the signature. A
   host of another platform than the builder's builds its own system, from a derivation it copies the same way.

@@ -1,5 +1,5 @@
 # A machine of a Mac's hypervisor, `hosts.<host>.machine.hypervisor`: a guest that a Mac of the
-# locket runs. Its home and sound are the hypervisor's defaults.
+# locket runs. Every other key of the guest's `config.toml` is its user's to write on the Mac.
 { lib, ... }:
 let
   inherit (lib) mkOption types;

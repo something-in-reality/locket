@@ -235,24 +235,21 @@ in
             systems = guested.darwinConfigurations // guested.nixosConfigurations;
             mac = systems.mac.config;
             got = {
-              inherit (mac.services.hypervisor) enable guests;
+              inherit (mac.services.hypervisor) enable;
               found = lib.elem (dirOf mac.services.hypervisor.command) (
                 lib.splitString ":" mac.launchd.daemons.locket.path
               );
               without = systems.other.config.services.hypervisor.enable;
-              module = systems.vm.options ? hypervisor;
-              sshd = systems.vm.config.services.openssh.enable;
+              module = systems.vm.config.systemd.sockets ? hypervisor-agent;
             };
           in
           {
             holds =
               got == {
                 enable = true;
-                guests = { };
                 found = true;
                 without = false;
                 module = true;
-                sshd = false;
               };
             inherit got;
           };

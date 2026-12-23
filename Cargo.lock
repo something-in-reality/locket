@@ -2086,12 +2086,11 @@ version = "3.1.0"
 dependencies = [
  "bytesize",
  "controller",
- "futures",
  "locket",
  "provider",
- "ruzstd",
  "serde",
  "serde_json",
+ "toml_edit",
  "wasip3",
  "wit-bindgen",
 ]
@@ -5202,6 +5201,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

@@ -20,7 +20,8 @@
 //!
 //! - A thing is changed only if it is the locket's ([`Whose`]). One that a declaration wants and
 //!   someone else made is refused. One that nothing marks, as a repository of GitHub's, is the
-//!   locket's from when a declaration first wants it, so it is deleted only once none does.
+//!   locket's from when a declaration first wants it, so it is deleted only once none does; or, where
+//!   the controller does not [adopt](Controller::ADOPTS), as with a guest, from when the locket makes it.
 //! - A run that finds what is wanted makes nothing.
 //! - Every step is planned from what was just found, so a run that stops between any two steps, or
 //!   loses an answer, is completed by the next. A step may therefore be made twice, and the second
@@ -120,6 +121,11 @@ pub trait Controller {
     /// ([`undeployed`](locket::schema::declaration::Declaration::undeployed)): each change is refused
     /// until a deploy, which shows it. A host's own system and files wait for nobody.
     const OUTSIDE: bool = true;
+
+    /// Whether a thing that nothing marks is the locket's from when a declaration first wants it. Where
+    /// this is false, it is the locket's only if the controller made it, as the thing's newest event
+    /// says. It changes any that a declaration wants, and deletes none but the locket's.
+    const ADOPTS: bool = true;
 
     /// What is wanted in a place. The default is nothing, which is wanted of a place that the
     /// declaration no longer has: what the locket made there is deleted.
@@ -297,8 +303,8 @@ const THEIRS: &str = "it exists, and is not this locket's";
 
 /// Returns the plan of `M` that turns `found` into `wanted`. Someone else's thing is never changed: a
 /// deletion of it is left out, and any other change of it is refused. An unmarked thing is the locket's
-/// if `known` says that its name was before, or if it is wanted, and `found` says so afterwards; the
-/// plan leaves any other alone.
+/// if `known` says that its name was before, or if it is wanted and `M` [adopts](Controller::ADOPTS),
+/// and `found` says so afterwards; a deletion of any other is left out.
 fn plan<M: Controller>(
     wanted: &M::Wanted,
     found: &mut Things<M::State>,
@@ -310,14 +316,13 @@ fn plan<M: Controller>(
         .filter(|(_, found)| found.whose == Whose::Unmarked);
     for (name, found) in unmarked {
         let deleted = |change: &Change<_>| change.thing == *name && change.to.is_none();
-        if known(name) || !changes.iter().any(deleted) {
+        if known(name) || M::ADOPTS && !changes.iter().any(deleted) {
             found.whose = Whose::Ours;
         }
     }
     let whose = |change: &Change<_>| found.get(&change.thing).map(|found| found.whose);
     changes.retain(|change| match whose(change) {
-        Some(Whose::Theirs) => change.to.is_some(),
-        Some(Whose::Unmarked) => false,
+        Some(Whose::Theirs | Whose::Unmarked) => change.to.is_some(),
         Some(Whose::Ours) | None => true,
     });
     let checked = changes.into_iter().map(|change| match whose(&change) {

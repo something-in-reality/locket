@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures::future::{Either, select};
 use locket::schema::database::{self, Database as _, Position, Put};
-use locket::schema::thing::{At, Key, Stage, Thing};
+use locket::schema::thing::{At, Key, Stage, Thing, Whose};
 use locket::schema::{Error, Event as _, Result};
 use locket::{Database, Topic, sleep};
 
@@ -286,8 +286,18 @@ impl<'w, W: World> Journal<'w, W> {
     /// Takes `held`, all that the database holds. A key with an event that is not sent stays as it is. Of
     /// the others, what only the database has is kept, and what it lacks, or has otherwise, is to be sent
     /// again: before what is not sent, but for the controller's own event, which is last, so that
-    /// nobody reads that it is settled before the things that it speaks of.
+    /// nobody reads that it is settled before the things that it speaks of. A thing that nothing marks,
+    /// found before `held` was read, is the locket's where `held` says so.
     fn compare(&mut self, held: Vec<(Position, Thing)>) {
+        let ours = held.iter().filter(|(_, thing)| thing.whose == Whose::Ours);
+        let ours: BTreeSet<&Key> = ours.map(|(_, thing)| &thing.key).collect();
+        let unsent = self.unsent.iter_mut();
+        let unsent = unsent.filter_map(|event| event.thing.as_mut());
+        for thing in unsent.chain(self.newest.values_mut()) {
+            if thing.whose == Whose::Unmarked && ours.contains(&thing.key) {
+                thing.whose = Whose::Ours;
+            }
+        }
         let unsent = self.unsent.iter().map(|event| event.key.clone());
         let unsent: BTreeSet<Key> = unsent.collect();
         let positions = held.iter();
