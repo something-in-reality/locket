@@ -7,7 +7,7 @@
 # does not wait on the disk.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
-builds="$HOME/.cargo/build"
+builds="${CARGO_HOME:-$HOME/.cargo}/build"
 mkdir -p "$builds"
 if [ "${1-}" = nextest ] && [ $# -ge 2 ]; then
   set -- "$1" "$2" --config-file "$top/nix/nextest.toml" "${@:3}"
