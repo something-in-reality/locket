@@ -12,12 +12,12 @@ use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Found, Permit, Things};
 use host::log;
 use host::store;
-use locket::{Declared, Process};
 use locket::key::derive::{Kind, derive};
 use locket::schema::declaration::System;
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
 use locket::schema::{Name, Report};
 use locket::types::Error;
+use locket::{Declared, Process};
 use wit_bindgen::StreamReader;
 use zeroize::Zeroizing;
 

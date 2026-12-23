@@ -69,10 +69,7 @@ enum Refused {
         function: String,
     },
     #[error("expected a call with {expected} streams, found {found}")]
-    Streams {
-        expected: usize,
-        found: usize,
-    },
+    Streams { expected: usize, found: usize },
     #[error("failed to start `{program}`")]
     Unstarted {
         program: String,

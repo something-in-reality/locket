@@ -201,10 +201,7 @@ enum Failed {
         "the program {status}{}",
         if output.is_empty() { String::new() } else { format!(": {output}") }
     )]
-    Exited {
-        status: Exit,
-        output: String,
-    },
+    Exited { status: Exit, output: String },
     #[error("failed to write standard input")]
     Stdin(#[source] io::Error),
     #[error("failed to read the exit status")]

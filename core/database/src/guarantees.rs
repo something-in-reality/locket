@@ -1,5 +1,8 @@
 //! What the database's directory guarantees, whatever store is in it: each test reaches it through
 //! [`Open`], and its files as a whole alone.
+//!
+//! [`cut`] sees the writes and syncs of [`crate::disk`] alone, so for a store that writes its files in
+//! another way, the tests of a power cut, a failed sync and a full disk prove nothing.
 
 mod model;
 
@@ -96,7 +99,10 @@ fn an_event_whose_sync_failed_is_on_the_disk_once_another_is_appended_after_a_re
         let directory = noted();
         let first = open(directory.path());
         cut::fail(0);
-        assert_matches!(append(&first.store, vec![note("a", [4])]), Err(Error::Io(_)));
+        assert_matches!(
+            append(&first.store, vec![note("a", [4])]),
+            Err(Error::Io(_))
+        );
         drop(first);
         assert_matches!(Open::new(directory.path(), 1000), Err(Error::Io(_)));
         cut::succeed();
@@ -117,11 +123,17 @@ fn a_full_disk_refuses_an_append_and_the_next_is_taken_once_there_is_room() {
     let directory = noted();
     let first = open(directory.path());
     cut::full(true);
-    assert_matches!(append(&first.store, vec![note("a", [4])]), Err(Error::Io(_)));
+    assert_matches!(
+        append(&first.store, vec![note("a", [4])]),
+        Err(Error::Io(_))
+    );
     assert_eq!(values(&first.store), [[0], [1], [2], [3]]);
     drop(first);
     let second = open(directory.path());
-    assert_matches!(append(&second.store, vec![note("a", [4])]), Err(Error::Io(_)));
+    assert_matches!(
+        append(&second.store, vec![note("a", [4])]),
+        Err(Error::Io(_))
+    );
     cut::full(false);
     assert_matches!(append(&second.store, vec![note("a", [5])]), Ok(Ok(_)));
     drop(second);

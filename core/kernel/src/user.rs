@@ -97,11 +97,16 @@ mod tests {
             let endpoint = network.endpoint(id, BTreeSet::new());
             let peer = EndpointId::from(locket.child(&GUEST).id());
             let answer = endpoint.call(peer, Message::from(schema::encode(&request)));
-            let answer = answer.await.map(|answer| schema::decode::<Answer>(&answer.value));
+            let answer = answer
+                .await
+                .map(|answer| schema::decode::<Answer>(&answer.value));
             answer.map(|answer| answer.expect("an answer's postcard").map(drop))
         };
         let stranger = EndpointId::from(root(1).child(&LOCKET).child(&LAPTOP).id());
-        assert_matches!(sent(stranger, "user").await, Err(net::Error::Refused { .. }));
+        assert_matches!(
+            sent(stranger, "user").await,
+            Err(net::Error::Refused { .. })
+        );
         let of = |host| EndpointId::from(locket.child(&host).id());
         let [laptop, cloud] = [LAPTOP, CLOUD].map(of);
         assert_matches!(sent(laptop, "user").await, Ok(Ok(())));

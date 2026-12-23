@@ -26,26 +26,17 @@ pub enum Error {
         source: Arc<iroh::endpoint::ConnectError>,
     },
     #[error("timed out connecting after {bound:?}")]
-    TimedOut {
-        peer: EndpointId,
-        bound: Duration,
-    },
+    TimedOut { peer: EndpointId, bound: Duration },
     /// This endpoint is not one of the peer's members.
     #[error("connection refused")]
-    Refused {
-        peer: EndpointId,
-    },
+    Refused { peer: EndpointId },
     #[error("unreachable")]
-    Unreachable {
-        peer: EndpointId,
-    },
+    Unreachable { peer: EndpointId },
     #[error("connection lost")]
     Cut(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A frame exceeded [`FRAME`](crate::FRAME) bytes, or a message its limit of streams.
     #[error("exceeded the limit of {limit} bytes or streams")]
-    Limit {
-        limit: usize,
-    },
+    Limit { limit: usize },
     #[error("invalid frame")]
     Decode(#[source] postcard::Error),
 }
