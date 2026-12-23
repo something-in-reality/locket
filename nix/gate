@@ -32,6 +32,8 @@ if [ "${1-}" = --full ]; then
 fi
 [ $# -eq 0 ] || steps=("$@")
 
+# Where a step says what a person ought to know though it passes.
+exec 3>&1
 exec 9>>"$cache/gate.lock"
 flock --nonblock 9 || { echo "waiting for another gate" && flock 9; }
 
@@ -72,17 +74,31 @@ step_clippy() {
     nix/cg clippy --workspace --all-targets --locked --keep-going -- --deny warnings
 }
 
-# Prints the components of the release of locket before this commit, with which the tests of an upgrade begin.
+# Prints the pinned hash of the schema of a declaration's body, from the source on standard input.
+body() {
+  grep -oE '^ +Declaration [0-9a-f]{16}$'
+}
+
+# Sets LOCKET_BEFORE to the components of the release of locket before this commit, with which the tests of an
+# upgrade begin. A component reads the bodies of its own release alone, and the tests have this release's kernel,
+# so where the two bodies differ it is unset, and those tests have the same components in both releases.
 before() {
-  local release locket
+  local release source=core/schema/src/declaration.rs was is locket
+  unset LOCKET_BEFORE
   release=$(git log -1 --format=%H --grep='^chore: release ' HEAD^)
+  was=$(git show "$release:$source" | body) && is=$(body <"$source") || return
+  if [ "$was" != "$is" ]; then
+    echo "test: \`releases::\` runs with the same components in both releases, and none of those of" \
+      "\`$(git log -1 --format=%s "$release")\`, as the body of a declaration differs from that release's" >&3
+    return
+  fi
   locket=$(nix build --no-link --print-out-paths "git+file://$top?rev=$release#default") || return
-  nix path-info --recursive "$locket" | grep -- '-locket-release-'
+  LOCKET_BEFORE=$(nix path-info --recursive "$locket" | grep -- '-locket-release-') || return
+  export LOCKET_BEFORE
 }
 
 step_test() {
-  LOCKET_BEFORE=$(before) || return
-  export LOCKET_BEFORE
+  before || return
   nix/cg nextest run --workspace --locked --no-fail-fast &&
     nix/cg test --doc --workspace --locked --no-fail-fast
 }

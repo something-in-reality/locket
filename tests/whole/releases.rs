@@ -2,9 +2,9 @@
 //! one.
 //!
 //! The hosts begin with the components of the release before, whose directory `LOCKET_BEFORE` is,
-//! as the gate sets it, and with a declaration of another format. Without it, two releases have the
-//! same components, and differ in their format alone. What runs the components is this release's
-//! kernel in both.
+//! and with a declaration of another format. Without it, two releases have the same components, and
+//! differ in their format alone. What runs the components is this release's kernel in both, so the
+//! gate sets it only where the two releases have the same `Declaration`.
 
 use std::path::PathBuf;
 use std::time::Duration;
