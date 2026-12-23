@@ -287,10 +287,10 @@ mod tests {
         site.topics.clear();
         site.instance.world.imports.push(programs::UNSAFE);
         let expected = [
+            "+ component site: root",
             "~ host laptop",
             "~ host vm: its image's system",
             "~ host vm: +records of example.org",
-            "+ component site: root",
             "~ component site: -topic notes.note.v1",
             "+ account cloudflare example.org",
             "~ builder: laptop",
