@@ -35,13 +35,13 @@ pub mod vendors;
 
 pub use clock::Paused;
 pub use error::{Error, Result};
-pub use hosts::{Applied, Endpoints, Hosts, Installed, Line, Parts};
+pub use hosts::{Applied, Endpoints, Hosts, Line, Parts};
 pub use hypervisor::{Guest, Hypervisor};
 pub use image::published;
 pub use internet::{Connection, Dns, Listener, Net, SERVICES, Vendors};
 pub use machine::Machine;
 pub use nix::{Boot, Files, Nix};
 pub use programs::Programs;
-pub use release::{components, point, release};
+pub use release::{components, release};
 pub use runtime::run;
 pub use tasks::Tasks;

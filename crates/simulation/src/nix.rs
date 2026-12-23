@@ -25,7 +25,7 @@ use base64::engine::general_purpose::STANDARD;
 use manifest::{Locket, Printed, System};
 use parking_lot::Mutex;
 use schema::Name;
-use schema::declaration::{Declaration, Platform};
+use schema::declaration::Platform;
 use schema::nix::{PublicKey, StorePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -169,50 +169,6 @@ impl Nix {
     /// knows.
     pub fn instantiate(&self, system: &System) {
         instantiate(&mut self.state.lock(), system);
-    }
-
-    /// Puts in each store what the hosts have once they run `declaration`: each host's system and
-    /// apps, and in the builder's the derivation of each build, with the output of each that it
-    /// builds.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that cannot be written.
-    pub fn declared(&self, declaration: &Declaration) -> io::Result<()> {
-        let state = &mut *self.state.lock();
-        for host in declaration.hosts.keys() {
-            for built in declaration.holds(host) {
-                let system = declaration.hosts[host].system.as_ref() == Some(built);
-                let content = match system {
-                    true => Content::System,
-                    false => Content::App(self.files.component(&built.path)),
-                };
-                state.contents.insert(built.path.clone(), content);
-                let derivation = &built.derivation.path;
-                state
-                    .contents
-                    .insert(derivation.clone(), Content::Derivation);
-                state.outputs.insert(derivation.clone(), built.path.clone());
-            }
-            let held = declaration.holds(host).map(|built| built.path.clone());
-            let held: Vec<StorePath> = held.collect();
-            add(state, host, held)?;
-            if declaration.builds_own(host)
-                && let Some(system) = &declaration.hosts[host].system
-            {
-                add(state, host, [system.derivation.path.clone()])?;
-            }
-        }
-        let builder = &declaration.builder.host;
-        for built in declaration.builds() {
-            let own = declaration.hosts.iter().any(|(host, declared)| {
-                declared.system.as_ref() == Some(built) && declaration.builds_own(host)
-            });
-            let output = (!own).then(|| built.path.clone());
-            let derivation = built.derivation.path.clone();
-            add(state, builder, output.into_iter().chain([derivation]))?;
-        }
-        Ok(())
     }
 
     /// Records each derivation of `printed`, the output of `#locket`, and the files of each app.
@@ -399,12 +355,10 @@ impl Nix {
         state.signers.retain(|(signer, _), _| signer != machine);
     }
 
-    /// Returns `system`, or the system of the image that the machine of `host` is created from if
-    /// it is `None`, and puts it in the machine's store, which is realised once the host starts
-    /// ([`Nix::root`]).
-    pub(crate) fn booted(&self, host: &Name, system: Option<&StorePath>) -> StorePath {
-        let image = || path(&format!("system-{host}-0"));
-        let system = system.cloned().unwrap_or_else(image);
+    /// Returns the system of the image that the machine of `host` is created from, and puts it in the
+    /// machine's store, which is realised once the host starts ([`Nix::root`]).
+    pub(crate) fn booted(&self, host: &Name) -> StorePath {
+        let system = path(&format!("system-{host}-0"));
         let mut state = self.state.lock();
         state.contents.insert(system.clone(), Content::System);
         let store = state.stores.entry(host.clone()).or_default();

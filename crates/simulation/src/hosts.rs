@@ -113,7 +113,6 @@ pub struct Hosts {
     clock: Paused,
     skew: Duration,
     nix: Nix,
-    installed: BTreeMap<Name, Installed>,
     internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
     /// Each Mac's hypervisor.
@@ -134,17 +133,6 @@ impl std::fmt::Debug for Hosts {
             .field("running", &self.running.lock().keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
-}
-
-/// A machine that exists when a simulation begins.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Installed {
-    /// Its platform.
-    pub platform: Platform,
-    /// The system it runs and boots.
-    pub system: Option<StorePath>,
-    /// Its IP addresses, if they are known.
-    pub addresses: BTreeSet<IpAddr>,
 }
 
 /// The parts that a simulation's hosts are created from.
@@ -168,9 +156,6 @@ pub struct Parts {
     pub skew: Duration,
     /// The nix that every host and the command run.
     pub nix: Nix,
-    /// The machines that exist when the simulation begins, by host. Any other host's machine is
-    /// created from its image, for the platform the files give the host.
-    pub installed: BTreeMap<Name, Installed>,
     /// The vendors and the ACME directory.
     pub vendors: Arc<Vendors>,
     /// The network that serves `wasi:sockets`.
@@ -227,7 +212,6 @@ impl Hosts {
             clock: parts.clock,
             skew: parts.skew,
             nix: parts.nix,
-            installed: parts.installed,
             internet: Internet {
                 vendors: parts.vendors,
                 hosts: me.clone(),
@@ -299,23 +283,19 @@ impl Hosts {
 
     /// Returns the operating system of `host`: macOS on a Mac of the locket, otherwise NixOS.
     pub(crate) fn system(&self, host: &Name) -> System {
-        let installed = self.installed.get(host).map(|machine| machine.platform);
-        let configured = || self.nix.locket().hosts.get(host).map(|host| host.platform);
-        match installed.or_else(configured) {
+        match self.nix.locket().hosts.get(host).map(|host| host.platform) {
             Some(Platform::Aarch64Darwin) => System::Darwin,
             _ => System::Nixos,
         }
     }
 
     /// Returns the machine of `host`. The machine is created on first use, running the system of
-    /// its image if it is not one of [`Parts::installed`].
+    /// its image.
     #[must_use]
     pub fn machine(&self, host: &Name) -> Machine {
         let mut machines = self.machines.lock();
         let machine = machines.entry(host.clone()).or_insert_with(|| {
-            let installed = self.installed.get(host);
-            let system = installed.and_then(|machine| machine.system.as_ref());
-            let (system, root) = (self.nix.booted(host, system), self.directories(host).root);
+            let (system, root) = (self.nix.booted(host), self.directories(host).root);
             let nixos = self.system(host) == System::Nixos;
             Machine::new(
                 host.clone(),
@@ -424,16 +404,12 @@ impl Hosts {
 
     /// Returns the IP addresses of the machine of `host`. For a machine created by a vendor's
     /// stand-in, this is the address the stand-in lists for it. For a machine installed by a
-    /// person, they are those of [`Parts::installed`], or the address in 198.18.0.0/15 whose low 17
-    /// bits are taken from the first bytes of the endpoint id derived from the host's credential.
+    /// person, it is the address in 198.18.0.0/15 whose low 17 bits are taken from the first bytes of
+    /// the endpoint id derived from the host's credential.
     #[must_use]
     pub fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
         let listed = self.internet.vendors.google.lock().address(&instance);
-        let installed = self.installed.get(host).map(|machine| &machine.addresses);
-        if let (None, Some(known)) = (listed, installed.filter(|known| !known.is_empty())) {
-            return known.clone();
-        }
         let address = listed.unwrap_or_else(|| {
             let id = EndpointId::from(self.credential(host).seed().id());
             let [a, b, c, ..] = *id.as_bytes();

@@ -177,7 +177,6 @@ impl World {
             clock: Paused::new(EPOCH),
             skew: Duration::ZERO,
             nix: simulation::Nix::new(written.clone(), Arc::new(files.clone())),
-            installed: BTreeMap::new(),
             vendors: Arc::new(simulation::Vendors::new(seed, acme)),
             net,
         });

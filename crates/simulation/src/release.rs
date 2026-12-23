@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use schema::Name;
-use schema::declaration::{Declaration, WASM};
+use schema::declaration::WASM;
 use toml::{Table, Value};
 
 use crate::acme::{self, Directory};
@@ -78,18 +78,6 @@ fn pointed(text: &str, acme: &Directory) -> Result<String, toml::de::Error> {
         settings.insert(ROOTS.to_owned(), acme.ca_pem().into());
     }
     Ok(table.to_string())
-}
-
-/// Points the component of `declaration` with the settings `directory` and `roots` at the stand-in
-/// `acme`, as [`release`] points the release's.
-pub fn point(declaration: &mut Declaration, acme: &Directory) {
-    for component in declaration.components.values_mut() {
-        let settings = &mut component.instance.settings;
-        if settings.contains_key(DIRECTORY) && settings.contains_key(ROOTS) {
-            settings.insert(DIRECTORY.to_owned(), acme::url("directory"));
-            settings.insert(ROOTS.to_owned(), acme.ca_pem());
-        }
-    }
 }
 
 #[cfg(test)]
