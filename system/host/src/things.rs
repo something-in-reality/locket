@@ -306,8 +306,9 @@ mod tests {
             envelope: Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope,
             declaration: Arc::new(declaration()),
         };
-        let (controller, buckets) = (Name::from_static("no-controller"), Buckets::default());
-        let wanted = Wanted::of(&declared, &controller, &CLOUD, &buckets);
+        let (controller, host) = (Name::from_static("no-controller"), CLOUD);
+        let buckets = Buckets::default();
+        let wanted = Wanted::of(&declared, &controller, &host, &buckets);
         let wanted = futures::executor::block_on(wanted).expect("no file is opened");
         let old = |name: &str| {
             let state = State::App(Kept { path: path("old") });

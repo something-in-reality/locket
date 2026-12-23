@@ -147,9 +147,9 @@ mod tests {
 
     #[test]
     fn the_lockets_key_logs_in_to_a_host_with_no_declaration_and_calls_nothing_else() {
-        let admitted = |target, interface| admit(None, &Caller::Holder, target, interface);
-        assert_matches!(admitted(&UNSAFE, &programs::LOGIN), Ok(()));
-        let read = admitted(&DATABASE, &database::READ);
+        let login = admit(None, &Caller::Holder, &UNSAFE, &programs::LOGIN);
+        assert_matches!(login, Ok(()));
+        let read = admit(None, &Caller::Holder, &DATABASE, &database::READ);
         assert_matches!(read, Err(Refused::Undeclared));
     }
 }

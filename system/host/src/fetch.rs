@@ -138,7 +138,7 @@ async fn copy(path: &StorePath, key: &PublicKey) -> Result<()> {
         let paths = std::slice::from_ref(path);
         let (nix, asking) = store::copy(paths, Some(key), answered).await?;
         let ((), copied) = futures::join!(forward(asking, asks), nix.wait());
-        copied
+        Ok(copied?)
     };
     let Err(error) = copied.await else {
         return Ok(());

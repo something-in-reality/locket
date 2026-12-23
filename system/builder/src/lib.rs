@@ -12,7 +12,7 @@ use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Found, Permit, Things};
 use host::log;
 use host::store;
-use locket::Declared;
+use locket::{Declared, Process};
 use locket::key::derive::{Kind, derive};
 use locket::schema::declaration::System;
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
