@@ -1,4 +1,4 @@
-//! Embeds locket's WIT root (`crates/locket/wit`), against which a component's world resolves:
+//! Embeds locket's WIT root (`core/locket/wit`), against which a component's world resolves:
 //! writes `wit.rs` to `OUT_DIR`, the constant `ROOT`, each package of the root after the packages
 //! it uses, as the name and text of each of its files.
 

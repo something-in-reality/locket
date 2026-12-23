@@ -40,10 +40,18 @@ fn links(directory: &Path) -> Vec<PathBuf> {
 #[test]
 fn the_sources_hold_no_symbolic_link_so_every_generator_reads_the_one_wit_root() {
     let top = &top();
-    let found: Vec<PathBuf> = ["bin", "components", "crates", "fuzz", "nix", "tests"]
-        .iter()
-        .flat_map(|directory| links(&top.join(directory)))
-        .collect();
+    let found: Vec<PathBuf> = [
+        "bin",
+        "components",
+        "core",
+        "crates",
+        "fuzz",
+        "nix",
+        "tests",
+    ]
+    .iter()
+    .flat_map(|directory| links(&top.join(directory)))
+    .collect();
     assert_eq!(found, Vec::<PathBuf>::new());
 }
 
@@ -87,7 +95,7 @@ fn versioned_names(text: &str) -> Vec<String> {
 fn no_source_writes_a_locket_interface_by_name_and_version_but_a_bindgen_with_key() {
     let top = &top();
     let mut found = Vec::new();
-    for directory in ["bin", "components", "crates", "fuzz", "tests"] {
+    for directory in ["bin", "components", "core", "crates", "fuzz", "tests"] {
         for path in sources(&top.join(directory)) {
             let text = std::fs::read_to_string(&path).expect("a source reads");
             for name in versioned_names(&text) {

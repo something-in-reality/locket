@@ -6,8 +6,8 @@ Locket makes that so, and one command gets a person into any of them.
 **A caller calls a component, and what happens is an event.** A shell, a deploy, a build, a saved note and a
 failed service all work this way. Nothing has an entrance, a key or a log of its own.
 
-This file is the design. The interfaces are the WIT under `crates/locket/wit`; what is signed, stored or sent is
-in `crates/schema`; components are written against `crates/locket`. Their rustdoc and `nix build .#options` are
+This file is the design. The interfaces are the WIT under `core/locket/wit`; what is signed, stored or sent is
+in `core/schema`; components are written against `core/locket`. Their rustdoc and `nix build .#options` are
 the reference. Read this file whole before changing anything: it is short so that you can.
 
 | Word | Meaning |
@@ -211,7 +211,8 @@ host does not run it yet, 130 interrupted, and for `run` the program's own.
 
 ```
 bin/{locket, locketd, launcher}
-crates/{identity, schema, locket, net, kernel, database, unsafe, manifest, maker, infrastructure, system}
+core/{identity, schema, locket, net, kernel, database, unsafe, manifest, maker}
+crates/{infrastructure, system}
 components/{edge, system/{builder, nixos, nix-darwin}, infrastructure/{cloudflare, github, google-cloud, hypervisor}}
 tests/{whole, simulation, guests}  fuzz/  nix/
 ```

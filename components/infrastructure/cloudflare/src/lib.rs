@@ -348,7 +348,7 @@ mod bindings {
     use super::Component;
 
     wit_bindgen::generate!({
-        path: ["../../../crates/locket/wit", "world.wit"],
+        path: ["../../../core/locket/wit", "world.wit"],
         world: "locket:cloudflare-component/cloudflare",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,

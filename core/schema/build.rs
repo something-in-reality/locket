@@ -1,4 +1,4 @@
-//! Generates, from locket's WIT root (`crates/locket/wit`), each name and request type the crate
+//! Generates, from locket's WIT root (`core/locket/wit`), each name and request type the crate
 //! carries:
 //!
 //! - `interface.rs`: a module for each package of the root, with each of its interfaces as a
@@ -194,7 +194,7 @@ fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str
         interfaces.join(", ")
     };
     format!(
-        "/// Returns the world of the native component that `crates/{}/world.wit` declares.\n\
+        "/// Returns the world of the native component that `core/{}/world.wit` declares.\n\
          pub fn {name}() -> World {{\n    \
          World {{\n        \
          imports: vec![{}],\n        \

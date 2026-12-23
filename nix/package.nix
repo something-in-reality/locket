@@ -176,7 +176,7 @@
       # The WIT packages of locket and of WASI, which an app's world resolves against as `deps/`.
       wit = pkgs.runCommand "locket-wit" { } ''
         mkdir $out
-        cp -r ${../crates/locket/wit}/*.wit ${../crates/locket/wit/deps}/* $out/
+        cp -r ${../core/locket/wit}/*.wit ${../core/locket/wit/deps}/* $out/
       '';
 
       # The app of the flake source `source`: its one package, a component laid out as the output
@@ -216,7 +216,7 @@
             ln -s ${src} "$sourceRoot/locket"
           '';
           preBuild = ''
-            cargo add --offline --path locket/crates/locket
+            cargo add --offline --path locket/core/locket
           '';
         };
 

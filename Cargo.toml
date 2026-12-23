@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "bin/locket",
   "bin/locketd",
+  "core/*",
   "crates/*",
   "components/edge",
   "components/infrastructure/*",
@@ -14,7 +15,7 @@ members = [
 ]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # and a test guest build with `--target wasm32-wasip3`.
-default-members = ["bin/locket", "bin/locketd", "crates/*", "tests/simulation", "tests/whole"]
+default-members = ["bin/locket", "bin/locketd", "core/*", "crates/*", "tests/simulation", "tests/whole"]
 
 [workspace.package]
 edition = "2024"
@@ -55,18 +56,18 @@ missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 
 [workspace.dependencies]
-identity = { path = "crates/identity" }
-schema = { path = "crates/schema" }
-locket = { path = "crates/locket" }
-manifest = { path = "crates/manifest" }
-net = { path = "crates/net" }
-kernel = { path = "crates/kernel" }
-database = { path = "crates/database" }
+identity = { path = "core/identity" }
+schema = { path = "core/schema" }
+locket = { path = "core/locket" }
+manifest = { path = "core/manifest" }
+net = { path = "core/net" }
+kernel = { path = "core/kernel" }
+database = { path = "core/database" }
 simulation = { path = "tests/simulation" }
-unsafe = { path = "crates/unsafe" }
+unsafe = { path = "core/unsafe" }
 system = { path = "crates/system" }
 infrastructure = { path = "crates/infrastructure" }
-maker = { path = "crates/maker" }
+maker = { path = "core/maker" }
 # The command as a library, which the tests run in process.
 cli = { path = "bin/locket" }
 

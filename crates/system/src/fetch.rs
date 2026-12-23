@@ -29,7 +29,7 @@ mod bindings {
                 import locket:builder/store@3.0.0;
             }
         "#,
-        path: ["../locket/wit"],
+        path: ["../../core/locket/wit"],
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:builder/store@3.0.0": generate,

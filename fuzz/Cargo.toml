@@ -15,11 +15,11 @@ cargo-fuzz = true
 bytes = "1"
 edge = { path = "../components/edge" }
 futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
-identity = { path = "../crates/identity" }
-kernel = { path = "../crates/kernel" }
+identity = { path = "../core/identity" }
+kernel = { path = "../core/kernel" }
 libfuzzer-sys = "0.4"
-net = { path = "../crates/net" }
-schema = { path = "../crates/schema" }
+net = { path = "../core/net" }
+schema = { path = "../core/schema" }
 serde = "1"
 tokio = { version = "1", default-features = false }
 

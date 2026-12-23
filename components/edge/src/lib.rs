@@ -57,7 +57,7 @@ mod bindings {
     use super::Edge;
 
     wit_bindgen::generate!({
-        path: ["../../crates/locket/wit", "world.wit"],
+        path: ["../../core/locket/wit", "world.wit"],
         world: "locket:edge-component/edge",
         with: {
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

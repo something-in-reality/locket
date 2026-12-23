@@ -67,12 +67,12 @@ nothing can replace it. `locket.nix` shows how to add a host. A whole locket, wi
 | Path | Contents |
 |---|---|
 | `bin/` | `locket`, the command; `locketd`, which each host runs; `launcher`, which starts it on a Mac |
-| `crates/identity`, `crates/schema` | The key; everything that is signed, stored or sent |
-| `crates/locket` | What a component is written against, and the WIT of every interface |
-| `crates/net`, `crates/kernel` | Connections between hosts; delivery of calls, and the sandbox |
-| `crates/database`, `crates/unsafe` | The two native components |
-| `crates/manifest` | From files to a declaration |
-| `crates/maker`, `crates/system`, `crates/infrastructure` | The loop of everything that makes something, and what its kinds share |
+| `core/identity`, `core/schema` | The key; everything that is signed, stored or sent |
+| `core/locket` | What a component is written against, and the WIT of every interface |
+| `core/net`, `core/kernel` | Connections between hosts; delivery of calls, and the sandbox |
+| `core/database`, `core/unsafe` | The two native components |
+| `core/manifest` | From files to a declaration |
+| `core/maker`, `crates/system`, `crates/infrastructure` | The loop of everything that makes something, and what its kinds share |
 | `components/` | `edge`, and the makers of builds, systems, accounts and machines |
 | `tests/simulation` | The locket in one process, with a stand-in for each system outside it |
 | `tests/whole` | An owner's days with a locket, in an order drawn from a seed |

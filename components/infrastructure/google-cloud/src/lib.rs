@@ -207,7 +207,7 @@ mod bindings {
     use super::Component;
 
     wit_bindgen::generate!({
-        path: ["../../../crates/locket/wit", "world.wit"],
+        path: ["../../../core/locket/wit", "world.wit"],
         world: "locket:google-cloud-component/google-cloud",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,

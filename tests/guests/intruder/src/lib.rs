@@ -44,7 +44,7 @@ mod bindings {
                 import locket:key/seal@3.0.0;
             }
         ",
-        path: ["../../../crates/locket/wit"],
+        path: ["../../../core/locket/wit"],
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:key/seal@3.0.0": generate,
