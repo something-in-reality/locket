@@ -43,6 +43,9 @@ const PHONES: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
 /// How long a client waits for an answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// The format of locket 3.1.0.
+const BEFORE: u32 = 1;
+
 /// The machines that a person installs.
 const INSTALLED: [&str; 2] = [LAPTOP, VM];
 
@@ -80,6 +83,8 @@ pub(crate) struct World {
     /// The command.
     pub(crate) command: Command,
     files: Evaluated,
+    /// Whether the machines' images have the release of locket before this one.
+    before: bool,
     /// Each host's configurations that do not build.
     broken: RefCell<BTreeSet<(String, u32)>>,
     /// The files that each machine was last installed with.
@@ -139,7 +144,9 @@ pub(crate) enum Answer {
 impl World {
     /// Creates the world of `seed`, in which `files` are written, and the machines that a person
     /// installs run them and reach each other `over` a network. No machine of a vendor exists yet.
-    pub(crate) async fn new(seed: u64, files: Files, over: Over) -> World {
+    /// The machines' images have the release of locket whose components `before` is, if it is
+    /// given.
+    pub(crate) async fn new(seed: u64, files: Files, over: Over, before: Option<&Path>) -> World {
         database::cut::record();
         database::cut::succeed();
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -151,9 +158,16 @@ impl World {
         let root = || schema::test::root(seed);
         root().write_new(path.join("key")).expect("the key");
         let acme = Directory::new(First::Lasting, &root(), EPOCH);
-        let release = path.join("release");
-        let released = simulation::release(&nix::workspace("target/components"), &release, &acme);
-        released.expect("the release is built");
+        let releases = path.join("releases");
+        let lay = |components: &Path, format: u32| {
+            let release = releases.join(format.to_string());
+            simulation::release(components, &release, &acme).expect("the release is built");
+            std::fs::write(release.join("format"), format.to_string()).expect("written");
+            release
+        };
+        let components = nix::workspace("target/components");
+        let [release, _] = [0, nix::NEXT].map(|format| lay(&components, format));
+        let release = before.map_or(release, |before| lay(before, BEFORE));
         let net = Arc::new(simulation::Net::default());
         net.place(PHONE, BTreeSet::from([PHONES]));
         let network = net::Network::new(seed);
@@ -186,11 +200,14 @@ impl World {
             hosts: Arc::clone(&hosts),
             key: path.join("key"),
             files: written,
+            releases,
+            evaluated: files.clone(),
         };
         let world = World {
             seed,
             command,
             files,
+            before: before.is_some(),
             broken: RefCell::default(),
             declarations: RefCell::default(),
             first: RefCell::default(),
@@ -230,8 +247,12 @@ impl World {
         let mut files = self.files();
         edit(&mut files);
         self.seal(files.secret.clone()).await;
-        for (system, boot) in nix::systems(&files) {
-            self.hosts.nix().boot(&system, boot);
+        for (system, revision) in nix::systems(&files) {
+            self.hosts.nix().boot(&system, nix::boots(revision));
+            if let release @ 1.. = revision / nix::RELEASED {
+                let release = self.command.releases.join(release.to_string());
+                self.hosts.nix().bring(&system, release);
+            }
         }
         *self.files.files() = files;
     }
@@ -725,9 +746,53 @@ impl World {
         let (first, _) = self.first_files(host).await;
         let state = self.hosts.directories(&name(host)).state.join("kernel");
         std::fs::create_dir_all(&state).expect("a directory");
-        let copied = std::fs::copy(first.join("declarations"), state.join("declarations"));
-        copied.expect("the first declaration is written");
+        let stored = std::fs::read(first.join("declarations")).expect("the first declaration");
+        let stored: Vec<Signed> = schema::decode(&stored).expect("the first declaration");
+        let first = stored[0].read().expect("the first declaration");
+        let stored = schema::encode(&vec![self.signed(first)]);
+        std::fs::write(state.join("declarations"), stored).expect("it is written");
         self.start(host).await;
+    }
+
+    /// Returns `declaration`, signed with the locket's key, as the release in the machines' images
+    /// makes it.
+    fn signed(&self, mut declaration: Declaration) -> Signed {
+        let key = schema::test::root(self.seed).child(&name(nix::NAME));
+        if self.before {
+            nix::before(&mut declaration);
+        }
+        let format = if self.before { BEFORE } else { 0 };
+        let Signed { envelope, body } = Signed::draft(&declaration, None, format);
+        let envelope = envelope.sign(None, &key);
+        Signed { envelope, body }
+    }
+
+    /// Deploys the first files, as the command of the release in the machines' images does.
+    pub(crate) fn deploy_first(&self) {
+        let kernel = self.hosts.kernel(&name(LAPTOP)).expect("the laptop is on");
+        let mut first = (*kernel.declaration().expect("the first declaration")).clone();
+        let derivations = first.builds().map(|built| built.derivation.path.clone());
+        let derivations: Vec<StorePath> = derivations.collect();
+        let given = self.hosts.nix().add(&name(VM), derivations);
+        given.expect("the builder has what it builds");
+        first.serial += 1;
+        kernel
+            .declare(self.signed(first))
+            .expect("the host takes it");
+    }
+
+    /// Gives the state of what the release before calls `edge` to the component that it is in this
+    /// one, on each host that is on, as a person does before they deploy this one.
+    pub(crate) fn copy_certificates(&self) {
+        for host in self.hosts.running().into_keys() {
+            let state = self.hosts.directories(&host).state;
+            for file in files_below(&state.join("edge")) {
+                let below = file.strip_prefix(state.join("edge")).expect("below it");
+                let to = state.join("proxy").join(below);
+                std::fs::create_dir_all(to.parent().expect("a directory")).expect("a directory");
+                std::fs::copy(&file, to).expect("it is copied");
+            }
+        }
     }
 
     /// Copies the database while it runs, a file each second, as a backup does. Returns the copy.
@@ -857,24 +922,6 @@ impl World {
             }
             self.hand(host, &forged, !self.seed);
         }
-    }
-
-    /// Hands `host` a declaration that a later version of locket made and the owner signed: in a format
-    /// that no host here reads, with each host's system at `revision`.
-    pub(crate) fn hand_a_later_versions(&self, host: &str, revision: u32) {
-        let newest = self.declarations.borrow().values().last().cloned();
-        let mut newest = newest.expect("a declaration is deployed");
-        newest.serial += 1;
-        for (host, declared) in &mut newest.hosts {
-            let system = declared.system.as_mut().expect("the host has a system");
-            (system.path, system.derivation.path) = nix::system(host.as_str(), revision);
-        }
-        let key = schema::test::root(self.seed).child(&name(nix::NAME));
-        let mut signed = Signed::draft(&newest, None);
-        signed.envelope.format += 1;
-        signed.envelope = signed.envelope.sign(None, &key);
-        let kernel = self.hosts.kernel(&name(host)).expect("the host is on");
-        kernel.declare(signed).expect("the host takes it");
     }
 
     /// Hands `host` `declaration`, signed with the key that `seed` derives.

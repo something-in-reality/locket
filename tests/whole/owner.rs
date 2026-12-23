@@ -5,9 +5,7 @@ use std::time::Duration;
 use crate::days::live;
 use crate::files::{ALICE, CLOUD, Files, LAPTOP, VM};
 use crate::guarantees::{Broken, in_the_end, once_mended};
-use crate::life::LONG;
 use crate::stories::deploys;
-use crate::world::Answer;
 
 /// What the command asks before it deploys.
 const QUESTION: &str = "deploy these changes?";
@@ -141,37 +139,5 @@ fn the_lockets_key_opens_every_host_whatever_it_runs() {
         // The vm builds, and is given what it builds by whoever deploys.
         deploys(life, 0).await?;
         in_the_end(life).await
-    });
-}
-
-#[test]
-fn a_later_version_of_locket_is_installed_by_this_one() {
-    let guarantee = "a_later_version_of_locket_is_installed_by_this_one";
-    live(Files::new(), async |life| {
-        deploys(life, 0).await?;
-        let all = |files: &mut Files| {
-            for host in files.hosts.values_mut() {
-                host.revision = 2;
-            }
-        };
-        life.world.edit(all).await;
-        deploys(life, 0).await?;
-        life.tell("a later version, whose declaration no host reads, is deployed");
-        life.world.hand_a_later_versions(LAPTOP, 1);
-        let seen = || [LAPTOP, VM, CLOUD].map(|host| (host, life.world.seen(host)));
-        let installed = async || {
-            let mut runs = seen().into_iter();
-            let all = runs.all(|(_, seen)| seen.is_some_and(|seen| seen.runs == Some(1)));
-            all.then_some(())
-        };
-        if life.until(LONG, installed).await.is_none() {
-            return Err(broken(guarantee, format!("the hosts are {:?}", seen())));
-        }
-        life.pass(Duration::from_secs(5 * 60)).await;
-        let answer = life.world.get("notes", "/").await;
-        if !matches!(answer, Answer::Ok(_)) {
-            return Err(broken(guarantee, format!("the app is gone: {answer:?}")));
-        }
-        Ok(())
     });
 }

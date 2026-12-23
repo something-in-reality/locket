@@ -1,0 +1,149 @@
+//! One release of locket installs the next: the hosts run the one before, and the files lock this
+//! one.
+//!
+//! The hosts begin with the components of the release before, whose directory `LOCKET_BEFORE` is,
+//! as the gate sets it, and with a declaration as that release makes it. Without it, two releases
+//! have the same components, and differ in their format alone. What runs the components is this
+//! release's kernel in both.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::days::{lived, seeds};
+use crate::files::{CLOUD, Files, LAPTOP, VM};
+use crate::guarantees::{Broken, as_shown, in_the_end, once_mended, the_first_two};
+use crate::life::{LONG, Life};
+use crate::nix::{NEXT, RELEASED};
+use crate::stories::deploys;
+use crate::world::Over;
+
+/// Lives `story` for each seed on hosts that run the release before.
+fn before(story: impl AsyncFn(&Life) -> Result<(), Broken>) {
+    let before = std::env::var_os("LOCKET_BEFORE").map(PathBuf::from);
+    for seed in seeds() {
+        let story = async |life: &Life| {
+            life.tell("the first files are deployed by the release before");
+            life.world.deploy_first();
+            the_first_two(life).await?;
+            life.world.copy_certificates();
+            story(life).await
+        };
+        let lived = lived(seed, Files::new(), Over::Memory, before.as_deref(), story);
+        if let Err(failure) = lived {
+            panic!("{failure}\n\nLOCKET_SEEDS={seed} runs it again");
+        }
+    }
+}
+
+/// Locks the next release of locket in `files`, which makes every host another system.
+fn next(files: &mut Files) {
+    for host in files.hosts.values_mut() {
+        host.revision += NEXT * RELEASED;
+    }
+}
+
+/// Checks what holds in the end on the release that the files lock.
+async fn runs_the_next(life: &Life) -> Result<(), Broken> {
+    once_mended(life).await?;
+    as_shown(life).await?;
+    in_the_end(life).await
+}
+
+#[test]
+fn a_release_installs_the_next() {
+    before(async |life| {
+        let certificates = life.world.made().certificates;
+        life.world.edit(next).await;
+        deploys(life, 0).await?;
+        let ordered = life.world.made().certificates - certificates;
+        if ordered > 0 {
+            return Err(Broken {
+                guarantee: "a_certificate_is_kept",
+                why: format!("{ordered} are ordered again"),
+            });
+        }
+        runs_the_next(life).await
+    });
+}
+
+#[test]
+fn a_host_that_is_away_as_the_next_release_is_installed_follows() {
+    for away in [VM, CLOUD] {
+        before(async |life| {
+            life.world.edit(next).await;
+            life.world.stop(away).await;
+            life.deploy(LAPTOP, Duration::from_secs(5 * 60)).await;
+            life.pass(LONG).await;
+            life.world.start(away).await;
+            life.settle().await;
+            if away == VM {
+                // What it builds comes to it from the command.
+                deploys(life, 0).await?;
+            }
+            runs_the_next(life).await
+        });
+    }
+}
+
+#[test]
+fn the_power_goes_as_the_next_release_is_installed() {
+    for host in [LAPTOP, VM, CLOUD] {
+        before(async |life| {
+            life.world.edit(next).await;
+            let moment = Duration::from_secs(1 << (2 * (life.world.seed % 4)));
+            life.deploy(VM, moment).await;
+            life.world.cut_power(host, 40, 128).await;
+            life.pass(Duration::from_secs(5 * 60)).await;
+            life.world.start(host).await;
+            life.settle().await;
+            runs_the_next(life).await
+        });
+    }
+}
+
+#[test]
+fn a_host_that_fails_to_switch_to_the_next_release_goes_on_with_the_one_before() {
+    for host in [LAPTOP, VM, CLOUD] {
+        before(async |life| {
+            life.world.edit(next).await;
+            life.world.break_activation(host, true);
+            deploys(life, 1).await?;
+            life.pass(LONG).await;
+            let seen = life.world.seen(host).and_then(|seen| seen.runs);
+            if seen != Some(1) {
+                return Err(Broken {
+                    guarantee: "a_bad_deploy_is_undone",
+                    why: format!("`{host}` runs {seen:?}"),
+                });
+            }
+            life.world.break_activation(host, false);
+            life.world
+                .edit(|files| files.host(host).revision += 1)
+                .await;
+            deploys(life, 0).await?;
+            runs_the_next(life).await
+        });
+    }
+}
+
+#[test]
+fn another_release_of_locket_is_deployed_by_itself() {
+    before(async |life| {
+        let files = life.world.files();
+        life.world.edit(next).await;
+        life.world
+            .edit(|files| drop(files.apps.remove("notes")))
+            .await;
+        let refused = life.world.command.deploy(LAPTOP).await;
+        if refused.code != 1 || !refused.err.contains("and the apps differ too") {
+            return Err(Broken {
+                guarantee: "another_release_of_locket_is_deployed_by_itself",
+                why: format!("{refused:?}"),
+            });
+        }
+        life.world.edit(|it| *it = files).await;
+        life.world.edit(next).await;
+        deploys(life, 0).await?;
+        runs_the_next(life).await
+    });
+}

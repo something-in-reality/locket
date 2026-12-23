@@ -9,6 +9,7 @@
 //! | [`days`] | Random days: a sequence of [`steps`] drawn from a seed, checked after each |
 //! | [`stories`] | Whole lives of one thing, written out |
 //! | [`owner`] | What the owner alone decides, and can always do |
+//! | [`releases`] | One release of locket installs the next |
 //! | [`ports`] | What a host's own software serves at a hostname, on any host |
 //! | [`walls`] | An app that tries to reach what no app may |
 //! | [`waits`] | How long a deploy takes and what it waits for, also over iroh in real time |
@@ -68,6 +69,7 @@ mod nix;
 mod notes;
 mod owner;
 mod ports;
+mod releases;
 mod steps;
 mod stories;
 mod tree;

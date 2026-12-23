@@ -218,6 +218,8 @@ enum Mark {
 /// The mutable state of a machine.
 #[derive(Debug)]
 struct Inner {
+    host: Name,
+    hosts: Weak<Hosts>,
     state: State,
     activation: Activation,
     /// The system that the activation unit activates.
@@ -261,8 +263,8 @@ struct Inner {
 #[derive(Clone)]
 pub struct Machine {
     host: Name,
-    inner: Arc<Mutex<Inner>>,
     hosts: Weak<Hosts>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 impl std::fmt::Debug for Machine {
@@ -299,6 +301,8 @@ impl Machine {
             boot_id: boot_id(1),
         };
         let inner = Inner {
+            host: host.clone(),
+            hosts: hosts.clone(),
             state,
             entries: [(1, (system.clone(), Mark::Good))].into(),
             activation: Activation::Inactive,
@@ -322,8 +326,8 @@ impl Machine {
         };
         Machine {
             host,
-            inner: Arc::new(Mutex::new(inner)),
             hosts,
+            inner: Arc::new(Mutex::new(inner)),
         }
     }
 
@@ -575,6 +579,15 @@ impl Machine {
                 let runs = inner.counted.is_some() && !root.join(CONFIRMED).exists();
                 Output::ok(if runs { "1\n" } else { "\n" })
             }
+            // What locket 3.1.0 asks of a boot.
+            ("systemd-bless-boot", ["status"]) => {
+                let confirmed = root.join(CONFIRMED).exists();
+                Output::ok(match (inner.counted, confirmed) {
+                    (None, _) => "clean\n",
+                    (Some(_), false) => "dirty\n",
+                    (Some(_), true) => "good\n",
+                })
+            }
             ("systemd-run", _) => self.transient(&mut inner, words)?,
             ("journalctl", words) => journal(&inner.journal, words),
             ("launchctl", ["kickstart", JOB]) => {
@@ -759,7 +772,7 @@ fn journal(entries: &[Entry], words: &[&str]) -> Output {
 /// stays armed until it elapses or is stopped.
 fn revert(inner: &mut Inner) {
     let profile = inner.state.profile.clone();
-    inner.state.current = profile.clone();
+    switched(inner, profile.clone());
     inner.ops.push(Op::Reverted(profile));
 }
 
@@ -778,10 +791,21 @@ fn end(inner: &mut Inner) -> io::Result<()> {
         return inner.log.as_deref().map_or(Ok(()), written);
     }
     let system = inner.activating.clone();
-    inner.state.current = system.clone();
+    switched(inner, system.clone());
     inner.activation = Activation::Inactive;
     activated(inner, system);
     Ok(())
+}
+
+/// Makes `system` the one that `inner` runs. Its `locketd` starts in place of the one that runs, if
+/// it is of another release of locket.
+fn switched(inner: &mut Inner, system: StorePath) {
+    let before = std::mem::replace(&mut inner.state.current, system);
+    if let Some(hosts) = inner.hosts.upgrade()
+        && hosts.nix().brought(&before) != hosts.nix().brought(&inner.state.current)
+    {
+        hosts.restarted(&inner.host);
+    }
 }
 
 /// Records that `inner` activated `system`, now.
@@ -808,7 +832,7 @@ async fn activate(machine: Weak<Mutex<Inner>>) {
         1
     } else {
         let profile = inner.state.profile.clone();
-        inner.state.current = profile.clone();
+        switched(&mut inner, profile.clone());
         activated(&mut inner, profile);
         0
     };

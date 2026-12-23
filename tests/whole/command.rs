@@ -10,7 +10,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use clap::Parser as _;
-use cli::{Arguments, Attached, Connection, Exit, Kernels, Machine, Release};
+use cli::{Arguments, Attached, Connection, Exit, Kernels, Machine, Refusal, Release};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use identity::{RelayUrl, SecretKey};
@@ -22,6 +22,7 @@ use tokio::io::AsyncWrite;
 use zeroize::Zeroizing;
 
 use crate::files::ALICE;
+use crate::nix::{self, Evaluated};
 
 /// The bytes that the socket of a host's kernel keeps in each direction.
 const SOCKET: usize = 64 << 10;
@@ -35,6 +36,11 @@ pub(crate) struct Command {
     pub(crate) key: PathBuf,
     /// The locket's directory.
     pub(crate) files: PathBuf,
+    /// The releases of locket that the files lock, one after another, each a directory in this one
+    /// by its number.
+    pub(crate) releases: PathBuf,
+    /// What nix evaluates the files to.
+    pub(crate) evaluated: Evaluated,
 }
 
 /// How a command ended.
@@ -146,18 +152,32 @@ impl Command {
         self.typed(user, host, arguments, terminal).await
     }
 
-    /// Runs `locket` with `arguments` at `host`, as `user`, at `terminal`.
+    /// Runs `locket` with `arguments` at `host`, as `user`, at `terminal`: that of the host's own
+    /// release or, where it says that the files lock another, as the binary does, that of this one.
     async fn typed(&self, user: &str, host: &str, arguments: &[&str], terminal: Terminal) -> Ran {
         let files = self.files.to_str().expect("a path of text");
-        let words = ["locket", "-C", files].into_iter();
-        let words = words.chain(arguments.iter().copied());
-        let ended = match Arguments::try_parse_from(words) {
-            Ok(arguments) => {
-                let machine = self.machine(user, host, terminal.clone());
-                let ran = Box::pin(cli::run(arguments, &machine)).await;
-                ran.map_err(|error| (Exit::from(&error), cli::report(&error)))
+        let mut machine = self.machine(user, host, terminal.clone());
+        let ended = loop {
+            let words = ["locket", "-C", files].into_iter();
+            let words = words.chain(arguments.iter().copied());
+            let arguments = match Arguments::try_parse_from(words) {
+                Ok(arguments) => arguments,
+                Err(error) => break Err((Exit::Usage, error.to_string())),
+            };
+            match Box::pin(cli::run(arguments, &machine)).await {
+                Ok(exit) => break Ok(exit),
+                Err(error) => {
+                    let locked = nix::release(&self.evaluated.files()).to_string();
+                    let locked = Release {
+                        components: self.releases.join(locked),
+                    };
+                    let another = matches!(error.downcast_ref(), Some(Refusal::Another(_)));
+                    if !another || machine.release.as_ref() == Ok(&locked) {
+                        break Err((Exit::from(&error), cli::report(&error)));
+                    }
+                    machine.release = Ok(locked);
+                }
             }
-            Err(error) => Err((Exit::Usage, error.to_string())),
         };
         let (exit, error) = match ended {
             Ok(exit) => (exit, String::new()),
@@ -184,7 +204,7 @@ impl Command {
             proc: Arc::new(self.hosts.programs(&host, &root)),
             root,
             release: Ok(Release {
-                components: self.hosts.release().to_owned(),
+                components: self.hosts.release(&host),
             }),
             kernels: Arc::new(At {
                 hosts: Arc::clone(&self.hosts),

@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -77,9 +77,9 @@ pub(crate) struct Life {
 
 impl Life {
     /// Begins a life in the world of `seed`, with `files` written and not deployed, whose hosts reach
-    /// each other `over` a network.
-    pub(crate) async fn new(seed: u64, files: Files, over: Over) -> Life {
-        let world = Rc::new(World::new(seed, files, over).await);
+    /// each other `over` a network, and are of the release of locket `before`, if it is given.
+    pub(crate) async fn new(seed: u64, files: Files, over: Over, before: Option<&Path>) -> Life {
+        let world = Rc::new(World::new(seed, files, over, before).await);
         // The machines that are installed begin with the files.
         let deployed = RefCell::new(vec![world.files()]);
         Life {

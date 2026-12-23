@@ -146,7 +146,8 @@ pub struct Parts {
     pub locket: Name,
     /// The network between the kernels.
     pub endpoints: Arc<dyn Endpoints>,
-    /// The release that every kernel loads its components from ([`release`](crate::release())).
+    /// The release of locket in the machines' images, and in each system that is not given another
+    /// ([`Nix::bring`]), laid out by [`release`](crate::release()).
     pub release: PathBuf,
     /// The seed of every random value.
     pub seed: u64,
@@ -265,10 +266,12 @@ impl Hosts {
         &self.tasks
     }
 
-    /// Returns the release that every kernel loads its components from.
+    /// Returns the release of locket in the system that the machine of `host` runs, from which its
+    /// kernel loads its components.
     #[must_use]
-    pub fn release(&self) -> &Path {
-        &self.release
+    pub fn release(&self, host: &Name) -> PathBuf {
+        let brought = self.nix.brought(&self.machine(host).state().current);
+        brought.unwrap_or_else(|| self.release.clone())
     }
 
     /// Returns the directories of `host`, which exist once it has started.
@@ -526,7 +529,7 @@ impl Hosts {
                 Unsafe::with(kernel, programs, system)
             })
             .output(output)
-            .release(&self.release)
+            .release(self.release(host))
             .clock(self.clock.skewed(self.skew(host)))
             .seed(self.seed)
             .network(self.network(host.as_str()))
@@ -608,6 +611,20 @@ impl Hosts {
         self.machines.lock().remove(host);
         self.nix.forget(host);
         Ok(())
+    }
+
+    /// Restarts the kernel of `host` in a task of the simulation, if it runs, as the activation of
+    /// a system with another `locketd` does.
+    pub(crate) fn restarted(&self, host: &Name) {
+        if let Some(hosts) = self.me.upgrade() {
+            let host = host.clone();
+            self.tasks.spawn(async move {
+                match hosts.stop(&host).await {
+                    true => hosts.start(&host).await,
+                    false => Ok(()),
+                }
+            });
+        }
     }
 
     /// Starts `host` in a task of the simulation, as a machine starts once it is created with

@@ -57,7 +57,7 @@ pub(crate) struct Files {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Host {
     /// The revision of its configuration. Every fourth has another Linux kernel, to which the
-    /// host restarts.
+    /// host restarts, and every hundredth is of another release of locket.
     pub(crate) revision: u32,
     /// Its users.
     pub(crate) users: BTreeSet<String>,

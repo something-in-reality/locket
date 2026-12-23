@@ -121,6 +121,8 @@ struct State {
     signers: BTreeMap<(Name, StorePath), BTreeSet<String>>,
     /// What each system boots, if it is not [`Boot::default`].
     boots: BTreeMap<StorePath, Boot>,
+    /// The release of locket that each system runs, if it is not that of the images.
+    releases: BTreeMap<StorePath, PathBuf>,
     /// The paths each path refers to, for paths that have references.
     references: BTreeMap<StorePath, Vec<StorePath>>,
     /// Each path `nix copy` added, with the machine it added it to, in order.
@@ -190,6 +192,17 @@ impl Nix {
     /// another restarts the host.
     pub fn boot(&self, path: &StorePath, boot: Boot) {
         self.state.lock().boots.insert(path.clone(), boot);
+    }
+
+    /// Sets `release` as the release of locket that the system `path` runs
+    /// ([`Parts::release`](crate::Parts::release) if none is set).
+    pub fn bring(&self, path: &StorePath, release: PathBuf) {
+        self.state.lock().releases.insert(path.clone(), release);
+    }
+
+    /// Returns the release of locket that the system `path` runs, if one is set.
+    pub(crate) fn brought(&self, path: &StorePath) -> Option<PathBuf> {
+        self.state.lock().releases.get(path).cloned()
     }
 
     /// Makes each build of `derivation` fail and write nix's final lines.
@@ -342,7 +355,11 @@ impl Nix {
     /// # Errors
     ///
     /// Returns the error of a file that cannot be written.
-    fn add(&self, machine: &Name, paths: impl IntoIterator<Item = StorePath>) -> io::Result<()> {
+    pub fn add(
+        &self,
+        machine: &Name,
+        paths: impl IntoIterator<Item = StorePath>,
+    ) -> io::Result<()> {
         let mut state = self.state.lock();
         add(&mut state, machine, paths)
     }
@@ -438,9 +455,10 @@ impl Nix {
         Output::ok(json!({ "derivations": shown, "version": 4 }).to_string())
     }
 
-    /// Evaluates `installable` as `nix eval --json` does. The supported attributes are `locket`
-    /// of the locket's flake and its `lockets`. An evaluation fetches each app's source and
-    /// instantiates each derivation into the store of `machine`.
+    /// Evaluates `installable` as `nix eval --json` does. The supported attributes are `.locket`
+    /// and `.locket.locket` of the locket's flake, whose first dot has nix look nowhere else. An
+    /// evaluation fetches each app's source and instantiates each derivation into the store of
+    /// `machine`.
     ///
     /// # Errors
     ///
@@ -458,8 +476,8 @@ impl Nix {
         };
         self.register(&printed);
         let json = match attribute {
-            "locket" => serde_json::to_string(&printed),
-            "locket.locket" => serde_json::to_string(&printed.locket),
+            ".locket" => serde_json::to_string(&printed),
+            ".locket.locket" => serde_json::to_string(&printed.locket),
             _ => return Ok(unprovided(flake, attribute)),
         };
         let derivations = printed

@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use schema::declaration::Declaration;
 use schema::nix::StorePath;
+use schema::proxy::PROXY;
 use serde_json::{Value, json};
 use simulation::Boot;
 
@@ -103,15 +105,46 @@ fn world(app: &str, revision: &str) -> String {
     world.lines().filter(says).collect::<Vec<_>>().join("\n")
 }
 
+/// Makes `declaration` what locket 3.1.0 makes of the same files, in which the proxy is `edge` and
+/// what a controller exports is `locket:maker/look`.
+pub(crate) fn before(declaration: &mut Declaration) {
+    if let Some(proxy) = declaration.components.remove(&PROXY) {
+        let edge = "edge".parse().expect("a name");
+        declaration.components.insert(edge, proxy);
+    }
+    for component in declaration.components.values_mut() {
+        let world = &mut component.instance.world;
+        for interface in world.imports.iter_mut().chain(&mut world.exports) {
+            let named = interface.to_string();
+            let named = named.replace("locket:proxy/proxy", "locket:edge/edge");
+            let named = named.replace("locket:controller/", "locket:maker/");
+            *interface = named.parse().expect("an interface");
+        }
+    }
+}
+
 /// Returns the revision of the system or the app at `path`: 0 for an image's system.
 pub(crate) fn revision(path: &StorePath) -> Option<u32> {
     let name = path.as_str().split_once('-')?.1;
     name.rsplit_once('-')?.1.parse().ok()
 }
 
-/// Returns what the system of `revision` boots: up to the third, what the image boots.
+/// The revisions of a host's configuration that are of one release of locket.
+pub(crate) const RELEASED: u32 = 100;
+
+/// The format of the release of locket after that of the images.
+pub(crate) const NEXT: u32 = 2;
+
+/// Returns the format of the release of locket that `files` lock, of which each host's system is: 0
+/// for that of the images, or [`NEXT`].
+pub(crate) fn release(files: &Files) -> u32 {
+    let releases = files.hosts.values().map(|host| host.revision / RELEASED);
+    releases.max().unwrap_or(0)
+}
+
+/// Returns what the system of `revision` boots: up to the third of a release, what the image boots.
 pub(crate) fn boots(revision: u32) -> Boot {
-    match revision / 4 {
+    match revision % RELEASED / 4 {
         0 => Boot::default(),
         linux => Boot {
             kernel: format!("/nix/store/a-linux-{linux}/bzImage"),
@@ -220,6 +253,7 @@ fn printed(files: &Files) -> Value {
     let images = simulation::published().into_iter();
     let images = images.map(|(platform, image)| (platform.to_string(), json!(image)));
     json!({
+        "format": release(files),
         "locket": locket(files),
         "hosts": hosts.collect::<serde_json::Map<_, _>>(),
         "apps": apps.collect::<serde_json::Map<_, _>>(),
@@ -267,9 +301,9 @@ impl simulation::Files for Evaluated {
     }
 }
 
-/// The systems of every host in `files`, with what each boots.
-pub(crate) fn systems(files: &Files) -> BTreeMap<StorePath, Boot> {
+/// The revision of the system of every host in `files`, by its path.
+pub(crate) fn systems(files: &Files) -> BTreeMap<StorePath, u32> {
     let systems = files.hosts.iter();
-    let systems = systems.map(|(name, host)| (system(name, host.revision).0, boots(host.revision)));
+    let systems = systems.map(|(name, host)| (system(name, host.revision).0, host.revision));
     systems.collect()
 }

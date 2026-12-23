@@ -85,6 +85,7 @@ impl Proc for Programs {
             "readlink",
             "systemctl",
             "systemd-run",
+            "systemd-bless-boot",
             "journalctl",
             "launchctl",
             "hypervisor",

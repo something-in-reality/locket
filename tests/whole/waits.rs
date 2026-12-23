@@ -67,7 +67,7 @@ fn a_deploy_waits_no_longer_than_it_must() {
 #[test]
 fn a_locket_lives_over_iroh_in_real_time() {
     let seed = *seeds().first().expect("a seed");
-    let lived = lived(seed, Files::new(), Over::Iroh, async |life| {
+    let lived = lived(seed, Files::new(), Over::Iroh, None, async |life| {
         life.watch();
         deploys(life, 2 * PATIENCE).await?;
         let login = life

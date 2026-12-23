@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::rc::Rc;
 
 use tokio::task::LocalSet;
@@ -39,7 +40,7 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
     let mut before: Option<String> = None;
     for seed in again.into_iter().chain(seeds) {
         let now = RefCell::new(String::new());
-        let day = lived(seed, Files::new(), Over::Memory, async |life| {
+        let day = lived(seed, Files::new(), Over::Memory, None, async |life| {
             for (number, step) in steps::short(seed).iter().enumerate() {
                 life.tell(format!("{}. {step}", number + 1));
                 step.take(life).await;
@@ -67,7 +68,7 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
 
 /// Lives a day of `steps` in the world of `seed`. Returns what happened, if a guarantee was broken.
 fn day(seed: u64, steps: &[Step]) -> Result<(), String> {
-    lived(seed, Files::new(), Over::Memory, async |life| {
+    lived(seed, Files::new(), Over::Memory, None, async |life| {
         for (number, step) in steps.iter().enumerate() {
             life.tell(format!("{}. {step}", number + 1));
             step.take(life).await;
@@ -127,23 +128,25 @@ pub(crate) fn seeds() -> Vec<u64> {
 pub(crate) fn live(files: Files, story: impl AsyncFn(&Life) -> Result<(), Broken>) {
     for seed in seeds() {
         let files = files.clone();
-        if let Err(failure) = lived(seed, files, Over::Memory, &story) {
+        if let Err(failure) = lived(seed, files, Over::Memory, None, &story) {
             panic!("{failure}\n\nLOCKET_SEEDS={seed} runs it again");
         }
     }
 }
 
-/// Lives `story` with `files` in the world of `seed`, whose hosts reach each other `over` a network:
-/// on the paused clock, or over iroh in real time. Returns what happened, if it went wrong.
+/// Lives `story` with `files` in the world of `seed`, whose hosts reach each other `over` a
+/// network: on the paused clock, or over iroh in real time. The machines' images have the release
+/// of locket whose components `before` is, if it is given. Returns what happened, if it went wrong.
 pub(crate) fn lived(
     seed: u64,
     files: Files,
     over: Over,
+    before: Option<&Path>,
     story: impl AsyncFn(&Life) -> Result<(), Broken>,
 ) -> Result<(), String> {
     let kept: Rc<RefCell<Option<Rc<Life>>>> = Rc::default();
     let run = async {
-        let life = Rc::new(Life::new(seed, files, over).await);
+        let life = Rc::new(Life::new(seed, files, over, before).await);
         *kept.borrow_mut() = Some(Rc::clone(&life));
         story(&life).await
     };
