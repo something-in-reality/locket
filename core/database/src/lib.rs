@@ -14,6 +14,8 @@
 //! | `files/<hash>` | the files of events (`files`) |
 //! | `staging` | the files of appends in progress |
 //!
+//! One process has the directory open at a time: it is locked until it is closed.
+//!
 //! An append is acknowledged once its events and files are on the disk. The directory may be copied
 //! while the database writes to it, file by file, in any order and however slowly: a copy opens with
 //! every event acknowledged before it began, and the files of those events. That copy is the backup,
@@ -99,19 +101,26 @@ struct Shared {
 struct Open {
     store: Store,
     files: Files,
+    /// The directory, locked until the store and the files are dropped.
+    _lock: std::fs::File,
 }
 
 impl Open {
-    /// Opens `directory` at `time`. A new one gets its events before the directory of its files, so
-    /// one with files and no events is not whole.
+    /// Opens `directory` at `time`, which nothing else has open. A new one gets its events before
+    /// the directory of its files, so one with files and no events is not whole.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Store::open`], and the disk's.
+    /// Returns [`Error::Lock`] while something else has it open, the errors of [`Store::open`], and
+    /// the disk's.
     fn new(directory: &Path, time: u64) -> Result<Open, Error> {
-        let store = Store::open(directory, time)?;
-        let files = Files::open(directory)?;
-        Ok(Open { store, files })
+        let lock = std::fs::File::open(directory)?;
+        lock.try_lock()?;
+        Ok(Open {
+            store: Store::open(directory, time)?,
+            files: Files::open(directory)?,
+            _lock: lock,
+        })
     }
 
     /// Applies the retention of the topics of `declaration` at `time`, as `by`, and, if `sweep`,
@@ -498,6 +507,7 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::BTreeSet;
     use std::fs;
     use std::io::{self, Read as _, Write as _};
@@ -523,6 +533,7 @@ mod tests {
 
     use super::{Database, Open, RETAIN};
     use crate::disk::cut;
+    use crate::error::Error;
 
     /// The topic whose events a copy must hold, each with a file.
     const NOTES: TopicName = TopicName::from_static("test.notes.v1");
@@ -640,7 +651,7 @@ mod tests {
 
     /// Returns each note of the database in `directory`, opened, whose file is the note.
     fn notes(directory: &Path) -> Vec<String> {
-        let Open { store, files } = Open::new(directory, 0).expect("the copy opens");
+        let Open { store, files, .. } = Open::new(directory, 0).expect("the copy opens");
         let whole = |record: &Record| {
             let file = record.file.expect("a file");
             let read = files.read(file.hash).expect("the disk is read");
@@ -720,6 +731,15 @@ mod tests {
         cut::succeed();
         tokio::time::sleep(RETAIN).await;
         assert_eq!(values(), [None], "the event is removed once there is room");
+    }
+
+    #[test]
+    fn a_directory_is_open_once_at_a_time() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let open = Open::new(directory.path(), 0).expect("opened");
+        assert_matches!(Open::new(directory.path(), 0), Err(Error::Lock(_)));
+        drop(open);
+        assert_matches!(Open::new(directory.path(), 0), Ok(_));
     }
 
     #[test]

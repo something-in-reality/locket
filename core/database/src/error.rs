@@ -1,7 +1,7 @@
 //! [`Error`]: why the database did not perform an operation, and [`Unreadable`]: what it cannot
 //! read in its directory.
 
-use std::io;
+use std::{fs, io};
 
 use schema::database::Position;
 use schema::{Caller, Interface, TopicName, Transient};
@@ -56,6 +56,9 @@ pub(crate) enum Error {
     /// The bytes of a put's file ended with an error.
     #[error("the file's bytes ended early")]
     Incomplete(#[source] schema::Error),
+    /// Another process has the directory open, or it cannot be locked.
+    #[error("failed to lock the database's directory, which one process has open at a time")]
+    Lock(#[from] fs::TryLockError),
     /// The host's disk failed.
     #[error("failed to access the database's directory")]
     Io(#[from] io::Error),
@@ -93,11 +96,11 @@ pub(crate) enum Unreadable {
 }
 
 impl Transient for Error {
-    /// A closed database may open, a failed disk may be repaired or emptied, and a file cut short
-    /// may be sent again where its writer's failure was transient.
+    /// A closed database may open, another process may end, a failed disk may be repaired or
+    /// emptied, and a file cut short may be sent again where its writer's failure was transient.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Closed | Error::Unopened(_) | Error::Io(_) => true,
+            Error::Closed | Error::Unopened(_) | Error::Lock(_) | Error::Io(_) => true,
             Error::Incomplete(error) => error.is_transient(),
             Error::Foreign { .. }
             | Error::Invalid(_)
