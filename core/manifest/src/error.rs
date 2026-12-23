@@ -1,4 +1,4 @@
-//! Errors that prevent the files from producing a declaration.
+//! What can be wrong in the files, and what to do about it.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -8,205 +8,104 @@ use schema::{Hostname, Interface, Name, ParseError, TopicName};
 
 use crate::{SecretFile, SecretName};
 
-/// An error that prevents the files from producing a declaration, or that means what they
-/// specify cannot be applied.
+/// What is wrong in the files.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A component's source does not read: its WIT does not resolve to one world, or a file
-    /// cannot be read.
     #[error("failed to read `{}`", .path.display())]
     Unread {
-        /// The file or directory.
         path: PathBuf,
-        /// Why it does not read: the WIT parser's error, or the file's.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// A TOML file is not TOML.
     #[error("invalid TOML in `{file}` at line {line}: {message}")]
     Syntax {
-        /// The file.
         file: String,
-        /// The line at which parsing stopped, counting from 1.
         line: usize,
-        /// The parser's error message.
         message: String,
     },
-    /// A key of a TOML file has a value its grammar rejects, or is unknown.
     #[error("invalid `{key}` in `{file}`: {message}")]
     Value {
-        /// The file.
         file: String,
-        /// The key, such as `hosts.cloud.platform`, or the file's name for the top level.
         key: String,
-        /// What the grammar expects, and the key's value.
         message: String,
     },
-    /// Text does not parse as the value it names, such as a secret's name or path, a user's
-    /// name, a module's part, or a component's place.
     #[error(transparent)]
     Parse(#[from] ParseError),
-    /// A host lists `root` as a user, whom no one calls as.
     #[error("`{0}` lists `root` as a user")]
     Root(Name),
-    /// What only the locket's key makes is needed, for this reason, and the machine does not have it.
     #[error("{0}, which takes the locket's key")]
     Keyless(String),
-    /// The files name no host for the database.
     #[error("the locket has no `database`")]
     NoDatabase,
-    /// The locket has hosts or apps to build, but no builder.
     #[error("the locket has no `builder`")]
     NoBuilder,
-    /// The builder has not exactly one component that serves its builds, which exports
-    /// `locket:builder/store`.
     #[error("failed to find the one component that serves the builds of `{host}`")]
     Unserved {
-        /// The builder.
         host: Name,
-        /// Whether none or several export `locket:builder/store`.
         #[source]
         source: Box<schema::declaration::Unexported>,
     },
-    /// An app has the name of a component of locket's release or of a native component, or
-    /// `locket`, whose topics are the release's.
     #[error("app name `{0}` is reserved for locket")]
     Reserved(Name),
-    /// An app's `component.toml` specifies where it runs; for an app, only the locket's file
-    /// may specify that.
     #[error("unexpected key `runs` in `component.toml` of app `{0}`")]
     Runs(Name),
-    /// The hostnames that the apps and the hosts' modules serve do not form the proxy's port
-    /// table: a hostname is served twice, on port 80, or raw on a port with another hostname.
     #[error(transparent)]
     Served(#[from] Conflict),
-    /// An app or a module serves a hostname, but the locket has no proxy to serve it at.
     #[error("hostname `{0}` is served at the proxy, but the locket has no `proxy`")]
     Unproxied(Hostname),
-    /// The locket configures a relay, which the proxy serves where it runs NixOS, but it has no
-    /// proxy or a Mac is it.
     #[error("relay `{0}` is served by the proxy, and the locket has no proxy that runs NixOS")]
     Unrelayed(Hostname),
-    /// A module declares an address record for a served name. A served name's addresses are
-    /// those of the proxy.
     #[error("hostname `{0}` is served by the proxy and cannot have its own address records")]
     Addressed(Hostname),
-    /// Two components define a topic.
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
-    /// A component defines a topic of the namespace of locket's own.
     #[error("`{component}` defines `{topic}`, and every topic of `locket` is locket's own")]
-    Reserving {
-        /// The component.
-        component: Name,
-        /// The topic.
-        topic: TopicName,
-    },
-    /// A component imports an interface that no component exports, or that several do.
+    Reserving { component: Name, topic: TopicName },
     #[error("`{component}` imports `{interface}`, which no one component exports")]
     Unanswered {
-        /// The component.
         component: Name,
-        /// The interface.
         interface: Interface,
     },
-    /// A component's world imports `wasi:http/handler`, as WASI's `middleware` world does, which
-    /// the kernel links for no component.
     #[error("`{0}` imports `wasi:http/handler`, which no component may import")]
     Handler(Name),
-    /// A component sets a setting that the kernel provides.
     #[error("`{component}` sets `{setting}`, which is reserved for locket")]
-    Settled {
-        /// The component.
-        component: Name,
-        /// The setting.
-        setting: String,
-    },
-    /// A unit of a host reads a sealed file that no part of the host contains.
+    Settled { component: Name, setting: String },
     #[error("secret `{secret}` read by `{host}` not found in any of its modules")]
-    Unsealed {
-        /// The host.
-        host: Name,
-        /// The secret.
-        secret: SecretName,
-    },
-    /// A host reads a secret that is contained in more than one of the files it may read it
-    /// from.
+    Unsealed { host: Name, secret: SecretName },
     #[error("secret `{secret}` read by `{host}` is in more than one file: {}", .files.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
     SealedTwice {
-        /// The host.
         host: Name,
-        /// The secret.
         secret: SecretName,
-        /// The files.
         files: Vec<SecretFile>,
     },
-    /// A host writes to a bucket, but the locket declares no relay to issue tokens to its
-    /// writers.
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
     Unissued(Name),
-    /// A host's machine or bucket is created by a vendor that no component provides, because no
-    /// provider runs where the locket configures an account of that vendor.
     #[error("`{host}` needs an account for `{vendor}`, which provides {need}")]
     Unprovided {
-        /// The host.
         host: Name,
-        /// The vendor.
         vendor: Name,
-        /// What the vendor's provider would create.
         need: Need,
     },
-    /// A host has a `machine`, which is made from its platform's image, and no image of the platform
-    /// is published.
     #[error("no image is published for the platform of `{0}`, so nothing makes its `machine`")]
     Imageless(Name),
-    /// A host's bucket names an account that is not an account of `accounts.<vendor>`, nor that of
-    /// a machine.
     #[error("unknown account `{vendor} {account}` for `{host}`")]
     Unaccounted {
-        /// The host.
         host: Name,
-        /// The vendor.
         vendor: Name,
-        /// The account named by the machine.
         account: String,
     },
-    /// A machine is to run on a host that does not run the component that makes it.
     #[error("`{host}` cannot run on `{on}`, which has no `{provider}`")]
     Unhosted {
-        /// The machine's host.
         host: Name,
-        /// The host it is to run on.
         on: Name,
-        /// The component that would make it.
         provider: Name,
     },
-    /// The files name another host for the database than the running declaration's, whose disk has
-    /// the locket's events.
     #[error("the locket's events are on `{from}`, not on `{to}`")]
-    Moved {
-        /// The running declaration's database host.
-        from: Name,
-        /// The host the files name.
-        to: Name,
-    },
-    /// The files no longer have a host's machine made where the running declaration does, which would
-    /// delete its disk.
+    Moved { from: Name, to: Name },
     #[error("the machine of `{host}` is in `{place}`, and does not move")]
-    Remade {
-        /// The host.
-        host: Name,
-        /// The component that makes the machine, and where.
-        place: String,
-    },
-    /// A component runs on a host that the locket does not declare.
+    Remade { host: Name, place: String },
     #[error("`{component}` is placed on unknown host `{host}`")]
-    UnknownHost {
-        /// The component.
-        component: Name,
-        /// The host.
-        host: Name,
-    },
+    UnknownHost { component: Name, host: Name },
 }
 
 impl Error {
@@ -234,15 +133,11 @@ impl Error {
 /// What a host needs a provider for, which [`Error::Unprovided`] names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Need {
-    /// Its machine, which a vendor's provider creates.
     Machine,
-    /// Its bucket of this name, which a vendor's provider creates, and whose access the
-    /// component that switches the host places.
     Bucket(String),
 }
 
 impl fmt::Display for Need {
-    /// Writes what is needed: `its machine`, `its bucket `backup``.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Need::Machine => f.write_str("its machine"),

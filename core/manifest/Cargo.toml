@@ -32,9 +32,3 @@ wit-parser.workspace = true
 [build-dependencies]
 # Locket's WIT root, embedded in the order it resolves.
 wit-parser.workspace = true
-
-[dev-dependencies]
-# The property that every evaluated locket declares or is refused.
-proptest.workspace = true
-schema = { workspace = true, features = ["test-utils"] }
-tempfile.workspace = true

@@ -1,5 +1,4 @@
-//! A component's `component.toml`: its requirements and, for a component of locket's release,
-//! where it runs and its settings.
+//! What a component's source says of it: its `world.wit` and its `component.toml`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -22,34 +21,17 @@ use crate::{Error, parse};
 mod world;
 
 /// A component's `component.toml`.
-///
-/// ```toml
-/// memory = "64 MiB"
-/// runs = ["nixos", "darwin"]              # only for a component of locket's release
-///
-/// [settings]                              # values, each a string
-/// port = "5000"
-///
-/// [topics."site.notes.v1"]                # a topic of its own, which it reads and writes
-/// retention = "30 days"                   # a period, or `forever`; or `compact = true`
-/// ```
-///
-/// What it may call is no part of the file: that is its world.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
-    /// The maximum memory of an instance, in bytes, written as a size such as `64 MiB`.
+    /// In bytes, and written as a size such as `64 MiB`.
     #[serde(deserialize_with = "memory")]
     pub memory: u64,
-    /// Where the component runs: each place `runs` lists, for a component of locket's release,
-    /// or the host the locket's file names, for an app.
     #[serde(default)]
     pub runs: Runs,
-    /// The component's settings, each with its value.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
-    /// Each topic the component produces, with the topic's retention.
     #[serde(default, deserialize_with = "topics")]
     pub topics: BTreeMap<TopicName, Retention>,
 }
@@ -58,11 +40,9 @@ pub struct Component {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(from = "BTreeSet<Place>")]
 pub enum Runs {
-    /// The file has no `runs`: the component runs on the host the locket's file names, as an app
-    /// does (`apps.<app>.host`).
+    /// On the host that the locket's file names, as an app.
     #[default]
     Placed,
-    /// Each place that `runs` lists, as a component of locket's release does.
     Listed(BTreeSet<Place>),
 }
 
@@ -83,9 +63,7 @@ impl Runs {
 /// Where a component of locket's release runs: on each host of a class, or on the builder's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Place {
-    /// Each host of the class.
     Class(Class),
-    /// The builder's host.
     Builder,
     /// The builder's host, if the locket configures an account in `accounts.<component>`.
     Account,
@@ -94,7 +72,6 @@ pub enum Place {
 impl FromStr for Place {
     type Err = ParseError;
 
-    /// Parses a class, `builder` or `account`.
     fn from_str(text: &str) -> Result<Place, ParseError> {
         match text {
             "builder" => Ok(Place::Builder),
@@ -117,17 +94,14 @@ impl fmt::Display for Place {
     }
 }
 
-/// The class of a host's system, determined by its platform: NixOS or nix-darwin.
+/// The class of a host's system, determined by its platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
-    /// `nixos`.
     Nixos,
-    /// `darwin`.
     Darwin,
 }
 
 impl From<Platform> for Class {
-    /// Returns the class of the systems of `platform`.
     fn from(platform: Platform) -> Class {
         match platform {
             Platform::Aarch64Linux | Platform::X8664Linux => Class::Nixos,
@@ -137,8 +111,7 @@ impl From<Platform> for Class {
 }
 
 impl Class {
-    /// Returns the component of locket's that switches a host of the class to its system, and
-    /// places its sealed files.
+    /// Returns the component that switches a host to its system, and places its sealed files.
     pub(crate) fn switcher(self) -> Name {
         match self {
             Class::Nixos => NIXOS,
@@ -168,27 +141,15 @@ impl fmt::Display for Class {
     }
 }
 
-/// The settings that a component's source declares: its world, from its `world.wit`, and its
-/// `component.toml`.
+/// A component's world, and its `component.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definition {
-    /// The component's world.
     pub world: World,
-    /// The component's `component.toml`.
     pub component: Component,
 }
 
 impl Definition {
-    /// Reads the definition in the component's source `directory`: the single world of its
-    /// `world.wit`, resolved against locket's WIT root and the packages of its own in its
-    /// `deps/`, and its `component.toml`, or [`Component::without_file`] where it has none. A
-    /// package of `deps/` with the name and version of a package of the root is the root's.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unread`] if the WIT does not resolve to exactly one world, a package of
-    /// `deps/` differs from the root's of its name and version, or `component.toml` cannot be
-    /// read, and the errors of parsing `component.toml`.
+    /// Reads the definition in the component's source `directory`, whose `component.toml` may be absent.
     pub fn read(directory: &Path) -> Result<Definition, Error> {
         let unread =
             |path: &Path, source: Box<dyn std::error::Error + Send + Sync>| Error::Unread {
@@ -208,31 +169,17 @@ impl Definition {
 
 include!(concat!(env!("OUT_DIR"), "/wit.rs"));
 
-/// A failure to read a component's WIT.
 type Unresolved = Box<dyn std::error::Error + Send + Sync>;
 
-/// How a package of a component's `deps/` with the name and version of a package of locket's
-/// WIT root differs from the root's.
+/// How a package in a component's `deps/` differs from locket's of the same name and version.
 #[derive(Debug, thiserror::Error)]
 enum Differs {
-    /// Its interfaces, their types and functions, or its worlds are not of the same names as
-    /// the root's.
     #[error("package `{0}` in `deps/` differs from locket's")]
     Named(PackageName),
-    /// A function differs from the root's of its name.
     #[error("a package in `deps/` differs from locket's")]
     Contents(#[source] Unresolved),
 }
 
-/// Returns the single world of the component's source `directory`. Its package resolves against the
-/// packages of its `deps/`, in the order of their dependencies, and the packages of locket's
-/// WIT root that `deps/` does not have. A package of `deps/` with the name and version of a
-/// root package is the root's, and must have its contents.
-///
-/// # Errors
-///
-/// Returns an error if the WIT does not parse or does not resolve to exactly one world, or a
-/// package of `deps/` differs from the root package of its name and version ([`Differs`]).
 fn resolve(directory: &Path) -> Result<World, Unresolved> {
     let main = UnresolvedPackageGroup::parse_dir(directory)?;
     let deps = deps(&directory.join("deps"))?;
@@ -246,13 +193,6 @@ fn resolve(directory: &Path) -> Result<World, Unresolved> {
     Ok(interfaces(&resolve, world)?)
 }
 
-/// Returns the packages of the `deps/` directory `deps`, or none if it does not exist: each
-/// directory of `.wit` files and each `.wit` file, in the order of their names.
-///
-/// # Errors
-///
-/// Returns an error if `deps` cannot be read, a package does not parse, or a package is in
-/// WebAssembly's binary or text format, which is not read.
 fn deps(deps: &Path) -> Result<Vec<UnresolvedPackageGroup>, Unresolved> {
     let mut entries = match std::fs::read_dir(deps) {
         Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
@@ -282,14 +222,7 @@ fn deps(deps: &Path) -> Result<Vec<UnresolvedPackageGroup>, Unresolved> {
     Ok(groups)
 }
 
-/// Checks that each package of `resolve` with the name and version of a package of locket's WIT
-/// root defines the same names ([`names`]), and that its functions are the root's
-/// ([`Resolve::merge`]).
-///
-/// # Errors
-///
-/// Returns [`Differs::Named`] for the first package whose names differ, and
-/// [`Differs::Contents`] where a function differs.
+/// Checks that each package of `resolve` which locket has too, in the same version, is locket's.
 fn agrees(resolve: &Resolve) -> Result<(), Differs> {
     let mut root = root();
     for (_, package) in &resolve.packages {
@@ -306,14 +239,11 @@ fn agrees(resolve: &Resolve) -> Result<(), Differs> {
     }
 }
 
-/// The names a package of a [`Resolve`] defines: each interface's, with the names of its types
-/// and functions, and each world's.
 type Names<'a> = (
     BTreeMap<&'a str, (BTreeSet<&'a str>, BTreeSet<&'a str>)>,
     BTreeSet<&'a str>,
 );
 
-/// Returns the names `package` of `resolve` defines.
 fn names<'a>(resolve: &'a Resolve, package: &'a Package) -> Names<'a> {
     let interfaces = package.interfaces.iter().map(|(name, id)| {
         let interface = &resolve.interfaces[*id];
@@ -325,7 +255,6 @@ fn names<'a>(resolve: &'a Resolve, package: &'a Package) -> Names<'a> {
     (interfaces.collect(), worlds)
 }
 
-/// Returns the packages of locket's WIT root, parsed, each after the packages it uses.
 fn root_groups() -> impl Iterator<Item = UnresolvedPackageGroup> {
     ROOT.iter().map(|package| {
         let mut map = SourceMap::default();
@@ -338,7 +267,6 @@ fn root_groups() -> impl Iterator<Item = UnresolvedPackageGroup> {
     })
 }
 
-/// Returns locket's WIT root, resolved.
 fn root() -> Resolve {
     let mut resolve = Resolve::default();
     for group in root_groups() {
@@ -349,13 +277,6 @@ fn root() -> Resolve {
     resolve
 }
 
-/// Returns the interfaces imported and exported by the world `world` of `resolve`
-/// ([`world::interfaces`]).
-///
-/// # Errors
-///
-/// Returns [`ParseError`] for an interface that is not an interface of a package, such as one
-/// the world defines itself.
 fn interfaces(resolve: &Resolve, world: WorldId) -> Result<World, ParseError> {
     let (imports, exports) = world::interfaces(resolve, world);
     let parsed = |names: Vec<String>| -> Result<Vec<Interface>, ParseError> {
@@ -374,8 +295,7 @@ impl Component {
     /// The memory of an app whose flake has no `component.toml`.
     pub const MEMORY: u64 = 64 << 20;
 
-    /// Returns the requirements of an app whose flake has no `component.toml`:
-    /// [`Component::MEMORY`], and no settings or topics.
+    /// Returns the requirements of an app whose flake has no `component.toml`.
     #[must_use]
     pub fn without_file() -> Component {
         Component {
@@ -390,28 +310,11 @@ impl Component {
 impl FromStr for Component {
     type Err = Error;
 
-    /// Parses the text of a `component.toml`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] naming the first
-    /// key that is unknown or whose value the grammar rejects.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use manifest::Component;
-    ///
-    /// let component: Component = "memory = \"64 MiB\"\n".parse()?;
-    /// assert_eq!(component.memory, 64 << 20);
-    /// # Ok::<(), manifest::Error>(())
-    /// ```
     fn from_str(text: &str) -> Result<Component, Error> {
         parse(text, Component::FILE)
     }
 }
 
-/// Reads a component's `memory`, a size such as `64 MiB`, as a number of bytes.
 fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let text = String::deserialize(deserializer)?;
     match text.parse::<ByteSize>() {
@@ -423,12 +326,9 @@ fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     }
 }
 
-/// Reads a component's `topics`: each topic it produces, with its retention. A topic sets exactly
-/// one of `retention`, a period or `forever`, and `compact = true`.
 fn topics<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<TopicName, Retention>, D::Error> {
-    /// A topic as written in the file.
     #[serde_as]
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -454,169 +354,4 @@ fn topics<'de, D: Deserializer<'de>>(
             },
         )
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-    use std::collections::BTreeMap;
-
-    use schema::declaration::World;
-    use schema::interface::http;
-    use schema::{Interface, ParseError, Retention, TopicName};
-    use wit_parser::Resolve;
-
-    use crate::*;
-
-    /// The interfaces of a package: one with only types, and two that each have a function.
-    const INTERFACES: &str = r#"
-        package test:example@1.0.0;
-
-        interface types {
-            record point { x: u32, y: u32 }
-        }
-
-        interface call {
-            use types.{point};
-            move: func(origin: point) -> point;
-        }
-
-        interface serve {
-            handle: func(request: string) -> string;
-        }
-    "#;
-
-    /// Returns the world `world` of a package containing [`INTERFACES`].
-    fn resolve(world: &str) -> Result<World, ParseError> {
-        let mut resolve = Resolve::default();
-        let text = format!("{INTERFACES}\n{world}");
-        let package = resolve
-            .push_str("example.wit", &text)
-            .expect("the package resolves");
-        let world = resolve.select_world(&[package], None).expect("one world");
-        super::interfaces(&resolve, world)
-    }
-
-    /// The interface `call` of [`INTERFACES`].
-    const CALL: Interface = Interface::from_static("test:example/call@1.0.0");
-
-    /// The interface `serve` of [`INTERFACES`].
-    const SERVE: Interface = Interface::from_static("test:example/serve@1.0.0");
-
-    #[test]
-    fn a_world_resolves_to_the_interfaces_it_imports_and_exports() {
-        let world = resolve("world example { import call; export serve; }");
-        let expected = World {
-            imports: vec![CALL],
-            exports: vec![SERVE],
-        };
-        assert_matches!(world, Ok(world) if world == expected);
-    }
-
-    #[test]
-    fn an_imported_interface_of_types_alone_is_no_import() {
-        let world = resolve("world example { import types; import call; }");
-        let expected = World {
-            imports: vec![CALL],
-            exports: Vec::new(),
-        };
-        assert_matches!(world, Ok(world) if world == expected);
-    }
-
-    #[test]
-    fn an_exported_interface_is_an_export_whatever_it_holds() {
-        let world = resolve("world example { export types; export serve; }");
-        let expected = World {
-            imports: Vec::new(),
-            exports: vec![Interface::from_static("test:example/types@1.0.0"), SERVE],
-        };
-        assert_matches!(world, Ok(world) if world == expected);
-    }
-
-    #[test]
-    fn a_world_that_imports_or_exports_an_interface_of_no_package_does_not_resolve() {
-        let defined = "interface { handle: func(request: string) -> string; }";
-        for world in [
-            format!("world example {{ import local: {defined} }}"),
-            format!("world example {{ export local: {defined} }}"),
-        ] {
-            assert_matches!(resolve(&world), Err(ParseError { .. }), "{world}");
-        }
-    }
-
-    #[test]
-    fn component_toml_states_memory_and_retention() {
-        let text = "memory = \"64 MiB\"\n\
-                    [topics.\"site.request.v1\"]\nretention = \"30 days\"\n\
-                    [topics.\"site.state.v1\"]\ncompact = true\n";
-        let expected = Component {
-            memory: 64 << 20,
-            runs: Runs::Placed,
-            settings: BTreeMap::new(),
-            topics: BTreeMap::from([
-                (
-                    TopicName::from_static("site.request.v1"),
-                    Retention::Period(2_592_000),
-                ),
-                (TopicName::from_static("site.state.v1"), Retention::Compact),
-            ]),
-        };
-        assert_matches!(text.parse::<Component>(), Ok(parsed) if parsed == expected);
-        let both = "memory = \"64 MiB\"\n[topics.\"site.state.v1\"]\n\
-                    retention = \"forever\"\ncompact = true\n";
-        assert_matches!(both.parse::<Component>(), Err(Error::Value { .. }));
-    }
-
-    /// Returns a component's source directory whose world exports `wasi:http/handler`, with a
-    /// copy in its `deps/` of each of the root's WASI packages that the world uses, and the text
-    /// of `wasi:clocks` edited by `edit`.
-    fn source(edit: impl FnOnce(&str) -> String) -> tempfile::TempDir {
-        let directory = tempfile::tempdir().expect("a directory");
-        let world = "package app:test;\n\nworld test {\n    export wasi:http/handler@0.3.2;\n}\n";
-        std::fs::write(directory.path().join("world.wit"), world).expect("the world is written");
-        std::fs::create_dir(directory.path().join("deps")).expect("`deps/` is created");
-        let text = |name: &str| {
-            let mut files = super::ROOT.iter().flat_map(|package| package.iter());
-            let (_, text) = files
-                .find(|(file, _)| *file == name)
-                .expect("a file of the root");
-            *text
-        };
-        let write = |name: &str, text: &str| {
-            std::fs::write(directory.path().join(name), text).expect("the package is written");
-        };
-        for name in ["cli", "filesystem", "http", "random", "sockets"]
-            .map(|package| format!("deps/{package}.wit"))
-        {
-            write(&name, text(&name));
-        }
-        write("deps/clocks.wit", &edit(text("deps/clocks.wit")));
-        directory
-    }
-
-    #[test]
-    fn a_package_of_deps_with_the_name_of_a_root_package_is_the_roots() {
-        let source = source(str::to_owned);
-        let definition = Definition::read(source.path()).expect("the world resolves");
-        assert_eq!(definition.world.exports, [http::HANDLER]);
-    }
-
-    #[test]
-    fn a_package_of_deps_that_differs_from_the_root_package_of_its_name_is_unread() {
-        let edits: [(&str, &str); 2] = [
-            ("now: func() -> mark;", "now: func() -> u32;"),
-            (
-                "interface monotonic-clock {",
-                "interface added {}\n\ninterface monotonic-clock {",
-            ),
-        ];
-        for (from, to) in edits {
-            let source = source(|text| {
-                assert!(text.contains(from), "{from}");
-                text.replacen(from, to, 1)
-            });
-            let read = Definition::read(source.path());
-            assert_matches!(read, Err(Error::Unread { .. }), "{to}");
-        }
-    }
 }

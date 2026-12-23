@@ -8,22 +8,20 @@ use std::rc::Rc;
 
 use tokio::task::LocalSet;
 
-use crate::files::{Files, LAPTOP};
+use crate::files::{CLOUD, Files, LAPTOP, VM};
 use crate::guarantees::{Broken, as_shown, at_any_moment, in_the_end, once_mended, the_first_two};
 use crate::life::{LONG, Life, telling, told};
+use crate::ports;
 use crate::steps::{self, Step};
 use crate::world::Over;
-
-/// The number of edits of the files in a day, each of which is deployed.
-const EDITS: usize = 6;
 
 #[test]
 fn whatever_happens_every_guarantee_holds() {
     for seed in seeds() {
-        let steps = steps::drawn(seed, EDITS);
-        if let Err(mut failure) = day(seed, &steps) {
+        let drawn = steps::drawn(seed);
+        if let Err(mut failure) = day(seed, &drawn) {
             if std::env::var_os("LOCKET_SHRINK").is_some() {
-                failure = shrunk(seed, steps, failure);
+                failure = shrunk(seed, drawn, failure);
             }
             panic!(
                 "{failure}\n\nLOCKET_SEEDS={seed} runs it again, and LOCKET_SHRINK=1 shortens it"
@@ -66,39 +64,44 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
     }
 }
 
-/// Lives a day of `steps` in the world of `seed`. Returns what happened, if a guarantee was broken.
-fn day(seed: u64, steps: &[Step]) -> Result<(), String> {
-    lived(seed, Files::new(), Over::Memory, None, async |life| {
-        for (number, step) in steps.iter().enumerate() {
-            life.tell(format!("{}. {step}", number + 1));
-            step.take(life).await;
-            at_any_moment(life).await?;
+/// Lives the two halves of a day in the world of `seed`. After each, everything works again, and the
+/// files are deployed. Returns what happened, if a guarantee was broken.
+fn day(seed: u64, halves: &[Vec<Step>; 2]) -> Result<(), String> {
+    let files = Files {
+        abroad: seed.is_multiple_of(2),
+        ..Files::new()
+    };
+    lived(seed, files, Over::Memory, None, async |life| {
+        for host in [VM, CLOUD] {
+            ports::serve(life, host);
         }
-        life.tell("everything works again");
-        steps::mend(life).await;
-        life.settle().await;
-        once_mended(life).await?;
-        as_shown(life).await?;
-        for step in steps::last(seed) {
-            life.tell(step.to_string());
-            step.take(life).await;
+        for steps in halves {
+            for (number, step) in steps.iter().enumerate() {
+                life.tell(format!("{}. {step}", number + 1));
+                step.take(life).await;
+                at_any_moment(life).await?;
+            }
+            life.tell("everything works again");
+            steps::mend(life).await;
+            life.settle().await;
+            once_mended(life).await?;
+            as_shown(life).await?;
+            in_the_end(life).await?;
         }
-        steps::mend(life).await;
-        as_shown(life).await?;
-        in_the_end(life).await
+        Ok(())
     })
 }
 
-/// Returns the failure of a day in the world of `seed` that breaks a guarantee, as `steps` do in
-/// `failure`, and still does with no one of its steps taken out.
-fn shrunk(seed: u64, mut steps: Vec<Step>, mut failure: String) -> String {
-    let mut next = steps.len();
-    while let Some(index) = next.checked_sub(1) {
-        next = index;
-        let mut fewer = steps.clone();
-        fewer.remove(index);
-        if let Err(shorter) = day(seed, &fewer) {
-            (steps, failure) = (fewer, shorter);
+/// Returns the failure of a day in the world of `seed` that breaks a guarantee, as `halves` do in
+/// `failure`, and still does with no one of their steps taken out.
+fn shrunk(seed: u64, mut halves: [Vec<Step>; 2], mut failure: String) -> String {
+    for half in [1, 0] {
+        for index in (0..halves[half].len()).rev() {
+            let mut fewer = halves.clone();
+            fewer[half].remove(index);
+            if let Err(shorter) = day(seed, &fewer) {
+                (halves, failure) = (fewer, shorter);
+            }
         }
     }
     failure

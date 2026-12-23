@@ -1,13 +1,4 @@
 //! The secrets each host reads, and where each is placed on the host.
-//!
-//! A host reads each of its `locket.secrets` and `locket.derivedSecrets`. A secret of
-//! `locket.secrets` is a sealed file: with no owner, the file of a part that the host is,
-//! `modules/<module>/<part>/secrets/<name>.secret`; with an owner, the owner's own file,
-//! `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that name. A secret of
-//! `locket.derivedSecrets` is the host's password of its name, which its own key derives
-//! ([`identity::Seed::password`]). The component that switches the host (`Class::switcher`) places each
-//! secret at the path below the host's secrets directory that the host's evaluation names. Each
-//! is an item of that component, named by its path.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -16,46 +7,35 @@ use schema::Name;
 
 use crate::{Class, Error, Host, Manifest, Sealed, SecretFile, SecretName, UserName, declare};
 
-/// A secret that a host reads, and where the component that places it places it.
+/// A secret that a host reads.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Secret {
-    /// The host.
     pub host: Name,
-    /// Where the secret's value comes from.
     pub source: Source,
-    /// The component on the host that places the secret.
     pub component: Name,
-    /// The path below the host's secrets directory, as the host's evaluation names it.
+    /// The path below the host's secrets directory.
     pub path: String,
 }
 
-/// Where the value of a secret that a host reads comes from.
+/// Where the value of a secret comes from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
-    /// The sealed file that contains it.
     Sealed(SecretFile),
-    /// The host's own key, which derives its password of this name ([`identity::Seed::password`]).
     Derived(SecretName),
 }
 
-/// A message about the files for a person to read. A note does not affect the declaration.
+/// A message about the files for a person to read.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Note {
-    /// Neither the owner of a secret that a host reads nor any part has a file for it.
     Unsealed {
-        /// The host.
         host: Name,
-        /// The user.
         user: UserName,
-        /// The secret.
         secret: SecretName,
     },
-    /// No host reads the sealed file.
     Unread(SecretFile),
 }
 
 impl fmt::Display for Note {
-    /// Writes the note as text for a person.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Note::Unsealed { host, user, secret } => write!(
@@ -69,15 +49,7 @@ impl fmt::Display for Note {
 }
 
 impl Manifest<'_> {
-    /// Returns each secret that each host reads, as nix evaluates it, placed by the component that
-    /// switches the host: each sealed file, then each derived secret. Also returns a
-    /// note for each owned secret that no file contains and for each file that no host reads.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host contains,
-    /// [`Error::SealedTwice`] for a secret contained in more than one of the files it may be read
-    /// from.
+    /// Returns each secret that each host reads, and what is odd about the files.
     pub fn secrets(&self) -> Result<(Vec<Secret>, Vec<Note>), Error> {
         let Manifest { files, printed, .. } = *self;
         let locket = &files.locket;
@@ -150,9 +122,7 @@ impl Manifest<'_> {
     }
 }
 
-/// Returns the files in `sealed` that `secret`, owned by `owner`, may be read from on the host
-/// declared as `host`: the owner's own file where it exists, and otherwise each file of that name
-/// of a part that the host is.
+/// Returns the owner's own file if there is one, and otherwise that of each part of `host` that has it.
 fn sources<'a>(
     sealed: &'a BTreeMap<SecretFile, identity::Sealed>,
     host: &Host,
@@ -173,101 +143,4 @@ fn sources<'a>(
         SecretFile::User { .. } | SecretFile::Token { .. } => false,
     };
     sealed.keys().filter(part).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-
-    use identity::Sealed;
-
-    use crate::fixture::*;
-    use crate::{Error, Note, Secret, SecretFile, SecretName, Source};
-
-    /// Returns what a sealed file holds, whatever it is.
-    fn value() -> Sealed {
-        schema::test::root(0).files_key().seal("", b"value")
-    }
-
-    #[test]
-    fn an_unowned_secret_is_stored_by_a_part_of_the_host() {
-        let mut fixture = Fixture::new();
-        let sync = "modules/base/host/secrets/sync-key.secret"
-            .parse()
-            .expect("a sealed file");
-        fixture.files.sealed.remove(&sync);
-        let sync: SecretName = "sync-key".parse().expect("a secret's name");
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Unsealed { host, secret }) if host == MAC && secret == sync
-        );
-    }
-
-    #[test]
-    fn an_owned_secret_prefers_the_owners_file() {
-        let mut fixture = Fixture::new();
-        let file = |path: &str| path.parse::<SecretFile>().expect("a sealed file");
-        let (own, part) = (
-            file("users/alice/secrets/token.secret"),
-            file("modules/mail/server/secrets/token.secret"),
-        );
-        let read = |fixture: &Fixture| {
-            let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
-            let token = |secret: &Secret| secret.host == INTEL && secret.path == "alice/token";
-            secrets.into_iter().find(token).map(|secret| secret.source)
-        };
-        fixture.files.sealed.insert(part.clone(), value());
-        assert_eq!(read(&fixture), Some(Source::Sealed(own.clone())));
-        fixture.files.sealed.remove(&own);
-        assert_eq!(read(&fixture), Some(Source::Sealed(part)));
-    }
-
-    #[test]
-    fn a_secret_stored_by_two_parts_is_refused() {
-        let mut fixture = Fixture::new();
-        let file = |path: &str| path.parse::<SecretFile>().expect("a sealed file");
-        let base = file("modules/base/host/secrets/resend-key.secret");
-        fixture.files.sealed.insert(base.clone(), value());
-        let resend: SecretName = "resend-key".parse().expect("a secret's name");
-        let files = [base, file("modules/mail/server/secrets/resend-key.secret")];
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::SealedTwice { host, secret, files: twice })
-                if host == INTEL && secret == resend && twice == files
-        );
-    }
-
-    #[test]
-    fn an_unread_or_missing_secret_is_noted() {
-        let mut fixture = Fixture::new();
-        let file = |path: &str| path.parse::<SecretFile>().expect("a sealed file");
-        let unread = file("modules/web/site/secrets/unused.secret");
-        fixture
-            .files
-            .sealed
-            .remove(&file("users/alice/secrets/token.secret"));
-        fixture.files.sealed.insert(unread.clone(), value());
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let unsealed = |host| Note::Unsealed {
-            host,
-            user: "alice".parse().expect("a user's name"),
-            secret: "token".parse().expect("a secret's name"),
-        };
-        let notes = [unsealed(INTEL), unsealed(MAC), Note::Unread(unread)];
-        assert_eq!(declared.notes, notes);
-    }
-
-    #[test]
-    fn a_vendors_token_is_no_hosts_secret() {
-        let mut fixture = Fixture::new();
-        let token: SecretFile = "accounts/cloudflare/token.secret"
-            .parse()
-            .expect("a token's file");
-        fixture.files.sealed.insert(token, value());
-        let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
-        let tokens = secrets
-            .iter()
-            .filter(|secret| matches!(secret.source, Source::Sealed(SecretFile::Token { .. })));
-        assert_eq!(tokens.count(), 0);
-    }
 }

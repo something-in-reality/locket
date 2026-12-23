@@ -6,7 +6,10 @@ use std::time::Duration;
 use crate::command::Ran;
 use crate::files::{ALICE, App, BOB, CLOUD, Files, LAPTOP, RELAY, SPARE, VM};
 use crate::life::{LONG, Life};
-use crate::nix::{PLACED, SECRET};
+use crate::mistakes::mistakes;
+use crate::nix::{self, PASSWORD, PLACED, SECRET};
+use crate::ports;
+use crate::steps::KEYLESS;
 use crate::world::{self, Answer, Seen, World, record};
 
 /// A guarantee that does not hold.
@@ -41,6 +44,7 @@ pub(crate) async fn at_any_moment(life: &Life) -> Result<(), Broken> {
         an_app_reads_no_topic_but_its_own,
         acknowledged_notes_are_kept_in_one_order,
         what_the_owner_wrote_by_hand_is_left_alone,
+        the_internet_reaches_the_proxys_machine_alone,
         no_component_panics,
     );
     Ok(())
@@ -68,6 +72,12 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         every_note_is_whole,
         what_an_app_writes_is_in_the_log,
         a_removed_app_is_not_served,
+        an_app_has_the_memory_that_it_says_and_no_more,
+        each_port_leads_to_its_service_and_no_other_is_open,
+        a_host_writes_to_its_own_bucket,
+        a_derived_password_is_what_the_command_prints,
+        no_controller_runs_for_a_vendor_without_an_account,
+        a_secret_opens_for_who_needs_it_alone,
         the_zone_has_what_is_declared_and_no_more,
         each_machine_exists_once,
         a_login_runs_as_its_user_and_ends_with_the_programs_code,
@@ -75,6 +85,7 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         a_diff_of_what_is_deployed_shows_nothing,
         a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log,
         a_second_deploy_makes_nothing,
+        a_mistake_in_the_files_is_said_and_changes_nothing,
     );
     at_any_moment(life).await
 }
@@ -245,21 +256,25 @@ async fn every_host_catches_up_by_itself(life: &Life) -> Result<(), String> {
     behind().map_or(Ok(()), Err)
 }
 
-/// Runs a diff, which makes nothing and publishes nothing.
-async fn diffs(life: &Life) -> Result<Ran, String> {
+/// Runs a diff at `from`, which makes nothing and publishes nothing.
+async fn diffs(life: &Life, from: &str) -> Result<Ran, String> {
+    changes_nothing(life, life.world.command.diff(from)).await
+}
+
+/// Returns how `command` ends, which is to change nothing.
+async fn changes_nothing(life: &Life, command: impl Future<Output = Ran>) -> Result<Ran, String> {
     let all = async || {
         let mut events = life.world.events().await;
         events.retain(|(_, event)| !event.contains("says it runs"));
         (life.world.made(), events)
     };
     let before = all().await;
-    let diff = life.world.command.diff(LAPTOP).await;
+    let ran = command.await;
     let after = all().await;
     holds(before == after, || {
-        format!("a diff: {before:?} became {after:?}")
+        format!("{before:?} became {after:?}: {ran:?}")
     })?;
-    holds(diff.code == 0, || format!("the diff: {diff:?}"))?;
-    Ok(diff)
+    Ok(ran)
 }
 
 /// Returns what a diff that printed `out` shows that the controllers do.
@@ -305,19 +320,35 @@ pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<Stri
     made
 }
 
-/// The controllers make what a diff shows, and nothing else but what follows from it:
+/// A deploy from a host without the locket's key makes everything but a new host. The controllers make
+/// what a diff shows, and nothing else but what follows from it:
 ///
 /// - What a new host makes of itself, which nobody is there to say.
 /// - What a host makes once it has booted the new kernel of the system that is shown: it keeps the boot,
 ///   and writes its files again.
 /// - A file whose secret is sealed again, which shows as a change of the declaration.
+/// - A system that a host still waited for, by the declaration before.
 async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
     // The controllers end what they were at.
     life.pass(LONG).await;
     let follows = || life.world.seen(LAPTOP).and_then(|seen| seen.follows);
     let before = follows();
-    let diff = diffs(life).await?;
-    let ended = life.deploy(LAPTOP, LONG).await;
+    let hosts = life.world.files().hosts;
+    let new = |(_, files): &(u64, Files)| hosts.keys().any(|host| !files.hosts.contains_key(host));
+    let from = match before.as_ref().is_some_and(new) {
+        true => {
+            let refused = life.deploy(VM, LONG).await;
+            let says = refused
+                .as_ref()
+                .is_some_and(|it| it.code == 1 && it.err.contains(KEYLESS));
+            holds(says, || format!("`{VM}` deploys a new host: {refused:?}"))?;
+            LAPTOP
+        }
+        false => VM,
+    };
+    let diff = diffs(life, from).await?;
+    holds(diff.code == 0, || format!("the diff: {diff:?}"))?;
+    let ended = life.deploy(from, LONG).await;
     holds(ended.as_ref().is_some_and(|ended| ended.code == 0), || {
         format!("the deploy ends with {ended:?} after {diff:?}")
     })?;
@@ -338,7 +369,12 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
                 .into_iter()
                 .any(begins);
             let boots = shows(&format!("nixos {host}: system, boots "));
-            begins("") && !before.hosts.contains_key(host) || booted && boots
+            let waited = before.hosts.get(host).is_some_and(|before| {
+                let (path, _) = nix::system(host, before.revision);
+                let to = made.rsplit(" -> ").next().unwrap_or_default();
+                begins("system, ") && path.to_string().starts_with(to.trim_end_matches('…'))
+            });
+            begins("") && !before.hosts.contains_key(host) || booted && boots || waited
         });
         its_own || sealed && made.contains(&format!(": file {PLACED}, "))
     };
@@ -449,10 +485,104 @@ async fn a_removed_app_is_not_served(life: &Life) -> Result<(), String> {
     Ok(())
 }
 
+/// `notes` has 64 MiB, and asks for that much again.
+async fn an_app_has_the_memory_that_it_says_and_no_more(life: &Life) -> Result<(), String> {
+    let grown = life.world.get("notes", "/grown").await;
+    holds(grown == Answer::Ok("false".to_owned()), || {
+        format!("`notes` has twice its memory: {grown:?}")
+    })
+}
+
+async fn each_port_leads_to_its_service_and_no_other_is_open(life: &Life) -> Result<(), String> {
+    ports::lead(life).await
+}
+
+/// A bucket admits the component that places its host's files, by a token of the locket's relay.
+async fn a_host_writes_to_its_own_bucket(life: &Life) -> Result<(), String> {
+    let writer = (life.world.files().backups).then(|| format!("component:nixos@{CLOUD}"));
+    let admitted = async || (life.world.backs_up_as(CLOUD) == writer).then_some(());
+    let admitted = life.until(LONG, admitted).await;
+    admitted.ok_or_else(|| {
+        let found = life.world.backs_up_as(CLOUD);
+        format!("the bucket is to admit {writer:?}, and admits {found:?}")
+    })
+}
+
+async fn a_derived_password_is_what_the_command_prints(life: &Life) -> Result<(), String> {
+    let prints = life.world.command.derived(CLOUD, PASSWORD).await.out;
+    let wanted = (life.world.files().backups).then(|| prints.trim_end().to_owned());
+    let has = || life.world.file(CLOUD, &format!("/run/secrets/{PASSWORD}"));
+    let right = async || (has() == wanted).then_some(());
+    let right = life.until(LONG, right).await;
+    right.ok_or_else(|| {
+        format!(
+            "the file has {:?}, and the command prints {wanted:?}",
+            has()
+        )
+    })
+}
+
+async fn no_controller_runs_for_a_vendor_without_an_account(life: &Life) -> Result<(), String> {
+    let components = life.world.components();
+    holds(!components.contains_key("github"), || {
+        format!("no account is GitHub's, and there are {components:?}")
+    })
+}
+
+/// A vendor's token is its controller's, a machine's credential is its maker's, a certificate's key is
+/// the proxy's and that of the host which serves the name, and a user's secret is each of their hosts'.
+async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String> {
+    let files = life.world.files();
+    let mut needed = vec![
+        ("cloudflare", "token".to_owned(), VM),
+        ("google-cloud", "token".to_owned(), VM),
+        ("proxy", "account-key".to_owned(), CLOUD),
+    ];
+    for (host, configured) in &files.hosts {
+        if nix::in_the_cloud(&files, host) {
+            needed.push(("google-cloud", format!("credential {host}"), VM));
+        } else if host == SPARE {
+            needed.push(("hypervisor", format!("credential {host}"), LAPTOP));
+        }
+        if files.secret.is_some() && configured.users.contains(BOB) {
+            let places = if host == LAPTOP {
+                "nix-darwin"
+            } else {
+                "nixos"
+            };
+            needed.push((places, PLACED.to_owned(), host));
+        }
+    }
+    if files.backups {
+        needed.push(("nixos", PASSWORD.to_owned(), CLOUD));
+    }
+    let apps = files.apps.keys().map(|app| (App::hostname(app), CLOUD));
+    let ports = files.ports.iter();
+    let ports =
+        ports.flat_map(|((name, _), port)| [CLOUD, &port.host].map(|on| (name.clone(), on)));
+    for (name, host) in apps.chain(ports).chain([(RELAY.to_owned(), CLOUD)]) {
+        needed.push(("proxy", format!("key:{name}"), host));
+    }
+    let needed: BTreeSet<(String, String, String)> = (needed.into_iter())
+        .map(|(component, item, host)| (component.to_owned(), item, host.to_owned()))
+        .collect();
+    let opens = life.world.components().into_iter();
+    let opens = opens.flat_map(|(component, items)| {
+        let of = move |(item, host)| (component.clone(), item, host);
+        items.into_iter().map(of)
+    });
+    let opens: BTreeSet<(String, String, String)> = opens.collect();
+    holds(opens == needed, || {
+        let (more, fewer) = (opens.difference(&needed), needed.difference(&opens));
+        let (more, fewer): (Vec<_>, Vec<_>) = (more.collect(), fewer.collect());
+        format!("{more:?} open, and nobody needs them; {fewer:?} are needed, and do not")
+    })
+}
+
 /// Returns the records that `files` declare, where the cloud has `address`.
 fn records(files: &Files, address: &str) -> Vec<String> {
     let names = files.apps.keys().map(|app| App::hostname(app));
-    let names = names.chain(files.backups.then(|| RELAY.to_owned()));
+    let names = names.chain([RELAY.to_owned()]);
     let ports: BTreeSet<String> = files.ports.keys().map(|(name, _)| name.clone()).collect();
     let addresses = names.chain(ports).map(|name| record("A", &name, address));
     let texts = files.records.iter();
@@ -485,20 +615,25 @@ async fn the_zone_has_what_is_declared_and_no_more(life: &Life) -> Result<(), St
 }
 
 async fn each_machine_exists_once(life: &Life) -> Result<(), String> {
-    let made = life.world.made();
-    let instances = made.machines.iter();
-    let instances = instances.filter(|thing| thing.starts_with("instances "));
-    let instances: Vec<&String> = instances.collect();
-    holds(instances.len() == 1, || {
-        format!("one machine is declared in the cloud, and there are {instances:?}")
-    })?;
-    let hosts = life.world.files().hosts;
-    let declared: Vec<String> = hosts.into_keys().filter(|host| host == SPARE).collect();
-    holds(made.guests == declared, || {
-        format!(
-            "the guests {declared:?} are declared, and there are {:?}",
-            made.guests
-        )
+    let (made, files) = (life.world.made(), life.world.files());
+    let hosts = files
+        .hosts
+        .keys()
+        .filter(|host| ![LAPTOP, VM].contains(&host.as_str()));
+    let (abroad, guests): (Vec<String>, Vec<String>) =
+        (hosts.cloned()).partition(|host| nix::in_the_cloud(&files, host));
+    let found = (made.instances(), made.guests);
+    holds(found == (abroad.clone(), guests.clone()), || {
+        format!("the machines {abroad:?} and the guests {guests:?} are declared: {found:?}")
+    })
+}
+
+async fn the_internet_reaches_the_proxys_machine_alone(life: &Life) -> Result<(), String> {
+    let machines = life.world.made().machines.into_iter();
+    let rules = machines.filter(|thing| thing.starts_with("firewalls "));
+    let others: Vec<String> = rules.filter(|rule| !rule.ends_with(CLOUD)).collect();
+    holds(others.is_empty(), || {
+        format!("the cloud's networks have the rules {others:?}")
     })
 }
 
@@ -540,7 +675,7 @@ async fn a_secret_is_on_its_readers_and_nowhere_else(life: &Life) -> Result<(), 
 }
 
 async fn a_diff_of_what_is_deployed_shows_nothing(life: &Life) -> Result<(), String> {
-    let diff = diffs(life).await?;
+    let diff = diffs(life, LAPTOP).await?;
     let serial = life.world.seen(LAPTOP).and_then(|seen| seen.serial());
     let nothing = format!(
         "note: nothing changes since deploy {}\n",
@@ -598,4 +733,23 @@ async fn a_second_deploy_makes_nothing(life: &Life) -> Result<(), String> {
     holds(before == after, || {
         format!("a deploy that changes nothing: {before:?} became {after:?}")
     })
+}
+
+async fn a_mistake_in_the_files_is_said_and_changes_nothing(life: &Life) -> Result<(), String> {
+    for mistake in mistakes() {
+        life.world.mistake(Some(mistake)).await;
+        let ran = match mistake.keyless {
+            true => changes_nothing(life, life.world.command.deploy(VM)).await,
+            false => diffs(life, LAPTOP).await,
+        };
+        life.world.mistake(None).await;
+        let ran = ran?;
+        let refused = ran.code != 0;
+        let says = (ran.out.clone() + &ran.err).contains(mistake.says);
+        holds(
+            says && refused != mistake.says.starts_with("warning: "),
+            || format!("of a mistake it is to say `{}`: {ran:?}", mistake.says),
+        )?;
+    }
+    Ok(())
 }

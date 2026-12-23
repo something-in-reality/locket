@@ -1,0 +1,52 @@
+# What locket does
+
+One sentence for each rule. `tests/whole` checks them: it lives through days in which each kind of edit, of use and of failure
+comes once, in an order drawn from a seed, and tries each mistake in the files. Stored formats, derived keys and hostile
+bytes have unit tests beside them.
+
+## The files (`core/manifest`)
+
+What is wrong in the files is refused with its reason, and nothing changes.
+
+**Hosts**
+
+- A locket names the host of its `builder` and of its `database`.
+- The builder, the database, the proxy and each app are on hosts that the files declare.
+- `root` is nobody's user.
+- The database stays on its host, and a machine where it was made, because moving either would delete a disk.
+- A machine is made by a vendor that locket has, for a platform with a published image; a guest, by a Mac that runs the
+  hypervisor.
+- A bucket is in an account that the files name, and needs the relay, which issues its writer's tokens.
+
+**What is served**
+
+- A hostname is served by one thing alone, and port 80 is the proxy's redirect.
+- Whatever is served needs a proxy, and the relay needs one that runs NixOS.
+- A served hostname has the proxy's addresses, and none that a module gives it.
+- Only the proxy's machine admits connections from the internet, on the ports that it serves.
+
+**Apps**
+
+- An app has a name that nothing of locket's has.
+- Each interface that a component imports is exported by exactly one other, or is WASI's, and none imports
+  `wasi:http/handler`.
+- An app is built against the interfaces of the release: a package in its `deps/` that differs is refused.
+- A topic belongs to the one component that declares it, with one retention, and `locket.*` to locket.
+- An app has the memory, the settings and the topics of its `component.toml`, where it says neither where it runs nor a
+  setting that the kernel gives, and has no unknown key.
+
+**Secrets**
+
+- A user's secret is their own file, or else that of the one part of the host that has it.
+- A secret in two parts is refused, and so is a missing one, unless it is a user's: that is a warning, like a file that no
+  host reads.
+- A sealed file, a derived password, a certificate's key and a machine's credential open for the component that uses them,
+  on the hosts that need them, and for nobody else.
+
+**The declaration**
+
+- Each deploy has a serial one above the last.
+- Any host with a user can deploy everything but a new host, a new builder and a guest on another Mac, which take the
+  locket's key.
+- Each component of locket's runs where its `component.toml` says, and a vendor's controller only if the files name an
+  account of it.

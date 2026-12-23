@@ -1,5 +1,4 @@
-//! A locket's directory: the locket as nix evaluates it, and the sealed files; and the accounts the
-//! locket configures.
+//! A locket's directory, and the accounts that it configures.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -9,28 +8,23 @@ use schema::Name;
 
 use crate::{At, Error, Locket, SecretFile};
 
-/// A locket's directory: the locket it declares, and each sealed file.
+/// A locket's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
-    /// The locket.
     pub locket: Locket,
-    /// What each sealed file holds.
     pub sealed: BTreeMap<SecretFile, Sealed>,
 }
 
 /// A vendor's account, `accounts.<vendor>.<account>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Account {
-    /// The vendor; its provider is the component with the same name.
     pub vendor: Name,
-    /// The account's name.
     pub name: String,
     /// The account's options, as JSON.
     pub settings: String,
 }
 
 impl fmt::Display for Account {
-    /// Writes the vendor and the account: `cloudflare example.org`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.vendor, self.name)
     }
@@ -40,12 +34,7 @@ impl Files {
     /// The file of a locket.
     pub const LOCKET: &'static str = "locket.nix";
 
-    /// Returns the files of a locket's directory: `locket`, as nix evaluates it, and `sealed`, what
-    /// each sealed file holds, by its path.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Parse`] for a sealed file at a path where no sealed file belongs.
+    /// Returns the files of a locket's directory.
     pub fn new(locket: Locket, sealed: BTreeMap<String, Sealed>) -> Result<Files, Error> {
         let sealed = sealed
             .into_iter()
@@ -55,8 +44,7 @@ impl Files {
     }
 }
 
-/// Returns each account of `locket`: each of `accounts`, with its options as its settings, and each
-/// that a host's machine names, which needs no other line.
+/// Returns each account that the files configure, or that a host's machine names.
 #[must_use]
 pub fn accounts(locket: &Locket) -> BTreeSet<Account> {
     let account = |vendor: &Name, name: &str, settings| Account {
@@ -79,7 +67,6 @@ pub fn accounts(locket: &Locket) -> BTreeSet<Account> {
     accounts
 }
 
-/// Returns the account `name` of `vendor` in `accounts`.
 pub(crate) fn filed<'a>(
     accounts: &'a BTreeSet<Account>,
     vendor: &Name,

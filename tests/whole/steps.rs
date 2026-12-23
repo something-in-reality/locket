@@ -6,11 +6,12 @@ use std::fmt;
 use std::time::Duration;
 
 use rand::rngs::StdRng;
-use rand::seq::IndexedRandom as _;
+use rand::seq::{IndexedRandom as _, SliceRandom as _};
 use rand::{RngExt as _, SeedableRng as _};
 
 use crate::files::{ALICE, App, BOB, CLOUD, Files, Host, LAPTOP, SPARE, VM, ZONE};
 use crate::life::Life;
+use crate::ports;
 
 /// Each host that a file may declare.
 const HOSTS: [&str; 4] = [LAPTOP, VM, CLOUD, SPARE];
@@ -76,6 +77,10 @@ pub(crate) enum Edit {
     Spare(bool),
     /// A hostname has a text record, or none.
     Record(&'static str, Option<u8>),
+    /// The mail server is on a host, or on none.
+    Mail(Option<&'static str>),
+    /// `cloud` has a bucket for its backups from now on.
+    Backups,
     /// Bob's secret has a new value.
     Secret(u8),
     /// Bob is a user of a host, or is not.
@@ -137,6 +142,9 @@ impl fmt::Display for Edit {
             Edit::Spare(false) => write!(f, "removes {SPARE}"),
             Edit::Record(name, Some(text)) => write!(f, "gives {name} the text {text}"),
             Edit::Record(name, None) => write!(f, "removes the text of {name}"),
+            Edit::Mail(Some(host)) => write!(f, "puts the mail server on {host}"),
+            Edit::Mail(None) => write!(f, "removes the mail server"),
+            Edit::Backups => write!(f, "has {CLOUD} back up"),
             Edit::Secret(value) => write!(f, "seals the secret {value}"),
             Edit::Bob(host, true) => write!(f, "lists {BOB} on {host}"),
             Edit::Bob(host, false) => write!(f, "no longer lists {BOB} on {host}"),
@@ -145,32 +153,43 @@ impl fmt::Display for Edit {
     }
 }
 
-/// Draws the steps of a day from `seed`: `edits` of the files, each deployed, and what happens
-/// around them.
-pub(crate) fn drawn(seed: u64, edits: usize) -> Vec<Step> {
-    let mut random = StdRng::seed_from_u64(seed ^ 0x6461_7973);
-    let mut steps = vec![Step::Deploy(LAPTOP, 60)];
-    for _ in 0..edits {
-        for _ in 0..random.random_range(0..3) {
-            steps.push(fault(&mut random));
+/// What a deploy says on a machine without the locket's key, if a host is new.
+pub(crate) const KEYLESS: &str = "is new, which takes the locket's key";
+
+/// How often the owner deploys in half a day.
+const DEPLOYS: usize = 3;
+
+/// Draws the two halves of a day from `seed`. It has each of [`FAULTS`] and of [`USES`], and what
+/// [`EDITS`] has for each half.
+pub(crate) fn drawn(seed: u64) -> [Vec<Step>; 2] {
+    let random = &mut StdRng::seed_from_u64(seed ^ 0x6461_7973);
+    let (faults, uses) = (dealt(random, &FAULTS), dealt(random, &USES));
+    let mut half = |number: usize| {
+        let edits = dealt(random, EDITS[number]);
+        let mut steps = vec![Step::Deploy(LAPTOP, 60)];
+        for round in 0..DEPLOYS {
+            let now = number * DEPLOYS + round;
+            steps.extend_from_slice(share(&faults, now, 2 * DEPLOYS));
+            steps.extend_from_slice(share(&edits, round, DEPLOYS));
+            let host = any(random, &[LAPTOP, LAPTOP, VM, CLOUD]);
+            steps.push(Step::Deploy(host, *any(random, &[0, 1, 5, 30])));
+            steps.extend_from_slice(share(&uses, now, 2 * DEPLOYS));
         }
-        for _ in 0..random.random_range(1..3) {
-            steps.push(Step::Edit(edit(&mut random)));
-        }
-        let host = any(&mut random, &[LAPTOP, LAPTOP, VM, CLOUD]);
-        steps.push(Step::Deploy(host, *any(&mut random, &[0, 1, 5, 30])));
-        for _ in 0..random.random_range(0..3) {
-            steps.push(use_of_it(&mut random));
-        }
-    }
+        steps
+    };
+    [half(0), half(1)]
+}
+
+/// Returns a step of each of `kinds`, in an order drawn from `random`.
+fn dealt(random: &mut StdRng, kinds: &[Kind]) -> Vec<Step> {
+    let mut steps: Vec<Step> = kinds.iter().map(|kind| kind(random)).collect();
+    steps.shuffle(random);
     steps
 }
 
-/// Draws the last edits of a day from `seed`, for a time when everything works.
-pub(crate) fn last(seed: u64) -> Vec<Step> {
-    let mut random = StdRng::seed_from_u64(seed ^ 0x6c61_7374);
-    let edits = random.random_range(1..5);
-    (0..edits).map(|_| Step::Edit(edit(&mut random))).collect()
+/// Returns the share `number` of `steps`, which is parted into `shares`.
+fn share(steps: &[Step], number: usize, shares: usize) -> &[Step] {
+    &steps[number * steps.len() / shares..(number + 1) * steps.len() / shares]
 }
 
 /// Draws the steps of a short day from `seed`: a change is deployed while the network is cut between
@@ -205,66 +224,94 @@ fn any<'a, T>(random: &mut StdRng, from: &'a [T]) -> &'a T {
     from.choose(random).expect("something to choose from")
 }
 
-/// Draws something that goes wrong, or comes right again.
-fn fault(random: &mut StdRng) -> Step {
-    let host = *any(random, &HOSTS);
-    let pair = *any(
-        random,
-        &[(LAPTOP, CLOUD), (LAPTOP, VM), (VM, CLOUD), (CLOUD, SPARE)],
-    );
-    let minutes = random.random_range(0..40);
-    match random.random_range(0..22) {
-        0 | 1 => Step::Stop(host),
-        2 | 3 => Step::Start(host),
-        4..=7 => Step::PowerCut(
-            any(random, &[CLOUD, CLOUD, VM, LAPTOP]),
-            random.random_range(0..6),
-            random.random(),
-            minutes,
-        ),
-        8 => Step::Lose(any(random, &[LAPTOP, VM, SPARE, CLOUD])),
-        9 => Step::BackUp,
-        10 => Step::Restore,
-        11 | 12 => Step::Split(pair.0, pair.1),
-        13 | 14 => Step::Heal(pair.0, pair.1),
-        15 => Step::Weather(random.random_range(0..10), random.random_range(0..2000)),
-        16 => Step::BreakBuild(host),
-        17 => Step::Activations(host, false),
-        18 => Step::Activations(host, true),
-        19 => Step::Replay(host),
-        20 => Step::Forge(host),
-        _ => Step::Vendors(random.random()),
-    }
+/// Returns one of the hosts.
+fn host(random: &mut StdRng) -> &'static str {
+    any(random, &HOSTS)
 }
 
-/// Draws an edit of the files.
-fn edit(random: &mut StdRng) -> Edit {
-    let host = *any(random, &HOSTS);
-    match random.random_range(0..14) {
-        0..=3 => Edit::Host(host),
-        4 | 5 => Edit::App(any(random, &["notes", DIARY])),
-        6 => Edit::Diary(Some(*any(random, &[CLOUD, VM]))),
-        7 => Edit::Diary(None),
-        8 => Edit::Spare(random.random()),
-        9 => Edit::Record("mail", random.random::<bool>().then(|| random.random())),
-        10 => Edit::Secret(random.random()),
-        11 => Edit::Bob(host, random.random()),
-        _ => Edit::Undo(random.random_range(1..4)),
-    }
+/// Returns two hosts that talk to each other.
+fn pair(random: &mut StdRng) -> (&'static str, &'static str) {
+    let pairs = [(LAPTOP, CLOUD), (LAPTOP, VM), (VM, CLOUD), (CLOUD, SPARE)];
+    *any(random, &pairs)
 }
 
-/// Draws a use of what is deployed.
-fn use_of_it(random: &mut StdRng) -> Step {
-    match random.random_range(0..5) {
-        0 | 1 => Step::Write(any(random, &["notes", DIARY]), random.random_range(1..6)),
-        2 => {
-            let user = any(random, &[ALICE, BOB]);
-            Step::Login(user, any(random, &[LAPTOP, VM]), any(random, &HOSTS))
-        }
-        3 => Step::BackUp,
-        _ => Step::Wait(random.random_range(1..90)),
-    }
+/// Draws a power cut of the host `of`.
+fn power(random: &mut StdRng, of: &'static str) -> Step {
+    let (writes, torn) = (random.random_range(0..6), random.random());
+    Step::PowerCut(of, writes, torn, random.random_range(0..40))
 }
+
+/// A kind of step, whose particulars are drawn.
+type Kind = fn(&mut StdRng) -> Step;
+
+/// What goes wrong in a day, and comes right again.
+const FAULTS: [Kind; 18] = [
+    |random| Step::Stop(host(random)),
+    |random| Step::Start(host(random)),
+    |random| power(random, CLOUD),
+    |random| power(random, VM),
+    |random| power(random, LAPTOP),
+    |random| Step::Lose(host(random)),
+    |_| Step::BackUp,
+    |_| Step::Restore,
+    |random| {
+        let (a, b) = pair(random);
+        Step::Split(a, b)
+    },
+    |random| {
+        let (a, b) = pair(random);
+        Step::Heal(a, b)
+    },
+    |random| Step::Weather(random.random_range(0..10), random.random_range(0..2000)),
+    |random| Step::BreakBuild(host(random)),
+    |random| Step::Activations(host(random), false),
+    |random| Step::Activations(host(random), true),
+    |random| Step::Replay(host(random)),
+    |random| Step::Forge(host(random)),
+    |_| Step::Vendors(false),
+    |_| Step::Vendors(true),
+];
+
+/// What the owner edits in each half of a day: what comes in the first goes in the second.
+const EDITS: [&[Kind]; 2] = [
+    &[
+        |random| Step::Edit(Edit::Host(host(random))),
+        |_| Step::Edit(Edit::App("notes")),
+        |random| Step::Edit(Edit::Diary(Some(*any(random, &[CLOUD, VM])))),
+        |_| Step::Edit(Edit::Spare(true)),
+        |random| Step::Edit(Edit::Record("mail", Some(random.random()))),
+        |_| Step::Edit(Edit::Mail(Some(VM))),
+        |_| Step::Edit(Edit::Backups),
+        |random| Step::Edit(Edit::Secret(random.random())),
+        |_| Step::Edit(Edit::Bob(VM, true)),
+    ],
+    &[
+        |random| Step::Edit(Edit::Host(host(random))),
+        |_| Step::Edit(Edit::App(DIARY)),
+        |_| Step::Edit(Edit::Diary(None)),
+        |_| Step::Edit(Edit::Spare(false)),
+        |random| {
+            Step::Edit(Edit::Record(
+                "mail",
+                random.random::<bool>().then(|| random.random()),
+            ))
+        },
+        |random| Step::Edit(Edit::Mail(random.random::<bool>().then_some(CLOUD))),
+        |random| Step::Edit(Edit::Secret(random.random())),
+        |random| Step::Edit(Edit::Bob(host(random), random.random())),
+        |random| Step::Edit(Edit::Undo(random.random_range(1..4))),
+    ],
+];
+
+/// What is used in a day of what is deployed.
+const USES: [Kind; 6] = [
+    |random| Step::Write("notes", random.random_range(1..6)),
+    |random| Step::Write(DIARY, random.random_range(1..6)),
+    |random| Step::Login(ALICE, any(random, &[LAPTOP, VM]), host(random)),
+    |random| Step::Login(BOB, any(random, &[LAPTOP, VM]), host(random)),
+    |_| Step::BackUp,
+    |random| Step::Wait(random.random_range(1..90)),
+];
 
 impl Step {
     /// Takes the step.
@@ -279,7 +326,11 @@ impl Step {
             }
             Step::Deploy(host, limit) => {
                 if world.runs(host) {
-                    drop(life.deploy(host, minutes(*limit)).await);
+                    let ended = life.deploy(host, minutes(*limit)).await;
+                    let refused = ended.is_some_and(|it| it.err.contains(KEYLESS));
+                    if refused && world.runs(LAPTOP) {
+                        drop(life.deploy(LAPTOP, minutes(*limit)).await);
+                    }
                 }
             }
             Step::Login(user, from, to) => {
@@ -383,6 +434,8 @@ impl Edit {
                     None => files.records.remove(&name),
                 };
             }
+            Edit::Mail(host) => files.ports = host.map(ports::mail).unwrap_or_default(),
+            Edit::Backups => files.backups = true,
             Edit::Secret(value) => files.secret = Some(format!("secret {value}")),
             Edit::Bob(host, listed) => {
                 if let Some(host) = files.hosts.get_mut(*host) {

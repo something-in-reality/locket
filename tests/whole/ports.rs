@@ -1,6 +1,7 @@
 //! What a host's own software serves through the proxy: a mail server's ports, on the host that
 //! faces the internet or on another.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -42,8 +43,8 @@ const PORTS: [Leads; 5] = [
 /// How long a client waits.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// Returns the files of a new locket, where `host` has the mail server.
-pub(crate) fn files(host: &str) -> Files {
+/// Returns what the modules of `host` serve where it has the mail server.
+pub(crate) fn mail(host: &str) -> BTreeMap<(String, u16), Port> {
     let ports = PORTS.map(|(hostname, public, to, tls, proxy)| {
         let port = Port {
             host: host.to_owned(),
@@ -53,10 +54,38 @@ pub(crate) fn files(host: &str) -> Files {
         };
         ((hostname.to_owned(), public), port)
     });
+    ports.into()
+}
+
+/// Returns the files of a new locket, where `host` has the mail server.
+pub(crate) fn files(host: &str) -> Files {
     Files {
-        ports: ports.into(),
+        ports: mail(host),
         ..Files::new()
     }
+}
+
+/// Checks that each public port of the files leads to its host's, that no other of the mail server's
+/// is open, and that the mail server's host has its certificate.
+pub(crate) async fn lead(life: &Life) -> Result<(), String> {
+    let ports = life.world.files().ports;
+    for (hostname, public, to, tls, proxy) in PORTS {
+        let port = ports.get(&(hostname.to_owned(), public));
+        if port.is_some() {
+            let led = leads(life, (hostname, public, to, tls, proxy), LONG).await;
+            led.map_err(|broken| broken.why)?;
+        } else if life.world.connect(hostname, public).is_ok() {
+            return Err(format!(
+                "no file declares the port {public} of `{hostname}`"
+            ));
+        }
+    }
+    if let Some(port) = ports.get(&(MAIL.to_owned(), 993)) {
+        let has = async || life.world.certificate(&port.host, MAIL).map(drop);
+        let has = life.until(LONG, has).await;
+        has.ok_or_else(|| format!("`{}` has no certificate of `{MAIL}`", port.host))?;
+    }
+    Ok(())
 }
 
 /// Runs the mail server on `host`.

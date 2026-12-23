@@ -45,7 +45,7 @@ branch of its own, the model is wrong. Derive state instead of storing it.
 |---|---|
 | `identity` | The same key and name always derive the same secret |
 | `schema` | Changing the shape of anything stored or sent changes its hash, which a test pins |
-| `manifest` | The same files give the same declaration, or an error |
+| `manifest` | What `SPECIFICATION.md` says of the files |
 | `net` | A message comes from the host whose key it carries, whole or not at all |
 | `kernel` | A component runs in a sandbox, and calls only what its world imports |
 | `database` | One total order; an acknowledged event survives a power cut; a copy taken while it runs opens |
@@ -253,15 +253,19 @@ checks it.
 
 **Voice.** What a person reads is in the register of cargo, rustc and the standard library. Use the ordinary word. A
 message is lowercase, without a period, and says what went wrong and with what: `failed to read credential at {path}`. What
-to do about it is a `help:` line. A comment says what the code does, never its history.
+to do about it is a `help:` line. A comment says what the code does, never its history: one
+sentence on a public item, and on anything else only what its name and its type do not say.
 
 **Tests.** There are two kinds, few enough to know.
 
-1. *The whole system*, `tests/whole`. A few long runs in the simulation live through what an owner does (a new locket, a deploy,
-   a lost host, a split network, a power cut), in an order drawn from a seed, and check every guarantee above after each
-   step. A failure prints the seed that repeats it (`LOCKET_SEEDS`; `LOCKET_SHRINK=1`
-   shortens it, `LOCKET_TELL=1` tells the day). A stand-in refuses what the real system refuses.
-2. *Units per module*: tables for the pure parts, through the module's own interface.
+1. *The whole system*, `tests/whole`. A day in the simulation meets each kind of edit, of use and of failure once, in an
+   order drawn from a seed, and tries each mistake in the files. Every rule of `SPECIFICATION.md` is checked at noon, when
+   what comes in a day is there, and at night, when it has gone. A failure prints the seed that repeats it
+   (`LOCKET_SEEDS`; `LOCKET_SHRINK=1` shortens it, `LOCKET_TELL=1` tells the day). A stand-in refuses what the real system
+   refuses.
+2. *Units per module*: stored formats, derived secrets, hostile bytes, and a rule that no day can meet.
+
+A new rule is a sentence in `SPECIFICATION.md` and a check in `tests/whole`. Break the rule in the code, and see the days fail.
 
 A test that breaks while the code is right is a bad test, and goes. Assert values, and text only where a person reads it.
 

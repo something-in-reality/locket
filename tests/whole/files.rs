@@ -11,7 +11,7 @@ pub(crate) const VM: &str = "vm";
 /// The machine in the cloud, with the database, facing the internet.
 pub(crate) const CLOUD: &str = "cloud";
 
-/// A guest of the laptop, which comes and goes.
+/// A machine that comes and goes: a guest of the laptop, or another in the cloud.
 pub(crate) const SPARE: &str = "spare";
 
 /// The owner's user, on every host.
@@ -49,8 +49,10 @@ pub(crate) struct Files {
     pub(crate) ports: BTreeMap<(String, u16), Port>,
     /// Bob's secret, which each of their hosts reads.
     pub(crate) secret: Option<String>,
-    /// Whether `cloud` has a bucket for its backups, and the locket the relay that this needs.
+    /// Whether `cloud` has a bucket for its backups.
     pub(crate) backups: bool,
+    /// Whether `spare` is in the cloud.
+    pub(crate) abroad: bool,
 }
 
 /// A host.
@@ -113,6 +115,7 @@ impl Files {
             ports: BTreeMap::new(),
             secret: None,
             backups: false,
+            abroad: false,
         }
     }
 

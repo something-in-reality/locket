@@ -14,38 +14,22 @@ use crate::{Error, Locket};
 /// What makes the keys of a declaration: the locket's key, or the declaration that runs.
 pub(crate) struct Keys<'a> {
     pub(crate) locket: &'a Locket,
-    /// The locket's key, where the machine has it.
     pub(crate) root: Option<&'a Seed<Root>>,
-    /// The declaration that runs.
     pub(crate) before: Option<&'a Declaration>,
 }
 
-/// What a declaration says of a host's keys.
 #[derive(Debug, Clone)]
 pub(crate) struct HostKeys {
-    /// [`declaration::Host::id`].
     pub(crate) id: Id<identity::Host>,
-    /// [`declaration::Host::key`].
     pub(crate) key: Vec<u8>,
-    /// [`declaration::Host::tokens`].
     pub(crate) tokens: String,
 }
 
 impl Keys<'_> {
-    /// Returns the seed of the locket.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Keyless`], for `what`, if the machine does not have the locket's key.
     fn root(&self, what: impl FnOnce() -> String) -> Result<&Seed<Root>, Error> {
         self.root.ok_or_else(|| Error::Keyless(what()))
     }
 
-    /// Returns the keys of the host `name`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Keyless`] for a new host, without the locket's key.
     pub(crate) fn host(&self, name: &Name) -> Result<HostKeys, Error> {
         if let Some(host) = self.before.and_then(|before| before.hosts.get(name)) {
             return Ok(HostKeys {
@@ -63,13 +47,6 @@ impl Keys<'_> {
         })
     }
 
-    /// Returns the credential of `host` as the item [`declaration::credential`] of `controller`,
-    /// the component that makes its machine, on the host `on`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Keyless`] if the running declaration has none for `on`, without the locket's
-    /// key.
     pub(crate) fn credential(
         &self,
         host: &Name,
@@ -96,13 +73,6 @@ impl Keys<'_> {
         )))
     }
 
-    /// Returns the public key of what the component `component` of the builder `host` signs, named
-    /// `<locket>-<host>`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Keyless`] if the builder is another than the running declaration's, without the
-    /// locket's key.
     pub(crate) fn builder(&self, host: &Name, component: &Name) -> Result<PublicKey, Error> {
         let before = self.before.map(|before| &before.builder);
         if let Some(before) = before.filter(|before| before.host == *host) {

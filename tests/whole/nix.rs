@@ -1,6 +1,6 @@
 //! [`Evaluated`]: the owner's files as nix evaluates them, in the JSON that nix prints.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,6 +12,7 @@ use simulation::Boot;
 use crate::files::{
     App, BOB, CLOUD, Files, INTRUDER, LAPTOP, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
 };
+use crate::mistakes::Mistake;
 
 /// The locket's name.
 pub(crate) const NAME: &str = "home";
@@ -25,12 +26,17 @@ pub(crate) const PLACED: &str = "bob/token";
 /// The bucket for the backups of `cloud`, as its modules name it.
 pub(crate) const BACKUPS: &str = "backups";
 
+/// The password that the cloud derives for its backups, and the file it is in.
+pub(crate) const PASSWORD: &str = "backup-password";
+
 /// The locket's directory, as nix evaluates it.
 #[derive(Clone)]
 pub(crate) struct Evaluated(Arc<State>);
 
 struct State {
     files: Mutex<Files>,
+    /// What is wrong in them.
+    mistake: Mutex<Option<Mistake>>,
     /// How often the files have been evaluated.
     evaluations: AtomicUsize,
     /// A directory for the sources of the apps.
@@ -42,6 +48,7 @@ impl Evaluated {
     pub(crate) fn new(files: Files, sources: PathBuf) -> Evaluated {
         Evaluated(Arc::new(State {
             files: Mutex::new(files),
+            mistake: Mutex::new(None),
             evaluations: AtomicUsize::new(0),
             sources,
         }))
@@ -50,6 +57,14 @@ impl Evaluated {
     /// Returns the files.
     pub(crate) fn files(&self) -> MutexGuard<'_, Files> {
         self.0.files.lock().expect("no test panics while it edits")
+    }
+
+    /// Returns what is wrong in the files.
+    pub(crate) fn mistake(&self) -> MutexGuard<'_, Option<Mistake>> {
+        self.0
+            .mistake
+            .lock()
+            .expect("no test panics while it edits")
     }
 
     /// Returns how often the files have been evaluated.
@@ -141,11 +156,27 @@ fn platform(host: &str) -> &'static str {
     }
 }
 
+/// Returns whether the machine of `host` is in the cloud.
+pub(crate) fn in_the_cloud(files: &Files, host: &str) -> bool {
+    host == CLOUD || host == SPARE && files.abroad
+}
+
+/// Returns the ports that the firewall of `host` admits: the proxy's what it serves, and that of any
+/// other an SSH server's, which no network admits.
+fn firewall(files: &Files, host: &str) -> Value {
+    let served = files.ports.keys().map(|(_, port)| *port);
+    let tcp: BTreeSet<u16> = match host {
+        CLOUD => served.chain([80, 443]).collect(),
+        _ => BTreeSet::from([22]),
+    };
+    json!({ "tcp": tcp, "udp": [] })
+}
+
 /// Returns `locket.nix` of `files`, as nix prints it.
 fn locket(files: &Files) -> Value {
     let hosts = files.hosts.iter().map(|(name, host)| {
         let machine = match name.as_str() {
-            CLOUD => json!({ "google-cloud": {
+            _ if in_the_cloud(files, name) => json!({ "google-cloud": {
                 "account": "acme",
                 "zone": "us-central1-a",
                 "machine-type": "c4a-standard-1",
@@ -171,7 +202,7 @@ fn locket(files: &Files) -> Value {
     let buckets = files.backups.then_some(buckets);
     json!({
         "name": NAME,
-        "relay": files.backups.then_some(RELAY),
+        "relay": RELAY,
         "builder": VM,
         "database": CLOUD,
         "proxy": CLOUD,
@@ -204,11 +235,14 @@ fn printed(files: &Files) -> Value {
             true => json!({ "token": { "owner": BOB, "path": PLACED } }),
             false => json!({}),
         };
-        let mut buckets = json!({});
-        if files.backups && name == CLOUD {
+        let (mut buckets, mut derived) = (json!({}), json!({}));
+        if name == CLOUD {
             let relaying = json!({ "443": schema::test::RELAYING });
             serve.insert(RELAY.to_owned(), relaying);
+        }
+        if files.backups && name == CLOUD {
             buckets = json!({ BACKUPS: { "vendor": "google-cloud", "account": "acme" } });
+            derived = json!({ PASSWORD: { "owner": null, "path": PASSWORD } });
         }
         let evaluated = json!({
             "system": system(self::system(name, host.revision)),
@@ -216,9 +250,9 @@ fn printed(files: &Files) -> Value {
             "hostnames": records.collect::<serde_json::Map<_, _>>(),
             "serve": serve,
             "secrets": secrets,
-            "derived": {},
+            "derived": derived,
             "buckets": buckets,
-            "firewall": { "tcp": [], "udp": [] },
+            "firewall": firewall(files, name),
         });
         (name.clone(), evaluated)
     });
@@ -253,7 +287,11 @@ impl simulation::Files for Evaluated {
 
     fn printed(&self) -> Result<manifest::Printed, String> {
         self.0.evaluations.fetch_add(1, Ordering::Relaxed);
-        Ok(read(printed(&self.files())))
+        let mut printed = printed(&self.files());
+        if let Some(mistake) = *self.mistake() {
+            (mistake.nix)(&mut printed);
+        }
+        Ok(read(printed))
     }
 
     /// Returns the source of an app: its guest, with the settings that make it the app at its
@@ -262,6 +300,7 @@ impl simulation::Files for Evaluated {
         let (_, name) = source.as_str().split_once("-source-").expect("a source");
         let (app, revision) = name.rsplit_once('-').expect("an app and its revision");
         let directory = self.0.sources.join(name);
+        drop(std::fs::remove_dir_all(&directory));
         std::fs::create_dir_all(&directory).expect("the source's directory");
         let topic = App::topic(app);
         let component = format!(
@@ -270,6 +309,9 @@ impl simulation::Files for Evaluated {
         );
         std::fs::write(directory.join("world.wit"), world(app, revision)).expect("the app's world");
         std::fs::write(directory.join("component.toml"), component).expect("the app's file");
+        if let Some(mistake) = self.mistake().filter(|_| app == "notes") {
+            mistake.make(&directory);
+        }
         directory
     }
 

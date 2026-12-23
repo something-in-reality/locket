@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read as _};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -945,6 +945,29 @@ impl Google {
         let instance = self.resource("instances", instance)?;
         let address = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
         address.as_str()?.parse().ok()
+    }
+
+    /// Returns whether a TCP connection from the internet reaches `address`: if it is an instance's, a
+    /// firewall rule of the instance's network admits the port.
+    pub(crate) fn reaches(&self, address: SocketAddr) -> bool {
+        let of = |instance: &&Value| {
+            let listed = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
+            listed.as_str().and_then(|listed| listed.parse().ok()) == Some(address.ip())
+        };
+        let Some(instance) = self.resources("instances").find(of) else {
+            return true;
+        };
+        let network = used(instance, "/networkInterfaces/0/network");
+        let rules = self.resources("firewalls");
+        let mut rules = rules.filter(|rule| used(rule, "/network") == network);
+        let port = json!(address.port().to_string());
+        rules.any(|rule| {
+            let mut allowed = rule["allowed"].as_array().into_iter().flatten();
+            allowed.any(|it| {
+                let mut ports = it["ports"].as_array().into_iter().flatten();
+                it["IPProtocol"] == "tcp" && ports.any(|admitted| *admitted == port)
+            })
+        })
     }
 
     /// Responds to `request` as Google's APIs do at `now`, measured from the Unix epoch. A

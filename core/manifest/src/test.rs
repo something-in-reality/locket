@@ -9,14 +9,7 @@ use serde_json::json;
 
 use crate::{App, Host, Locket, Machine};
 
-/// Returns the canonical locket: `laptop`, a Mac, which builds its own system; `guest`, a Linux
-/// machine, the builder; and `cloud`, a machine the stand-in Google Cloud creates in the
-/// project `acme`, which creates buckets in `us-central1`: the host of the database and
-/// the proxy. The app `site` runs on `cloud` at `example.org`, the stand-in Cloudflare's zone.
-///
-/// # Panics
-///
-/// Never panics: the accounts are each vendor's accounts.
+/// Returns the canonical locket.
 #[must_use]
 pub fn locket() -> Locket {
     let mut cloud = host(Platform::Aarch64Linux);
@@ -45,10 +38,6 @@ pub fn locket() -> Locket {
 
 /// Returns a host of `platform` with the module `base`, on a machine a person installs, with no
 /// users.
-///
-/// # Panics
-///
-/// Never panics: `base` is a module's name.
 #[must_use]
 pub fn host(platform: Platform) -> Host {
     Host {
@@ -59,12 +48,7 @@ pub fn host(platform: Platform) -> Host {
     }
 }
 
-/// Returns the machine that `options` configure, as nix prints `hosts.<host>.machine`:
-/// `{ "<vendor>": { … } }`.
-///
-/// # Panics
-///
-/// Panics if `options` are not one vendor's options with an `account` or a `host`.
+/// Returns the machine that `options` configure, as nix prints `hosts.<host>.machine`.
 #[must_use]
 pub fn machine(options: serde_json::Value) -> Machine {
     serde_json::from_value(options).expect("one vendor's options")

@@ -28,6 +28,7 @@ use tokio_rustls::rustls;
 
 use crate::command::{Command, Ran};
 use crate::files::{App, CLOUD, Files, Host, LAPTOP, Port, RELAY, SPARE, VM, ZONE};
+use crate::mistakes::Mistake;
 use crate::nix::{self, Evaluated};
 use crate::notes::Shown;
 
@@ -271,6 +272,28 @@ impl World {
         self.files.files().secret = secret;
     }
 
+    /// Makes `mistake` in the files, or none, in place of the one that is there.
+    pub(crate) async fn mistake(&self, mistake: Option<Mistake>) {
+        let sealed = |of: Option<Mistake>| of.map_or(&[][..], |of| of.sealed);
+        for file in sealed(self.files.mistake().take()) {
+            std::fs::remove_file(self.command.files.join(file)).expect("it was sealed");
+        }
+        for file in sealed(mistake) {
+            let mut sealed = self.command.seal(LAPTOP, file, "value").await;
+            if sealed.code != 0 {
+                // The command seals no file at such a path, so the owner moves one there.
+                const FIRST: &str = "users/alice/secrets/first.secret";
+                sealed = self.command.seal(LAPTOP, FIRST, "value").await;
+                let [from, to] = [FIRST, file].map(|file| self.command.files.join(file));
+                let directory = to.parent().expect("a directory of the files");
+                std::fs::create_dir_all(directory).expect("a directory");
+                std::fs::rename(from, to).expect("the file moves");
+            }
+            assert_eq!(sealed.code, 0, "a secret is sealed: {sealed:?}");
+        }
+        *self.files.mistake() = mistake;
+    }
+
     /// Returns how often nix has evaluated the files.
     pub(crate) fn evaluations(&self) -> usize {
         self.files.evaluations()
@@ -291,8 +314,15 @@ impl World {
             .is_some_and(|(_, last)| *last == state.profile);
         let kept = (activated || state.confirmed).then_some(&state.profile);
         Some(Seen {
-            follows: (kernel.declaration())
-                .map(|declaration| (declaration.serial, said(&declaration))),
+            follows: (kernel.declaration()).map(|declaration| {
+                (
+                    declaration.serial,
+                    Files {
+                        abroad: self.files().abroad,
+                        ..said(&declaration)
+                    },
+                )
+            }),
             runs: nix::revision(&state.current),
             keeps: kept.and_then(nix::revision),
             boots: state.boots,
@@ -302,6 +332,24 @@ impl World {
                 lost.count()
             }),
         })
+    }
+
+    /// Returns the components that the declaration of the laptop places, each with the secrets that open
+    /// for it: a secret's name and its host.
+    pub(crate) fn components(&self) -> BTreeMap<String, BTreeSet<(String, String)>> {
+        let kernel = self.hosts.kernel(&name(LAPTOP));
+        let declaration = kernel.and_then(|kernel| kernel.declaration());
+        let components = declaration.map(|it| it.components.clone());
+        let components = components.unwrap_or_default().into_iter();
+        let opens = components.map(|(name, component)| {
+            let items = component.sealed.into_iter();
+            let items = items.flat_map(|(item, on)| {
+                on.0.into_keys()
+                    .map(move |host| (item.clone(), host.to_string()))
+            });
+            (name.to_string(), items.collect())
+        });
+        opens.collect()
     }
 
     /// Returns the serial of each declaration that each host has followed since it last lost its
@@ -599,7 +647,7 @@ impl World {
     pub(crate) fn connect(&self, hostname: &str, port: u16) -> io::Result<Connection> {
         let address = self.hosts.vendors().resolve(hostname)?;
         let address = address.first().expect("a name resolves to an address");
-        self.hosts.net().connect(PHONE, (*address, port).into())
+        self.hosts.connect(PHONE, (*address, port).into())
     }
 
     /// Returns what a client on the internet needs to trust the certificates of the world now.
@@ -656,7 +704,14 @@ impl World {
     /// Returns whether the machine `host` exists, on or off.
     pub(crate) fn exists(&self, host: &str) -> bool {
         let known = self.followed().contains_key(host);
-        known && (host != SPARE || self.made().guests.contains(&host.to_owned()))
+        let made = || {
+            let made = self.made();
+            [made.instances(), made.guests]
+                .concat()
+                .iter()
+                .any(|made| made == host)
+        };
+        known && (host != SPARE || made())
     }
 
     /// Returns whether `host` is on.
@@ -945,12 +1000,23 @@ pub(crate) struct Made {
     pub(crate) certificates: usize,
 }
 
+impl Made {
+    /// Returns the host of each machine in the cloud.
+    pub(crate) fn instances(&self) -> Vec<String> {
+        let instances = self.machines.iter();
+        let named = instances.filter_map(|thing| thing.strip_prefix("instances "));
+        let hosts = named.filter_map(|name| name.strip_prefix(nix::NAME)?.strip_prefix('-'));
+        hosts.map(str::to_owned).collect()
+    }
+}
+
 /// Returns the name of the package at `path`.
 fn short(path: &StorePath) -> &str {
     path.as_str().split_once('-').map_or("", |(_, name)| name)
 }
 
-/// Returns what `declaration` says of the files, but for bob's secret, which it has sealed.
+/// Returns what `declaration` says of the files, but for bob's secret, which it has sealed, and where
+/// `spare` is.
 fn said(declaration: &Declaration) -> Files {
     let hosts = declaration.hosts.iter().map(|(name, host)| {
         let revision = host
@@ -996,6 +1062,7 @@ fn said(declaration: &Declaration) -> Files {
         ports: ports.collect(),
         secret: None,
         backups: (declaration.hosts.values()).any(|host| !host.buckets.is_empty()),
+        abroad: false,
     }
 }
 

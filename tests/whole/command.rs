@@ -21,7 +21,7 @@ use simulation::Hosts;
 use tokio::io::AsyncWrite;
 use zeroize::Zeroizing;
 
-use crate::files::ALICE;
+use crate::files::{ALICE, LAPTOP};
 use crate::nix::{self, Evaluated};
 
 /// The bytes that the socket of a host's kernel keeps in each direction.
@@ -32,7 +32,7 @@ const SOCKET: usize = 64 << 10;
 pub(crate) struct Command {
     /// The simulation's hosts.
     pub(crate) hosts: Arc<Hosts>,
-    /// The locket's key file, which a machine need not have.
+    /// The locket's key file, which the laptop alone has.
     pub(crate) key: PathBuf,
     /// The locket's directory.
     pub(crate) files: PathBuf,
@@ -135,11 +135,17 @@ impl Command {
         Ok(answer.await?.value)
     }
 
-    /// Writes what `host` needs to start with nobody to ask to `directory`.
+    /// Prints the secret `name` that `host` derives, at the laptop.
+    pub(crate) async fn derived(&self, host: &str, name: &str) -> Ran {
+        self.run(ALICE, LAPTOP, &["key", "secret", host, name], "")
+            .await
+    }
+
+    /// Writes what `host` needs to start with nobody to ask to `directory`, at the laptop.
     pub(crate) async fn credential(&self, host: &str, directory: &Path) -> Ran {
         let directory = directory.to_str().expect("a path of text");
         let words = ["key", "credential", host, directory];
-        self.run(ALICE, host, &words, "").await
+        self.run(ALICE, LAPTOP, &words, "").await
     }
 
     /// Runs `locket` with `arguments` at `host`, as `user`, with `input` as its standard input and no
@@ -200,7 +206,10 @@ impl Command {
         store.expect("the machine has a store");
         Machine {
             working: root.clone(),
-            key: Ok(self.key.clone()),
+            key: Ok(match host.as_str() {
+                LAPTOP => self.key.clone(),
+                _ => self.key.with_file_name("absent"),
+            }),
             proc: Arc::new(self.hosts.programs(&host, &root)),
             root,
             release: Ok(Release {

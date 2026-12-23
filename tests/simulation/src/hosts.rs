@@ -29,7 +29,7 @@ use wasmtime::component::Linker;
 use crate::clock::Paused;
 use crate::error::{Error, Result};
 use crate::hypervisor::Hypervisor;
-use crate::internet::{Internet, Net, Reach, Vendors};
+use crate::internet::{Connection, Internet, Net, Reach, Vendors};
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
@@ -438,6 +438,19 @@ impl Hosts {
         move |linker, interface| reach.link(linker, interface)
     }
 
+    /// Connects the client on the internet at `place` ([`Net::place`]) to `address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if nothing listens there, or the network of the cloud's machine at the address
+    /// does not admit its port.
+    pub fn connect(&self, place: &str, address: SocketAddr) -> io::Result<Connection> {
+        if !self.vendors().google.lock().reaches(address) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.net().connect(place, address)
+    }
+
     /// Sends `request` over HTTPS as a client on the internet at `place` ([`Net::place`]), and
     /// returns the response: resolves the name in the request's URI, connects to the first of its
     /// addresses at which something listens, and trusts the ACME directory's CA at the current
@@ -457,7 +470,7 @@ impl Hosts {
         let port = uri.port_u16().unwrap_or(443);
         let addresses = self.vendors().resolve(&name)?.into_iter();
         let mut connected =
-            addresses.map(|address| self.net().connect(place, SocketAddr::new(address, port)));
+            addresses.map(|address| self.connect(place, SocketAddr::new(address, port)));
         let refused = || Err(io::ErrorKind::ConnectionRefused.into());
         let connection = connected.find(Result::is_ok).unwrap_or_else(refused)?;
         let trusted = client::Trusted::new(&self.vendors().acme.ca(), self.clock.now());

@@ -8,20 +8,7 @@ use schema::{Name, ParseError, UserName};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 /// A secret's name: lowercase letters, digits, dots, dashes and underscores, beginning with a
-/// letter or a digit. It is the stem of the secret's file and the name under which its host
-/// places it.
-///
-/// # Examples
-///
-/// ```
-/// use manifest::SecretName;
-///
-/// let name: SecretName = "resend-key".parse()?;
-/// assert_eq!(name.as_str(), "resend-key");
-/// assert!("../resend-key".parse::<SecretName>().is_err());
-/// assert!(".resend-key".parse::<SecretName>().is_err());
-/// # Ok::<(), manifest::Error>(())
-/// ```
+/// letter or a digit.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
@@ -38,11 +25,6 @@ impl SecretName {
 impl FromStr for SecretName {
     type Err = ParseError;
 
-    /// Parses a secret's name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`] if the text is not a valid secret name.
     fn from_str(text: &str) -> Result<SecretName, ParseError> {
         let first = text
             .bytes()
@@ -71,44 +53,22 @@ impl fmt::Display for SecretName {
 
 /// A sealed file in the locket's directory, sealed under the locket's key with its path in the
 /// directory as associated data.
-///
-/// # Examples
-///
-/// ```
-/// use manifest::SecretFile;
-///
-/// let file: SecretFile = "modules/mail-server/stalwart/secrets/resend-key.secret".parse()?;
-/// assert_eq!(file.to_string(), "modules/mail-server/stalwart/secrets/resend-key.secret");
-/// assert!("users/alice/home/.netrc.secret".parse::<SecretFile>().is_err());
-/// # Ok::<(), manifest::Error>(())
-/// ```
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub enum SecretFile {
-    /// `modules/<module>/<part>/secrets/<name>.secret`: a part's secret, read by each host that
-    /// is the part.
+    /// `modules/<module>/<part>/secrets/<name>.secret`: a part's secret, read by each host that is
+    /// the part.
     Module {
-        /// The module.
         module: Name,
-        /// The part that contains the file.
         part: Name,
-        /// The secret.
         name: SecretName,
     },
     /// `users/<user>/secrets/<name>.secret`: a user's secret, read by each host of the user.
-    User {
-        /// The user.
-        user: UserName,
-        /// The secret.
-        name: SecretName,
-    },
+    User { user: UserName, name: SecretName },
     /// `accounts/<vendor>/token.secret`: a vendor's token, sealed to the component of the vendor's
     /// name on the host that runs it.
-    Token {
-        /// The vendor.
-        vendor: Name,
-    },
+    Token { vendor: Name },
 }
 
 impl SecretFile {
@@ -125,12 +85,6 @@ impl SecretFile {
 impl TryFrom<&Path> for SecretFile {
     type Error = ParseError;
 
-    /// Parses the path of a sealed file in the locket's directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`] if the path is not the path of a part's, a user's or a vendor's
-    /// sealed file.
     fn try_from(path: &Path) -> Result<SecretFile, ParseError> {
         let refused = || {
             ParseError::new(
@@ -172,15 +126,14 @@ impl TryFrom<&Path> for SecretFile {
 impl FromStr for SecretFile {
     type Err = ParseError;
 
-    /// Parses the path of a sealed file, as [`SecretFile::try_from`] does.
     fn from_str(text: &str) -> Result<SecretFile, ParseError> {
         SecretFile::try_from(Path::new(text))
     }
 }
 
 impl fmt::Display for SecretFile {
-    /// Writes the file's `/`-separated path in the locket's directory, which is the associated
-    /// data it is sealed with.
+    /// Writes the file's `/`-separated path in the locket's directory, which is the associated data
+    /// it is sealed with.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (secrets, suffix) = (SecretFile::SECRETS, SecretFile::SUFFIX);
         match self {
@@ -191,64 +144,6 @@ impl fmt::Display for SecretFile {
             SecretFile::Token { vendor } => {
                 write!(f, "accounts/{vendor}/{}{suffix}", SecretFile::TOKEN)
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-    use std::path::Path;
-
-    use schema::ParseError;
-
-    use crate::fixture::*;
-    use crate::*;
-
-    #[test]
-    fn a_sealed_file_at_no_owner_is_refused() {
-        for path in [
-            "users/alice/home/.netrc.secret",
-            "modules/mail/secrets/resend-key.secret",
-            "accounts/cloudflare/key.secret",
-        ] {
-            assert_matches!(
-                SecretFile::try_from(Path::new(path)),
-                Err(ParseError { .. })
-            );
-        }
-        for path in SEALED
-            .into_iter()
-            .chain(["accounts/cloudflare/token.secret"])
-        {
-            let file = SecretFile::try_from(Path::new(path)).expect("a sealed file");
-            assert_eq!(file.to_string(), path);
-        }
-    }
-
-    #[test]
-    fn secret_and_user_names_follow_their_grammar() {
-        for name in ["resend-key", "0.key", "a_b"] {
-            assert_eq!(
-                name.parse::<SecretName>()
-                    .expect("a secret's name")
-                    .as_str(),
-                name
-            );
-        }
-        for refused in ["", ".key", "-key", "Key", "a/b"] {
-            assert_matches!(refused.parse::<SecretName>(), Err(ParseError { .. }));
-        }
-        let longest = "a".repeat(32);
-        for name in ["alice", "_build", "a-1", longest.as_str()] {
-            assert_eq!(
-                name.parse::<UserName>().expect("a user's name").as_str(),
-                name
-            );
-        }
-        let long = "a".repeat(33);
-        for refused in ["", "Alice", "1alice", "a.b", long.as_str()] {
-            assert_matches!(refused.parse::<UserName>(), Err(ParseError { .. }));
         }
     }
 }

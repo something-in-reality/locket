@@ -1,5 +1,4 @@
-//! The output of nix for a locket's directory, the flake's `locket`: the locket, each host and each
-//! app as nix evaluates them.
+//! What nix prints of a locket's flake.
 
 use std::collections::BTreeMap;
 
@@ -19,13 +18,9 @@ use crate::{Definition, Locket, SecretName, UserName};
 pub struct Printed {
     /// The format of the declarations that the release of locket which the files lock makes.
     pub format: u32,
-    /// The locket as its files configure it.
     pub locket: Locket,
-    /// Each host as its configuration evaluates, by name.
     pub hosts: BTreeMap<Name, Evaluation>,
-    /// Each app's flake input, by the app's name.
     pub apps: BTreeMap<Name, Input>,
-    /// The published image of each platform that has one, by its nix system string.
     #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
     pub images: BTreeMap<Platform, Image>,
 }
@@ -35,9 +30,7 @@ pub struct Printed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Image {
-    /// Where it is published.
     pub url: String,
-    /// Its digest.
     #[serde_as(as = "DisplayFromStr")]
     pub hash: Digest,
 }
@@ -56,12 +49,8 @@ impl From<&Image> for declaration::Image {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
-    /// The input's source in the store, which contains the app's `world.wit` and
-    /// `component.toml`.
     pub source: StorePath,
-    /// The input's package `default` on the builder's platform.
     pub package: System,
-    /// The nix system string of the builder's platform.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
 }
@@ -71,46 +60,34 @@ pub struct Input {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evaluation {
-    /// The host's system, with the toplevel's store path and derivation.
     pub system: System,
-    /// The nix system string of the host's platform.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    /// The records of the host's `locket.hostnames`, keyed by hostname.
     pub hostnames: BTreeMap<Hostname, Vec<Record>>,
-    /// The host's `locket.serve`: each hostname its modules serve, with each public port on which
-    /// the proxy serves it and how it forwards it.
     #[serde_as(as = "BTreeMap<_, BTreeMap<DisplayFromStr, _>>")]
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
-    /// The sealed files the host reads, keyed by name.
     pub secrets: BTreeMap<SecretName, Sealed>,
-    /// The secrets the host reads that the key derives for it, keyed by name
-    /// (`locket.derivedSecrets`).
+    /// The host's `locket.derivedSecrets`.
     pub derived: BTreeMap<SecretName, Sealed>,
-    /// The host's `locket.buckets`, keyed by name.
     pub buckets: BTreeMap<String, Bucket>,
     /// The ports the host's own firewall admits from any address.
     pub firewall: Ports,
 }
 
-/// A file of `locket.secrets` or `locket.derivedSecrets`, which the host's sealed files contain:
-/// the user who owns it, and where it is placed.
+/// A file of `locket.secrets` or `locket.derivedSecrets`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sealed {
     /// The user who owns the file, or `None` for a part's file.
     pub owner: Option<UserName>,
-    /// The file's path below the secrets directory.
     pub path: String,
 }
 
-/// A bucket in `locket.buckets`: the vendor whose component makes it, and the account it is made in.
+/// A bucket in `locket.buckets`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bucket {
-    /// The vendor.
     pub vendor: Name,
-    /// The account of the vendor.
     pub account: String,
 }
 
@@ -118,9 +95,7 @@ pub struct Bucket {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct System {
-    /// The store path.
     pub path: StorePath,
-    /// The derivation.
     pub derivation: StorePath,
 }
 
@@ -138,13 +113,21 @@ impl Evaluation {
     }
 }
 
-/// An app as nix builds it on the platform it is built on: the output of its build, whose
-/// `component.wasm` is its WebAssembly, with the derivation that builds it, and the definition in
-/// its flake input's source.
+/// An app as nix builds it, whose output has its `component.wasm`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flake {
-    /// The output of the app's build and the derivation that builds it.
     pub built: Built,
-    /// The app's world and `component.toml`.
     pub definition: Definition,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A flake check pins that nix prints this file.
+    #[test]
+    fn what_nix_prints_of_a_locket_is_read() {
+        let text = include_str!("../../../nix/checks/fixture/locket.json");
+        serde_json::from_str::<Printed>(text).expect("each type has the fields that nix prints");
+    }
 }

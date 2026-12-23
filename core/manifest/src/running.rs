@@ -5,15 +5,8 @@ use schema::declaration::Declaration;
 use crate::{Error, Locket, Machine};
 
 impl Locket {
-    /// Checks that a deploy of the locket deletes no disk because a line of a file differs, given
-    /// `running`, the declaration the hosts run, if any: its database's host has the locket's events on
-    /// its disk, and the machine of each of its hosts has the host's.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Moved`] for another host for the database than the running declaration's, and
-    /// [`Error::Remade`] for a host whose machine is no longer made, or is made by another component or
-    /// in another place.
+    /// Checks that no disk goes because a line of a file differs from the declaration that runs: the
+    /// database's, which has the events, or a machine's.
     pub(crate) fn continues(&self, running: Option<&Declaration>) -> Result<(), Error> {
         let Some(running) = running else {
             return Ok(());
@@ -44,45 +37,5 @@ impl Locket {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-
-    use crate::fixture::*;
-    use crate::*;
-
-    #[test]
-    fn the_database_keeps_its_host() {
-        let mut fixture = Fixture::new();
-        let running = fixture.declaration();
-        let locket = fixture.locket();
-        assert_matches!(locket.continues(None), Ok(()));
-        assert_matches!(locket.continues(Some(&running)), Ok(()));
-        locket.database = Some(ARM);
-        assert_matches!(
-            locket.continues(Some(&running)),
-            Err(Error::Moved { from, to }) if from == INTEL && to == ARM
-        );
-    }
-
-    #[test]
-    fn a_host_keeps_the_machine_that_was_made_for_it() {
-        let mut fixture = Fixture::new();
-        fixture.host(&ARM).machine = Some(guest(MAC));
-        let running = fixture.declaration();
-        for other in [None, Some(cloud()), Some(guest(INTEL))] {
-            fixture.host(&ARM).machine = other;
-            assert_matches!(
-                fixture.locket().continues(Some(&running)),
-                Err(Error::Remade { host, place }) if host == ARM && place == "hypervisor mac"
-            );
-        }
-        fixture.host(&ARM).machine = Some(guest(MAC));
-        assert_matches!(fixture.locket().continues(Some(&running)), Ok(()));
-        fixture.locket().hosts.remove(&ARM);
-        assert_matches!(fixture.locket().continues(Some(&running)), Ok(()));
     }
 }

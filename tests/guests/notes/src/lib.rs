@@ -7,6 +7,7 @@
 //! | `GET /` | The release, then a line for each note, in order: its position and its text |
 //! | `GET /files` | As `GET /`, with the notes alone whose file is whole |
 //! | `GET /of/<topic>` | The number of events of another topic |
+//! | `GET /grown` | Whether it gets as much memory again as an app has |
 //!
 //! A request that the database does not answer, or refuses, is answered with
 //! `503 Service Unavailable` and why. The app writes a line for each note that it keeps.
@@ -23,6 +24,9 @@ use wasip3::http_compat::{http_from_wasi_request, http_into_wasi_response};
 /// How often a note's file repeats its text.
 const REPEATED: usize = 400;
 
+/// As much memory as an app has.
+const MEMORY: usize = 64 << 20;
+
 wasip3::http::service::export!(Notes);
 
 struct Notes;
@@ -34,6 +38,7 @@ impl wasip3::exports::http::handler::Guest for Notes {
         let answer = match (request.method(), path) {
             (&Method::PUT, note) => write(note).await,
             (_, "files") => show(true).await,
+            (_, "grown") => Ok(grows().to_string()),
             (_, path) => match path.strip_prefix("of/") {
                 Some(topic) => count(topic).await,
                 None => show(false).await,
@@ -96,6 +101,13 @@ async fn show(whole: bool) -> locket::Result<String> {
         shown.push_str(&format!("{} {note}\n", u64::from(position)));
     }
     Ok(shown)
+}
+
+fn grows() -> bool {
+    let mut memory: Vec<u8> = Vec::new();
+    let reserved = memory.try_reserve_exact(MEMORY);
+    std::hint::black_box(memory);
+    reserved.is_ok()
 }
 
 /// Returns the number of events of `topic`.

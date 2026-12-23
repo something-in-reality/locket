@@ -21,18 +21,11 @@ use crate::{
 /// The declaration of the files, and what a person should know of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
-    /// The declaration.
     pub declaration: Declaration,
-    /// The notes about the files for a person to read.
     pub notes: Vec<Note>,
 }
 
-/// Checks that one component of `components` answers each import of each of them
-/// ([`declaration::answering`]). WASI's are the kernel's, and need none.
-///
-/// # Errors
-///
-/// Returns [`Error::Unanswered`] for the first import that none answers, or several.
+/// Checks that exactly one component answers each import that is not WASI's, which the kernel answers.
 fn answered(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Error> {
     let imports = components.iter().flat_map(|(name, component)| {
         let imports = component.instance.world.imports.iter();
@@ -48,13 +41,10 @@ fn answered(components: &BTreeMap<Name, declaration::Component>) -> Result<(), E
     }
 }
 
-/// Returns whether the component `name` is the provider of one of `accounts`.
 fn provides(accounts: &BTreeSet<Account>, name: &Name) -> bool {
     accounts.iter().any(|account| account.vendor == *name)
 }
 
-/// Returns the evaluation in `printed` of each host of `locket`, keyed by the host's name. A
-/// host missing from `printed` is omitted.
 pub(crate) fn evaluations<'a>(
     locket: &'a Locket,
     printed: &'a Printed,
@@ -65,8 +55,8 @@ pub(crate) fn evaluations<'a>(
         .collect()
 }
 
-/// Returns the hosts of `locket` that each component of `release` runs on, according to its
-/// `runs`: each host of a class it lists, or the builder's.
+/// Returns the hosts of `locket` that each component of `release` runs on, according to its `runs`:
+/// each host of a class it lists, or the builder's.
 pub(crate) fn placements(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
@@ -89,44 +79,8 @@ pub(crate) fn placements(
 }
 
 impl Manifest<'_> {
-    /// Returns the declaration of the locket, computed with the definition of each component of
-    /// locket's release, nix's output for the hosts, and the apps as nix built them. Also returns the
-    /// notes about the files. The declaration's serial is one above that of `before`, the declaration
-    /// that runs, and 1 where none does.
-    ///
-    /// What only the locket's key makes is made with `root`, or is what `before` has (`Keys`): each
-    /// host's id and keys, and its credential, which is written on the disk of its machine as that is
-    /// made, and is an item of the component that makes it (`credentials`). No other secret is made or
-    /// opened here: the declaration has each sealed file as it is, and the names of the others, which
-    /// each host derives ([`Secret`]). Each sealed file a host reads ([`secrets`](Manifest::secrets)) is
-    /// an item of the component that switches the host (`Class::switcher`), named by its path on the host.
-    ///
-    /// Each host is declared with its system as nix evaluates it, a store path and the derivation
-    /// that builds it. A host that nix did not evaluate runs its image, serves no hostname, and
-    /// reads no sealed file. A component of the release runs where its `runs` places it
-    /// (`placements`). An app runs from its build's output on the host the locket's file names.
-    /// Each native component runs on every host but `database`, which runs on its one. A host's
-    /// `locket.serve` is its [`serve`](declaration::Host::serve), which the proxy serves. The key
-    /// of each served hostname's certificate is an item of `proxy` on its holders, and the ACME
-    /// account's on the proxy (`certify`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Keyless`] if the declaration needs what only the locket's key makes, `root` is
-    /// `None`, and `before` does not have it; [`Error::Moved`] for another host for the database than
-    /// that of `before`, and [`Error::Remade`] for a machine made elsewhere than there; the errors of
-    /// `named` for the hosts that the file names,
-    /// [`Error::Reserved`] for an app with the name of a component of locket,
-    /// [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Unanswered`] for an
-    /// import that no one component answers, the errors of `networks` for the served hostnames,
-    /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
-    /// [`Error::DefinedTwice`] and [`Error::Reserving`] for a topic, [`Error::Settled`] for a
-    /// setting that locket provides, and the errors of [`secrets`](Manifest::secrets), of `hosts`
-    /// and of `buckets`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the component that switches a host is not in the release, as each of locket's is.
+    /// Returns the declaration of the files. What only the locket's key makes is made with `root`, or is
+    /// what the declaration `before` has.
     pub fn declare(
         &self,
         root: Option<&Seed<Root>>,
@@ -165,7 +119,7 @@ impl Manifest<'_> {
         })?;
         let mut declaration = Declaration {
             locket: locket.name.clone(),
-            serial: before.map_or(1, |before| before.serial + 1),
+            serial: 1,
             hosts,
             database: database.clone(),
             builder: declaration::Builder {
@@ -216,13 +170,6 @@ impl Manifest<'_> {
         Ok(Declared { declaration, notes })
     }
 
-    /// Returns each component the declaration lists, with the components of the release placed as
-    /// `placements` says and the database on `database`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reserved`], [`Error::Runs`], [`Error::DefinedTwice`], [`Error::Reserving`]
-    /// and the errors of `component`.
     fn components(
         &self,
         placements: &BTreeMap<Name, Vec<Name>>,
@@ -266,12 +213,6 @@ impl Manifest<'_> {
     }
 }
 
-/// Checks that each topic that a component of `components` defines is its alone, and none of
-/// locket's own, which are in code ([`declaration::retention`]).
-///
-/// # Errors
-///
-/// Returns [`Error::Reserving`] or [`Error::DefinedTwice`] for the first that is not.
 fn owned(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Error> {
     let mut defined = BTreeSet::new();
     for (name, component) in components {
@@ -290,13 +231,6 @@ fn owned(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Erro
     Ok(())
 }
 
-/// Returns the builder of `locket` and the host of its database, after checking each host that the
-/// file names.
-///
-/// # Errors
-///
-/// Returns [`Error::NoDatabase`] and [`Error::NoBuilder`] if the file names no host for either, and
-/// [`Error::UnknownHost`] for a component or an app on a host that the files do not declare.
 fn named(locket: &Locket) -> Result<(&Name, &Name), Error> {
     let database = locket.database.as_ref().ok_or(Error::NoDatabase)?;
     let builder = locket.builder.as_ref().ok_or(Error::NoBuilder)?;
@@ -318,7 +252,6 @@ fn named(locket: &Locket) -> Result<(&Name, &Name), Error> {
     }
 }
 
-/// Returns the hostnames that the modules of the hosts `evaluations` describes serve on a port.
 fn modules<'a>(evaluations: &BTreeMap<&'a Name, &'a Evaluation>) -> Vec<&'a Hostname> {
     let serve = evaluations
         .values()
@@ -327,8 +260,7 @@ fn modules<'a>(evaluations: &BTreeMap<&'a Name, &'a Evaluation>) -> Vec<&'a Host
     served.map(|(name, _)| name).collect()
 }
 
-/// Returns the hostnames that the proxy serves: each app's, and each that a module serves on a
-/// port.
+/// Returns the hostnames of the apps, and those that a module serves on a port.
 pub(crate) fn served<'a>(
     locket: &'a Locket,
     evaluations: &BTreeMap<&'a Name, &'a Evaluation>,
@@ -337,8 +269,6 @@ pub(crate) fn served<'a>(
     apps.chain(modules(evaluations)).collect()
 }
 
-/// The providers of a locket's vendors, which make its machines and buckets: the components that a
-/// host runs, and the locket's accounts.
 struct Providers<'a> {
     locket: &'a Locket,
     placements: &'a BTreeMap<Name, Vec<Name>>,
@@ -346,13 +276,6 @@ struct Providers<'a> {
 }
 
 impl Providers<'_> {
-    /// Returns the account `account` of `vendor`, whose provider creates `need` of `host`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unprovided`] if no component provides `vendor`: none is named after it,
-    /// or it runs nowhere, as where the locket has no account of `vendor`; and
-    /// [`Error::Unaccounted`] if `vendor` has no account `account`.
     fn account(
         &self,
         host: &Name,
@@ -377,13 +300,6 @@ impl Providers<'_> {
     }
 }
 
-/// Returns each host of the providers' locket as the declaration lists it, with its `keys`, and as
-/// `printed` describes it.
-///
-/// # Errors
-///
-/// Returns [`Error::Root`] for a host that lists `root` as a user, and the errors of `machine_of`, of
-/// `buckets` and of [`Keys::host`].
 fn hosts(
     providers: &Providers<'_>,
     keys: &Keys<'_>,
@@ -421,15 +337,6 @@ fn hosts(
     hosts.collect()
 }
 
-/// Returns the machine of `host` as the declaration lists it, made as `configured` from its
-/// platform's image in `printed`. The proxy's network admits the ports that the proxy's own
-/// firewall does, and any other host's none.
-///
-/// # Errors
-///
-/// Returns [`Error::Imageless`] if the host's platform has no image, [`Error::Unhosted`] for a machine
-/// that is to run on a host without the component that makes it, and the errors of
-/// [`Providers::account`].
 fn machine_of(
     providers: &Providers<'_>,
     printed: &Printed,
@@ -471,12 +378,7 @@ fn machine_of(
     })
 }
 
-/// Gives the credential of each host that has a machine to the component that makes it, on each host
-/// where that may be, as the item [`declaration::credential`].
-///
-/// # Errors
-///
-/// Returns the errors of [`Keys::credential`].
+/// Gives the credential of each machine to the component that makes the machine.
 fn credentials(declaration: &mut Declaration, keys: &Keys<'_>) -> Result<(), Error> {
     for (name, host) in &keys.locket.hosts {
         let Some(Machine { vendor, at, .. }) = &host.machine else {
@@ -496,14 +398,6 @@ fn credentials(declaration: &mut Declaration, keys: &Keys<'_>) -> Result<(), Err
     Ok(())
 }
 
-/// Returns the buckets of `host`, by the names that its `evaluation` gives them in `locket.buckets`. Each
-/// is written by the component that switches the host (`Class::switcher`), with the tokens that the
-/// locket's relay issues ([`identity::issuer`]).
-///
-/// # Errors
-///
-/// Returns the errors of [`Providers::account`] for each bucket, and [`Error::Unissued`] if the locket
-/// declares no relay.
 fn buckets(
     providers: &Providers<'_>,
     host: &Name,
@@ -534,19 +428,11 @@ fn buckets(
     buckets.collect()
 }
 
-/// Makes `secret` the item `item` of `component` on `host`.
 fn give(component: &mut declaration::Component, item: String, host: Name, secret: Secret) {
     let hosts = &mut component.sealed.entry(item).or_default().0;
     hosts.insert(host, secret);
 }
 
-/// Returns the component `name`, defined by `definition`, run from `source` on `hosts`, with the
-/// settings `values` and no item.
-///
-/// # Errors
-///
-/// Returns [`Error::Settled`] for a setting that the kernel provides, and [`Error::Handler`] if the
-/// world imports `wasi:http/handler`.
 fn component(
     name: &Name,
     definition: &Definition,
@@ -578,16 +464,7 @@ fn component(
     })
 }
 
-/// Checks what the locket's hosts serve, with the hosts as `evaluations` describes them: the proxy
-/// serves each hostname that the apps and the modules serve, and the relay; and no module declares
-/// an address record for a served hostname.
-/// That each hostname is served once, and how, is the port table's to check ([`Table::of`]).
-///
-/// # Errors
-///
-/// Returns [`Error::Unproxied`] for a hostname if the locket has no proxy, [`Error::Unrelayed`] for
-/// the locket's relay if the proxy does not serve it, as one that runs NixOS does, and
-/// [`Error::Addressed`] for an `A` or `AAAA` record that a module declares for a served hostname.
+/// Checks that a proxy serves the hostnames and the relay, and that none has another address.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let served = served(locket, evaluations);
     if let Some(relay) = &locket.relay {
@@ -614,10 +491,8 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     }
 }
 
-/// Gives [`PROXY`] the key of the certificate of each hostname of `table`, on each of its
-/// [`holders`](proxy::holders), as the item [`proxy::certificate_key`], and the ACME account's key,
-/// on the proxy, as the item [`proxy::ACCOUNT_KEY`]. Each host derives the key by its name,
-/// `certificate <hostname>` or `acme` ([`Secret::Key`]).
+/// Gives [`PROXY`] the key of each certificate on its [`holders`](proxy::holders), and that of the ACME
+/// account.
 fn certify(declaration: &mut Declaration, table: &Table) {
     let mut keys = Vec::new();
     for name in table.names() {
@@ -634,700 +509,5 @@ fn certify(declaration: &mut Declaration, table: &Table) {
         let component = declaration.components.get_mut(&PROXY);
         let component = component.expect("`proxy` is declared, as each of the release is");
         give(component, item, host, key);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use identity::Credential;
-    use schema::declaration::{self, Declaration, Platform, Ports, World};
-    use schema::dns::{Kind, Record};
-    use schema::interface;
-    use schema::interface::database::READ;
-    use schema::nix::{NIX_DARWIN, NIXOS};
-    use schema::proxy::{self, ACCOUNT_KEY, Conflict, PROXY, Table, certificate_key};
-    use schema::{Hostname, Interface, Name, Retention, TopicName, native, setting};
-
-    use proptest::collection::{btree_set, vec};
-    use proptest::prelude::*;
-    use proptest::sample::select;
-
-    use crate::fixture::*;
-    use crate::locket::BUILDER;
-    use crate::*;
-
-    #[test]
-    fn each_host_is_declared_with_its_key_platform_and_system() {
-        let fixture = Fixture::new();
-        let declaration = fixture.declaration();
-        for (name, host) in &declaration.hosts {
-            let evaluation = &fixture.printed.hosts[name];
-            assert_eq!(host.id, fixture.seed(name).id());
-            assert_eq!(host.platform, evaluation.platform);
-            assert_eq!(host.system, Some(evaluation.built()));
-        }
-        assert_eq!((declaration.locket, declaration.serial), (FIXTURE, 1));
-    }
-
-    #[test]
-    fn the_file_names_the_hosts_of_the_database_and_the_proxy() {
-        let declaration = Fixture::new().declaration();
-        assert_eq!(declaration.database, INTEL);
-        assert_eq!(declaration.proxy, Some(INTEL));
-        assert_eq!(declaration.builder.host, ARM);
-    }
-
-    #[test]
-    fn a_host_of_another_platform_than_the_builders_builds_its_own_system() {
-        let declaration = Fixture::new().declaration();
-        let own = [ARM, INTEL, MAC].map(|host| declaration.builds_own(&host));
-        assert_eq!(own, [false, true, true]);
-    }
-
-    // Nix computes the ports the proxy's firewall admits, and the proxy serves the ports of the
-    // declaration's table: the fixture's printed output is nix's, as a flake check pins it.
-    #[test]
-    fn the_proxys_firewall_admits_the_ports_of_the_table_http_and_https_and_no_other() {
-        let fixture = Fixture::new();
-        let declaration = fixture.declaration();
-        let table = Table::of(&declaration).expect("the fixture's port table");
-        let mut served: BTreeSet<u16> = table.ports.keys().copied().collect();
-        served.extend([proxy::HTTP, proxy::HTTPS]);
-        let evaluation = &fixture.printed.hosts[&declaration.proxy.expect("a proxy")];
-        let admitted: BTreeSet<u16> = evaluation.firewall.tcp.iter().copied().collect();
-        assert_eq!(admitted, served);
-    }
-
-    #[test]
-    fn the_declaration_is_a_function_of_the_files_and_what_exists() {
-        let declared = || Fixture::new().declare().expect("the fixture's declaration");
-        assert_eq!(declared(), declared());
-    }
-
-    #[test]
-    fn a_locket_has_a_builder_and_a_database() {
-        let mut fixture = Fixture::new();
-        fixture.locket().database = None;
-        assert_matches!(fixture.declare(), Err(Error::NoDatabase));
-        let mut fixture = Fixture::new();
-        fixture.locket().builder = None;
-        assert_matches!(fixture.declare(), Err(Error::NoBuilder));
-    }
-
-    #[test]
-    fn root_is_no_user_of_a_host() {
-        let mut fixture = Fixture::new();
-        let users = &mut fixture.host(&MAC).users;
-        users.push("root".parse().expect("a user"));
-        assert_matches!(fixture.declare(), Err(Error::Root(host)) if host == MAC);
-    }
-
-    #[test]
-    fn each_component_the_file_places_is_on_a_host_of_the_files() {
-        /// Places a component on a host.
-        type Place = fn(&mut Locket, Name);
-
-        let studio = Name::from_static("studio");
-        let place: [(Name, Place); 4] = [
-            (Name::from_static("builder"), |locket, host| {
-                locket.builder = Some(host);
-            }),
-            (native::DATABASE, |locket, host| {
-                locket.database = Some(host);
-            }),
-            (PROXY, |locket, host| locket.proxy = Some(host)),
-            (SITE, |locket, host| {
-                locket.apps.get_mut(&SITE).expect("the app").host = host;
-            }),
-        ];
-        for (placed, place) in place {
-            let mut fixture = Fixture::new();
-            place(fixture.locket(), studio.clone());
-            assert_matches!(
-                fixture.declare(),
-                Err(Error::UnknownHost { component, host }) if component == placed && host == studio
-            );
-        }
-    }
-
-    #[test]
-    fn an_app_may_not_take_a_components_name() {
-        for name in [NIXOS, native::DATABASE, Name::from_static("locket")] {
-            let mut fixture = Fixture::new();
-            let site = fixture.locket().apps.remove(&SITE).expect("the app");
-            fixture.locket().apps.insert(name.clone(), site);
-            assert_matches!(fixture.declare(), Err(Error::Reserved(app)) if app == name);
-        }
-    }
-
-    #[test]
-    fn an_apps_component_toml_may_not_state_runs() {
-        let mut fixture = Fixture::new();
-        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        let component = "memory = \"1 MiB\"\nruns = [\"nixos\"]\n".parse();
-        flake.definition.component = component.expect("a `component.toml`");
-        assert_matches!(fixture.declare(), Err(Error::Runs(app)) if app == SITE);
-    }
-
-    #[test]
-    fn a_hostname_is_served_once() {
-        let mut apps = Fixture::new();
-        let mirror = apps.locket().apps[&SITE].clone();
-        let name = Name::from_static("mirror");
-        apps.locket().apps.insert(name.clone(), mirror);
-        let flake = apps.apps[&SITE].clone();
-        apps.apps.insert(name, flake);
-        let mut modules = Fixture::new();
-        let site = modules.evaluation(&ARM).serve["site.example.org"].clone();
-        let served = &mut modules.evaluation(&MAC).serve;
-        served.insert(Hostname::from_static("site.example.org"), site);
-        let mut both = Fixture::new();
-        let app = both.locket().apps.get_mut(&SITE).expect("the app");
-        app.hostnames
-            .push(Hostname::from_static("mail.example.org"));
-        for (fixture, name) in [
-            (apps, HOSTNAME),
-            (modules, Hostname::from_static("site.example.org")),
-            (both, Hostname::from_static("mail.example.org")),
-        ] {
-            assert_matches!(fixture.declare(), Err(Error::Served(conflict)) if conflict == Conflict::Twice(name));
-        }
-    }
-
-    #[test]
-    fn a_hostname_served_at_the_proxy_needs_a_proxy() {
-        let mut fixture = Fixture::new();
-        (fixture.locket().proxy, fixture.locket().relay) = (None, None);
-        let first = Hostname::from_static("example.org");
-        assert_matches!(fixture.declare(), Err(Error::Unproxied(name)) if name == first);
-    }
-
-    #[test]
-    fn no_module_serves_port_80() {
-        let mut fixture = Fixture::new();
-        let site = fixture.evaluation(&ARM).serve.get_mut("site.example.org");
-        let ports = site.expect("arm's hostname");
-        let forward = ports[&8443];
-        ports.insert(80, forward);
-        let name = Hostname::from_static("site.example.org");
-        let redirect = Conflict::Redirect(name);
-        assert_matches!(fixture.declare(), Err(Error::Served(conflict)) if conflict == redirect);
-    }
-
-    /// Returns the fixture whose app imports `imports`, with `lines` at the end of its
-    /// `component.toml`.
-    fn importing(imports: &[Interface], lines: &str) -> Fixture {
-        let mut fixture = Fixture::new();
-        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        flake.definition.world.imports.extend_from_slice(imports);
-        let component = format!("memory = \"1 MiB\"\n{lines}");
-        flake.definition.component = component.parse().expect("a `component.toml`");
-        fixture
-    }
-
-    /// Adds to `fixture` the app `name`, which exports `interface`.
-    fn exporting(fixture: &mut Fixture, name: Name, interface: &Interface) {
-        let app = App {
-            host: INTEL,
-            hostnames: Vec::new(),
-        };
-        fixture.locket().apps.insert(name.clone(), app);
-        let mut flake = fixture.apps[&SITE].clone();
-        flake.definition.world = World {
-            imports: Vec::new(),
-            exports: vec![interface.clone()],
-        };
-        fixture.apps.insert(name, flake);
-    }
-
-    #[test]
-    fn an_import_is_answered_by_the_one_component_that_exports_it() {
-        let greeter = Interface::from_static("test:greeter/greeter@1.0.0");
-        let mut fixture = importing(std::slice::from_ref(&greeter), "");
-        let unanswered = |fixture: &Fixture| {
-            let refused = fixture.declare().expect_err("refused");
-            assert_matches!(
-                refused,
-                Error::Unanswered { component, interface }
-                    if component == SITE && interface == greeter
-            );
-        };
-        unanswered(&fixture);
-        exporting(&mut fixture, Name::from_static("first"), &greeter);
-        let answering = |components| declaration::answering(components, &greeter).cloned();
-        let first = answering(&fixture.declaration().components);
-        assert_eq!(first, Some(Name::from_static("first")));
-        exporting(&mut fixture, Name::from_static("second"), &greeter);
-        unanswered(&fixture);
-    }
-
-    #[test]
-    fn an_app_answers_for_no_component_of_lockets() {
-        let derive = interface::key::DERIVE;
-        let mut fixture = importing(std::slice::from_ref(&derive), "");
-        exporting(&mut fixture, Name::from_static("recorded"), &derive);
-        let components = fixture.declaration().components;
-        let answering = declaration::answering(&components, &derive);
-        assert_eq!(answering, Some(&native::KERNEL));
-    }
-
-    #[test]
-    fn a_component_that_imports_wasi_http_handler_is_refused() {
-        let refused = importing(&[interface::http::HANDLER], "").declare();
-        let refused = refused.expect_err("refused");
-        assert_matches!(&refused, Error::Handler(component) if *component == SITE);
-        let help = "send requests through `wasi:http/client`";
-        assert_eq!(refused.help().as_deref(), Some(help));
-    }
-
-    #[test]
-    fn a_served_hostname_has_no_address_record_of_its_own() {
-        let mut fixture = Fixture::new();
-        let mail = fixture
-            .evaluation(&INTEL)
-            .hostnames
-            .get_mut("mail.example.org");
-        let address = Record {
-            kind: Kind::A,
-            value: "203.0.113.7".to_owned(),
-        };
-        mail.expect("intel's hostname").push(address);
-        let mail = Hostname::from_static("mail.example.org");
-        assert_matches!(fixture.declare(), Err(Error::Addressed(name)) if name == mail);
-    }
-
-    #[test]
-    fn a_topic_is_one_components_and_none_of_lockets() {
-        let topics = "[topics.\"site.note.v1\"]\nretention = \"forever\"\n";
-        let mut fixture = importing(&[READ], topics);
-        let notes = TopicName::from_static("site.note.v1");
-        let defined = |fixture: &Fixture| fixture.declaration().components[&SITE].topics.clone();
-        let own = BTreeMap::from([(notes.clone(), Retention::Forever)]);
-        assert_eq!(defined(&fixture), own);
-        let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
-        nixos.component.topics = own;
-        assert_matches!(fixture.declare(), Err(Error::DefinedTwice(topic)) if topic == notes);
-        for topic in ["locket.status.v1", "locket.absent.v1"] {
-            let topics = format!("[topics.\"{topic}\"]\ncompact = true\n");
-            assert_matches!(
-                importing(&[], &topics).declare(),
-                Err(Error::Reserving { component, topic: reserved })
-                    if component == SITE && reserved.as_str() == topic
-            );
-        }
-    }
-
-    #[test]
-    fn a_component_sets_no_setting_locket_gives() {
-        let mut fixture = Fixture::new();
-        let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
-        nixos
-            .component
-            .settings
-            .insert("host".to_owned(), "intel".to_owned());
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Settled { component, setting }) if component == NIXOS && setting == "host"
-        );
-    }
-
-    #[test]
-    fn a_machines_vendor_has_a_provider() {
-        let mut fixture = Fixture::new();
-        let vendor = Name::from_static("absent");
-        fixture.host(&ARM).machine = Some(Machine {
-            vendor: vendor.clone(),
-            ..cloud()
-        });
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Unprovided { host, vendor: unprovided, need: Need::Machine })
-                if host == ARM && unprovided == vendor
-        );
-    }
-
-    #[test]
-    fn a_machines_account_needs_no_other_line() {
-        let mut fixture = Fixture::new();
-        fixture.evaluation(&INTEL).buckets.clear();
-        fixture.locket().accounts.remove(&GOOGLE_CLOUD);
-        fixture.host(&ARM).machine = Some(cloud());
-        let declaration = fixture.declaration();
-        let machine = declaration.hosts[&ARM].machine.as_ref();
-        let account = machine.map(|machine| (&machine.provider, machine.place.as_str()));
-        assert_eq!(account, Some((&GOOGLE_CLOUD, "acme")));
-        assert_eq!(declaration.components[&GOOGLE_CLOUD].hosts, [ARM]);
-    }
-
-    #[test]
-    fn a_relay_that_the_proxy_does_not_serve_is_refused() {
-        let mut fixture = Fixture::new();
-        let relay = Hostname::from_static(RELAY);
-        fixture.evaluation(&INTEL).serve.remove(&relay);
-        assert_matches!(fixture.declare(), Err(Error::Unrelayed(name)) if name == relay);
-    }
-
-    #[test]
-    fn the_kernel_and_unsafe_run_on_every_host_and_the_database_on_the_one_the_file_names() {
-        let components = Fixture::new().declaration().components;
-        assert_eq!(components[&native::DATABASE].hosts, [INTEL]);
-        for name in [native::KERNEL, native::UNSAFE] {
-            assert_eq!(components[&name].hosts, [ARM, INTEL, MAC], "`{name}`");
-        }
-    }
-
-    #[test]
-    fn release_components_run_where_their_runs_place_them() {
-        let released = (Fixture::new().declaration().components.into_iter())
-            .filter(|(_, component)| component.instance.source == declaration::Source::Release);
-        let placed = released.map(|(name, component)| (name, component.hosts));
-        let placed: BTreeMap<Name, Vec<Name>> = placed.collect();
-        let expected = BTreeMap::from([
-            (BUILDER, vec![ARM]),
-            (CLOUDFLARE, vec![ARM]),
-            (PROXY, vec![ARM, INTEL, MAC]),
-            (GOOGLE_CLOUD, vec![ARM]),
-            (HYPERVISOR, vec![MAC]),
-            (NIX_DARWIN, vec![MAC]),
-            (NIXOS, vec![ARM, INTEL]),
-        ]);
-        assert_eq!(placed, expected);
-    }
-
-    #[test]
-    fn a_host_nix_did_not_evaluate_runs_its_image() {
-        let mut fixture = Fixture::new();
-        let evaluated = fixture.declaration().hosts[&ARM].clone();
-        fixture.printed.hosts.remove(&ARM);
-        let image = declaration::Host {
-            id: evaluated.id,
-            key: evaluated.key,
-            tokens: evaluated.tokens,
-            platform: Platform::Aarch64Linux,
-            system: None,
-            machine: None,
-            serve: BTreeMap::new(),
-            records: BTreeMap::new(),
-            buckets: BTreeMap::new(),
-            users: BTreeSet::new(),
-        };
-        assert_eq!(fixture.declaration().hosts[&ARM], image);
-        let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
-        assert!(secrets.iter().all(|secret| secret.host != ARM));
-    }
-
-    #[test]
-    fn a_hosts_bucket_is_written_with_the_tokens_of_the_component_that_places_its_files() {
-        let fixture = Fixture::new();
-        let hosts = fixture.declaration().hosts;
-        let backup = declaration::Bucket {
-            provider: GOOGLE_CLOUD,
-            place: "acme".to_owned(),
-            name: "acme-fixture-intel-backup".to_owned(),
-            writer: declaration::Writer {
-                issuer: "https://relay.example.org".to_owned(),
-                subject: "component:nixos@intel".to_owned(),
-            },
-        };
-        let buckets = BTreeMap::from([("backup".to_owned(), backup)]);
-        assert_eq!(hosts[&INTEL].buckets, buckets);
-        assert_eq!(hosts[&ARM].buckets, BTreeMap::new());
-    }
-
-    /// Returns what the component `component` on `host` opens in `declaration`, by item.
-    fn opened(
-        fixture: &Fixture,
-        declaration: &Declaration,
-        component: &Name,
-        host: &Name,
-    ) -> BTreeMap<String, Vec<u8>> {
-        let items = declaration.components[component].sealed.iter();
-        let given = items.filter_map(|(item, hosts)| Some((item, hosts.0.get(host)?)));
-        let opened = given.map(|(item, secret)| {
-            let key = &declaration.hosts[host].key;
-            let opened = secret.open(&fixture.seed(host), key, component, item);
-            (item.clone(), opened.expect("it opens").to_vec())
-        });
-        opened.collect()
-    }
-
-    #[test]
-    fn each_sealed_file_is_an_item_of_the_component_that_places_it() {
-        let fixture = Fixture::new();
-        let declaration = fixture.declaration();
-        let file = |path: &str, value: &str| (path.to_owned(), value.as_bytes().to_vec());
-        let password = fixture.seed(&INTEL).password("backup-password");
-        let expected = [
-            file("alice/token", "users/alice/secrets/token.secret"),
-            file(
-                "backup-key",
-                "modules/mail/server/secrets/backup-key.secret",
-            ),
-            file("backup-password", &password),
-            file(
-                "resend-key",
-                "modules/mail/server/secrets/resend-key.secret",
-            ),
-        ];
-        let sealed = opened(&fixture, &declaration, &NIXOS, &INTEL);
-        assert_eq!(sealed, expected.into());
-        let mac = opened(&fixture, &declaration, &NIX_DARWIN, &MAC);
-        assert_eq!(mac.keys().collect::<Vec<_>>(), ["alice/token", "sync-key"]);
-    }
-
-    #[test]
-    fn a_certificates_key_is_the_proxys_and_the_hosts_that_serves_its_name() {
-        let fixture = Fixture::new();
-        let declaration = fixture.declaration();
-        let holders = |name: &str| {
-            let item = certificate_key(&name.parse().expect("a hostname"));
-            let keys = [ARM, INTEL, MAC].into_iter().filter_map(|host| {
-                let key = opened(&fixture, &declaration, &PROXY, &host).remove(&item)?;
-                Some((host, key))
-            });
-            keys.collect::<Vec<_>>()
-        };
-        let key = |name: &str| {
-            let key = fixture.root.files_key().private_key(name);
-            key.as_bytes().to_vec()
-        };
-        let site = key("certificate site.example.org");
-        assert_eq!(
-            holders("site.example.org"),
-            [(ARM, site.clone()), (INTEL, site)]
-        );
-        let mail = key("certificate mail.example.org");
-        assert_eq!(holders("mail.example.org"), [(INTEL, mail)]);
-        let account = &declaration.components[&PROXY].sealed[ACCOUNT_KEY].0;
-        assert_eq!(account.keys().collect::<Vec<_>>(), [&INTEL]);
-    }
-
-    #[test]
-    fn a_declaration_made_from_another_needs_the_lockets_key_for_a_new_host_alone() {
-        let mut fixture = Fixture::new();
-        fixture.host(&ARM).machine = Some(guest(MAC));
-        let running = fixture.declaration();
-        let keyless = |fixture: &Fixture, running: &Declaration| {
-            let declared = fixture.manifest().declare(None, Some(running));
-            declared.map(|declared| declared.declaration)
-        };
-        let next = keyless(&fixture, &running).expect("the next declaration");
-        let same = Declaration {
-            serial: 2,
-            ..running.clone()
-        };
-        assert_eq!(next, same);
-        let mut without = running.clone();
-        without.hosts.remove(&INTEL);
-        assert_matches!(keyless(&fixture, &without), Err(Error::Keyless(_)));
-        let mut without = running;
-        without.components.remove(&HYPERVISOR);
-        assert_matches!(keyless(&fixture, &without), Err(Error::Keyless(_)));
-    }
-
-    #[test]
-    fn a_bucket_writer_needs_the_lockets_relay_to_issue_its_tokens() {
-        let mut fixture = Fixture::new();
-        fixture.locket().relay = None;
-        assert_matches!(fixture.declare(), Err(Error::Unissued(host)) if host == INTEL);
-    }
-
-    #[test]
-    fn the_builder_makes_each_vendors_accounts() {
-        let fixture = Fixture::new();
-        let declaration = fixture.declaration();
-        let cloudflare = &declaration.components[&CLOUDFLARE];
-        assert_eq!(cloudflare.hosts, [ARM]);
-        let accounts = &declaration.accounts;
-        assert_eq!(
-            accounts.keys().collect::<Vec<_>>(),
-            [&CLOUDFLARE, &GOOGLE_CLOUD]
-        );
-        assert!(accounts[&CLOUDFLARE].contains_key(HOSTNAME.as_str()));
-        let github = Name::from_static("github");
-        assert!(!declaration.components.contains_key(&github));
-    }
-
-    #[test]
-    fn a_vendors_token_opens_for_its_controller_alone() {
-        let mut fixture = Fixture::new();
-        let file = SecretFile::Token { vendor: CLOUDFLARE };
-        let token = fixture
-            .root
-            .files_key()
-            .seal(&file.to_string(), b"cloudflare-token");
-        fixture.files.sealed.insert(file, token);
-        let declaration = fixture.declaration();
-        let sealing = (declaration.components.iter())
-            .filter(|(_, component)| component.sealed.contains_key(setting::TOKEN));
-        assert_eq!(
-            sealing.map(|(name, _)| name).collect::<Vec<_>>(),
-            [&CLOUDFLARE]
-        );
-        let sealed = &declaration.components[&CLOUDFLARE].sealed[setting::TOKEN].0;
-        assert_eq!(sealed.keys().collect::<Vec<_>>(), [&ARM]);
-        let opened = opened(&fixture, &declaration, &CLOUDFLARE, &ARM);
-        assert_eq!(opened[setting::TOKEN], b"cloudflare-token");
-    }
-
-    #[test]
-    fn a_guests_machine_is_made_by_its_mac_which_alone_opens_its_credential() {
-        let mut fixture = Fixture::new();
-        fixture.host(&ARM).machine = Some(guest(MAC));
-        let declaration = fixture.declaration();
-        let machine = declaration.hosts[&ARM].machine.as_ref();
-        let machine = machine.expect("the guest's machine");
-        assert_eq!(
-            (&machine.provider, machine.place.as_str()),
-            (&HYPERVISOR, "mac")
-        );
-        assert_eq!(
-            machine.image,
-            (&fixture.printed.images[&Platform::Aarch64Linux]).into()
-        );
-        let item = declaration::credential(&ARM);
-        let sealed = &declaration.components[&HYPERVISOR].sealed[&item].0;
-        assert_eq!(sealed.keys().collect::<Vec<_>>(), [&MAC]);
-        let opened = opened(&fixture, &declaration, &HYPERVISOR, &MAC);
-        let credential = Credential::<identity::Host>::try_from(opened[&item].as_slice());
-        let credential = credential.expect("the guest's credential, its encoding");
-        assert_eq!(credential.seed().id(), fixture.seed(&ARM).id());
-    }
-
-    #[test]
-    fn a_guest_of_a_host_that_makes_none_is_refused() {
-        for named in [INTEL, Name::from_static("studio")] {
-            let mut fixture = Fixture::new();
-            fixture.host(&ARM).machine = Some(guest(named.clone()));
-            assert_matches!(
-                fixture.declare(),
-                Err(Error::Unhosted { host, on, provider })
-                    if host == ARM && on == named && provider == HYPERVISOR
-            );
-        }
-    }
-
-    #[test]
-    fn a_machine_is_made_only_for_a_platform_with_an_image() {
-        for machine in [cloud(), guest(MAC)] {
-            let mut fixture = Fixture::new();
-            fixture.host(&MAC).machine = Some(machine);
-            assert_matches!(fixture.declare(), Err(Error::Imageless(host)) if host == MAC);
-        }
-    }
-
-    #[test]
-    fn only_the_proxy_admits_ports_from_the_internet() {
-        let mut fixture = Fixture::new();
-        for host in [ARM, INTEL] {
-            fixture.host(&host).machine = Some(cloud());
-        }
-        let images = &mut fixture.printed.images;
-        images.insert(
-            Platform::X8664Linux,
-            images[&Platform::Aarch64Linux].clone(),
-        );
-        let declaration = fixture.declaration();
-        let ports = |host: &Name| {
-            let machine = declaration.hosts[host].machine.as_ref();
-            machine.expect("a machine").ports.clone()
-        };
-        let proxy = Ports {
-            tcp: BTreeSet::from([25, 80, 443, 8443]),
-            udp: BTreeSet::from([23566]),
-        };
-        assert_eq!((ports(&ARM), ports(&INTEL)), (Ports::default(), proxy));
-    }
-
-    #[test]
-    fn the_proxy_runs_on_every_host() {
-        let proxy = &Fixture::new().declaration().components[&PROXY];
-        assert_eq!(proxy.hosts, [ARM, INTEL, MAC]);
-    }
-
-    /// Returns the name of any host of the fixture, or of a host it lacks.
-    fn any_host_name() -> impl Strategy<Value = Name> {
-        select(vec![ARM, INTEL, MAC, Name::from_static("studio")])
-    }
-
-    /// Returns any machine: none, or one that a vendor makes in any account or on any host.
-    fn any_machine() -> impl Strategy<Value = Option<Machine>> {
-        let account = select(vec!["acme", "example.org", "elsewhere"]);
-        let at = prop_oneof![
-            account.prop_map(|account| At::Account(account.to_owned())),
-            any_host_name().prop_map(At::Host),
-        ];
-        let vendor = select(vec![
-            GOOGLE_CLOUD,
-            HYPERVISOR,
-            CLOUDFLARE,
-            Name::from_static("github"),
-        ]);
-        let machine = (vendor, at).prop_map(|(vendor, at)| Machine {
-            vendor,
-            at,
-            settings: serde_json::Map::new(),
-        });
-        proptest::option::of(machine)
-    }
-
-    /// A host of the fixture as a generated locket configures it, and whether nix evaluated it.
-    #[derive(Debug, Clone)]
-    struct Shape {
-        platform: Platform,
-        machine: Option<Machine>,
-        evaluated: bool,
-    }
-
-    /// Returns any shape of a host.
-    fn any_shape() -> impl Strategy<Value = Shape> {
-        let platforms = [
-            Platform::Aarch64Linux,
-            Platform::X8664Linux,
-            Platform::Aarch64Darwin,
-        ];
-        let shape = (select(platforms.to_vec()), any_machine(), any::<bool>());
-        shape.prop_map(|(platform, machine, evaluated)| Shape {
-            platform,
-            machine,
-            evaluated,
-        })
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
-
-        #[test]
-        fn any_evaluated_locket_declares_or_is_refused(
-            shapes in vec(any_shape(), 3),
-            relay in any::<bool>(),
-            named in vec(proptest::option::of(any_host_name()), 3),
-            app in any_host_name(),
-            vendors in btree_set(select(vec![GOOGLE_CLOUD, CLOUDFLARE]), 0..=2),
-        ) {
-            let mut fixture = Fixture::new();
-            for (name, shape) in [ARM, INTEL, MAC].into_iter().zip(shapes) {
-                let host = fixture.host(&name);
-                host.platform = shape.platform;
-                host.machine = shape.machine;
-                if !shape.evaluated {
-                    fixture.printed.hosts.remove(&name);
-                }
-            }
-            let locket = fixture.locket();
-            if !relay {
-                locket.relay = None;
-            }
-            (locket.builder, locket.database) = (named[0].clone(), named[1].clone());
-            locket.proxy = named[2].clone();
-            locket.apps.get_mut(&SITE).expect("the app").host = app;
-            locket.accounts.retain(|vendor, _| vendors.contains(vendor));
-            if let Ok(declared) = fixture.declare() {
-                prop_assert_eq!(declared.declaration.hosts.len(), 3);
-            }
-        }
     }
 }

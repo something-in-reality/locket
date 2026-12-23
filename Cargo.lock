@@ -2943,13 +2943,11 @@ version = "4.0.1"
 dependencies = [
  "bytesize",
  "identity",
- "proptest",
  "schema",
  "serde",
  "serde_json",
  "serde_path_to_error",
  "serde_with",
- "tempfile",
  "thiserror 2.0.21",
  "toml",
  "wit-parser 0.264.0",
