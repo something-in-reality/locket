@@ -218,7 +218,8 @@ proxy/edge
 tests/{whole, simulation, guests}  fuzz/  nix/
 ```
 
-`nix/tree.toml` lists what each crate may depend on within the tree, and the gate checks it.
+`core` depends on no other folder, and no tool on another. `nix/tree.toml` lists what each crate may depend on, and the gate
+checks it.
 
 - A crate's interface is what its `lib.rs` exports. An item that is public for a test alone is a defect. What the
   simulation gives a kernel (clock, seed, network) is not.
