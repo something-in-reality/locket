@@ -1,5 +1,5 @@
 [package]
-name = "edge"
+name = "proxy"
 description = "The locket's one door to the internet, in both directions"
 version.workspace = true
 license.workspace = true

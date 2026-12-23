@@ -255,7 +255,7 @@ in
               };
             inherit got;
           };
-        "the relay is served by the edge alone" =
+        "the relay is served by the proxy alone" =
           let
             got = lib.mapAttrs (
               _: system: system.config.systemd.services ? iroh-relay
@@ -451,7 +451,7 @@ in
         "a certificate restarts each unit its `certificate.restartUnits` lists each time its chain is written" =
           {
             holds =
-              renewal.PathChanged == "/var/lib/locket/edge/certificates/mail.example.org/chain.pem"
+              renewal.PathChanged == "/var/lib/locket/proxy/certificates/mail.example.org/chain.pem"
               && lib.hasSuffix "/bin/systemctl restart mail.service" renews;
             got = { inherit renewal renews; };
           };

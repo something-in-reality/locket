@@ -1,5 +1,5 @@
 //! A connection that ends once idle, the copying of a connection both ways, a deadline, and the
-//! count of the connections the edge serves at once.
+//! count of the connections the proxy serves at once.
 
 use std::io;
 use std::pin::Pin;
@@ -124,17 +124,17 @@ pub(crate) async fn within<F: Future>(longest: Duration, future: F) -> Option<F:
     }
 }
 
-/// The most connections of one [`Count`] the edge serves at once.
+/// The most connections of one [`Count`] the proxy serves at once.
 pub(crate) const MOST: usize = 1024;
 
-/// A count of connections the edge serves at once.
+/// A count of connections the proxy serves at once.
 pub(crate) struct Count(AtomicUsize);
 
-/// The connections from the internet: those the edge accepts on a public port, and those another
-/// host's edge carries here.
+/// The connections from the internet: those the proxy accepts on a public port, and those another
+/// host's proxy carries here.
 pub(crate) static PUBLIC: Count = Count(AtomicUsize::new(0));
 
-/// The connections the edge accepts on its loopback port, which clients on the internet cannot use
+/// The connections the proxy accepts on its loopback port, which clients on the internet cannot use
 /// up.
 pub(crate) static OWN: Count = Count(AtomicUsize::new(0));
 

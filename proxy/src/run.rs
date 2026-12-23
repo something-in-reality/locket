@@ -1,5 +1,5 @@
 //! The component's run: the loopback services of its host, the declarations and certificates as
-//! they arrive, and, on the edge, the public ports and the orders.
+//! they arrive, and, on the proxy, the public ports and the orders.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use locket::schema::declaration::Declaration;
-use locket::schema::edge::{HTTP, Table};
+use locket::schema::proxy::{HTTP, Table};
 use locket::schema::{Error, Name, Result, setting};
 
 use crate::certificates::{self, Certificates};
@@ -23,7 +23,7 @@ const LISTEN: Duration = Duration::from_secs(60);
 const ENDLESS: &str = "the declarations never end";
 
 /// Runs the component until it may no longer read the declarations: its loopback services, the
-/// certificates, and, where it is the edge, the public ports and the orders.
+/// certificates, and, where it is the proxy, the public ports and the orders.
 ///
 /// Returns the error of the declarations, so that the kernel restarts the component.
 pub(crate) async fn run() -> Error {
@@ -55,7 +55,7 @@ async fn loopback() {
 }
 
 /// Serves each declaration as it arrives, as `host`, with the certificates known by then, and, where
-/// the host is the edge, orders those that are due. Nothing is ordered before the topic of the
+/// the host is the proxy, orders those that are due. Nothing is ordered before the topic of the
 /// certificates has been read, because it may hold them. A port that another program holds, such as
 /// the instance this one replaces, is tried again after [`LISTEN`].
 ///
@@ -73,7 +73,7 @@ async fn serve(host: Name) -> Result<Infallible> {
         let listens = listen(&public(&served), &mut listening);
         let chains = orders.chains(certificates.table());
         certificates::apply(&served, &chains).await;
-        let look = if served.edge() && certificates.table().is_complete() {
+        let look = if served.proxy() && certificates.table().is_complete() {
             orders.order(served.table.names(), &chains).await
         } else {
             LOOK
@@ -107,9 +107,9 @@ fn declared(host: &Name, declaration: &Arc<Declaration>) -> Arc<Served> {
 }
 
 /// Returns each public port the host listens on while `served` is served, with how it listens:
-/// on the edge, port 80 and each port of the table; elsewhere, none.
+/// on the proxy, port 80 and each port of the table; elsewhere, none.
 fn public(served: &Served) -> Vec<(u16, Listen)> {
-    if !served.edge() {
+    if !served.proxy() {
         return Vec::new();
     }
     let ports = [HTTP].into_iter().chain(served.table.ports.keys().copied());

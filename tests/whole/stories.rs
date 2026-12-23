@@ -15,7 +15,7 @@ use crate::ports;
 /// A day.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The time in which the edge of a host that starts serves it: it tries a port that is held again
+/// The time in which the proxy of a host that starts serves it: it tries a port that is held again
 /// after a minute.
 const SOON: Duration = Duration::from_secs(2 * 60);
 

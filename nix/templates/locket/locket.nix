@@ -14,7 +14,7 @@
 
   # builder = "server";
   # database = "server";
-  # edge = "server";
+  # proxy = "server";
 
   # relay = "relay.example.org";
 

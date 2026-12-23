@@ -13,7 +13,7 @@
 # lists daemons is written, the daemon `locket-secret-<name>` restarts each of them (`launchctl
 # kickstart -k`), or starts it where it does not run.
 #
-# `edge` writes the certificate of each hostname of `locket.serve` below its state directory, the
+# `proxy` writes the certificate of each hostname of `locket.serve` below its state directory, the
 # key before the chain. Each time the chain of a hostname whose `certificate.restartUnits` lists
 # daemons is written, the daemon `locket-certificate-<hostname>` restarts each of them.
 #

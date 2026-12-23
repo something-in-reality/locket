@@ -1,13 +1,13 @@
 # The locket's relay: iroh's `iroh-relay`, run at the name that the locket configures as `relay`, on
-# its edge, where lib.outputs sets `locket.relaying`.
+# its proxy, where lib.outputs sets `locket.relaying`.
 #
-# It is host software served like any other through `locket.serve`: the edge passes each
+# It is host software served like any other through `locket.serve`: the proxy passes each
 # connection whose ClientHello names the relay, bytes untouched, to the relay's HTTPS on a loopback
-# address, without a PROXY header, which iroh-relay does not read. `edge` writes the relay's
+# address, without a PROXY header, which iroh-relay does not read. `proxy` writes the relay's
 # certificate and key at `locket.serve.<relay>.certificate`, which the relay reloads. The relay
-# asks `edge` on the host's loopback whether a client may connect (`relay-access`, the edge's
+# asks `proxy` on the host's loopback whether a client may connect (`relay-access`, the proxy's
 # setting), which admits the locket's endpoint and each host's of the newest declaration. QUIC
-# address discovery listens on a UDP port of every address, which the edge's firewall admits, and
+# address discovery listens on a UDP port of every address, which the proxy's firewall admits, and
 # so its vendor's.
 #
 # The relay runs as root with no capability, so it reads the files the kernel writes, root's alone.
@@ -19,21 +19,21 @@
   ...
 }:
 let
-  # The edge's settings, from its `component.toml`.
-  settings = (lib.importTOML ../../proxy/edge/component.toml).settings;
+  # The proxy's settings, from its `component.toml`.
+  settings = (lib.importTOML ../../proxy/component.toml).settings;
   name = config.locket.relay;
-  # The relay's HTTPS, on the loopback address, which the edge forwards the relay's name to.
+  # The relay's HTTPS, on the loopback address, which the proxy forwards the relay's name to.
   https = 7843;
   # The UDP port of QUIC address discovery, on every address.
   quic = 7842;
   certificate = config.locket.serve.${name}.certificate;
-  # Whether the host runs the relay: the edge that serves the relay of a locket that configures
+  # Whether the host runs the relay: the proxy that serves the relay of a locket that configures
   # one, running the kernel.
   runs = config.services.locket.enable && name != null && config.locket.relaying;
 
   configuration = (pkgs.formats.toml { }).generate "iroh-relay.toml" {
     enable_relay = true;
-    # The plain HTTP listener, which nothing reaches: the edge holds port 80.
+    # The plain HTTP listener, which nothing reaches: the proxy holds port 80.
     http_bind_addr = "127.0.0.1:7845";
     relay_urls = [ "https://${name}/" ];
     enable_quic_addr_discovery = true;
@@ -53,7 +53,7 @@ in
   options.locket.relaying = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Whether the host serves the locket's relay: lib.outputs sets it on the locket's edge, which runs NixOS.";
+    description = "Whether the host serves the locket's relay: lib.outputs sets it on the locket's proxy, which runs NixOS.";
   };
 
   config = lib.mkIf runs {
@@ -75,7 +75,7 @@ in
         ExecStart = "${
           lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.iroh-relay
         } --config-path ${configuration}";
-        # Its certificate is written once the edge has one; until then it does not start.
+        # Its certificate is written once the proxy has one; until then it does not start.
         Restart = "always";
         RestartSec = "10s";
         CapabilityBoundingSet = "";

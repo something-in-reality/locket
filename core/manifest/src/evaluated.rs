@@ -77,7 +77,7 @@ pub struct Evaluation {
     /// The records of the host's `locket.hostnames`, keyed by hostname.
     pub hostnames: BTreeMap<Hostname, Vec<Record>>,
     /// The host's `locket.serve`: each hostname its modules serve, with each public port on which
-    /// the edge serves it and how it forwards it.
+    /// the proxy serves it and how it forwards it.
     #[serde_as(as = "BTreeMap<_, BTreeMap<DisplayFromStr, _>>")]
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
     /// The sealed files the host reads, keyed by name.

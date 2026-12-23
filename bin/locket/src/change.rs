@@ -91,7 +91,7 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
     let places = [
         ("database", Some(&from.database), Some(&to.database)),
         ("builder", Some(&from.builder.host), Some(&to.builder.host)),
-        ("edge", from.edge.as_ref(), to.edge.as_ref()),
+        ("proxy", from.proxy.as_ref(), to.proxy.as_ref()),
     ];
     let moved = places.into_iter().filter(|(_, from, to)| from != to);
     lines.extend(moved.map(|(what, _, to)| {

@@ -29,7 +29,7 @@
 # `locket-secret-<name>.service`, which restarts each of those units, or starts it where it does
 # not run.
 #
-# `edge` writes the certificate of each hostname of `locket.serve` below its state directory, the
+# `proxy` writes the certificate of each hostname of `locket.serve` below its state directory, the
 # key before the chain. Each time the chain of a hostname whose `certificate.restartUnits` lists
 # units is written, the path unit `locket-certificate-<hostname>` starts
 # `locket-certificate-<hostname>.service`, which restarts each of those units.

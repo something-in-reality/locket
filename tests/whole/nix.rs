@@ -161,7 +161,7 @@ fn locket(files: &Files) -> Value {
         "relay": files.backups.then_some(RELAY),
         "builder": VM,
         "database": CLOUD,
-        "edge": CLOUD,
+        "proxy": CLOUD,
         "hosts": hosts.collect::<serde_json::Map<_, _>>(),
         "apps": apps.collect::<serde_json::Map<_, _>>(),
         "accounts": {

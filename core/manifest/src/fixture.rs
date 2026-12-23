@@ -32,7 +32,7 @@ pub(crate) const FIXTURE: Name = Name::from_static("fixture");
 /// tokens.
 pub(crate) const RELAY: &str = "relay.example.org";
 
-/// The fixture's host for the database and the edge.
+/// The fixture's host for the database and the proxy.
 pub(crate) const EXETER: Name = Name::from_static("exeter");
 
 /// The fixture's builder.
@@ -68,7 +68,7 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     /// Returns the fixture as nix prints it, with [`SEALED`], the relay [`RELAY`] served on
-    /// exeter, its edge, as `relay.nix` serves it, the app [`SITE`] on exeter, and locket's own
+    /// exeter, its proxy, as `relay.nix` serves it, the app [`SITE`] on exeter, and locket's own
     /// release.
     pub(crate) fn new() -> Fixture {
         let mut printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");

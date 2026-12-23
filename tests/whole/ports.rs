@@ -1,5 +1,5 @@
-//! What a host's own software serves through the edge: a mail server's ports, on the host that faces the
-//! internet or on another.
+//! What a host's own software serves through the proxy: a mail server's ports, on the host that
+//! faces the internet or on another.
 
 use std::io;
 use std::net::SocketAddr;

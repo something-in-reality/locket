@@ -1,20 +1,21 @@
-//! `edge`: the locket's one door to the internet, in both directions. It is the only component
+//! `proxy`: the locket's one door to the internet, in both directions. It is the only component
 //! with sockets, and runs on every host.
 //!
-//! **In.** On the host that the declaration names as its edge, it listens on port 80, which redirects
-//! to HTTPS, and on each public port of the declaration's [`Table`](locket::schema::edge::Table)
-//! (`inbound`). A connection to a named port is routed by its ClientHello (`hello`): one that offers `acme-tls/1`
-//! is an ACME challenge, answered here (`acme`); otherwise the hostname it
-//! names decides. TLS ends here for an app's hostname, whose requests go to the app by name through
-//! `locket:kernel/apps` (`web`), and for a module's port marked `terminate`. Every connection to a
-//! module's port is carried, with a PROXY protocol header, to the edge of the host that serves it,
-//! which connects to the port on its loopback address (`carry`).
+//! **In.** On the host that the declaration names as its proxy, it listens on port 80, which
+//! redirects to HTTPS, and on each public port of the declaration's
+//! [`Table`](locket::schema::proxy::Table) (`inbound`). A connection to a named port is routed by
+//! its ClientHello (`hello`): one that offers `acme-tls/1` is an ACME challenge, answered here
+//! (`acme`); otherwise the hostname it names decides. TLS ends here for an app's hostname, whose
+//! requests go to the app by name through `locket:kernel/apps` (`web`), and for a module's port
+//! marked `terminate`. Every connection to a module's port is carried, with a PROXY protocol
+//! header, to the proxy of the host that serves it, which connects to the port on its loopback
+//! address (`carry`).
 //!
-//! **Certificates.** The edge orders each hostname's certificate over
+//! **Certificates.** The proxy orders each hostname's certificate over
 //! ACME and publishes its chain on `locket.certificate.v1`; each key is derived from the locket's
-//! key by the command and sealed to the hosts that use it, as the item `key:<hostname>`. The edge
+//! key by the command and sealed to the hosts that use it, as the item `key:<hostname>`. The proxy
 //! serves a chain as soon as it is issued, and stores it until the database has it (`orders`). Every
-//! instance follows the topic: the edge serves each chain whose key it holds, and the host whose
+//! instance follows the topic: the proxy serves each chain whose key it holds, and the host whose
 //! modules serve a hostname writes its key and chain to files for them (`certificates`). The
 //! declaration is served whether the topic can be read or not.
 //!
@@ -24,7 +25,7 @@
 //!
 //! On every host it answers the relay's access check (`relay`).
 
-use bindings::exports::locket::edge::edge::Guest as Peer;
+use bindings::exports::locket::proxy::proxy::Guest as Peer;
 use bindings::exports::wasi::cli::run::Guest as Run;
 use bindings::exports::wasi::http::client::Guest as Client;
 use locket::types::Error as Refusal;
@@ -48,17 +49,17 @@ mod state;
 mod tcp;
 mod web;
 
-/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Edge`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Proxy`].
 #[expect(
     unsafe_code,
     reason = "wit-bindgen generates the canonical ABI's unsafe glue"
 )]
 mod bindings {
-    use super::Edge;
+    use super::Proxy;
 
     wit_bindgen::generate!({
-        path: ["../../core/locket/wit", "world.wit"],
-        world: "locket:edge-component/edge",
+        path: ["../core/locket/wit", "world.wit"],
+        world: "locket:proxy-component/proxy",
         with: {
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
@@ -75,35 +76,35 @@ mod bindings {
             "locket:database/write@3.0.0": ::locket::database::write,
             "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/apps@3.0.0": generate,
-            "locket:edge/edge@3.0.0": generate,
+            "locket:proxy/proxy@3.0.0": generate,
             "wasi:cli/run@0.3.2": generate,
             "wasi:http/client@0.3.2": generate,
         },
     });
 
-    export!(Edge with_types_in self);
+    export!(Proxy with_types_in self);
 }
 
 /// The component.
-struct Edge;
+struct Proxy;
 
-impl Run for Edge {
+impl Run for Proxy {
     /// Serves the declarations as they arrive, and returns only if the component may not read
     /// them.
     async fn run() -> Result<(), ()> {
         let ended = run::run().await;
-        eprintln!("edge stopped: {}", locket::schema::Report::new(&ended));
+        eprintln!("proxy stopped: {}", locket::schema::Report::new(&ended));
         Err(())
     }
 }
 
-impl Client for Edge {
+impl Client for Proxy {
     async fn send(request: Request) -> Result<Response, ErrorCode> {
         out::send(request).await
     }
 }
 
-impl Peer for Edge {
+impl Peer for Proxy {
     async fn connect(
         host: String,
         port: u16,

@@ -182,12 +182,12 @@ impl<L: Level> Seed<L> {
     /// use identity::{Root, Seed};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let edge = host.component(&"edge".parse()?);
+    /// let proxy = host.component(&"proxy".parse()?);
     /// let public = |key: p256::ecdsa::SigningKey| *key.verifying_key();
-    /// let one = public(edge.named_p256_key("example.org"));
-    /// assert_eq!(one, public(edge.named_p256_key("example.org")));
-    /// assert_ne!(one, public(edge.named_p256_key("mail.example.org")));
-    /// assert_ne!(one, public(edge.p256_key()));
+    /// let one = public(proxy.named_p256_key("example.org"));
+    /// assert_eq!(one, public(proxy.named_p256_key("example.org")));
+    /// assert_ne!(one, public(proxy.named_p256_key("mail.example.org")));
+    /// assert_ne!(one, public(proxy.p256_key()));
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -824,17 +824,17 @@ mod tests {
         let host = fixture::known_root()
             .child(&name("dev"))
             .child(&name("dev-3"));
-        let edge = host.component(&name("edge"));
+        let proxy = host.component(&name("proxy"));
         let named = (
-            "n15IcrIRME1DJvhJG2FF7h7NhtlipyxEg6wnN84C9u4".to_owned(),
-            "NCuFkrcPPEDiutIRv3UFcVeJkB64adNWQ6Y-5u8kyNY".to_owned(),
+            "zBhHGhT4JO0Yi5_zqUfKmQR7j3ZKfkkGPkuFswuqFLI".to_owned(),
+            "6HvFQZaJH1e5gScNZvl0z9j76nc7ZOlJhnStZUzoB5M".to_owned(),
         );
-        assert_eq!(coordinates(&edge.named_p256_key("example.org")), named);
+        assert_eq!(coordinates(&proxy.named_p256_key("example.org")), named);
         let token = (
-            "JDqFE3bMHl0_IqbMSQmj-h37IyPbYEU9ly1x_mW_IAA".to_owned(),
-            "BRsbwK0xsjOOymj8JTGgr6BsFAU5uJGHCB9Qr-Gggkg".to_owned(),
+            "OLSx9VBGl4VgmJbJn4PmNC2sonwybYmScQdIOp-Q-II".to_owned(),
+            "-J9z2_n0avCbppsfdtohuxui3_TYK6K487g-v4rl-E0".to_owned(),
         );
-        assert_eq!(coordinates(&edge.p256_key()), token);
+        assert_eq!(coordinates(&proxy.p256_key()), token);
     }
 
     // The password was computed with `b3sum --derive-key` from the known-answer root, through the

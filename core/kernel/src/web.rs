@@ -3,7 +3,7 @@
 //! names ([`add_to_linker`]), on any host: the request crosses kernels as a [`Message`], its head
 //! the message's values and its body the message's stream. A request of a component's imported
 //! `wasi:http/client` ([`Client`]) is handled by the component that answers it on the same kernel,
-//! `edge`, which reaches the internet. The kernel sends nothing to the internet itself.
+//! `proxy`, which reaches the internet. The kernel sends nothing to the internet itself.
 
 use std::future::Future;
 use std::sync::Weak;
@@ -209,7 +209,7 @@ pub(crate) fn unreachable(error: &schema::Error) -> ErrorCode {
 }
 
 /// The hooks of a component's imported `wasi:http/client`. Each request is sent as the component
-/// ([`Inner::fetch`]): to the component that answers the import on this kernel, `edge`.
+/// ([`Inner::fetch`]): to the component that answers the import on this kernel, `proxy`.
 pub(crate) struct Client {
     pub(crate) inner: Weak<Inner>,
     /// The importing component.

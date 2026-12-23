@@ -267,7 +267,7 @@ pub(crate) fn shown(out: &str) -> BTreeSet<String> {
     let lines = out.lines().filter_map(|line| line.split_once(' '));
     let changes = lines.filter(|(mark, _)| ["+", "~", "-"].contains(mark));
     // How the declaration differs is not what a controller does.
-    let own = ["host ", "component ", "account ", "builder: ", "edge: "];
+    let own = ["host ", "component ", "account ", "builder: ", "proxy: "];
     let made = changes.filter(|(_, said)| !own.iter().any(|own| said.starts_with(own)));
     made.map(|(_, said)| said.to_owned()).collect()
 }

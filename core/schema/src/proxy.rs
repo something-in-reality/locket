@@ -1,8 +1,8 @@
-//! What the edge serves, computed from the declaration alone: the public ports and what each port's
-//! hostnames reach ([`Table`]), the hosts that hold a certificate's key ([`holders`]), and whether an
-//! address is [`local`].
+//! What the proxy serves, computed from the declaration alone: the public ports and what each
+//! port's hostnames reach ([`Table`]), the hosts that hold a certificate's key ([`holders`]), and
+//! whether an address is [`local`].
 //!
-//! The `locket` command refuses a declaration whose table has a [`Conflict`], and `edge` serves
+//! The `locket` command refuses a declaration whose table has a [`Conflict`], and `proxy` serves
 //! the table of each declaration it applies.
 
 use std::collections::btree_map::Entry;
@@ -13,16 +13,16 @@ use crate::declaration::{Declaration, Forward, Tls};
 use crate::{Hostname, Name};
 
 /// The component of locket's that faces the internet.
-pub const EDGE: Name = Name::from_static("edge");
+pub const PROXY: Name = Name::from_static("proxy");
 
-/// The port of the edge's redirect to HTTPS, which no hostname may be served on.
+/// The port of the proxy's redirect to HTTPS, which no hostname may be served on.
 pub const HTTP: u16 = 80;
 
 /// The port on which each app's hostnames are served.
 pub const HTTPS: u16 = 443;
 
-/// The public ports the edge serves, each with what it serves. Port [`HTTP`] is not in the table:
-/// the edge serves it with a redirect to HTTPS for each hostname of the table.
+/// The public ports the proxy serves, each with what it serves. Port [`HTTP`] is not in the table:
+/// the proxy serves it with a redirect to HTTPS for each hostname of the table.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Table {
     /// Each public port, with what it serves.
@@ -34,26 +34,26 @@ pub struct Table {
 pub enum Port {
     /// Hostnames, each connection to the one its ClientHello names.
     Named(BTreeMap<Hostname, Route>),
-    /// One hostname, whose connections the edge forwards without reading them.
+    /// One hostname, whose connections the proxy forwards without reading them.
     Raw(Hostname, Forwarded),
 }
 
 /// Where a connection to a hostname of a [`Port::Named`] goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    /// The app that serves the hostname, by name, which the edge sends each request to through
-    /// `locket:kernel/apps`, with TLS ended at the edge.
+    /// The app that serves the hostname, by name, which the proxy sends each request to through
+    /// `locket:kernel/apps`, with TLS ended at the proxy.
     App(Name),
     /// A port of the host whose modules serve the hostname.
     Forward(Forwarded),
 }
 
-/// A port of the host whose modules serve a hostname, and how the edge forwards to it.
+/// A port of the host whose modules serve a hostname, and how the proxy forwards to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forwarded {
     /// The host.
     pub host: Name,
-    /// Its port, and how the edge forwards to it.
+    /// Its port, and how the proxy forwards to it.
     pub forward: Forward,
 }
 
@@ -63,10 +63,10 @@ pub enum Conflict {
     /// A hostname is served by two apps, by two hosts, or by an app and a host.
     #[error("`{0}` is served twice")]
     Twice(Hostname),
-    /// A hostname is served on port 80, which is the edge's redirect to HTTPS.
-    #[error("`{0}` is served on port 80, which is the edge's redirect to HTTPS")]
+    /// A hostname is served on port 80, which is the proxy's redirect to HTTPS.
+    #[error("`{0}` is served on port 80, which is the proxy's redirect to HTTPS")]
     Redirect(Hostname),
-    /// A port serves a hostname raw and another hostname too: the edge reads nothing of a raw
+    /// A port serves a hostname raw and another hostname too: the proxy reads nothing of a raw
     /// connection, so a raw port has one hostname.
     #[error("port {port} serves `{name}` raw, and another hostname")]
     Shared {
@@ -161,27 +161,27 @@ impl Table {
     }
 }
 
-/// The item that holds the key of the edge's ACME account, as PKCS #8 in PEM, sealed to the edge.
+/// The item that holds the key of the proxy's ACME account, as PKCS #8 in PEM, sealed to the proxy.
 pub const ACCOUNT_KEY: &str = "account-key";
 
 /// Returns the item that holds the key of the certificate of `name`, `key:<name>`, sealed to the
-/// edge of each of its [`holders`].
+/// proxy of each of its [`holders`].
 #[must_use]
 pub fn certificate_key(name: &Hostname) -> String {
     format!("key:{name}")
 }
 
-/// Returns the hosts that hold the key of the certificate of `name`: the edge, which serves the name,
-/// and the host whose modules serve it, which receives it as files.
+/// Returns the hosts that hold the key of the certificate of `name`: the proxy, which serves the
+/// name, and the host whose modules serve it, which receives it as files.
 pub fn holders<'a>(declaration: &'a Declaration, name: &Hostname) -> BTreeSet<&'a Name> {
     let server = (declaration.hosts.iter())
         .filter(|(_, host)| host.serve.contains_key(name))
         .map(|(host, _)| host);
-    declaration.edge.iter().chain(server).collect()
+    declaration.proxy.iter().chain(server).collect()
 }
 
 /// Returns whether `address` is local: an address of the host itself, of the networks it is on,
-/// or of no single host, which no request to the internet reaches. `edge` refuses to connect to
+/// or of no single host, which no request to the internet reaches. `proxy` refuses to connect to
 /// a local address, and no DNS record names one.
 ///
 /// An address is local if it is in a network of [`LOCAL_V4`] or [`LOCAL_V6`] and not one of the
@@ -353,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn port_80_is_the_edges_redirect() {
+    fn port_80_is_the_proxys_redirect() {
         let declaration = serving(&[(HTTP, forward(8080, Tls::Raw))]);
         assert_eq!(Table::of(&declaration), Err(Conflict::Redirect(MAIL)));
     }
@@ -395,7 +395,7 @@ mod tests {
     }
 
     /// Returns a strategy of a host's ports for a hostname: public ports other than 80, each
-    /// forwarded with TLS ended at the edge or passed through.
+    /// forwarded with TLS ended at the proxy or passed through.
     fn ports() -> impl Strategy<Value = BTreeMap<u16, Forward>> {
         let tls = select(vec![Tls::Terminate, Tls::Passthrough]);
         let forward = (any::<u16>(), tls, any::<bool>()).prop_map(|(port, tls, proxy)| Forward {
@@ -500,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn the_edge_and_the_server_hold_a_key() {
+    fn the_proxy_and_the_server_hold_a_key() {
         let declaration = serving(&[(25, forward(25, Tls::Raw))]);
         assert_eq!(
             holders(&declaration, &MAIL),

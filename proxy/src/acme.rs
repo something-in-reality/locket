@@ -1,11 +1,12 @@
-//! ACME (RFC 8555) on the edge: ordering a hostname's certificate for its derived key with the
+//! ACME (RFC 8555) on the proxy: ordering a hostname's certificate for its derived key with the
 //! TLS-ALPN-01 challenge (RFC 8737), and answering that challenge.
 //!
-//! The edge's account key is the item [`ACCOUNT_KEY`](locket::schema::edge::ACCOUNT_KEY), derived from the locket's key by the
-//! command and sealed to the edge alone; the directory is the setting [`DIRECTORY`]. Its
-//! requests go out through the edge's own [`out::fetch`](crate::out::fetch). While an order is in
-//! progress, the challenge's response is a certificate signed by the hostname's own key, so no key
-//! is generated on a host; any edge that receives the CA's connection carries it here.
+//! The proxy's account key is the item [`ACCOUNT_KEY`](locket::schema::proxy::ACCOUNT_KEY), derived
+//! from the locket's key by the command and sealed to the proxy alone; the directory is the setting
+//! [`DIRECTORY`]. Its requests go out through the proxy's own [`out::fetch`](crate::out::fetch).
+//! While an order is in progress, the challenge's response is a certificate signed by the
+//! hostname's own key, so no key is generated on a host; any proxy that receives the CA's
+//! connection carries it here.
 
 use std::io;
 use std::pin::Pin;
@@ -83,7 +84,7 @@ pub(crate) enum Error {
     Unissued(Hostname),
 }
 
-/// Returns the edge's ACME account at `directory`, created from the account key in `pem` if the
+/// Returns the proxy's ACME account at `directory`, created from the account key in `pem` if the
 /// CA has none of it.
 ///
 /// # Errors
@@ -202,7 +203,7 @@ pub(crate) async fn respond<T: AsyncRead + AsyncWrite + Unpin>(io: T) -> io::Res
     Ok(())
 }
 
-/// instant-acme's HTTP client: the edge's own [`out::fetch`](crate::out::fetch), run as a task of
+/// instant-acme's HTTP client: the proxy's own [`out::fetch`](crate::out::fetch), run as a task of
 /// the component, whose response is sent back whole.
 struct Http;
 

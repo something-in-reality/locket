@@ -1,20 +1,20 @@
-//! [`Refusal`]: why the edge refuses a connection, carried to it or accepted by it.
+//! [`Refusal`]: why the proxy refuses a connection, carried to it or accepted by it.
 
 use std::io;
 
 use locket::schema::Transient;
 use wasip3::sockets::types::ErrorCode;
 
-/// Why the edge refuses a connection: one another edge carries to it, or one it accepts on a public
-/// port. A request of `locket:edge` returns it as [`locket::schema::Error`], `retry` where
+/// Why the proxy refuses a connection: one another proxy carries to it, or one it accepts on a
+/// public port. A request of `locket:proxy` returns it as [`locket::schema::Error`], `retry` where
 /// [`Transient::is_transient`] says so.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Refusal {
-    /// The edge serves no declaration yet.
+    /// The proxy serves no declaration yet.
     #[error("no declaration yet")]
     Undeclared,
-    /// A connection carried here is for another host's edge.
-    #[error("this is not the edge of `{0}`")]
+    /// A connection carried here is for another host's proxy.
+    #[error("this is not the proxy of `{0}`")]
     Elsewhere(String),
     /// No hostname of this host is forwarded to the port.
     #[error("no hostname of this host is forwarded to port {0}")]
@@ -30,14 +30,14 @@ pub(crate) enum Refusal {
     /// The connection failed after it was established.
     #[error("the connection failed")]
     Cut(#[from] io::Error),
-    /// The edge serves the most connections it serves at once ([`MOST`](crate::io::MOST)).
+    /// The proxy serves the most connections it serves at once ([`MOST`](crate::io::MOST)).
     #[error("{} connections are open", crate::io::MOST)]
     Busy,
 }
 
 impl Transient for Refusal {
     /// Returns whether the same connection may succeed later: before the first declaration,
-    /// where the port or the connection failed, or while the edge serves the most connections
+    /// where the port or the connection failed, or while the proxy serves the most connections
     /// it serves at once. Every other refusal is decided by the
     /// declaration, which only a new deploy changes.
     fn is_transient(&self) -> bool {

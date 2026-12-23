@@ -1,5 +1,5 @@
 //! The first message of a TLS connection, read without answering it: the server name and the
-//! protocols the client offers, by which the edge routes the connection.
+//! protocols the client offers, by which the proxy routes the connection.
 
 use std::io;
 

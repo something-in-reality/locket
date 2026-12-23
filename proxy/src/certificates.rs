@@ -1,9 +1,9 @@
 //! The certificates of the locket's hostnames: the keys sealed to this host, the chains of
-//! `locket.certificate.v1`, when the edge orders each one, and the files a host's modules read.
+//! `locket.certificate.v1`, when the proxy orders each one, and the files a host's modules read.
 //!
 //! The command derives each hostname's key from the locket's key and seals it, as the item
-//! [`item`] of the hostname, to the edge and to the host whose modules serve it. A chain is
-//! used only with the key it certifies. The edge of the host whose modules serve a hostname
+//! [`item`] of the hostname, to the proxy and to the host whose modules serve it. A chain is
+//! used only with the key it certifies. The proxy of the host whose modules serve a hostname
 //! writes `certificates/<hostname>/key.pem`, then `chain.pem`, under its state directory, each
 //! whole, whenever the chain changes; a unit of the module restarts on the change of `chain.pem`.
 
@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use locket::schema::certificate::Certificate;
 use locket::schema::database::Table;
-use locket::schema::edge;
+use locket::schema::proxy;
 use locket::schema::{Error, Hostname, Report};
 use locket::{Followed, Topic};
 use rustls::pki_types::pem::PemObject as _;
@@ -83,7 +83,7 @@ impl Key {
     /// Returns [`Unkeyed::Unopened`] with the kernel's error, and [`Unkeyed::Invalid`] for an item
     /// that is not UTF-8 or no key ([`Key::from_pem`]).
     pub(crate) async fn of(name: &Hostname) -> Result<Option<Key>, Unkeyed> {
-        let item = edge::certificate_key(name);
+        let item = proxy::certificate_key(name);
         let opened = locket::key::open::open(item.clone()).await;
         let Some(opened) = opened.map_err(|error| Unkeyed::Unopened(item, error))? else {
             return Ok(None);
@@ -98,7 +98,7 @@ impl Key {
     }
 }
 
-/// A certificate's chain, as PEM, and what the edge reads of its first certificate.
+/// A certificate's chain, as PEM, and what the proxy reads of its first certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Chain {
     /// The chain as PEM.
@@ -202,7 +202,7 @@ pub(crate) fn chains(table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
         .collect()
 }
 
-/// Serves `chains` on this host, as `served` declares it: the edge ends TLS for each
+/// Serves `chains` on this host, as `served` declares it: the proxy ends TLS for each
 /// hostname whose chain certifies the key it holds, and the host whose modules serve a hostname
 /// writes its key and chain to files.
 pub(crate) async fn apply(served: &Served, chains: &BTreeMap<Hostname, Chain>) {
@@ -219,7 +219,7 @@ pub(crate) async fn apply(served: &Served, chains: &BTreeMap<Hostname, Chain>) {
         if !chain.certifies(&key) {
             continue;
         }
-        if served.edge() {
+        if served.proxy() {
             let ended = CertifiedKey::new(chain.certificates.clone(), Arc::clone(&key.signing));
             certified.insert(name.clone(), Arc::new(ended));
         }

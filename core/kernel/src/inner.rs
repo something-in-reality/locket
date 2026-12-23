@@ -737,7 +737,7 @@ impl Inner {
     }
 
     /// Sends `request` from `sender`, a component of this kernel, to the component that answers
-    /// `wasi:http/client`, `edge`, on this kernel, and returns its response.
+    /// `wasi:http/client`, `proxy`, on this kernel, and returns its response.
     ///
     /// # Errors
     ///

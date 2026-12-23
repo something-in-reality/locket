@@ -589,12 +589,13 @@ impl World {
     /// Returns the certificate and the key of `hostname` that `host` has for its modules, if it does.
     pub(crate) fn certificate(&self, host: &str, hostname: &str) -> Option<(String, String)> {
         let state = self.hosts.directories(&name(host)).state;
-        let files = state.join("edge/certificates").join(hostname);
+        let files = state.join("proxy/certificates").join(hostname);
         let read = |file: &str| std::fs::read_to_string(files.join(file)).ok();
         Some((read("chain.pem")?, read("key.pem")?))
     }
 
-    /// Makes `hostname`, which no file declares, resolve to the edge, as anyone can who has a zone.
+    /// Makes `hostname`, which no file declares, resolve to the proxy, as anyone can who has a
+    /// zone.
     pub(crate) fn point(&self, hostname: &str) {
         let addresses = self.hosts.addresses(&name(CLOUD));
         self.resolves(hostname, addresses);

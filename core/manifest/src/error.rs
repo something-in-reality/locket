@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use schema::edge::Conflict;
+use schema::proxy::Conflict;
 use schema::{Hostname, Interface, Name, ParseError, TopicName};
 
 use crate::{SecretFile, SecretName};
@@ -76,20 +76,20 @@ pub enum Error {
     /// may specify that.
     #[error("unexpected key `runs` in `component.toml` of app `{0}`")]
     Runs(Name),
-    /// The hostnames that the apps and the hosts' modules serve do not form the edge's port
+    /// The hostnames that the apps and the hosts' modules serve do not form the proxy's port
     /// table: a hostname is served twice, on port 80, or raw on a port with another hostname.
     #[error(transparent)]
     Served(#[from] Conflict),
-    /// An app or a module serves a hostname, but the locket has no edge to serve it at.
-    #[error("hostname `{0}` is served at the edge, but the locket has no `edge`")]
-    Edgeless(Hostname),
-    /// The locket configures a relay, which the edge serves where it runs NixOS, but it has no edge
-    /// or a Mac is it.
-    #[error("relay `{0}` is served by the edge, and the locket has no edge that runs NixOS")]
+    /// An app or a module serves a hostname, but the locket has no proxy to serve it at.
+    #[error("hostname `{0}` is served at the proxy, but the locket has no `proxy`")]
+    Unproxied(Hostname),
+    /// The locket configures a relay, which the proxy serves where it runs NixOS, but it has no
+    /// proxy or a Mac is it.
+    #[error("relay `{0}` is served by the proxy, and the locket has no proxy that runs NixOS")]
     Unrelayed(Hostname),
     /// A module declares an address record for a served name. A served name's addresses are
-    /// those of the edge.
-    #[error("hostname `{0}` is served by the edge and cannot have its own address records")]
+    /// those of the proxy.
+    #[error("hostname `{0}` is served by the proxy and cannot have its own address records")]
     Addressed(Hostname),
     /// Two components define a topic.
     #[error("topic `{0}` is defined more than once")]
@@ -222,7 +222,9 @@ impl Error {
             Error::Remade { host, .. } => Some(format!(
                 "to make it elsewhere, remove `{host}`, deploy, and add it again: its disk is deleted then"
             )),
-            Error::Unrelayed(_) => Some("name a host of a Linux platform as the `edge`".to_owned()),
+            Error::Unrelayed(_) => {
+                Some("name a host of a Linux platform as the `proxy`".to_owned())
+            }
             Error::Handler(_) => Some("send requests through `wasi:http/client`".to_owned()),
             _ => None,
         }

@@ -1,9 +1,9 @@
-package locket:edge@3.0.0;
+package locket:proxy@3.0.0;
 
-/// The requests between the instances of `edge`: a connection carried from the edge that accepted
-/// it to the edge of the host that serves it. The first value of each request names the host whose
-/// `edge` handles it; the kernel delivers it there.
-interface edge {
+/// The requests between the instances of `proxy`: a connection carried from the proxy that accepted
+/// it to the proxy of the host that serves it. The first value of each request names the host whose
+/// `proxy` handles it; the kernel delivers it there.
+interface proxy {
     use locket:kernel/types@3.0.0.{error};
 
     /// Connects `sent` to `port` of `host`'s loopback address, first writing `header`, a PROXY

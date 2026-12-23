@@ -34,7 +34,7 @@
 //! - A changed secret is placed without another start of `nixos`, and a derived one is what
 //!   `locket key secret` prints.
 //! - A name whose records come late is ordered once it resolves.
-//! - An app whose edge starts while the database does not open has no site until it opens: its
+//! - An app whose proxy starts while the database does not open has no site until it opens: its
 //!   certificate is in the database alone.
 //! - What somebody changes by hand at a vendor is changed back without a deploy.
 //! - GitHub's repositories, a bucket that is removed, and a pool or a writer that is removed and added again.

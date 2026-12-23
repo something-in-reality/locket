@@ -1,14 +1,14 @@
 //! The types that locket signs, logs and sends.
 //!
 //! This crate defines the [`Declaration`](declaration::Declaration), and by it who may call what of
-//! the [`Interface`]s that components import and export ([`interface`]);
-//! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Caller`] of a
-//! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
-//! topics ([`certificate`], [`kernel`], [`nix`], [`thing`]); what the edge serves ([`edge`]); the calls
-//! that run a program on a host ([`programs`]), and those that seal or open a file ([`key`]); the
-//! requests that native components send each other ([`native`]), and the messages two kernels exchange
-//! to carry them ([`wire`]). Each is encoded as postcard on the wire and at rest, and a test next to
-//! each pins its [`schema_hash`].
+//! the [`Interface`]s that components import and export ([`interface`]); the [`TopicName`]s of the
+//! database and the [`Retention`] of each; the [`Caller`] of a request; the database's values and
+//! its typed topics ([`database`]); the [`Event`]s of locket's topics ([`certificate`], [`kernel`],
+//! [`nix`], [`thing`]); what the proxy serves ([`proxy`]); the calls that run a program on a host
+//! ([`programs`]), and those that seal or open a file ([`key`]); the requests that native
+//! components send each other ([`native`]), and the messages two kernels exchange to carry them
+//! ([`wire`]). Each is encoded as postcard on the wire and at rest, and a test next to each pins
+//! its [`schema_hash`].
 //!
 //! The [`Name`]s of lockets, hosts and components, and the ids and seeds that sign the
 //! declaration and seal its items, are defined in [`identity`].
@@ -48,7 +48,6 @@ pub mod certificate;
 pub mod database;
 pub mod declaration;
 pub mod dns;
-pub mod edge;
 mod hostname;
 pub mod interface;
 pub mod kernel;
@@ -56,6 +55,7 @@ pub mod key;
 pub mod native;
 pub mod nix;
 pub mod programs;
+pub mod proxy;
 mod report;
 pub mod service;
 #[cfg(any(test, feature = "test-utils"))]

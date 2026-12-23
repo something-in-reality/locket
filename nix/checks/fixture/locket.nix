@@ -1,4 +1,4 @@
-# The fixture locket: exeter, the host of the database and the edge, serving mail, every part of the
+# The fixture locket: exeter, the host of the database and the proxy, serving mail, every part of the
 # module `mail`; arm, the builder, serving a site; and a Mac. exeter and the Mac have the user alice.
 # The zone example.org holds the records, and the project acme exeter's bucket `backup`.
 {
@@ -6,7 +6,7 @@
 
   builder = "arm";
   database = "exeter";
-  edge = "exeter";
+  proxy = "exeter";
 
   accounts.google-cloud.acme = { };
 }

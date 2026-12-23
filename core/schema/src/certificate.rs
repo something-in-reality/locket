@@ -1,13 +1,13 @@
 //! `locket.certificate.v1` contains the certificate of each name the locket serves, keyed by the
-//! name. The edge orders each certificate over ACME, publishes its chain and serves it, and `edge` on
-//! the host whose modules serve the name writes it to files for them.
+//! name. The proxy orders each certificate over ACME, publishes its chain and serves it, and
+//! `proxy` on the host whose modules serve the name writes it to files for them.
 //!
 //! A certificate's private key is derived from the locket's key and the name by the command,
 //! which seals it to each host that uses it ([`holders`]); the topic holds only the public chain.
 //! The topic keeps an event for the lifetime of a certificate, so the certificate of a name that
 //! nothing serves any more expires.
 //!
-//! [`holders`]: crate::edge::holders
+//! [`holders`]: crate::proxy::holders
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};

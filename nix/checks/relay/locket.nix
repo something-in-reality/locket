@@ -1,9 +1,9 @@
-# A locket with a relay, which its edge, `york`, serves, and not its other host, `acomb`.
+# A locket with a relay, which its proxy, `york`, serves, and not its other host, `acomb`.
 {
   name = "relay";
   relay = "relay.example.org";
 
-  edge = "york";
+  proxy = "york";
 
   # Its user has no configuration of their own.
   hosts.acomb = {

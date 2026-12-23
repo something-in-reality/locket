@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Format as _, Root, Seed};
 use schema::declaration::{self, Declaration, NAMESPACE, Ports, Secret};
 use schema::dns::{Kind, Record};
-use schema::edge::{self, EDGE, Table};
 use schema::interface::{self, builder::STORE};
+use schema::proxy::{self, PROXY, Table};
 use schema::{Hostname, Name, native, setting};
 
 use crate::files::filed;
@@ -104,12 +104,11 @@ impl Manifest<'_> {
     /// Each host is declared with its system as nix evaluates it, a store path and the derivation
     /// that builds it. A host that nix did not evaluate runs its image, serves no hostname, and
     /// reads no sealed file. A component of the release runs where its `runs` places it
-    /// (`placements`). An app runs from its build's output on the host the locket's file names. Each
-    /// native component runs on every host but `database`, which runs on its one. A host's
-    /// `locket.serve` is its
-    /// [`serve`](declaration::Host::serve), which the edge serves. The key of each served
-    /// hostname's certificate is an item of `edge` on its holders, and the ACME account's on the edge
-    /// (`certify`).
+    /// (`placements`). An app runs from its build's output on the host the locket's file names.
+    /// Each native component runs on every host but `database`, which runs on its one. A host's
+    /// `locket.serve` is its [`serve`](declaration::Host::serve), which the proxy serves. The key
+    /// of each served hostname's certificate is an item of `proxy` on its holders, and the ACME
+    /// account's on the proxy (`certify`).
     ///
     /// # Errors
     ///
@@ -173,7 +172,7 @@ impl Manifest<'_> {
                 host: builder.clone(),
                 key: keys.builder(builder, signer)?,
             },
-            edge: locket.edge.clone(),
+            proxy: locket.proxy.clone(),
             accounts: BTreeMap::new(),
             components,
         };
@@ -305,7 +304,7 @@ fn named(locket: &Locket) -> Result<(&Name, &Name), Error> {
     let named = [
         (&BUILDER, Some(builder)),
         (&native::DATABASE, Some(database)),
-        (&EDGE, locket.edge.as_ref()),
+        (&PROXY, locket.proxy.as_ref()),
     ];
     let mut named = (named.into_iter())
         .filter_map(|(component, host)| Some((component, host?)))
@@ -328,7 +327,7 @@ fn modules<'a>(evaluations: &BTreeMap<&'a Name, &'a Evaluation>) -> Vec<&'a Host
     served.map(|(name, _)| name).collect()
 }
 
-/// Returns the hostnames that the edge serves: each app's, and each that a module serves on a
+/// Returns the hostnames that the proxy serves: each app's, and each that a module serves on a
 /// port.
 pub(crate) fn served<'a>(
     locket: &'a Locket,
@@ -423,8 +422,8 @@ fn hosts(
 }
 
 /// Returns the machine of `host` as the declaration lists it, made as `configured` from its
-/// platform's image in `printed`. The edge's network admits the ports that the edge's own firewall
-/// does, and any other host's none.
+/// platform's image in `printed`. The proxy's network admits the ports that the proxy's own
+/// firewall does, and any other host's none.
 ///
 /// # Errors
 ///
@@ -460,7 +459,7 @@ fn machine_of(
         }
     };
     let ports = match printed.hosts.get(host) {
-        Some(evaluation) if locket.edge.as_ref() == Some(host) => evaluation.firewall.clone(),
+        Some(evaluation) if locket.proxy.as_ref() == Some(host) => evaluation.firewall.clone(),
         _ => Ports::default(),
     };
     Ok(declaration::Machine {
@@ -579,28 +578,31 @@ fn component(
     })
 }
 
-/// Checks what the locket's hosts serve, with the hosts as `evaluations` describes them: the edge
+/// Checks what the locket's hosts serve, with the hosts as `evaluations` describes them: the proxy
 /// serves each hostname that the apps and the modules serve, and the relay; and no module declares
 /// an address record for a served hostname.
 /// That each hostname is served once, and how, is the port table's to check ([`Table::of`]).
 ///
 /// # Errors
 ///
-/// Returns [`Error::Edgeless`] for a hostname if the locket has no edge, [`Error::Unrelayed`] for
-/// the locket's relay if the edge does not serve it, as one that runs NixOS does, and [`Error::Addressed`] for an `A` or
-/// `AAAA` record that a module declares for a served hostname.
+/// Returns [`Error::Unproxied`] for a hostname if the locket has no proxy, [`Error::Unrelayed`] for
+/// the locket's relay if the proxy does not serve it, as one that runs NixOS does, and
+/// [`Error::Addressed`] for an `A` or `AAAA` record that a module declares for a served hostname.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let served = served(locket, evaluations);
     if let Some(relay) = &locket.relay {
-        let edge = locket.edge.as_ref().and_then(|edge| evaluations.get(edge));
-        if !edge.is_some_and(|edge| edge.serve.contains_key(relay)) {
+        let proxy = locket
+            .proxy
+            .as_ref()
+            .and_then(|proxy| evaluations.get(proxy));
+        if !proxy.is_some_and(|proxy| proxy.serve.contains_key(relay)) {
             return Err(Error::Unrelayed(relay.clone()));
         }
     }
-    if locket.edge.is_none()
+    if locket.proxy.is_none()
         && let Some(&name) = served.first()
     {
-        return Err(Error::Edgeless(name.clone()));
+        return Err(Error::Unproxied(name.clone()));
     }
     let mut hostnames = (evaluations.values()).flat_map(|evaluation| &evaluation.hostnames);
     let addressed = |record: &Record| matches!(record.kind, Kind::A | Kind::Aaaa);
@@ -612,25 +614,25 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     }
 }
 
-/// Gives [`EDGE`] the key of the certificate of each hostname of `table`, on each of its
-/// [`holders`](edge::holders), as the item [`edge::certificate_key`], and the ACME account's key, on
-/// the edge, as the item [`edge::ACCOUNT_KEY`]. Each host derives the key by its
-/// name, `certificate <hostname>` or `acme` ([`Secret::Key`]).
+/// Gives [`PROXY`] the key of the certificate of each hostname of `table`, on each of its
+/// [`holders`](proxy::holders), as the item [`proxy::certificate_key`], and the ACME account's key,
+/// on the proxy, as the item [`proxy::ACCOUNT_KEY`]. Each host derives the key by its name,
+/// `certificate <hostname>` or `acme` ([`Secret::Key`]).
 fn certify(declaration: &mut Declaration, table: &Table) {
     let mut keys = Vec::new();
     for name in table.names() {
-        for host in edge::holders(declaration, name) {
+        for host in proxy::holders(declaration, name) {
             let key = Secret::Key(format!("certificate {name}"));
-            keys.push((edge::certificate_key(name), host.clone(), key));
+            keys.push((proxy::certificate_key(name), host.clone(), key));
         }
     }
-    if let Some(edge) = &declaration.edge {
+    if let Some(proxy) = &declaration.proxy {
         let key = Secret::Key("acme".to_owned());
-        keys.push((edge::ACCOUNT_KEY.to_owned(), edge.clone(), key));
+        keys.push((proxy::ACCOUNT_KEY.to_owned(), proxy.clone(), key));
     }
     for (item, host, key) in keys {
-        let component = declaration.components.get_mut(&EDGE);
-        let component = component.expect("`edge` is declared, as each of the release is");
+        let component = declaration.components.get_mut(&PROXY);
+        let component = component.expect("`proxy` is declared, as each of the release is");
         give(component, item, host, key);
     }
 }
@@ -643,10 +645,10 @@ mod tests {
     use identity::Credential;
     use schema::declaration::{self, Declaration, Platform, Ports, World};
     use schema::dns::{Kind, Record};
-    use schema::edge::{self, ACCOUNT_KEY, Conflict, EDGE, Table, certificate_key};
     use schema::interface;
     use schema::interface::database::READ;
     use schema::nix::{NIX_DARWIN, NIXOS};
+    use schema::proxy::{self, ACCOUNT_KEY, Conflict, PROXY, Table, certificate_key};
     use schema::{Hostname, Interface, Name, Retention, TopicName, native, setting};
 
     use proptest::collection::{btree_set, vec};
@@ -671,10 +673,10 @@ mod tests {
     }
 
     #[test]
-    fn the_file_names_the_hosts_of_the_database_and_the_edge() {
+    fn the_file_names_the_hosts_of_the_database_and_the_proxy() {
         let declaration = Fixture::new().declaration();
         assert_eq!(declaration.database, EXETER);
-        assert_eq!(declaration.edge, Some(EXETER));
+        assert_eq!(declaration.proxy, Some(EXETER));
         assert_eq!(declaration.builder.host, ARM);
     }
 
@@ -685,16 +687,16 @@ mod tests {
         assert_eq!(own, [false, true, true]);
     }
 
-    // Nix computes the ports the edge's firewall admits, and the edge serves the ports of the
+    // Nix computes the ports the proxy's firewall admits, and the proxy serves the ports of the
     // declaration's table: the fixture's printed output is nix's, as a flake check pins it.
     #[test]
-    fn the_edges_firewall_admits_the_ports_of_the_table_http_and_https_and_no_other() {
+    fn the_proxys_firewall_admits_the_ports_of_the_table_http_and_https_and_no_other() {
         let fixture = Fixture::new();
         let declaration = fixture.declaration();
         let table = Table::of(&declaration).expect("the fixture's port table");
         let mut served: BTreeSet<u16> = table.ports.keys().copied().collect();
-        served.extend([edge::HTTP, edge::HTTPS]);
-        let evaluation = &fixture.printed.hosts[&declaration.edge.expect("an edge")];
+        served.extend([proxy::HTTP, proxy::HTTPS]);
+        let evaluation = &fixture.printed.hosts[&declaration.proxy.expect("a proxy")];
         let admitted: BTreeSet<u16> = evaluation.firewall.tcp.iter().copied().collect();
         assert_eq!(admitted, served);
     }
@@ -736,7 +738,7 @@ mod tests {
             (native::DATABASE, |locket, host| {
                 locket.database = Some(host);
             }),
-            (EDGE, |locket, host| locket.edge = Some(host)),
+            (PROXY, |locket, host| locket.proxy = Some(host)),
             (SITE, |locket, host| {
                 locket.apps.get_mut(&SITE).expect("the app").host = host;
             }),
@@ -796,11 +798,11 @@ mod tests {
     }
 
     #[test]
-    fn a_hostname_served_at_the_edge_needs_an_edge() {
+    fn a_hostname_served_at_the_proxy_needs_a_proxy() {
         let mut fixture = Fixture::new();
-        (fixture.locket().edge, fixture.locket().relay) = (None, None);
+        (fixture.locket().proxy, fixture.locket().relay) = (None, None);
         let first = Hostname::from_static("example.org");
-        assert_matches!(fixture.declare(), Err(Error::Edgeless(name)) if name == first);
+        assert_matches!(fixture.declare(), Err(Error::Unproxied(name)) if name == first);
     }
 
     #[test]
@@ -961,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_that_the_edge_does_not_serve_is_refused() {
+    fn a_relay_that_the_proxy_does_not_serve_is_refused() {
         let mut fixture = Fixture::new();
         let relay = Hostname::from_static(RELAY);
         fixture.evaluation(&EXETER).serve.remove(&relay);
@@ -986,7 +988,7 @@ mod tests {
         let expected = BTreeMap::from([
             (BUILDER, vec![ARM]),
             (CLOUDFLARE, vec![ARM]),
-            (EDGE, vec![ARM, EXETER, MAC]),
+            (PROXY, vec![ARM, EXETER, MAC]),
             (GOOGLE_CLOUD, vec![ARM]),
             (HYPERVISOR, vec![MAC]),
             (NIX_DARWIN, vec![MAC]),
@@ -1077,13 +1079,13 @@ mod tests {
     }
 
     #[test]
-    fn a_certificates_key_is_the_edges_and_the_hosts_that_serves_its_name() {
+    fn a_certificates_key_is_the_proxys_and_the_hosts_that_serves_its_name() {
         let fixture = Fixture::new();
         let declaration = fixture.declaration();
         let holders = |name: &str| {
             let item = certificate_key(&name.parse().expect("a hostname"));
             let keys = [ARM, EXETER, MAC].into_iter().filter_map(|host| {
-                let key = opened(&fixture, &declaration, &EDGE, &host).remove(&item)?;
+                let key = opened(&fixture, &declaration, &PROXY, &host).remove(&item)?;
                 Some((host, key))
             });
             keys.collect::<Vec<_>>()
@@ -1099,7 +1101,7 @@ mod tests {
         );
         let mail = key("certificate mail.example.org");
         assert_eq!(holders("mail.example.org"), [(EXETER, mail)]);
-        let account = &declaration.components[&EDGE].sealed[ACCOUNT_KEY].0;
+        let account = &declaration.components[&PROXY].sealed[ACCOUNT_KEY].0;
         assert_eq!(account.keys().collect::<Vec<_>>(), [&EXETER]);
     }
 
@@ -1218,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_edge_admits_ports_from_the_internet() {
+    fn only_the_proxy_admits_ports_from_the_internet() {
         let mut fixture = Fixture::new();
         for host in [ARM, EXETER] {
             fixture.host(&host).machine = Some(cloud());
@@ -1233,17 +1235,17 @@ mod tests {
             let machine = declaration.hosts[host].machine.as_ref();
             machine.expect("a machine").ports.clone()
         };
-        let edge = Ports {
+        let proxy = Ports {
             tcp: BTreeSet::from([25, 80, 443, 8443]),
             udp: BTreeSet::from([23566]),
         };
-        assert_eq!((ports(&ARM), ports(&EXETER)), (Ports::default(), edge));
+        assert_eq!((ports(&ARM), ports(&EXETER)), (Ports::default(), proxy));
     }
 
     #[test]
-    fn the_edge_runs_on_every_host() {
-        let edge = &Fixture::new().declaration().components[&EDGE];
-        assert_eq!(edge.hosts, [ARM, EXETER, MAC]);
+    fn the_proxy_runs_on_every_host() {
+        let proxy = &Fixture::new().declaration().components[&PROXY];
+        assert_eq!(proxy.hosts, [ARM, EXETER, MAC]);
     }
 
     /// Returns the name of any host of the fixture, or of a host it lacks.
@@ -1320,7 +1322,7 @@ mod tests {
                 locket.relay = None;
             }
             (locket.builder, locket.database) = (named[0].clone(), named[1].clone());
-            locket.edge = named[2].clone();
+            locket.proxy = named[2].clone();
             locket.apps.get_mut(&SITE).expect("the app").host = app;
             locket.accounts.retain(|vendor, _| vendors.contains(vendor));
             if let Ok(declared) = fixture.declare() {

@@ -142,12 +142,12 @@ in
                           "raw"
                         ];
                         example = "terminate";
-                        description = "Where TLS ends: `terminate` at the edge, which forwards the plaintext; `passthrough` at the host's software, the edge choosing it by the ClientHello's server name; `raw` at the host's software, which starts TLS itself (SMTP's or IMAP's `STARTTLS`), the edge reading nothing, the port's only hostname.";
+                        description = "Where TLS ends: `terminate` at the proxy, which forwards the plaintext; `passthrough` at the host's software, the proxy choosing it by the ClientHello's server name; `raw` at the host's software, which starts TLS itself (SMTP's or IMAP's `STARTTLS`), the proxy reading nothing, the port's only hostname.";
                       };
                       proxy = mkOption {
                         type = types.bool;
                         default = true;
-                        description = "Whether the connection begins with a PROXY protocol version 2 header carrying the client's address, and, where the edge ends TLS, its version.";
+                        description = "Whether the connection begins with a PROXY protocol version 2 header carrying the client's address, and, where the proxy ends TLS, its version.";
                       };
                     };
                   }
@@ -164,7 +164,7 @@ in
                     tls = "terminate";
                   };
                 };
-                description = "Each public port the edge serves the hostname on, with how it forwards it to the host.";
+                description = "Each public port the proxy serves the hostname on, with how it forwards it to the host.";
               };
               certificate = {
                 restartUnits = mkOption {
@@ -176,15 +176,15 @@ in
                 chain = mkOption {
                   type = types.str;
                   readOnly = true;
-                  default = "${config.services.locket.stateDirectory}/edge/certificates/${name}/chain.pem";
-                  defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/edge/certificates/<hostname>/chain.pem"'';
-                  description = "The hostname's certificate and its issuers, as PEM, root's, which `edge` writes after the key each time the certificate is renewed.";
+                  default = "${config.services.locket.stateDirectory}/proxy/certificates/${name}/chain.pem";
+                  defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/proxy/certificates/<hostname>/chain.pem"'';
+                  description = "The hostname's certificate and its issuers, as PEM, root's, which `proxy` writes after the key each time the certificate is renewed.";
                 };
                 key = mkOption {
                   type = types.str;
                   readOnly = true;
-                  default = "${config.services.locket.stateDirectory}/edge/certificates/${name}/key.pem";
-                  defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/edge/certificates/<hostname>/key.pem"'';
+                  default = "${config.services.locket.stateDirectory}/proxy/certificates/${name}/key.pem";
+                  defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/proxy/certificates/<hostname>/key.pem"'';
                   description = "The certificate's private key, PKCS #8 in PEM, root's alone, derived from the locket's key.";
                 };
               };
@@ -206,7 +206,7 @@ in
           certificate.restartUnits = [ "stalwart.service" ];
         };
       };
-      description = "The hostnames the host's modules serve through the edge, by hostname.";
+      description = "The hostnames the host's modules serve through the proxy, by hostname.";
     };
 
     buckets = mkOption {

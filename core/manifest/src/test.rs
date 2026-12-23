@@ -12,7 +12,7 @@ use crate::{App, Host, Locket, Machine};
 /// Returns the canonical locket: `laptop`, a Mac, which builds its own system; `guest`, a Linux
 /// machine, the builder; and `cloud`, a machine the stand-in Google Cloud creates in the
 /// project `acme`, which creates buckets in `australia-southeast1`: the host of the database and
-/// the edge. The app `site` runs on `cloud` at `example.org`, the stand-in Cloudflare's zone.
+/// the proxy. The app `site` runs on `cloud` at `example.org`, the stand-in Cloudflare's zone.
 ///
 /// # Panics
 ///
@@ -28,7 +28,7 @@ pub fn locket() -> Locket {
         relay: None,
         builder: Some(GUEST),
         database: Some(CLOUD),
-        edge: Some(CLOUD),
+        proxy: Some(CLOUD),
         hosts: BTreeMap::from([
             (LAPTOP, host(Platform::Aarch64Darwin)),
             (GUEST, host(Platform::Aarch64Linux)),

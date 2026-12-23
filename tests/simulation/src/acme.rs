@@ -1,5 +1,5 @@
 //! The stand-in for the ACME directory ([`Directory`]), and the TLS with which a CA connects to an
-//! edge.
+//! proxy.
 //!
 //! No established crate serves ACME in process, so the stand-in implements the RFC 8555
 //! resources for the requests that instant-acme sends. It accepts a POST only if its JWS is
@@ -11,7 +11,7 @@
 //! wrote, and connects to port 443 of each address over the simulation's network, retrying for
 //! [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived from the locket's
 //! root key, so a chain depends only on the key, the time the simulation begins at and the
-//! request. The same CA issues the certificate of the internet's services, which the edge trusts
+//! request. The same CA issues the certificate of the internet's services, which the proxy trusts
 //! through its setting `roots`.
 
 use std::collections::BTreeSet;
@@ -62,7 +62,7 @@ pub(crate) const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
 /// The ALPN protocol of the TLS-ALPN-01 challenge (RFC 8737).
 const ACME_TLS: &[u8] = b"acme-tls/1";
 
-/// Returns rustls's aws-lc-rs provider, which the edge's TLS uses.
+/// Returns rustls's aws-lc-rs provider, which the proxy's TLS uses.
 #[must_use]
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())

@@ -1,4 +1,4 @@
-//! The public ports of the edge: each connection, routed by the table of the declaration served.
+//! The public ports of the proxy: each connection, routed by the table of the declaration served.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::tcp::{Listener, Tcp};
 use locket::schema::declaration::Tls;
-use locket::schema::edge::{Forwarded, HTTP, Port, Route};
+use locket::schema::proxy::{Forwarded, HTTP, Port, Route};
 use locket::schema::{Hostname, Result};
 use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -53,7 +53,7 @@ fn accept(port: u16, listener: Listener) {
 ///
 /// A connection whose client fails, by sending no ClientHello or completing no handshake within
 /// [`HELLO`] each, or by closing, ends quietly: the internet holds many such clients. A host that
-/// is not the edge serves no connection.
+/// is not the proxy serves no connection.
 ///
 /// # Errors
 ///
@@ -63,7 +63,7 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
         return Ok(());
     };
     let served = state::served().ok_or(Refusal::Undeclared)?;
-    if !served.edge() {
+    if !served.proxy() {
         return Ok(());
     }
     if port == HTTP {
@@ -120,7 +120,7 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
 
 /// Carries `io`, a connection from `client` to `server` for `name`, to the port of `forwarded`,
 /// behind a PROXY header where the forward sends one ([`carry::header`]), with the version of the
-/// TLS the edge ended, if it ended it.
+/// TLS the proxy ended, if it ended it.
 ///
 /// # Errors
 ///

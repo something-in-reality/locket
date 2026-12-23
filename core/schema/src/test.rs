@@ -1,7 +1,7 @@
 //! The canonical locket as values, for unit tests of pure logic.
 //!
 //! The canonical locket has three hosts: `laptop`, a Mac; `guest`, which runs Linux and is the builder;
-//! and `cloud`, which runs the database and is the edge. The app `site` runs on `cloud` at
+//! and `cloud`, which runs the database and is the proxy. The app `site` runs on `cloud` at
 //! `example.org`; `manifest`'s `test::locket` is its file as nix evaluates it. [`declaration`] is
 //! the declaration computed from it without the components of the release, under the root seed of
 //! the simulation with seed 0. Its native components run on every host.
@@ -28,7 +28,7 @@ pub const LAPTOP: Name = Name::from_static("laptop");
 /// The builder, which runs Linux.
 pub const GUEST: Name = Name::from_static("guest");
 
-/// The host that runs the database, and the edge.
+/// The host that runs the database, and the proxy.
 pub const CLOUD: Name = Name::from_static("cloud");
 
 /// The app.
@@ -155,7 +155,7 @@ pub fn declaration() -> Declaration {
         hosts,
         database: CLOUD,
         builder: builder(),
-        edge: Some(CLOUD),
+        proxy: Some(CLOUD),
         accounts: BTreeMap::new(),
         components,
     }

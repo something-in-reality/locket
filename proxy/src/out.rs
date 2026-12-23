@@ -1,8 +1,8 @@
 //! The way out: a request to the internet, sent over TLS to an address that is not local.
 //!
 //! The kernel links each component's `wasi:http/client` to [`send`], having admitted the request by
-//! the caller's connection. The edge resolves the request's host, refuses every
-//! [`local`](edge::local) address, verifies the host's certificate against webpki's roots and the
+//! the caller's connection. The proxy resolves the request's host, refuses every
+//! [`local`](proxy::local) address, verifies the host's certificate against webpki's roots and the
 //! setting [`ROOTS`], and speaks HTTP/1.1.
 
 use std::net::{IpAddr, SocketAddr};
@@ -14,7 +14,7 @@ use http::uri::Scheme;
 use http::{HeaderValue, Request, Response, header};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
-use locket::schema::edge;
+use locket::schema::proxy;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
@@ -51,7 +51,7 @@ pub(crate) async fn send(request: types::Request) -> Result<types::Response, Err
 }
 
 /// Sends `request` over TLS to its authority, which must name `https` and an address that is not
-/// [`local`](edge::local), and returns the response, whose body is read as it arrives. Connecting,
+/// [`local`](proxy::local), and returns the response, whose body is read as it arrives. Connecting,
 /// TLS included, takes at most the request's connect timeout, `CONNECT` where it sets none, and the
 /// response's head arrives within its first-byte timeout, `FIRST_BYTE` where it sets none.
 ///
@@ -123,7 +123,7 @@ where
 }
 
 /// Connects to `port` of `host`, a DNS name or an address, at the first address it resolves to
-/// that is not [`local`](edge::local).
+/// that is not [`local`](proxy::local).
 ///
 /// # Errors
 ///
@@ -146,7 +146,7 @@ async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
             .collect(),
     };
     let address = (addresses.into_iter())
-        .find(|address| !edge::local(*address))
+        .find(|address| !proxy::local(*address))
         .ok_or(ErrorCode::DestinationIpProhibited)?;
     Tcp::connect(SocketAddr::new(address, port))
         .await

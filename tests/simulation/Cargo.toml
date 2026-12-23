@@ -42,11 +42,11 @@ url.workspace = true
 percent-encoding.workspace = true
 # Cloud Storage's XML API.
 quick-xml.workspace = true
-# The certificate the edge presents, as the ACME directory validates it.
+# The certificate the proxy presents, as the ACME directory validates it.
 x509-parser.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# `edge`'s `component.toml`, as the simulation releases it.
+# `proxy`'s `component.toml`, as the simulation releases it.
 toml.workspace = true
 # The vendors' failures and the hosts' skews, drawn from the seed.
 rand.workspace = true

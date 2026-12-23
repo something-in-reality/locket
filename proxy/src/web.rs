@@ -1,4 +1,4 @@
-//! The HTTP the edge serves itself: each request of an app's hostname, which it sends to the app
+//! The HTTP the proxy serves itself: each request of an app's hostname, which it sends to the app
 //! by name through `locket:kernel/apps`, and port 80, which redirects to HTTPS.
 
 use std::collections::BTreeSet;
@@ -14,7 +14,7 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use locket::schema::edge::{HTTPS, Port, Table};
+use locket::schema::proxy::{HTTPS, Port, Table};
 use locket::schema::{Hostname, Name};
 use tokio::io::{AsyncRead, AsyncWrite};
 use wasip3::http::types::ErrorCode;
@@ -24,10 +24,10 @@ use crate::bindings::locket::kernel::apps;
 use crate::io::Idle;
 use crate::state;
 
-/// The body of a response the edge returns.
+/// The body of a response the proxy returns.
 pub(crate) type Body = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 
-/// The longest a connection of the edge's own HTTP sends and receives nothing.
+/// The longest a connection of the proxy's own HTTP sends and receives nothing.
 const IDLE: Duration = Duration::from_secs(60);
 
 /// The fields of a request or a response that concern one connection alone (RFC 9110 §7.6.1),

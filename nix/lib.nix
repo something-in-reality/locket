@@ -141,7 +141,7 @@ let
   # kernel's module, with the kernel enabled, and its name, users, locket and relay; on a Mac, the
   # program `hypervisor`, which the component of its name runs, where the Mac has a primary user,
   # whose guests they are; on a guest of a Mac, the hypervisor's guest module, without its sshd, as a
-  # person gets in through `locketd`; on the edge, where it runs NixOS, the relay, and the firewall
+  # person gets in through `locketd`; on the proxy, where it runs NixOS, the relay, and the firewall
   # admitting HTTP, HTTPS and every host's `locket.serve` public ports; each part of its `modules` and
   # of its users, refused by the module system where of another class; and, with users, hjem placing
   # their parts' and their own `home/`.
@@ -152,7 +152,7 @@ let
       # The file that a module of locket's own names in an error.
       file = "hosts/${name}.nix";
       taken = lib.concatMap parts host.modules;
-      # The public ports of every host's served hostnames, which the edge serves.
+      # The public ports of every host's served hostnames, which the proxy serves.
       forwarded = lib.concatMap (
         other:
         lib.concatMap (served: map lib.toInt (lib.attrNames served.tcp)) (
@@ -208,7 +208,7 @@ let
           self.inputs.hypervisor.nixosModules.guest
           (lib.setDefaultModuleLocation file { hypervisor.ssh.enable = lib.mkDefault false; })
         ]
-        ++ lib.optional (class == "nixos" && name == locket.edge or null) (
+        ++ lib.optional (class == "nixos" && name == locket.proxy or null) (
           lib.setDefaultModuleLocation file {
             networking.firewall.allowedTCPPorts = [
               80

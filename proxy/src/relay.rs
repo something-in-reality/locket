@@ -1,5 +1,5 @@
 //! The relay's access check: iroh-relay asks, by HTTP on a port of its host's loopback address,
-//! the setting [`RELAY_ACCESS`], whether an endpoint may use it; the edge admits the locket's key
+//! the setting [`RELAY_ACCESS`], whether an endpoint may use it; the proxy admits the locket's key
 //! and each host of the newest declaration.
 
 use std::convert::Infallible;

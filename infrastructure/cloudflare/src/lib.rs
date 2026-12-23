@@ -11,13 +11,13 @@
 //! | `setting <id>` | A setting of the zone that its file configures | The zone's: never created or deleted |
 //! | `bot-management` | The fields of the bot management that its file configures | The zone's |
 //!
-//! Each hostname that an app or a module serves points at the public addresses of the edge, which
-//! `edge` reads from what its kernel publishes. A module's own records are the declaration's. A
+//! Each hostname that an app or a module serves points at the public addresses of the proxy, which
+//! `proxy` reads from what its kernel publishes. A module's own records are the declaration's. A
 //! record is made in the zone with the longest name that its own ends with.
 
 mod client;
 mod dns;
-mod edge;
+mod proxy;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,7 +30,7 @@ use http::Method;
 use locket::schema::database::Position;
 use locket::schema::declaration::Declaration;
 use locket::schema::dns::{Kind, Record};
-use locket::schema::edge::Table;
+use locket::schema::proxy::Table;
 use locket::schema::setting::LOCKET_ID;
 use locket::schema::{Error, Name, Report, Result};
 use locket::{Declared, setting};
@@ -40,7 +40,7 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 use crate::dns::{Set, Stored, thing};
-use crate::edge::Edge;
+use crate::proxy::Proxy;
 
 /// The name of a zone's bot management as a thing.
 const BOTS: &str = "bot-management";
@@ -65,7 +65,7 @@ impl look::Guest for Component {
 /// The controller of the zones.
 #[derive(Debug, Default)]
 struct Cloudflare {
-    edge: Edge,
+    proxy: Proxy,
     /// The id of each zone, by its name, as it was last found.
     zones: RefCell<BTreeMap<String, String>>,
 }
@@ -111,8 +111,8 @@ impl Controller for Cloudflare {
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Zone>> {
         let declaration = &declared.declaration;
         let served = served(declaration)?;
-        let addresses = match &declaration.edge {
-            Some(edge) if !served.is_empty() => self.edge.addresses(edge).await?,
+        let addresses = match &declaration.proxy {
+            Some(proxy) if !served.is_empty() => self.proxy.addresses(proxy).await?,
             _ => BTreeSet::new(),
         };
         zones(declaration, &served, &addresses, &provider::mark()?)
@@ -193,7 +193,7 @@ impl Controller for Cloudflare {
     }
 
     async fn changed(&self) -> Position {
-        self.edge.changed().await
+        self.proxy.changed().await
     }
 }
 

@@ -40,7 +40,7 @@ in
 
     database = one "cloud" "The host that keeps the locket's events, on its own disk.";
 
-    edge = one "cloud" "The host that faces the internet: it serves the hostnames, and each host's software and components reach the internet through it. Null for a locket that serves none.";
+    proxy = one "cloud" "The host that faces the internet: it serves the hostnames, and each host's software and components reach the internet through it. Null for a locket that serves none.";
 
     hosts = mkOption {
       type = named "host" ./host.nix { inherit platforms; };

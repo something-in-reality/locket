@@ -9,7 +9,7 @@
   # kernel. The rest of locket's own runs where it must, so the file does not list it.
   builder = "vm"; # makes what is declared: builds, records and repositories
   database = "cloud"; # keeps every event
-  edge = "cloud"; # is where the internet comes in
+  proxy = "cloud"; # is where the internet comes in
 
   # An app is the flake input of its name. Its world says which interfaces it may call, and nothing
   # else does. `locket diff` shows an app that becomes `root`, which is where a person agrees to it.

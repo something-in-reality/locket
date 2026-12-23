@@ -1,5 +1,5 @@
-//! The orders of the edge: each hostname's certificate, ordered once it is due, served as soon as it
-//! is issued, and stored on `locket.certificate.v1` until the database has it.
+//! The orders of the proxy: each hostname's certificate, ordered once it is due, served as soon as
+//! it is issued, and stored on `locket.certificate.v1` until the database has it.
 //!
 //! A CA issues few certificates of one name in a week, so an issued chain is never dropped, and a
 //! name is never ordered while the topic lacks its last chain. Each name is ordered and stored on its
@@ -17,14 +17,14 @@ use instant_acme::Account;
 use locket::Topic;
 use locket::schema::certificate::Certificate;
 use locket::schema::database::{Position, Table};
-use locket::schema::{Error, Hostname, Report, edge};
+use locket::schema::{Error, Hostname, Report, proxy};
 use tokio::sync::OnceCell;
 use wasip3::sockets::ip_name_lookup::resolve_addresses;
 
 use crate::acme;
 use crate::certificates::{self, Chain, Key};
 
-/// The longest the edge waits before it looks at its certificates again.
+/// The longest the proxy waits before it looks at its certificates again.
 pub(crate) const LOOK: Duration = Duration::from_secs(60 * 60);
 
 /// The wait before a name that is due but resolves to no address is looked at again. A CA resolves the
@@ -48,10 +48,10 @@ const STORES: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(60))
     .without_max_times();
 
-/// The edge's account, once it is open.
+/// The proxy's account, once it is open.
 static ACCOUNT: OnceCell<Account> = OnceCell::const_new();
 
-/// The certificates that the edge orders and stores.
+/// The certificates that the proxy orders and stores.
 #[derive(Default)]
 pub(crate) struct Orders {
     /// The orders in progress, and the storing of each issued chain.
@@ -239,13 +239,13 @@ async fn store(certificate: Certificate) -> (Hostname, Ended) {
     (certificate.name, Ended::Stored(stored))
 }
 
-/// Returns the edge's account at the CA.
+/// Returns the proxy's account at the CA.
 async fn account() -> Result<Account, Unordered> {
     let directory = locket::setting::<String>(acme::DIRECTORY)
         .map_err(|error| Unordered::Setting(acme::DIRECTORY, error))?;
-    let opened = locket::key::open::open(edge::ACCOUNT_KEY.to_owned()).await;
-    let opened = opened.map_err(|error| Unordered::Item(edge::ACCOUNT_KEY, error))?;
-    let pem = opened.ok_or(Unordered::Unsealed(edge::ACCOUNT_KEY))?;
+    let opened = locket::key::open::open(proxy::ACCOUNT_KEY.to_owned()).await;
+    let opened = opened.map_err(|error| Unordered::Item(proxy::ACCOUNT_KEY, error))?;
+    let pem = opened.ok_or(Unordered::Unsealed(proxy::ACCOUNT_KEY))?;
     Ok(acme::account(&directory, &pem).await?)
 }
 
@@ -256,16 +256,16 @@ async fn resolves(name: &Hostname) -> bool {
     resolved.is_ok_and(|addresses| !addresses.is_empty())
 }
 
-/// Why the edge ordered no certificate.
+/// Why the proxy ordered no certificate.
 #[derive(Debug, thiserror::Error)]
 enum Unordered {
-    /// A setting of the edge's account is missing.
+    /// A setting of the proxy's account is missing.
     #[error("failed to read the setting `{0}`")]
     Setting(&'static str, #[source] locket::Error),
-    /// An item of the edge's account does not open.
+    /// An item of the proxy's account does not open.
     #[error("failed to open the item `{0}`")]
     Item(&'static str, #[source] Error),
-    /// An item of the edge's account is not sealed to this host.
+    /// An item of the proxy's account is not sealed to this host.
     #[error("the item `{0}` is not sealed to this host")]
     Unsealed(&'static str),
     /// The order failed.
@@ -279,7 +279,7 @@ enum Unordered {
 #[cfg(test)]
 mod tests {
     use locket::schema::database::{Page, Record};
-    use locket::schema::edge::EDGE;
+    use locket::schema::proxy::PROXY;
     use locket::schema::{Caller, Name, Placement, encode};
 
     use super::*;
@@ -299,7 +299,7 @@ mod tests {
             value: Some(encode(&certificate)),
             file: None,
             by: Caller::Component(Placement {
-                component: EDGE,
+                component: PROXY,
                 host: Name::from_static("cloud"),
             }),
             time: 0,

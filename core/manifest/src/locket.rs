@@ -29,7 +29,7 @@ pub struct Locket {
     /// The host that keeps the locket's events.
     pub database: Option<Name>,
     /// The host that faces the internet.
-    pub edge: Option<Name>,
+    pub proxy: Option<Name>,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
     /// Each app, by name.

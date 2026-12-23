@@ -52,7 +52,7 @@ branch of its own, the model is wrong. Derive state instead of storing it.
 | `unsafe` | A program runs once, and its output and exit code come back whole; a login is exactly the user's own |
 | `builder` | A build marked ready is complete, and is what was declared |
 | `nixos`, `nix-darwin` | A host runs the declared system, or the one before it |
-| `edge` | Only declared hostnames are served, each with its own certificate |
+| `proxy` | Only declared hostnames are served, each with its own certificate |
 | controllers of accounts and machines | What somebody else made is never changed |
 | `simulation` | The same seed gives the same run |
 
@@ -63,7 +63,7 @@ writes.
 
 | Path | Contents |
 |---|---|
-| `locket.nix` | The name; the hosts of the `builder`, the `database` and the `edge`; each app's host and hostnames |
+| `locket.nix` | The name; the hosts of the `builder`, the `database` and the `proxy`; each app's host and hostnames |
 | `hosts/<host>.nix` | A host: platform, `machine.<vendor>` unless a person installs it, modules, users |
 | `accounts/<vendor>.nix` | A vendor's accounts and their settings |
 | `modules/<module>/<part>/`, `users/<user>/` | Plain NixOS, nix-darwin and home configuration, with its `secrets/` |
@@ -118,8 +118,8 @@ on another host, and it runs exactly what the newest declaration places on its h
 | A world imports | Answered by |
 |---|---|
 | `wasi:clocks`, `random`, `cli`, `config`, and `filesystem` for its own directory | the kernel |
-| `wasi:http/client` | `edge`: any site over HTTPS, no local address |
-| `wasi:sockets` | the kernel, for locket's own components, of which only `edge` imports it; for an app, nothing |
+| `wasi:http/client` | `proxy`: any site over HTTPS, no local address |
+| `wasi:sockets` | the kernel, for locket's own components, of which only `proxy` imports it; for an app, nothing |
 | `locket:key/{derive, open, token}` | the kernel, for the component's own name |
 | `locket:kernel/{host, apps}` | the kernel of its own host |
 | `locket:database/{read, write}` | `database` |
@@ -182,9 +182,9 @@ is not deployed (`locket:controller/look`), it finds and plans the same way, and
   host. That component writes the files that reach it from the outputs of the bucket's thing, and nothing else waits
   for them. A bucket that has objects is never deleted.
 
-## The edge
+## The proxy
 
-`edge` is the only component with sockets. On the host that the files name it answers the internet: it ends TLS for an
+`proxy` is the only component with sockets. On the host that the files name it answers the internet: it ends TLS for an
 app and calls the app's `wasi:http/handler`, and it carries a module's ports to the module's host, with TLS ended,
 passed through or untouched, and a PROXY v2 header where the module wants the peer's address. It orders each hostname's
 certificate over ACME once the name resolves, and writes it for the services that serve the name themselves. It runs the
@@ -215,7 +215,7 @@ bin/{locket, locketd, launcher}
 core/{identity, schema, locket, net, kernel, database, unsafe, manifest, controller}
 system/{builder, nixos, nix-darwin, host}
 infrastructure/{cloudflare, github, google-cloud, hypervisor, provider}
-proxy/edge
+proxy
 tests/{whole, simulation, guests}  fuzz/  nix/
 ```
 

@@ -37,7 +37,7 @@ use crate::{
 
 /// The format of the [`Declaration`] this crate reads and writes: the `format` of each
 /// [`Envelope`] it seals. A change to the declaration's shape is a new format.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// What every version of locket reads of a declaration. Its layout never changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -286,9 +286,10 @@ pub struct Declaration {
     pub database: Name,
     /// The builder, which each other host copies its builds from.
     pub builder: Builder,
-    /// The edge, if the locket has one: the host that the locket's hostnames point to. There, `edge`
-    /// listens on the public ports ([`edge::Table`](crate::edge::Table)) and orders the certificates.
-    pub edge: Option<Name>,
+    /// The proxy, if the locket has one: the host that the locket's hostnames point to. There,
+    /// `proxy` listens on the public ports ([`proxy::Table`](crate::proxy::Table)) and orders the
+    /// certificates.
+    pub proxy: Option<Name>,
     /// What the locket's file configures of each account of a vendor, by the component of the vendor's
     /// name, which makes it, and by the account's name: the account's options as JSON, which only that
     /// component reads.
@@ -323,16 +324,16 @@ pub struct Host {
     /// The machine that a component makes, or `None` for one that a person installs.
     pub machine: Option<Machine>,
     /// The hostnames that the host's modules serve, as `locket.serve` configures them for its
-    /// system: each public port of each hostname, on which the edge serves it, with where on this
-    /// host and how the edge forwards it.
+    /// system: each public port of each hostname, on which the proxy serves it, with where on this
+    /// host and how the proxy forwards it.
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
     /// The DNS records that the host's modules declare, as `locket.hostnames` configures them for its
-    /// system. The records that point the hostnames at the edge are not among them.
+    /// system. The records that point the hostnames at the proxy are not among them.
     pub records: BTreeMap<Hostname, Vec<Record>>,
     /// The buckets that the host's services write, by the name that its modules give each in
     /// `locket.buckets`.
     pub buckets: BTreeMap<String, Bucket>,
-    /// The users of the host, each of whom acts for the locket's owner where the host is no edge.
+    /// The users of the host, each of whom acts for the locket's owner where the host is no proxy.
     pub users: BTreeSet<UserName>,
     /// The key of the locket's sealed files, sealed to the host ([`FilesKey::share`]): the encoding of
     /// an `identity::Sealed`. Only the locket's key makes it, so a later declaration has the same.
@@ -342,7 +343,7 @@ pub struct Host {
     pub tokens: String,
 }
 
-/// How the edge forwards a public port of a hostname to a port of the host that serves it.
+/// How the proxy forwards a public port of a hostname to a port of the host that serves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Forward {
     /// The port on the host's loopback address that the connection is forwarded to.
@@ -360,13 +361,13 @@ pub struct Forward {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Tls {
-    /// At the edge, which forwards the plaintext.
+    /// At the proxy, which forwards the plaintext.
     Terminate,
-    /// At the host's software: the edge routes by the ClientHello's server name and forwards the
+    /// At the host's software: the proxy routes by the ClientHello's server name and forwards the
     /// bytes it received.
     Passthrough,
     /// At the host's software, which starts TLS within its own protocol, such as SMTP's
-    /// `STARTTLS`: the edge reads nothing and forwards the bytes it received.
+    /// `STARTTLS`: the proxy reads nothing and forwards the bytes it received.
     Raw,
 }
 
@@ -589,7 +590,7 @@ pub struct Component {
     pub instance: Instance,
     /// The hosts that the component runs on, one instance on each.
     pub hosts: Vec<Name>,
-    /// The hostnames that the component serves: `edge` sends each request for one to its
+    /// The hostnames that the component serves: `proxy` sends each request for one to its
     /// `wasi:http/handler`.
     pub hostnames: Vec<Hostname>,
     /// The items sealed to the component, by name, which it opens through
@@ -1199,7 +1200,7 @@ mod tests {
     }
 
     /// The component that sends requests through `wasi:http/handler`, on `cloud` and `guest`.
-    const PROXY: Name = Name::from_static("edge");
+    const PROXY: Name = Name::from_static("proxy");
 
     /// Returns the canonical declaration with [`PROXY`].
     fn declaration() -> Declaration {
@@ -1717,7 +1718,7 @@ mod tests {
             hosts: BTreeMap::new(),
             database: name("home"),
             builder: crate::test::declaration().builder,
-            edge: None,
+            proxy: None,
             accounts: BTreeMap::new(),
             components: BTreeMap::new(),
         }
@@ -1758,7 +1759,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "a24d013eb2c8033d")];
+    const SHAPES: [(u32, &str); 2] = [(1, "a24d013eb2c8033d"), (2, "a71b2fbe4611ec77")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1781,7 +1782,7 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration a24d013eb2c8033d
+            Declaration a71b2fbe4611ec77
             Host 27538d1e0eb0d7cb
             Platform 4ca45adfd164c8cd
             Machine 317b7ea56b40e7be

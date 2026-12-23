@@ -1,8 +1,8 @@
-//! A connection carried to the host that serves it, through `locket:edge`, or served here.
+//! A connection carried to the host that serves it, through `locket:proxy`, or served here.
 //!
-//! The edge that accepts a connection decides which port of which host it goes to and which PROXY
-//! protocol header it begins with ([`header`]); the edge of that host checks the port against its own
-//! declaration ([`accept`]): one of the host's hostnames must be forwarded to it.
+//! The proxy that accepts a connection decides which port of which host it goes to and which PROXY
+//! protocol header it begins with ([`header`]); the proxy of that host checks the port against its
+//! own declaration ([`accept`]): one of the host's hostnames must be forwarded to it.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -13,7 +13,7 @@ use proxy_header::{ProxiedAddress, ProxyHeader, SslInfo, Tlv};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use wit_bindgen::StreamReader;
 
-use crate::bindings::locket::edge::edge as peer;
+use crate::bindings::locket::proxy::proxy as peer;
 use crate::bindings::wit_stream;
 use crate::io::PUBLIC;
 use crate::refusal::Refusal;
@@ -23,13 +23,13 @@ use crate::state::{self, Served};
 pub(crate) enum Opened {
     /// A socket of this host.
     Socket(Tcp),
-    /// The streams of a connection another host's edge serves.
+    /// The streams of a connection another host's proxy serves.
     Carried(Duplex),
 }
 
 /// Returns the PROXY protocol version 2 header of a connection from `client` to `server`, an
-/// address of the edge that accepted it: with the server name its ClientHello asked for, if it
-/// sent one (`PP2_TYPE_AUTHORITY`), and the version of the TLS the edge ended, if it ended it
+/// address of the proxy that accepted it: with the server name its ClientHello asked for, if it
+/// sent one (`PP2_TYPE_AUTHORITY`), and the version of the TLS the proxy ended, if it ended it
 /// (`PP2_TYPE_SSL` with `PP2_CLIENT_SSL`, the version as OpenSSL names it, such as `TLSv1.3`).
 ///
 /// # Panics
@@ -74,11 +74,11 @@ fn same_family(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
 }
 
 /// Connects to `port` of `host`'s loopback address, and writes `header` to it where there is one:
-/// here, or through `locket:edge` to the edge of another host.
+/// here, or through `locket:proxy` to the proxy of another host.
 ///
 /// # Errors
 ///
-/// Returns the [`Refusal`] of this host's edge or of `host`'s: `reject` if no hostname
+/// Returns the [`Refusal`] of this host's proxy or of `host`'s: `reject` if no hostname
 /// of the host is forwarded to the port, and `retry` if its service does not answer.
 pub(crate) async fn open(host: &Name, port: u16, header: Option<Vec<u8>>) -> Result<Opened> {
     let served = state::served().ok_or(Refusal::Undeclared)?;
@@ -130,13 +130,13 @@ where
     }
 }
 
-/// Accepts a connection that another host's edge carries here: `sent`, to `port` of `host`'s
+/// Accepts a connection that another host's proxy carries here: `sent`, to `port` of `host`'s
 /// loopback address, beginning with `header`. Returns the bytes the port's service sends back,
 /// which are copied as they arrive.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Elsewhere`] if `host` is not this host, [`Refusal::Busy`] if the edge
+/// Returns [`Refusal::Elsewhere`] if `host` is not this host, [`Refusal::Busy`] if the proxy
 /// serves the most connections it serves at once, and the refusal of [`open_here`].
 pub(crate) async fn accept(
     host: &str,
@@ -189,7 +189,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_header_carries_the_client_the_name_and_the_tls_the_edge_ended() {
+    fn a_header_carries_the_client_the_name_and_the_tls_the_proxy_ended() {
         let client: SocketAddr = "[::ffff:203.0.113.7]:50000".parse().expect("an address");
         let server: SocketAddr = "192.0.2.10:993".parse().expect("an address");
         let name = Hostname::from_static("mail.example.org");

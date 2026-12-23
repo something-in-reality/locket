@@ -151,7 +151,7 @@
     "apps": {},
     "builder": "arm",
     "database": "exeter",
-    "edge": "exeter",
+    "proxy": "exeter",
     "hosts": {
       "arm": {
         "modules": [

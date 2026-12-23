@@ -3,7 +3,7 @@
 //! can be returned. A [`Duplex`] is the same over any pair of streams, such as a connection that
 //! another component carries.
 //!
-//! The kernel gives sockets to locket's own components, of which `edge` is one, and to no app.
+//! The kernel gives sockets to locket's own components, of which `proxy` is one, and to no app.
 
 use std::fmt;
 use std::future::Future;
@@ -55,7 +55,7 @@ impl Listener {
 
     /// Serves each connection the listener accepts with the task `serve` returns for it, for as
     /// long as the component runs. Each connection is one of `count` while its task runs; one
-    /// beyond the most the edge serves of it is closed as it is accepted.
+    /// beyond the most the proxy serves of it is closed as it is accepted.
     pub(crate) fn serve<F: Future<Output = ()> + 'static>(
         mut self,
         count: &'static Count,

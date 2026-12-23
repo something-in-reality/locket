@@ -47,7 +47,7 @@
 //! interface it exports reaches its own instance on the host that each request's first value names.
 //! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
 //! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
-//! `wasi:http/client` reaches the component that exports it on its kernel, `edge`. The kernel has
+//! `wasi:http/client` reaches the component that exports it on its kernel, `proxy`. The kernel has
 //! no HTTP client and no TLS.
 //!
 //! # Instances

@@ -1,4 +1,4 @@
-//! The public addresses of the edge, which the locket's hostnames point at.
+//! The public addresses of the proxy, which the locket's hostnames point at.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -6,42 +6,42 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use locket::schema::database::Position;
-use locket::schema::edge::local;
 use locket::schema::kernel::Status;
+use locket::schema::proxy::local;
 use locket::schema::{Error, Name, Result};
 use locket::{Topic, sleep};
 
 /// The wait before the statuses are followed again after the database refused.
 const AGAIN: Duration = Duration::from_secs(10);
 
-/// The edge and the addresses that were last read of it, from the status of its kernel.
+/// The proxy and the addresses that were last read of it, from the status of its kernel.
 #[derive(Debug, Default)]
-pub(crate) struct Edge(RefCell<Option<(Name, BTreeSet<IpAddr>)>>);
+pub(crate) struct Proxy(RefCell<Option<(Name, BTreeSet<IpAddr>)>>);
 
-impl Edge {
-    /// Returns the public addresses of `edge`.
+impl Proxy {
+    /// Returns the public addresses of `proxy`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Retry`] while it has published none.
-    pub(crate) async fn addresses(&self, edge: &Name) -> Result<BTreeSet<IpAddr>> {
-        let status = Topic::<Status>::new().get(edge).await?;
+    pub(crate) async fn addresses(&self, proxy: &Name) -> Result<BTreeSet<IpAddr>> {
+        let status = Topic::<Status>::new().get(proxy).await?;
         let status = status.and_then(|status| status.value);
         let addresses = status.as_ref().map(public).unwrap_or_default();
-        self.0.replace(Some((edge.clone(), addresses.clone())));
+        self.0.replace(Some((proxy.clone(), addresses.clone())));
         if addresses.is_empty() {
-            return Err(Error::Retry(format!("`{edge}` has no public address yet")));
+            return Err(Error::Retry(format!("`{proxy}` has no public address yet")));
         }
         Ok(addresses)
     }
 
-    /// Waits until the edge has other addresses than were last read, and returns the place of the
+    /// Waits until the proxy has other addresses than were last read, and returns the place of the
     /// status that says so.
     pub(crate) async fn changed(&self) -> Position {
         loop {
             match self.follow().await {
                 Ok(changed) => return changed,
-                Err(error) => eprintln!("failed to follow the edge's addresses: {error}"),
+                Err(error) => eprintln!("failed to follow the proxy's addresses: {error}"),
             }
             sleep(AGAIN).await;
         }
@@ -50,8 +50,8 @@ impl Edge {
     async fn follow(&self) -> Result<Position> {
         let mut statuses = Topic::<Status>::new().follow().await?;
         loop {
-            let moved = self.0.borrow().as_ref().and_then(|(edge, known)| {
-                let status = statuses.table().get(edge.as_str())?;
+            let moved = self.0.borrow().as_ref().and_then(|(proxy, known)| {
+                let status = statuses.table().get(proxy.as_str())?;
                 let moved = public(status.value.as_ref()?) != *known;
                 moved.then_some(status.position)
             });

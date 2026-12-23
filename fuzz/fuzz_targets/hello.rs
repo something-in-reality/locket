@@ -1,4 +1,4 @@
-//! Reads arbitrary bytes as the start of a TLS connection, as the edge reads a ClientHello to
+//! Reads arbitrary bytes as the start of a TLS connection, as the proxy reads a ClientHello to
 //! route it: at once, and in chunks as long as the first byte says. The bytes either are refused
 //! or begin a ClientHello, which is read again from the bytes read with it, and the server name
 //! and protocols read do not depend on the chunks.
@@ -9,9 +9,9 @@ use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use edge::fuzz::Hello;
 use futures::executor::block_on;
 use libfuzzer_sys::fuzz_target;
+use proxy::fuzz::Hello;
 use tokio::io::{AsyncRead, ReadBuf};
 
 /// A connection whose bytes arrive in chunks of at most `chunk` bytes.
