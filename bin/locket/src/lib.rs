@@ -68,8 +68,8 @@ pub enum Verb {
         /// Deploy without asking, unless something would be lost that cannot be made again
         #[arg(short, long)]
         yes: bool,
-        /// Lose what cannot be made again of the thing KEY, as `locket diff` shows it
-        #[arg(long, value_name = "KEY")]
+        /// Lose what cannot be made again of THING, as `locket diff` names it
+        #[arg(long, value_name = "THING")]
         losing: Vec<String>,
     },
     /// Show everything that happened, and why

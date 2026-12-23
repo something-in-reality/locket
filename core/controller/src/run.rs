@@ -347,9 +347,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 let key = self.journal.key(place, &change.thing);
                 match &change.loses {
                     Some(what) if !pass.losing.contains(&key) => {
-                        let why = format!(
-                            "{what} would go with it, and nobody deployed that with `--losing \"{key}\"`"
-                        );
+                        let why =
+                            format!("{what} would go with it, and nobody named that in the deploy");
                         change.refused(why)
                     }
                     _ => change,

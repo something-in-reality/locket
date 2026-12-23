@@ -123,11 +123,12 @@ impl Plan {
         let mut losses = BTreeMap::new();
         if moves {
             for (key, stage) in &makes {
-                match stage.change() {
-                    Some(change) if change.loses.is_some() => {
-                        losses.insert(key.clone(), change.clone());
+                let loses = stage.change().and_then(|it| Some((it, it.loses.clone()?)));
+                match loses {
+                    Some((change, what)) => {
+                        drop(losses.insert(key.clone(), (change.clone(), what)))
                     }
-                    _ => lines.extend(planned((key, stage))),
+                    None => lines.extend(planned((key, stage))),
                 }
             }
             notes.extend(again.map(Line::note));

@@ -266,6 +266,14 @@ fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
     }
 }
 
+/// Returns the name that a person gives the thing `key`, where no other thing beside it has the same.
+pub(crate) fn short(key: &thing::Key) -> String {
+    match &key.thing {
+        Some(at) => at.name.clone(),
+        None => subject(key),
+    }
+}
+
 pub(crate) fn subject(key: &thing::Key) -> String {
     match &key.thing {
         Some(at) => format!("{} {}: {}", key.controller, at.place, at.name),

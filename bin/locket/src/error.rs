@@ -2,7 +2,6 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use schema::Name;
-use schema::thing::Key;
 
 use crate::line::Line;
 use crate::loss;
@@ -36,10 +35,10 @@ pub enum Refusal {
     Unasked,
     /// These would lose what cannot be made again.
     #[error("the deploy loses what cannot be made again: {}", listed(.0))]
-    Unnamed(Vec<Key>),
+    Unnamed(Vec<String>),
     /// The person named this, and the deploy loses these.
     #[error("the deploy loses nothing named `{0}`")]
-    Unlost(String, Vec<Key>),
+    Unlost(String, Vec<String>),
     #[error("deploy cancelled")]
     Cancelled,
 }
@@ -74,15 +73,15 @@ impl Refusal {
                      moved, move it back and run `locket seal {path} --from <OLD>`"
                 ));
             }
-            Refusal::Unnamed(keys) => {
-                let options: Vec<String> = keys.iter().map(loss::option).collect();
-                let it = if keys.len() == 1 { "it" } else { "them" };
+            Refusal::Unnamed(things) => {
+                let options: Vec<String> = things.iter().map(|it| loss::option(it)).collect();
+                let it = if things.len() == 1 { "it" } else { "them" };
                 return Some(format!("pass `{}` to lose {it}", options.join(" ")));
             }
-            Refusal::Unlost(_, keys) if keys.is_empty() => {
+            Refusal::Unlost(_, things) if things.is_empty() => {
                 "deploy without `--losing`: nothing is lost that cannot be made again"
             }
-            Refusal::Unlost(_, keys) => return Some(format!("it loses {}", listed(keys))),
+            Refusal::Unlost(_, things) => return Some(format!("it loses {}", listed(things))),
             Refusal::Unasked => "pass `--yes` to deploy without asking",
             Refusal::Nix(_) | Refusal::Unopened(..) | Refusal::Cancelled => return None,
         };
@@ -90,9 +89,9 @@ impl Refusal {
     }
 }
 
-fn listed(keys: &[Key]) -> String {
-    let keys: Vec<String> = keys.iter().map(|key| format!("`{key}`")).collect();
-    keys.join(", ")
+fn listed(things: &[String]) -> String {
+    let things: Vec<String> = things.iter().map(|it| format!("`{it}`")).collect();
+    things.join(", ")
 }
 
 #[must_use]

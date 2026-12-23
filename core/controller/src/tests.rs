@@ -491,11 +491,11 @@ fn what_cannot_be_made_again_goes_only_with_a_declaration_that_names_it() {
         assert_eq!(left(&toy), [KEPT]);
         let newest = toy.newest().into_iter();
         let mut things = newest.filter(|(key, _)| key.thing.is_some());
-        let (key, thing) = things.next().expect("it is told");
+        let (_, thing) = things.next().expect("it is told");
         let Stage::Refused(_, why) = thing.stage else {
             panic!("{thing:?}");
         };
-        assert!(why.contains(&format!("--losing \"{key}\"")), "{why}");
+        assert!(why.ends_with("nobody named that in the deploy"), "{why}");
     }
     toy.run(4);
     assert_eq!(left(&toy), Vec::<String>::new());

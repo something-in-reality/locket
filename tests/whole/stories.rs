@@ -179,11 +179,15 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     let remove = |files: &mut Files| drop(files.hosts.remove(SPARE));
     life.world.edit(remove).await;
     let diff = command.diff(LAPTOP).await;
-    let named = |said: &str| said.contains("--losing \"") && said.contains("/machine spare\"");
+    let named = |said: &str| said.contains("--losing \"machine spare\"");
     must(named(&diff.out) && diff.code == 1, guarantee, diff)?;
-    for wrong in [&[][..], &[SPARE], &["machine spare"]] {
+    for wrong in [
+        &[][..],
+        &[SPARE],
+        &["laptop/hypervisor/laptop/machine spare"],
+    ] {
         let ran = command.deploy_losing(LAPTOP, wrong).await;
-        let shown = ran.err.contains("/machine spare");
+        let shown = ran.err.contains("`machine spare`");
         must(ran.code == 1 && shown, guarantee, (wrong, ran))?;
     }
     let (deployed, shown) = command.deploy_answered(LAPTOP, "y").await;
