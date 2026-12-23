@@ -13,7 +13,6 @@
 #
 # `--full`, which runs once before a release, lives the seeds 1, 2 and 3, and adds:
 #
-#   fuzz    Each fuzz target over its corpus.
 #   flake   `nix flake check`, whose dependency builds stay in the store for two weeks.
 #
 # Steps given by name run alone. Each writes its output to target/gate/<step>.log.
@@ -28,7 +27,7 @@ steps=(fmt tree wasm clippy test doc)
 export LOCKET_SEEDS=${LOCKET_SEEDS:-1}
 if [ "${1-}" = --full ]; then
   shift
-  steps+=(fuzz flake)
+  steps+=(flake)
   LOCKET_SEEDS=1..3
 fi
 [ $# -eq 0 ] || steps=("$@")
@@ -90,14 +89,6 @@ step_test() {
 
 step_doc() {
   RUSTDOCFLAGS="-D warnings" nix/cg doc --workspace --no-deps --locked --keep-going
-}
-
-step_fuzz() {
-  local targets target
-  targets=$(nix/cg fuzz list) || return
-  for target in $targets; do
-    nix/cg fuzz run --sanitizer none "$target" -- -runs=0 || return
-  done
 }
 
 step_flake() {

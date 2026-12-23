@@ -329,6 +329,7 @@ impl<'a, S: AsContextMut> Decoder<'a, S> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::sample::Index;
     use proptest::{prop_assert_eq, proptest};
     use wasmtime::Store;
     use wasmtime::component::Component;
@@ -519,6 +520,16 @@ mod tests {
             let encoded = encode(Store::new(engine(), ()), &zoo.values(), &types);
             prop_assert_eq!(&encoded.expect("the zoo is encoded").value, &bytes);
             prop_assert_eq!(decoded(&bytes, &types), Ok(zoo.values()));
+        }
+
+        #[test]
+        fn any_bytes_are_refused_or_are_values(at: Index, bytes: Vec<u8>) {
+            let types = [at.get(&params()).1.clone()];
+            if let Ok(values) = decoded(&bytes, &types) {
+                let encoded = encode(Store::new(engine(), ()), &values, &types);
+                let bytes = encoded.expect("a value is encoded").value;
+                prop_assert_eq!(decoded(&bytes, &types), Ok(values));
+            }
         }
     }
 

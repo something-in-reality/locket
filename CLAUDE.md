@@ -227,7 +227,7 @@ core/{identity, schema, locket, net, kernel, database, unsafe, manifest, control
 system/{builder, nixos, nix-darwin, host}
 infrastructure/{cloudflare, github, google-cloud, hypervisor, provider}
 proxy
-tests/{whole, simulation, guests}  fuzz/  nix/
+tests/{whole, simulation, guests}  nix/
 ```
 
 `core` depends on no other folder, and no tool on another. `nix/tree.toml` lists what each crate may depend on, and the gate

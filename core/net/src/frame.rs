@@ -4,16 +4,10 @@
 use std::io;
 
 use bytes::{Bytes, BytesMut};
-use futures::stream::{self, BoxStream};
-use futures::{Stream, StreamExt as _};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
-use tokio_util::codec::{
-    Encoder as _, FramedRead, LengthDelimitedCodec, LengthDelimitedCodecError,
-};
-use tokio_util::io::StreamReader;
+use tokio_util::codec::{Encoder as _, LengthDelimitedCodec, LengthDelimitedCodecError};
 
-use crate::{Error, Pipe};
+use crate::Error;
 
 /// The maximum length of a frame, in bytes: QUIC's receive window on a connection.
 pub const FRAME: usize = 64 << 20;
@@ -23,35 +17,6 @@ pub(crate) fn codec() -> LengthDelimitedCodec {
     LengthDelimitedCodec::builder()
         .max_frame_length(FRAME)
         .new_codec()
-}
-
-/// Returns `values` as the bytes of a stream: the postcard encoding of each value, as one frame. A
-/// value too long for one is replaced by [`schema::Error::Reject`].
-pub fn framed<T: Serialize + 'static>(values: impl Stream<Item = T> + Send + 'static) -> Pipe {
-    let frames = values.map(|value| frame(&value).map_err(schema::Error::from));
-    frames.boxed()
-}
-
-/// Returns the values carried by the frames of `bytes`, the inverse of [`framed`], whatever the
-/// chunks the bytes arrive in. They end after the first error.
-pub fn unframed<T: DeserializeOwned + 'static>(
-    bytes: Pipe,
-) -> BoxStream<'static, schema::Result<T>> {
-    let bytes = bytes.map(|chunk| chunk.map_err(io::Error::other));
-    let frames = FramedRead::new(StreamReader::new(bytes), codec());
-    let values = stream::unfold(Some(frames), |frames| async move {
-        let mut frames = frames?;
-        let value = match frames.next().await? {
-            Ok(frame) => schema::decode(&frame).map_err(|error| Error::Decode(error).into()),
-            Err(error) => Err(match error.downcast::<schema::Error>() {
-                Ok(ended) => ended,
-                Err(error) => unframing(error).into(),
-            }),
-        };
-        let frames = value.is_ok().then_some(frames);
-        Some((value, frames))
-    });
-    values.boxed()
 }
 
 pub(crate) fn frame(value: &(impl Serialize + ?Sized)) -> Result<Bytes, Error> {

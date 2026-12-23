@@ -48,11 +48,6 @@ thiserror.workspace = true
 backon = { workspace = true, features = ["tokio-sleep"] }
 tracing.workspace = true
 
-# The fuzz target `codec`, which writes its component as text and reaches wasmtime through
-# `kernel::fuzz`, so wasmtime is pinned once. Only cargo-fuzz sets `cfg(fuzzing)`.
-[target.'cfg(fuzzing)'.dependencies]
-wasmtime = { workspace = true, features = ["wat"] }
-
 [dev-dependencies]
 # The canonical locket's values, which the unit tests edit.
 schema = { workspace = true, features = ["test-utils"] }

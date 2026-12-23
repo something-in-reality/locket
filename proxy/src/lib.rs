@@ -15,8 +15,6 @@ use wit_bindgen::StreamReader;
 mod acme;
 mod carry;
 mod certificates;
-#[cfg(fuzzing)]
-pub mod fuzz;
 mod hello;
 mod inbound;
 mod io;

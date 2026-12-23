@@ -59,7 +59,7 @@ pub(crate) const WINDOW: u32 = {
 
 /// The bytes of a connection's window that each stream a head declares keeps until the stream
 /// arrives: more than its slot in the connection's table and its pipe take.
-pub(crate) const SLOT: u32 = 256;
+const SLOT: u32 = 256;
 
 /// The longest a head takes to arrive once its first byte has. A sender that stalls within one
 /// delays the next head on its connection by this much at most.
@@ -678,7 +678,7 @@ impl Heads {
 
 /// Returns the bytes of a connection's window that a head of `length` bytes, declaring `streams`
 /// streams, keeps, or [`Error::Limit`] if they are more than [`WINDOW`].
-pub(crate) fn charge(length: usize, streams: u32) -> Result<u32> {
+fn charge(length: usize, streams: u32) -> Result<u32> {
     let charged = u64::try_from(length).map_or(u64::MAX, |length| {
         length.saturating_add(u64::from(streams) * u64::from(SLOT))
     });
@@ -787,38 +787,27 @@ type Frames = FramedRead<RecvStream, LengthDelimitedCodec>;
 
 struct Streams {
     /// `None` once the connection is closed.
-    slots: Mutex<Option<Slots<Frames>>>,
+    slots: Mutex<Option<Slots>>,
 }
 
-/// The streams `F` of a connection, keyed by their message's stream id and their index.
-#[derive(Debug)]
-pub(crate) struct Slots<F> {
+/// The streams of a connection, keyed by their message's stream id and their index.
+#[derive(Default)]
+struct Slots {
     /// Each stream that is expected, or that arrived before its message's head was read.
-    streams: BTreeMap<(u64, u32), Slot<F>>,
+    streams: BTreeMap<(u64, u32), Slot>,
     /// The opened messages whose head has not been read.
     unread: BTreeSet<u64>,
     /// The index of the next bidirectional stream each side opens, indexed by [`Side`].
     next: [u64; 2],
 }
 
-impl<F> Default for Slots<F> {
-    fn default() -> Slots<F> {
-        Slots {
-            streams: BTreeMap::new(),
-            unread: BTreeSet::new(),
-            next: [0; 2],
-        }
-    }
-}
-
-#[derive(Debug)]
-enum Slot<F> {
+enum Slot {
     /// With the stream's bytes of its connection's window.
-    Expected(oneshot::Sender<F>, Option<OwnedSemaphorePermit>),
-    Arrived(F),
+    Expected(oneshot::Sender<Frames>, Option<OwnedSemaphorePermit>),
+    Arrived(Frames),
 }
 
-impl<F> Slots<F> {
+impl Slots {
     /// Returns whether a stream of the message `id` may arrive before the message's head is read:
     /// the message is not yet opened, or its head is unread.
     fn unread(&self, id: StreamId) -> bool {
@@ -826,7 +815,7 @@ impl<F> Slots<F> {
         !opened || self.unread.contains(&u64::from(id))
     }
 
-    pub(crate) fn open(&mut self, id: StreamId) {
+    fn open(&mut self, id: StreamId) {
         let next = &mut self.next[id.initiator() as usize];
         *next = (*next).max(id.index() + 1);
         self.unread.insert(u64::from(id));
@@ -834,7 +823,7 @@ impl<F> Slots<F> {
 
     /// Sends `recv`, the stream `index` of the message `id`, to the receiver that expects it. If
     /// none does, keeps it if the message's head is unread, and drops it otherwise.
-    pub(crate) fn arrive(&mut self, id: u64, index: u32, recv: F) {
+    fn arrive(&mut self, id: u64, index: u32, recv: Frames) {
         match self.streams.remove(&(id, index)) {
             Some(Slot::Expected(sender, _declared)) => drop(sender.send(recv)),
             Some(Slot::Arrived(_)) => {}
@@ -852,12 +841,12 @@ impl<F> Slots<F> {
     /// Records that the head of the message `id` was read and declares `count` streams, and returns
     /// a receiver of each. Each that has not arrived keeps [`SLOT`] bytes of `declared` until it
     /// does. Every other kept stream of the message is dropped.
-    pub(crate) fn read(
+    fn read(
         &mut self,
         id: u64,
         count: u32,
         mut declared: Option<OwnedSemaphorePermit>,
-    ) -> Vec<oneshot::Receiver<F>> {
+    ) -> Vec<oneshot::Receiver<Frames>> {
         let receivers = (0..count).map(|index| {
             let (sender, receiver) = oneshot::channel();
             let slot = declared
@@ -880,21 +869,6 @@ impl<F> Slots<F> {
             self.streams.remove(&key);
         }
         receivers
-    }
-
-    #[cfg(fuzzing)]
-    pub(crate) fn declared(&self) -> usize {
-        let declared = self.streams.values().map(|slot| match slot {
-            Slot::Expected(_, Some(declared)) => declared.num_permits(),
-            Slot::Expected(_, None) | Slot::Arrived(_) => 0,
-        });
-        declared.sum()
-    }
-
-    #[cfg(fuzzing)]
-    pub(crate) fn keeps(&self, id: u64) -> bool {
-        let mut kept = self.streams.range((id, 0)..=(id, u32::MAX));
-        self.unread.contains(&id) || kept.any(|(_, slot)| matches!(slot, Slot::Arrived(_)))
     }
 }
 

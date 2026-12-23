@@ -25,8 +25,6 @@ mod database;
 mod engine;
 #[cfg(test)]
 mod fixture;
-#[cfg(fuzzing)]
-pub mod fuzz;
 mod inner;
 mod instance;
 mod link;

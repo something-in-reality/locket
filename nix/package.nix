@@ -48,7 +48,7 @@
         lib.listToAttrs (map (path: lib.nameValuePair (baseNameOf path) path) crates);
 
       # The workspace's Cargo sources, its WIT, each `component.toml`, its version, and the lock files
-      # the crates include; less the launcher and the fuzz targets, which are no members.
+      # the crates include; less the launcher, which is no member.
       src = lib.fileset.toSource {
         root = ../.;
         fileset =
@@ -60,12 +60,7 @@
                 file: file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml"
               ) ../.)
             ])
-            (
-              lib.fileset.unions [
-                ../bin/launcher
-                ../fuzz
-              ]
-            );
+            ../bin/launcher;
       };
 
       # The registry's crates as Cargo.lock names them.
