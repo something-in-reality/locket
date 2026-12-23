@@ -51,16 +51,13 @@
       # the crates include; less the launcher, which is no member.
       src = lib.fileset.toSource {
         root = ../.;
-        fileset =
-          lib.fileset.difference
-            (lib.fileset.unions [
-              (craneLib.fileset.commonCargoSources ../.)
-              ../version
-              (lib.fileset.fileFilter (
-                file: file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml"
-              ) ../.)
-            ])
-            ../bin/launcher;
+        fileset = lib.fileset.difference (lib.fileset.unions [
+          (craneLib.fileset.commonCargoSources ../.)
+          ../version
+          (lib.fileset.fileFilter (
+            file: file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml"
+          ) ../.)
+        ]) ../bin/launcher;
       };
 
       # The registry's crates as Cargo.lock names them.

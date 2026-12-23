@@ -59,7 +59,7 @@ pub(crate) const WINDOW: u32 = {
 
 /// The bytes of a connection's window that each stream a head declares keeps until the stream
 /// arrives: more than its slot in the connection's table and its pipe take.
-const SLOT: u32 = 256;
+pub(crate) const SLOT: u32 = 256;
 
 /// The longest a head takes to arrive once its first byte has. A sender that stalls within one
 /// delays the next head on its connection by this much at most.

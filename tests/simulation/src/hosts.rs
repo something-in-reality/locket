@@ -74,10 +74,7 @@ impl Endpoints for net::Network {
 /// What the kernel of a host has been seen to do with its declarations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied {
-    Declaration {
-        serial: u64,
-        database: Name,
-    },
+    Declaration { serial: u64, database: Name },
     Lost,
 }
 

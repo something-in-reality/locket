@@ -53,7 +53,10 @@ pub struct Failed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// The rate is limited for `after`, the time a client is told to wait.
-    Limited { after: Duration, forbidden: bool },
+    Limited {
+        after: Duration,
+        forbidden: bool,
+    },
     Unavailable,
 }
 
