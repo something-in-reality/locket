@@ -5398,9 +5398,7 @@ version = "4.0.1"
 dependencies = [
  "bytes",
  "futures",
- "identity",
  "kernel",
- "net",
  "pty-process",
  "rustix",
  "schema",

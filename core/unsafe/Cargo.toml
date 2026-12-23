@@ -29,9 +29,3 @@ tokio-util = { workspace = true, features = ["io", "rt"] }
 pty-process.workspace = true
 rustix.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-# The kernel of a host, in the example that registers it.
-identity.workspace = true
-net.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }

@@ -6,7 +6,6 @@ use schema::programs::Command;
 /// terminated ends the script with 128 and the signal's number, as a shell reports it.
 const PROGRAM: &str = r#""$SHELL" -c "$1"; exit $?"#;
 
-/// Runs the user's own shell as the shell of a login.
 const SHELL: &str = r#"exec "$SHELL" -l"#;
 
 /// Runs `systemd-run` with the arguments of the script for a program on the terminal of the script.
@@ -16,11 +15,11 @@ const ON_TERMINAL: &str = r#"exec systemd-run "-pTTYPath=$(tty)" "$@""#;
 /// The operating system of a host, whose own login [`Unsafe`](crate::Unsafe) runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum System {
-    /// NixOS. The program is a transient service whose PAM service is `login`, so `pam_systemd`
-    /// opens a session of the user's as it does for a login at the machine: what leaves the terminal
-    /// lives on in the session's scope, and nothing of it belongs to `locketd`'s own service.
+    /// The program is a transient service whose PAM service is `login`, so `pam_systemd` opens a
+    /// session of the user's as it does for a login at the machine: what leaves the terminal lives
+    /// on in the session's scope, and nothing of it belongs to `locketd`'s own service.
     Nixos,
-    /// macOS. `login` opens a shell, and `su` runs a program. Both take the user's session from
+    /// `login` opens a shell, and `su` runs a program. Both take the user's session from
     /// `pam_launchd`. `login` always exits with 0, so it does not run a program.
     Darwin,
 }
@@ -37,8 +36,7 @@ impl System {
     }
 
     /// Returns the command that logs in `user` and runs `program` in their shell, or the shell
-    /// itself where `program` is empty. It runs on a terminal of the kind `terminal`, or on none,
-    /// and where systemd runs it, in the unit `unit`.
+    /// itself where `program` is empty. It runs on a terminal of the kind `terminal`, or on none.
     pub(crate) fn login(
         self,
         unit: &str,
@@ -53,7 +51,6 @@ impl System {
     }
 }
 
-/// Returns the login of NixOS ([`System::Nixos`]).
 fn nixos(unit: &str, user: &str, program: &str, terminal: Option<&str>) -> Command {
     let mut words = vec![
         "--quiet".to_owned(),
@@ -93,7 +90,6 @@ fn nixos(unit: &str, user: &str, program: &str, terminal: Option<&str>) -> Comma
     }
 }
 
-/// Returns the login of macOS ([`System::Darwin`]).
 fn darwin(user: &str, program: &str, terminal: Option<&str>) -> Command {
     if program.is_empty() {
         // `-f` asks for no password, `-p` keeps `TERM`, and `-q` prints no message of the day.
@@ -107,8 +103,6 @@ fn darwin(user: &str, program: &str, terminal: Option<&str>) -> Command {
     command("/usr/bin/su", words, terminal)
 }
 
-/// Returns the command that runs `program` with `arguments`, with `TERM` as `terminal` where it has
-/// one.
 fn command(
     program: &str,
     arguments: impl IntoIterator<Item = String>,
