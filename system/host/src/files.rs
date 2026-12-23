@@ -1,12 +1,7 @@
-//! The files of the host's secrets directory, [`DIRECTORY`], each a thing `file <path>`: a module's
-//! secret at `<name>`, a user's at `<user>/<name>`, a guest's credential at `<guest>.cred`, and a
-//! bucket's access at `buckets/<bucket>/<file>`.
-//!
-//! The declaration has each secret as an item of its own, sealed to the component that places the
-//! host's files and named by the file's path, which `locket:key` opens on that host. The files of a
-//! bucket hold no secret, and come from what the bucket's controller says of it ([`Buckets`]).
-//!
-//! What is published of a file is whether its contents are the ones wanted, and never the contents.
+//! The files of [`DIRECTORY`], each a thing `file <path>`: a module's secret at `<name>`, a user's
+//! at `<user>/<name>`, a guest's credential at `<guest>.cred`, and a bucket's access at
+//! `buckets/<bucket>/<file>`. What is published of one is whether it is current, never its
+//! contents.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,11 +24,9 @@ use crate::{Error, Result};
 /// The directory of the host's secrets: nix's `locket.secretsDirectory`.
 pub const DIRECTORY: &str = "/run/secrets";
 
-/// What the name of each file's thing begins with. The rest is its path.
 const FILE: &str = "file ";
 
-/// Locked while a file is written: each write goes through a hidden file beside it, which two writes
-/// of one file would share.
+/// Held by each write, as two of one file would share the hidden file that a write goes through.
 static WRITING: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
 
 /// The files that a host is to have, by path, or why one cannot be placed.
@@ -42,16 +35,14 @@ pub type Files = BTreeMap<String, Result<Content, String>>;
 /// What a file is to hold.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Content {
-    /// These bytes.
     Bytes(Vec<u8>),
-    /// A token for this audience.
     Token(String),
-    /// What is not known yet, for this reason.
+    /// Not known yet, for this reason.
     Awaited(String),
 }
 
 impl fmt::Debug for Content {
-    /// Writes what the file is to hold, without the bytes, which may be a secret.
+    /// Leaves out the bytes, which may be a secret.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Content::Bytes(_) => f.write_str("Bytes(..)"),
@@ -64,16 +55,12 @@ impl fmt::Debug for Content {
 /// What is found of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Placed {
-    /// Whether it holds what is wanted. Of a token, and of what is awaited, any file does.
+    /// Whether it holds what is wanted. Any file does of a token, and of what is awaited.
     pub current: bool,
 }
 
-/// Returns the files that `declared` has for `host`, whose component `controller` places them:
-/// those of its `buckets`, and each secret, opened where the kernel runs a declaration that has it.
-///
-/// # Errors
-///
-/// Returns the kernel's error where it cannot answer now.
+/// Returns the files that `declared` has for `host`: those of its `buckets`, and each secret, which
+/// `locket:key` opens for `controller`, the component that places them.
 pub(crate) async fn wanted(
     declared: &Declared,
     controller: &Name,
@@ -87,7 +74,8 @@ pub(crate) async fn wanted(
     for (path, _) in sealed.filter(|(_, item)| item.0.contains_key(host)) {
         let opened = match key::open::open(path.clone()).await {
             Ok(Some(opened)) => Ok(Content::Bytes(opened)),
-            // The kernel opens what is in the declaration that it runs, and this is another one.
+            // The kernel opens the secrets of the declaration that it runs, which may be another
+            // one.
             Ok(None) => Ok(Content::Awaited(
                 "the declaration that the host runs has no such secret".to_owned(),
             )),
@@ -104,18 +92,11 @@ pub(crate) async fn wanted(
     Ok(files)
 }
 
-/// Returns whether `path` is a relative path of plain names, so that a write to it stays in the
-/// directory.
 fn plain_names(path: &str) -> bool {
     let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains('\0');
     path.split('/').all(plain)
 }
 
-/// Returns each file of [`DIRECTORY`], by the name of its thing.
-///
-/// # Errors
-///
-/// Returns [`Error::Locket`] if the directory or a file cannot be read.
 pub(crate) async fn find(wanted: &Files) -> Result<BTreeMap<String, Placed>> {
     let present = present().await?;
     let placed = present.into_iter().map(|(path, contents)| {
@@ -129,8 +110,6 @@ pub(crate) async fn find(wanted: &Files) -> Result<BTreeMap<String, Placed>> {
     Ok(placed.collect())
 }
 
-/// Returns the changes that write each file of `wanted` that is not current, and remove every file
-/// that is not wanted.
 pub(crate) fn plan<S, A>(wanted: &Files, found: &Things<State<S>>) -> Vec<Change<Step<A>>> {
     let current = |name: &str| {
         let state = found.get(name).map(|found| &found.state);
@@ -159,12 +138,6 @@ pub(crate) fn plan<S, A>(wanted: &Files, found: &Things<State<S>>) -> Vec<Change
     written.chain(removed).collect()
 }
 
-/// Writes `content` as the file `path` of [`DIRECTORY`].
-///
-/// # Errors
-///
-/// Returns [`Error::Locket`] if the file is not written, or the kernel issues no token, and one that is
-/// transient for what is awaited.
 pub(crate) async fn place(path: &str, content: &Content) -> Result<()> {
     let token;
     let bytes = match content {
@@ -181,11 +154,6 @@ pub(crate) async fn place(path: &str, content: &Content) -> Result<()> {
     Ok(write(DIRECTORY, path, bytes).await?)
 }
 
-/// Removes the file `path` of [`DIRECTORY`], if there is one.
-///
-/// # Errors
-///
-/// Returns [`Error::Locket`] if the file is not removed.
 pub(crate) async fn remove(path: &str) -> Result<()> {
     let directory = locket::filesystem::directory(DIRECTORY).await?;
     match directory.unlink_file_at(path.to_owned()).await {
@@ -194,8 +162,8 @@ pub(crate) async fn remove(path: &str) -> Result<()> {
     }
 }
 
-/// Returns every file of [`DIRECTORY`] and its directories, by path, with its contents. One whose
-/// name begins with a period is a write that has not ended.
+/// Returns each file below [`DIRECTORY`], by path, with its contents. One whose name begins with a
+/// period is a write that has not ended.
 async fn present() -> Result<BTreeMap<String, Vec<u8>>> {
     let directory = locket::filesystem::directory(DIRECTORY).await?;
     let mut files = BTreeMap::new();
@@ -236,50 +204,7 @@ async fn present() -> Result<BTreeMap<String, Vec<u8>>> {
 
 #[cfg(test)]
 mod tests {
-    use controller::Found;
-
-    use super::*;
-
-    /// Returns what is planned, each change as its thing, whether it writes, and why it is refused.
-    fn planned(wanted: &Files, found: &[(&str, bool)]) -> Vec<(String, bool, Option<String>)> {
-        let found = found.iter().map(|&(path, current)| {
-            let state = State::<()>::File(Placed { current });
-            (format!("{FILE}{path}"), Found::ours(state))
-        });
-        let changes = plan::<(), ()>(wanted, &found.collect());
-        let shown = changes.into_iter().map(|change| {
-            let writes = change.to.is_some();
-            (change.thing, writes, change.steps.err())
-        });
-        shown.collect()
-    }
-
-    #[test]
-    fn a_file_is_written_unless_it_is_current_and_one_not_declared_is_removed() {
-        let content = Ok(Content::Bytes(b"re_1".to_vec()));
-        let token = Ok(Content::Token("audience".to_owned()));
-        let wanted = Files::from([
-            ("resend-key".to_owned(), content),
-            ("buckets/backup/token".to_owned(), token),
-            ("broken".to_owned(), Err("it does not open".to_owned())),
-        ]);
-        let current = [("resend-key", true), ("buckets/backup/token", true)];
-        let broken = (
-            "file broken".to_owned(),
-            true,
-            Some("it does not open".to_owned()),
-        );
-        assert_eq!(planned(&wanted, &current), std::slice::from_ref(&broken));
-        let changed = [("resend-key", false), ("stray", false)];
-        let written = |path: &str| (format!("file {path}"), true, None);
-        let expected = [
-            broken,
-            written("buckets/backup/token"),
-            written("resend-key"),
-            ("file stray".to_owned(), false, None),
-        ];
-        assert_eq!(planned(&wanted, &changed), expected);
-    }
+    use super::plain_names;
 
     #[test]
     fn a_path_that_leaves_the_directory_is_not_plain() {

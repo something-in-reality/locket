@@ -1,5 +1,3 @@
-//! [`fetch`]: putting a build in a host's store, from the builder's. [`realise`]: building it.
-
 use std::pin::pin;
 use std::time::Duration;
 
@@ -37,41 +35,29 @@ mod bindings {
     });
 }
 
-/// The wit-bindgen bindings for calling `locket:builder/store` from a component that imports it.
+/// The bindings of `locket:builder/store`, for a component that imports it.
 pub use bindings::locket::builder;
 
-/// The number of bytes requested by each read of what nix asks.
 const READ: usize = 64 * 1024;
 
 /// A build that a host needs in its store, and where it comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Need {
-    /// The build.
     pub system: System,
-    /// The builder's thing that is the build, or its derivation where the host builds it itself.
+    /// The builder's thing that is the build, or its derivation where the host builds it itself
+    /// (`own`).
     pub thing: String,
-    /// Whether the host builds it itself.
     pub own: bool,
-    /// The builder.
     pub builder: Builder,
-    /// The serial of the declaration that names the build.
     pub serial: u64,
 }
 
-/// The time between two attempts to copy from the builder what it has not published that it keeps.
+/// How often the builder is asked for a build that it is not known to keep, as the database, which
+/// says so, may be away.
 const ASK: Duration = Duration::from_secs(60);
 
-/// Puts the path that `need` names in the host's store, unless it is there. It copies the path with
-/// its closure once the builder has published that it keeps it, and as the database may be away, it
-/// also asks the builder's store every `ASK`. A host that builds the path itself copies the
-/// derivation that way instead.
-///
-/// # Errors
-///
-/// Returns [`Error::Unbuilt`] if the builder refused to build the path, the errors of [`realise`],
-/// and [`Error::Locket`] if the database refuses the call or cannot answer now. Returns
-/// [`Error::Fetch`], which is transient, if a copy fails or is cut short. What was added until then
-/// stays, so the next copy continues from it.
+/// Puts the path that `need` names in the host's store, unless it is there. What a copy that is cut
+/// short has added stays, and the next goes on from it.
 pub async fn fetch(need: &Need) -> Result<()> {
     let System { path, derivation } = &need.system;
     if missing(std::slice::from_ref(path)).await?.is_empty() {
@@ -87,7 +73,6 @@ pub async fn fetch(need: &Need) -> Result<()> {
     Ok(())
 }
 
-/// Copies `path` once the builder keeps it as the thing that `need` names ([`fetch`]).
 async fn copy_once_kept(need: &Need, path: &StorePath) -> Result<()> {
     let key = &need.builder.key;
     let mut kept = pin!(kept(need, path));
@@ -101,13 +86,7 @@ async fn copy_once_kept(need: &Need, path: &StorePath) -> Result<()> {
     }
 }
 
-/// Realises every output of the derivation of `system`, one of which is its path. nix builds what
-/// the store lacks, and fetches the dependencies from its own substituters.
-///
-/// # Errors
-///
-/// Returns [`Error::Uncopied`] if the derivation is not in the store, [`Error::Exited`] with nix's
-/// last lines if the build fails, and [`Error::Unnamed`] if no output is the path.
+/// Builds the path of `system` from its derivation, which must be in the store.
 pub async fn realise(system: &System) -> Result<()> {
     let System { path, derivation } = system;
     if !missing(std::slice::from_ref(derivation)).await?.is_empty() {
@@ -122,12 +101,6 @@ pub async fn realise(system: &System) -> Result<()> {
     Ok(())
 }
 
-/// Waits until the builder keeps `path` as the thing that `need` names.
-///
-/// # Errors
-///
-/// Returns [`Error::Unbuilt`] if it refused to for the declaration that `need` is of, or a newer
-/// one, and the errors of the database.
 async fn kept(need: &Need, path: &StorePath) -> Result<()> {
     let key = build(&need.builder.host, &need.thing);
     let mut things = Topic::<Thing>::new().follow_key(&key).await?;
@@ -146,7 +119,6 @@ async fn kept(need: &Need, path: &StorePath) -> Result<()> {
     }
 }
 
-/// Returns the key of the thing `name` of the builder on `host`.
 fn build(host: &Name, name: &str) -> Key {
     Key {
         host: host.clone(),
@@ -158,8 +130,6 @@ fn build(host: &Name, name: &str) -> Key {
     }
 }
 
-/// Copies `path`, with its closure, from the builder's store. `key` signs each path whose contents
-/// do not determine it.
 async fn copy(path: &StorePath, key: &PublicKey) -> Result<()> {
     let fetching = |error: Error| Error::Fetch(Box::new(error));
     let (asks, asked) = wit_stream::new::<u8>();
@@ -178,7 +148,6 @@ async fn copy(path: &StorePath, key: &PublicKey) -> Result<()> {
     Err(fetching(ended.err().unwrap_or(error)))
 }
 
-/// Writes what `from` yields to `to`, until either ends.
 async fn forward(mut from: StreamReader<u8>, mut to: StreamWriter<u8>) {
     loop {
         let (result, chunk) = from.read(Vec::with_capacity(READ)).await;

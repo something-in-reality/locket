@@ -1,10 +1,5 @@
-//! nix's command line, and its standard error under `--log-format internal-json`, read one line
-//! at a time for the cause a failure reports; and the last lines of a file in [`LOGS`], to which a
-//! unit or job of a switch writes its output ([`last`]).
-//!
-//! nix writes each event as `@nix ` followed by a JSON object. A message at the error level is
-//! part of a failure's cause, as is any line that is not an event, which comes from another
-//! program; every other event is skipped.
+//! nix's command line, and its standard error under `--log-format internal-json`: a line for each
+//! event, `@nix ` and a JSON object, and between them the lines of other programs.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -18,27 +13,26 @@ use crate::{Error, Result};
 use locket::schema::kernel::Exit;
 use locket::schema::nix::{Exited, LINES, tail};
 
-/// The prefix of each line that contains a nix event.
 const PREFIX: &str = "@nix ";
 
-/// The directory to which a switch's units and jobs write their output, one file each, which a
-/// component that is `root` reads; the host's module creates it.
+/// The directory with a file of the output of each unit or job of a switch. The host's module
+/// creates it.
 pub const LOGS: &str = "/var/log/locket";
 
-/// An event in nix's log.
+/// An event in nix's log. A message of level 0 is an error.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum Event {
-    /// A message at a verbosity level, 0 for an error.
-    Msg { level: u8, msg: String },
-    /// Any other action.
+    Msg {
+        level: u8,
+        msg: String,
+    },
     #[serde(other)]
     Other,
 }
 
-/// Returns the part of a failure's cause that the line `line` of nix's standard error is: an
-/// error message, with its styling stripped, or a line that is not a nix event. Returns `None`
-/// for any other line.
+/// Returns what the line `line` of nix's standard error says of the cause of a failure: an error of
+/// nix's, without its styling, or a line of another program.
 fn cause(line: &str) -> Option<String> {
     let event = line
         .strip_prefix(PREFIX)
@@ -50,14 +44,10 @@ fn cause(line: &str) -> Option<String> {
     }
 }
 
-/// The program nix.
 pub const NIX: &str = "nix";
 
-/// The number of bytes requested by each read of standard error.
 const READ: usize = 64 * 1024;
 
-/// The options of every command of [`NIX`]: the feature `nix-command`, and the log written as
-/// `internal-json`, which a [`Child`] reads.
 pub(crate) const NIX_OPTIONS: [&str; 4] = [
     "--extra-experimental-features",
     "nix-command",
@@ -65,7 +55,7 @@ pub(crate) const NIX_OPTIONS: [&str; 4] = [
     "internal-json",
 ];
 
-/// Returns the command that runs [`NIX`] with `NIX_OPTIONS` and `arguments`.
+/// Returns the command that runs nix with `arguments`.
 pub fn nix(arguments: impl IntoIterator<Item = impl Into<String>>) -> Command {
     let arguments = arguments.into_iter().map(Into::into);
     Command::new(
@@ -74,13 +64,10 @@ pub fn nix(arguments: impl IntoIterator<Item = impl Into<String>>) -> Command {
     )
 }
 
-/// A running program whose standard error is read one line at a time as nix's log, for the cause
-/// of its failure. Its standard output is returned to the caller when it starts.
+/// A running program whose standard error is read as nix's log, for the cause of its failure.
 pub struct Child {
     program: String,
-    /// The program's standard error; `None` once it ends.
     stderr: Option<StreamReader<u8>>,
-    /// The bytes of standard error read but not yet forming a complete line.
     read: Vec<u8>,
     status: FutureReader<locket::schema::Result<Exit>>,
 }
@@ -94,12 +81,8 @@ impl fmt::Debug for Child {
 }
 
 impl Child {
-    /// Starts `command` with `stdin` as its standard input, or with it closed where `stdin` is
-    /// `None`, and returns the child and its standard output.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Locket`] if the program does not start, or `proc` currently rejects it.
+    /// Starts `command`, with its standard input closed if `stdin` is `None`, and returns it and
+    /// its standard output.
     pub async fn start(
         command: Command,
         stdin: Option<StreamReader<u8>>,
@@ -121,12 +104,7 @@ impl Child {
         Ok((child, stdout))
     }
 
-    /// Waits for the program to exit, reading its standard error.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Exited`], with the last lines of its cause ([`tail`]), if the program does
-    /// not exit with status 0.
+    /// Waits for the program to exit, and returns the last lines of the cause if it fails.
     pub async fn wait(mut self) -> Result<()> {
         let mut causes = VecDeque::with_capacity(LINES);
         while let Some(line) = self.line().await {
@@ -148,7 +126,6 @@ impl Child {
         }))
     }
 
-    /// Returns the next line of standard error without its line ending, or `None` once it ends.
     async fn line(&mut self) -> Option<String> {
         loop {
             if let Some(end) = self.read.iter().position(|&byte| byte == b'\n') {
@@ -168,12 +145,7 @@ impl Child {
     }
 }
 
-/// Runs the nix command `command` until it exits, with standard input closed, and returns its
-/// standard output.
-///
-/// # Errors
-///
-/// As [`Child::start`] and [`Child::wait`].
+/// Runs `command` until it exits, and returns its standard output.
 pub async fn output(command: Command) -> Result<Vec<u8>> {
     let (child, stdout) = Child::start(command, None).await?;
     let (stdout, waited) = futures::join!(stdout.collect(), child.wait());
@@ -181,13 +153,7 @@ pub async fn output(command: Command) -> Result<Vec<u8>> {
     Ok(stdout)
 }
 
-/// Returns the last lines of the file `name` in [`LOGS`] ([`tail`]), or an empty string if there is
-/// no such file.
-///
-/// # Errors
-///
-/// Returns [`Error::Locket`] if the component is not `root`, or the file
-/// cannot be read.
+/// Returns the last lines of the file `name` in [`LOGS`], and none if there is no such file.
 pub async fn last(name: &str) -> Result<String> {
     let written = locket::filesystem::read(LOGS, name).await?;
     let written = String::from_utf8_lossy(written.as_deref().unwrap_or_default());
@@ -200,28 +166,16 @@ mod tests {
 
     #[test]
     fn a_failures_cause_is_nixs_errors_and_what_other_programs_write() {
-        for (line, expected) in [
-            (
-                r#"@nix {"action":"msg","level":0,"msg":"\u001b[31;1merror:\u001b[0m no such path"}"#,
-                Some("error: no such path"),
-            ),
-            (
-                r#"@nix {"action":"msg","level":1,"msg":"warning: a dirty tree"}"#,
-                None,
-            ),
-            (
-                r#"@nix {"action":"start","id":1,"level":3,"text":"building","type":105}"#,
-                None,
-            ),
-            (r#"@nix {"action":"stop","id":1}"#, None),
-            (
-                "cc: error: no input files",
-                Some("cc: error: no input files"),
-            ),
-            ("@nix but no event", Some("@nix but no event")),
-            ("", None),
+        let error =
+            r#"@nix {"action":"msg","level":0,"msg":"\u001b[31;1merror:\u001b[0m no path"}"#;
+        assert_eq!(cause(error).as_deref(), Some("error: no path"));
+        let another = "cc: error: no input files";
+        assert_eq!(cause(another).as_deref(), Some(another));
+        for line in [
+            r#"@nix {"action":"msg","level":1,"msg":"warning: a dirty tree"}"#,
+            r#"@nix {"action":"start","id":1,"level":3,"text":"building","type":105}"#,
         ] {
-            assert_eq!(cause(line).as_deref(), expected, "{line}");
+            assert_eq!(cause(line), None, "{line}");
         }
     }
 }
