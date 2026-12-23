@@ -1,5 +1,3 @@
-//! The loop that every controller runs: [`run`].
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::pin::pin;
@@ -23,62 +21,32 @@ use crate::{Change, Controller, Permit, like, plan};
 /// The time between two looks for what drifted.
 pub const LOOK: Duration = Duration::from_secs(15 * 60);
 
-/// The wait after the first pass that fails, or that leaves something unread or unsent, doubled with each
-/// further one up to [`LONGEST`].
+/// The first wait after a failure, doubled with each further one up to [`LONGEST`].
 const SHORTEST: Duration = Duration::from_secs(1);
 
-/// The longest wait after a failure.
 const LONGEST: Duration = Duration::from_secs(5 * 60);
 
-/// The invariant of following the declarations: their stream never ends.
 const ENDLESS: &str = "the declarations never end";
 
-/// Why a change that was made is made again.
 const UNCHANGED: &str = "it was made, and is found as it was before";
 
-/// Why nothing [outside](Controller::OUTSIDE) a host changes from a declaration that is
-/// [undeployed](Declaration::undeployed).
+/// Why nothing [outside](Controller::OUTSIDE) a host changes before a deploy.
 pub(crate) const UNDEPLOYED: &str = "it waits for the first `locket deploy`, which shows it";
 
-/// What a [`look`] does not know where the database does not answer.
 pub(crate) const SILENT: &str =
     "the database does not answer, and only it says what was made before";
 
 /// Makes what the newest declaration says exists, with `controller`, for as long as the component
 /// runs: the whole of its `wasi:cli/run`. A newer declaration ends what an older one began.
-///
-/// # Errors
-///
-/// Returns the error of a setting that the kernel sets, or of the kernel where it does not answer
-/// which declaration is the newest.
-///
-/// # Panics
-///
-/// Never panics: the declarations never end.
 pub async fn run<M: Controller>(controller: M) -> locket::Result<Infallible> {
     follow(&controller, &Locket, declarations(), setting(HOST)?).await
 }
 
-/// Returns what `controller` would do with the declaration whose encoding is `body`: the whole of a
-/// component's `locket:controller/look`. Nothing is made or published.
-///
-/// The answer is the encoding of the event of each thing, at the stage that [`run`] would first give it:
-/// [`Stage::Settled`] where nothing changes, [`Stage::Making`] with the change, or [`Stage::Refused`]. It
-/// is found and planned as [`run`] does, so also in each place that a declaration had and this one does
-/// not. The controller's own event is part of the answer where the answer is not all of it, and
-/// says why: [`Stage::Failing`] where something is not known yet, and [`Stage::Refused`] where a
+/// Returns what `controller`, one of its own, would do with the declaration whose encoding is
+/// `body`: the whole of a component's `locket:controller/look`. The answer is the event of each
+/// thing at the stage that [`run`] would first give it. Where that is not all, the controller's own
+/// event is part of it and says why: failing where something is not known yet, and refused where a
 /// place refuses to be read.
-///
-/// `controller` is one of its own, so that the one that [runs](run) keeps what it has read.
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] for a body that does not decode, and the error of the setting or of the
-/// declarations that the kernel does not answer.
-///
-/// # Panics
-///
-/// Never panics: the declarations never end.
 pub async fn look<M: Controller>(controller: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
     let declaration: Declaration = locket::schema::decode(&body)
         .map_err(|error| Error::Reject(format!("the declaration does not decode: {error}")))?;
@@ -93,7 +61,6 @@ pub async fn look<M: Controller>(controller: M, body: Vec<u8>) -> Result<Vec<Vec
     Ok(things.iter().map(locket::schema::encode).collect())
 }
 
-/// Runs `controller` on `host` in `world`, for each of `declarations` ([`run`]).
 pub(crate) async fn follow<M: Controller, W: World, E>(
     controller: &M,
     world: &W,
@@ -114,7 +81,6 @@ pub(crate) async fn follow<M: Controller, W: World, E>(
     }
 }
 
-/// A controller as it follows the declarations.
 pub(crate) struct Following<'a, M, W> {
     controller: &'a M,
     journal: Journal<'a, W>,
@@ -122,17 +88,15 @@ pub(crate) struct Following<'a, M, W> {
     unread: BTreeMap<String, String>,
 }
 
-/// What a pass serves: the declaration of a serial, and what caused it. A look for what drifted has
-/// no cause.
+/// What a pass serves. A look for what drifted has no cause.
 struct Pass {
     serial: u64,
-    /// Whether each change is refused, as nobody was shown it ([`UNDEPLOYED`]).
+    /// Whether each change is refused, as nobody was shown it.
     refuses: bool,
     cause: Option<Cause>,
 }
 
 impl Pass {
-    /// Returns the pass of `M` that nothing but `declared` caused.
     fn of<M: Controller>(declared: &Declared) -> Pass {
         Pass {
             serial: declared.envelope.serial,
@@ -142,13 +106,9 @@ impl Pass {
     }
 }
 
-/// What is to be done about a thing.
 struct Planned<S> {
-    /// The thing's name.
     name: String,
-    /// Its event: [`Stage::Settled`], [`Stage::Making`] or [`Stage::Refused`].
     thing: Thing,
-    /// The steps of the change that it is to be made.
     steps: Vec<S>,
 }
 
@@ -166,7 +126,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    /// Returns what the first pass for `declared` would do ([`look`]), and makes and records nothing.
+    /// Returns what the first pass for `declared` would do, and makes and records nothing.
     pub(crate) async fn look(&mut self, declared: &Declared) -> Vec<Thing> {
         let read = self.journal.sync(false).await;
         let read = read.is_ok() && !self.journal.is_away();
@@ -202,9 +162,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         things
     }
 
-    /// Makes what `declared` wants, and looks again every [`LOOK`] and at each change of what it read, and
-    /// sooner where a place could not be read or the database has not taken every event: neither keeps a
-    /// host from repairing itself.
+    /// Makes what `declared` wants, and looks again every [`LOOK`] and at each change of what it
+    /// read, and sooner where a place could not be read or the database has not taken every event.
     async fn make(&mut self, declared: &Declared) -> Infallible {
         let mut pass = Pass::of::<M>(declared);
         let serial = pass.serial;
@@ -212,7 +171,6 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         pass.cause = Some(Cause::Own(self.journal.controller().clone()));
         let mut short = SHORTEST;
         loop {
-            // The places left to make, or `None` for all of them.
             let mut left = None;
             let mut wait = SHORTEST;
             while let Err(failed) = self.pass(declared, &pass, &mut left).await {
@@ -246,7 +204,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     }
 
     /// Waits `time`, until the database is another one, or until what the controller read has
-    /// changed: returns the place of the event that says so.
+    /// changed, and returns the place of the event that says that.
     async fn wait(&self, time: Duration) -> Option<Position> {
         let slept = pin!(self.journal.world().sleep(time));
         let replaced = pin!(self.journal.replaced());
@@ -256,8 +214,6 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    /// Returns the first refusal for the declaration of `serial`, if there is one: of a place to be
-    /// read, or of a change.
     fn refusal(&self, serial: u64) -> Option<String> {
         let unread = self.unread.iter().next();
         let unread = unread.map(|(place, why)| format!("{place}: {why}"));
@@ -272,14 +228,11 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         })
     }
 
-    /// Records the controller's [own](Following::own) event.
     fn say(&mut self, serial: u64, stage: impl FnOnce(thing::Change) -> Stage) {
         let own = self.own(serial, stage);
         self.journal.record(own, None);
     }
 
-    /// Returns the event of the controller itself, at the stage that `stage` returns for the
-    /// declaration of `serial`.
     fn own(&self, serial: u64, stage: impl FnOnce(thing::Change) -> Stage) -> Thing {
         let change = thing::Change {
             from: None,
@@ -296,18 +249,14 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    /// Returns each place that is `wanted`, and each that has a thing with an event.
     fn places(&self, wanted: &BTreeMap<String, M::Wanted>) -> BTreeSet<String> {
         let known = self.journal.things().map(|(at, _)| at.place.clone());
         wanted.keys().cloned().chain(known).collect()
     }
 
-    /// Makes what `declared` wants in each place that is `left`, and leaves there those that failed.
-    /// A place that refuses to be read is left as it is until the next look, which comes soon.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first failure that may pass.
+    /// Makes what `declared` wants in each place that is `left`, all where that is `None`, and
+    /// leaves those that failed for now. A place that refuses to be read is left until the next
+    /// look, which comes soon.
     async fn pass(
         &mut self,
         declared: &Declared,
@@ -347,8 +296,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         Err(failure)
     }
 
-    /// Deletes what the locket made in `place`, which the declaration no longer has, and forgets it.
-    /// A place that refuses to be read is forgotten as it is.
+    /// Deletes what the locket made in `place`, which the declaration no longer has, and forgets
+    /// it. One that refuses to be read is forgotten as it is.
     async fn undeclared(&mut self, place: &str, pass: &Pass) -> Result<()> {
         let refused = match self.place(place, None, pass).await {
             Err(Error::Reject(why)) => {
@@ -369,9 +318,9 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         self.journal.sync(M::WAITS).await
     }
 
-    /// Returns what is to be done about each thing in `place`: first each that is as `wanted`, then each
-    /// change, in the order to make them. `wanted` is `None` for a place that the declaration no longer
-    /// has, of which nothing is returned that is not the locket's.
+    /// Returns what is to be done about each thing in `place`, the changes last and in order.
+    /// `wanted` is `None` for a place that the declaration no longer has, where only what is the
+    /// locket's counts.
     async fn planned(
         &self,
         place: &str,
@@ -422,17 +371,13 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         planned.collect()
     }
 
-    /// Makes `wanted` in `place`, until a plan has nothing left to make but what is refused. Records each
-    /// thing that is [planned](Following::planned), and the removal of each that is not there any more.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first failure, once every other thing is made: [`Error::Retry`], or the refusal to
-    /// read the place.
+    /// Makes `wanted` in `place`, until a plan has nothing left to make but what is refused, and
+    /// returns the first failure once every other thing is made.
     async fn place(&mut self, place: &str, wanted: Option<&M::Wanted>, pass: &Pass) -> Result<()> {
         let cause = pass.cause.as_ref();
         let mut made: Vec<(String, thing::Change)> = Vec::new();
-        // Each thing whose change was refused here, after steps that may have changed what is found.
+        // Each thing whose change was refused here, after steps that may have changed what is
+        // found.
         let mut refused = BTreeSet::new();
         loop {
             let planned = self.planned(place, wanted, pass).await?;
@@ -503,7 +448,6 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    /// Makes `steps` in order, up to the first that fails.
     async fn steps(&self, place: &str, steps: &[M::Step]) -> Result<()> {
         for step in steps {
             self.controller.make(place, step, &Permit(())).await?;
@@ -512,7 +456,6 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     }
 }
 
-/// Returns `change` as its event writes it, of a thing whose state is `state`.
 fn written<S>(change: &Change<S>, state: Option<&Value>) -> thing::Change {
     let from = state.map(|state| match &change.to {
         Some(to) => like(state, to),
@@ -525,7 +468,6 @@ fn written<S>(change: &Change<S>, state: Option<&Value>) -> thing::Change {
     }
 }
 
-/// Returns `state` as JSON.
 fn state(state: &impl Serialize) -> Result<Value> {
     serde_json::to_value(state)
         .map_err(|error| Error::Reject(format!("a state does not serialize: {error}")))

@@ -1,41 +1,11 @@
 //! How a component makes what the declaration says exists: a build, a host's system, a machine, a
 //! DNS record, a repository.
 //!
-//! A [`Controller`] says what is wanted, finds what there is, and plans: [`Controller::plan`] is a
-//! pure function that returns a [`Change`] for each *thing* that differs, with the steps that make
-//! it. [`run`] does the rest, the same for every controller, as the whole of a component's
-//! `wasi:cli/run`. It follows the declaration, finds, plans and makes until nothing is left to
-//! make, then looks again every [`LOOK`] for what drifted, and at once where what it read has
-//! [changed](Controller::changed).
-//!
-//! Nobody tells a controller what to make. The one call that it answers is
-//! `locket:controller/look`, which returns what it would do with a declaration that nobody has
-//! deployed ([`look`]): `locket diff`.
-//!
-//! Only [`run`] writes, through a controller's [`Controller::make`], and only the steps of a plan:
-//! `make` takes a [`Permit`], which nothing else can create. A client whose writes take one
-//! therefore cannot write as it finds or plans.
-//!
-//! # What holds
-//!
-//! - A thing is changed only if it is the locket's ([`Whose`]). One that a declaration wants and
-//!   someone else made is refused. One that nothing marks, as a repository of GitHub's, is the
-//!   locket's from when a declaration first wants it, so it is deleted only once none does; or, where
-//!   the controller does not [adopt](Controller::ADOPTS), as with a guest, from when the locket makes it.
-//! - A run that finds what is wanted makes nothing.
-//! - Every step is planned from what was just found, so a run that stops between any two steps, or
-//!   loses an answer, is completed by the next. A step may therefore be made twice, and the second
-//!   time changes nothing.
-//! - A change that fails for now ([`Error::Retry`]) is made again after a wait. One that is refused
-//!   ([`Error::Reject`]) is not made again until a newer declaration, or until the thing is found
-//!   otherwise, as on a machine that lost its disk.
-//! - What was found of each thing, and what is being done about it, is its newest event on
-//!   [`locket.thing.v1`](locket::schema::thing::Thing), caused by the event that led to it.
-//! - A look finds and plans as a run does, and makes and publishes nothing. So what it returns is what the
-//!   run then makes, as long as nothing else changes.
-//! - What others need to know of a thing and only its place can say, such as a machine's address, is an
-//!   [output](Found::output) of it, which its event carries. It is known once the thing exists, so one
-//!   who needs it waits for the event.
+//! A [`Controller`] says what is wanted, finds what there is, and plans the difference. [`run`],
+//! the same for every controller, makes it, and says of each thing on [`locket.thing.v1`][thing]
+//! what it found and does. It plans every step from what it just found, so whatever stops it, the
+//! next pass completes: a step may be made twice. [`look`] finds and plans as [`run`] does, and
+//! makes nothing.
 //!
 //! # Examples
 //!
@@ -76,10 +46,7 @@
 //! }
 //! ```
 //!
-//! [`Error::Retry`]: locket::schema::Error::Retry
-//! [`Error::Reject`]: locket::schema::Error::Reject
-//! [`Thing`]: locket::schema::thing::Thing
-//! [`Thing::outputs`]: locket::schema::thing::Thing::outputs
+//! [thing]: locket::schema::thing::Thing
 
 mod journal;
 mod json;
@@ -99,80 +66,60 @@ pub use json::{changed, like};
 pub use locket::schema::thing::Whose;
 pub use run::{LOOK, look, run};
 
-/// What makes one kind of thing, or a few that are read together.
-///
-/// A controller works in *places*, such as each zone of a vendor, or the host it runs on. In each
-/// place it finds things by name, such as `record www.example.org A`.
+/// What makes one kind of thing, or a few that are read together. It works in *places*, such as
+/// each zone of a vendor, or the host it runs on, and finds things there by name.
 #[expect(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
 )]
 pub trait Controller {
-    /// The component's name.
     const NAME: Name;
 
     /// Whether nothing is made until the database has said what was refused before, and stores each
-    /// change before it is made. A controller that makes the database's own host cannot wait for
-    /// it, and publishes what it did once the database answers.
+    /// change before it is made. It is false of what the database's own host may need.
     const WAITS: bool = true;
 
-    /// Whether what it makes lies outside its own host, as an account of a vendor's or a guest does.
-    /// Nothing of it changes from a declaration that nobody has deployed
-    /// ([`undeployed`](locket::schema::declaration::Declaration::undeployed)): each change is refused
-    /// until a deploy, which shows it. A host's own system and files wait for nobody.
+    /// Whether what it makes lies outside its own host, as an account of a vendor's or a guest
+    /// does. Nothing of that changes before a deploy, which shows it.
     const OUTSIDE: bool = true;
 
-    /// Whether a thing that nothing marks is the locket's from when a declaration first wants it. Where
-    /// this is false, it is the locket's only if the controller made it, as the thing's newest event
-    /// says. It changes any that a declaration wants, and deletes none but the locket's.
+    /// Whether a thing that nothing marks is the locket's from when a declaration first wants it.
+    /// Where this is false, it is the locket's only if the controller made it, as its newest event
+    /// says.
     const ADOPTS: bool = true;
 
-    /// What is wanted in a place. The default is nothing, which is wanted of a place that the
-    /// declaration no longer has: what the locket made there is deleted.
+    /// What is wanted in a place. The default is nothing: that of a place that the declaration no
+    /// longer has, where what the locket made is deleted.
     type Wanted: Default;
 
-    /// What there is to know of a thing that exists. It is published as JSON, so it holds no secret. A
-    /// [`Found`] says whose the thing is, so its mark is not part of it.
+    /// What there is to know of a thing that exists. It is published as JSON, so it holds no
+    /// secret.
     type State: Serialize;
 
     /// One step of a change. It may be made twice.
     type Step;
 
-    /// Returns what `declared` wants in each place. It may read what the database says of other
-    /// things, such as a machine's address.
-    ///
-    /// # Errors
-    ///
-    /// `retry` where something it needs is not known yet.
+    /// Returns what `declared` wants in each place, or `retry` where that needs what is not known
+    /// yet, such as a machine's address.
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>>;
 
-    /// Returns each thing in `place` that the locket made or that `wanted` names, and any other whose
-    /// name it could come to need.
-    ///
-    /// # Errors
-    ///
-    /// `retry` where the place does not answer now, and `reject` where it refuses, which the
-    /// controller's event says at once. It is read again soon after either.
+    /// Returns each thing in `place` that the locket made or that `wanted` names, and any other
+    /// whose name it could come to need. `reject` says that the place refuses to be read.
     async fn find(&self, place: &str, wanted: &Self::Wanted) -> Result<Things<Self::State>>;
 
-    /// Returns the changes that turn `found` into `wanted`, in the order to make them: none where
-    /// they agree. It need not look at whose a thing is: the loop leaves out the deletion of someone
-    /// else's, and refuses any other change of it.
+    /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
+    /// look at whose a thing is: no change of someone else's is made.
     fn plan(wanted: &Self::Wanted, found: &Things<Self::State>) -> Vec<Change<Self::Step>>;
 
     /// Waits until an event that [`wanted`](Controller::wanted) or [`find`](Controller::find) read
-    /// is no longer the newest, such as a host's address or a build, and returns the newer one's
-    /// place. It ends a wait for the next look, and is the cause of what is then made. It may be
-    /// dropped and called again at any time. The default never ends.
+    /// is no longer the newest, and returns the newer one's place, the cause of what is then made.
+    /// It may be dropped and called again at any time.
     async fn changed(&self) -> Position {
         std::future::pending().await
     }
 
-    /// Makes one step of a planned change. It succeeds if the step was made before.
-    ///
-    /// # Errors
-    ///
-    /// `retry` where the same step may succeed later, and `reject` where it is refused.
+    /// Makes one step of a planned change, which `reject` refuses until a newer declaration, or
+    /// until the thing is found otherwise.
     async fn make(&self, place: &str, step: &Self::Step, permit: &Permit) -> Result<()>;
 }
 
@@ -182,11 +129,11 @@ pub type Things<T> = BTreeMap<String, Found<T>>;
 /// A thing that exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found<T> {
-    /// What it is.
     pub state: T,
-    /// What others need to know of it, by name ([`Thing::outputs`](locket::schema::thing::Thing::outputs)).
+    /// What others need to know of it and only its place can say, such as a machine's address, by
+    /// name. Its event carries them.
     pub outputs: BTreeMap<String, String>,
-    /// Whose it is, as far as the place says.
+    /// As far as the place says.
     pub whose: Whose,
 }
 
@@ -226,23 +173,19 @@ impl<T> Found<T> {
 /// A change of one thing, and the steps that make it, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change<S> {
-    /// The thing's name.
     pub thing: String,
-    /// What the declaration configures of it, or `None` where it is deleted.
+    /// `None` where the thing is deleted.
     pub to: Option<Value>,
-    /// What is deleted with it and cannot be made again, which a person reads before they agree to the
-    /// change.
+    /// What is deleted with it and cannot be made again, which a person reads before they agree to
+    /// the change.
     pub loses: Option<String>,
-    /// The steps, or why the change cannot be made.
+    /// Or why the change cannot be made.
     pub steps: Result<Vec<S>, String>,
 }
 
 impl<S> Change<S> {
-    /// Returns the change of `thing`, whether it exists or not, to `to`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `to` does not serialize to JSON.
+    /// Returns the change of `thing`, whether it exists or not, to `to`, which must serialize to
+    /// JSON.
     pub fn to(thing: impl Into<String>, to: &impl Serialize, steps: Vec<S>) -> Change<S> {
         Change {
             thing: thing.into(),
@@ -262,8 +205,8 @@ impl<S> Change<S> {
         }
     }
 
-    /// Returns the change with each of its steps as `step` makes it another's, as where a
-    /// controller's plan is put together from the plans of several kinds of things.
+    /// Returns the change with each of its steps as `step` returns it, as where a controller's plan
+    /// is put together from those of several kinds of things.
     pub fn map<T>(self, step: impl FnMut(S) -> T) -> Change<T> {
         Change {
             thing: self.thing,
@@ -275,7 +218,8 @@ impl<S> Change<S> {
         }
     }
 
-    /// Returns the change as one that deletes `what` with the thing, such as `everything on its disk`.
+    /// Returns the change as one that deletes `what` with the thing, such as `everything on its
+    /// disk`.
     #[must_use]
     pub fn losing(self, what: impl Into<String>) -> Change<S> {
         Change {
@@ -294,17 +238,17 @@ impl<S> Change<S> {
     }
 }
 
-/// Leave to write, which [`run`] gives with each step of a plan. Nothing else creates one.
+/// Leave to write, which [`run`] gives with each step of a plan. Nothing else creates one, so a
+/// client whose writes take one cannot write as its controller finds or plans.
 #[derive(Debug)]
 pub struct Permit(());
 
-/// Why a change of someone else's thing is refused.
 const THEIRS: &str = "it exists, and is not this locket's";
 
-/// Returns the plan of `M` that turns `found` into `wanted`. Someone else's thing is never changed: a
-/// deletion of it is left out, and any other change of it is refused. An unmarked thing is the locket's
-/// if `known` says that its name was before, or if it is wanted and `M` [adopts](Controller::ADOPTS),
-/// and `found` says so afterwards; a deletion of any other is left out.
+/// Returns the plan of `M` that turns `found` into `wanted`, without a change of someone else's
+/// thing: a deletion is left out, and any other change refused. An unmarked thing is the locket's
+/// if `known` says that its name was before, or if it is wanted and `M`
+/// [adopts](Controller::ADOPTS), and `found` says so afterwards.
 fn plan<M: Controller>(
     wanted: &M::Wanted,
     found: &mut Things<M::State>,

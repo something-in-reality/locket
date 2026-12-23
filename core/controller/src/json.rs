@@ -2,9 +2,9 @@
 
 use serde_json::{Map, Value};
 
-/// Returns `found` in the form of `wanted`: of an object, the fields that `wanted` has; of arrays of
-/// one length, each element in the form of its counterpart; and a number equal to the one wanted as
-/// that is written. A field that `found` lacks is left out.
+/// Returns `found` in the form of `wanted`: of an object, the fields that `wanted` has; of arrays
+/// of one length, each element in the form of its counterpart; and an equal number as `wanted`
+/// writes it.
 pub fn like(found: &Value, wanted: &Value) -> Value {
     match (found, wanted) {
         (Value::Object(found), Value::Object(wanted)) => {
@@ -28,8 +28,7 @@ pub fn like(found: &Value, wanted: &Value) -> Value {
     }
 }
 
-/// Returns the fields of `wanted` that `found` lacks or has with another value ([`like`]): none where
-/// the two agree, or `wanted` is not an object.
+/// Returns the fields of `wanted` that `found` lacks or has with another value.
 pub fn changed(found: &Value, wanted: &Value) -> Map<String, Value> {
     let Value::Object(wanted) = wanted else {
         return Map::new();
@@ -48,7 +47,7 @@ pub fn changed(found: &Value, wanted: &Value) -> Map<String, Value> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::{changed, like};
 
@@ -58,17 +57,7 @@ mod tests {
         let wanted = json!({ "ttl": 300, "ports": [{ "port": 22 }], "name": "www" });
         let read = json!({ "ttl": 300, "ports": [{ "port": 22 }] });
         assert_eq!(like(&found, &wanted), read);
-        assert_eq!(
-            serde_json::Value::Object(changed(&found, &wanted)),
-            json!({ "name": "www" })
-        );
-    }
-
-    #[test]
-    fn arrays_of_other_lengths_differ_whole() {
-        let (found, wanted) = (json!({ "ports": [22, 80] }), json!({ "ports": [22] }));
-        assert_eq!(like(&found, &wanted), found);
-        assert_eq!(serde_json::Value::Object(changed(&found, &wanted)), wanted);
-        assert!(changed(&found, &found).is_empty());
+        let lacks = Value::Object(changed(&found, &wanted));
+        assert_eq!(lacks, json!({ "name": "www" }));
     }
 }

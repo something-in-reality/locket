@@ -1,4 +1,4 @@
-//! What a controller's events say, and those it has yet to send.
+//! What a controller's events say, and those that it has yet to send.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
@@ -12,12 +12,9 @@ use locket::{Database, Topic, sleep};
 
 /// What a controller needs of the world besides the declarations: its events, and time.
 pub(crate) trait World {
-    /// Returns the newest event of `controller` and of each of its things, waiting for the
-    /// database.
+    /// Returns the newest event of `controller` and of each of its things.
     async fn read(&self, controller: &Key) -> Result<Vec<(Position, Thing)>>;
 
-    /// Publishes `thing` as the newest event of `key`, or its removal, caused by the event at
-    /// `cause`, and returns its place.
     async fn append(
         &self,
         key: &Key,
@@ -25,15 +22,13 @@ pub(crate) trait World {
         cause: Option<Position>,
     ) -> Result<Position>;
 
-    /// Waits until the newest event of `key`, which nobody else writes, is not the one at `sent`: the
-    /// database is another one. Never returns where it does not answer.
+    /// Waits until the newest event of `key`, which nobody else writes, is not the one at `sent`:
+    /// the database is another one. Never returns where it does not answer.
     async fn replaced(&self, key: &Key, sent: Option<Position>);
 
-    /// Waits `time`.
     async fn sleep(&self, time: Duration);
 }
 
-/// The locket's database and the host's clock.
 #[derive(Debug)]
 pub(crate) struct Locket;
 
@@ -81,16 +76,13 @@ impl World for Locket {
 /// How long a controller that does not wait for the database gives it to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// What caused an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Cause {
-    /// The controller's own newest event of this key when the event is sent.
+    /// The controller's newest event of this key when the event is sent.
     Own(Key),
-    /// The event at this place.
     Event(Position),
 }
 
-/// An event that is not sent yet.
 #[derive(Debug)]
 struct Unsent {
     key: Key,
@@ -98,15 +90,12 @@ struct Unsent {
     cause: Option<Cause>,
 }
 
-/// The newest event of a controller and of each of its things, kept as it publishes more.
-///
-/// An event is kept as soon as it is recorded, and sent in the order recorded. One whose answer was
-/// lost is sent again, which leaves the newest event of its key as it is. So is one that the database
-/// is found to lack, as where its host lost its disk or it was restored from an older copy.
+/// The newest event of a controller and of each of its things. Each is kept as soon as it is
+/// recorded, and sent in that order. One whose answer was lost is sent again, and so is one that
+/// the database is found to lack, as where it was restored from an older copy.
 #[derive(Debug)]
 pub(crate) struct Journal<'w, W> {
     world: &'w W,
-    /// The controller's own key.
     controller: Key,
     newest: BTreeMap<Key, Thing>,
     /// Where the database has the newest event of each key.
@@ -135,12 +124,10 @@ impl<'w, W: World> Journal<'w, W> {
         self.world
     }
 
-    /// Returns the key of the controller itself.
     pub(crate) fn controller(&self) -> &Key {
         &self.controller
     }
 
-    /// Returns the key of the thing `name` at `place`.
     pub(crate) fn key(&self, place: &str, name: &str) -> Key {
         Key {
             thing: Some(At {
@@ -151,25 +138,22 @@ impl<'w, W: World> Journal<'w, W> {
         }
     }
 
-    /// Returns the newest event of `key`.
     pub(crate) fn newest(&self, key: &Key) -> Option<&Thing> {
         self.newest.get(key)
     }
 
-    /// Returns each thing with an event, with its place and name.
     pub(crate) fn things(&self) -> impl Iterator<Item = (&At, &Thing)> {
         let things = self.newest.iter();
         things.filter_map(|(key, thing)| Some((key.thing.as_ref()?, thing)))
     }
 
-    /// Returns each thing with an event at `place`, by name.
     pub(crate) fn at(&self, place: &str) -> impl Iterator<Item = (&str, &Thing)> {
         let things = self.things().filter(move |(at, _)| at.place == place);
         things.map(|(at, thing)| (at.name.as_str(), thing))
     }
 
-    /// Records `thing` as the newest event of its key, unless the newest already says so. It is
-    /// caused by the change that the newest event says is being made, and otherwise by `cause`.
+    /// Records `thing` as the newest event of its key, unless the newest already says so. Its cause
+    /// is the change that the newest event says is being made, or else `cause`.
     pub(crate) fn record(&mut self, thing: Thing, cause: Option<&Cause>) {
         let key = thing.key.clone();
         let newest = self.newest.get(&key);
@@ -192,7 +176,6 @@ impl<'w, W: World> Journal<'w, W> {
         });
     }
 
-    /// Records that `key` is gone, caused as in [`Journal::record`].
     pub(crate) fn remove(&mut self, key: &Key, cause: Option<&Cause>) {
         let cause = self.cause(key, cause);
         if self.newest.remove(key).is_some() {
@@ -212,35 +195,28 @@ impl<'w, W: World> Journal<'w, W> {
         }
     }
 
-    /// Returns whether the database did not answer when it was last asked.
     pub(crate) fn is_away(&self) -> bool {
         self.away
     }
 
-    /// Returns whether every recorded event is sent.
     pub(crate) fn is_sent(&self) -> bool {
         self.unsent.is_empty()
     }
 
-    /// Has the next [`Journal::sync`] ask the database again, whether or not it answered before, and
-    /// read what it holds.
+    /// Has the next [`Journal::sync`] ask the database again, and read what it holds.
     pub(crate) fn refresh(&mut self) {
         self.away = false;
         self.read = false;
     }
 
-    /// Waits until the database is another one than the controller's own newest event was sent to.
     pub(crate) async fn replaced(&self) {
         let sent = self.sent.get(&self.controller).copied();
         self.world.replaced(&self.controller, sent).await;
     }
 
-    /// Reads what the database holds, once after each [`Journal::refresh`], and sends each event that it
-    /// lacks. Where `waits` is false, an answer is waited for only [`PATIENCE`], and none is needed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] where `waits` is true and the database does not answer.
+    /// Reads what the database holds, once after each [`Journal::refresh`], and sends each event
+    /// that it lacks. Where `waits` is false an answer is waited for only [`PATIENCE`], and none is
+    /// needed.
     pub(crate) async fn sync(&mut self, waits: bool) -> Result<()> {
         if waits {
             return self.exchange().await;
@@ -258,7 +234,6 @@ impl<'w, W: World> Journal<'w, W> {
         Ok(())
     }
 
-    /// Reads what is not read, and sends what is not sent.
     async fn exchange(&mut self) -> Result<()> {
         if !self.read {
             let held = self.world.read(&self.controller).await?;
@@ -283,11 +258,10 @@ impl<'w, W: World> Journal<'w, W> {
         Ok(())
     }
 
-    /// Takes `held`, all that the database holds. A key with an event that is not sent stays as it is. Of
-    /// the others, what only the database has is kept, and what it lacks, or has otherwise, is to be sent
+    /// Takes `held`, all that the database holds, and has what it lacks, or has otherwise, sent
     /// again: before what is not sent, but for the controller's own event, which is last, so that
-    /// nobody reads that it is settled before the things that it speaks of. A thing that nothing marks,
-    /// found before `held` was read, is the locket's where `held` says so.
+    /// nobody reads that it is settled before the things that it speaks of. A thing that nothing
+    /// marks is the locket's where `held` says so.
     fn compare(&mut self, held: Vec<(Position, Thing)>) {
         let ours = held.iter().filter(|(_, thing)| thing.whose == Whose::Ours);
         let ours: BTreeSet<&Key> = ours.map(|(_, thing)| &thing.key).collect();
