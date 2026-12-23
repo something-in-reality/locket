@@ -159,6 +159,8 @@ impl World {
         let lay = |components: &Path, format: u32| {
             let release = releases.join(format.to_string());
             simulation::release(components, &release, &acme).expect("the release is built");
+            let guests = nix::workspace("target/guests");
+            simulation::release(&guests, &release, &acme).expect("the guests are built");
             std::fs::write(release.join("format"), format.to_string()).expect("written");
             release
         };

@@ -1,4 +1,5 @@
-//! Finds the stand-in of each provider's vendor: the module `stand_in` in the provider's folder.
+//! Finds the stand-in of each provider's vendor: the module `stand_in` in the provider's folder, among
+//! the providers and the tests' guests.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -6,7 +7,7 @@ use std::{env, fs, io};
 
 fn main() -> io::Result<()> {
     let mut folders = Vec::new();
-    for root in ["../../infrastructure"] {
+    for root in ["../../infrastructure", "../guests"] {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root);
         println!("cargo::rerun-if-changed={}", root.display());
         for folder in fs::read_dir(root)? {

@@ -13,4 +13,4 @@
 "proxy" = ["core/locket"]
 "system/*" = ["core/(locket|controller)", "system/host"]
 "bin/*" = ["core/*"]
-"tests/*" = ["core/*", "bin/*", "tests/simulation"]
+"tests/*" = ["core/*", "bin/*", "infrastructure/provider", "tests/simulation"]

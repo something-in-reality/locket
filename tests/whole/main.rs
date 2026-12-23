@@ -70,6 +70,7 @@ mod mistakes;
 mod nix;
 mod notes;
 mod ports;
+mod provider;
 mod releases;
 mod steps;
 mod stories;

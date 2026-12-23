@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # Builds the test guests, each crate here, for wasm32-wasip3, release, into the workspace's
-# target/wasm32-wasip3/release, where the tests read them.
+# target/wasm32-wasip3/release, where the tests read them, and lays out each that has a `component.toml` in
+# target/guests, as a component of the release.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 packages=()
 for manifest in "$here"/*/Cargo.toml; do
   packages+=(-p "$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest")")
 done
-exec "$here/../../nix/cg" build --target wasm32-wasip3 --release "${packages[@]}" "$@"
+cd "$here/../.."
+nix/cg build --target wasm32-wasip3 --release "${packages[@]}" "$@"
+for guest in tests/guests/*/component.toml; do
+  guest=$(dirname "$guest")
+  name=$(basename "$guest")
+  bash nix/scripts/component.sh layout target/wasm32-wasip3/release "$name" "$guest" "target/guests/$name"
+done
