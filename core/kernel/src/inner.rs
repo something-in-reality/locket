@@ -295,15 +295,14 @@ impl Inner {
         let applied = self.stored.borrow().envelope() == stored.envelope();
         let declaration = stored.declaration();
         self.stored.send_replace(stored);
-        let Some(declaration) = declaration.filter(|_| !applied) else {
-            self.changed.notify_one();
-            return;
-        };
-        // The slots match the declaration before any request is admitted by it.
-        let assignment = Arc::new(Assignment::of(&declaration, self.identity.host()));
-        *self.assignment.lock() = Some(Arc::clone(&assignment));
-        self.run(&assignment);
-        self.applied.send_replace(Some(declaration));
+        if let Some(declaration) = declaration.filter(|_| !applied) {
+            // The slots match the declaration before any request is admitted by it.
+            let assignment = Arc::new(Assignment::of(&declaration, self.identity.host()));
+            *self.assignment.lock() = Some(Arc::clone(&assignment));
+            self.run(&assignment);
+            self.applied.send_replace(Some(declaration));
+        }
+        self.changed.notify_one();
     }
 
     fn save(&self, stored: &Stored) {
@@ -387,7 +386,6 @@ impl Inner {
                 Change::Stop(name) => drop(slots.remove(&name)),
             }
         }
-        self.changed.notify_one();
     }
 
     /// Reports that the instance whose state is `shown` runs, and, if it is a replacement, has it

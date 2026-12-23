@@ -15,7 +15,8 @@ use crate::Message;
 use crate::inner::{Imported, Inner};
 use crate::refused::Refused;
 
-const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+/// The waits between attempts to reach the database.
+pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(250))
     .with_max_delay(Duration::from_secs(10))
     .without_max_times();

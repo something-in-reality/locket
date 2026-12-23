@@ -2,28 +2,29 @@
 //! declarations it stores, and publishes those it applies and its status.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
-use futures::StreamExt as _;
+use futures::{Stream, StreamExt as _, stream};
 use identity::{Format as _, Sealed};
-use schema::database::{Followed, Position, Table, Topic};
+use schema::database::Topic;
 use schema::declaration::{Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Status};
 use schema::key::{Open, Seal};
 use schema::{Caller, Error, Interface, Name, Request, Result, native};
-use tokio::sync::{Notify, watch};
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
+use crate::database::WAITS;
 use crate::inner::Inner;
-use crate::instance::{LONGEST, WAITS};
+use crate::instance::LONGEST;
 use crate::refused::Refused;
 use crate::stored::Stored;
 use crate::wire::{Head, Sender};
 use crate::{Database, Message};
 
-/// The interval at which a host's kernel publishes its status while nothing changes.
+/// The time after which a host's kernel publishes its status again while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
 
 /// The waits between the calls that keep another host at the newest declaration. They stay short,
@@ -159,161 +160,79 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
     }
 }
 
-/// Publishes the envelope of each declaration that `inner` applies, while its host is the
-/// database's.
-pub(crate) async fn publish_declared(
-    inner: Weak<Inner>,
-    database: Database,
-    mut stored: watch::Receiver<Stored>,
-) {
+/// Publishes the status of `inner`, and the envelope of the declaration that it runs where its host
+/// is the database's: at each change, and every [`STATUS`], as the database may since be restored
+/// from before them.
+pub(crate) async fn publish(inner: Weak<Inner>, database: Database) {
+    let statuses = Topic::<Status, _>::from(database.clone());
     let declared = Topic::<Envelope, _>::from(database);
-    let mut waits = WAITS.build();
-    loop {
-        let applied = {
-            let stored = stored.borrow_and_update();
-            let Some(inner) = inner.upgrade() else {
-                return;
-            };
-            let database = stored.applied().map(|declaration| &declaration.database);
-            let envelope = stored.envelope().cloned();
-            envelope.filter(|_| database == Some(inner.identity.host()))
-        };
-        let mut retry = None;
-        if let Some(envelope) = applied {
-            let publish = async {
-                let newest = declared.newest().await?.and_then(|event| event.value);
-                if newest.as_ref() != Some(&envelope) {
-                    declared.publish(&envelope).await?;
-                }
-                Ok::<_, Error>(())
-            };
-            match publish.await {
-                Ok(()) => waits = WAITS.build(),
-                Err(error) => {
-                    tracing::debug!("failed to publish the declaration: {error}");
-                    retry = waits.next();
-                }
-            }
-        }
-        let retried = async {
-            match retry {
-                Some(wait) => tokio::time::sleep(wait).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! {
-            biased;
-            changed = stored.changed() => if changed.is_err() {
-                return;
-            },
-            () = retried => {}
-        }
-    }
-}
-
-/// Publishes the status of `inner` at each change, every [`STATUS`], and wherever the database's
-/// newest status of the host is another.
-pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Database) {
-    let Some((mut readdressed, mut natives)) = inner.upgrade().map(|inner| {
-        let readdressed = inner.endpoint.watch_addresses();
-        let natives = inner.natives.values().map(|native| {
-            futures::stream::unfold(native.state(), |mut state| async move {
-                state.changed().await.ok()?;
-                Some(((), state))
-            })
-        });
-        (
-            readdressed,
-            futures::stream::select_all(natives.map(futures::StreamExt::boxed)),
-        )
-    }) else {
+    let Some(mut changes) = inner.upgrade().map(|inner| changes(&inner)) else {
         return;
     };
-    let Some(host) = running(&inner).map(|status| status.host) else {
-        return;
+    let publish = async |status: &Status, envelope: Option<Envelope>| {
+        if let Some(envelope) = envelope {
+            let newest = declared.newest().await?.and_then(|event| event.value);
+            if newest.as_ref() != Some(&envelope) {
+                declared.publish(&envelope).await?;
+            }
+        }
+        statuses.set(status).await
     };
-    let statuses = Topic::<Status, Database>::from(database);
-    let mut logged: Option<Followed<Status, Database>> = None;
-    let mut published: Option<(Position, Status)> = None;
-    let mut every = tokio::time::interval_at(Instant::now() + STATUS, STATUS);
-    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut due = true;
+    let mut published = None;
+    let mut due = Instant::now();
     let mut waits = WAITS.build();
     loop {
-        let Some(status) = running(&inner) else {
+        let running = inner.upgrade().filter(|inner| !inner.is_stopped());
+        let Some((status, envelope)) = running.map(|inner| (inner.status(), deployed(&inner)))
+        else {
             return;
         };
-        let mut retry = None;
-        let table = logged.as_ref().map(Followed::table);
-        if due || !holds(table, published.as_ref(), &status) {
-            match statuses.set(&status).await {
-                Ok(position) => {
-                    published = Some((position, status));
-                    due = false;
+        if published.as_ref() != Some(&status) || due <= Instant::now() {
+            let wait = match publish(&status, envelope).await {
+                Ok(_) => {
+                    published = Some(status);
                     waits = WAITS.build();
+                    STATUS
                 }
                 Err(error) => {
-                    tracing::debug!("failed to publish status: {error}");
-                    retry = Some(waits.next().expect("the waits are without end"));
+                    tracing::debug!("failed to publish the status: {error}");
+                    published = None;
+                    waits.next().expect("the waits are without end")
                 }
-            }
+            };
+            due = Instant::now() + wait;
         }
-        let retried = async {
-            match retry {
-                Some(wait) => tokio::time::sleep(wait).await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
             biased;
-            () = changed.notified() => {}
-            Some(_) = readdressed.next() => {}
-            Some(()) = natives.next() => {}
-            folded = fold(&statuses, &host, &mut logged) => if let Err(error) = folded {
-                tracing::debug!("failed to read status: {error}");
-                let wait = waits.next().expect("the waits are without end");
-                tokio::time::sleep(wait).await;
-                logged = None;
-            },
-            _ = every.tick() => due = true,
-            () = retried => {}
+            Some(()) = changes.next() => {}
+            () = tokio::time::sleep_until(due) => {}
         }
     }
 }
 
-fn running(inner: &Weak<Inner>) -> Option<Status> {
-    let inner = inner.upgrade().filter(|inner| !inner.is_stopped())?;
-    Some(inner.status())
+/// Returns the envelope of the declaration that `inner` runs, if its host is the database's.
+fn deployed(inner: &Inner) -> Option<Envelope> {
+    let stored = inner.stored();
+    let database = &stored.applied()?.database;
+    let envelope = stored
+        .envelope()
+        .filter(|_| database == inner.identity.host());
+    envelope.cloned()
 }
 
-/// Folds the next of `host`'s statuses into `logged`, or its newest if that is `None`. Cancel safe.
-async fn fold(
-    statuses: &Topic<Status, Database>,
-    host: &Name,
-    logged: &mut Option<Followed<Status, Database>>,
-) -> Result<()> {
-    match logged {
-        Some(logged) => logged.changed().await,
-        None => {
-            *logged = Some(statuses.follow_key(host).await?);
-            Ok(())
-        }
-    }
-}
-
-/// Returns whether the database's newest status of the host is `status`: the later, by position, of
-/// the one in `logged` and the one `published`.
-fn holds(
-    logged: Option<&Table<Status>>,
-    published: Option<&(Position, Status)>,
-    status: &Status,
-) -> bool {
-    let folded = (logged.and_then(|logged| logged.get(status.host.as_str())))
-        .and_then(|event| Some((event.position, event.value.as_ref()?)));
-    let appended = published.map(|(position, status)| (*position, status));
-    let newest = folded
-        .into_iter()
-        .chain(appended)
-        .max_by_key(|(position, _)| *position);
-    newest.is_some_and(|(_, newest)| newest == status)
+/// Returns a stream of the times at which the status of `inner` may be another.
+fn changes(inner: &Inner) -> impl Stream<Item = ()> + use<> {
+    let changed = stream::unfold(inner.changed.clone(), async |changed| {
+        changed.notified().await;
+        Some(((), changed))
+    });
+    let addresses = inner.endpoint.watch_addresses().map(drop);
+    let natives = inner.natives.values().map(|native| {
+        let changed = stream::unfold(native.state(), async |mut state| {
+            state.changed().await.ok()?;
+            Some(((), state))
+        });
+        changed.boxed()
+    });
+    stream::select_all(natives.chain([changed.boxed(), addresses.boxed()]))
 }

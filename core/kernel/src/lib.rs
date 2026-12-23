@@ -279,20 +279,14 @@ impl Builder {
         let inner = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
         let database = Database::new(&inner, &schema::native::KERNEL);
-        let changed = inner.changed.clone();
-        let tasks = vec![
+        let tasks = [
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::hand(weak.clone(), inner.watch_stored())),
-            tokio::spawn(own::publish_declared(
-                weak.clone(),
-                database.clone(),
-                inner.watch_stored(),
-            )),
-            tokio::spawn(own::publish_status(weak, changed, database)),
+            tokio::spawn(own::publish(weak, database)),
         ];
         Ok(Kernel {
             inner,
-            _tasks: tasks.into_iter().map(AbortOnDropHandle::new).collect(),
+            _tasks: Arc::new(tasks.map(AbortOnDropHandle::new)),
         })
     }
 }
