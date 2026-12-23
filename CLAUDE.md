@@ -212,8 +212,9 @@ host does not run it yet, 130 interrupted, and for `run` the program's own.
 ```
 bin/{locket, locketd, launcher}
 core/{identity, schema, locket, net, kernel, database, unsafe, manifest, maker}
-crates/{infrastructure, system}
-components/{edge, system/{builder, nixos, nix-darwin}, infrastructure/{cloudflare, github, google-cloud, hypervisor}}
+system/{builder, nixos, nix-darwin, system}
+crates/infrastructure
+components/{edge, infrastructure/{cloudflare, github, google-cloud, hypervisor}}
 tests/{whole, simulation, guests}  fuzz/  nix/
 ```
 

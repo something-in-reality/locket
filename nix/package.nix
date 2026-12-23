@@ -9,7 +9,7 @@
 # `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake
 # build with: `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its
 # Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `component`, the
-# one build of a component; `release`, each component of components/ as `<name>/`; `wit`, the WIT
+# one build of a component; `release`, each component of locket's as `<name>/`; `wit`, the WIT
 # packages an app's world resolves against; `app`, an app's flake source built by it; and `deps`,
 # the dependency builds of the programs and the release with what they build from, which the checks
 # reuse from one commit to the next.
@@ -31,7 +31,7 @@
       inherit ((lib.importTOML ../Cargo.toml).workspace.package) version repository;
 
       # The components of the release, each its crate's path by its name: each crate of
-      # components/, alone or in the directory of its area.
+      # a tool that has a `component.toml`.
       components =
         let
           crates =
@@ -44,14 +44,14 @@
                 in
                 if type != "directory" then
                   [ ]
-                else if builtins.pathExists (../. + "/${path}/Cargo.toml") then
+                else if builtins.pathExists (../. + "/${path}/component.toml") then
                   [ (lib.nameValuePair name path) ]
                 else
                   crates path
               ) (builtins.readDir (../. + "/${directory}"))
             );
         in
-        lib.listToAttrs (crates "components");
+        lib.listToAttrs (crates "components" ++ crates "system");
 
       # The workspace's Cargo sources, its WIT, each `component.toml`, and the lock files the
       # crates include; less the launcher and the fuzz targets, which are no members.

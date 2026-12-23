@@ -47,7 +47,7 @@ pub(crate) const SITE: Name = Name::from_static("site");
 /// The hostname [`SITE`] serves.
 pub(crate) const HOSTNAME: Hostname = Hostname::from_static("example.org");
 
-/// The components of the release, each a directory of `components/`.
+/// The components of the release, each the directory of its crate.
 pub(crate) const CLOUDFLARE: Name = Name::from_static("cloudflare");
 pub(crate) const GOOGLE_CLOUD: Name = Name::from_static("google-cloud");
 pub(crate) const HYPERVISOR: Name = Name::from_static("hypervisor");
@@ -68,8 +68,8 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     /// Returns the fixture as nix prints it, with [`SEALED`], the relay [`RELAY`] served on
-    /// exeter, its edge, as `relay.nix` serves it, the app [`SITE`] on exeter, and the release of
-    /// `components/`.
+    /// exeter, its edge, as `relay.nix` serves it, the app [`SITE`] on exeter, and locket's own
+    /// release.
     pub(crate) fn new() -> Fixture {
         let mut printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
         let key = schema::test::root(0).files_key();
@@ -169,8 +169,7 @@ pub(crate) fn cloud() -> Machine {
 /// The definition of each component of locket's release, read once for every test.
 static RELEASE: LazyLock<BTreeMap<Name, Definition>> = LazyLock::new(release);
 
-/// Returns the definition of each component in `components/`, alone or in the directory of its
-/// area.
+/// Returns the definition of each crate of a tool that has a `component.toml`.
 fn release() -> BTreeMap<Name, Definition> {
     let entries = |directory: &Path| -> Vec<PathBuf> {
         let entries = std::fs::read_dir(directory).expect("the release's components");
@@ -178,8 +177,9 @@ fn release() -> BTreeMap<Name, Definition> {
         entries.collect()
     };
     let crate_of = |path: &PathBuf| path.join(Component::FILE).is_file();
-    let areas = entries(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../components"));
-    let directories = areas.into_iter().flat_map(|path| {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let areas = ["components", "system"].map(|folder| entries(&top.join(folder)));
+    let directories = areas.into_iter().flatten().flat_map(|path| {
         if crate_of(&path) {
             vec![path]
         } else {

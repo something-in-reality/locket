@@ -7,7 +7,7 @@ members = [
   "crates/*",
   "components/edge",
   "components/infrastructure/*",
-  "components/system/*",
+  "system/*",
   "tests/simulation",
   "tests/whole",
   "tests/guests/intruder",
@@ -15,7 +15,7 @@ members = [
 ]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # and a test guest build with `--target wasm32-wasip3`.
-default-members = ["bin/locket", "bin/locketd", "core/*", "crates/*", "tests/simulation", "tests/whole"]
+default-members = ["bin/locket", "bin/locketd", "core/*", "crates/*", "system/system", "tests/simulation", "tests/whole"]
 
 [workspace.package]
 edition = "2024"
@@ -65,7 +65,7 @@ kernel = { path = "core/kernel" }
 database = { path = "core/database" }
 simulation = { path = "tests/simulation" }
 unsafe = { path = "core/unsafe" }
-system = { path = "crates/system" }
+system = { path = "system/system" }
 infrastructure = { path = "crates/infrastructure" }
 maker = { path = "core/maker" }
 # The command as a library, which the tests run in process.

@@ -223,7 +223,7 @@ mod bindings {
     use super::Component;
 
     wit_bindgen::generate!({
-        path: ["../../../core/locket/wit", "world.wit"],
+        path: ["../../core/locket/wit", "world.wit"],
         world: "locket:nix-darwin-component/nix-darwin",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,

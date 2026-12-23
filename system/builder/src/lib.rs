@@ -350,7 +350,7 @@ mod bindings {
     use super::Builder;
 
     wit_bindgen::generate!({
-        path: ["../../../core/locket/wit", "world.wit"],
+        path: ["../../core/locket/wit", "world.wit"],
         world: "locket:builder-component/builder",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,

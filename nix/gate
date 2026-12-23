@@ -114,7 +114,7 @@ paths_test=("${paths_tree[@]}")
 paths_doc=("${paths_tree[@]}")
 paths_flake=(.)
 paths_wasm() {
-  echo components tests/guests nix/scripts/component.sh "${gate[@]}"
+  echo $(components) tests/guests nix/scripts/component.sh "${gate[@]}"
   listed target/wasm32-wasip3/release/*.d
 }
 paths_fuzz() {
