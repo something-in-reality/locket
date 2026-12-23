@@ -26,13 +26,12 @@
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
 //! declaration it applies, whether passed to it directly or published on the topic of
 //! [`Envelope`](schema::declaration::Envelope), which it stores on disk, so a kernel can start
-//! without the database. A declaration's envelope is the same in every version; a kernel stores a
-//! newer declaration whose format it cannot read beside the one it applies, and reports itself
-//! failed until a newer system replaces it. It decides who the kernel admits, and what it runs: the
-//! components it assigns to the host, each acting as itself there. The kernel publishes its status.
-//! What a component writes to its standard output and error,
-//! and why an instance ended, go to this process's standard error, one line each
-//! ([`Builder::output`]).
+//! without the database. It runs the newest that its own release of locket made, and stores a newer
+//! one that another release made beside that, whose system the host installs, with the kernel that
+//! runs it. The declaration decides who the kernel admits, and what it runs: the components it
+//! assigns to the host, each acting as itself there. The kernel publishes its status. What a
+//! component writes to its standard output and error, and why an instance ended, go to this
+//! process's standard error, one line each ([`Builder::output`]).
 //!
 //! # Linking a component
 //!

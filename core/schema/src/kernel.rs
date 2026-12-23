@@ -105,8 +105,7 @@ pub enum State {
     /// instance of the current declaration is loading, or has failed with the given error and is
     /// being loaded again with backoff.
     Replacing(Option<Ended>),
-    /// The component does not run as declared, for this reason: the kernel, while it keeps a
-    /// newer declaration whose format it cannot read.
+    /// The component does not run as declared, for this reason.
     Failed(String),
 }
 

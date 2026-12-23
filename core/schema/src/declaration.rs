@@ -3,7 +3,14 @@
 //! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may access. It is the body of an [`Envelope`],
 //! whose layout never changes, so a kernel of any version verifies an envelope and learns each host's
-//! system, and reads the body only if it knows its [`FORMAT`].
+//! system.
+//!
+//! The body is what one release of locket says to itself: it names that release's components and
+//! their interfaces, in the shape that its [`Declaration`] has. So each release has a [`format()`]
+//! of its own, and a kernel runs the declarations of its own release. A host whose newest
+//! declaration another release made installs the system that the envelope names, whose kernel runs
+//! it. What another release made is read where it still decodes, to say who its users are and what
+//! differs from it.
 //!
 //! The locket's key signs a locket's first declaration, and each that makes a host. Any other is
 //! signed by the host that a user deploys from ([`Signer`]). A kernel accepts a declaration newer
@@ -18,6 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 use base64::Engine as _;
@@ -35,9 +43,17 @@ use crate::{
     UserName, interface, nix,
 };
 
-/// The format of the [`Declaration`] this crate reads and writes: the `format` of each
-/// [`Envelope`] it seals. A change to the declaration's shape is a new format.
-pub const FORMAT: u32 = 2;
+/// Returns the `format` of the declarations that the release in `directory` makes and runs: the
+/// number in its file `format`, which nix computes from the release's sources, or 0 for a release
+/// that nix did not build.
+#[must_use]
+pub fn format(directory: &Path) -> u32 {
+    let format = std::fs::read_to_string(directory.join("format"));
+    format
+        .ok()
+        .and_then(|it| it.trim().parse().ok())
+        .unwrap_or(0)
+}
 
 /// What every version of locket reads of a declaration. Its layout never changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -49,7 +65,7 @@ pub struct Envelope {
     pub base: Option<Vec<u8>>,
     /// The system of each host that has one, by the host's name.
     pub systems: BTreeMap<Name, System>,
-    /// The format of the body ([`FORMAT`] for this crate's).
+    /// The format of the body: that of the release of locket that made it ([`format()`]).
     pub format: u32,
     /// The BLAKE3 hash of the body, 32 bytes.
     pub digest: Vec<u8>,
@@ -116,11 +132,8 @@ pub enum Unopened {
     /// The body is not the one the envelope names.
     #[error("body does not match the envelope's digest")]
     Digest,
-    /// The body is of a format this version does not read.
-    #[error("unsupported declaration format {0}")]
-    Format(u32),
-    /// The body is not a declaration.
-    #[error("body is not a declaration")]
+    /// The body is not a declaration in the shape that this release's has.
+    #[error("body is not a declaration of this release of locket")]
     Decode(#[source] postcard::Error),
     /// The declaration's serial or systems differ from its envelope's.
     #[error("declaration does not match its envelope")]
@@ -138,16 +151,16 @@ pub struct Signed {
 }
 
 impl Signed {
-    /// Returns `declaration`, made from the declaration whose envelope is `base`, with an envelope
-    /// that nobody has signed.
+    /// Returns `declaration`, made from the declaration whose envelope is `base` by the release of
+    /// `format`, with an envelope that nobody has signed.
     #[must_use]
-    pub fn draft(declaration: &Declaration, base: Option<&Envelope>) -> Signed {
+    pub fn draft(declaration: &Declaration, base: Option<&Envelope>, format: u32) -> Signed {
         let body = crate::encode(declaration);
         let envelope = Envelope {
             serial: declaration.serial,
             base: base.map(|base| base.digest.clone()),
             systems: declaration.systems(),
-            format: FORMAT,
+            format,
             digest: Hash::of(&body).0.to_vec(),
             signer: None,
             signature: Vec::new(),
@@ -155,19 +168,16 @@ impl Signed {
         Signed { envelope, body }
     }
 
-    /// Returns the declaration, whoever signed it.
+    /// Returns the declaration, whoever signed it, and whichever release made it.
     ///
     /// # Errors
     ///
-    /// Returns, in the order checked, [`Unopened::Digest`], [`Unopened::Format`] for a body of
-    /// another format, [`Unopened::Decode`] and [`Unopened::Mismatch`].
+    /// Returns, in the order checked, [`Unopened::Digest`], [`Unopened::Decode`], as for one that a
+    /// release whose declarations have another shape made, and [`Unopened::Mismatch`].
     pub fn read(&self) -> Result<Declaration, Unopened> {
         let Signed { envelope, body } = self;
         if Hash::of(body).0[..] != envelope.digest[..] {
             return Err(Unopened::Digest);
-        }
-        if envelope.format != FORMAT {
-            return Err(Unopened::Format(envelope.format));
         }
         let declaration: Declaration = crate::decode(body).map_err(Unopened::Decode)?;
         if declaration.serial != envelope.serial || declaration.systems() != envelope.systems {
@@ -192,10 +202,11 @@ impl Signed {
 }
 
 impl Envelope {
-    /// Returns `declaration`, made from none, signed by the locket seed `locket`.
+    /// Returns `declaration`, made from none by no release, signed by the locket seed `locket`.
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub fn seal(declaration: &Declaration, locket: &Seed<Locket>) -> Signed {
-        let Signed { envelope, body } = Signed::draft(declaration, None);
+        let Signed { envelope, body } = Signed::draft(declaration, None, 0);
         let envelope = envelope.sign(None, locket);
         Signed { envelope, body }
     }
@@ -1251,7 +1262,7 @@ mod tests {
             serial: before.serial + 1,
             ..declaration()
         };
-        let draft = || Signed::draft(&next, None);
+        let draft = || Signed::draft(&next, None, 0);
         let signed = |signer: Option<Signer>, seed: &Seed<identity::Host>| Signed {
             envelope: draft().envelope.sign(signer, seed),
             body: draft().body,
@@ -1283,7 +1294,7 @@ mod tests {
     fn a_body_opens_only_as_its_envelope_says() {
         let locket = canonical();
         let sealed = |edit: fn(&mut Signed)| {
-            let mut draft = Signed::draft(&declaration(), None);
+            let mut draft = Signed::draft(&declaration(), None, 0);
             edit(&mut draft);
             Signed {
                 envelope: draft.envelope.sign(None, &locket),
@@ -1300,8 +1311,12 @@ mod tests {
             opened(sealed(|signed| signed.envelope.serial += 1)),
             Err(Unopened::Mismatch)
         );
-        let unread = opened(sealed(|signed| signed.envelope.format += 1));
-        assert_matches!(unread, Err(Unopened::Format(format)) if format == FORMAT + 1);
+        // The shape of another release's: with a field that this one's does not have.
+        let longer = opened(sealed(|signed| {
+            signed.body.push(0);
+            signed.envelope.digest = Hash::of(&signed.body).0.to_vec();
+        }));
+        assert_matches!(longer, Err(Unopened::Decode(_)));
     }
 
     #[test]
@@ -1309,7 +1324,7 @@ mod tests {
         let envelope = |serial: u64, digest: u8| Envelope {
             serial,
             digest: vec![digest; 32],
-            ..Signed::draft(&declaration(), None).envelope
+            ..Signed::draft(&declaration(), None, 0).envelope
         };
         let ordered = [
             envelope(1, 9),
@@ -1754,27 +1769,6 @@ mod tests {
                 prop_assert!(matches!(forged.open(&id, None), Err(Unopened::Signature(_))));
             }
         }
-    }
-
-    /// Each format with the structural hash of the declaration's shape in it, from format 1. A
-    /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
-    /// changes.
-    const SHAPES: [(u32, &str); 2] = [(1, "a24d013eb2c8033d"), (2, "a71b2fbe4611ec77")];
-
-    #[test]
-    fn the_format_belongs_to_the_declarations_shape() {
-        let formats: Vec<u32> = SHAPES.iter().map(|(format, _)| *format).collect();
-        let expected: Vec<u32> = (1..=FORMAT).collect();
-        assert_eq!(
-            formats, expected,
-            "an entry of `SHAPES` for each format to `FORMAT`"
-        );
-        let shape = hex(&crate::schema_hash::<Declaration>());
-        assert_eq!(
-            SHAPES.last().map(|(_, shape)| *shape),
-            Some(shape.as_str()),
-            "the declaration's shape is not format {FORMAT}'s: raise `FORMAT` and add its entry"
-        );
     }
 
     #[test]

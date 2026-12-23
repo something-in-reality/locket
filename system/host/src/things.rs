@@ -124,7 +124,7 @@ impl Wanted {
         });
         Ok(Wanted {
             system: named.map(|system| need(system.clone(), built, own)),
-            apps: (!declared.unread()).then(|| apps.collect()),
+            apps: (!declared.by_another_release()).then(|| apps.collect()),
             files: files::wanted(declared, controller, host, buckets).await?,
         })
     }
@@ -357,7 +357,7 @@ impl Unit {
 mod tests {
     use std::sync::Arc;
 
-    use locket::schema::declaration::{Declaration, Envelope, FORMAT};
+    use locket::schema::declaration::{Declaration, Envelope};
     use locket::schema::test::{CLOUD, GUEST, LOCKET, declaration, path, root};
 
     use super::*;
@@ -370,17 +370,14 @@ mod tests {
         futures::executor::block_on(wanted).expect("no file is opened")
     }
 
-    /// Returns `declaration` as the host's kernel stores it, whose newest envelope has `serial` and
-    /// `format`.
-    fn declared(declaration: Declaration, serial: u64, format: u32) -> Declared {
+    /// Returns `declaration` as the host's kernel stores it, whose newest envelope has `serial`.
+    fn declared(declaration: Declaration, serial: u64) -> Declared {
         let newer = Declaration {
             serial,
             ..declaration.clone()
         };
-        let mut envelope = Envelope::seal(&newer, &root(0).child(&LOCKET)).envelope;
-        envelope.format = format;
         Declared {
-            envelope,
+            envelope: Envelope::seal(&newer, &root(0).child(&LOCKET)).envelope,
             declaration: Arc::new(declaration),
         }
     }
@@ -405,7 +402,7 @@ mod tests {
 
     #[test]
     fn a_host_keeps_the_apps_that_run_on_it_alone() {
-        let wanted = wanted(&declared(declaration(), 1, FORMAT), &CLOUD);
+        let wanted = wanted(&declared(declaration(), 1), &CLOUD);
         let site = ("app site".to_owned(), false);
         assert_eq!(planned(&wanted, &found(&[])), std::slice::from_ref(&site));
         assert_eq!(planned(&wanted, &found(&[("site", "site")])), []);
@@ -416,7 +413,7 @@ mod tests {
 
     #[test]
     fn a_system_that_the_host_gave_up_is_refused_until_another_declaration() {
-        let wanted = wanted(&declared(declaration(), 1, FORMAT), &GUEST);
+        let wanted = wanted(&declared(declaration(), 1), &GUEST);
         let need = wanted.system.as_ref().expect("the guest's system");
         let after = |serial, system: &StorePath| {
             let found = Systems {
@@ -439,11 +436,11 @@ mod tests {
     }
 
     #[test]
-    fn a_host_follows_an_unread_envelope_to_its_system_and_keeps_its_apps() {
-        let unread = declared(declaration(), 2, FORMAT + 1);
-        let wanted = wanted(&unread, &GUEST);
+    fn a_host_follows_another_releases_envelope_to_its_system_and_keeps_its_apps() {
+        let another = declared(declaration(), 2);
+        let wanted = wanted(&another, &GUEST);
         let need = wanted.system.as_ref().expect("the guest's system");
-        assert_eq!(need.system, unread.envelope.systems[&GUEST]);
+        assert_eq!(need.system, another.envelope.systems[&GUEST]);
         assert_eq!(need.serial, 2);
         assert_eq!(planned(&wanted, &found(&[("gone", "gone")])), []);
     }

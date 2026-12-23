@@ -10,7 +10,9 @@
 //! process runs on.
 //!
 //! A command that needs the locket's files reads them in the working directory, or in the nearest
-//! directory above it that has a `locket.nix`. `-C` names another.
+//! directory above it that has a `locket.nix`. `-C` names another. The release of locket that the
+//! files lock makes the declaration, as the hosts' systems are of that one: `bin/locket` of another
+//! release runs that one's in its place ([`locked`]).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -38,6 +40,7 @@ mod story;
 
 pub use crate::error::{Refusal, report};
 pub use crate::machine::{Attached, Connection, Kernels, Machine, Terminal, Unset, Writer};
+pub use crate::nix::locked;
 pub use crate::release::Release;
 
 /// Run a locket: its machines, its apps and what they need

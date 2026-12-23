@@ -1,5 +1,5 @@
-# lib.outputs: a locket's directory as its flake's outputs, each host's system, each Linux
-# platform's image, and `locket`, all the command reads.
+# lib.outputs: a locket's directory as its flake's outputs: each host's system; the command `locket`, for
+# `nix run .#locket`, and each Linux platform's image; and `locket`, all the command reads.
 #
 # The directory holds `locket.nix`, with the file `hosts/<host>.nix` of each host and
 # `accounts/<vendor>.nix` of each vendor's accounts, evaluated with nix/options;
@@ -305,12 +305,18 @@ in
 {
   nixosConfigurations = configurations "nixos";
   darwinConfigurations = configurations "darwin";
-  packages = lib.genAttrs (lib.filter (lib.hasSuffix "-linux") platforms) (system: {
-    image = image system;
-  });
-  # The locket as its files configure it, each host as evaluated, each app's input, and the
-  # published image of each platform, from which a machine is made.
+  packages = lib.genAttrs platforms (
+    system:
+    {
+      locket = self.packages.${system}.default;
+    }
+    // lib.optionalAttrs (lib.hasSuffix "-linux" system) { image = image system; }
+  );
+  # The format of the declarations that this release of locket makes, the locket as its files configure
+  # it, each host as evaluated, each app's input, and the published image of each platform, from which a
+  # machine is made.
   locket = {
+    inherit (self.packages.${lib.head platforms}.default) format;
     inherit locket;
     hosts = lib.mapAttrs (_: evaluated) systems;
     apps = lib.mapAttrs app locket.apps;

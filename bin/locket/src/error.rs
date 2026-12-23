@@ -1,6 +1,7 @@
 //! [`Refusal`], an error that stops a command, and [`report`], what the command prints for its error.
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 use crate::line::Line;
 
@@ -13,6 +14,14 @@ pub enum Refusal {
     /// Nix fails to evaluate the files.
     #[error("failed to evaluate the locket with nix")]
     Nix(#[source] crate::nix::Error),
+    /// The files in this directory lock another release of locket than this one, which evaluates
+    /// and declares them. `bin/locket` becomes that one.
+    #[error("the files in `{}` lock another release of locket", .0.display())]
+    Another(PathBuf),
+    /// The files lock another release of locket than made the running declaration, and this differs
+    /// too.
+    #[error("the files bring another release of locket, and {0} differ too")]
+    Together(&'static str),
     /// No directory has a `locket.nix`.
     #[error("no `locket.nix` in this directory or above it")]
     Unfound,
@@ -42,6 +51,13 @@ impl Refusal {
     pub fn help(&self) -> Option<String> {
         let help = match self {
             Refusal::Manifest(error) => return error.help(),
+            Refusal::Another(directory) => {
+                return Some(format!("run `nix run {}#locket`", directory.display()));
+            }
+            Refusal::Together(_) => {
+                "deploy the release by itself: put back everything but `flake.lock`, and deploy the rest \
+                 once every host runs it"
+            }
             Refusal::Unfound => "pass `-C <DIR>` with the locket's directory",
             Refusal::Locketd(_) => {
                 "run the command on a host of the locket, whose first host is made by `locket key \

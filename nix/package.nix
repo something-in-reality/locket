@@ -213,14 +213,20 @@
           '';
         };
 
-      # The release: each component as `<name>/` of it.
-      release = component {
-        pname = "locket-release";
-        inherit src version;
-        cargoVendorDir = vendor;
-        crates = components;
-        into = name: "$out/${name}";
-      };
+      # The format of the release's declarations: a number of its sources, which are the same on every
+      # platform.
+      format = lib.fromHexString (lib.substring 0 8 (builtins.hashString "sha256" (baseNameOf "${src}")));
+
+      # The release: each component as `<name>/` of it, and its `format`.
+      release =
+        (component {
+          pname = "locket-release";
+          inherit src version;
+          cargoVendorDir = vendor;
+          crates = components;
+          into = name: "$out/${name}";
+        }).overrideAttrs
+          { postInstall = "echo ${toString format} > $out/format"; };
 
       # The program of the workspace's package `crate`, built by itself, as cargo gives the packages it
       # builds together each other's features. It names the release at compile time.
@@ -249,6 +255,7 @@
       locket = pkgs.symlinkJoin {
         pname = "locket";
         inherit version;
+        passthru = { inherit format; };
         paths = [
           cli
           locketd

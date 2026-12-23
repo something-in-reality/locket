@@ -11,21 +11,21 @@ use schema::declaration::{Declaration, Envelope, Signed, Signer, System};
 use crate::{Result, host};
 
 /// The declarations of the component's host, as [`Declarations`] yields them: the newest envelope
-/// the host's kernel stores, and the declaration the kernel applies.
+/// the host's kernel stores, and the declaration the kernel runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
-    /// The envelope of the newest declaration. It is the declaration's own, unless its format is one
-    /// this version does not read.
+    /// The envelope of the newest declaration. It is the declaration's own, unless another release
+    /// of locket made the newest.
     pub envelope: Envelope,
-    /// The newest declaration whose format this version reads: the one the kernel applies.
+    /// The declaration the kernel runs.
     pub declaration: Arc<Declaration>,
 }
 
 impl Declared {
-    /// Returns whether the newest declaration is of a format this version does not read, so
-    /// that only its envelope is known.
+    /// Returns whether another release of locket made the newest declaration: this one follows its
+    /// envelope alone, which names the system that brings that release to the host.
     #[must_use]
-    pub fn unread(&self) -> bool {
+    pub fn by_another_release(&self) -> bool {
         self.envelope.serial != self.declaration.serial
     }
 }
@@ -107,13 +107,13 @@ impl Stream for Declarations {
     }
 }
 
-/// Returns the newest envelope of `stored`, oldest first, with the newest declaration whose format
-/// this version reads, or `None` if it reads none.
+/// Returns what `stored` says: the declaration the kernel runs, and the newest if that is another.
+/// `None` if it runs none.
 fn declared(stored: &[Signed]) -> Option<Declared> {
-    let declaration = stored.iter().rev().find_map(|signed| signed.read().ok())?;
+    let (runs, newest) = (stored.first()?, stored.last()?);
     Some(Declared {
-        envelope: stored.last()?.envelope.clone(),
-        declaration: Arc::new(declaration),
+        envelope: newest.envelope.clone(),
+        declaration: Arc::new(runs.read().ok()?),
     })
 }
 
@@ -154,36 +154,5 @@ impl TryFrom<host::Envelope> for Envelope {
             signer: signer.transpose()?,
             signature: envelope.signature,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use schema::declaration::{Declaration, Signed};
-    use schema::test::declaration;
-
-    use super::declared;
-
-    /// Returns the canonical declaration at `serial`, in this version's format, plus `newer`.
-    fn at(serial: u64, newer: u32) -> Signed {
-        let declaration = Declaration {
-            serial,
-            ..declaration()
-        };
-        let mut signed = Signed::draft(&declaration, None);
-        signed.envelope.format += newer;
-        signed
-    }
-
-    #[test]
-    fn the_newest_envelope_comes_with_the_newest_declaration_this_version_reads() {
-        let serials = |stored: &[Signed]| {
-            let declared = declared(stored)?;
-            Some((declared.envelope.serial, declared.declaration.serial))
-        };
-        assert_eq!(serials(&[at(2, 0)]), Some((2, 2)));
-        assert_eq!(serials(&[at(2, 0), at(3, 1)]), Some((3, 2)));
-        assert_eq!(serials(&[at(3, 1)]), None);
-        assert_eq!(serials(&[]), None);
     }
 }

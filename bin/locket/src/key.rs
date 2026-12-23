@@ -18,7 +18,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Host, Id, Root, Seed};
 use manifest::{Class, SecretName};
-use schema::declaration::{Declaration, Envelope};
+use schema::declaration::{Declaration, Signed};
 use schema::{Name, native};
 use zeroize::Zeroizing;
 
@@ -107,7 +107,9 @@ pub(crate) async fn credential(
     };
     let declared = evaluated.declare(Some(&root), None);
     let (declaration, _) = declared.map_err(Refusal::Manifest)?;
-    let signed = Envelope::seal(&declaration, &root.child(&locket.name));
+    let Signed { envelope, body } = Signed::draft(&declaration, None, evaluated.format());
+    let envelope = envelope.sign(None, &root.child(&locket.name));
+    let signed = Signed { envelope, body };
     let credential = locket.credential(&root, host);
     let directory = machine.working.join(directory);
     let write = |name: &str, bytes: &[u8]| -> Result<()> {
@@ -154,11 +156,11 @@ pub(crate) async fn credential(
     Ok(Exit::Converged)
 }
 
-/// Returns the declaration that `machine` runs, or `None` where it is no host, or runs one that this
-/// version does not read.
+/// Returns the newest declaration that `machine` has, or `None` where it is no host, or has one
+/// that this release does not read.
 async fn running(machine: &Machine) -> Option<Declaration> {
     let declared = machine.locketd().declared(None).await.ok()?;
-    declared.first()?.read().ok()
+    declared.last()?.read().ok()
 }
 
 /// Writes the secret `name` that the key of `machine` derives for `host` to the terminal's output, and a

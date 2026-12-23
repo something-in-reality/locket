@@ -61,7 +61,7 @@ interface host {
         /// The system of each host that has one, by the host's name.
         systems: list<tuple<string, system>>,
 
-        /// The format of the body, which a kernel reads only if it knows it.
+        /// The format of the body: that of the release of locket that made it.
         format: u32,
 
         /// The BLAKE3 hash of the body, 32 bytes.

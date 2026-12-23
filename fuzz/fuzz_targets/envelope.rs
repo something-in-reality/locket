@@ -49,7 +49,7 @@ fuzz_target!(|bytes: &[u8]| {
         }
     }
     if let Ok(declaration) = schema::decode::<Declaration>(bytes) {
-        let Signed { envelope, .. } = Signed::draft(&declaration, None);
+        let Signed { envelope, .. } = Signed::draft(&declaration, None, 0);
         let mut signed = Signed {
             envelope,
             body: bytes.to_vec(),

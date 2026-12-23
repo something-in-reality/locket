@@ -57,13 +57,14 @@ in
         in
         "${builtins.storeDir}/${builtins.substring 0 32 hash}-${name}";
 
-      # The flake's `locket` with each host's system, which nix's version decides, as the stand-in
-      # `system-<host>` and its derivation, and each hostname's records in order of their values,
-      # as modules merge them in any order.
+      # The flake's `locket` with the format 0; each host's system, which nix's version decides, as the
+      # stand-in `system-<host>` and its derivation; and each hostname's records in order of their
+      # values, as modules merge them in any order.
       normal =
         evaluated:
         evaluated
         // {
+          format = 0;
           hosts = lib.mapAttrs (
             name: host:
             host

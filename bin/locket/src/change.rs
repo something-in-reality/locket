@@ -2,7 +2,7 @@
 //! declaration that they make, and how it differs from another ([`changes`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::fmt::{self, Debug};
 use std::path::Path;
 
 use anyhow::Result;
@@ -10,6 +10,7 @@ use identity::{Root, Seed};
 use manifest::{Definition, Files, Flake, Manifest, Note, Printed};
 use schema::Name;
 use schema::declaration::{Component, Declaration, Host, Instance, Source};
+use schema::nix::{NIX_DARWIN, NIXOS};
 
 use crate::line::{Line, Mark};
 use crate::{Machine, Refusal, files};
@@ -33,11 +34,15 @@ impl Evaluated {
     /// # Errors
     ///
     /// Returns the errors of [`files::directory`] and of [`files::read`], [`Refusal::Nix`] if nix
-    /// fails, and an error if the release cannot be read.
+    /// fails, [`Refusal::Another`] if the files lock another release of locket than this one, and
+    /// an error if this one cannot be read.
     pub(crate) async fn read(machine: &Machine, within: Option<&Path>) -> Result<Evaluated> {
         let directory = files::directory(machine, within)?;
-        let nix = machine.nix();
-        let printed = nix.evaluate(&directory).await.map_err(Refusal::Nix)?;
+        let (nix, release) = (machine.nix(), machine.release.clone()?);
+        let printed = nix.evaluate(&directory, release.format()).await;
+        let Some(printed) = printed.map_err(Refusal::Nix)? else {
+            return Err(Refusal::Another(directory).into());
+        };
         let apps = printed.apps.iter();
         let apps = apps.map(|(name, input)| Ok((name.clone(), nix.app(name, input)?)));
         let apps = apps.collect::<Result<_, _>>().map_err(Refusal::Nix)?;
@@ -45,8 +50,14 @@ impl Evaluated {
             files: files::read(&directory, printed.locket.clone())?,
             printed,
             apps,
-            release: machine.release.clone()?.definitions()?,
+            release: release.definitions()?,
         })
+    }
+
+    /// Returns the format of the declarations that this build's release makes, which the files
+    /// lock.
+    pub(crate) fn format(&self) -> u32 {
+        self.printed.format
     }
 
     /// Returns the declaration that the files make after `before`, which keeps what only the locket's
@@ -110,6 +121,43 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
         lines.push(Line::change(Mark::Change, format!("locket {}", to.locket)));
     }
     lines
+}
+
+/// Returns the first thing in which `to` is not like `from` though no release of locket differs in
+/// it: what the owner's files alone say. A release brings the hosts' systems, its own components,
+/// and what those serve and are set to; and it builds every app again.
+///
+/// A host switches to another release while the release before runs the declaration `from`. So it
+/// has the secrets of that when its new units start, and gets the system from the builder of that.
+pub(crate) fn unlike(from: &Declaration, to: &Declaration) -> Option<&'static str> {
+    let said = |it: &Declaration| {
+        let hosts = it.hosts.iter().map(|(name, host)| (name, &host.users));
+        let components = it.components.iter();
+        let apps = components.filter(|(_, component)| component.built().is_some());
+        let apps = apps.map(|(name, app)| (name, &app.hosts, &app.hostnames));
+        let placed = [NIXOS, NIX_DARWIN].into_iter().filter_map(|name| {
+            let sealed = it.components.get(&name)?.sealed.iter();
+            Some(sealed.map(|(name, item)| (name, item.0.keys().collect::<Vec<_>>())))
+        });
+        [
+            (
+                "the hosts of the builder, the database or the proxy",
+                shown((&it.builder.host, &it.database, &it.proxy)),
+            ),
+            ("the hosts or their users", shown(hosts.collect::<Vec<_>>())),
+            ("the accounts", shown(&it.accounts)),
+            ("the apps", shown(apps.collect::<Vec<_>>())),
+            ("the secrets", shown(placed.flatten().collect::<Vec<_>>())),
+        ]
+    };
+    let both = said(from).into_iter().zip(said(to));
+    let mut differs = both.filter(|(from, to)| from != to);
+    differs.next().map(|((what, _), _)| what)
+}
+
+/// Returns `value` as text that is another for any other.
+fn shown(value: impl Debug) -> String {
+    format!("{value:?}")
 }
 
 /// Returns a line for each component that is `root` on its hosts

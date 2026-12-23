@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use manifest::Definition;
 use schema::Name;
-use schema::declaration::WASM;
+use schema::declaration::{self, WASM};
 
 /// The components the command is installed with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +41,11 @@ impl Release {
         }
         each.sort();
         Ok(each)
+    }
+
+    /// Returns the format of the declarations that the release makes ([`declaration::format`]).
+    pub(crate) fn format(&self) -> u32 {
+        declaration::format(&self.components)
     }
 
     /// Returns the definition of each component in the release ([`Definition::read`]).

@@ -183,7 +183,7 @@ pub fn status(declaration: &Declaration, host: &Name) -> Status {
         host: host.clone(),
         version: identity::VERSION.to_owned(),
         serial: Some(declaration.serial),
-        digest: Some(Signed::draft(declaration, None).envelope.digest),
+        digest: Some(Signed::draft(declaration, None, 0).envelope.digest),
         components: placed
             .map(|(name, _)| (name.clone(), State::Running))
             .collect(),

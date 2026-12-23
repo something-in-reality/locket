@@ -1,51 +1,59 @@
-//! [`Stored`]: the declarations a kernel stores, and what it does with those it is handed.
+//! [`Stored`]: the declarations a kernel stores, and which of them it runs.
 
 use std::sync::Arc;
 
 use identity::{Id, Locket};
 use schema::declaration::{Declaration, Envelope, Signed, Signer, Unopened};
 
-/// The declarations a kernel stores: the one it applies, those before it that say its signer may
-/// sign it, and a newer one whose format it cannot read.
+/// The declarations a kernel stores. It runs the newest that its own release made, as only that
+/// release has the components that the declaration names. A kernel that stores none of its own
+/// release's, as on a machine made from an older image, runs the newest that it can read.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Stored {
-    /// The declarations before the applied one, oldest first: a kernel that runs an older one
-    /// follows them to the applied one. None if the locket's key signed that.
+    /// The format of the kernel's release ([`schema::declaration::format`]).
+    format: u32,
+    /// Declarations before the one the kernel runs, oldest first: those that a kernel which runs an
+    /// older one follows to it, and the newest that another release made, whose kernel runs it if
+    /// the host goes back to the system before.
     before: Vec<Signed>,
-    /// The declaration the kernel applies, as signed and as read.
+    /// The declaration the kernel runs, as signed and as read.
     applied: Option<(Signed, Arc<Declaration>)>,
-    /// A declaration newer than the applied one, whose format the kernel cannot read.
-    unread: Option<Signed>,
+    /// The newest declaration, if the kernel does not run it: another release made it, whose kernel
+    /// does once the host has switched to the system that the envelope names.
+    waiting: Option<Signed>,
 }
 
 impl Stored {
-    /// Returns what the kernel stored before it stopped, `kept`, oldest first. A kernel of a new
-    /// version may not read those that say who signed the newest, so it checks only what the
-    /// locket's key signed, which a file put there by a person is.
+    /// Returns what a kernel of the release of `format` makes of `kept`, oldest first, which the
+    /// kernel before it on the host stored. That may be of another release, and not all of it is
+    /// read. So only what the locket's key signed is checked, which a file put there by a person
+    /// is.
     ///
     /// # Errors
     ///
     /// Returns [`Unopened::Signature`] if they are another locket's.
-    pub(crate) fn kept(kept: Vec<Signed>, locket: &Id<Locket>) -> Result<Stored, Unopened> {
-        let mut stored = Stored::default();
+    pub(crate) fn kept(
+        kept: Vec<Signed>,
+        locket: &Id<Locket>,
+        format: u32,
+    ) -> Result<Stored, Unopened> {
+        let mut stored = Stored {
+            format,
+            ..Stored::default()
+        };
         for signed in kept {
             if signed.envelope.signer.is_none() {
                 signed.envelope.verify(locket, None)?;
             }
-            let Ok(declaration) = signed.read() else {
-                stored.before.extend(stored.unread.replace(signed));
-                continue;
-            };
-            let applied = stored.applied.replace((signed, Arc::new(declaration)));
-            stored.before.extend(applied.map(|(signed, _)| signed));
-            stored.before.extend(stored.unread.take());
+            let read = signed.read().ok();
+            stored.add(signed, read);
         }
         Ok(stored)
     }
 
-    /// Returns what the kernel stores once it is handed `handed`, oldest first, by one check
-    /// ([`Signed::open`]) of each that is newer than the one it stores by then; or `None` if it
-    /// takes none of them.
+    /// Returns what the kernel stores once it is handed `handed`, oldest first, by one check of
+    /// each that is newer than the newest it stores by then ([`Envelope::verify`], against the
+    /// newest that it reads); or `None` if it takes none of them.
     ///
     /// # Errors
     ///
@@ -61,14 +69,22 @@ impl Stored {
             if newest.is_some_and(|newest| !signed.envelope.newer(newest)) {
                 continue;
             }
-            match signed.open(locket, stored.applied()) {
-                Ok(declaration) => stored.apply(signed, declaration),
-                Err(Unopened::Format(_)) => stored.unread = Some(signed),
+            let waiting = stored.waiting.as_ref();
+            let waiting = waiting.and_then(|waiting| waiting.read().ok());
+            let before = waiting.as_ref().or(stored.applied());
+            let read = match signed.open(locket, before) {
+                Ok(declaration) => Some(declaration),
+                Err(Unopened::Decode(_) | Unopened::Mismatch)
+                    if signed.envelope.format != self.format =>
+                {
+                    None
+                }
                 Err(error) => {
                     refused = Some(error);
                     continue;
                 }
-            }
+            };
+            stored.add(signed, read);
             taken = true;
         }
         match refused {
@@ -77,50 +93,58 @@ impl Stored {
         }
     }
 
-    /// Makes `declaration`, signed as `signed`, the one the kernel applies, and keeps those before
-    /// it that a kernel which runs an older one needs.
-    fn apply(&mut self, signed: Signed, declaration: Declaration) {
+    /// Adds `signed`, the newest, whose declaration is `read` if the kernel can read it: the kernel
+    /// runs it, or it waits. Of those before it, the kernel keeps what `before` is for.
+    fn add(&mut self, signed: Signed, read: Option<Declaration>) {
+        let own = |signed: &Signed| signed.envelope.format == self.format;
+        let applied = self.applied.as_ref();
+        let alone = own(&signed) || !applied.is_some_and(|(applied, _)| own(applied));
+        let Some(declaration) = read.filter(|_| alone) else {
+            self.waiting = Some(signed);
+            return;
+        };
         let applied = self.applied.take().map(|(signed, _)| signed);
-        self.before.extend(applied);
-        match &signed.envelope.signer {
-            None => self.before.clear(),
-            Some(signer) => self.before.truncate(needed(&self.before, signer)),
-        }
+        self.before
+            .extend(applied.into_iter().chain(self.waiting.take()));
+        let needed = match &signed.envelope.signer {
+            None => 0,
+            Some(signer) => needed(&self.before, signer),
+        };
+        let another = |before: &Signed| before.envelope.format != signed.envelope.format;
+        let another = self.before.iter().rposition(another);
+        let before = std::mem::take(&mut self.before).into_iter().enumerate();
+        let kept = before.filter(|(at, _)| *at < needed || Some(*at) == another);
+        self.before = kept.map(|(_, signed)| signed).collect();
         self.applied = Some((signed, Arc::new(declaration)));
-        self.unread = None;
     }
 
-    /// Returns the declaration the kernel applies.
+    /// Returns the declaration the kernel runs.
     pub(crate) fn applied(&self) -> Option<&Declaration> {
         self.applied.as_ref().map(|(_, declaration)| &**declaration)
     }
 
-    /// Returns the declaration the kernel applies, shared.
+    /// Returns the declaration the kernel runs, shared.
     pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
         self.applied
             .as_ref()
             .map(|(_, declaration)| declaration.clone())
     }
 
-    /// Returns the envelope of the declaration the kernel applies.
+    /// Returns the envelope of the declaration the kernel runs.
     pub(crate) fn envelope(&self) -> Option<&Envelope> {
         self.applied.as_ref().map(|(signed, _)| &signed.envelope)
     }
 
-    /// Returns the envelope of the newer declaration whose format the kernel cannot read.
-    pub(crate) fn unread(&self) -> Option<&Envelope> {
-        self.unread.as_ref().map(|signed| &signed.envelope)
-    }
-
     /// Returns the envelope of the newest declaration.
     pub(crate) fn newest(&self) -> Option<&Envelope> {
-        self.unread().or(self.envelope())
+        let waiting = self.waiting.as_ref().map(|signed| &signed.envelope);
+        waiting.or(self.envelope())
     }
 
-    /// Returns the declaration the kernel applies, then the one it cannot read.
+    /// Returns the declaration the kernel runs, then the newest if that is another.
     pub(crate) fn current(&self) -> Vec<Signed> {
         let applied = self.applied.iter().map(|(signed, _)| signed);
-        applied.chain(&self.unread).cloned().collect()
+        applied.chain(&self.waiting).cloned().collect()
     }
 
     /// Returns every declaration, oldest first, as another kernel is handed them.
@@ -173,7 +197,7 @@ mod tests {
             host: host.clone(),
         };
         let seed: Seed<Host> = locket().child(host);
-        let Signed { envelope, body } = Signed::draft(declaration, None);
+        let Signed { envelope, body } = Signed::draft(declaration, None, 0);
         let envelope = envelope.sign(Some(signer), &seed);
         Signed { envelope, body }
     }
@@ -239,25 +263,63 @@ mod tests {
         assert_eq!(serials(&taken(&stored, &[sealed])), [9]);
     }
 
+    /// Returns the canonical declaration at `serial`, made by the release of `format` and signed by
+    /// the locket's key, in a shape that no release here has if not `readable`.
+    fn made(serial: u64, format: u32, readable: bool) -> Signed {
+        let mut signed = Signed::draft(&at(serial, &[LAPTOP]), None, format);
+        if !readable {
+            signed.body.push(0);
+            signed.envelope.digest = schema::database::Hash::of(&signed.body).0.to_vec();
+        }
+        signed.envelope = signed.envelope.sign(None, &locket());
+        signed
+    }
+
     #[test]
-    fn a_kernel_keeps_a_declaration_it_cannot_read_beside_the_one_it_applies() {
-        let first = Envelope::seal(&at(1, &[LAPTOP]), &locket());
-        let mut unread = Signed::draft(&at(2, &[LAPTOP]), None);
-        unread.envelope.format += 1;
-        unread.envelope = unread.envelope.sign(None, &locket());
-        let stored = taken(&Stored::default(), &[first.clone(), unread.clone()]);
-        assert_eq!(stored.current(), [first, unread]);
-        let kept = Stored::kept(stored.all(), &locket().id()).expect("this locket's");
-        assert_eq!(kept.current(), stored.current());
-        let next = taken(&kept, &[by(&LAPTOP, &at(3, &[LAPTOP]))]);
-        assert_eq!(next.current().len(), 1);
+    fn a_kernel_runs_the_newest_of_its_own_release_and_another_releases_waits() {
+        let runs = |stored: &Stored| stored.applied().map(|applied| applied.serial);
+        for readable in [true, false] {
+            let handed = [made(1, 0, true), made(2, 1, readable)];
+            let stored = taken(&Stored::default(), &handed);
+            assert_eq!(runs(&stored), Some(1));
+            assert_eq!(stored.newest(), Some(&handed[1].envelope));
+            // The host switches, to the kernel of the other release.
+            let switched = |stored: &Stored, format| {
+                Stored::kept(stored.all(), &locket().id(), format).expect("this locket's")
+            };
+            let next = if readable {
+                switched(&stored, 1)
+            } else {
+                Stored {
+                    format: 1,
+                    ..Stored::default()
+                }
+            };
+            let next = taken(&next, &[made(3, 1, true)]);
+            assert_eq!(runs(&next), Some(3));
+            // It goes back.
+            if readable {
+                assert_eq!(runs(&switched(&next, 0)), Some(1));
+            }
+            let again = taken(&stored, &[by(&LAPTOP, &at(3, &[LAPTOP]))]);
+            assert_eq!(runs(&again), Some(3));
+            assert_eq!(again.current().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_kernel_with_none_of_its_own_release_runs_the_newest_it_reads() {
+        let handed = [made(1, 1, true), made(2, 2, true), made(3, 3, false)];
+        let stored = taken(&Stored::default(), &handed);
+        assert_eq!(serials(&stored), [1, 2, 3]);
+        assert_eq!(stored.applied().map(|applied| applied.serial), Some(2));
     }
 
     #[test]
     fn a_kernel_starts_from_its_own_lockets_declarations_alone() {
         let other = root(1).child(&LOCKET);
         let kept = vec![Envelope::seal(&at(1, &[]), &other)];
-        let kept = Stored::kept(kept, &locket().id());
+        let kept = Stored::kept(kept, &locket().id(), 0);
         assert_matches!(kept, Err(Unopened::Signature(_)));
     }
 }

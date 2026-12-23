@@ -17,6 +17,8 @@ use crate::{Definition, Locket, SecretName, UserName};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Printed {
+    /// The format of the declarations that the release of locket which the files lock makes.
+    pub format: u32,
     /// The locket as its files configure it.
     pub locket: Locket,
     /// Each host as its configuration evaluates, by name.

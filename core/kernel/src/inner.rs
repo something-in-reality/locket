@@ -19,7 +19,7 @@ use identity::{
     Credential, EndpointId, FilesKey, Format as _, Host, Id, Locket, RelayUrl, Sealed, Seed,
 };
 use parking_lot::Mutex;
-use schema::declaration::{Declaration, Signed, Signer, Source, Unopened};
+use schema::declaration::{Declaration, Signed, Signer, Source, format};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{Declared, Ended, State, Status};
 use schema::native;
@@ -202,7 +202,8 @@ impl Inner {
             }
         });
         inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
-        match Stored::kept(inner.read_stored(), &inner.identity.locket()) {
+        let format = inner.release.as_deref().map_or(0, format);
+        match Stored::kept(inner.read_stored(), &inner.identity.locket(), format) {
             Ok(stored) => inner.apply(stored),
             Err(error) => tracing::warn!("failed to apply the stored declarations: {error}"),
         }
@@ -407,16 +408,12 @@ impl Inner {
         }
     }
 
-    /// Returns the state of the native component `name`: the kernel's own is running unless it
-    /// stores a declaration whose format it cannot read, a registered one reports its own, and
-    /// one that is not registered is not loaded.
+    /// Returns the state of the native component `name`: the kernel's own is running, a registered
+    /// one reports its own, and one that is not registered is not loaded.
     fn native_state(&self, name: &Name) -> State {
         match self.natives.get(name) {
             Some(native) => native.state().borrow().clone(),
-            None if *name == native::KERNEL => match self.stored.borrow().unread() {
-                Some(unread) => State::Failed(Unopened::Format(unread.format).to_string()),
-                None => State::Running,
-            },
+            None if *name == native::KERNEL => State::Running,
             None => State::Restarting(Ended::Native),
         }
     }

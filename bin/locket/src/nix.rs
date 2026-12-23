@@ -2,8 +2,10 @@
 //! files and this machine's store hold: the attribute `locket` of the locket's flake, evaluated once
 //! ([`Nix::evaluate`]), or its files alone ([`Nix::locket`]); each app's input, which that evaluation
 //! fetched ([`Nix::app`]); and the derivations that the builder copies ([`Nix::serve`]). It also
-//! instantiates locket's flake templates ([`Nix::init`]).
+//! instantiates locket's flake templates ([`Nix::init`]), and runs the locket that the files lock
+//! ([`locked`]).
 
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
@@ -68,14 +70,29 @@ pub(crate) struct Nix<'a> {
 
 impl Nix<'_> {
     /// Returns the attribute `locket` of the flake in `directory`, evaluated once by nix: the
-    /// locket's files, each host's configuration and each app's input.
+    /// locket's files, each host's configuration and each app's input; or `None` if another release
+    /// of locket than that of `format` evaluated them, which reads and declares them.
     ///
     /// # Errors
     ///
     /// Returns nix's error, or [`Error::Json`] if its output does not read.
-    pub(crate) async fn evaluate(self, directory: &Path) -> Result<Printed, Error> {
-        let flake = format!("{}#locket", directory.display());
-        self.json(nix(["eval", "--json", flake.as_str()])).await
+    pub(crate) async fn evaluate(
+        self,
+        directory: &Path,
+        format: u32,
+    ) -> Result<Option<Printed>, Error> {
+        let flake = format!("{}#.locket", directory.display());
+        let command = nix(["eval", "--json", flake.as_str()]);
+        let shown = shown(&command);
+        let printed: serde_json::Value = self.json(command).await?;
+        if printed["format"] != format {
+            return Ok(None);
+        }
+        let printed = serde_json::from_value(printed);
+        printed.map(Some).map_err(|source| Error::Json {
+            command: shown,
+            source,
+        })
     }
 
     /// Returns the locket of the flake in `directory`, its files as nix evaluates them, without
@@ -85,7 +102,7 @@ impl Nix<'_> {
     ///
     /// Same as [`Nix::evaluate`].
     pub(crate) async fn locket(self, directory: &Path) -> Result<Locket, Error> {
-        let flake = format!("{}#locket.locket", directory.display());
+        let flake = format!("{}#.locket.locket", directory.display());
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
@@ -187,6 +204,19 @@ impl Nix<'_> {
         read.map_err(failed)?;
         Ok(out)
     }
+}
+
+/// Returns the program that runs, with `arguments`, the command of the release of locket that the
+/// files in `directory` lock.
+pub fn locked(
+    directory: &Path,
+    arguments: impl IntoIterator<Item = OsString>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new("nix");
+    command.args(FEATURES).arg("run");
+    command.arg(format!("{}#locket", directory.display()));
+    command.arg("--").args(arguments);
+    command
 }
 
 /// Returns `command` formatted for display.

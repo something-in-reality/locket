@@ -104,7 +104,7 @@ impl Wanted {
                 (host::system(host), build(system.clone()))
             }
         });
-        let all = !declared.unread();
+        let all = !declared.by_another_release();
         let apps = declaration.components.iter().filter(|_| all);
         let apps = apps.filter_map(|(name, component)| {
             let built = System::from(component.built()?);
@@ -246,20 +246,18 @@ fn contents(child: Child, written: StreamReader<u8>) -> Contents {
 mod tests {
     use std::sync::Arc;
 
-    use locket::schema::declaration::{Envelope, FORMAT};
+    use locket::schema::declaration::Envelope;
     use locket::schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, path, root};
 
     use super::*;
 
-    /// Returns the canonical declaration, whose envelope has `format`, and where that is a newer one,
-    /// a newer serial.
-    fn declared(format: u32) -> Declared {
+    /// Returns the canonical declaration, with the envelope of a later one if `later`, as where
+    /// another release made that.
+    fn declared(later: bool) -> Declared {
         let mut newest = declaration();
-        newest.serial += u64::from(format != FORMAT);
-        let mut envelope = Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope;
-        envelope.format = format;
+        newest.serial += u64::from(later);
         Declared {
-            envelope,
+            envelope: Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope,
             declaration: Arc::new(declaration()),
         }
     }
@@ -283,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_builder_builds_its_own_platform_and_awaits_the_derivations_of_another() {
-        let declared = declared(FORMAT);
+        let declared = declared(false);
         let key = &declared.declaration.builder.key;
         let of = |host: Name| declared.envelope.systems[&host].clone();
         let site = System {
@@ -303,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_thing_is_kept_again_if_its_link_leads_elsewhere_and_dropped_if_it_is_not_declared() {
-        let wanted = Wanted::of(&declared(FORMAT));
+        let wanted = Wanted::of(&declared(false));
         let lacking = |names: &[&str]| -> Vec<_> {
             names.iter().map(|&name| (name.to_owned(), false)).collect()
         };
@@ -331,8 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn a_declaration_that_is_not_read_drops_no_app() {
-        let wanted = Wanted::of(&declared(FORMAT + 1));
+    fn a_declaration_of_another_release_drops_no_app() {
+        let wanted = Wanted::of(&declared(true));
         assert!(!wanted.keeps.contains_key("app site"));
         let site = path("site");
         let planned = planned(&wanted, &found(&[("app site", &site)]));

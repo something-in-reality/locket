@@ -89,8 +89,8 @@ impl Locketd {
         net::local::request(connection, component, host, request).await
     }
 
-    /// Returns the declaration that this machine runs, then a newer one whose format its kernel does
-    /// not read, if any; with `after`, the digest of one, once the newest is another.
+    /// Returns the declaration that this machine runs, then a newer one that another release of
+    /// locket made, if any; with `after`, the digest of one, once the newest is another.
     ///
     /// # Errors
     ///

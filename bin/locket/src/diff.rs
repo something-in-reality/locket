@@ -13,22 +13,22 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::Result;
 use futures::future::join_all;
 use identity::{Root, Seed};
 use kernel::Message;
 use schema::database::Start;
-use schema::declaration::{Declaration, Signed};
+use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
 use schema::thing::{Change, Key, Look, Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::timeout;
 
-use crate::change::{Evaluated, changes};
+use crate::change::{Evaluated, changes, unlike};
 use crate::line::{Line, Mark};
 use crate::locketd::Locketd;
 use crate::story::{Events, Story, described, subject};
-use crate::{Exit, Machine, Refusal, deploy, key};
+use crate::{Exit, Machine, Refusal, key};
 
 /// How long the controllers and the database are waited for. A controller itself waits ten seconds
 /// for the database.
@@ -52,45 +52,78 @@ pub(crate) async fn diff(machine: &Machine, within: Option<&Path>) -> Result<Exi
 /// What a deploy of the files does. Its `Display` is what `diff` and `deploy` print.
 #[derive(Debug)]
 pub(crate) struct Plan {
-    /// The declaration that this machine runs, which the next one is made from.
-    pub(crate) before: Signed,
-    /// That declaration.
-    pub(crate) running: Declaration,
-    /// The declaration that a deploy signs, or what of it only the locket's key makes, which is not on
-    /// this machine. `None` where the files make the running one, and that need not be deployed again.
-    pub(crate) next: Option<Result<Declaration, String>>,
+    /// The envelope of the newest declaration of this machine, which the next one is made from.
+    pub(crate) before: Envelope,
+    /// What there is to deploy.
+    pub(crate) next: Next,
     /// Whether a controller refuses a change.
     refused: bool,
     /// What a person reads of it.
     lines: Vec<Line>,
 }
 
+/// What the files have to deploy.
+#[derive(Debug)]
+pub(crate) enum Next {
+    /// Nothing: they make this declaration, which the hosts were given before.
+    Nothing(Declaration),
+    /// This declaration.
+    Deploys(Declaration),
+    /// One of which only the locket's key makes this, which is not on this machine.
+    Keyless(String),
+}
+
 impl Plan {
-    /// Evaluates the files that `within` finds on `machine`, compares what they make with what the
-    /// machine's `locketd` runs, and asks each controller what it would do.
+    /// Evaluates the files that `within` finds on `machine`, compares what they make with the
+    /// newest declaration of the machine's `locketd`, and asks each controller what it would do.
     ///
     /// # Errors
     ///
     /// Returns [`Refusal::Locketd`] if this machine runs no `locketd` that answers,
-    /// [`Refusal::Undeclared`] if that has no declaration, the errors of [`Evaluated::read`], and
-    /// [`Refusal::Manifest`] if the files make no declaration.
+    /// [`Refusal::Undeclared`] if that has no declaration, the errors of [`Evaluated::read`],
+    /// [`Refusal::Manifest`] if the files make no declaration, and [`Refusal::Together`] if they
+    /// bring another release of locket and more.
     pub(crate) async fn read(machine: &Machine, within: Option<&Path>) -> Result<Plan> {
         let evaluated = Evaluated::read(machine, within).await?;
         let locketd = machine.locketd();
-        let (before, running) = running(&locketd).await?;
+        let mut declared = locketd.declared(None).await.map_err(Refusal::Locketd)?;
+        let newest = declared.pop().ok_or(Refusal::Undeclared)?;
+        let running = newest.read().ok();
+        let before = newest.envelope;
         let root = key::held(machine)?;
-        let made = |root: Option<&Seed<Root>>| evaluated.declare(root, Some(&running));
+        let made = |root: Option<&Seed<Root>>| evaluated.declare(root, running.as_ref());
         let (made, keyless) = match made(root.as_ref()) {
             Err(manifest::Error::Keyless(what)) => (made(Some(&stand())), Some(what)),
             made => (made, None),
         };
-        let (declaration, warnings) = made.map_err(Refusal::Manifest)?;
+        let (mut declaration, warnings) = made.map_err(Refusal::Manifest)?;
+        declaration.serial = before.serial + 1;
+        let warnings = warnings.iter().map(|it| Line::warning(it.to_string()));
+        let mut notes: Vec<Line> = warnings.collect();
+        let next = |declaration| keyless.map_or(Next::Deploys(declaration), Next::Keyless);
+        let Some(running) = running else {
+            let text = format!(
+                "another release of locket made deploy {}, and this one cannot read it: what a deploy \
+                 changes is not shown",
+                before.serial
+            );
+            notes.push(Line::warning(text));
+            return Ok(Plan {
+                before,
+                next: next(declaration),
+                refused: false,
+                lines: notes,
+            });
+        };
+        if before.format != evaluated.format()
+            && let Some(what) = unlike(&running, &declaration)
+        {
+            return Err(Refusal::Together(what).into());
+        }
         // Both at once, since a controller may need the database to answer.
         let looks = looked(&locketd, &running, &declaration);
         let (looked, story) = futures::join!(looks, told(&locketd, &running.database));
 
-        let warnings = warnings.iter().map(|it| Line::warning(it.to_string()));
-        let mut notes: Vec<Line> = warnings.collect();
         let story = story.unwrap_or_else(|silent| {
             notes.push(silent);
             Story::default()
@@ -119,8 +152,10 @@ impl Plan {
         lines.extend(notes);
         Ok(Plan {
             before,
-            running,
-            next: moves.then_some(keyless.map_or(Ok(declaration), Err)),
+            next: match moves {
+                true => next(declaration),
+                false => Next::Nothing(running),
+            },
             refused: moves && makes.values().any(refuses),
             lines,
         })
@@ -131,27 +166,6 @@ impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.lines.iter().try_for_each(|line| writeln!(f, "{line}"))
     }
-}
-
-/// Returns the declaration that this machine runs, signed and read.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Locketd`] and [`Refusal::Undeclared`] as [`Plan::read`] does, and an error where a
-/// newer declaration is one that only a later version of locket reads.
-async fn running(locketd: &Locketd) -> Result<(Signed, Declaration)> {
-    let mut declared = locketd.declared(None).await.map_err(Refusal::Locketd)?;
-    let newer = declared.split_off(declared.len().min(1));
-    if let Some(newer) = newer.first() {
-        let by = deploy::by(&newer.envelope);
-        return Err(anyhow!(
-            "{by} deployed with a newer version of locket than this one"
-        ));
-    }
-    let signed = declared.pop().ok_or(Refusal::Undeclared)?;
-    let running = signed.read();
-    let running = running.context("failed to read the running declaration")?;
-    Ok((signed, running))
 }
 
 /// Returns the key that makes what only the locket's key makes, where that is not on this machine, so that
@@ -250,13 +264,13 @@ fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> 
     Some(format!("the files are those of deploy {serial}, but {why}"))
 }
 
-/// Returns each host of `running`, which `signed` is, that does not run it yet, and none where no host's
-/// status was read.
-fn behind(signed: &Signed, running: &Declaration, story: &Story) -> Vec<Name> {
+/// Returns each host of `running`, whose envelope is `envelope`, that does not run it yet, and none
+/// where no host's status was read.
+fn behind(envelope: &Envelope, running: &Declaration, story: &Story) -> Vec<Name> {
     if story.statuses.is_empty() {
         return Vec::new();
     }
-    let digest = Some(&signed.envelope.digest);
+    let digest = Some(&envelope.digest);
     let runs = |host: &Name| story.statuses.get(host).and_then(|it| it.digest.as_ref()) == digest;
     let hosts = running.hosts.keys().filter(|host| !runs(host));
     hosts.cloned().collect()

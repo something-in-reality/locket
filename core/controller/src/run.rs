@@ -84,7 +84,8 @@ pub async fn look<M: Controller>(controller: M, body: Vec<u8>) -> Result<Vec<Vec
         .map_err(|error| Error::Reject(format!("the declaration does not decode: {error}")))?;
     let newest = declarations().next().await.expect(ENDLESS)?;
     let declared = Declared {
-        envelope: Signed::draft(&declaration, Some(&newest.envelope)).envelope,
+        envelope: Signed::draft(&declaration, Some(&newest.envelope), newest.envelope.format)
+            .envelope,
         declaration: Arc::new(declaration),
     };
     let mut following = Following::new(&controller, &Locket, setting(HOST)?);

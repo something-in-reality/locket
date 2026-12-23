@@ -25,7 +25,7 @@ use schema::thing::{self, Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::Instant;
 
-use crate::diff::Plan;
+use crate::diff::{Next, Plan};
 use crate::line::{Line, elapsed};
 use crate::locketd::{Locketd, WAITS};
 use crate::story::{Event, Events, Says, Story};
@@ -61,24 +61,22 @@ pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) 
     let locketd = machine.locketd();
     // Whether the builder has what it builds.
     let mut given = false;
-    let envelope = if let Some(next) = &plan.next {
-        let declaration = next.as_ref();
-        let declaration = declaration.map_err(|what| Refusal::Keyless(what.clone()))?;
-        if !yes {
-            ask(machine).await?;
+    let (envelope, declaration) = match &plan.next {
+        Next::Nothing(running) => (plan.before, running),
+        Next::Keyless(what) => return Err(Refusal::Keyless(what.clone()).into()),
+        Next::Deploys(declaration) => {
+            if !yes {
+                ask(machine).await?;
+            }
+            let copying = copied(machine, declaration);
+            if let Ok(copied) = tokio::time::timeout(PATIENCE, copying).await {
+                copied.context("failed to give the builder what it builds")?;
+                given = true;
+            }
+            let format = machine.release.clone()?.format();
+            let draft = Signed::draft(declaration, Some(&plan.before), format);
+            (hand(&locketd, draft).await?, declaration)
         }
-        let copying = copied(machine, declaration);
-        if let Ok(copied) = tokio::time::timeout(PATIENCE, copying).await {
-            copied.context("failed to give the builder what it builds")?;
-            given = true;
-        }
-        hand(&locketd, &plan.before.envelope, declaration).await?
-    } else {
-        plan.before.envelope.clone()
-    };
-    let declaration = match &plan.next {
-        Some(Ok(declaration)) => declaration,
-        _ => &plan.running,
     };
     // The builder that did not answer in time has it once it does.
     let mut copying = pin!(copied(machine, declaration));
@@ -126,14 +124,14 @@ async fn ask(machine: &Machine) -> Result<()> {
     }
 }
 
-/// Hands `declaration`, made from the one of the envelope `before`, to `locketd`, which signs it as
-/// the user's and runs it. Returns its envelope, not signed.
+/// Hands `draft`, a declaration that nobody has signed, to `locketd`, which signs it as the user's
+/// and runs it. Returns its envelope, not signed.
 ///
 /// # Errors
 ///
 /// Returns why `locketd` refuses it.
-async fn hand(locketd: &Locketd, before: &Envelope, declaration: &Declaration) -> Result<Envelope> {
-    let Signed { envelope, body } = Signed::draft(declaration, Some(before));
+async fn hand(locketd: &Locketd, draft: Signed) -> Result<Envelope> {
+    let Signed { envelope, body } = draft;
     let request = Deploy {
         envelope: envelope.clone(),
         body,
@@ -510,7 +508,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_deploy_gets_further_by_each_step_once_and_while_a_host_at_work_is_heard_from() {
         let declaration = declaration();
-        let envelope = Signed::draft(&declaration, None).envelope;
+        let envelope = Signed::draft(&declaration, None, 0).envelope;
         let mut following = Following {
             envelope: &envelope,
             declaration: &declaration,
