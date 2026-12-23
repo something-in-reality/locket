@@ -5,17 +5,14 @@
 
   hosts.laptop = {
     platform = "aarch64-darwin";
-    modules = [ "base" ];
+    modules = [ "primary" ];
   };
 
   hosts.other.platform = "aarch64-darwin";
 
-  hosts.vm = {
-    platform = "aarch64-linux";
-    machine.hypervisor = {
-      host = "laptop";
-      memory = "4GiB";
-      disk = "20GiB";
-    };
+  hosts.vm.hypervisor = {
+    host = "laptop";
+    memory = "4GiB";
+    disk = "20GiB";
   };
 }

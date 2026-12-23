@@ -1,25 +1,25 @@
 # The options: `nix build github:something-in-reality/locket#options`.
-#
-# Each host is a file `hosts/<host>.nix`, such as `hosts/server.nix`:
-#
-#   {
-#     platform = "x86_64-linux";
-#     modules = [ "base" ];
-#     users = [ "user" ];
-#   }
-#
-# Each vendor's accounts are a file `accounts/<vendor>.nix`.
 {
   name = "example";
+  users = [ "user" ];
+
+  # hosts.server = {
+  #   platform = "x86_64-linux";
+  #   modules = [ "base" ];
+  # };
 
   # builder = "server";
   # database = "server";
+  # storage = "file:///srv/locket"; # or a bucket, "gs://example"
   # proxy = "server";
 
   # relay = "relay.example.org";
 
+  # Each provider's accounts are a folder: `default.nix`, their settings, and `token.secret`.
+  # accounts.cloudflare = ./accounts/cloudflare;
+
   # apps.site = {
-  #   host = "server";
+  #   hosts = [ "server" ];
   #   hostnames = [ "example.org" ];
   # };
 }

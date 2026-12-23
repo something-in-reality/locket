@@ -1,4 +1,4 @@
-//! How the services of a host reach its buckets: four files below `buckets/<bucket>/`. `url` is the
+//! How the services of a host reach its buckets: four files below `buckets/<bucket>/`, beside its password. `url` is the
 //! bucket's, `token` a token of the component that places the files, `credential.json` has Google's
 //! client libraries exchange that for access (workload identity federation), and `environment`
 //! names the credential to a service. Only the bucket's controller knows its URL and audience, once

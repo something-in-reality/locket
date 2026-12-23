@@ -9,12 +9,6 @@
           "vendor": "google-cloud"
         }
       },
-      "derived": {
-        "backup-password": {
-          "owner": null,
-          "path": "backup-password"
-        }
-      },
       "firewall": {
         "tcp": [
           25,
@@ -26,7 +20,8 @@
           23566
         ]
       },
-      "hostnames": {
+      "platform": "x86_64-linux",
+      "records": {
         "_dmarc.example.org": [
           {
             "type": "TXT",
@@ -44,20 +39,13 @@
           }
         ]
       },
-      "platform": "x86_64-linux",
       "secrets": {
-        "backup-key": {
-          "owner": null,
-          "path": "backup-key"
-        },
-        "resend-key": {
-          "owner": null,
-          "path": "resend-key"
-        },
-        "token": {
-          "owner": "user",
-          "path": "user/token"
-        }
+        "backup-key": "modules/mail/server/root/run/secrets/backup-key.secret",
+        "etc/base-key": "modules/base/root/etc/base-key.secret",
+        "etc/mail/admin-key": "modules/mail/server/root/etc/mail/admin-key.secret",
+        "resend-key": "modules/mail/server/root/run/secrets/resend-key.secret",
+        "users/user/.config/base-key": "modules/base/home/.config/base-key.secret",
+        "users/user/.config/token": "users/user/home/.config/token.secret"
       },
       "serve": {
         "mail.example.org": {
@@ -68,7 +56,7 @@
           },
           "443": {
             "port": 10443,
-            "proxy": true,
+            "proxy": false,
             "tls": "passthrough"
           }
         }
@@ -80,22 +68,16 @@
     },
     "laptop": {
       "buckets": {},
-      "derived": {},
       "firewall": {
         "tcp": [],
         "udp": []
       },
-      "hostnames": {},
       "platform": "aarch64-darwin",
+      "records": {},
       "secrets": {
-        "sync-key": {
-          "owner": null,
-          "path": "sync-key"
-        },
-        "token": {
-          "owner": "user",
-          "path": "user/token"
-        }
+        "etc/base-key": "modules/base/root/etc/base-key.secret",
+        "users/user/.config/base-key": "modules/base/home/.config/base-key.secret",
+        "users/user/.config/token": "users/user/home/.config/token.secret"
       },
       "serve": {},
       "system": {
@@ -105,21 +87,22 @@
     },
     "vm": {
       "buckets": {},
-      "derived": {},
       "firewall": {
         "tcp": [],
         "udp": [
           23566
         ]
       },
-      "hostnames": {},
       "platform": "aarch64-linux",
-      "secrets": {},
+      "records": {},
+      "secrets": {
+        "etc/base-key": "modules/base/root/etc/base-key.secret"
+      },
       "serve": {
         "site.example.org": {
           "8443": {
             "port": 3000,
-            "proxy": true,
+            "proxy": false,
             "tls": "terminate"
           }
         }
@@ -144,7 +127,6 @@
           "settings": {}
         }
       },
-      "github": {},
       "google-cloud": {
         "acme": {}
       }
@@ -154,34 +136,38 @@
     "database": "cloud",
     "hosts": {
       "cloud": {
-        "modules": [
-          "base/host",
-          "mail"
-        ],
         "platform": "x86_64-linux",
         "users": [
           "user"
         ]
       },
       "laptop": {
-        "modules": [
-          "base/host"
-        ],
         "platform": "aarch64-darwin",
         "users": [
           "user"
         ]
       },
       "vm": {
-        "modules": [
-          "base/host",
-          "web/site"
-        ],
         "platform": "aarch64-linux",
         "users": []
       }
     },
     "name": "fixture",
-    "proxy": "cloud"
+    "proxy": "cloud",
+    "storage": "file:///srv/locket"
+  },
+  "sealed": [
+    "accounts/cloudflare/token.secret",
+    "accounts/google-cloud/token.secret",
+    "modules/base/home/.config/base-key.secret",
+    "modules/base/root/etc/base-key.secret",
+    "modules/mail/server/root/etc/mail/admin-key.secret",
+    "modules/mail/server/root/run/secrets/backup-key.secret",
+    "modules/mail/server/root/run/secrets/resend-key.secret",
+    "users/user/home/.config/token.secret"
+  ],
+  "tokens": {
+    "cloudflare": "accounts/cloudflare/token.secret",
+    "google-cloud": "accounts/google-cloud/token.secret"
   }
 }

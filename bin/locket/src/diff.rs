@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write as _;
-use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -20,6 +19,7 @@ use schema::{Error, Event as _, Name};
 use tokio::time::timeout;
 
 use crate::change::{Evaluated, changes, unlike};
+use crate::files::Within;
 use crate::line::{Line, Mark};
 use crate::locketd::Locketd;
 use crate::story::{Events, Story, described, subject};
@@ -29,7 +29,7 @@ use crate::{Exit, Machine, Refusal, key};
 /// database.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-pub(crate) async fn diff(machine: &Machine, within: Option<&Path>) -> Result<Exit> {
+pub(crate) async fn diff(machine: &Machine, within: Within<'_>) -> Result<Exit> {
     let plan = Plan::read(machine, within).await?;
     write!(machine.terminal.out(), "{plan}")?;
     Ok(if plan.refused {
@@ -58,7 +58,7 @@ pub(crate) enum Next {
 }
 
 impl Plan {
-    pub(crate) async fn read(machine: &Machine, within: Option<&Path>) -> Result<Plan> {
+    pub(crate) async fn read(machine: &Machine, within: Within<'_>) -> Result<Plan> {
         let evaluated = Evaluated::read(machine, within).await?;
         let locketd = machine.locketd();
         let mut declared = locketd.declared(None).await.map_err(Refusal::Locketd)?;
@@ -71,9 +71,13 @@ impl Plan {
             Err(manifest::Error::Keyless(what)) => (made(Some(&stand())), Some(what)),
             made => (made, None),
         };
-        let (mut declaration, warnings) = made.map_err(Refusal::Manifest)?;
+        let (mut declaration, unread) = made.map_err(Refusal::Manifest)?;
         declaration.serial = before.serial + 1;
-        let warnings = warnings.iter().map(|it| Line::warning(it.to_string()));
+        let warnings = unread.iter().map(|file| {
+            Line::warning(format!(
+                "no host reads the sealed file `{file}`: none lists its module, or git does not track it"
+            ))
+        });
         let mut notes: Vec<Line> = warnings.collect();
         let next = |declaration| keyless.map_or(Next::Deploys(declaration), Next::Keyless);
         let Some(running) = running else {

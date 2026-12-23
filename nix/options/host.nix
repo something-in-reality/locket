@@ -1,45 +1,41 @@
-# A host of the locket, `hosts.<host>`: its file `hosts/<host>.nix`.
+# A host of the locket, `hosts.<host>`. Exactly one of `platform` and the providers' options says what its
+# machine is.
 { lib, platforms, ... }:
 let
   inherit (lib) mkOption types;
-  inherit (import ./types.nix lib) part user vendor;
+  inherit (import ./types.nix lib) entry providers user;
 in
 {
   options = {
     platform = mkOption {
-      type = types.enum platforms;
-      example = "aarch64-linux";
-      description = "The nix system the host runs.";
-    };
-
-    machine = mkOption {
-      type = types.nullOr (vendor "machine");
+      type = types.nullOr (types.enum platforms);
       default = null;
-      example = {
-        hypervisor = {
-          host = "laptop";
-          memory = "12GiB";
-          disk = "100GiB";
-        };
-      };
-      description = "What makes the host's machine, by vendor, with that vendor's options: a cloud, or the hypervisor of a Mac of the locket; null for a machine a person installs.";
+      example = "aarch64-darwin";
+      description = "The nix system of a machine that a person installs.";
     };
 
     modules = mkOption {
-      type = types.listOf part;
+      type = types.listOf entry;
       default = [ ];
       example = [
         "base"
         "mail/server"
       ];
-      description = "The parts of `modules/` the host's system is composed of: each part of `<module>`, or the part `<module>/<part>`.";
+      description = "The modules of the host's system, by their paths below `modules/`: a file `<path>.nix`, a folder of one module, or a folder of modules, which is each module in it.";
     };
 
     users = mkOption {
       type = types.listOf user;
-      default = [ ];
       example = [ "user" ];
-      description = "The host's users. A user's configuration of their own, if they have one, is `users/<user>/`. A host with none has nobody who acts from it.";
+      description = "The host's users: the locket's `users`, unless the host lists its own. A user's configuration of their own, if they have one, is the module `users/<user>/`. A host with none has nobody who acts from it.";
     };
-  };
+  }
+  // lib.mapAttrs (
+    provider: module:
+    mkOption {
+      type = types.nullOr (types.submodule module);
+      default = null;
+      description = "A machine that `${provider}` makes.";
+    }
+  ) (providers "machine");
 }

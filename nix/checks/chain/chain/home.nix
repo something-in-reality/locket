@@ -1,0 +1,51 @@
+# A whole locket: every word a person writes, once. It is one of two that share a directory; the file of a
+# directory's only locket is `locket.nix`, which has its `name` too.
+{
+  # On each host, unless the host lists its own. A host vouches for what runs as each of its users, so a
+  # user has no key: they log in to each host that lists them too, as themselves.
+  users = [ "user" ];
+  storage = "gs://home";
+  relay = "relay.example.org";
+
+  # What runs where. Each is a component, as an app is, and every component runs under the same
+  # kernel. The rest of locket's own runs where it must, so the file does not list it.
+  builder = "vm"; # makes what is declared: builds, records and repositories
+  database = "cloud"; # keeps every event
+  proxy = "cloud"; # is where the internet comes in
+
+  # Each provider's accounts: a folder with `default.nix`, their settings, and `token.secret`.
+  accounts.cloudflare = ../accounts/cloudflare;
+  accounts.google-cloud = ../accounts/google-cloud;
+
+  # The machines, each with one of `platform`, for a machine that a person installs, and the provider that
+  # makes it. A host of another platform than the builder's, as the Mac is, builds its own system.
+  hosts.laptop = {
+    platform = "aarch64-darwin";
+    modules = [ "base" ];
+  };
+  hosts.vm = {
+    hypervisor = {
+      host = "laptop";
+      memory = "12GiB";
+      disk = "100GiB";
+    };
+    modules = [ "base" ];
+  };
+  hosts.cloud = {
+    google-cloud = {
+      project = "acme";
+      zone = "us-central1-a";
+      machine-type = "c4a-standard-1";
+      disk = "50GiB";
+    };
+    modules = [ "base" ];
+    users = [ ];
+  };
+
+  # An app is the flake input of its name. Its world says which interfaces it may call, and nothing
+  # else does. `locket diff` shows an app that becomes `root`, which is where a person agrees to it.
+  apps.notes = {
+    hosts = [ "cloud" ];
+    hostnames = [ "notes.example.org" ];
+  };
+}

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use schema::proxy::Conflict;
 use schema::{Hostname, Interface, Name, ParseError, TopicName};
 
-use crate::{SecretFile, SecretName};
+use crate::SecretFile;
 
 /// What is wrong in the files.
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +39,10 @@ pub enum Error {
     NoDatabase,
     #[error("the locket has no `builder`")]
     NoBuilder,
+    #[error("the locket has a `database`, and no `storage`")]
+    NoStorage,
+    #[error("app `{app}` is on {hosts} hosts, and an app runs on one")]
+    Several { app: Name, hosts: usize },
     #[error("failed to find the one component that serves the builds of `{host}`")]
     Unserved {
         host: Name,
@@ -70,14 +74,10 @@ pub enum Error {
     Handler(Name),
     #[error("`{component}` sets `{setting}`, which is reserved for locket")]
     Settled { component: Name, setting: String },
-    #[error("secret `{secret}` read by `{host}` not found in any of its modules")]
-    Unsealed { host: Name, secret: SecretName },
-    #[error("secret `{secret}` read by `{host}` is in more than one file: {}", .files.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
-    SealedTwice {
-        host: Name,
-        secret: SecretName,
-        files: Vec<SecretFile>,
-    },
+    #[error("sealed file `{0}` not found")]
+    Unsealed(SecretFile),
+    #[error("the locket has no folder of the accounts of `{0}`")]
+    Folderless(Name),
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
     Unissued(Name),
     #[error("`{host}` needs an account for `{vendor}`, which provides {need}")]
@@ -114,9 +114,16 @@ impl Error {
     pub fn help(&self) -> Option<String> {
         match self {
             Error::NoDatabase => Some("name its host: `database = \"<host>\";`".to_owned()),
+            Error::NoStorage => Some(
+                "name it: `storage = \"gs://<bucket>\";` or `\"file:///srv/locket\"`".to_owned(),
+            ),
+            Error::Folderless(vendor) => Some(format!(
+                "name their folder: `accounts.{vendor} = ./accounts/{vendor};`"
+            )),
+            Error::Unsealed(file) => Some(format!("seal it: `locket seal {file}`")),
             Error::NoBuilder => Some("name its host: `builder = \"<host>\";`".to_owned()),
             Error::Unhosted { host, provider, .. } => Some(format!(
-                "name a Mac of the locket in `hosts.{host}.machine.{provider}.host`"
+                "name a Mac of the locket in `hosts.{host}.{provider}.host`"
             )),
             Error::Remade { host, .. } => Some(format!(
                 "to make it elsewhere, remove `{host}`, deploy, and add it again: its disk is deleted then"

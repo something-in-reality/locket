@@ -270,16 +270,7 @@ impl World {
             std::fs::remove_file(self.command.files.join(file)).expect("it was sealed");
         }
         for file in sealed(mistake) {
-            let mut sealed = self.command.seal(LAPTOP, file, "value").await;
-            if sealed.code != 0 {
-                // The command seals no file at such a path, so the owner moves one there.
-                const FIRST: &str = "users/user/secrets/first.secret";
-                sealed = self.command.seal(LAPTOP, FIRST, "value").await;
-                let [from, to] = [FIRST, file].map(|file| self.command.files.join(file));
-                let directory = to.parent().expect("a directory of the files");
-                std::fs::create_dir_all(directory).expect("a directory");
-                std::fs::rename(from, to).expect("the file moves");
-            }
+            let sealed = self.command.seal(LAPTOP, file, "value").await;
             assert_eq!(sealed.code, 0, "a secret is sealed: {sealed:?}");
         }
         *self.files.mistake() = mistake;

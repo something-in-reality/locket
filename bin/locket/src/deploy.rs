@@ -5,7 +5,6 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -23,6 +22,7 @@ use schema::{Error, Event as _, Name};
 use tokio::time::Instant;
 
 use crate::diff::{Next, Plan};
+use crate::files::Within;
 use crate::line::{Line, elapsed};
 use crate::locketd::{Locketd, WAITS};
 use crate::story::{Event, Events, Says, Story};
@@ -41,7 +41,7 @@ const QUIET: Duration = Duration::from_secs(1200);
 /// How long a host that makes one thing is waited for while it is heard from, as for a build.
 const LONG: Duration = Duration::from_secs(3600);
 
-pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) -> Result<Exit> {
+pub(crate) async fn deploy(machine: &Machine, within: Within<'_>, yes: bool) -> Result<Exit> {
     let started = Instant::now();
     let plan = Plan::read(machine, within).await?;
     let mut out = machine.terminal.out();

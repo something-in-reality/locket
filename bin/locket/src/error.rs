@@ -1,6 +1,8 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use schema::Name;
+
 use crate::line::Line;
 
 #[derive(Debug, thiserror::Error)]
@@ -15,7 +17,7 @@ pub enum Refusal {
     /// The files lock another release than made the running declaration, and this differs too.
     #[error("the files bring another release of locket, and {0} differ too")]
     Together(&'static str),
-    #[error("no `locket.nix` in this directory or above it")]
+    #[error("neither `locket.nix` nor `chain/<name>.nix` in this directory or above it")]
     Unfound,
     #[error("failed to read what this machine runs")]
     Locketd(#[source] schema::Error),
@@ -25,6 +27,9 @@ pub enum Refusal {
     Unopened(String, #[source] schema::Error),
     #[error("{0}, which takes the locket's key, and that is not on this machine")]
     Keyless(String),
+    /// The machine is of the first locket, and the sealed file of the second.
+    #[error("this machine has the key of the files of the locket `{0}`, not of `{1}`")]
+    Foreign(Name, Name),
     #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
     #[error("deploy cancelled")]
@@ -52,13 +57,13 @@ impl Refusal {
                 "make a host's first files with `locket key credential <HOST> <DIR>`, where the \
                  locket's key is"
             }
-            Refusal::Keyless(_) => {
+            Refusal::Keyless(_) | Refusal::Foreign(..) => {
                 "run the command where the key is, or restore the key with `locket key import`"
             }
             Refusal::Unopened(path, schema::Error::Reject(_)) => {
                 return Some(format!(
-                    "a sealed file opens only at the path it was sealed for: if it was moved, move it \
-                     back and run `locket seal {path} --from <OLD>`"
+                    "a sealed file opens only at the path and for the locket it was sealed for: if it was \
+                     moved, move it back and run `locket seal {path} --from <OLD>`"
                 ));
             }
             Refusal::Unasked => "pass `--yes` to deploy without asking",

@@ -3,30 +3,70 @@ use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use identity::{FilesKey, Format as _, Sealed};
+use identity::{FilesKey, Format as _, Root, Sealed, Seed};
 use manifest::{Files, SecretFile};
-use schema::Request;
-use schema::key::{Open, Reseal, Seal};
+use schema::Name;
+use schema::key::{Open, Seal};
 use tokio::io::AsyncWriteExt as _;
 use zeroize::Zeroizing;
 
 use crate::line::Line;
 use crate::{Exit, Machine, Refusal, key};
 
-/// Returns the directory of the locket's files: the nearest one with a `locket.nix`.
-pub(crate) fn directory(machine: &Machine, given: Option<&Path>) -> Result<PathBuf> {
-    let working = machine.working.join(given.unwrap_or(Path::new("")));
-    let working = std::path::absolute(&working)
-        .with_context(|| format!("failed to find `{}`", working.display()))?;
-    let mut searched = match given {
-        Some(_) => working.ancestors().take(1),
-        None => working.ancestors().take(usize::MAX),
-    };
-    let found = searched.find(|directory| directory.join(Files::LOCKET).is_file());
-    Ok(found.ok_or(Refusal::Unfound)?.to_owned())
+/// What a person says of the locket that a command is for: its directory, and its name there.
+#[derive(Debug)]
+pub(crate) struct Within<'a> {
+    pub(crate) directory: Option<&'a Path>,
+    pub(crate) locket: Option<Name>,
 }
 
-/// Reads each file of the locket whose name ends in `.secret`.
+/// A locket's directory, and its name where the person says it.
+#[derive(Debug)]
+pub(crate) struct Directory {
+    pub(crate) path: PathBuf,
+    locket: Option<Name>,
+}
+
+impl Within<'_> {
+    /// Returns the nearest directory that has the file of a locket.
+    pub(crate) fn find(self, machine: &Machine) -> Result<Directory> {
+        let working = machine
+            .working
+            .join(self.directory.unwrap_or(Path::new("")));
+        let working = std::path::absolute(&working)
+            .with_context(|| format!("failed to find `{}`", working.display()))?;
+        let mut searched = match self.directory {
+            Some(_) => working.ancestors().take(1),
+            None => working.ancestors().take(usize::MAX),
+        };
+        let found = searched.find(|directory| has_locket(directory));
+        Ok(Directory {
+            path: found.ok_or(Refusal::Unfound)?.to_owned(),
+            locket: self.locket,
+        })
+    }
+}
+
+impl Directory {
+    /// Returns the attribute of the directory's flake that is the locket.
+    pub(crate) fn attribute(&self) -> String {
+        let directory = self.path.display();
+        match &self.locket {
+            Some(locket) => format!("{directory}#.lockets.{locket}"),
+            None => format!("{directory}#.locket"),
+        }
+    }
+}
+
+fn has_locket(directory: &Path) -> bool {
+    let chain = std::fs::read_dir(directory.join(Files::CHAIN));
+    let mut chain = chain.into_iter().flatten().flatten();
+    directory.join(Files::LOCKET).is_file()
+        || chain.any(|entry| entry.path().extension().is_some_and(|it| it == "nix"))
+}
+
+/// Reads each file whose name ends in `.secret`, but for those in a hidden directory beside the locket's
+/// file, such as `.git`.
 pub(crate) fn read(directory: &Path, locket: manifest::Locket) -> Result<Files> {
     let mut sealed = BTreeMap::new();
     let mut unread = vec![PathBuf::new()];
@@ -38,7 +78,7 @@ pub(crate) fn read(directory: &Path, locket: manifest::Locket) -> Result<Files> 
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if entry.file_type().with_context(failed)?.is_dir() {
-                if !name.starts_with('.') {
+                if !(relative.as_os_str().is_empty() && name.starts_with('.')) {
                     unread.push(relative.join(&*name));
                 }
             } else if name.ends_with(SecretFile::SUFFIX) {
@@ -72,54 +112,76 @@ fn named(path: &Path) -> Result<String> {
     Ok(names.join("/"))
 }
 
-/// Seals what is typed without echo, or all of standard input, or, with `from`, what is sealed at
-/// that path, which is then removed.
+/// What a person seals.
+pub(crate) enum Value {
+    /// What they type without echo, or all of standard input.
+    Typed,
+    /// What is sealed at this path, which is then removed.
+    At(PathBuf),
+    /// A password that nobody chooses.
+    Random,
+}
+
+/// Returns the key of the files of the locket, or `None` where this machine's `locketd` has it.
+async fn key(machine: &Machine, within: Within<'_>) -> Result<(PathBuf, Option<FilesKey>)> {
+    let directory = within.find(machine)?;
+    let locket = machine.nix().locket(&directory).await;
+    let locket = locket.map_err(Refusal::Nix)?.name;
+    let key = key::held(machine)?.map(|root| root.child(&locket).files_key());
+    let own = machine.host_file()?.filter(|own| own.locket != locket);
+    match own {
+        Some(own) if key.is_none() => Err(Refusal::Foreign(own.locket, locket).into()),
+        _ => Ok((directory.path, key)),
+    }
+}
+
+/// Seals `value` as `file`.
 pub(crate) async fn seal(
     machine: &Machine,
-    within: Option<&Path>,
+    within: Within<'_>,
     file: &SecretFile,
-    from: Option<&Path>,
+    value: Value,
 ) -> Result<Exit> {
-    let directory = &directory(machine, within)?;
+    let (directory, key) = key(machine, within).await?;
     let path = file.to_string();
-    let key = key::held(machine)?.map(|root| root.files_key());
-    let (sealed, said) = if let Some(from) = from {
-        let old = named(from)?;
-        if old == path {
-            bail!("`--from` is the same file as `{file}`");
+    let mut said = path.clone();
+    let mut old = None;
+    let value = match value {
+        Value::Random => {
+            let password = Seed::<Root>::generate().password("random");
+            Zeroizing::new(password.as_bytes().to_vec())
         }
-        let sealed = open(directory, from)?;
-        let sealed = match &key {
-            Some(key) => moved(key, &old, &sealed, &path)?,
-            None => {
-                let (source, sealed) = (old.clone(), sealed.encode());
-                let request = Reseal {
-                    path,
-                    source,
-                    sealed,
-                };
-                sealed_by_locketd(machine, request).await?
+        Value::Typed => {
+            let typed = machine.line(format!("secret for {file}: "), false).await?;
+            match typed {
+                Some(line) => Zeroizing::new(line.as_bytes().to_vec()),
+                None => machine.input().await?,
             }
-        };
-        (sealed, format!("{file} from {old}"))
-    } else {
-        let typed = machine.line(format!("secret for {file}: "), false).await?;
-        let value = match typed {
-            Some(line) => Zeroizing::new(line.as_bytes().to_vec()),
-            None => machine.input().await?,
-        };
-        let sealed = match &key {
-            Some(key) => key.seal(&path, &value),
-            None => {
-                let value = value.to_vec();
-                sealed_by_locketd(machine, Seal { path, value }).await?
+        }
+        Value::At(from) => {
+            let source = named(&from)?;
+            if source == path {
+                bail!("`--from` is the same file as `{file}`");
             }
-        };
-        (sealed, file.to_string())
+            said = format!("{file} from {source}");
+            let sealed = open(&directory, &from)?;
+            old = Some(directory.join(from));
+            opened(machine, key.as_ref(), source, &sealed).await?
+        }
+    };
+    let sealed = match &key {
+        Some(key) => key.seal(&path, &value),
+        None => {
+            let value = value.to_vec();
+            let answer = machine.locketd().call(None, Seal { path, value }).await;
+            let answer = answer.map_err(|error| {
+                anyhow!(error).context("failed to seal it with this machine's `locketd`")
+            })?;
+            Sealed::decode(&answer.value)?
+        }
     };
     write(&directory.join(file.to_string()), &sealed.encode())?;
-    if let Some(from) = from {
-        let old = directory.join(from);
+    if let Some(old) = old {
         std::fs::remove_file(&old)
             .with_context(|| format!("failed to remove `{}`", old.display()))?;
     }
@@ -127,43 +189,37 @@ pub(crate) async fn seal(
     Ok(Exit::Converged)
 }
 
-pub(crate) async fn print(
+/// Returns the value of the file that was sealed as `path`.
+async fn opened(
     machine: &Machine,
-    within: Option<&Path>,
-    file: &SecretFile,
-) -> Result<Exit> {
-    let path = file.to_string();
-    let sealed = open(&directory(machine, within)?, Path::new(&path))?;
-    let opened = match key::held(machine)? {
-        Some(root) => (root.files_key().open(&path, &sealed)).map_err(schema::Error::from),
+    key: Option<&FilesKey>,
+    path: String,
+    sealed: &Sealed,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let opened = match key {
+        Some(key) => key.open(&path, sealed).map_err(schema::Error::from),
         None => {
             let (path, sealed) = (path.clone(), sealed.encode());
             let answer = machine.locketd().call(None, Open { path, sealed }).await;
             answer.map(|answer| Zeroizing::new(answer.value))
         }
     };
-    let value = opened.map_err(|error| Refusal::Unopened(path, error))?;
+    Ok(opened.map_err(|error| Refusal::Unopened(path, error))?)
+}
+
+pub(crate) async fn print(
+    machine: &Machine,
+    within: Within<'_>,
+    file: &SecretFile,
+) -> Result<Exit> {
+    let (directory, key) = key(machine, within).await?;
+    let path = file.to_string();
+    let sealed = open(&directory, Path::new(&path))?;
+    let value = opened(machine, key.as_ref(), path, &sealed).await?;
     let mut output = machine.terminal.attach()?.output;
     output.write_all(&value).await?;
     output.flush().await?;
     Ok(Exit::Converged)
-}
-
-async fn sealed_by_locketd<R>(machine: &Machine, request: R) -> Result<Sealed>
-where
-    R: Request<Response = Vec<u8>>,
-{
-    let answer = machine.locketd().call(None, request).await;
-    let answer = answer.map_err(|error| {
-        anyhow!(error).context("failed to seal it with this machine's `locketd`")
-    })?;
-    Ok(Sealed::decode(&answer.value)?)
-}
-
-fn moved(key: &FilesKey, from: &str, sealed: &Sealed, to: &str) -> Result<Sealed> {
-    let opened = key.open(from, sealed);
-    let opened = opened.with_context(|| format!("failed to open secret `{from}`"))?;
-    Ok(key.seal(to, &opened))
 }
 
 /// Writes the whole file `path`, which only its owner reads.
@@ -192,13 +248,15 @@ mod tests {
     use super::{named, read};
 
     #[test]
-    fn a_sealed_file_is_one_named_secret_outside_hidden_directories() {
+    fn a_sealed_file_is_one_named_secret_but_for_those_beside_the_file_in_a_hidden_directory() {
         let directory = tempfile::tempdir().expect("a temporary directory");
-        let key = schema::test::root(0).files_key();
+        let key = schema::test::root(0)
+            .child(&schema::test::LOCKET)
+            .files_key();
         let paths = [
             "accounts/cloudflare/token.secret",
-            "modules/mail/server/secrets/password.secret",
-            "modules/mail/server/secrets/.gitkeep",
+            "modules/mail/home/.config/password.secret",
+            "modules/mail/home/.config/password",
             ".git/objects/password.secret",
         ];
         for path in paths {
@@ -209,6 +267,7 @@ mod tests {
         }
         let locket = Locket {
             name: schema::test::LOCKET,
+            storage: None,
             relay: None,
             builder: None,
             database: None,

@@ -12,7 +12,6 @@ use schema::{Hostname, Name, native, setting};
 use crate::files::filed;
 use crate::keys::{HostKeys, Keys};
 use crate::locket::BUILDER;
-use crate::secrets::{Note, Source};
 use crate::{
     Account, At, Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Need, Place,
     Printed, Runs, SecretFile, accounts,
@@ -22,7 +21,8 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
     pub declaration: Declaration,
-    pub notes: Vec<Note>,
+    /// The sealed files that no locket of the directory reads.
+    pub unread: Vec<SecretFile>,
 }
 
 /// Checks that exactly one component answers each import that is not WASI's, which the kernel answers.
@@ -96,7 +96,8 @@ impl Manifest<'_> {
         locket.continues(before)?;
         let evaluations = evaluations(locket, printed);
         let (builder, database) = named(locket)?;
-        let (secrets, mut notes) = self.secrets()?;
+        let storage = locket.storage.clone().ok_or(Error::NoStorage)?;
+        let secrets = self.secrets()?;
         let keys = Keys {
             locket,
             root,
@@ -122,6 +123,10 @@ impl Manifest<'_> {
             serial: 1,
             hosts,
             database: database.clone(),
+            storage: declaration::Storage {
+                address: storage,
+                audience: None,
+            },
             builder: declaration::Builder {
                 host: builder.clone(),
                 key: keys.builder(builder, signer)?,
@@ -146,28 +151,33 @@ impl Manifest<'_> {
             path: file.to_string(),
             sealed: files.sealed[file].encode(),
         };
-        for file in files.sealed.keys() {
-            let SecretFile::Token { vendor } = file else {
-                continue;
-            };
-            let Some(controller) = declaration.components.get_mut(vendor) else {
-                continue;
-            };
+        for (vendor, file) in self.tokens()? {
+            let controller = declaration.components.get_mut(&vendor);
+            let controller =
+                controller.expect("the component of a vendor with an account is placed");
             for host in controller.hosts.clone() {
-                give(controller, setting::TOKEN.to_owned(), host, filed(file));
+                give(controller, setting::TOKEN.to_owned(), host, filed(&file));
             }
         }
-        for secret in secrets {
-            let switcher = declaration.components.get_mut(&secret.component);
+        let opened =
+            (secrets.iter()).map(|secret| (&secret.host, secret.path.clone(), filed(&secret.file)));
+        let passwords = evaluations.iter().flat_map(|(host, evaluation)| {
+            let buckets = evaluation.buckets.keys();
+            buckets.map(|bucket| {
+                let password = Secret::Password(bucket.clone());
+                (*host, format!("buckets/{bucket}/password"), password)
+            })
+        });
+        for (host, path, secret) in opened.chain(passwords) {
+            let switcher = Class::from(locket.hosts[host].platform).switcher();
+            let switcher = declaration.components.get_mut(&switcher);
             let switcher = switcher.expect("the component that switches a host is declared");
-            let value = match secret.source {
-                Source::Sealed(file) => filed(&file),
-                Source::Derived(name) => Secret::Password(name.to_string()),
-            };
-            give(switcher, secret.path, secret.host, value);
+            give(switcher, path, host.clone(), secret);
         }
-        notes.sort();
-        Ok(Declared { declaration, notes })
+        Ok(Declared {
+            declaration,
+            unread: self.unread(),
+        })
     }
 
     fn components(
@@ -203,7 +213,7 @@ impl Manifest<'_> {
             }
             let source = declaration::Source::Store(flake.built.clone());
             let values = definition.component.settings.clone();
-            let hosts = vec![app.host.clone()];
+            let hosts = app.hosts.clone();
             let mut component = component(name, definition, source, hosts, values)?;
             component.hostnames = app.hostnames.clone();
             components.insert(name.clone(), component);
@@ -234,7 +244,14 @@ fn owned(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Erro
 fn named(locket: &Locket) -> Result<(&Name, &Name), Error> {
     let database = locket.database.as_ref().ok_or(Error::NoDatabase)?;
     let builder = locket.builder.as_ref().ok_or(Error::NoBuilder)?;
-    let apps = locket.apps.iter().map(|(name, app)| (name, &app.host));
+    if let Some((name, app)) = locket.apps.iter().find(|(_, app)| app.hosts.len() != 1) {
+        return Err(Error::Several {
+            app: name.clone(),
+            hosts: app.hosts.len(),
+        });
+    }
+    let apps = locket.apps.iter();
+    let apps = apps.flat_map(|(name, app)| app.hosts.iter().map(move |host| (name, host)));
     let named = [
         (&BUILDER, Some(builder)),
         (&native::DATABASE, Some(database)),
@@ -324,7 +341,7 @@ fn hosts(
                 .map(|evaluation| evaluation.serve.clone())
                 .unwrap_or_default(),
             records: evaluation
-                .map(|evaluation| evaluation.hostnames.clone())
+                .map(|evaluation| evaluation.records.clone())
                 .unwrap_or_default(),
             buckets: match evaluation {
                 Some(evaluation) => buckets(providers, name, evaluation)?,
@@ -481,7 +498,7 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     {
         return Err(Error::Unproxied(name.clone()));
     }
-    let mut hostnames = (evaluations.values()).flat_map(|evaluation| &evaluation.hostnames);
+    let mut hostnames = (evaluations.values()).flat_map(|evaluation| &evaluation.records);
     let addressed = |record: &Record| matches!(record.kind, Kind::A | Kind::Aaaa);
     let addressed =
         hostnames.find(|(name, records)| served.contains(name) && records.iter().any(addressed));

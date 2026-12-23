@@ -231,6 +231,7 @@ pub struct Declaration {
     pub serial: u64,
     pub hosts: BTreeMap<Name, Host>,
     pub database: Name,
+    pub storage: Storage,
     pub builder: Builder,
     /// The host that the locket's hostnames point to.
     pub proxy: Option<Name>,
@@ -238,6 +239,15 @@ pub struct Declaration {
     /// options as JSON, which only that component reads.
     pub accounts: BTreeMap<Name, BTreeMap<String, String>>,
     pub components: BTreeMap<Name, Component>,
+}
+
+/// Where the locket keeps its events, their files and its hosts' backups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Storage {
+    /// A bucket, `gs://<bucket>`, or a folder of the database's host, `file:///<folder>`.
+    pub address: String,
+    /// The audience of the token that the bucket's vendor exchanges for access.
+    pub audience: Option<String>,
 }
 
 /// The host that builds the apps, and the system of each host of its own platform.
@@ -257,7 +267,7 @@ pub struct Host {
     pub machine: Option<Machine>,
     /// `locket.serve` of its modules: each public port of each hostname, and where it is forwarded.
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
-    /// `locket.hostnames` of its modules.
+    /// `locket.records` of its modules.
     pub records: BTreeMap<Hostname, Vec<Record>>,
     /// `locket.buckets` of its modules.
     pub buckets: BTreeMap<String, Bucket>,
@@ -1416,17 +1426,17 @@ mod tests {
 
     #[test]
     fn a_host_opens_each_secret_with_its_own_seed_and_its_share_of_the_files_key() {
-        let root = crate::test::root(0);
-        let seed = root.child(&LOCKET).child(&CLOUD);
+        let locket = crate::test::root(0).child(&LOCKET);
+        let seed = locket.child(&CLOUD);
         let share = &Declaration::default().hosts[&CLOUD].key;
         let path = "accounts/cloudflare/token.secret";
         let file = Secret::File {
             path: path.to_owned(),
-            sealed: root.files_key().seal(path, b"re_123").encode(),
+            sealed: locket.files_key().seal(path, b"re_123").encode(),
         };
         let sealed = Secret::Sealed(Item::seal(&seed, &SITE, "item", b"alone"));
         let password = seed.password("backups");
-        let key = root.files_key().private_key("acme");
+        let key = locket.files_key().private_key("acme");
         for (secret, value) in [
             (file, b"re_123".as_slice()),
             (sealed, b"alone"),
@@ -1444,6 +1454,7 @@ mod tests {
             serial,
             hosts: BTreeMap::new(),
             database: name("home"),
+            storage: Declaration::default().storage,
             builder: Declaration::default().builder,
             proxy: None,
             accounts: BTreeMap::new(),
@@ -1488,7 +1499,7 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration a71b2fbe4611ec77
+            Declaration 98f1ee73fe1850b9
             Host 27538d1e0eb0d7cb
             Platform 4ca45adfd164c8cd
             Machine 317b7ea56b40e7be

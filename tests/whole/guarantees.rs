@@ -7,7 +7,7 @@ use crate::command::Ran;
 use crate::files::{App, CLOUD, Files, LAPTOP, OTHER_USER, RELAY, SPARE, USER, VM};
 use crate::life::{LONG, Life};
 use crate::mistakes::mistakes;
-use crate::nix::{self, PASSWORD, PLACED, SECRET};
+use crate::nix::{self, BACKUPS, PASSWORD, PLACED, SECRET};
 use crate::ports;
 use crate::steps::KEYLESS;
 use crate::world::{self, Answer, Seen, World, record};
@@ -73,7 +73,7 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         an_app_has_the_memory_that_it_says_and_no_more,
         each_port_leads_to_its_service_and_no_other_is_open,
         a_host_writes_to_its_own_bucket,
-        a_derived_password_is_what_the_command_prints,
+        a_buckets_password_is_what_the_command_prints,
         no_controller_runs_for_a_vendor_without_an_account,
         a_secret_opens_for_who_needs_it_alone,
         the_zone_has_what_is_declared_and_no_more,
@@ -510,8 +510,8 @@ async fn a_host_writes_to_its_own_bucket(life: &Life) -> Result<(), String> {
     })
 }
 
-async fn a_derived_password_is_what_the_command_prints(life: &Life) -> Result<(), String> {
-    let prints = life.world.command.derived(CLOUD, PASSWORD).await.out;
+async fn a_buckets_password_is_what_the_command_prints(life: &Life) -> Result<(), String> {
+    let prints = life.world.command.password(CLOUD, BACKUPS).await.out;
     let wanted = (life.world.files().backups).then(|| prints.trim_end().to_owned());
     let has = || life.world.file(CLOUD, &format!("/run/secrets/{PASSWORD}"));
     let right = async || (has() == wanted).then_some(());
@@ -706,7 +706,7 @@ async fn a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log(
     let (Some(secret), command) = (files.secret, &life.world.command) else {
         return Ok(());
     };
-    const COPY: &str = "users/other-user/secrets/copy.secret";
+    const COPY: &str = "users/other-user/home/copy.secret";
     let [from, to] = [SECRET, COPY].map(|path| command.files.join(path));
     std::fs::copy(from, &to).expect("a copy");
     let copy = command.read(USER, LAPTOP, COPY).await;

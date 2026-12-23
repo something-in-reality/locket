@@ -24,13 +24,13 @@ mod secrets;
 pub use component::{Class, Component, Definition, Place, Runs};
 pub use declare::Declared;
 pub use error::{Error, Need};
-pub use evaluated::{Bucket, Evaluation, Flake, Image, Input, Printed, Sealed, System};
+pub use evaluated::{Bucket, Evaluation, Flake, Image, Input, Printed, System};
 pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;
-pub use locket::{App, At, Host, Locket, Machine, Part};
+pub use locket::{App, At, Host, Locket, Machine};
 pub use schema::UserName;
-pub use secret::{SecretFile, SecretName};
-pub use secrets::{Note, Secret, Source};
+pub use secret::SecretFile;
+pub use secrets::Secret;
 
 /// What a declaration is computed from.
 #[derive(Debug, Clone, Copy)]

@@ -1,10 +1,22 @@
-# The options of a locket: of `locket.nix`, and of each host's file `hosts/<host>.nix` and each
-# vendor's `accounts/<vendor>.nix`, which are `hosts.<host>` and `accounts.<vendor>`. A key no option
-# declares, or a value its type refuses, fails evaluation with the option's path; what spans files
-# is `manifest`'s to check.
-{ lib, platforms, ... }:
+# The options of a locket's file, `locket.nix` or `chain/<name>.nix`. A key no option declares, or a value
+# its type refuses, fails evaluation with the option's path and the file; what a host or an app names is
+# `manifest`'s to check.
+{
+  config,
+  lib,
+  platforms,
+  ...
+}:
 let
   inherit (lib) mkOption types;
+  inherit (import ./types.nix lib)
+    folder
+    hostname
+    name
+    named
+    providers
+    user
+    ;
 
   # The host that `description` says the locket's one component of its kind runs on.
   one =
@@ -14,19 +26,27 @@ let
       default = null;
       inherit example description;
     };
-  inherit (import ./types.nix lib)
-    name
-    hostname
-    named
-    accounts
-    ;
 in
 {
   options = {
     name = mkOption {
       type = name;
       example = "home";
-      description = "The locket's name, from which its key is derived.";
+      description = "The locket's name, from which each of its keys is derived: that of a file `chain/<name>.nix` is the file's.";
+    };
+
+    users = mkOption {
+      type = types.listOf user;
+      default = [ ];
+      example = [ "user" ];
+      description = "The users of each host that lists none of its own.";
+    };
+
+    storage = mkOption {
+      type = types.nullOr (types.strMatching "(gs|file)://.+");
+      default = null;
+      example = "file:///srv/locket";
+      description = "The URL of what keeps the locket's events: a bucket, `gs://<bucket>`, or a folder of the database's host, `file:///<folder>`.";
     };
 
     relay = mkOption {
@@ -36,31 +56,35 @@ in
       description = "The hostname the locket's relay is served at, which every host's endpoint uses beside iroh's; null for iroh's alone.";
     };
 
-    builder = one "server" "The host that makes what is declared: it builds the apps and the system of each host of its platform, and runs the providers of the vendors' accounts. A host of another platform builds its own system.";
+    builder = one "server" "The host that makes what is declared: it builds the apps and the system of each host of its platform, and runs the providers of the accounts. A host of another platform builds its own system.";
 
-    database = one "cloud" "The host that keeps the locket's events, on its own disk.";
+    database = one "cloud" "The host that writes the log of the locket's events to `storage`.";
 
     proxy = one "cloud" "The host that faces the internet: it serves the hostnames, and each host's software and components reach the internet through it. Null for a locket that serves none.";
 
     hosts = mkOption {
-      type = named "host" ./host.nix { inherit platforms; };
+      type = named "host" [
+        ./host.nix
+        { users = lib.mkDefault config.users; }
+      ] { inherit platforms; };
       default = { };
-      description = "The locket's hosts by name, each its file `hosts/<host>.nix`.";
+      description = "The locket's hosts by name.";
     };
 
     apps = mkOption {
-      type = named "app" ./app.nix { };
+      type = named "app" [ ./app.nix ] { };
       default = { };
       description = "The locket's apps, each the flake input of its name.";
     };
 
-    accounts = mkOption {
-      type = accounts;
-      default = { };
-      example = {
-        cloudflare."example.org" = { };
-      };
-      description = "Each vendor's accounts by name, with the vendor's options, each vendor's its file `accounts/<vendor>.nix`; the vendor's token is the sealed file `accounts/<vendor>/token.secret`.";
-    };
+    accounts = lib.mapAttrs (
+      provider: module:
+      mkOption {
+        type = types.nullOr (folder module);
+        default = null;
+        example = lib.literalExpression "./accounts/${provider}";
+        description = "The folder of the accounts of `${provider}`: `default.nix`, which has the options of each account by its name, and the sealed file `token.secret`, the token that the provider acts with.";
+      }
+    ) (providers "account");
   };
 }

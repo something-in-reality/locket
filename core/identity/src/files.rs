@@ -4,12 +4,12 @@ use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::level::{Host, Root};
+use crate::level::{Host, Locket};
 use crate::sealed::Sealed;
 use crate::seed::{Seed, scalar};
 
-/// The key that seals the files of a locket's directory. Neither the root seed nor any other of its
-/// keys is computed from it.
+/// The key that seals the files that a locket reads. Neither the locket's seed nor any other of its keys
+/// is computed from it.
 pub struct FilesKey(Zeroizing<[u8; 64]>);
 
 const SHARE: &[u8] = b"files key";
@@ -22,8 +22,8 @@ impl fmt::Debug for FilesKey {
     }
 }
 
-impl Seed<Root> {
-    /// Returns the key of the files of each of the root's lockets.
+impl Seed<Locket> {
+    /// Returns the key of the locket's sealed files.
     #[must_use]
     pub fn files_key(&self) -> FilesKey {
         FilesKey(self.sealing_key())

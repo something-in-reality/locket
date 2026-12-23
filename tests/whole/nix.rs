@@ -18,16 +18,16 @@ use crate::mistakes::Mistake;
 pub(crate) const NAME: &str = "home";
 
 /// The file of the other user's secret, below the locket's directory.
-pub(crate) const SECRET: &str = "users/other-user/secrets/token.secret";
+pub(crate) const SECRET: &str = "users/other-user/home/.config/token.secret";
 
 /// Where a host finds the other user's secret, below `/run/secrets`.
-pub(crate) const PLACED: &str = "other-user/token";
+pub(crate) const PLACED: &str = "users/other-user/.config/token";
 
 /// The bucket for the backups of `cloud`, as its modules name it.
 pub(crate) const BACKUPS: &str = "backups";
 
-/// The password that the cloud derives for its backups, and the file it is in.
-pub(crate) const PASSWORD: &str = "backup-password";
+/// The file of the password that the cloud derives for its backups, below `/run/secrets`.
+pub(crate) const PASSWORD: &str = "buckets/backups/password";
 
 /// The locket's directory, as nix evaluates it.
 #[derive(Clone)]
@@ -179,19 +179,19 @@ fn locket(files: &Files) -> Value {
         let host = json!({
             "platform": platform(name),
             "machine": machine,
-            "modules": ["base"],
             "users": host.users,
         });
         (name.clone(), host)
     });
     let apps = files.apps.iter().map(|(name, app)| {
-        let app = json!({ "host": app.host, "hostnames": [App::hostname(name)] });
+        let app = json!({ "hosts": [app.host], "hostnames": [App::hostname(name)] });
         (name.clone(), app)
     });
     let buckets = json!({ "location": "us-central1", "storage-class": null });
     let buckets = files.backups.then_some(buckets);
     json!({
         "name": NAME,
+        "storage": "file:///srv/locket",
         "relay": RELAY,
         "builder": VM,
         "database": CLOUD,
@@ -222,25 +222,23 @@ fn printed(files: &Files) -> Value {
         }
         let secret = files.secret.is_some() && host.users.contains(OTHER_USER);
         let secrets = match secret {
-            true => json!({ "token": { "owner": OTHER_USER, "path": PLACED } }),
+            true => json!({ PLACED: SECRET }),
             false => json!({}),
         };
-        let (mut buckets, mut derived) = (json!({}), json!({}));
+        let mut buckets = json!({});
         if name == CLOUD {
             let relaying = json!({ "443": schema::test::RELAYING });
             serve.insert(RELAY.to_owned(), relaying);
         }
         if files.backups && name == CLOUD {
             buckets = json!({ BACKUPS: { "vendor": "google-cloud", "account": "acme" } });
-            derived = json!({ PASSWORD: { "owner": null, "path": PASSWORD } });
         }
         let evaluated = json!({
             "system": system(self::system(name, host.revision)),
             "platform": platform(name),
-            "hostnames": records.collect::<serde_json::Map<_, _>>(),
+            "records": records.collect::<serde_json::Map<_, _>>(),
             "serve": serve,
             "secrets": secrets,
-            "derived": derived,
             "buckets": buckets,
             "firewall": firewall(files, name),
         });
@@ -254,11 +252,22 @@ fn printed(files: &Files) -> Value {
         });
         (name.clone(), input)
     });
+    let tokens = ["cloudflare", "google-cloud"].map(|vendor| {
+        (
+            vendor.to_owned(),
+            json!(format!("accounts/{vendor}/token.secret")),
+        )
+    });
+    let tokens: serde_json::Map<_, _> = tokens.into_iter().collect();
+    let secret = files.secret.is_some().then(|| json!(SECRET));
+    let sealed: Vec<Value> = tokens.values().cloned().chain(secret).collect();
     let images = simulation::published().into_iter();
     let images = images.map(|(platform, image)| (platform.to_string(), json!(image)));
     json!({
         "format": release(files),
         "locket": locket(files),
+        "tokens": tokens,
+        "sealed": sealed,
         "hosts": hosts.collect::<serde_json::Map<_, _>>(),
         "apps": apps.collect::<serde_json::Map<_, _>>(),
         "images": images.collect::<serde_json::Map<_, _>>(),

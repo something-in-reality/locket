@@ -39,10 +39,11 @@ impl Keys<'_> {
             });
         }
         let root = self.root(|| format!("host `{name}` is new"))?;
-        let host = root.child(&self.locket.name).child(name);
+        let locket = root.child(&self.locket.name);
+        let host = locket.child(name);
         Ok(HostKeys {
             id: host.id(),
-            key: root.files_key().share(&host).encode(),
+            key: locket.files_key().share(&host).encode(),
             tokens: identity::jwk(&host.p256_key()),
         })
     }

@@ -128,7 +128,8 @@ impl Command {
         Ok(answer.await?.value)
     }
 
-    pub(crate) async fn derived(&self, host: &str, name: &str) -> Ran {
+    /// Prints the password of the bucket `name` of `host`.
+    pub(crate) async fn password(&self, host: &str, name: &str) -> Ran {
         self.run(USER, LAPTOP, &["key", "secret", host, name], "")
             .await
     }

@@ -59,7 +59,7 @@ fn forward() -> Value {
 }
 
 fn app() -> Value {
-    json!({ "host": "vm", "hostnames": [] })
+    json!({ "hosts": ["vm"], "hostnames": [] })
 }
 
 pub(crate) fn mistakes() -> Vec<Mistake> {
@@ -71,6 +71,12 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         nix("the locket has no `database`", |it| {
             it["locket"]["database"] = Value::Null;
         }),
+        nix("the locket has a `database`, and no `storage`", |it| {
+            it["locket"]["storage"] = Value::Null;
+        }),
+        nix("app `notes` is on 2 hosts, and an app runs on one", |it| {
+            it["locket"]["apps"]["notes"]["hosts"] = json!(["vm", "cloud"]);
+        }),
         nix("the locket has no `builder`", |it| {
             it["locket"]["builder"] = Value::Null;
         }),
@@ -81,7 +87,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             it["locket"]["proxy"] = json!("attic");
         }),
         nix("`notes` is placed on unknown host `attic`", |it| {
-            it["locket"]["apps"]["notes"]["host"] = json!("attic");
+            it["locket"]["apps"]["notes"]["hosts"] = json!(["attic"]);
         }),
         nix("`vm` lists `root` as a user", |it| {
             it["locket"]["hosts"]["vm"]["users"] = json!(["user", "root"]);
@@ -170,7 +176,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         ),
         nix("cannot have its own address records", |it| {
             let address = json!([{ "type": "A", "value": "203.0.113.7" }]);
-            it["hosts"]["cloud"]["hostnames"]["notes.example.org"] = address;
+            it["hosts"]["cloud"]["records"]["notes.example.org"] = address;
         }),
         // What an app may call itself, and say.
         nix("app name `nixos` is reserved for locket", |it| {
@@ -247,55 +253,25 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             "now: func() -> u32;",
         ),
         // Secrets.
-        Mistake {
-            sealed: &["modules/base/secrets/lost.secret"],
-            ..nix("invalid secret's path", |_| {})
-        },
-        Mistake {
-            sealed: &["users/user/secrets/-lost.secret"],
-            ..nix("invalid secret's path", |_| {})
-        },
-        Mistake {
-            sealed: &["modules/base/two/secrets/other.secret"],
-            ..nix(
-                "secret `other` read by `vm` not found in any of its modules",
-                |it| {
-                    it["locket"]["hosts"]["vm"]["modules"] = json!(["base/one"]);
-                    it["hosts"]["vm"]["secrets"]["other"] =
-                        json!({ "owner": null, "path": "other" });
-                },
-            )
-        },
         nix(
-            "secret `absent` read by `vm` not found in any of its modules",
+            "the locket has no folder of the accounts of `google-cloud`",
             |it| {
-                it["hosts"]["vm"]["secrets"]["absent"] = json!({ "owner": null, "path": "absent" });
+                it["tokens"] = json!({ "cloudflare": it["tokens"]["cloudflare"] });
+            },
+        ),
+        nix("sealed file `accounts/work/token.secret` not found", |it| {
+            it["tokens"]["google-cloud"] = json!("accounts/work/token.secret");
+        }),
+        nix(
+            "sealed file `modules/base/root/etc/key.secret` not found",
+            |it| {
+                it["hosts"]["vm"]["secrets"]["etc/key"] = json!("modules/base/root/etc/key.secret");
             },
         ),
         Mistake {
-            sealed: &[
-                "modules/base/one/secrets/twice.secret",
-                "modules/base/two/secrets/twice.secret",
-            ],
+            sealed: &["modules/base/key.secret"],
             ..nix(
-                "secret `twice` read by `vm` is in more than one file",
-                |it| {
-                    it["hosts"]["vm"]["secrets"]["twice"] =
-                        json!({ "owner": null, "path": "twice" });
-                },
-            )
-        },
-        nix(
-            "warning: secret `absent` of user `user` on `vm` not found",
-            |it| {
-                let secret = json!({ "owner": "user", "path": "user/absent" });
-                it["hosts"]["vm"]["secrets"]["absent"] = secret;
-            },
-        ),
-        Mistake {
-            sealed: &["users/user/secrets/unread.secret"],
-            ..nix(
-                "warning: secret `users/user/secrets/unread.secret` is not read by any host",
+                "warning: no host reads the sealed file `modules/base/key.secret`",
                 |_| {},
             )
         },

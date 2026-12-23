@@ -1,6 +1,6 @@
-# The flake's checks, over the fixture locket in checks/fixture/ and the locket with a relay in
-# checks/relay/: `evaluation` and `modules`, rules that span modules or a module and the locket's
-# files, each holding once it evaluates; what a host installs, built: `package`, `image` on
+# The flake's checks, over the fixture locket in checks/fixture/, the two of checks/chain/, and the locket
+# with a relay in checks/relay/: `evaluation` and `modules`, rules that span modules or a module and the
+# locket's files, each holding once it evaluates; what a host installs, built: `package`, `image` on
 # Linux, and `app`, the app template built by `lib.app`; and `launcher`, the Mac's launcher,
 # which no cargo builds, linted as the workspace is. The gate's steps run cargo's formatting,
 # lints and tests; no check repeats them.
@@ -25,21 +25,10 @@ in
       fixture = self.lib.outputs { self = ./checks/fixture; };
       relayed = self.lib.outputs { self = ./checks/relay; };
 
-      # The locket's file `file` evaluated with the options, named `name`, or its failure.
-      configured =
-        file:
-        builtins.tryEval (
-          builtins.deepSeq
-            (lib.evalModules {
-              specialArgs.platforms = systems;
-              modules = [
-                ./options
-                { name = lib.mkDefault "name"; }
-                file
-              ];
-            }).config
-            null
-        );
+      chain = self.lib.outputs { self = ./checks/chain; };
+
+      # Whether `value` evaluates.
+      evaluates = value: (builtins.tryEval (builtins.deepSeq value null)).success;
 
       cloud = fixture.nixosConfigurations.cloud.config;
       laptop = fixture.darwinConfigurations.laptop.config;
@@ -57,9 +46,8 @@ in
         in
         "${builtins.storeDir}/${builtins.substring 0 32 hash}-${name}";
 
-      # The flake's `locket` with the format 0; each host's system, which nix's version decides, as the
-      # stand-in `system-<host>` and its derivation; and each hostname's records in order of their
-      # values, as modules merge them in any order.
+      # The flake's `locket` with the format 0, and each host's system, which nix's version decides, as the
+      # stand-in `system-<host>` and its derivation.
       normal =
         evaluated:
         evaluated
@@ -73,7 +61,6 @@ in
                 path = stored "system-${name}";
                 derivation = stored "system-${name}.drv";
               };
-              hostnames = lib.mapAttrs (_: lib.sort (a: b: a.value < b.value)) host.hostnames;
             }
           ) evaluated.hosts;
         };
@@ -110,7 +97,10 @@ in
           );
 
       # The state versions the locket template installs each class's first host with.
-      installed = import ./templates/locket/modules/base/state-version;
+      installed = lib.genAttrs [
+        "nixos"
+        "darwin"
+      ] (class: import ./templates/locket/modules/base/${class}.nix);
 
       evaluation = {
         "the locket template installs each class's first host with its newest release" = {
@@ -125,6 +115,7 @@ in
               fixture.nixosConfigurations
               fixture.darwinConfigurations
               relayed.nixosConfigurations
+              (chain.nixosConfigurations // chain.darwinConfigurations)
             ];
           in
           {
@@ -139,94 +130,97 @@ in
                   "other"
                   "proxy"
                 ]
+                [
+                  "home/cloud"
+                  "home/laptop"
+                  "home/vm"
+                  "lab/server"
+                ]
               ];
             inherit got;
           };
-        "a locket with every word a person writes evaluates" =
+        "a locket with every word a person writes evaluates" = {
+          holds = evaluates chain.lockets.home.locket;
+          got = chain.lockets.home.locket;
+        };
+        "the mistakes that a person makes are refused, each of checks/mistakes/chain/" =
           let
-            got = configured ./checks/locket.nix;
+            mistaken = import ./locket.nix {
+              inherit self;
+              platforms = systems;
+              inputs = { };
+              directory = "${./checks/mistakes}";
+            };
+            got = lib.filterAttrs (
+              file: _:
+              let
+                inherit (mistaken "chain/${file}") printed;
+              in
+              evaluates [
+                printed.locket
+                printed.hosts
+              ]
+            ) (builtins.readDir ./checks/mistakes/chain);
           in
           {
-            holds = got.success;
+            holds = lib.attrNames got == [ "none.nix" ];
             inherit got;
           };
-        "a key that no option declares is refused, in a vendor's options, an account's and an app's too" =
+        "a chain's locket has the name of its file, and its own accounts" =
           let
-            got = map (file: (configured file).success) [
-              { colour = "blue"; }
-              { accounts.github.acme.colour = "blue"; }
-              { accounts.cloudflare."example.org".colour = "blue"; }
-              {
-                hosts.cloud = {
-                  platform = "aarch64-linux";
-                  machine.google-cloud = {
-                    account = "acme";
-                    zone = "us-central1-a";
-                    machine-type = "c4a-standard-1";
-                    colour = "blue";
-                  };
-                };
-              }
-              {
-                hosts.guest = {
-                  platform = "aarch64-linux";
-                  machine.hypervisor = {
-                    host = "laptop";
-                    memory = "4GiB";
-                    disk = "20GiB";
-                    home = true;
-                  };
-                };
-              }
-              {
-                apps.site = {
-                  host = "cloud";
-                  colour = "blue";
-                };
-              }
-            ];
+            got = lib.mapAttrs (_: printed: {
+              inherit (printed.locket) name;
+              inherit (printed) tokens;
+            }) chain.lockets;
           in
           {
-            holds = got == lib.replicate 6 false;
-            inherit got;
-          };
-        "a machine is made by one vendor, and an app has a host" =
-          let
-            machine = machine: {
-              hosts.cloud = {
-                platform = "aarch64-linux";
-                inherit machine;
+            holds =
+              got == {
+                home = {
+                  name = "home";
+                  tokens = {
+                    cloudflare = "accounts/cloudflare/token.secret";
+                    google-cloud = "accounts/google-cloud/token.secret";
+                  };
+                };
+                lab = {
+                  name = "lab";
+                  tokens.cloudflare = "accounts/lab/token.secret";
+                };
               };
-            };
-            hypervisor = {
-              host = "laptop";
-              memory = "4GiB";
-              disk = "20GiB";
-            };
-            google-cloud = {
-              account = "acme";
-              zone = "us-central1-a";
-              machine-type = "c4a-standard-1";
-            };
-            got = map (file: (configured file).success) [
-              (machine { inherit hypervisor; })
-              (machine { inherit google-cloud; })
-              (machine { inherit google-cloud hypervisor; })
-              (machine { hetzner = { }; })
-              { apps.site.host = "cloud"; }
-              { apps.site.hostnames = [ "example.org" ]; }
+            inherit got;
+          };
+        "a directory of several lockets has no `locket`, and none of them an account of another" =
+          let
+            got = map evaluates [
+              fixture.locket.locket
+              chain.locket.locket
+              (self.lib.outputs { self = ./checks/twice; }).lockets
             ];
           in
           {
             holds =
               got == [
                 true
-                true
                 false
-                false
-                true
                 false
               ];
+            inherit got;
+          };
+        "a machine's provider says its platform" =
+          let
+            got = lib.mapAttrs (_: host: host.platform) (
+              chain.lockets.home.locket.hosts // chain.lockets.lab.locket.hosts
+            );
+          in
+          {
+            holds =
+              got == {
+                cloud = "aarch64-linux";
+                laptop = "aarch64-darwin";
+                server = "x86_64-linux";
+                vm = "aarch64-linux";
+              };
             inherit got;
           };
         "a Mac with a primary user runs the hypervisor, which `locketd` finds, and a guest its module" =
@@ -305,12 +299,10 @@ in
           };
       };
 
-      kept = map (directory: directory.dirPath) cloud.environment.persistence."/persist".directories;
-      restart = cloud.systemd.paths.locket-secret-resend-key.pathConfig;
-      restarts = cloud.systemd.services.locket-secret-resend-key.serviceConfig.ExecStart;
-      renewal = cloud.systemd.paths."locket-certificate-mail.example.org".pathConfig;
-      renews = cloud.systemd.services."locket-certificate-mail.example.org".serviceConfig.ExecStart;
-      kickstart = laptop.environment.launchDaemons."org.nixos.locket-secret-sync-key.plist".text;
+      persisted = cloud.environment.persistence."/persist";
+      kept = map (directory: directory.dirPath) (
+        persisted.directories ++ persisted.users.user.directories
+      );
 
       # The configuration of a NixOS system of `modules` on the checks' platform.
       nixos =
@@ -428,80 +420,64 @@ in
               };
             inherit got;
           };
-        "a NixOS host keeps the kernel's state and cache directories and, with users, hjem's manifest" = {
-          holds = lib.all (path: lib.elem path kept) [
-            "/var/lib/locket"
-            "/var/cache/locket"
-            "/var/lib/hjem"
-          ];
-          got = kept;
-        };
+        "a NixOS host keeps the kernel's state, each service's and `locket.state`, and with users hjem's manifest and ~/.cache" =
+          {
+            holds = lib.all (path: lib.elem path kept) [
+              "/var/lib/locket"
+              "/var/cache/locket"
+              "/var/lib/mail"
+              "/var/lib/private"
+              "/var/lib/hjem"
+              "/home/user/notes"
+              "/home/user/.cache"
+            ];
+            got = kept;
+          };
         "a NixOS host's pre-switch check reads each path it keeps" = {
           holds = lib.hasInfix "/home/user/notes" cloud.system.preSwitchChecks.locket-persistence;
           got = cloud.system.preSwitchChecks.locket-persistence;
         };
-        "a sealed file restarts each unit its `restartUnits` lists each time it is written" = {
-          holds =
-            restart.PathChanged == "/run/secrets/resend-key"
-            && lib.hasSuffix "/bin/systemctl restart mail.service" restarts;
-          got = { inherit restart restarts; };
-        };
-        "a certificate restarts each unit its `certificate.restartUnits` lists each time its chain is written" =
+        "a service restarts when a sealed file or a certificate that its `LoadCredential` names is written, and no other does" =
+          let
+            restarts = lib.filterAttrs (name: _: lib.hasPrefix "locket-" name) cloud.systemd.paths;
+            got = lib.mapAttrs (_: path: [
+              path.pathConfig.PathChanged
+              path.pathConfig.Unit
+            ]) restarts;
+          in
           {
             holds =
-              renewal.PathChanged == "/var/lib/locket/proxy/certificates/mail.example.org/chain.pem"
-              && lib.hasSuffix "/bin/systemctl restart mail.service" renews;
-            got = { inherit renewal renews; };
-          };
-        "a sealed file whose `restartUnits` lists nothing restarts nothing" =
-          let
-            got = {
-              paths = lib.attrNames (
-                lib.filterAttrs (name: _: lib.hasPrefix "locket-secret-" name) cloud.systemd.paths
-              );
-              conditions = cloud.systemd.services.backup.unitConfig;
-            };
-          in
-          {
-            holds = got.paths == [ "locket-secret-resend-key" ] && got.conditions == { };
-            inherit got;
-          };
-        "a secret's name is sealed or derived on a host, not both" =
-          let
-            got = map (assertion: assertion.message) (
-              lib.filter (assertion: !assertion.assertion)
-                (fixture.nixosConfigurations.cloud.extendModules {
-                  modules = [ { locket.derivedSecrets.resend-key = { }; } ];
-                }).config.assertions
-            );
-          in
-          {
-            holds = got == [ "secret `resend-key` is in both `locket.secrets` and `locket.derivedSecrets`" ];
-            inherit got;
-          };
-        "a Mac's daemon that a sealed file's `restartUnits` lists is restarted each time it is written" = {
-          holds =
-            lib.hasInfix "<string>/bin/launchctl kickstart -k system/org.nixos.sync</string>" kickstart
-            && lib.hasInfix "<string>/run/secrets/sync-key</string>" kickstart;
-          got = kickstart;
-        };
-        "a port a hostname is served on that is no port's number is refused by its type" =
-          let
-            got = builtins.tryEval (
-              (fixture.nixosConfigurations.cloud.extendModules {
-                modules = [
-                  {
-                    locket.serve."site.example.org".tcp.https = {
-                      port = 3000;
-                      tls = "terminate";
-                    };
-                  }
+              got == {
+                locket-restart-backup-1 = [
+                  "/run/secrets/backup-key"
+                  "locket-restart@backup:1.service"
                 ];
-              }).config.locket.serve."site.example.org".tcp
-            );
+                locket-restart-mail-1 = [
+                  "/run/secrets/resend-key"
+                  "locket-restart@mail:1.service"
+                ];
+                locket-restart-mail-2 = [
+                  "/run/secrets/etc/mail/admin-key"
+                  "locket-restart@mail:2.service"
+                ];
+                locket-restart-mail-3 = [
+                  "/var/lib/locket/proxy/certificates/mail.example.org/chain.pem"
+                  "locket-restart@mail:3.service"
+                ];
+              };
+            inherit got;
+          };
+        "a port alone is one whose TLS ends at the proxy, without a PROXY header" =
+          let
+            got = fixture.locket.hosts.vm.serve."site.example.org"."8443";
           in
           {
-            holds = !got.success;
+            holds =
+              got == {
+                port = 3000;
+                tls = "terminate";
+                proxy = false;
+              };
             inherit got;
           };
         "hjem is a host's only where it has a user" =
@@ -519,26 +495,46 @@ in
               };
             inherit got;
           };
-        "hjem places no sealed file" =
+        "a file lies where its module has it, and a link to a sealed one, which is in memory" =
           let
-            got =
-              lib.concatMap
-                (
-                  config:
-                  lib.filter (lib.hasPrefix "/run/secrets") (
-                    map (file: toString (file.source or "")) (lib.attrValues config.hjem.users.user.files)
-                  )
-                )
-                [
-                  cloud
-                  laptop
+            places =
+              config:
+              let
+                files = config.hjem.users.user.files;
+              in
+              {
+                plain = map lib.isStorePath [
+                  files.".config/base".source
+                  config.environment.etc.base.source
                 ];
+                sealed = [
+                  files.".config/base-key".source
+                  files.".config/token".source
+                  config.environment.etc.base-key.source
+                ];
+              };
+            got = map places [
+              cloud
+              laptop
+            ];
           in
           {
-            holds = got == [ ];
+            holds =
+              got == lib.replicate 2 {
+                plain = [
+                  true
+                  true
+                ];
+                sealed = [
+                  "/run/secrets/users/user/.config/base-key"
+                  "/run/secrets/users/user/.config/token"
+                  "/run/secrets/etc/base-key"
+                ];
+              };
             inherit got;
           };
       };
+
       # The workspace's lints, as rustc's flags in the order of their priorities.
       lints =
         let

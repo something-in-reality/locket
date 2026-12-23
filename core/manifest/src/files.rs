@@ -31,8 +31,11 @@ impl fmt::Display for Account {
 }
 
 impl Files {
-    /// The file of a locket.
+    /// The file of a directory's one locket.
     pub const LOCKET: &'static str = "locket.nix";
+
+    /// The directory of the files of several lockets, each `<name>.nix`.
+    pub const CHAIN: &'static str = "chain";
 
     /// Returns the files of a locket's directory.
     pub fn new(locket: Locket, sealed: BTreeMap<String, Sealed>) -> Result<Files, Error> {

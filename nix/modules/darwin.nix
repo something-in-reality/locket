@@ -5,17 +5,11 @@
 # each activation creates the directory and the state directory, root's alone, and the kernel's umask
 # makes each file it writes so. Its standard error is /Library/Logs/locket.log.
 #
-# The `nix-darwin` component writes each file of `locket.secrets` and `locket.derivedSecrets` at
-# its path below `locket.secretsDirectory`, root's and listed by root alone. It is below /run,
-# nix-darwin's link to /private/var/run, which macOS clears at boot, so the daemon makes the
-# directory at each start, before the kernel, and each owner's below it, root's, whose inherited
-# entry gives the owner each file written there to read. Each time a file whose `restartUnits`
-# lists daemons is written, the daemon `locket-secret-<name>` restarts each of them (`launchctl
-# kickstart -k`), or starts it where it does not run.
-#
-# `proxy` writes the certificate of each hostname of `locket.serve` below its state directory, the
-# key before the chain. Each time the chain of a hostname whose `certificate.restartUnits` lists
-# daemons is written, the daemon `locket-certificate-<hostname>` restarts each of them.
+# The `nix-darwin` component opens each sealed file of the host's modules below /run/secrets
+# (nix/module.nix), root's and listed by root alone. It is below /run, nix-darwin's link to
+# /private/var/run, which macOS clears at boot, so the daemon makes the directory at each start, before
+# the kernel, and that of each user, `users/<user>`, whose inherited entry gives the user what is written
+# in it to read. launchd's own `WatchPaths` restarts a daemon that reads such a file once.
 #
 # The `nix-darwin` component switches the host's system through `proc`, with nix and launchctl
 # from the daemon's PATH. It sets the profile and starts the launchd job `locket-activate`, which
@@ -40,38 +34,8 @@ let
   cfg = config.services.locket;
   launcher = lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.launcher;
   support = "/Library/Application Support/locket";
-  secrets = config.locket.secretsDirectory;
+  secrets = "/run/secrets";
   output = "/var/log/locket";
-
-  owners = config.locket.secretOwners;
-
-  # The launchd daemon `label` that restarts each daemon of `daemons` each time `path` is
-  # written (`launchctl kickstart -k`), or starts it where it does not run.
-  restarter =
-    label: daemons: path:
-    let
-      kickstart =
-        daemon:
-        lib.escapeShellArgs [
-          "/bin/launchctl"
-          "kickstart"
-          "-k"
-          "system/${config.launchd.daemons.${daemon}.serviceConfig.Label}"
-        ];
-    in
-    lib.nameValuePair "${label}.plist" {
-      text = lib.generators.toPlist { escape = true; } {
-        Label = label;
-        ProgramArguments = [
-          "/bin/sh"
-          "-c"
-          (lib.concatMapStringsSep "; " kickstart daemons)
-        ];
-        WatchPaths = [ path ];
-        RunAtLoad = false;
-        KeepAlive = false;
-      };
-    };
 
   # The kernel, as the launcher runs it.
   kernel = lib.escapeShellArgs [
@@ -98,12 +62,6 @@ in
     }
 
     (lib.mkIf cfg.enable {
-      # Each sealed file's and each certificate's restart of its daemons, started each time the file
-      # is written.
-      environment.launchDaemons = lib.mapAttrs' (
-        name: restart: restarter "org.nixos.${name}" restart.units restart.path
-      ) config.locket.restarts;
-
       system.activationScripts.preActivation.text = ''
         install -d -m 0700 "${support}" "${cfg.stateDirectory}" "${output}"
       '';
@@ -111,17 +69,15 @@ in
       launchd.daemons.locket = {
         script = lib.mkMerge [
           (lib.mkBefore ''
-            /usr/bin/install -d -o root -g wheel -m 0711 ${secrets}
+            /usr/bin/install -d -o root -g wheel -m 0711 ${secrets} ${secrets}/users
           '')
-          # Each owner's directory, root's, created where it is absent, which the owner lists, and
-          # whose inherited entry gives the owner each file written there to read.
-          (lib.concatMapStrings (owner: ''
-            if [ ! -d ${secrets}/${owner} ]; then
-              /usr/bin/install -d -o root -g wheel -m 0700 ${secrets}/${owner}
-              /bin/chmod +a "user:${owner} allow list,search" ${secrets}/${owner}
-              /bin/chmod +a "user:${owner} allow read,file_inherit,only_inherit" ${secrets}/${owner}
+          # Each user's directory, whose entry lets the user list the directories in it and read the files.
+          (lib.concatMapStrings (user: ''
+            if [ ! -d ${secrets}/users/${user} ]; then
+              /usr/bin/install -d -o root -g wheel -m 0700 ${secrets}/users/${user}
+              /bin/chmod +a "user:${user} allow list,search,file_inherit,directory_inherit" ${secrets}/users/${user}
             fi
-          '') owners)
+          '') config.locket.users)
           (lib.mkAfter ''
             exec ${kernel}
           '')

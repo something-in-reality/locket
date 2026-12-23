@@ -21,17 +21,15 @@
 # Each transient unit that activates a system writes its output to /var/log/locket/<unit>.log, the
 # service's logs directory, which the `nixos` component reads when the unit fails.
 #
-# The `nixos` component writes each file of `locket.secrets` and `locket.derivedSecrets` at its
-# path below `locket.secretsDirectory`, root's and listed by root alone; an owner's directory below
-# it, `<owner>`, carries a default ACL giving the owner each file written there to read. Each time a
-# file whose `restartUnits` lists units is written, the path unit `locket-secret-<name>` starts
-# `locket-secret-<name>.service`, which restarts each of those units, or starts it where it does
-# not run.
+# The `nixos` component opens each sealed file of the host's modules below /run/secrets (nix/module.nix),
+# root's and listed by root alone; the directory of a user there, `users/<user>`, carries a default ACL
+# that gives the user what is written in it to read.
 #
-# `proxy` writes the certificate of each hostname of `locket.serve` below its state directory, the
-# key before the chain. Each time the chain of a hostname whose `certificate.restartUnits` lists
-# units is written, the path unit `locket-certificate-<hostname>` starts
-# `locket-certificate-<hostname>.service`, which restarts each of those units.
+# A service that `LoadCredential` gives such a file, or a certificate of `locket.serve`, is restarted
+# each time the file is written: for its credential <n>, the path unit `locket-restart-<service>-<n>`
+# starts `locket-restart@<service>:<n>.service`, a unit of its own, as systemd forgets what is written
+# while the unit that a path unit starts runs. A service that failed, as those do that start before the
+# first files are written, starts then; one that does not run, as its timer has not started it, does not.
 { self }:
 {
   config,
@@ -41,8 +39,63 @@
 }:
 let
   cfg = config.services.locket;
-  directory = config.locket.secretsDirectory;
-  owners = config.locket.secretOwners;
+  inherit (config.locket) buckets sealed;
+
+  secrets = "/run/secrets";
+  certificates = "${cfg.stateDirectory}/proxy/certificates";
+
+  # Each sealed file's place on the machine, with where it is opened.
+  opened = lib.mapAttrs' (
+    path: _:
+    let
+      user = builtins.match "users/([^/]+)/(.+)" path;
+      home = config.users.users.${lib.head user}.home;
+    in
+    lib.nameValuePair (
+      if user == null then "/${path}" else "${home}/${lib.last user}"
+    ) "${secrets}/${path}"
+  ) sealed;
+
+  # The files that the `LoadCredential` of each service names, by service.
+  loaded = lib.mapAttrs (
+    _: service:
+    map (credential: lib.concatStringsSep ":" (lib.tail (lib.splitString ":" credential))) (
+      lib.toList (service.serviceConfig.LoadCredential or [ ])
+    )
+  ) (lib.filterAttrs (_: service: service.enable) config.systemd.services);
+
+  # The first directory of the `StateDirectory` of `service`, of which systemd keeps those of a dynamic
+  # user in /var/lib/private.
+  stateOf =
+    { enable, serviceConfig, ... }:
+    let
+      stated = lib.concatMap (lib.splitString " ") (lib.toList (serviceConfig.StateDirectory or [ ]));
+      first = directory: lib.head (lib.splitString "/" (lib.head (lib.splitString ":" directory)));
+      dynamic = serviceConfig.DynamicUser or false;
+    in
+    lib.optionals enable (
+      map (directory: "/var/lib/${if dynamic then "private" else first directory}") stated
+    );
+
+  # Whether `path` is one of `files`, or a directory of any.
+  holds = files: path: lib.any (file: file == path || lib.hasPrefix "${path}/" file) files;
+  isSealed = holds (lib.attrValues opened);
+  isBucket =
+    path: lib.any (bucket: lib.hasPrefix "${bucket.directory}/" "${path}/") (lib.attrValues buckets);
+
+  # What is written last where the credential at `path` changes: the sealed file, or the certificate's chain.
+  written =
+    path:
+    let
+      file = opened.${path} or path;
+      hostname = lib.head (lib.splitString "/" (lib.removePrefix "${certificates}/" path));
+    in
+    lib.optional (isSealed file) file
+    ++ lib.optional (lib.hasPrefix "${certificates}/" path) "${certificates}/${hostname}/chain.pem";
+
+  restarts = lib.filterAttrs (_: files: files != [ ]) (
+    lib.mapAttrs (_: files: lib.unique (lib.concatMap written files)) loaded
+  );
 
   # The confirm timeout, the `nixos` component's setting: the longest a counted boot waits for its
   # confirmation.
@@ -108,42 +161,70 @@ in
           };
         };
 
-      }
-      // lib.mapAttrs (_: restart: {
-        description = "restart of the units that read ${restart.read}";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${config.systemd.package}/bin/systemctl restart ${lib.escapeShellArgs restart.units}";
+        "locket-restart@" = {
+          description = "restart of a service whose credential changed (%i)";
+          startLimitIntervalSec = 0;
+          serviceConfig.Type = "oneshot";
+          scriptArgs = "%i";
+          script = ''
+            service=''${1%:*}
+            if [ "$(systemctl show --property=ActiveState --value "$service")" != inactive ]; then
+              systemctl reset-failed "$service"
+              systemctl restart --no-block "$service"
+            fi
+          '';
         };
-      }) config.locket.restarts;
+      };
 
-      systemd.paths = lib.mapAttrs (_: restart: {
-        wantedBy = [ "paths.target" ];
-        pathConfig.PathChanged = restart.path;
-      }) config.locket.restarts;
+      systemd.paths = lib.concatMapAttrs (
+        service: files:
+        lib.listToAttrs (
+          lib.imap1 (
+            n: file:
+            lib.nameValuePair "locket-restart-${service}-${toString n}" {
+              wantedBy = [ "paths.target" ];
+              pathConfig = {
+                PathChanged = file;
+                Unit = "locket-restart@${service}:${toString n}.service";
+              };
+            }
+          ) files
+        )
+      ) restarts;
 
-      systemd.tmpfiles.settings.locket = {
-        ${directory}.d = {
-          mode = "0711";
-          user = "root";
-          group = "root";
-        };
-      }
-      # Each owner's directory, root's, which the owner lists, and whose default ACL gives the owner
-      # each file written there to read. The ACL states its mask: tmpfiles sets the directory's mode
-      # again at each run, which sets the mask to the mode's group bits, none.
-      // lib.genAttrs (map (owner: "${directory}/${owner}") owners) (path: {
-        d = {
-          mode = "0700";
-          user = "root";
-          group = "root";
-        };
-        "a+".argument =
-          let
-            owner = lib.removePrefix "${directory}/" path;
-          in
-          "u:${owner}:rx,m::rx,d:u:${owner}:r,d:m::r";
-      });
+      locket.kept = lib.unique (lib.concatMap stateOf (lib.attrValues config.systemd.services));
+
+      assertions = lib.concatLists (
+        lib.mapAttrsToList (
+          service:
+          map (path: {
+            assertion = !lib.hasPrefix "${secrets}/" path || isSealed path || isBucket path;
+            message = "the service `${service}` loads `${path}`, a sealed file that no module of the host has: `locket seal <module>/root/run/secrets/${lib.removePrefix "${secrets}/" path}.secret`";
+          })
+        ) loaded
+      );
+
+      systemd.tmpfiles.settings.locket =
+        lib.genAttrs [ secrets "${secrets}/users" ] (_: {
+          d = {
+            mode = "0711";
+            user = "root";
+            group = "root";
+          };
+        })
+        # The ACL states its mask: tmpfiles sets the directory's mode again at each run, which sets the mask
+        # to the mode's group bits, none.
+        // lib.genAttrs' config.locket.users (
+          user:
+          lib.nameValuePair "${secrets}/users/${user}" {
+            d = {
+              mode = "0700";
+              user = "root";
+              group = "root";
+            };
+            "A+".argument = "u:${user}:rX,m::rx,d:u:${user}:rx,d:m::rx";
+          }
+        );
 
       # The host's own firewall admits its endpoint's port, so a peer reaches the endpoint directly
       # wherever the network before the host admits it.

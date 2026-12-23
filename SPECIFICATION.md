@@ -10,7 +10,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 **Hosts**
 
-- A locket names the host of its `builder` and of its `database`.
+- A locket names the host of its `builder` and of its `database`, and the `storage` of what the database writes.
 - The builder, the database, the proxy and each app are on hosts that the files declare.
 - `root` is nobody's user.
 - The database stays on its host, and a machine where it was made, because moving either would delete a disk.
@@ -27,7 +27,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 **Apps**
 
-- An app has a name that nothing of locket's has.
+- An app has a name that nothing of locket's has, and runs on one host.
 - Each interface that a component imports is exported by exactly one other, or is WASI's, and none imports
   `wasi:http/handler`.
 - An app is built against the interfaces of the release: a package in its `deps/` that differs is refused.
@@ -37,10 +37,10 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 **Secrets**
 
-- A user's secret is their own file, or else that of the one part of the host that has it.
-- A secret in two parts is refused, and so is a missing one, unless it is a user's: that is a warning, like a file that no
-  host reads.
-- A sealed file, a derived password, a certificate's key and a machine's credential open for the component that uses them,
+- A sealed file is opened on each host that has its module, or its user, at the path that nix gives it.
+- One that nix knows and that is not among the files is refused. One that no locket of the directory reads is a warning.
+- Each vendor that an account or a machine names has the folder of its accounts, with its token.
+- A sealed file, a bucket's password, a certificate's key and a machine's credential open for the component that uses them,
   on the hosts that need them, and for nobody else.
 
 **The declaration**
@@ -57,7 +57,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
   the component, so a machine that is made again has the keys that it had.
 - A host stores one credential, from which it derives what its components need. No key is generated on a host.
 - What is sealed for a component opens for that one on that host, as the item that it was sealed as, and for nobody else.
-- Every host has the files' key. A sealed file opens at its own path alone.
+- Every host has the key of its locket's files. A sealed file opens at its own path alone, for its own locket.
 
 ## Not kept yet
 

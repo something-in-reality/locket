@@ -1,7 +1,6 @@
 //! `locket run`: a shell or a program on a host, as the user, or as `root` with the locket's key.
 
 use std::io::Write as _;
-use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow};
 use bytes::Bytes;
@@ -14,13 +13,14 @@ use schema::{Name, Request as _, native};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 
+use crate::files::Within;
 use crate::line::Line;
 use crate::machine::{Attached, Writer};
-use crate::{Exit, Machine, Refusal, files, key};
+use crate::{Exit, Machine, Refusal, key};
 
 pub(crate) async fn run(
     machine: &Machine,
-    within: Option<&Path>,
+    within: Within<'_>,
     host: &Name,
     program: Vec<String>,
     recover: bool,
@@ -70,15 +70,17 @@ type Answered = schema::Result<Message<<Login as schema::Request>::Response>>;
 /// Sends `request` to `host` with the locket's key; the answer's streams need the endpoint.
 async fn recovery(
     machine: &Machine,
-    within: Option<&Path>,
+    within: Within<'_>,
     host: &Name,
     request: Message<Login>,
 ) -> Result<(Answered, net::Endpoint)> {
     let root = key::read(machine)?;
-    let (locket, relay) = match (within, machine.host_file()?) {
-        (None, Some(file)) => (file.locket, file.relay),
-        _ => {
-            let directory = files::directory(machine, within)?;
+    let said = within.directory.is_some() || within.locket.is_some();
+    let own = machine.host_file()?.filter(|_| !said);
+    let (locket, relay) = match own {
+        Some(file) => (file.locket, file.relay),
+        None => {
+            let directory = within.find(machine)?;
             let locket = machine.nix().locket(&directory).await;
             let locket = locket.map_err(Refusal::Nix)?;
             (locket.name.clone(), locket.relay_url())

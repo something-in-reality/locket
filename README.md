@@ -39,6 +39,7 @@ that need it.
 | `locket log [host]` | What happened, and why |
 | `locket run <host>` | A shell on a host. With a program after it, that program |
 | `locket seal <path>` | Seals a secret for the hosts that read it |
+| `locket seal --random <path>` | Makes a password, and seals it |
 | `locket read <path>` | Prints a sealed secret, as for `TOKEN=$(locket read <path>) <program>` |
 | `locket key` | Prints or restores the locket's key |
 | `locket new [name]` | A new locket in this directory |
@@ -56,4 +57,4 @@ $ nix run github:something-in-reality/locket -- new home
 
 This writes a flake, `locket.nix` and a first module, and creates the key. Keep a copy of the key somewhere else:
 nothing can replace it. `locket.nix` shows how to add a host. A whole locket, with every word you can write, is
-`nix/checks/locket.nix`, and `nix build github:something-in-reality/locket#options` is the reference.
+`nix/checks/chain/chain/home.nix`, and `nix build github:something-in-reality/locket#options` is the reference.

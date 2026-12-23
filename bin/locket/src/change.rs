@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
-use std::path::Path;
 
 use anyhow::Result;
 use identity::{Root, Seed};
-use manifest::{Definition, Files, Flake, Manifest, Note, Printed};
+use manifest::{Definition, Files, Flake, Manifest, Printed, SecretFile};
 use schema::Name;
 use schema::declaration::{Component, Declaration, Host, Instance, Source};
 use schema::nix::{NIX_DARWIN, NIXOS};
 
+use crate::files::{self, Within};
 use crate::line::{Line, Mark};
-use crate::{Machine, Refusal, files};
+use crate::{Machine, Refusal};
 
 #[derive(Debug)]
 pub(crate) struct Evaluated {
@@ -21,18 +21,18 @@ pub(crate) struct Evaluated {
 }
 
 impl Evaluated {
-    pub(crate) async fn read(machine: &Machine, within: Option<&Path>) -> Result<Evaluated> {
-        let directory = files::directory(machine, within)?;
+    pub(crate) async fn read(machine: &Machine, within: Within<'_>) -> Result<Evaluated> {
+        let directory = within.find(machine)?;
         let (nix, release) = (machine.nix(), machine.release.clone()?);
         let printed = nix.evaluate(&directory, release.format()).await;
         let Some(printed) = printed.map_err(Refusal::Nix)? else {
-            return Err(Refusal::Another(directory).into());
+            return Err(Refusal::Another(directory.path).into());
         };
         let apps = printed.apps.iter();
         let apps = apps.map(|(name, input)| Ok((name.clone(), nix.app(name, input)?)));
         let apps = apps.collect::<Result<_, _>>().map_err(Refusal::Nix)?;
         Ok(Evaluated {
-            files: files::read(&directory, printed.locket.clone())?,
+            files: files::read(&directory.path, printed.locket.clone())?,
             printed,
             apps,
             release: release.definitions()?,
@@ -43,16 +43,16 @@ impl Evaluated {
         self.printed.format
     }
 
-    /// Returns the declaration that the files make after `before`, and what the person ought to
-    /// know of them.
+    /// Returns the declaration that the files make after `before`, and the sealed files that no locket
+    /// reads.
     pub(crate) fn declare(
         &self,
         root: Option<&Seed<Root>>,
         before: Option<&Declaration>,
-    ) -> Result<(Declaration, Vec<Note>), manifest::Error> {
+    ) -> Result<(Declaration, Vec<SecretFile>), manifest::Error> {
         let manifest = Manifest::new(&self.files, &self.release, &self.printed, &self.apps);
         let declared = manifest.declare(root, before)?;
-        Ok((declared.declaration, declared.notes))
+        Ok((declared.declaration, declared.unread))
     }
 }
 
@@ -76,14 +76,18 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
         let what = format!("account {vendor}");
         lines.extend(compared(&what, (accounts[0], accounts[1]), options));
     }
-    let places = [
-        ("database", Some(&from.database), Some(&to.database)),
-        ("builder", Some(&from.builder.host), Some(&to.builder.host)),
-        ("proxy", from.proxy.as_ref(), to.proxy.as_ref()),
-    ];
-    let moved = places.into_iter().filter(|(_, from, to)| from != to);
-    lines.extend(moved.map(|(what, _, to)| {
-        let to = to.map_or("none", Name::as_str);
+    let places = |it: &Declaration| {
+        [
+            ("database", Some(it.database.to_string())),
+            ("storage", Some(it.storage.address.clone())),
+            ("builder", Some(it.builder.host.to_string())),
+            ("proxy", it.proxy.as_ref().map(Name::to_string)),
+        ]
+    };
+    let places = places(from).into_iter().zip(places(to));
+    let moved = places.filter(|(from, to)| from != to);
+    lines.extend(moved.map(|(_, (what, to))| {
+        let to = to.as_deref().unwrap_or("none");
         Line::change(Mark::Change, format!("{what}: {to}"))
     }));
     let same = || {

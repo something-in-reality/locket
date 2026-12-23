@@ -1,3 +1,0 @@
-{
-  darwin.system.primaryUser = "user";
-}

@@ -14,6 +14,7 @@ use tokio::io::AsyncReadExt as _;
 use unsafe_::Process;
 
 use crate::Machine;
+use crate::files::Directory;
 
 const FEATURES: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
 
@@ -47,15 +48,13 @@ pub(crate) struct Nix<'a> {
 }
 
 impl Nix<'_> {
-    /// Returns the attribute `locket` of the flake in `directory`, or `None` if a release of
-    /// another format evaluated it.
+    /// Returns the locket of `directory`, or `None` if a release of another format evaluated it.
     pub(crate) async fn evaluate(
         self,
-        directory: &Path,
+        directory: &Directory,
         format: u32,
     ) -> Result<Option<Printed>, Error> {
-        let flake = format!("{}#.locket", directory.display());
-        let command = nix(["eval", "--json", flake.as_str()]);
+        let command = nix(["eval", "--json", directory.attribute().as_str()]);
         let shown = shown(&command);
         let printed: serde_json::Value = self.json(command).await?;
         if printed["format"] != format {
@@ -68,9 +67,9 @@ impl Nix<'_> {
         })
     }
 
-    pub(crate) async fn locket(self, directory: &Path) -> Result<Locket, Error> {
-        let flake = format!("{}#.locket.locket", directory.display());
-        self.json(nix(["eval", "--json", flake.as_str()])).await
+    pub(crate) async fn locket(self, directory: &Directory) -> Result<Locket, Error> {
+        let locket = format!("{}.locket", directory.attribute());
+        self.json(nix(["eval", "--json", locket.as_str()])).await
     }
 
     /// Returns the app `name`: its package `default`, its world and its `component.toml`.

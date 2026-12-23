@@ -1,5 +1,4 @@
-# An app of the locket, `apps.<app>`: the flake input of its name, on a host. Its world says what it
-# may call.
+# An app of the locket, `apps.<app>`: the flake input of its name. Its world says what it may call.
 { lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -7,10 +6,10 @@ let
 in
 {
   options = {
-    host = mkOption {
-      type = name;
-      example = "cloud";
-      description = "The host the app runs on.";
+    hosts = mkOption {
+      type = types.listOf name;
+      example = [ "cloud" ];
+      description = "The host the app runs on: one.";
     };
 
     hostnames = mkOption {

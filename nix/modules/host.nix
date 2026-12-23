@@ -4,11 +4,11 @@
 #
 # The root is tmpfs, so each boot starts it empty. The disk holds two partitions, found by label:
 # the ESP, mounted at /boot, and `persist`, mounted at /persist. /nix and /etc/machine-id bind from
-# the same paths under /persist, and impermanence binds each path of
-# `environment.persistence."/persist"`, which a module states: here, what a tmpfs root needs kept
-# (users' and groups' ids, systemd's state, the journal), /tmp, emptied at each boot, the kernel's
-# state and cache directories where the service is enabled, and hjem's manifest where the host has
-# a user, and so hjem (lib.nix). A host's credential is on the ESP (nixos.nix).
+# the same paths under /persist, and impermanence binds each path that is kept: what a tmpfs root needs
+# (users' and groups' ids, systemd's state, the journal), the `StateDirectory` of each service, the
+# folders of `locket.state`, the kernel's cache where the service is enabled, hjem's manifest where the
+# host has a user, and so hjem (nix/locket.nix); and each user's ~/.cache, and /tmp, emptied at each boot. A
+# host's credential is on the ESP (nixos.nix).
 #
 # A switch is refused while /persist holds data no kept path holds, as a system that stops
 # keeping a path leaves it there (`system.preSwitchChecks.locket-persistence`).
@@ -29,6 +29,12 @@
 let
   persist = "/persist";
   persisted = config.environment.persistence.${persist};
+
+  # The home of each person who uses the host.
+  homes = lib.mapAttrs (_: user: user.home) (
+    lib.filterAttrs (_: user: user.isNormalUser) config.users.users
+  );
+  isIn = home: lib.hasPrefix "${home}/";
 
   # Every path kept, absolute.
   kept =
@@ -84,21 +90,36 @@ in
 
   environment.persistence.${persist} = {
     hideMounts = true;
-    directories = [
-      "/var/lib/nixos"
-      "/var/lib/systemd"
-      "/var/log"
-      # What a program writes to /tmp, as nix writes each NAR it exports, is not held in memory.
-      {
-        directory = "/tmp";
-        mode = "1777";
-      }
-    ]
-    ++ lib.optionals config.services.locket.enable [
-      config.services.locket.stateDirectory
-      "/var/cache/${config.systemd.services.locket.serviceConfig.CacheDirectory}"
-    ]
-    ++ lib.optional (config ? hjem) "/var/lib/hjem";
+    directories = lib.unique (
+      [
+        "/var/lib/nixos"
+        "/var/lib/systemd"
+        "/var/log"
+        # What a program writes to /tmp, as nix writes each NAR it exports, is not held in memory.
+        {
+          directory = "/tmp";
+          mode = "1777";
+        }
+      ]
+      ++ map (
+        directory:
+        if directory == "/var/lib/private" then
+          {
+            inherit directory;
+            mode = "0700";
+          }
+        else
+          directory
+      ) (lib.filter (path: !lib.any (home: isIn home path) (lib.attrValues homes)) config.locket.kept)
+      ++ lib.optional config.services.locket.enable "/var/cache/${config.systemd.services.locket.serviceConfig.CacheDirectory}"
+      ++ lib.optional (config ? hjem) "/var/lib/hjem"
+    );
+    users = lib.mapAttrs (_: home: {
+      directories = [
+        ".cache"
+      ]
+      ++ map (lib.removePrefix "${home}/") (lib.filter (isIn home) config.locket.kept);
+    }) homes;
   };
   boot.tmp.cleanOnBoot = true;
 
@@ -134,8 +155,8 @@ in
       fi
     done
     if ((''${#unkept[@]} > 0)); then
-      printf '%s holds paths the system does not keep: %s; keep each in environment.persistence."%s", or delete it from %s\n' \
-        "$root" "''${unkept[*]}" "$root" "$root"
+      printf '%s holds paths the system does not keep: %s; keep each in locket.state, or delete it from %s\n' \
+        "$root" "''${unkept[*]}" "$root"
       exit 1
     fi
   '';

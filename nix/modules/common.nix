@@ -1,6 +1,6 @@
 # The options of a host of either class, which nixos.nix and darwin.nix import: `services.locket`,
-# the kernel's service, and `locket.*`, through which a module tells locket what it serves,
-# reaches, reads and writes. Each option's description is its reference (`nix build .#options`).
+# the kernel's service, and `locket.*`, through which a module tells locket what it keeps and what it
+# serves. Each option's description is its reference (`nix build .#options`).
 # lib.outputs sets `services.locket.enable` and the options the locket's file configures. A system
 # of a locket installs its host file at /etc/locket/host.toml.
 { self }:
@@ -12,9 +12,6 @@
 }:
 let
   inherit (lib) mkOption types;
-
-  directory = config.locket.secretsDirectory;
-  owners = config.locket.secretOwners;
 
   # `ports`, each of whose keys is a port's number, of the hostname `name`; refused otherwise.
   numbered =
@@ -29,31 +26,40 @@ let
     else
       throw "`locket.serve.\"${name}\".tcp`: expected a port's number, found `${lib.head unnumbered}`";
 
-  # The files of `locket.secrets` whose writing restarts units, by name.
-  restarting = lib.filterAttrs (_: secret: secret.restartUnits != [ ]) config.locket.secrets;
-
-  # The hostnames of `locket.serve` whose certificate's writing restarts units, by hostname.
-  certified = lib.filterAttrs (_: served: served.certificate.restartUnits != [ ]) config.locket.serve;
-
-  record = types.submodule {
+  forward = types.submodule {
     options = {
-      type = mkOption {
-        type = types.enum [
-          "A"
-          "AAAA"
-          "CNAME"
-          "MX"
-          "TXT"
-        ];
-        description = "The record's type.";
+      port = mkOption {
+        type = types.port;
+        example = 1993;
+        description = "The port of the host's loopback address the connection is forwarded to.";
       };
-      value = mkOption {
-        type = types.str;
-        example = "10 mail.example.org";
-        description = "The record's data in its type's presentation format.";
+      tls = mkOption {
+        type = types.enum [
+          "terminate"
+          "passthrough"
+          "raw"
+        ];
+        default = "terminate";
+        description = "Where TLS ends: `terminate` at the proxy, which forwards the plaintext; `passthrough` at the host's software, the proxy choosing it by the ClientHello's server name; `raw` at the host's software, which starts TLS itself (SMTP's or IMAP's `STARTTLS`), the proxy reading nothing, the port's only hostname.";
+      };
+      proxy = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Whether the connection begins with a PROXY protocol version 2 header, which has the client's address, and, where the proxy ends TLS, its version: only for software that reads one.";
       };
     };
   };
+
+  # The path of the certificate's file `file` of the hostname `name`, which `description` says.
+  certificate =
+    name: file: description:
+    mkOption {
+      type = types.str;
+      readOnly = true;
+      default = "${config.services.locket.stateDirectory}/proxy/certificates/${name}/${file}";
+      defaultText = lib.literalExpression "\"\${config.services.locket.stateDirectory}/proxy/certificates/<hostname>/${file}\"";
+      inherit description;
+    };
 in
 {
   options.services.locket = {
@@ -89,7 +95,7 @@ in
     users = mkOption {
       type = types.listOf types.str;
       default = [ ];
-      description = "The host's users, as its `hosts.<host>.users` configures them, each `users/<user>/`.";
+      description = "The host's users, as its `hosts.<host>.users` configures them.";
     };
 
     name = mkOption {
@@ -104,20 +110,20 @@ in
       description = "The hostname the locket's relay is served at, as its file's `relay` configures it.";
     };
 
-    hostnames = mkOption {
-      type = types.attrsOf (
-        types.submodule {
-          options = {
-            records = mkOption {
-              type = types.listOf record;
-              default = [ ];
-              description = "The DNS records the hostname carries.";
-            };
-          };
-        }
-      );
-      default = { };
-      description = "The hostnames the host states records of.";
+    state = mkOption {
+      type = types.listOf (types.strMatching "(~[a-z0-9_-]*)?(/[^/]+)+");
+      default = [ ];
+      example = [
+        "~/.mozilla"
+        "/var/lib/samba"
+      ];
+      description = "The folders that outlive a restart of a NixOS host, whose root is empty at each start: `~/<path>` in the home of each user of the host, `~<user>/<path>` in one user's, and `/<path>` elsewhere. The `StateDirectory` of a service is kept without being named. `~/.cache` is on the disk too. A Mac keeps everything.";
+    };
+
+    kept = mkOption {
+      type = types.listOf types.str;
+      internal = true;
+      description = "Each folder that outlives a restart, by its path: those of `locket.state` and, on NixOS, the `StateDirectory` of each service.";
     };
 
     serve = mkOption {
@@ -127,66 +133,25 @@ in
           {
             options = {
               tcp = mkOption {
-                type = types.attrsOf (
-                  types.submodule {
-                    options = {
-                      port = mkOption {
-                        type = types.port;
-                        example = 1993;
-                        description = "The port of the host's loopback address the connection is forwarded to.";
-                      };
-                      tls = mkOption {
-                        type = types.enum [
-                          "terminate"
-                          "passthrough"
-                          "raw"
-                        ];
-                        example = "terminate";
-                        description = "Where TLS ends: `terminate` at the proxy, which forwards the plaintext; `passthrough` at the host's software, the proxy choosing it by the ClientHello's server name; `raw` at the host's software, which starts TLS itself (SMTP's or IMAP's `STARTTLS`), the proxy reading nothing, the port's only hostname.";
-                      };
-                      proxy = mkOption {
-                        type = types.bool;
-                        default = true;
-                        description = "Whether the connection begins with a PROXY protocol version 2 header carrying the client's address, and, where the proxy ends TLS, its version.";
-                      };
-                    };
-                  }
-                );
+                type = types.attrsOf (types.coercedTo types.port (port: { inherit port; }) forward);
                 apply = numbered name;
                 default = { };
                 example = {
+                  "443" = 8080;
                   "25" = {
                     port = 25;
                     tls = "raw";
                   };
-                  "993" = {
-                    port = 1993;
-                    tls = "terminate";
-                  };
                 };
-                description = "Each public port the proxy serves the hostname on, with how it forwards it to the host.";
+                description = "Each public port the proxy serves the hostname on, with how it forwards it to the host; a number `<port>` alone is `{ port = <port>; }`.";
               };
               certificate = {
-                restartUnits = mkOption {
-                  type = types.listOf types.str;
-                  default = [ ];
-                  example = [ "stalwart.service" ];
-                  description = "The units restarted, or started where they do not run, each time the hostname's certificate is written: systemd units on NixOS, the names of daemons of `launchd.daemons` on a Mac.";
-                };
-                chain = mkOption {
-                  type = types.str;
-                  readOnly = true;
-                  default = "${config.services.locket.stateDirectory}/proxy/certificates/${name}/chain.pem";
-                  defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/proxy/certificates/<hostname>/chain.pem"'';
-                  description = "The hostname's certificate and its issuers, as PEM, root's, which `proxy` writes after the key each time the certificate is renewed.";
-                };
-                key = mkOption {
-                  type = types.str;
-                  readOnly = true;
-                  default = "${config.services.locket.stateDirectory}/proxy/certificates/${name}/key.pem";
-                  defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/proxy/certificates/<hostname>/key.pem"'';
-                  description = "The certificate's private key, PKCS #8 in PEM, root's alone, derived from the locket's key.";
-                };
+                chain =
+                  certificate name "chain.pem"
+                    "The hostname's certificate and its issuers, as PEM, root's, which `proxy` writes after the key each time the certificate is renewed.";
+                key =
+                  certificate name "key.pem"
+                    "The certificate's private key, PKCS #8 in PEM, root's alone, derived from the locket's key.";
               };
             };
           }
@@ -194,19 +159,38 @@ in
       );
       default = { };
       example = {
-        "mail.example.org" = {
-          tcp."25" = {
-            port = 25;
-            tls = "raw";
-          };
-          tcp."993" = {
-            port = 1993;
-            tls = "terminate";
-          };
-          certificate.restartUnits = [ "stalwart.service" ];
-        };
+        "example.org".tcp."443" = 8080;
       };
-      description = "The hostnames the host's modules serve through the proxy, by hostname.";
+      description = "The hostnames the host's modules serve through the proxy, by hostname: each has its address records and its certificate.";
+    };
+
+    records = mkOption {
+      type = types.attrsOf (
+        types.submodule {
+          options =
+            lib.genAttrs
+              [
+                "A"
+                "AAAA"
+                "CNAME"
+                "MX"
+                "TXT"
+              ]
+              (
+                type:
+                mkOption {
+                  type = types.listOf types.str;
+                  default = [ ];
+                  description = "The hostname's `${type}` records, each its data in the type's presentation format.";
+                }
+              );
+        }
+      );
+      default = { };
+      example = {
+        "example.org".MX = [ "10 mail.example.org" ];
+      };
+      description = "The DNS records of the host's modules by hostname and type, beside the address records of what it serves.";
     };
 
     buckets = mkOption {
@@ -218,19 +202,19 @@ in
               vendor = mkOption {
                 type = types.str;
                 example = "google-cloud";
-                description = "The vendor whose provider creates the bucket, of `accounts`.";
+                description = "The provider that creates the bucket, of `accounts`.";
               };
               account = mkOption {
                 type = types.str;
                 example = "acme";
-                description = "The account of the vendor it is created in, of `accounts.<vendor>`.";
+                description = "The account of the provider it is created in, of `accounts.<provider>`.";
               };
               directory = mkOption {
                 type = types.str;
                 readOnly = true;
-                default = "${directory}/buckets/${name}";
+                default = "/run/secrets/buckets/${name}";
                 defaultText = lib.literalExpression ''"/run/secrets/buckets/<name>"'';
-                description = "Where `nixos` or `nix-darwin` places the bucket's access: `environment`, `url`, the vendor's files, and `token`.";
+                description = "Where `nixos` or `nix-darwin` places the bucket's access: `environment`, `url`, the provider's files, and `token`; and `password`, 64 hexadecimal digits derived from the locket's key, the host's name and the bucket's, which `locket key secret <host> <name>` prints.";
               };
             };
           }
@@ -246,166 +230,32 @@ in
       description = "The buckets the host's services write, by name.";
     };
 
-    secrets = mkOption {
-      type = types.attrsOf (
-        types.submodule (
-          { name, config, ... }:
-          {
-            options = {
-              owner = mkOption {
-                type = types.nullOr types.str;
-                default = null;
-                example = "user";
-                description = "The user who reads the file: `users/<owner>/secrets/<name>.secret`, or else a part's; null for a part's, which a unit reads.";
-              };
-              path = mkOption {
-                type = types.str;
-                readOnly = true;
-                default = lib.concatStringsSep "/" (
-                  [ directory ] ++ lib.optional (config.owner != null) config.owner ++ [ name ]
-                );
-                defaultText = lib.literalExpression ''"/run/secrets/[<owner>/]<name>"'';
-                description = "Where the file is placed, root's, and its owner's to read where it has one.";
-              };
-              restartUnits = mkOption {
-                type = types.listOf types.str;
-                default = [ ];
-                example = [ "mail.service" ];
-                description = "The units restarted, or started where they do not run, each time the file is written: systemd units on NixOS, the names of daemons of `launchd.daemons` on a Mac.";
-              };
-            };
-          }
-        )
-      );
+    sealed = mkOption {
+      type = types.attrsOf types.str;
       default = { };
-      example = {
-        resend-key.restartUnits = [ "mail.service" ];
-        git-token.owner = "user";
-      };
-      description = "The sealed files the host reads, by name.";
-    };
-
-    derivedSecrets = mkOption {
-      type = types.attrsOf (
-        types.submodule (
-          { name, config, ... }:
-          {
-            options = {
-              owner = mkOption {
-                type = types.nullOr types.str;
-                default = null;
-                example = "user";
-                description = "The user who reads the file; null for a file a unit reads.";
-              };
-              path = mkOption {
-                type = types.str;
-                readOnly = true;
-                default = lib.concatStringsSep "/" (
-                  [ directory ] ++ lib.optional (config.owner != null) config.owner ++ [ name ]
-                );
-                defaultText = lib.literalExpression ''"/run/secrets/[<owner>/]<name>"'';
-                description = "Where the file is placed, root's, and its owner's to read where it has one.";
-              };
-            };
-          }
-        )
-      );
-      default = { };
-      example = {
-        rustic-password = { };
-      };
-      description = "The secrets the host reads that no person chooses, by name. The command derives each from the locket's key, the host's name and the secret's name, as 64 hexadecimal digits, and seals it among the host's files, which `nixos` or `nix-darwin` places; `locket key secret <host> <name>` prints it. A name is either sealed (`locket.secrets`) or derived.";
-    };
-
-    secretsDirectory = mkOption {
-      type = types.str;
-      readOnly = true;
-      default = "/run/secrets";
-      description = "The directory `nixos` or `nix-darwin` places each file of `locket.secrets` in.";
-    };
-
-    restarts = mkOption {
-      type = types.attrsOf (
-        types.submodule {
-          options = {
-            path = mkOption {
-              type = types.str;
-              description = "The file.";
-            };
-            units = mkOption {
-              type = types.listOf types.str;
-              description = "The units its writing restarts.";
-            };
-            read = mkOption {
-              type = types.str;
-              description = "What the file is, as the restart's description names it.";
-            };
-          };
-        }
-      );
-      readOnly = true;
       internal = true;
-      default =
-        lib.mapAttrs' (
-          name: secret:
-          lib.nameValuePair "locket-secret-${name}" {
-            inherit (secret) path;
-            units = secret.restartUnits;
-            read = "the sealed file ${name}";
-          }
-        ) restarting
-        // lib.mapAttrs' (
-          name: served:
-          lib.nameValuePair "locket-certificate-${name}" {
-            path = served.certificate.chain;
-            units = served.certificate.restartUnits;
-            read = "the certificate of ${name}";
-          }
-        ) certified;
-      description = "Each file whose writing restarts units, by the name of the restart: a sealed file of `locket.secrets` or the certificate of a hostname of `locket.serve` with `restartUnits`.";
-    };
-
-    secretOwners = mkOption {
-      type = types.listOf types.str;
-      readOnly = true;
-      default = lib.unique (
-        lib.filter (owner: owner != null) (
-          lib.mapAttrsToList (_: secret: secret.owner) (config.locket.secrets // config.locket.derivedSecrets)
-        )
-      );
-      defaultText = lib.literalMD "each `owner` of `locket.secrets` and `locket.derivedSecrets`";
-      description = "The users who own a file of `locket.secrets` or `locket.derivedSecrets`, each of whose files is in the directory of its name below `locket.secretsDirectory`.";
+      description = "Each sealed file of the host's modules, a path in the locket's directory, by the path below /run/secrets where `nixos` or `nix-darwin` opens it.";
     };
   };
 
   config = lib.mkIf config.services.locket.enable {
+    locket.kept = lib.concatMap (
+      folder:
+      let
+        named = builtins.match "~([^/]*)/(.+)" folder;
+        user = lib.head named;
+        users = if user == "" then config.locket.users else [ user ];
+      in
+      if named == null then
+        [ folder ]
+      else
+        map (user: "${config.users.users.${user}.home}/${lib.last named}") users
+    ) config.locket.state;
+
     # The command calls the host's own `locketd`, so its version is the kernel's.
     environment.systemPackages = lib.mkIf (config.locket.users != [ ]) [
       config.services.locket.package
     ];
-
-    assertions =
-      map (owner: {
-        assertion = lib.elem owner config.locket.users;
-        message = "a secret of `locket.secrets` or `locket.derivedSecrets` is owned by `${owner}`, who is no user of the host";
-      }) owners
-      ++
-        lib.concatMap
-          (
-            option:
-            map (owner: {
-              assertion = !(config.locket.${option} ? ${owner}) || config.locket.${option}.${owner}.owner != null;
-              message = "secret `${owner}` of `locket.${option}` is named as the user `${owner}`, whose secrets are at `${directory}/${owner}`";
-            }) owners
-          )
-          [
-            "secrets"
-            "derivedSecrets"
-          ]
-      ++ map (name: {
-        assertion = !(config.locket.secrets ? ${name});
-        message = "secret `${name}` is in both `locket.secrets` and `locket.derivedSecrets`";
-      }) (lib.attrNames config.locket.derivedSecrets);
 
     environment.etc = lib.mkIf (config.locket.name != null) {
       "locket/host.toml".source = (pkgs.formats.toml { }).generate "host.toml" (

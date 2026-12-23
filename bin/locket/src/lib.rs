@@ -2,14 +2,14 @@
 //!
 //! It evaluates the locket's files with nix into a declaration and hands that to `locketd`; the
 //! rest is the hosts' work, which it shows from their events. Everything outside the process
-//! belongs to the [`Machine`]. The files are those of the nearest directory with a `locket.nix`,
-//! and the release that they lock runs in this one's place ([`locked`]).
+//! belongs to the [`Machine`]. The files are those of the nearest directory with a `locket.nix` or a
+//! `chain/<name>.nix`, and the release that they lock runs in this one's place ([`locked`]).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use manifest::{SecretFile, SecretName};
+use clap::{Args, Parser, Subcommand};
+use manifest::SecretFile;
 use schema::Name;
 use schema::kernel::Exit as Ended;
 
@@ -34,6 +34,8 @@ pub use crate::machine::{Attached, Connection, Kernels, Machine, Terminal, Unset
 pub use crate::nix::locked;
 pub use crate::release::Release;
 
+use crate::files::Within;
+
 /// Run a locket: its machines, its apps and what they need
 #[derive(Debug, Parser)]
 #[command(
@@ -54,9 +56,14 @@ pub struct Arguments {
 #[derive(Debug, Subcommand)]
 pub enum Verb {
     /// Show what this change would do
-    Diff,
+    Diff {
+        /// The locket [default: the directory's only one]
+        locket: Option<Name>,
+    },
     /// Show it, ask, and deploy it
     Deploy {
+        /// The locket [default: the directory's only one]
+        locket: Option<Name>,
         /// Deploy without asking
         #[arg(short, long)]
         yes: bool,
@@ -74,6 +81,8 @@ pub enum Verb {
         /// Log in as root by the locket's key, to recover a host whose declaration is old or broken
         #[arg(long)]
         recover: bool,
+        #[command(flatten)]
+        of: Of,
         /// Host to log in to
         host: Name,
         /// Program to run there, with its arguments, joined by spaces into one line for your shell, as
@@ -88,11 +97,18 @@ pub enum Verb {
         /// Encrypt the secret at OLD again as PATH, then remove OLD
         #[arg(long, value_name = "OLD")]
         from: Option<PathBuf>,
+        /// Encrypt a new random password
+        #[arg(long, conflicts_with = "from")]
+        random: bool,
+        #[command(flatten)]
+        of: Of,
     },
     /// Decrypt a secret to standard output
     Read {
         /// Path of the secret, ending in .secret
         path: SecretFile,
+        #[command(flatten)]
+        of: Of,
     },
     /// Export, import or derive from the locket's key
     #[command(subcommand_required = true)]
@@ -108,6 +124,14 @@ pub enum Verb {
         #[command(subcommand)]
         app: Option<NewApp>,
     },
+}
+
+/// The locket that a command is for.
+#[derive(Debug, Args)]
+pub struct Of {
+    /// The locket [default: the directory's only one]
+    #[arg(long = "locket", value_name = "LOCKET")]
+    pub locket: Option<Name>,
 }
 
 /// What `locket new` starts besides a locket.
@@ -134,43 +158,63 @@ pub enum KeyAction {
         /// Directory to write them to
         #[arg(value_name = "DIRECTORY")]
         to: PathBuf,
+        #[command(flatten)]
+        of: Of,
     },
-    /// Print a secret that the key derives for a host, of `locket.derivedSecrets`
+    /// Print the password of a bucket of a host, of `locket.buckets`
     Secret {
         /// The host
         host: Name,
-        /// Name of the secret
-        name: SecretName,
+        /// Name of the bucket
+        name: String,
+        #[command(flatten)]
+        of: Of,
     },
 }
 
 /// Runs the command on `machine`, and returns how it ended.
 pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit> {
-    let within = arguments.directory.as_deref();
+    let directory = arguments.directory.as_deref();
+    let within = |locket| Within { directory, locket };
     match arguments.verb {
-        Verb::Diff => diff::diff(machine, within).await,
-        Verb::Deploy { yes } => deploy::deploy(machine, within, yes).await,
+        Verb::Diff { locket } => diff::diff(machine, within(locket)).await,
+        Verb::Deploy { locket, yes } => deploy::deploy(machine, within(locket), yes).await,
         Verb::Log { host, follow } => log::log(machine, host.as_ref(), follow).await,
         Verb::Run {
             recover,
+            of,
             host,
             program,
-        } => login::run(machine, within, &host, program, recover).await,
-        Verb::Seal { path, from } => files::seal(machine, within, &path, from.as_deref()).await,
-        Verb::Read { path } => files::print(machine, within, &path).await,
+        } => login::run(machine, within(of.locket), &host, program, recover).await,
+        Verb::Seal {
+            path,
+            from,
+            random,
+            of,
+        } => {
+            let value = match from {
+                Some(old) => files::Value::At(old),
+                None if random => files::Value::Random,
+                None => files::Value::Typed,
+            };
+            files::seal(machine, within(of.locket), &path, value).await
+        }
+        Verb::Read { path, of } => files::print(machine, within(of.locket), &path).await,
         Verb::Key { action } => match action {
             KeyAction::Export => key::export(machine),
             KeyAction::Import => key::import(machine).await,
-            KeyAction::Credential { host, to } => {
-                key::credential(machine, within, &host, &to).await
+            KeyAction::Credential { host, to, of } => {
+                key::credential(machine, within(of.locket), &host, &to).await
             }
-            KeyAction::Secret { host, name } => key::secret(machine, within, &host, &name).await,
+            KeyAction::Secret { host, name, of } => {
+                key::secret(machine, within(of.locket), &host, &name).await
+            }
         },
-        Verb::New { app: None, name } => new::locket(machine, within, name).await,
+        Verb::New { app: None, name } => new::locket(machine, directory, name).await,
         Verb::New {
             app: Some(NewApp::App { name }),
             ..
-        } => new::app(machine, within, &name).await,
+        } => new::app(machine, directory, &name).await,
     }
 }
 

@@ -1,18 +1,19 @@
-//! The locket's key, and what it makes: a host's credential, and its derived secrets.
+//! The locket's key, and what it makes: a host's credential, and the passwords of its buckets.
 
 use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Host, Id, Root, Seed};
-use manifest::{Class, SecretName};
+use manifest::Class;
 use schema::declaration::{Declaration, Signed};
 use schema::{Name, native};
 use zeroize::Zeroizing;
 
 use crate::change::{Evaluated, changes};
+use crate::files::Within;
 use crate::line::Line;
-use crate::{Exit, Machine, Refusal, files};
+use crate::{Exit, Machine, Refusal};
 
 const CREDENTIAL: &str = "locket.cred";
 
@@ -55,7 +56,7 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 /// signed with the locket's key.
 pub(crate) async fn credential(
     machine: &Machine,
-    within: Option<&Path>,
+    within: Within<'_>,
     host: &Name,
     directory: &Path,
 ) -> Result<Exit> {
@@ -123,14 +124,14 @@ async fn running(machine: &Machine) -> Option<Declaration> {
 
 pub(crate) async fn secret(
     machine: &Machine,
-    within: Option<&Path>,
+    within: Within<'_>,
     host: &Name,
-    name: &SecretName,
+    bucket: &str,
 ) -> Result<Exit> {
-    let directory = files::directory(machine, within)?;
+    let directory = within.find(machine)?;
     let locket = machine.nix().locket(&directory).await;
     let locket = read(machine)?.child(&locket.map_err(Refusal::Nix)?.name);
-    let secret = locket.child(host).password(name.as_str());
+    let secret = locket.child(host).password(bucket);
     let mut out = machine.terminal.out();
     writeln!(out, "{}", *secret)?;
     out.flush()?;

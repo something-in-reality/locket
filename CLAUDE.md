@@ -58,22 +58,25 @@ branch of its own, the model is wrong. Derive state instead of storing it.
 
 ## The files
 
-A locket is a directory, and a standard flake. `nix/checks/locket.nix` is a whole one, with every word a person
-writes.
+A locket is a directory, and a standard flake. `nix/checks/chain/chain/home.nix` is a whole one, with every word a
+person writes.
 
 | Path | Contents |
 |---|---|
-| `locket.nix` | The name; the hosts of the `builder`, the `database` and the `proxy`; each app's host and hostnames |
-| `hosts/<host>.nix` | A host: platform, `machine.<vendor>` unless a person installs it, modules, users |
-| `accounts/<vendor>.nix` | A vendor's accounts and their settings |
-| `modules/<module>/<part>/`, `users/<user>/` | Plain NixOS, nix-darwin and home configuration, with its `secrets/` |
+| `locket.nix` | The name; the `storage`; the hosts of the `builder`, the `database` and the `proxy`; each host, by its platform or by the vendor that makes its machine; each app's host and hostnames |
+| `chain/<name>.nix` | The same for each of several lockets, which share everything below. A command takes the locket's name |
+| `accounts/<vendor>/` | `default.nix`, a vendor's accounts and their settings, and `token.secret` |
+| `modules/<module>/`, `modules/<module>.nix` | Plain NixOS or nix-darwin; `home/` is placed in the home of each of the host's users, and `root/` at `/` |
+| `users/<user>/` | A module of one user, whose `home/` is theirs alone |
 
 - Nix's option types check the shape (`nix/options`, and beside each vendor's component). `manifest`, a pure
   function, checks the meaning and computes the declaration. Anything refused is refused before anything changes.
 - No permission and none of locket's own components is written there. Each component's `component.toml` says where
   it runs, and its settings, memory and topics.
-- A module tells locket what it needs through `locket.<option>`: what it serves, its sealed files and derived
-  secrets, its buckets. A hostname is served by exactly one thing.
+- A module tells locket what it needs through `locket.state`, `locket.serve` and `locket.records`, and its buckets
+  through `locket.buckets`. A hostname is served by exactly one thing.
+- A file `<path>.secret` of a module stands opened at `<path>`: in memory, with a link to it. A systemd service restarts
+  when a file that its `LoadCredential` names changes.
 - A sealed file, `*.secret`, stays in the declaration as it is in the files, and each host has the key that opens
   it, sealed to the host. So a deploy opens no secret.
 - An app is a repository of its own: a flake over `lib.app`, a `world.wit`, a `src/lib.rs` and, if it needs one, a

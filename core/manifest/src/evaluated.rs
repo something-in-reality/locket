@@ -1,6 +1,6 @@
 //! What nix prints of a locket's flake.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schema::declaration::{self, Built, Digest, Forward, Platform, Ports};
 use schema::dns::Record;
@@ -9,9 +9,9 @@ use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
-use crate::{Definition, Locket, SecretName, UserName};
+use crate::{Definition, Locket, SecretFile};
 
-/// The attribute `locket` of the locket's flake, as `nix eval --json` prints it.
+/// A locket of the directory's flake, as `nix eval --json` prints it.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +19,10 @@ pub struct Printed {
     /// The format of the declarations that the release of locket which the files lock makes.
     pub format: u32,
     pub locket: Locket,
+    /// The file of the token of each vendor whose accounts the locket has.
+    pub tokens: BTreeMap<Name, SecretFile>,
+    /// Each file that a locket of the directory reads.
+    pub sealed: BTreeSet<SecretFile>,
     pub hosts: BTreeMap<Name, Evaluation>,
     pub apps: BTreeMap<Name, Input>,
     #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
@@ -63,24 +67,14 @@ pub struct Evaluation {
     pub system: System,
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    pub hostnames: BTreeMap<Hostname, Vec<Record>>,
+    pub records: BTreeMap<Hostname, Vec<Record>>,
     #[serde_as(as = "BTreeMap<_, BTreeMap<DisplayFromStr, _>>")]
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
-    pub secrets: BTreeMap<SecretName, Sealed>,
-    /// The host's `locket.derivedSecrets`.
-    pub derived: BTreeMap<SecretName, Sealed>,
+    /// Each sealed file, by the path at which the host opens it, below its secrets directory.
+    pub secrets: BTreeMap<String, SecretFile>,
     pub buckets: BTreeMap<String, Bucket>,
     /// The ports the host's own firewall admits from any address.
     pub firewall: Ports,
-}
-
-/// A file of `locket.secrets` or `locket.derivedSecrets`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sealed {
-    /// The user who owns the file, or `None` for a part's file.
-    pub owner: Option<UserName>,
-    pub path: String,
 }
 
 /// A bucket in `locket.buckets`.

@@ -58,7 +58,7 @@ fn each_level_has_its_id_and_its_sealing_key() {
 
 #[test]
 fn each_kind_of_secret_is_derived_as_ever() {
-    let (proxy, files) = (component("proxy"), root().files_key());
+    let (proxy, files) = (component("proxy"), root().child(&LOCKET).files_key());
     let file = p256::SecretKey::from_pkcs8_pem(&files.private_key("acme")).expect("a key");
     let secrets = [
         hex::encode(proxy.p256_key().to_bytes()),
@@ -71,7 +71,7 @@ fn each_kind_of_secret_is_derived_as_ever() {
         "3e4b0451ed46bd6e283546f7e5a2f797595994173b0ef22ad912c1d690edcf31",
         "532ca2fa4528c07871fa5e5a86f24037876aec5b007562d6f550978610265887",
         "43729c31261218902a42534f755e6ce3c5cac840efe02d0673607ed32990c9ea",
-        "b6f4b2dca226455a2ea36ac5b149171965c6b11750387ddda7c54440e02a2c8d",
+        "c48c57d3f9bcb7fd05032271517bc1bdbd7975abfc5cdeced56983d01dcc49d9",
         "6ed364f7807f2111582c70962162d3e5c42fae04ba8f40d52d53f2c425d84075",
     ];
     assert_eq!(secrets, known);
@@ -101,10 +101,11 @@ fn the_words_are_bip_39s() {
 #[test]
 fn a_file_is_sealed_as_ever() {
     let path = "users/user/.netrc.secret";
-    let sealed = root().files_key().seal(path, b"hunter2");
-    let known = "0017abce48fe2077107c867b5ed4aafbaed1338f6b5b508070";
+    let locket = root().child(&LOCKET);
+    let sealed = locket.files_key().seal(path, b"hunter2");
+    let known = "001750a31a6f6cfaa82dbe1e2c67065a773b67b7747939e5ad";
     assert_eq!(hex::encode(sealed.encode()), known);
-    assert_eq!(root().seal(&[path.as_bytes()], b"hunter2"), sealed);
+    assert_eq!(locket.seal(&[path.as_bytes()], b"hunter2"), sealed);
     let mut newer = sealed.encode();
     newer[0] += 1;
     assert_matches!(Sealed::decode(&newer), Err(Error::Version { found: 2, .. }));

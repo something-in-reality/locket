@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Format as _, Root, Seed};
 
 use crate::declaration::{
-    Builder, Built, Component, Declaration, Forward, Host, Instance, Platform, Signed, Source, Tls,
-    World,
+    Builder, Built, Component, Declaration, Forward, Host, Instance, Platform, Signed, Source,
+    Storage, Tls, World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
@@ -92,7 +92,7 @@ pub fn built(name: &str, platform: Platform) -> Built {
 impl Default for Declaration {
     fn default() -> Declaration {
         let locket = root(0).child(&LOCKET);
-        let files = root(0).files_key();
+        let files = locket.files_key();
         let host = |name: Name, platform: Platform, users: &[&str]| {
             let system = built(&format!("system-{name}-1"), platform);
             let seed = locket.child(&name);
@@ -142,6 +142,10 @@ impl Default for Declaration {
             serial: 1,
             hosts,
             database: CLOUD,
+            storage: Storage {
+                address: "file:///srv/locket".to_owned(),
+                audience: None,
+            },
             builder: builder(),
             proxy: Some(CLOUD),
             accounts: BTreeMap::new(),
