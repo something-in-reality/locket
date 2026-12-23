@@ -45,7 +45,6 @@ mod bindings {
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:key/open@3.0.0": ::locket::key::open,
             "locket:database/types@3.0.0": ::locket::database::types,

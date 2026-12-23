@@ -20,7 +20,6 @@ pub mod bindings {
             "locket:database/write@3.0.0": ::locket::database::write,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },
     });
 }

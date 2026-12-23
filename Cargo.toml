@@ -140,7 +140,6 @@ wasmtime-wasi-http = { version = "=51.0.0", default-features = false, features =
   "component-model-async",
   "p3",
 ] }
-wasmtime-wasi-config = "=51.0.0"
 # A component's randomness: `wasmtime-wasi`'s generators, seeded where a test seeds them.
 rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 tokio = { version = "1", default-features = false }

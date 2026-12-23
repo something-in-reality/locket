@@ -68,7 +68,7 @@ fn app() -> Value {
 pub(crate) fn mistakes() -> Vec<Mistake> {
     const FILE: &str = "component.toml";
     const WORLD: &str = "world.wit";
-    const IMPORT: &str = "    import wasi:config";
+    const IMPORT: &str = "    import locket:database/read";
     vec![
         // Which hosts there are, and what is on them.
         nix("the locket has no `database`", |it| {
@@ -235,19 +235,19 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             "`notes` imports `wasi:http/handler`, which no component may import",
             WORLD,
             IMPORT,
-            "    import wasi:http/handler@0.3.2;\n    import wasi:config",
+            "    import wasi:http/handler@0.3.2;\n    import locket:database/read",
         ),
         source(
             "`notes` imports `locket:controller/look@3.0.0`, which no one component exports",
             WORLD,
             IMPORT,
-            "    import locket:controller/look@3.0.0;\n    import wasi:config",
+            "    import locket:controller/look@3.0.0;\n    import locket:database/read",
         ),
         source(
             "invalid interface",
             WORLD,
             IMPORT,
-            "    import mine: interface { call: func(); }\n    import wasi:config",
+            "    import mine: interface { call: func(); }\n    import locket:database/read",
         ),
         source(
             "differs from locket's",

@@ -19,7 +19,6 @@ use wasmtime::error::Context as _;
 use wasmtime::{ResourceLimiter, bail, format_err};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
-use wasmtime_wasi_config::{WasiConfig, WasiConfigVariables};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::assignment::Assignment;
@@ -36,7 +35,6 @@ pub struct State {
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
     pub(crate) client: web::Client,
-    config: WasiConfigVariables,
     pub(crate) signer: Signer,
     pub(crate) memory: Memory,
 }
@@ -87,6 +85,11 @@ impl State {
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .context("failed to open the state directory")?;
         }
+        for (name, value) in
+            crate::setting::environment(&inner.identity, instance, state.as_deref())
+        {
+            wasi.env(name, value);
+        }
         if networked(instance) {
             wasi.inherit_network();
             wasi.allow_tcp(true);
@@ -100,7 +103,6 @@ impl State {
                 inner: Arc::downgrade(inner),
                 component: name.clone(),
             },
-            config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
             signer: Signer::of(inner, name),
             memory: Memory {
                 limit: (instance.memory).map_or(usize::MAX, |memory| {
@@ -109,10 +111,6 @@ impl State {
                 used: 0,
             },
         })
-    }
-
-    fn config(&mut self) -> WasiConfig<'_> {
-        WasiConfig::from(&self.config)
     }
 }
 
@@ -151,7 +149,6 @@ pub(crate) fn linker(
     wasmtime_wasi::p3::random::add_to_linker(&mut linker)?;
     wasmtime_wasi::p3::sockets::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
-    wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
     signer::add_to_linker(&mut linker)?;
     web::add_to_linker(&mut linker)?;
     let declared = assignment

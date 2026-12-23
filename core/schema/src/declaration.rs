@@ -472,7 +472,7 @@ pub fn credential(host: &Name) -> String {
 pub struct Instance {
     pub source: Source,
     pub world: World,
-    /// The plain values that it reads through `wasi:config`.
+    /// Its environment.
     pub settings: BTreeMap<String, String>,
     /// The most memory of an instance, in bytes, or `None` for a native component.
     pub memory: Option<u64>,

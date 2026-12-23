@@ -4,8 +4,6 @@ use schema::Transient;
 use schema::nix::Exited;
 use wasip3::filesystem::types::ErrorCode;
 
-use crate::config;
-
 /// The error of an operation of this crate. A component's export returns it as a [`schema::Error`]:
 /// `retry` where it is [transient](Transient), and `reject` otherwise.
 #[derive(Debug, thiserror::Error)]
@@ -20,8 +18,6 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    #[error("failed to read the settings")]
-    Config(#[source] config::store::Error),
     #[error("the component has no directory that contains `{}`", .0.display())]
     Outside(PathBuf),
     #[error("failed to {operation} `{}`", path.display())]
@@ -44,7 +40,7 @@ impl Transient for Error {
         match self {
             Error::Request(error) => error.is_transient(),
             Error::Filesystem { code, .. } => transient(code),
-            Error::Config(_) | Error::Unread => true,
+            Error::Unread => true,
             Error::Unset(_)
             | Error::Setting { .. }
             | Error::Outside(_)

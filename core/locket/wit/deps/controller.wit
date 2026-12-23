@@ -17,7 +17,6 @@ interface look {
 /// What the world of every controller includes: it follows its kernel's declarations, and publishes what it
 /// finds and makes on `locket.thing.v1`.
 world controller {
-    import wasi:config/store@0.2.0-rc.1;
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
     import locket:kernel/host@3.0.0;

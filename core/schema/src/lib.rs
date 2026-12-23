@@ -133,7 +133,7 @@ impl FromStr for Caller {
     }
 }
 
-/// The settings that the kernel gives every component, through `wasi:config`.
+/// The settings that the kernel gives every component, in its environment.
 pub mod setting {
     pub const HOST: &str = "host";
     pub const LOCKET: &str = "locket";

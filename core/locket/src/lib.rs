@@ -41,7 +41,6 @@ mod bindings {
                 import locket:key/open@3.0.0;
                 import locket:key/token@3.0.0;
                 import locket:kernel/host@3.0.0;
-                import wasi:config/store@0.2.0-rc.1;
             }
         "#,
         path: ["wit"],
@@ -71,7 +70,6 @@ pub mod types {
     pub use schema::Error;
     pub use schema::kernel::Exit;
 }
-pub use bindings::wasi::config;
 
 mod declarations;
 mod error;
@@ -118,7 +116,7 @@ pub async fn sleep(duration: Duration) {
     wasip3::clocks::monotonic_clock::wait_for(nanoseconds).await;
 }
 
-/// Returns the setting `name` of the component.
+/// Returns the setting `name` of the component, a variable of its environment.
 pub fn setting<T>(name: &str) -> Result<T>
 where
     T: FromStr,
@@ -133,7 +131,7 @@ where
     T: FromStr,
     T::Err: StdError + Send + Sync + 'static,
 {
-    let value = config::store::get(name).map_err(Error::Config)?;
+    let value = std::env::var(name).ok();
     let parse = |value: String| {
         value.parse().map_err(|error| Error::Setting {
             name: name.to_owned(),

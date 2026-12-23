@@ -2,7 +2,6 @@ package test:notes;
 
 /// Keeps notes, and shows them to whoever asks at its hostname.
 world notes {
-    import wasi:config/store@0.2.0-rc.1;
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
 

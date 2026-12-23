@@ -32,7 +32,6 @@ mod bindings {
         path: ".",
         world: "app:app/app",
         with: {
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
         },
