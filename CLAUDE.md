@@ -269,6 +269,6 @@ A new rule is a sentence in `SPECIFICATION.md` and a check in `tests/whole`. Bre
 
 A test that breaks while the code is right is a bad test, and goes. Assert values, and text only where a person reads it.
 
-**Checking.** `nix/check <path>` type-checks as you write. `nix run .#gate` proves a batch of commits, and `--full` a
-release. `nix/soak` lives thousands of random days. `nix build .#switching` boots the real image, switches it, and
-breaks a switch and a boot: run both before a release.
+**Checking.** `nix/cg` is cargo, one run at a time on a machine. `nix/gate` proves a batch of commits, and `--full` a
+release. `LOCKET_SEEDS=<seed> nix/gate test` lives other days. `nix build .#switching` boots the real image, switches it,
+and breaks a switch and a boot: run it before a release too.
