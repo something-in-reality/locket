@@ -23,10 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use bindings::exports::locket::maker::look;
 use bindings::exports::wasi::cli::run;
 use http::Method;
-use infrastructure::http::Write;
 use locket::Declared;
 use locket::schema::{Error, Name, Report, Result};
 use maker::{Change, Found, Maker, Permit, Things, changed, like};
+use provider::http::Write;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 

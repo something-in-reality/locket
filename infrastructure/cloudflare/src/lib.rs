@@ -6,7 +6,7 @@
 //!
 //! | Thing | What it is | Whose |
 //! |---|---|---|
-//! | `record <name> <type>` | The records of one name and type | The locket's if each has its [mark](infrastructure::mark) as its comment |
+//! | `record <name> <type>` | The records of one name and type | The locket's if each has its [mark](provider::mark) as its comment |
 //! | `other record <name> TXT` | The texts of a name without the mark | Someone else's |
 //! | `setting <id>` | A setting of the zone that its file configures | The zone's: never created or deleted |
 //! | `bot-management` | The fields of the bot management that its file configures | The zone's |
@@ -26,7 +26,6 @@ use std::net::IpAddr;
 use bindings::exports::locket::maker::look;
 use bindings::exports::wasi::cli::run;
 use http::Method;
-use infrastructure::http::Write;
 use locket::schema::database::Position;
 use locket::schema::declaration::Declaration;
 use locket::schema::dns::{Kind, Record};
@@ -35,6 +34,7 @@ use locket::schema::setting::LOCKET_ID;
 use locket::schema::{Error, Name, Report, Result};
 use locket::{Declared, setting};
 use maker::{Change, Found, Maker, Permit, Things, Whose, changed};
+use provider::http::Write;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -115,7 +115,7 @@ impl Maker for Cloudflare {
             Some(edge) if !served.is_empty() => self.edge.addresses(edge).await?,
             _ => BTreeSet::new(),
         };
-        zones(declaration, &served, &addresses, &infrastructure::mark()?)
+        zones(declaration, &served, &addresses, &provider::mark()?)
     }
 
     async fn find(&self, name: &str, wanted: &Zone) -> Result<Things<State>> {

@@ -4,7 +4,7 @@
 //! raw disk cut short would become a guest's. A zstd frame says where it ends, and the hypervisor
 //! makes no disk of one that is cut short. Nothing is compressed: the disk crosses a pipe.
 
-use infrastructure::disk::Run;
+use provider::disk::Run;
 
 /// The frame's first bytes: the magic number, a descriptor of a frame with a window and an
 /// eight-byte content size, and a window of 128 KiB, the size of its largest block.

@@ -651,10 +651,10 @@ name = "cloudflare"
 version = "3.1.0"
 dependencies = [
  "http",
- "infrastructure",
  "locket",
  "maker",
  "proptest",
+ "provider",
  "serde",
  "serde_json",
  "wasip3",
@@ -1786,10 +1786,10 @@ version = "3.1.0"
 dependencies = [
  "bytes",
  "http",
- "infrastructure",
  "locket",
  "maker",
  "proptest",
+ "provider",
  "serde",
  "serde_json",
  "wasip3",
@@ -1819,9 +1819,9 @@ dependencies = [
  "bytesize",
  "flate2",
  "http",
- "infrastructure",
  "locket",
  "maker",
+ "provider",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -2087,9 +2087,9 @@ version = "3.1.0"
 dependencies = [
  "bytesize",
  "futures",
- "infrastructure",
  "locket",
  "maker",
+ "provider",
  "ruzstd",
  "serde",
  "serde_json",
@@ -2312,29 +2312,6 @@ dependencies = [
  "hashbrown 0.17.2",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "infrastructure"
-version = "3.1.0"
-dependencies = [
- "backon",
- "bytes",
- "fatfs",
- "futures",
- "gpt",
- "http",
- "http-body-util",
- "locket",
- "maker",
- "ruzstd",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "wasip3",
 ]
 
 [[package]]
@@ -3876,6 +3853,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76fe42bc434fdb72020f41a6e9dbc6d29fdcc3ac43fb3470dba5147039cf5220"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "provider"
+version = "3.1.0"
+dependencies = [
+ "backon",
+ "bytes",
+ "fatfs",
+ "futures",
+ "gpt",
+ "http",
+ "http-body-util",
+ "locket",
+ "maker",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "wasip3",
 ]
 
 [[package]]

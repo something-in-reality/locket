@@ -2,9 +2,9 @@
 
 use http::header::{HeaderName, HeaderValue};
 use http::{StatusCode, header};
-use infrastructure::http::{self as api, Answer, Means, Reason, Write, url};
 use locket::schema::Result;
 use maker::Permit;
+use provider::http::{self as api, Answer, Means, Reason, Write, url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -80,7 +80,7 @@ pub(crate) struct Client(api::Client);
 impl Client {
     /// Creates a client with the token the declaration has now.
     pub(crate) async fn open() -> Result<Client> {
-        let token = infrastructure::token().await?;
+        let token = provider::token().await?;
         let accept = HeaderValue::from_static("application/vnd.github+json");
         let client = api::Client::new(token, reason).header(header::ACCEPT, accept);
         Ok(Client(client.header(VERSION.0, VERSION.1)))

@@ -37,9 +37,9 @@ const OWNER: &str = "locket ";
 ///     zone: String,
 /// }
 ///
-/// let settings: Settings = infrastructure::settings("machine `forge`", r#"{"zone":"us-central1-a"}"#)?;
+/// let settings: Settings = provider::settings("machine `forge`", r#"{"zone":"us-central1-a"}"#)?;
 /// assert_eq!(settings.zone, "us-central1-a");
-/// let refused = infrastructure::settings::<Settings>("machine `forge`", r#"{"zone":"a","cores":4}"#);
+/// let refused = provider::settings::<Settings>("machine `forge`", r#"{"zone":"a","cores":4}"#);
 /// assert!(refused.is_err());
 /// # Ok::<(), locket::schema::Error>(())
 /// ```
@@ -59,9 +59,9 @@ pub fn settings<T: DeserializeOwned>(what: &str, settings: &str) -> Result<T, Er
 /// use locket::schema::identity::{Root, Seed};
 ///
 /// let locket = Seed::<Root>::generate().child(&"home".parse()?).id();
-/// let owner = infrastructure::owner(&locket);
+/// let owner = provider::owner(&locket);
 /// assert_eq!(owner, format!("locket {}", locket.to_z32()));
-/// assert!(infrastructure::is_owner(&owner, &locket));
+/// assert!(provider::is_owner(&owner, &locket));
 /// # Ok::<(), locket::schema::identity::Error>(())
 /// ```
 pub fn owner(locket: &Id<Locket>) -> String {

@@ -1,8 +1,8 @@
 //! Cloudflare's API, version 4.
 
-use infrastructure::http::{self, Answer, Means, Reason, Write, url};
 use locket::schema::{Error, Result};
 use maker::Permit;
+use provider::http::{self, Answer, Means, Reason, Write, url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -73,7 +73,7 @@ pub(crate) struct Client(http::Client);
 impl Client {
     /// Creates a client with the token the declaration has now.
     pub(crate) async fn open() -> Result<Client> {
-        let token = infrastructure::token().await?;
+        let token = provider::token().await?;
         Ok(Client(http::Client::new(token, reason)))
     }
 

@@ -6,11 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use infrastructure::is_owner;
 use locket::schema::dns::Kind;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result};
 use maker::{Found, Things};
+use provider::is_owner;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -199,7 +199,7 @@ mod tests {
             kind: Kind::Mx,
             values: ["10 mail.example.org".to_owned()].into(),
         };
-        let mut record = set.record("10 mail.example.org", &infrastructure::owner(&locket));
+        let mut record = set.record("10 mail.example.org", &provider::owner(&locket));
         record["id"] = json!("r1");
         let stored: Stored = serde_json::from_value(record).expect("a stored record");
         let mut unmarked = stored.clone();

@@ -3,12 +3,12 @@
 
 use bytes::Bytes;
 use http::Method;
-use infrastructure::disk;
-use infrastructure::http::json;
 use locket::key;
 use locket::schema::declaration::{Ports, credential};
 use locket::schema::{self, Name};
 use maker::Permit;
+use provider::disk;
+use provider::http::json;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 

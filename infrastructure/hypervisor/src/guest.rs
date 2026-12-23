@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use bytesize::ByteSize;
-use infrastructure::disk::CONTENTS;
 use locket::schema::declaration::Image;
 use locket::schema::{Error, Name, Result};
 use maker::{Change, Found, Things, Whose};
+use provider::disk::CONTENTS;
 use serde::{Deserialize, Serialize};
 
 /// The label of a guest whose value is the id of the locket that made it, in z-base-32.

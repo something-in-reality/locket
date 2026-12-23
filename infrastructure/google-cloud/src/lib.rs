@@ -9,7 +9,7 @@
 //! obtains the service account's access token for each step.
 //!
 //! What it makes is labelled `locket` with the locket's id in z-base-32, or names the locket as its
-//! [owner](infrastructure::owner) in its description. A name that it needs and that exists in the project
+//! [owner](provider::owner) in its description. A name that it needs and that exists in the project
 //! without the mark is someone else's, which it never changes.
 
 use std::collections::BTreeMap;
@@ -138,7 +138,7 @@ impl Maker for GoogleCloud {
 ///
 /// # Errors
 ///
-/// Returns [`infrastructure::Error::Settings`] for the settings of a project or a machine that do not
+/// Returns [`provider::Error::Settings`] for the settings of a project or a machine that do not
 /// parse.
 fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
     let projects = declaration
@@ -155,7 +155,7 @@ fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
             let what = format!("machine `{name}`");
             let made = machine::Wanted {
                 platform: host.platform,
-                settings: infrastructure::settings(&what, &machine.settings)?,
+                settings: provider::settings(&what, &machine.settings)?,
                 ports: machine.ports.clone(),
                 image: machine.image.clone(),
             };
@@ -168,7 +168,7 @@ fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
             let settings = settings.and_then(|projects| projects.get(&bucket.place));
             let settings: account::Settings = match settings {
                 Some(settings) => {
-                    infrastructure::settings(&format!("project `{}`", bucket.place), settings)?
+                    provider::settings(&format!("project `{}`", bucket.place), settings)?
                 }
                 None => account::Settings::default(),
             };
@@ -185,7 +185,7 @@ fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
 
 /// Returns a client of `project`, as the service account whose key the declaration seals to the component.
 async fn client(project: &str) -> Result<Client> {
-    let key = auth::key(&infrastructure::token().await?)?;
+    let key = auth::key(&provider::token().await?)?;
     Ok(Client::new(project.to_owned(), key))
 }
 

@@ -10,9 +10,9 @@ use std::time::Duration;
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
-use infrastructure::http::Answer;
 use locket::schema::Transient as _;
 use maker::Permit;
+use provider::http::Answer;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use crate::auth;
@@ -124,7 +124,7 @@ pub(crate) struct Client {
     key: Key,
     /// The service account's access token while it may be used, with the client of Google's
     /// APIs that sends it.
-    api: RefCell<Option<(auth::Access, Rc<infrastructure::http::Client>)>>,
+    api: RefCell<Option<(auth::Access, Rc<provider::http::Client>)>>,
 }
 
 impl fmt::Debug for Client {
@@ -166,7 +166,7 @@ impl Client {
     /// Returns the client of Google's APIs that sends the service account's access token. The
     /// token is obtained on the first call, and the client reused until shortly before the token
     /// expires ([`auth::Access::at`]), when another replaces both.
-    async fn api(&self) -> Result<Rc<infrastructure::http::Client>> {
+    async fn api(&self) -> Result<Rc<provider::http::Client>> {
         let now = u64::try_from(wasip3::clocks::system_clock::now().seconds).unwrap_or(0);
         if let Some((access, api)) = self.api.borrow().as_ref()
             && access.at(now).is_some()
@@ -179,11 +179,11 @@ impl Client {
             .append_pair("assertion", &assertion)
             .finish();
         let form_type = HeaderValue::from_static("application/x-www-form-urlencoded");
-        let exchange = infrastructure::http::Client::unauthenticated(wire::reason)
+        let exchange = provider::http::Client::unauthenticated(wire::reason)
             .header(header::CONTENT_TYPE, form_type);
         let token: Token =
             (exchange.call(Method::POST, &self.key.token_uri, Bytes::from(form))).await?;
-        let api = Rc::new(infrastructure::http::Client::new(
+        let api = Rc::new(provider::http::Client::new(
             token.access_token.clone(),
             wire::reason,
         ));
@@ -195,7 +195,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Infrastructure`] if the request fails, or the response is an error or not JSON of
+    /// Returns [`Error::Provider`] if the request fails, or the response is an error or not JSON of
     /// type `T`.
     async fn call<T: DeserializeOwned>(&self, method: Method, url: &str, body: Bytes) -> Result<T> {
         Ok(self.api().await?.call(method, url, body).await?)
@@ -324,7 +324,7 @@ impl Client {
             .append_pair("uploadType", "resumable")
             .append_pair("name", object);
         let media_type =
-            HeaderValue::from_str(media_type).map_err(|source| infrastructure::Error::Invalid {
+            HeaderValue::from_str(media_type).map_err(|source| provider::Error::Invalid {
                 uri: url.to_string(),
                 source: source.into(),
             })?;
@@ -387,7 +387,7 @@ impl Upload {
         let total = if last { end.to_string() } else { "*".into() };
         let range = format!("bytes {}-{}/{total}", self.sent, end - 1);
         let range = HeaderValue::from_str(&range).expect("a range is ASCII");
-        let session = infrastructure::http::Client::unauthenticated(wire::reason)
+        let session = provider::http::Client::unauthenticated(wire::reason)
             .header(header::CONTENT_RANGE, range);
         let url = self.session.to_string();
         let answer = session.send(Method::PUT, &url, Bytes::from(bytes)).await?;

@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use aws_lc_rs::digest;
 use bytes::Bytes;
 use http::{Method, StatusCode};
-use infrastructure::http::json;
 use locket::schema::declaration;
 use maker::{Change, Found, Things};
+use provider::http::json;
 use serde::Serialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -535,8 +535,8 @@ impl Making<'_> {
                 let url = format!("{STORAGE}b/{bucket}");
                 let removed = client.remove(self.permit, &url).await;
                 removed.map_err(|error| match error {
-                    Error::Infrastructure(
-                        full @ infrastructure::Error::Status {
+                    Error::Provider(
+                        full @ provider::Error::Status {
                             status: StatusCode::CONFLICT,
                             ..
                         },

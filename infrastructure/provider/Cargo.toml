@@ -1,5 +1,5 @@
 [package]
-name = "infrastructure"
+name = "provider"
 description = "What locket's providers share: a vendor's REST API, an account's settings and a machine's disk"
 version.workspace = true
 license.workspace = true

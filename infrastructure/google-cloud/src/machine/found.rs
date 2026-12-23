@@ -62,7 +62,7 @@ impl Locket {
 
     /// Returns the description of a resource of the locket's.
     pub(crate) fn owner(&self) -> String {
-        infrastructure::owner(&self.id)
+        provider::owner(&self.id)
     }
 
     /// Returns whether `labels` are those of a resource of the locket's.
@@ -72,7 +72,7 @@ impl Locket {
 
     /// Returns whether `description` is that of a resource of the locket's.
     pub(crate) fn marks(&self, description: Option<&str>) -> bool {
-        description.is_some_and(|description| infrastructure::is_owner(description, &self.id))
+        description.is_some_and(|description| provider::is_owner(description, &self.id))
     }
 }
 

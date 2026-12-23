@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket.workspace = true
-infrastructure.workspace = true
+provider.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 http.workspace = true

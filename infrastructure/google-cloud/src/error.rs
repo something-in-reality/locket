@@ -28,7 +28,7 @@ pub(crate) enum Error {
     /// a resource with a configured name that the locket does not own, or a project's or a
     /// machine's settings do not parse.
     #[error(transparent)]
-    Infrastructure(#[from] infrastructure::Error),
+    Provider(#[from] provider::Error),
     /// A list's URL is not a valid URL.
     #[error("invalid URL `{url}`")]
     Url {
@@ -97,7 +97,7 @@ pub(crate) enum Error {
         host: String,
         /// Why.
         #[source]
-        source: infrastructure::disk::Error,
+        source: provider::disk::Error,
     },
     /// The credential of a machine's host could not be opened.
     #[error(transparent)]
@@ -115,7 +115,7 @@ pub(crate) enum Error {
     #[error(
         "the bucket still has objects: empty it, or configure it again, and run `locket deploy`"
     )]
-    Full(#[source] infrastructure::Error),
+    Full(#[source] provider::Error),
     /// A writer's key is not a JWK.
     #[error("invalid JWK for a writer's key")]
     Jwk(#[source] serde_json::Error),
@@ -128,7 +128,7 @@ impl Transient for Error {
     /// reason, is started again, because its host is off until it does.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Infrastructure(error) => error.is_transient(),
+            Error::Provider(error) => error.is_transient(),
             Error::Image { source, .. } => source.is_transient(),
             Error::Open(error) => error.is_transient(),
             Error::Start { .. }
@@ -162,7 +162,7 @@ mod tests {
 
     use bytes::Bytes;
     use http::{HeaderMap, StatusCode};
-    use infrastructure::http::Answer;
+    use provider::http::Answer;
     use serde_json::json;
 
     use super::*;
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn a_rate_limit_stays_transient_through_the_crate_error() {
         let limited = refused(StatusCode::FORBIDDEN, "rateLimitExceeded");
-        assert_matches!(limited, Error::Infrastructure(_));
+        assert_matches!(limited, Error::Provider(_));
         assert!(limited.is_transient());
         let returned = locket::schema::Error::from(limited);
         assert_matches!(returned, locket::schema::Error::Retry(_));
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn a_permission_denied_stays_rejected_through_the_crate_error() {
         let denied = refused(StatusCode::FORBIDDEN, "forbidden");
-        assert_matches!(denied, Error::Infrastructure(_));
+        assert_matches!(denied, Error::Provider(_));
         let returned = locket::schema::Error::from(denied);
         assert_matches!(returned, locket::schema::Error::Reject(_));
     }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use infrastructure::http::{Answer, Means, Reason};
+use provider::http::{Answer, Means, Reason};
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer};
 
