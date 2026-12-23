@@ -10,6 +10,7 @@ mod before;
 use std::collections::BTreeMap;
 use std::io::{self, Cursor};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use schema::Name;
@@ -31,6 +32,8 @@ pub struct Hypervisor {
     directory: PathBuf,
     /// The text of `config.toml` with which each guest that runs has started, by the guest's name.
     running: Mutex<BTreeMap<String, String>>,
+    /// Whether a person has replaced the app of locket 3.1.0.
+    replaced: AtomicBool,
 }
 
 impl Hypervisor {
@@ -39,6 +42,7 @@ impl Hypervisor {
         Hypervisor {
             directory: root.join(DIRECTORY.trim_start_matches('/')),
             running: Mutex::default(),
+            replaced: AtomicBool::new(false),
         }
     }
 
@@ -66,8 +70,14 @@ impl Hypervisor {
         fs_err::write(directory.join("config.toml"), config)
     }
 
+    /// Replaces the app of locket 3.1.0, as a person does before they deploy the next release. Its guests
+    /// stay as they are, and run.
+    pub fn replace(&self) {
+        self.replaced.store(true, Ordering::Relaxed);
+    }
+
     /// Runs `program`, for a Mac of `hosts`, with the words of `words`, given `input`. `before` says
-    /// whether the Mac has the app of locket 3.1.0.
+    /// whether the Mac runs locket 3.1.0, whose app it has until it is replaced.
     ///
     /// # Errors
     ///
@@ -80,7 +90,9 @@ impl Hypervisor {
         before: bool,
     ) -> io::Result<Output> {
         let ran = match (program, words) {
-            _ if before => self.run_before(hosts, (program, words), input)?,
+            _ if before && !self.replaced.load(Ordering::Relaxed) => {
+                self.run_before(hosts, (program, words), input)?
+            }
             ("hypervisor", ["list", "--json"]) => {
                 fs_err::create_dir_all(&self.directory)?;
                 Output::ok(self.list().to_string())

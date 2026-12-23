@@ -79,6 +79,9 @@ fn a_guest_that_the_release_before_made_stays_as_it_is_and_is_the_lockets() {
         let guests = || life.world.hypervisor().guests();
         let made = guests();
         assert!(made.contains_key(SPARE), "the guest is made: {made:?}");
+        life.tell("a person replaces the Mac's app, which the release before does not understand");
+        life.world.hypervisor().replace();
+        life.pass(LONG).await;
         life.world.edit(next).await;
         let diff = life.world.command.diff(LAPTOP).await;
         assert!(!diff.out.contains("machine spare"), "no change: {diff:?}");
