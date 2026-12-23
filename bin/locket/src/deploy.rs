@@ -313,9 +313,9 @@ struct Following<'a> {
 enum Reached {
     /// The host runs the component as declared.
     Runs(Name, Name),
-    /// The maker has begun with the thing, or with all of them.
+    /// The controller has begun with the thing, or with all of them.
     Begun(thing::Key),
-    /// The maker has made the thing, or all of them.
+    /// The controller has made the thing, or all of them.
     Made(thing::Key),
 }
 
@@ -361,9 +361,9 @@ impl Following<'_> {
         }
     }
 
-    /// Returns whether a maker on `host` is at work on a thing of the deploy, which it began less than
-    /// [`LONG`] ago. What another host makes may wait for the builder, so it is at work once the
-    /// builder is done.
+    /// Returns whether a controller on `host` is at work on a thing of the deploy, which it began
+    /// less than [`LONG`] ago. What another host makes may wait for the builder, so it is at work
+    /// once the builder is done.
     fn makes(&self, host: &Name) -> bool {
         let builder = &self.declaration.builder.host;
         let built = || self.stage(builder, &BUILDER) == Some(&Stage::Settled);
@@ -430,11 +430,11 @@ impl Following<'_> {
         hosts.map(|host| (host.clone(), self.phase(host))).collect()
     }
 
-    /// Returns what the maker `maker` on `host` does for the declaration.
-    fn stage(&self, host: &Name, maker: &Name) -> Option<&Stage> {
+    /// Returns what the controller `controller` on `host` does for the declaration.
+    fn stage(&self, host: &Name, controller: &Name) -> Option<&Stage> {
         let key = thing::Key {
             host: host.clone(),
-            maker: maker.clone(),
+            controller: controller.clone(),
             thing: None,
         };
         let newest = self.story.things.get(&key);
@@ -445,18 +445,19 @@ impl Following<'_> {
     /// Returns how far `host` is.
     fn phase(&self, host: &Name) -> Phase {
         let refused = |host| {
-            let mut makers = self.declaration.makers(host);
-            makers.find_map(|maker| match self.stage(host, maker)? {
-                Stage::Refused(_, why) => Some(format!("{maker}: {why}")),
+            let mut controllers = self.declaration.controllers(host);
+            controllers.find_map(|controller| match self.stage(host, controller)? {
+                Stage::Refused(_, why) => Some(format!("{controller}: {why}")),
                 _ => None,
             })
         };
-        // A host whose kernel does not start under its new system says so through its maker alone.
+        // A host whose kernel does not start under its new system says so through its controller
+        // alone.
         if let Some(why) = refused(host) {
             return Phase::Failed(why);
         }
         let Some(status) = self.story.statuses.get(host) else {
-            // Its machine is a maker's to create, and does not come once that is refused.
+            // Its machine is a controller's to create, and does not come once that is refused.
             return if self
                 .declaration
                 .hosts
@@ -485,11 +486,13 @@ impl Following<'_> {
                 _ => return Phase::Moves(format!("`{name}` is loading")),
             }
         }
-        for maker in self.declaration.makers(host) {
-            match self.stage(host, maker) {
+        for controller in self.declaration.controllers(host) {
+            match self.stage(host, controller) {
                 Some(Stage::Settled) => {}
-                Some(Stage::Failing(_, why)) => return Phase::Moves(format!("{maker}: {why}")),
-                _ => return Phase::Moves(format!("{maker} is at work")),
+                Some(Stage::Failing(_, why)) => {
+                    return Phase::Moves(format!("{controller}: {why}"));
+                }
+                _ => return Phase::Moves(format!("{controller} is at work")),
             }
         }
         Phase::Runs
@@ -530,13 +533,17 @@ mod tests {
         assert!(advances(CLOUD, runs(CLOUD)));
         assert!(advances(GUEST, runs(GUEST)));
         assert!(!advances(GUEST, runs(GUEST)));
-        let makes = |host, maker, name: Option<&str>, stage| {
+        let makes = |host, controller, name: Option<&str>, stage| {
             let thing = name.map(|name| At {
                 place: "store".to_owned(),
                 name: name.to_owned(),
             });
             Says::Makes(Thing {
-                key: Key { host, maker, thing },
+                key: Key {
+                    host,
+                    controller,
+                    thing,
+                },
                 serial: envelope.serial,
                 found: None,
                 outputs: BTreeMap::new(),

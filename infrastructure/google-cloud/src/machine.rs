@@ -14,8 +14,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use controller::{Change, Found, Things, Whose};
 use locket::schema::declaration::{Image, Platform, Ports};
-use maker::{Change, Found, Things, Whose};
 use provider::disk::CONTENTS;
 use serde::Serialize;
 

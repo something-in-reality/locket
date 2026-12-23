@@ -1,5 +1,5 @@
-//! What `nixos` and `nix-darwin` make alike. Each is a [`Maker`](maker::Maker) with one place, the
-//! host it runs on, and these things in it:
+//! What `nixos` and `nix-darwin` make alike. Each is a [`Controller`](controller::Controller) with
+//! one place, the host it runs on, and these things in it:
 //!
 //! - `file <path>`, each file of the host's secrets directory (`files`).
 //! - `app <name>`, the build of each app that runs on the host, which a link keeps in its store.
@@ -21,12 +21,12 @@
 
 use std::collections::BTreeMap;
 
+use controller::{Change, Found, Things};
 use locket::filesystem::directory;
 use locket::schema::Name;
 use locket::schema::declaration::System;
 use locket::schema::nix::{Kept, Refusal, StorePath, Systems};
 use locket::{Command, Declared, Process};
-use maker::{Change, Found, Things};
 use serde::{Deserialize, Serialize};
 use wasip3::filesystem::types::ErrorCode;
 
@@ -93,15 +93,15 @@ pub enum Step<A> {
 }
 
 impl Wanted {
-    /// Returns what `declared` wants of `host`, on which `maker` runs, with what is known of its
-    /// `buckets`.
+    /// Returns what `declared` wants of `host`, on which `controller` runs, with what is known of
+    /// its `buckets`.
     ///
     /// # Errors
     ///
     /// Returns the kernel's error where it does not open the host's secrets now.
     pub async fn of(
         declared: &Declared,
-        maker: &Name,
+        controller: &Name,
         host: &Name,
         buckets: &Buckets,
     ) -> Result<Wanted> {
@@ -125,24 +125,24 @@ impl Wanted {
         Ok(Wanted {
             system: named.map(|system| need(system.clone(), built, own)),
             apps: (!declared.unread()).then(|| apps.collect()),
-            files: files::wanted(declared, maker, host, buckets).await?,
+            files: files::wanted(declared, controller, host, buckets).await?,
         })
     }
 }
 
-/// Returns the files and the apps of the host on which `maker` runs, and each thing of `own`.
+/// Returns the files and the apps of the host on which `controller` runs, and each thing of `own`.
 ///
 /// # Errors
 ///
 /// Returns the errors of reading the files and the links.
 pub async fn find<S>(
-    maker: &Name,
+    controller: &Name,
     wanted: &Wanted,
     own: impl IntoIterator<Item = (&'static str, S)>,
 ) -> Result<Things<State<S>>> {
     let own = own.into_iter();
     let own = own.map(|(name, state)| (name.to_owned(), State::Own(state)));
-    let apps = store::links(maker).await?.into_iter();
+    let apps = store::links(controller).await?.into_iter();
     let apps = apps.filter(|(name, _)| name.starts_with(APP));
     let apps = apps.map(|(name, path)| (name, State::App(Kept { path })));
     let files = files::find(&wanted.files).await?.into_iter();
@@ -183,17 +183,17 @@ pub fn apps<S, A>(wanted: &Wanted, found: &Things<State<S>>) -> Vec<Change<Step<
     lacking.chain(gone).collect()
 }
 
-/// Makes `step` on the host on which `maker` runs, or returns the platform's own step.
+/// Makes `step` on the host on which `controller` runs, or returns the platform's own step.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`fetch`], of the links and of the files.
-pub async fn make<'a, A>(maker: &Name, step: &'a Step<A>) -> Result<Option<&'a A>> {
+pub async fn make<'a, A>(controller: &Name, step: &'a Step<A>) -> Result<Option<&'a A>> {
     match step {
         Step::Own(own) => return Ok(Some(own)),
         Step::Fetch(need) => fetch(need).await?,
-        Step::Keep(name, path) => store::link(maker, name, path).await?,
-        Step::Drop(name) => store::unlink(maker, name).await?,
+        Step::Keep(name, path) => store::link(controller, name, path).await?,
+        Step::Drop(name) => store::unlink(controller, name).await?,
         Step::Write(path, content) => files::place(path, content).await?,
         Step::Remove(path) => files::remove(path).await?,
     }
@@ -364,9 +364,9 @@ mod tests {
 
     /// Returns the needs of `host` under `declared`, without its files.
     fn wanted(declared: &Declared, host: &Name) -> Wanted {
-        let maker = Name::from_static("no-maker");
+        let controller = Name::from_static("no-controller");
         let buckets = Buckets::default();
-        let wanted = Wanted::of(declared, &maker, host, &buckets);
+        let wanted = Wanted::of(declared, &controller, host, &buckets);
         futures::executor::block_on(wanted).expect("no file is opened")
     }
 

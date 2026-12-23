@@ -63,24 +63,37 @@ impl Keys<'_> {
         })
     }
 
-    /// Returns the credential of `host` as the item [`declaration::credential`] of `maker`, the
-    /// component that makes its machine, on the host `on`.
+    /// Returns the credential of `host` as the item [`declaration::credential`] of `controller`,
+    /// the component that makes its machine, on the host `on`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Keyless`] if the running declaration has none for `on`, without the locket's
     /// key.
-    pub(crate) fn credential(&self, host: &Name, maker: &Name, on: &Name) -> Result<Secret, Error> {
+    pub(crate) fn credential(
+        &self,
+        host: &Name,
+        controller: &Name,
+        on: &Name,
+    ) -> Result<Secret, Error> {
         let item = declaration::credential(host);
-        let before = self.before.and_then(|before| before.components.get(maker));
-        let before = before.and_then(|maker| maker.sealed.get(&item)?.0.get(on));
+        let before = self
+            .before
+            .and_then(|before| before.components.get(controller));
+        let before = before.and_then(|controller| controller.sealed.get(&item)?.0.get(on));
         if let Some(before) = before {
             return Ok(before.clone());
         }
-        let root = self.root(|| format!("`{maker}` on {on} is to make the machine of `{host}`"))?;
+        let root =
+            self.root(|| format!("`{controller}` on {on} is to make the machine of `{host}`"))?;
         let credential = self.locket.credential(root, host).to_bytes();
         let on = root.child(&self.locket.name).child(on);
-        Ok(Secret::Sealed(Item::seal(&on, maker, &item, &credential)))
+        Ok(Secret::Sealed(Item::seal(
+            &on,
+            controller,
+            &item,
+            &credential,
+        )))
     }
 
     /// Returns the public key of what the component `component` of the builder `host` signs, named

@@ -1,5 +1,5 @@
-//! The laws of [`run`](crate::run), of a maker of numbers in a world that fails, loses answers and
-//! stops at any point.
+//! The laws of [`run`](crate::run), of a controller of numbers in a world that fails, loses answers
+//! and stops at any point.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ use serde_json::json;
 
 use crate::journal::{Journal, World};
 use crate::run::{Following, LOOK, SILENT, follow};
-use crate::{Change, Found, Maker, Permit, Things, Whose};
+use crate::{Change, Controller, Found, Permit, Things, Whose};
 
 /// A thing of the account: a number, which is reserved before it has a value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -50,9 +50,9 @@ enum Answer {
     Away,
     /// It does what is asked, and the answer is lost.
     Lost,
-    /// The maker stops before it is asked.
+    /// The controller stops before it is asked.
     StopBefore,
-    /// It does what is asked, and the maker stops before the answer.
+    /// It does what is asked, and the controller stops before the answer.
     StopAfter,
 }
 
@@ -66,10 +66,10 @@ struct Toy {
     writes: Cell<usize>,
     /// Each place and name that a declaration has wanted.
     ever: RefCell<Vec<(String, String)>>,
-    /// The event that empties the account once the maker waits.
+    /// The event that empties the account once the controller waits.
     emptied: Cell<Option<Position>>,
-    /// How many of the log's first events another database has, which takes its place once the maker
-    /// waits.
+    /// How many of the log's first events another database has, which takes its place once the
+    /// controller waits.
     restored: Cell<Option<usize>>,
     /// How many of the next requests the database does not answer. The account is emptied at the first wait
     /// meanwhile.
@@ -125,7 +125,7 @@ impl Toy {
         newest
     }
 
-    /// Returns the declaration of `serial`, as a maker follows it.
+    /// Returns the declaration of `serial`, as a controller follows it.
     fn declared(serial: u64) -> Declared {
         let declaration = Declaration {
             serial,
@@ -137,24 +137,25 @@ impl Toy {
         }
     }
 
-    /// Runs the maker for the declaration of `serial` until it waits, or stops.
+    /// Runs the controller for the declaration of `serial` until it waits, or stops.
     fn run(&self, serial: u64) {
         self.run_as(self, serial);
     }
 
-    /// Runs `maker`, whose world this is, as [`Toy::run`] does.
-    fn run_as(&self, maker: &impl Maker, serial: u64) {
+    /// Runs `controller`, whose world this is, as [`Toy::run`] does.
+    fn run_as(&self, controller: &impl Controller, serial: u64) {
         for (place, numbers) in &self.wanted[&serial] {
             let names = numbers.keys().map(|name| (place.clone(), name.clone()));
             self.ever.borrow_mut().extend(names);
         }
         let declared = stream::iter([Ok::<_, Infallible>(Arc::new(Toy::declared(serial)))]);
         let declared = declared.chain(stream::pending());
-        let run = follow(maker, self, declared, LAPTOP);
-        assert!(run.now_or_never().is_none(), "a maker never ends");
+        let run = follow(controller, self, declared, LAPTOP);
+        assert!(run.now_or_never().is_none(), "a controller never ends");
     }
 
-    /// Returns what the maker answers for the declaration of `serial`, which it has not run for.
+    /// Returns what the controller answers for the declaration of `serial`, which it has not run
+    /// for.
     fn look(&self, serial: u64) -> Vec<Thing> {
         let declared = Toy::declared(serial);
         let mut following = Following::new(self, self, LAPTOP);
@@ -173,8 +174,8 @@ impl Toy {
         }
     }
 
-    /// Runs the maker for the declaration of `serial`, again each time it stops, until every answer
-    /// is given.
+    /// Runs the controller for the declaration of `serial`, again each time it stops, until every
+    /// answer is given.
     fn converge(&self, serial: u64) {
         while !self.answers.borrow().is_empty() {
             self.run(serial);
@@ -184,8 +185,11 @@ impl Toy {
 }
 
 impl World for Toy {
-    async fn read(&self, maker: &Key) -> Result<Vec<(Position, Thing)>> {
-        assert_eq!((&maker.host, &maker.maker), (&LAPTOP, &Toy::NAME));
+    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Thing)>> {
+        assert_eq!(
+            (&controller.host, &controller.controller),
+            (&LAPTOP, &Toy::NAME)
+        );
         self.answers()?;
         let read = || {
             let newest = self.newest().into_iter();
@@ -243,14 +247,15 @@ impl World for Toy {
     }
 }
 
-impl Maker for Toy {
+impl Controller for Toy {
     const NAME: Name = Name::from_static("toy");
 
     type Wanted = Numbers;
     type State = Number;
     type Step = Step;
 
-    /// Does not know what an unknown declaration wants, as where another maker is to say something first.
+    /// Does not know what an unknown declaration wants, as where another controller is to say
+    /// something first.
     async fn wanted(&self, declared: &Declared) -> Result<Places<u8>> {
         let wanted = self.wanted.get(&declared.envelope.serial).cloned();
         wanted.ok_or_else(|| Error::Retry("nobody has said it yet".to_owned()))
@@ -338,10 +343,10 @@ impl Maker for Toy {
     }
 }
 
-/// The maker of numbers as one of its own host, which does not wait for the database.
+/// The controller of numbers as one of its own host, which does not wait for the database.
 struct Impatient<'a>(&'a Toy);
 
-impl Maker for Impatient<'_> {
+impl Controller for Impatient<'_> {
     const NAME: Name = Toy::NAME;
     const WAITS: bool = false;
     const OUTSIDE: bool = false;
@@ -481,7 +486,7 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
 
 proptest! {
     #[test]
-    fn a_maker_that_fails_or_stops_anywhere_makes_what_is_wanted_and_nothing_else(
+    fn a_controller_that_fails_or_stops_anywhere_makes_what_is_wanted_and_nothing_else(
         first in wanted(),
         second in wanted(),
         account in account(),
@@ -511,7 +516,7 @@ proptest! {
         let (writes, log) = (toy.writes.get(), toy.log.borrow().clone());
         toy.run(2);
         prop_assert_eq!(toy.writes.get(), writes);
-        // The maker says that it looks, and that nothing is left.
+        // The controller says that it looks, and that nothing is left.
         let more = toy.log.borrow()[log.len()..].to_vec();
         prop_assert!(more.iter().all(|written| written.key.thing.is_none()), "{:?}", more);
     }
@@ -651,7 +656,7 @@ fn a_refused_change_is_made_again_only_for_a_newer_declaration() {
     let own = newest
         .values()
         .find(|thing| thing.key.thing.is_none())
-        .expect("the maker");
+        .expect("the controller");
     let why = "one: the account refuses 9".to_owned();
     assert!(
         matches!(&own.stage, Stage::Refused(_, refused) if *refused == why),
@@ -668,7 +673,7 @@ fn a_change_that_is_refused_after_its_first_step_is_made_once() {
 }
 
 #[test]
-fn a_maker_that_does_not_wait_for_the_database_repairs_what_drifts_while_it_is_away() {
+fn a_controller_that_does_not_wait_for_the_database_repairs_what_drifts_while_it_is_away() {
     let toy = toy(&[("one", 1)]);
     // Two of the first pass, at whose end the account is emptied, and the first of the second.
     toy.silent.set(3);
@@ -738,7 +743,7 @@ fn a_place_that_refuses_once_to_be_read_is_said_to_and_read_again_soon() {
     let log = toy.log.borrow();
     let own = log.iter().filter(|written| written.key.thing.is_none());
     let own: Vec<&Stage> = own
-        .map(|written| &written.thing.as_ref().expect("the maker").stage)
+        .map(|written| &written.thing.as_ref().expect("the controller").stage)
         .collect();
     let why = "here: a command failed";
     assert!(
@@ -808,7 +813,7 @@ fn what_drifts_is_made_again_and_nothing_caused_it() {
 }
 
 #[test]
-fn what_changes_while_a_maker_waits_is_made_at_once_and_caused_by_the_event() {
+fn what_changes_while_a_controller_waits_is_made_at_once_and_caused_by_the_event() {
     let toy = toy(&[("one", 1)]);
     toy.emptied.set(Some(Position::from(77)));
     toy.run(2);
@@ -825,7 +830,7 @@ fn what_changes_while_a_maker_waits_is_made_at_once_and_caused_by_the_event() {
 }
 
 #[test]
-fn a_maker_that_waits_says_all_of_it_again_to_an_empty_database_and_its_own_event_last() {
+fn a_controller_that_waits_says_all_of_it_again_to_an_empty_database_and_its_own_event_last() {
     let toy = toy(&[("one", 1), ("two", 2)]);
     toy.restored.set(Some(0));
     toy.run(2);
@@ -844,7 +849,7 @@ fn a_removal_that_is_not_sent_outlives_what_the_database_still_holds() {
     toy.run(2);
     let own = Key {
         host: LAPTOP,
-        maker: Toy::NAME,
+        controller: Toy::NAME,
         thing: None,
     };
     let mut journal = Journal::new(&toy, own);

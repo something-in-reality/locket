@@ -44,10 +44,11 @@
 //! Two waits of a first deploy, and of each deploy while the database's host is off, are longer than
 //! they must be, and `waits` allows them:
 //!
-//! - A maker that acts without the database gives it ten seconds at each declaration. Once is enough,
-//!   until the database has answered again.
-//! - What waits for a host that is away asks again after a time that doubles: a maker with events to
-//!   send, a reader of a topic. The kernel hears first that the host is back, and could wake them.
+//! - A controller that acts without the database gives it ten seconds at each declaration. Once is
+//!   enough, until the database has answered again.
+//! - What waits for a host that is away asks again after a time that doubles: a controller with
+//!   events to send, a reader of a topic. The kernel hears first that the host is back, and could
+//!   wake them.
 //!
 //! What the builder has to build reaches it from the command alone, so a deploy that ends while the
 //! builder is away needs another. The command could leave the derivations with its own machine, whose

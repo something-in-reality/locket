@@ -42,7 +42,7 @@ async fn answers(life: &Life, limit: Duration) -> Result<(), Broken> {
 }
 
 /// The bounds are the waits as they are, rounded up. Of the first deploy's, twenty seconds are for the
-/// database, whose host the deploy makes, and ten for the makers that act without it.
+/// database, whose host the deploy makes, and ten for the controllers that act without it.
 #[test]
 fn a_deploy_waits_no_longer_than_it_must() {
     live(Files::new(), async |life| {

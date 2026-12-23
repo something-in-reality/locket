@@ -435,8 +435,8 @@ impl World {
         reached
     }
 
-    /// Returns what the hosts and makers told the database, a line for each event of locket's own,
-    /// with the time since the world began at which the database had it.
+    /// Returns what the hosts and controllers told the database, a line for each event of locket's
+    /// own, with the time since the world began at which the database had it.
     pub(crate) async fn events(&self) -> Vec<(Duration, String)> {
         let events =
             self.read(|envelope: Envelope| format!("declaration {} is recorded", envelope.serial));
@@ -471,7 +471,7 @@ impl World {
     /// Returns what `tell` says of each event of `E`'s topic, with its time since the world began.
     async fn read<E: Event>(&self, tell: impl Fn(E) -> String) -> Vec<(Duration, String)> {
         let kernel = self.hosts.kernel(&name(CLOUD)).expect("the database is on");
-        // A component that reads the database, as each maker does.
+        // A component that reads the database, as each controller does.
         let database = kernel.database(&name("nixos"));
         let mut pages = Pages::new(database, E::TOPIC, None, Start::All);
         // The database blocks its thread, which over iroh only a task that may move to another can.

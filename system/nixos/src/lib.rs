@@ -1,12 +1,12 @@
 //! `nixos`: switches a NixOS host to the system that the declaration configures, reverts a switch
 //! after which no other host answers, and places the host's files and apps.
 //!
-//! It is a [`Maker`] with one place, its own host. Beside the things that it shares with `nix-darwin`
-//! ([`system::host`]) it has `boot`, the confirmation of the host's boot, and plans how the host
-//! switches from what the host runs (`switch`).
+//! It is a [`Controller`] with one place, its own host. Beside the things that it shares with
+//! `nix-darwin` ([`system::host`]) it has `boot`, the confirmation of the host's boot, and plans
+//! how the host switches from what the host runs (`switch`).
 //!
-//! Beside the maker, it keeps the host's tokens fresh ([`refreshing`]) and publishes the failures of
-//! the host's units (`failures`).
+//! Beside the controller, it keeps the host's tokens fresh ([`refreshing`]) and publishes the
+//! failures of the host's units (`failures`).
 //!
 //! Its setting `confirm-timeout` is how long a switch waits for another host's answer.
 
@@ -20,15 +20,15 @@ use std::future::pending;
 use std::pin::pin;
 use std::time::Duration;
 
-use bindings::exports::locket::maker::look;
+use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
+use controller::{Change, Controller, Permit, Things};
 use futures::future::{Either, select};
 use locket::schema::database::Position;
 use locket::schema::nix::{NIXOS, STORE, SYSTEM, StorePath, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Declared, Process, setting, sleep};
-use maker::{Change, Maker, Permit, Things};
 use system::buckets::{Buckets, refreshing};
 use system::host::{self, State, Step, Unit, Wanted};
 use system::{Error, Need, Result};
@@ -59,15 +59,15 @@ impl run::Guest for Component {
 
 impl look::Guest for Component {
     async fn look(declaration: Vec<u8>) -> locket::schema::Result<Vec<Vec<u8>>> {
-        maker::look(Nixos::here(&Buckets::default())?, declaration).await
+        controller::look(Nixos::here(&Buckets::default())?, declaration).await
     }
 }
 
-/// Runs the maker, with what runs beside it.
+/// Runs the controller, with what runs beside it.
 async fn running() -> locket::Result<std::convert::Infallible> {
     let buckets = Buckets::default();
     let nixos = Nixos::here(&buckets)?;
-    let making = pin!(maker::run(nixos));
+    let making = pin!(controller::run(nixos));
     let (tokens, failures) = (pin!(refreshing(&buckets)), pin!(failures::publishing()));
     match select(making, select(tokens, failures)).await {
         Either::Left((stopped, _)) => stopped,
@@ -75,7 +75,7 @@ async fn running() -> locket::Result<std::convert::Infallible> {
     }
 }
 
-/// The maker of a NixOS host.
+/// The controller of a NixOS host.
 struct Nixos<'a> {
     /// The host.
     host: Name,
@@ -86,7 +86,7 @@ struct Nixos<'a> {
 }
 
 impl<'a> Nixos<'a> {
-    /// Returns the maker of the host that the component runs on, whose buckets are `buckets`.
+    /// Returns the controller of the host that the component runs on, whose buckets are `buckets`.
     ///
     /// # Errors
     ///
@@ -110,7 +110,7 @@ enum Own {
     Boot(Boot),
 }
 
-impl Maker for Nixos<'_> {
+impl Controller for Nixos<'_> {
     const NAME: Name = NIXOS;
 
     // The database may run on this host, or be what a switch repairs.

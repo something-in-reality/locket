@@ -25,7 +25,12 @@ mod world;
 /// The packages of the root, and the one interface of a package, whose functions are requests that the
 /// crate carries.
 const REQUESTS: [&str; 6] = [
-    "kernel", "database", "key/seal", "maker", "programs", "builder",
+    "kernel",
+    "database",
+    "key/seal",
+    "controller",
+    "programs",
+    "builder",
 ];
 
 /// The function of each native component, and the crate directory that holds its `world.wit`.

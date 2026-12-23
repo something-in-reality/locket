@@ -76,8 +76,8 @@ pub(crate) fn placements(
         .iter()
         .map(|(component, definition)| {
             let runs = &definition.component.runs;
-            let maker = runs.lists(Place::Account) && provides(&accounts, component);
-            let builder = maker || runs.lists(Place::Builder);
+            let controller = runs.lists(Place::Account) && provides(&accounts, component);
+            let builder = controller || runs.lists(Place::Builder);
             let hosts = locket.hosts.iter().filter(|(name, host)| {
                 runs.lists(Place::Class(Class::from(host.platform)))
                     || (builder && locket.builder.as_ref() == Some(name))
@@ -197,11 +197,11 @@ impl Manifest<'_> {
             let SecretFile::Token { vendor } = file else {
                 continue;
             };
-            let Some(maker) = declaration.components.get_mut(vendor) else {
+            let Some(controller) = declaration.components.get_mut(vendor) else {
                 continue;
             };
-            for host in maker.hosts.clone() {
-                give(maker, setting::TOKEN.to_owned(), host, filed(file));
+            for host in controller.hosts.clone() {
+                give(controller, setting::TOKEN.to_owned(), host, filed(file));
             }
         }
         for secret in secrets {
@@ -1150,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vendors_token_opens_for_its_maker_alone() {
+    fn a_vendors_token_opens_for_its_controller_alone() {
         let mut fixture = Fixture::new();
         let file = SecretFile::Token { vendor: CLOUDFLARE };
         let token = fixture

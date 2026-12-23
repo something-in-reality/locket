@@ -1,10 +1,11 @@
 //! `locket diff`: what a deploy of the locket's files would do ([`Plan`]). `locket deploy` prints the
 //! same before it asks.
 //!
-//! The declaration that the files make is compared with the one that this machine runs, and each maker is
-//! asked what it would do with it (`locket:maker/look`). A maker finds and plans on its own host as it does
-//! when it runs, and makes and publishes nothing. What does not run yet, as on a new host, cannot be asked:
-//! what it will make has only the lines of the declaration.
+//! The declaration that the files make is compared with the one that this machine runs, and each
+//! controller is asked what it would do with it (`locket:controller/look`). A controller finds and
+//! plans on its own host as it does when it runs, and makes and publishes nothing. What does not
+//! run yet, as on a new host, cannot be asked: what it will make has only the lines of the
+//! declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -29,7 +30,8 @@ use crate::locketd::Locketd;
 use crate::story::{Events, Story, described, subject};
 use crate::{Exit, Machine, Refusal, deploy, key};
 
-/// How long the makers and the database are waited for. A maker itself waits ten seconds for the database.
+/// How long the controllers and the database are waited for. A controller itself waits ten seconds
+/// for the database.
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Prints what a deploy of the files that `within` finds would do.
@@ -57,7 +59,7 @@ pub(crate) struct Plan {
     /// The declaration that a deploy signs, or what of it only the locket's key makes, which is not on
     /// this machine. `None` where the files make the running one, and that need not be deployed again.
     pub(crate) next: Option<Result<Declaration, String>>,
-    /// Whether a maker refuses a change.
+    /// Whether a controller refuses a change.
     refused: bool,
     /// What a person reads of it.
     lines: Vec<Line>,
@@ -65,7 +67,7 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// Evaluates the files that `within` finds on `machine`, compares what they make with what the
-    /// machine's `locketd` runs, and asks each maker what it would do.
+    /// machine's `locketd` runs, and asks each controller what it would do.
     ///
     /// # Errors
     ///
@@ -83,7 +85,7 @@ impl Plan {
             made => (made, None),
         };
         let (declaration, warnings) = made.map_err(Refusal::Manifest)?;
-        // Both at once, since a maker may need the database to answer.
+        // Both at once, since a controller may need the database to answer.
         let looks = looked(&locketd, &running, &declaration);
         let (looked, story) = futures::join!(looks, told(&locketd, &running.database));
 
@@ -159,27 +161,27 @@ fn stand() -> Seed<Root> {
     Seed::from_words(&words).expect("the words of a key of zeros")
 }
 
-/// Asks each maker that runs, and that `to` keeps on its host, what it would do with `to`. Returns the stage
-/// of each thing, and of each maker that does not know all of it, which is [`Stage::Failing`] where it does
-/// not answer.
+/// Asks each controller that runs, and that `to` keeps on its host, what it would do with `to`.
+/// Returns the stage of each thing, and of each controller that does not know all of it, which is
+/// [`Stage::Failing`] where it does not answer.
 async fn looked(
     locketd: &Locketd,
     running: &Declaration,
     to: &Declaration,
 ) -> BTreeMap<Key, Stage> {
     let body = schema::encode(to);
-    let makers = running.hosts.keys().flat_map(|host| {
-        let kept: BTreeSet<&Name> = to.makers(host).collect();
-        let makers = running.makers(host);
-        let makers = makers.filter(move |maker| kept.contains(maker));
-        makers.map(move |maker| (host, maker))
+    let controllers = running.hosts.keys().flat_map(|host| {
+        let kept: BTreeSet<&Name> = to.controllers(host).collect();
+        let controllers = running.controllers(host);
+        let controllers = controllers.filter(move |controller| kept.contains(controller));
+        controllers.map(move |controller| (host, controller))
     });
-    let looks = makers.map(async |(host, maker)| {
+    let looks = controllers.map(async |(host, controller)| {
         let look = Look {
             declaration: body.clone(),
         };
         let looked = async {
-            let asked = locketd.ask(Some(maker), Some(host), Message::from(look));
+            let asked = locketd.ask(Some(controller), Some(host), Message::from(look));
             let events = asked.await?.value;
             let things = events.iter().map(|event| schema::decode::<Thing>(event));
             Ok::<Vec<_>, Error>(things.collect::<Result<_, _>>()?)
@@ -194,7 +196,7 @@ async fn looked(
         };
         let own = Key {
             host: host.clone(),
-            maker: maker.clone(),
+            controller: controller.clone(),
             thing: None,
         };
         vec![(own, Stage::Failing(Change::default(), why))]
@@ -202,8 +204,8 @@ async fn looked(
     join_all(looks).await.into_iter().flatten().collect()
 }
 
-/// Returns what the database, on the host `database`, holds of the hosts and their makers, or a line that
-/// says why it does not answer.
+/// Returns what the database, on the host `database`, holds of the hosts and their controllers, or
+/// a line that says why it does not answer.
 async fn told(locketd: &Locketd, database: &Name) -> Result<Story, Line> {
     let text = format!(
         "this lacks what was refused before and which hosts lag, as the database on {database} does not \
@@ -224,8 +226,8 @@ async fn told(locketd: &Locketd, database: &Name) -> Result<Story, Line> {
 }
 
 /// Returns why `running` is worth deploying again as it is, if it is: nobody deployed it, something of it
-/// was refused, which is not made again before a later declaration, or a maker that settled it now
-/// `makes` something, so that what the log says of it is no proof that a host runs it.
+/// was refused, which is not made again before a later declaration, or a controller that settled it
+/// now `makes` something, so that what the log says of it is no proof that a host runs it.
 fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> Option<String> {
     if running.undeployed() {
         return Some("nobody has deployed these files yet".to_owned());
@@ -235,15 +237,15 @@ fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> 
     let refused = things.find(|thing| refuses(&thing.stage));
     let refused = refused.map(|thing| format!("`{}` was refused", thing.key));
     let changed = makes.iter().filter(|(_, stage)| stage.change().is_some());
-    let mut makers = changed.map(|(key, _)| Key {
+    let mut controllers = changed.map(|(key, _)| Key {
         thing: None,
         ..key.clone()
     });
-    let drifted = makers.find(|maker| {
-        let own = story.things.get(maker);
+    let drifted = controllers.find(|controller| {
+        let own = story.things.get(controller);
         own.is_some_and(|own| own.serial == serial && own.stage == Stage::Settled)
     });
-    let drifted = drifted.map(|maker| format!("`{maker}` finds otherwise now"));
+    let drifted = drifted.map(|controller| format!("`{controller}` finds otherwise now"));
     let why = refused.or(drifted)?;
     Some(format!("the files are those of deploy {serial}, but {why}"))
 }
@@ -260,12 +262,12 @@ fn behind(signed: &Signed, running: &Declaration, story: &Story) -> Vec<Name> {
     hosts.cloned().collect()
 }
 
-/// Returns whether a maker at `stage` refuses a change.
+/// Returns whether a controller at `stage` refuses a change.
 fn refuses(stage: &Stage) -> bool {
     matches!(stage, Stage::Refused(..))
 }
 
-/// Returns the line that shows what a maker would do about a thing, or cannot say.
+/// Returns the line that shows what a controller would do about a thing, or cannot say.
 fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
     let subject = subject(key);
     match stage {
@@ -301,7 +303,7 @@ mod tests {
         };
         let own = Key {
             host: GUEST,
-            maker: NIXOS,
+            controller: NIXOS,
             thing: None,
         };
         let system = Key {

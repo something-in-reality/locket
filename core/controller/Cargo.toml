@@ -1,5 +1,5 @@
 [package]
-name = "maker"
+name = "controller"
 description = "How a component makes what the declaration says exists"
 version.workspace = true
 license.workspace = true

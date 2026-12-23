@@ -1,4 +1,4 @@
-//! [`Error`]: why a maker did not read or change a vendor's account.
+//! [`Error`]: why a controller did not read or change a vendor's account.
 
 use std::time::Duration;
 
@@ -8,8 +8,8 @@ use wasip3::http::types::ErrorCode;
 
 use crate::http::Reason;
 
-/// Why a maker did not read or change a vendor's account: settings that do not parse, a request to the
-/// vendor's API that failed, or a response that is an error.
+/// Why a controller did not read or change a vendor's account: settings that do not parse, a
+/// request to the vendor's API that failed, or a response that is an error.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Settings that do not parse as the vendor's type.

@@ -16,8 +16,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 system.workspace = true
-maker.workspace = true
-# The failures of units and the tokens are kept beside the maker.
+controller.workspace = true
+# The failures of units and the tokens are kept beside the controller.
 futures.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true

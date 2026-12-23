@@ -8,10 +8,10 @@
 //! - `environment`, the line that names the credential to a service.
 //!
 //! The declaration says which buckets a host has. Where a bucket is, and for which audience its
-//! vendor takes a token, only its maker knows, once the bucket is made: they are the outputs `url`
-//! and `audience` of the bucket's [`Thing`]. A host reads them from the database, which may be away,
-//! so nothing else waits for them: a file that lacks them is made once they are read, and what an
-//! earlier run of the component placed stays until then.
+//! vendor takes a token, only its controller knows, once the bucket is made: they are the outputs
+//! `url` and `audience` of the bucket's [`Thing`]. A host reads them from the database, which may
+//! be away, so nothing else waits for them: a file that lacks them is made once they are read, and
+//! what an earlier run of the component placed stays until then.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -48,7 +48,7 @@ pub struct Buckets(RefCell<BTreeMap<String, Bucket>>);
 struct Bucket {
     /// The key of its thing.
     key: Key,
-    /// What its maker last said of it, or `None` until that is read.
+    /// What its controller last said of it, or `None` until that is read.
     access: Option<Access>,
 }
 
@@ -100,8 +100,8 @@ impl Buckets {
             .collect()
     }
 
-    /// Waits until the maker of a bucket says something else of it than is known, and returns the
-    /// position of the event. The next `wanted` has it.
+    /// Waits until the controller of a bucket says something else of it than is known, and returns
+    /// the position of the event. The next `wanted` has it.
     pub async fn changed(&self) -> Position {
         loop {
             let keys = self.keys();
@@ -158,12 +158,12 @@ impl Buckets {
     }
 }
 
-/// Returns the key of the thing that is `bucket`, or `None` if its maker runs on no host.
+/// Returns the key of the thing that is `bucket`, or `None` if its controller runs on no host.
 fn key(declaration: &Declaration, bucket: &declaration::Bucket) -> Option<Key> {
-    let maker = declaration.components.get(&bucket.provider)?;
+    let controller = declaration.components.get(&bucket.provider)?;
     Some(Key {
-        host: maker.hosts.first()?.clone(),
-        maker: bucket.provider.clone(),
+        host: controller.hosts.first()?.clone(),
+        controller: bucket.provider.clone(),
         thing: Some(At {
             place: bucket.place.clone(),
             name: format!("bucket {}", bucket.name),
@@ -176,7 +176,7 @@ fn files_of(name: &str, access: Option<&Access>) -> [(String, Content); 4] {
     let paths = ["url", "token", "credential.json", "environment"];
     let paths = paths.map(|file| format!("buckets/{name}/{file}"));
     let Some(Access { url, audience }) = access else {
-        let why = format!("the maker of the bucket `{name}` has not said how to reach it");
+        let why = format!("the controller of the bucket `{name}` has not said how to reach it");
         return paths.map(|path| (path, Content::Awaited(why.clone())));
     };
     let [address, token, credential, environment] = paths;

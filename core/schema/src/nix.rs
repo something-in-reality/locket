@@ -1,6 +1,6 @@
 //! The nix values: a store path, the derivation that builds it, the [`PublicKey`] that verifies what
-//! the builder built, and what the makers of builds and systems say of what they found ([`Kept`],
-//! [`Systems`]).
+//! the builder built, and what the controllers of builds and systems say of what they found
+//! ([`Kept`], [`Systems`]).
 //!
 //! The declaration names each system and app as a store path and its derivation
 //! ([`Built`](crate::declaration::Built)). The [`BUILDER`] keeps the build of each app and of the
@@ -188,8 +188,8 @@ pub const NIXOS: Name = Name::from_static("nixos");
 /// The component that switches a Mac, and places the files of its secrets directory.
 pub const NIX_DARWIN: Name = Name::from_static("nix-darwin");
 
-/// What a maker found of a build, or a derivation, that it keeps in its host's store, as the event of
-/// the thing says it. The builder has signed a build that it keeps, for each host to copy.
+/// What a controller found of a build, or a derivation, that it keeps in its host's store, as the
+/// event of the thing says it. The builder has signed a build that it keeps, for each host to copy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     /// The store path.

@@ -6,10 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use controller::{Found, Things};
 use locket::schema::dns::Kind;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result};
-use maker::{Found, Things};
 use provider::is_owner;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -94,7 +94,7 @@ pub(crate) fn found(records: Vec<Stored>, locket: &Id<Locket>) -> Things<State> 
             ids.push(record.id);
         }
         if !ours {
-            set.whose = maker::Whose::Theirs;
+            set.whose = controller::Whose::Theirs;
         }
     }
     sets
@@ -157,8 +157,8 @@ fn unquoted(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use controller::Whose;
     use locket::schema::test;
-    use maker::Whose;
 
     use super::*;
 

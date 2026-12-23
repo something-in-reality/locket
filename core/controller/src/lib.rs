@@ -1,18 +1,20 @@
 //! How a component makes what the declaration says exists: a build, a host's system, a machine, a
 //! DNS record, a repository.
 //!
-//! A [`Maker`] says what is wanted, finds what there is, and plans: [`Maker::plan`] is a pure
-//! function that returns a [`Change`] for each *thing* that differs, with the steps that make it.
-//! [`run`] does the rest, the same for every maker, as the whole of a component's `wasi:cli/run`. It
-//! follows the declaration, finds, plans and makes until nothing is left to make, then looks again
-//! every [`LOOK`] for what drifted, and at once where what it read has [changed](Maker::changed).
+//! A [`Controller`] says what is wanted, finds what there is, and plans: [`Controller::plan`] is a
+//! pure function that returns a [`Change`] for each *thing* that differs, with the steps that make
+//! it. [`run`] does the rest, the same for every controller, as the whole of a component's
+//! `wasi:cli/run`. It follows the declaration, finds, plans and makes until nothing is left to
+//! make, then looks again every [`LOOK`] for what drifted, and at once where what it read has
+//! [changed](Controller::changed).
 //!
-//! Nobody tells a maker what to make. The one call that it answers is `locket:maker/look`, which
-//! returns what it would do with a declaration that nobody has deployed ([`look`]): `locket diff`.
+//! Nobody tells a controller what to make. The one call that it answers is
+//! `locket:controller/look`, which returns what it would do with a declaration that nobody has
+//! deployed ([`look`]): `locket diff`.
 //!
-//! Only [`run`] writes, through a maker's [`Maker::make`], and only the steps of a plan: `make` takes
-//! a [`Permit`], which nothing else can create. A client whose writes take one therefore cannot
-//! write as it finds or plans.
+//! Only [`run`] writes, through a controller's [`Controller::make`], and only the steps of a plan:
+//! `make` takes a [`Permit`], which nothing else can create. A client whose writes take one
+//! therefore cannot write as it finds or plans.
 //!
 //! # What holds
 //!
@@ -41,12 +43,12 @@
 //!
 //! use locket::Declared;
 //! use locket::schema::{Name, Result};
-//! use maker::{Change, Found, Maker, Permit, Things};
+//! use controller::{Change, Found, Controller, Permit, Things};
 //!
 //! /// Makes each directory of the host that the declaration names.
 //! struct Directories;
 //!
-//! impl Maker for Directories {
+//! impl Controller for Directories {
 //!     const NAME: Name = Name::from_static("directories");
 //!
 //!     type Wanted = Vec<String>;
@@ -98,19 +100,19 @@ pub use run::{LOOK, look, run};
 
 /// What makes one kind of thing, or a few that are read together.
 ///
-/// A maker works in *places*, such as each zone of a vendor, or the host it runs on. In each place
-/// it finds things by name, such as `record www.example.org A`.
+/// A controller works in *places*, such as each zone of a vendor, or the host it runs on. In each
+/// place it finds things by name, such as `record www.example.org A`.
 #[expect(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
 )]
-pub trait Maker {
+pub trait Controller {
     /// The component's name.
     const NAME: Name;
 
     /// Whether nothing is made until the database has said what was refused before, and stores each
-    /// change before it is made. A maker that makes the database's own host cannot wait for it, and
-    /// publishes what it did once the database answers.
+    /// change before it is made. A controller that makes the database's own host cannot wait for
+    /// it, and publishes what it did once the database answers.
     const WAITS: bool = true;
 
     /// Whether what it makes lies outside its own host, as an account of a vendor's or a guest does.
@@ -143,8 +145,8 @@ pub trait Maker {
     ///
     /// # Errors
     ///
-    /// `retry` where the place does not answer now, and `reject` where it refuses, which the maker's event
-    /// says at once. It is read again soon after either.
+    /// `retry` where the place does not answer now, and `reject` where it refuses, which the
+    /// controller's event says at once. It is read again soon after either.
     async fn find(&self, place: &str, wanted: &Self::Wanted) -> Result<Things<Self::State>>;
 
     /// Returns the changes that turn `found` into `wanted`, in the order to make them: none where
@@ -152,10 +154,10 @@ pub trait Maker {
     /// else's, and refuses any other change of it.
     fn plan(wanted: &Self::Wanted, found: &Things<Self::State>) -> Vec<Change<Self::Step>>;
 
-    /// Waits until an event that [`wanted`](Maker::wanted) or [`find`](Maker::find) read is no
-    /// longer the newest, such as a host's address or a build, and returns the newer one's place. It
-    /// ends a wait for the next look, and is the cause of what is then made. It may be dropped and
-    /// called again at any time. The default never ends.
+    /// Waits until an event that [`wanted`](Controller::wanted) or [`find`](Controller::find) read
+    /// is no longer the newest, such as a host's address or a build, and returns the newer one's
+    /// place. It ends a wait for the next look, and is the cause of what is then made. It may be
+    /// dropped and called again at any time. The default never ends.
     async fn changed(&self) -> Position {
         std::future::pending().await
     }
@@ -254,8 +256,8 @@ impl<S> Change<S> {
         }
     }
 
-    /// Returns the change with each of its steps as `step` makes it another's, as where a maker's plan is
-    /// put together from the plans of several kinds of things.
+    /// Returns the change with each of its steps as `step` makes it another's, as where a
+    /// controller's plan is put together from the plans of several kinds of things.
     pub fn map<T>(self, step: impl FnMut(S) -> T) -> Change<T> {
         Change {
             thing: self.thing,
@@ -297,7 +299,7 @@ const THEIRS: &str = "it exists, and is not this locket's";
 /// deletion of it is left out, and any other change of it is refused. An unmarked thing is the locket's
 /// if `known` says that its name was before, or if it is wanted, and `found` says so afterwards; the
 /// plan leaves any other alone.
-fn plan<M: Maker>(
+fn plan<M: Controller>(
     wanted: &M::Wanted,
     found: &mut Things<M::State>,
     known: impl Fn(&str) -> bool,

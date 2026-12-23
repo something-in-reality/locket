@@ -262,18 +262,19 @@ async fn diffs(life: &Life) -> Result<Ran, String> {
     Ok(diff)
 }
 
-/// Returns what a diff that printed `out` shows that the makers do.
+/// Returns what a diff that printed `out` shows that the controllers do.
 pub(crate) fn shown(out: &str) -> BTreeSet<String> {
     let lines = out.lines().filter_map(|line| line.split_once(' '));
     let changes = lines.filter(|(mark, _)| ["+", "~", "-"].contains(mark));
-    // How the declaration differs is not what a maker does.
+    // How the declaration differs is not what a controller does.
     let own = ["host ", "component ", "account ", "builder: ", "edge: "];
     let made = changes.filter(|(_, said)| !own.iter().any(|own| said.starts_with(own)));
     made.map(|(_, said)| said.to_owned()).collect()
 }
 
-/// Returns what the log says that the makers made since the newest deploy, of which a diff had `shown` some.
-/// The log says once that a change begins, so one of those that began before is made if it is over since.
+/// Returns what the log says that the controllers made since the newest deploy, of which a diff had
+/// `shown` some. The log says once that a change begins, so one of those that began before is made
+/// if it is over since.
 pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<String> {
     const BEGINS: [&str; 5] = [
         "Building ",
@@ -304,14 +305,14 @@ pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<Stri
     made
 }
 
-/// The makers make what a diff shows, and nothing else but what follows from it:
+/// The controllers make what a diff shows, and nothing else but what follows from it:
 ///
 /// - What a new host makes of itself, which nobody is there to say.
 /// - What a host makes once it has booted the new kernel of the system that is shown: it keeps the boot,
 ///   and writes its files again.
 /// - A file whose secret is sealed again, which shows as a change of the declaration.
 async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
-    // The makers end what they were at.
+    // The controllers end what they were at.
     life.pass(LONG).await;
     let follows = || life.world.seen(LAPTOP).and_then(|seen| seen.follows);
     let before = follows();

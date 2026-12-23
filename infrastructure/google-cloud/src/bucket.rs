@@ -16,9 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aws_lc_rs::digest;
 use bytes::Bytes;
+use controller::{Change, Found, Things};
 use http::{Method, StatusCode};
 use locket::schema::declaration;
-use maker::{Change, Found, Things};
 use provider::http::json;
 use serde::Serialize;
 use serde::de::IgnoredAny;

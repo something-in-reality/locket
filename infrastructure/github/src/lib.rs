@@ -1,13 +1,13 @@
 //! `github`: makes what the file of each GitHub owner configures: an organization's settings and
 //! members, and the owner's repositories.
 //!
-//! It is a [`Maker`] whose place is an owner, `accounts.github.<login>`, a user or an organization.
-//! Nobody calls it. An owner's things are:
+//! It is a [`Controller`] whose place is an owner, `accounts.github.<login>`, a user or an
+//! organization. Nobody calls it. An owner's things are:
 //!
 //! | Thing | What it is | Whose |
 //! |---|---|---|
 //! | `organization` | The organization's settings that the file configures | The owner's: never created or deleted |
-//! | `member <login>` | A membership, or an invitation to one | [Unmarked](maker::Whose::Unmarked) |
+//! | `member <login>` | A membership, or an invitation to one | [Unmarked](controller::Whose::Unmarked) |
 //! | `repository <name>` | A repository | Unmarked |
 //!
 //! GitHub has no place for a mark, so a member or a repository is the locket's once the file has
@@ -20,12 +20,12 @@ mod client;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use bindings::exports::locket::maker::look;
+use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
+use controller::{Change, Controller, Found, Permit, Things, changed, like};
 use http::Method;
 use locket::Declared;
 use locket::schema::{Error, Name, Report, Result};
-use maker::{Change, Found, Maker, Permit, Things, changed, like};
 use provider::http::Write;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -48,12 +48,12 @@ const FIELDS: [&str; 6] = [
     ARCHIVED,
 ];
 
-/// The component, whose `wasi:cli/run` is the loop of the maker.
+/// The component, whose `wasi:cli/run` is the loop of the controller.
 struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = maker::run(Github::default()).await;
+        let Err(error) = controller::run(Github::default()).await;
         eprintln!("{}", Report::new(&error));
         Err(())
     }
@@ -61,11 +61,11 @@ impl run::Guest for Component {
 
 impl look::Guest for Component {
     async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
-        maker::look(Github::default(), declaration).await
+        controller::look(Github::default(), declaration).await
     }
 }
 
-/// The maker of the owners.
+/// The controller of the owners.
 #[derive(Debug, Default)]
 struct Github {
     /// The owners that are organizations, as they were last found.
@@ -136,7 +136,7 @@ struct Account {
     kind: String,
 }
 
-impl Maker for Github {
+impl Controller for Github {
     const NAME: Name = Name::from_static("github");
 
     type Wanted = Owner;

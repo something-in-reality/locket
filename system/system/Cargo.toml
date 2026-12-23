@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 locket.workspace = true
-maker.workspace = true
+controller.workspace = true
 futures.workspace = true
 # The streams of a program `locket:programs/unsafe` runs, and the task that collects its standard output.
 wit-bindgen.workspace = true

@@ -19,5 +19,5 @@ world nixos {
     import locket:builder/store@3.0.0;
 
     export wasi:cli/run@0.3.2;
-    export locket:maker/look@3.0.0;
+    export locket:controller/look@3.0.0;
 }

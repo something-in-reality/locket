@@ -1,9 +1,9 @@
 //! `hypervisor`: makes the guests of a Mac of the locket.
 //!
 //! It runs on each Mac, and makes each machine whose `machine.hypervisor.host` is its own, as a
-//! [`Maker`] whose one place is that Mac. The Mac's module installs the program `hypervisor`, which
-//! keeps each guest as a directory and a launchd agent of the Mac's user, and which this component
-//! runs: it lists the guests, defines one, and deletes one (`guest`).
+//! [`Controller`] whose one place is that Mac. The Mac's module installs the program `hypervisor`,
+//! which keeps each guest as a directory and a launchd agent of the Mac's user, and which this
+//! component runs: it lists the guests, defines one, and deletes one (`guest`).
 //!
 //! A new guest's disk is its platform's image with its host's credential written on it
 //! ([`provider::disk`]), sent to the program as it arrives, as a frame that no cut makes a
@@ -12,17 +12,17 @@
 
 use std::collections::BTreeMap;
 
+use controller::{Change, Controller, Permit, Things};
 use futures::future::join3;
 use locket::schema::declaration::{Image, credential};
 use locket::schema::identity::{self, Id};
 use locket::schema::setting::{HOST, LOCKET_ID};
 use locket::schema::{Error, Name, Report, Result};
 use locket::{Command, Declared, Process, key, setting};
-use maker::{Change, Maker, Permit, Things};
 use provider::disk;
 use wasip3::wit_stream;
 
-use crate::bindings::exports::locket::maker::look;
+use crate::bindings::exports::locket::controller::look;
 use crate::bindings::exports::wasi::cli::run;
 use crate::frame::Frame;
 use crate::guest::{Guest, Step, Wanted};
@@ -36,12 +36,12 @@ const HYPERVISOR: &str = "hypervisor";
 /// The directory in which an older locket kept each guest's disk, by the guest's name.
 const LEFT: &str = "/Library/Application Support/locket/guests";
 
-/// The component, and the maker of the guests of its Mac.
+/// The component, and the controller of the guests of its Mac.
 struct Hypervisor;
 
 impl run::Guest for Hypervisor {
     async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = maker::run(Hypervisor).await;
+        let Err(error) = controller::run(Hypervisor).await;
         eprintln!("hypervisor stopped: {}", Report::new(&error));
         Err(())
     }
@@ -49,11 +49,11 @@ impl run::Guest for Hypervisor {
 
 impl look::Guest for Hypervisor {
     async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
-        maker::look(Hypervisor, declaration).await
+        controller::look(Hypervisor, declaration).await
     }
 }
 
-impl Maker for Hypervisor {
+impl Controller for Hypervisor {
     const NAME: Name = Name::from_static(HYPERVISOR);
 
     /// A guest may be the database's host.

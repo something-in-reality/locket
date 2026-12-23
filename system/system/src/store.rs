@@ -8,8 +8,8 @@
 //! two say: `locket:builder/store` to the builder, and `locket:builder/derivations` from a machine
 //! that deploys.
 //!
-//! A maker keeps the paths it needs as links in its own directory of [`ROOTS`] ([`link`], [`links`],
-//! [`unlink`]), each named as the thing whose path it leads to, such as `app site`.
+//! A controller keeps the paths it needs as links in its own directory of [`ROOTS`] ([`link`],
+//! [`links`], [`unlink`]), each named as the thing whose path it leads to, such as `app site`.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +34,7 @@ const BATCH: usize = 1024;
 /// The directory of nix's GC roots, which a component that is `root` changes.
 const GCROOTS: &str = "/nix/var/nix/gcroots";
 
-/// The directory of locket's roots, with a directory for each maker.
+/// The directory of locket's roots, with a directory for each controller.
 pub const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
 /// The program that prints where a link leads.
@@ -157,66 +157,72 @@ pub async fn sign(path: &StorePath, secret: &str) -> Result<()> {
     signed
 }
 
-/// Makes the link `name` of `maker` lead to `path`, wherever it led before, so that nix's garbage
-/// collector keeps the path and its closure. A derivation is kept as it is, and not built.
+/// Makes the link `name` of `controller` lead to `path`, wherever it led before, so that nix's
+/// garbage collector keeps the path and its closure. A derivation is kept as it is, and not built.
 ///
 /// # Errors
 ///
 /// Returns the error of `nix build --out-link`, which creates the directories.
-pub async fn link(maker: &Name, name: &str, path: &StorePath) -> Result<()> {
-    let link = format!("{ROOTS}/{maker}/{name}");
+pub async fn link(controller: &Name, name: &str, path: &StorePath) -> Result<()> {
+    let link = format!("{ROOTS}/{controller}/{name}");
     output(nix(["build", "--out-link", &link, path.as_str()])).await?;
     Ok(())
 }
 
-/// Returns the path that each link of `maker` leads to, by the link's name.
+/// Returns the path that each link of `controller` leads to, by the link's name.
 ///
 /// # Errors
 ///
 /// Returns the error of reading the directory or a link, and [`Error::Invalid`] for a link that
 /// leads elsewhere than to a store path.
-pub async fn links(maker: &Name) -> Result<BTreeMap<String, StorePath>> {
-    let Some(directory) = opened(maker).await? else {
+pub async fn links(controller: &Name) -> Result<BTreeMap<String, StorePath>> {
+    let Some(directory) = opened(controller).await? else {
         return Ok(BTreeMap::new());
     };
     let (listed, end) = directory.read_directory();
     let listed = listed.collect().await;
     let ended = end.await;
-    ended.map_err(|code| failed("read", format!("{ROOTS}/{maker}"), code))?;
+    ended.map_err(|code| failed("read", format!("{ROOTS}/{controller}"), code))?;
     // nix writes a link beside its place, and moves it there.
     let listed = listed.into_iter().map(|entry| entry.name);
     let names: Vec<String> = listed.filter(|name| !name.contains(".tmp-")).collect();
     if names.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let links = names.iter().map(|name| format!("{ROOTS}/{maker}/{name}"));
+    let links = names
+        .iter()
+        .map(|name| format!("{ROOTS}/{controller}/{name}"));
     let printed = Process::output(Command::new(READLINK, links)).await?;
     Ok(names.into_iter().zip(paths(&printed)?).collect())
 }
 
-/// Removes the link `name` of `maker`, if there is one, so that nix's garbage collector may delete
-/// the path it kept.
+/// Removes the link `name` of `controller`, if there is one, so that nix's garbage collector may
+/// delete the path it kept.
 ///
 /// # Errors
 ///
 /// Returns the error of removing the link.
-pub async fn unlink(maker: &Name, name: &str) -> Result<()> {
-    let Some(directory) = opened(maker).await? else {
+pub async fn unlink(controller: &Name, name: &str) -> Result<()> {
+    let Some(directory) = opened(controller).await? else {
         return Ok(());
     };
     match directory.unlink_file_at(name.to_owned()).await {
         Ok(()) | Err(ErrorCode::NoEntry) => Ok(()),
-        Err(code) => Err(failed("remove", format!("{ROOTS}/{maker}/{name}"), code)),
+        Err(code) => Err(failed(
+            "remove",
+            format!("{ROOTS}/{controller}/{name}"),
+            code,
+        )),
     }
 }
 
-/// Opens the directory of the links of `maker`, or returns `None` if it does not exist.
-async fn opened(maker: &Name) -> Result<Option<Descriptor>> {
+/// Opens the directory of the links of `controller`, or returns `None` if it does not exist.
+async fn opened(controller: &Name) -> Result<Option<Descriptor>> {
     let opened = directory(GCROOTS)
         .await?
         .open_at(
             PathFlags::empty(),
-            format!("locket/{maker}"),
+            format!("locket/{controller}"),
             OpenFlags::DIRECTORY,
             DescriptorFlags::READ | DescriptorFlags::MUTATE_DIRECTORY,
         )
@@ -224,7 +230,7 @@ async fn opened(maker: &Name) -> Result<Option<Descriptor>> {
     match opened {
         Ok(links) => Ok(Some(links)),
         Err(ErrorCode::NoEntry) => Ok(None),
-        Err(code) => Err(failed("open", format!("{ROOTS}/{maker}"), code)),
+        Err(code) => Err(failed("open", format!("{ROOTS}/{controller}"), code)),
     }
 }
 

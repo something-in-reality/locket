@@ -2,12 +2,12 @@
 //!
 //! A machine is an image, a credential, and joining, whoever makes it. [`Disk`] is the first two, for
 //! every vendor: it fetches the image that the declaration names, checks it against the declared
-//! digest, decompresses it, and writes the credential on its ESP, all as the bytes pass, so a maker
-//! sends its vendor a disk of any size and stores little of it.
+//! digest, decompresses it, and writes the credential on its ESP, all as the bytes pass, so a
+//! controller sends its vendor a disk of any size and stores little of it.
 //!
 //! The digest is that of the whole file, so [`Disk::next`] returns `None` only once every byte is read
-//! and is as declared. A maker completes the machine's disk only then: an image that was changed, or cut
-//! short, becomes no machine.
+//! and is as declared. A controller completes the machine's disk only then: an image that was
+//! changed, or cut short, becomes no machine.
 
 mod image;
 mod stamp;

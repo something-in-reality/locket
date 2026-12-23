@@ -823,13 +823,17 @@ impl Declaration {
         self.serial == 1
     }
 
-    /// Returns each maker that `host` runs: each component of locket's that exports
-    /// `locket:maker/look`, as every maker does.
-    pub fn makers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
+    /// Returns each controller that `host` runs: each component of locket's that exports
+    /// `locket:controller/look`, as every controller does.
+    pub fn controllers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
         let placed = (self.components.iter())
             .filter(move |(_, component)| component.runs_on(host) && component.built().is_none());
-        let looks =
-            |component: &Component| component.instance.world.exports(&interface::maker::LOOK);
+        let looks = |component: &Component| {
+            component
+                .instance
+                .world
+                .exports(&interface::controller::LOOK)
+        };
         placed
             .filter(move |(_, component)| looks(component))
             .map(|(name, _)| name)
@@ -1543,13 +1547,13 @@ mod tests {
     #[test]
     fn a_topic_keyed_by_host_takes_the_keys_of_the_writers_host_alone() {
         let declaration = crate::test::declaration();
-        let maker = |host: &Name| Key {
+        let controller = |host: &Name| Key {
             host: host.clone(),
-            maker: nix::BUILDER,
+            controller: nix::BUILDER,
             thing: None,
         };
         let made = |host: &Name| Thing {
-            key: maker(host),
+            key: controller(host),
             serial: declaration.serial,
             found: None,
             outputs: BTreeMap::new(),
@@ -1565,7 +1569,7 @@ mod tests {
                     ),
                     (Status::TOPIC, Put::delete::<Status>(&key)),
                     (Thing::TOPIC, Put::set(&made(&key))),
-                    (Thing::TOPIC, Put::delete::<Thing>(&maker(&key))),
+                    (Thing::TOPIC, Put::delete::<Thing>(&controller(&key))),
                 ];
                 for (topic, put) in &puts {
                     let taken = takes(&kernel(&host), topic, put);

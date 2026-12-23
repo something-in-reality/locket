@@ -1,10 +1,10 @@
-//! Code shared by the makers of what vendors have: the vendor's API ([`http`]), its token ([`token`]), the
-//! settings of an account or a machine ([`settings`]), the mark of what the locket made ([`owner`]), and a
-//! new machine's disk ([`disk`]).
+//! Code shared by the controllers of what vendors have: the vendor's API ([`http`]), its token
+//! ([`token`]), the settings of an account or a machine ([`settings`]), the mark of what the locket
+//! made ([`owner`]), and a new machine's disk ([`disk`]).
 //!
-//! A maker marks each thing that it creates at a vendor with a label or a description that contains
-//! [`owner`], `locket <id>` with the locket's id in z-base-32. [`is_owner`] tells this locket's mark, alone
-//! or followed by more text, from another's.
+//! A controller marks each thing that it creates at a vendor with a label or a description that
+//! contains [`owner`], `locket <id>` with the locket's id in z-base-32. [`is_owner`] tells this
+//! locket's mark, alone or followed by more text, from another's.
 
 use locket::key;
 use locket::schema::identity::{Id, Locket};

@@ -1,7 +1,8 @@
-//! Code shared by the makers of builds and systems, `builder`, `nixos` and `nix-darwin`.
+//! Code shared by the controllers of builds and systems, `builder`, `nixos` and `nix-darwin`.
 //!
 //! - [`store`]: access to the host's store through nix: the paths it lacks, copying them from
-//!   another store, signing them, and the links that act as GC roots for the paths a maker keeps.
+//!   another store, signing them, and the links that act as GC roots for the paths a controller
+//!   keeps.
 //! - [`fetch`](fetch()): putting a build in a host's store, from the builder's or by building it.
 //! - [`files`]: the files of the host's secrets directory, and [`buckets`]: those of its buckets.
 //! - [`host`]: what `nixos` and `nix-darwin` make alike: the host's files and apps, and the links

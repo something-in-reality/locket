@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _, Sleeper};
 use bytes::Bytes;
+use controller::Permit;
 use futures::{Stream, TryStreamExt as _};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyDataStream, BodyExt as _, Full};
-use maker::Permit;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -462,9 +462,10 @@ impl Client {
         answer.success(self.reason)
     }
 
-    /// Writes `body` to `url` with `method`, as the loop of a maker permits. Returns the response,
-    /// whose status is a success unless there was nothing left to do: the object to delete does not
-    /// exist (404), or the vendor says that the request was done before ([`Means::Done`]).
+    /// Writes `body` to `url` with `method`, as the loop of a controller permits. Returns the
+    /// response, whose status is a success unless there was nothing left to do: the object to
+    /// delete does not exist (404), or the vendor says that the request was done before
+    /// ([`Means::Done`]).
     ///
     /// # Errors
     ///

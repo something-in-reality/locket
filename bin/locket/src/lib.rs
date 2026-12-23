@@ -1,9 +1,9 @@
 //! The `locket` command: a caller of the `locketd` on its own machine.
 //!
 //! [`run`] runs what a person types, [`Arguments`], on a [`Machine`], and returns how it ended. The
-//! command evaluates the locket's files with nix into a declaration, asks the hosts' makers what they
-//! would do with it and prints that, asks, and hands the declaration to this machine's `locketd`. The
-//! rest is the hosts' work, which it shows from their events.
+//! command evaluates the locket's files with nix into a declaration, asks the hosts' controllers
+//! what they would do with it and prints that, asks, and hands the declaration to this machine's
+//! `locketd`. The rest is the hosts' work, which it shows from their events.
 //!
 //! Everything outside the process belongs to the machine: its programs, its directories, the locket's
 //! key where it has it, its `locketd`, and the [`Terminal`]. [`Machine::this`] is the one that this

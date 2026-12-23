@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 
 use bytesize::ByteSize;
+use controller::{Change, Found, Things, Whose};
 use locket::schema::declaration::Image;
 use locket::schema::{Error, Name, Result};
-use maker::{Change, Found, Things, Whose};
 use provider::disk::CONTENTS;
 use serde::{Deserialize, Serialize};
 

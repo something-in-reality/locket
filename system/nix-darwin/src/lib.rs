@@ -2,9 +2,9 @@
 //! switch` does, with no rollback, and places the Mac's files, a guest's credential among them, and
 //! its apps.
 //!
-//! It is a [`Maker`] with one place, its own host, and the things that it shares with `nixos`
+//! It is a [`Controller`] with one place, its own host, and the things that it shares with `nixos`
 //! ([`system::host`]). It plans how the Mac switches from what the Mac runs (`switch`). Beside the
-//! maker, it keeps the Mac's tokens fresh ([`refreshing`]).
+//! controller, it keeps the Mac's tokens fresh ([`refreshing`]).
 
 mod switch;
 
@@ -13,15 +13,15 @@ use std::convert::Infallible;
 use std::pin::pin;
 use std::time::Duration;
 
-use bindings::exports::locket::maker::look;
+use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
+use controller::{Change, Controller, Permit, Things};
 use futures::future::{Either, select};
 use locket::schema::database::Position;
 use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Command, Declared, Process, setting, sleep};
-use maker::{Change, Maker, Permit, Things};
 use system::buckets::{Buckets, refreshing};
 use system::host::{self, State, Step, Unit, Wanted};
 use system::{Error, Need, Result};
@@ -51,21 +51,21 @@ impl run::Guest for Component {
 
 impl look::Guest for Component {
     async fn look(declaration: Vec<u8>) -> locket::schema::Result<Vec<Vec<u8>>> {
-        maker::look(Darwin::here(&Buckets::default())?, declaration).await
+        controller::look(Darwin::here(&Buckets::default())?, declaration).await
     }
 }
 
-/// Runs the maker, with what runs beside it.
+/// Runs the controller, with what runs beside it.
 async fn running() -> locket::Result<Infallible> {
     let buckets = Buckets::default();
-    let making = pin!(maker::run(Darwin::here(&buckets)?));
+    let making = pin!(controller::run(Darwin::here(&buckets)?));
     match select(making, pin!(refreshing(&buckets))).await {
         Either::Left((stopped, _)) => stopped,
         Either::Right((never, _)) => match never {},
     }
 }
 
-/// The maker of a Mac.
+/// The controller of a Mac.
 struct Darwin<'a> {
     /// The Mac.
     host: Name,
@@ -74,7 +74,7 @@ struct Darwin<'a> {
 }
 
 impl<'a> Darwin<'a> {
-    /// Returns the maker of the Mac that the component runs on, whose buckets are `buckets`.
+    /// Returns the controller of the Mac that the component runs on, whose buckets are `buckets`.
     ///
     /// # Errors
     ///
@@ -85,7 +85,7 @@ impl<'a> Darwin<'a> {
     }
 }
 
-impl Maker for Darwin<'_> {
+impl Controller for Darwin<'_> {
     const NAME: Name = NIX_DARWIN;
 
     // The database may run on a guest of this Mac, or be what a switch repairs.

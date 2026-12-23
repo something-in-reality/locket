@@ -150,7 +150,7 @@ async fn kept(need: &Need, path: &StorePath) -> Result<()> {
 fn build(host: &Name, name: &str) -> Key {
     Key {
         host: host.clone(),
-        maker: BUILDER,
+        controller: BUILDER,
         thing: Some(At {
             place: host.to_string(),
             name: name.to_owned(),

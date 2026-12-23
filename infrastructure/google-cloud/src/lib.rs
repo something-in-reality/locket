@@ -1,12 +1,13 @@
 //! `google-cloud`: makes the machines and the buckets of the locket's Google Cloud projects.
 //!
-//! It is a [`Maker`] whose place is a project, `accounts.google-cloud.<project>`. Its things are the
-//! machines of the hosts whose `machine.google-cloud.account` is the project, on the locket's network
-//! there (`machine`), and the buckets that hosts' modules configure in it (`locket.buckets`), with the
-//! pool through which each host writes its own (`bucket`). It runs on the builder's host, and calls
-//! Google's APIs through `wasi:http/client` as the service account whose JSON key the declaration seals to
-//! it, which needs Compute Admin, Storage Admin, Workload Identity Pool Admin and Browser in the project. It
-//! obtains the service account's access token for each step.
+//! It is a [`Controller`] whose place is a project, `accounts.google-cloud.<project>`. Its things
+//! are the machines of the hosts whose `machine.google-cloud.account` is the project, on the
+//! locket's network there (`machine`), and the buckets that hosts' modules configure in it
+//! (`locket.buckets`), with the pool through which each host writes its own (`bucket`). It runs on
+//! the builder's host, and calls Google's APIs through `wasi:http/client` as the service account
+//! whose JSON key the declaration seals to it, which needs Compute Admin, Storage Admin, Workload
+//! Identity Pool Admin and Browser in the project. It obtains the service account's access token
+//! for each step.
 //!
 //! What it makes is labelled `locket` with the locket's id in z-base-32, or names the locket as its
 //! [owner](provider::owner) in its description. A name that it needs and that exists in the project
@@ -14,12 +15,12 @@
 
 use std::collections::BTreeMap;
 
-use bindings::exports::locket::maker::look;
+use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
+use controller::{Change, Controller, Permit, Things};
 use locket::schema::declaration::Declaration;
 use locket::schema::{Name, Report, Result};
 use locket::{Declared, setting};
-use maker::{Change, Maker, Permit, Things};
 use serde::Serialize;
 
 use crate::client::Client;
@@ -40,7 +41,7 @@ struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = maker::run(GoogleCloud).await;
+        let Err(error) = controller::run(GoogleCloud).await;
         eprintln!("google-cloud stopped: {}", Report::new(&error));
         Err(())
     }
@@ -48,11 +49,11 @@ impl run::Guest for Component {
 
 impl look::Guest for Component {
     async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
-        maker::look(GoogleCloud, declaration).await
+        controller::look(GoogleCloud, declaration).await
     }
 }
 
-/// The maker of what is in the locket's projects.
+/// The controller of what is in the locket's projects.
 struct GoogleCloud;
 
 /// What the declaration wants of a project.
@@ -87,7 +88,7 @@ enum Step {
     Bucket(bucket::Step),
 }
 
-impl Maker for GoogleCloud {
+impl Controller for GoogleCloud {
     const NAME: Name = Name::from_static("google-cloud");
 
     /// A machine may be the database's host.

@@ -1,9 +1,9 @@
 //! GitHub's REST API.
 
+use controller::Permit;
 use http::header::{HeaderName, HeaderValue};
 use http::{StatusCode, header};
 use locket::schema::Result;
-use maker::Permit;
 use provider::http::{self as api, Answer, Means, Reason, Write, url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

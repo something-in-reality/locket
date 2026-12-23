@@ -1,4 +1,4 @@
-//! The loop that every maker runs: [`run`].
+//! The loop that every controller runs: [`run`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::journal::{Cause, Journal, Locket, World};
-use crate::{Change, Maker, Permit, like, plan};
+use crate::{Change, Controller, Permit, like, plan};
 
 /// The time between two looks for what drifted.
 pub const LOOK: Duration = Duration::from_secs(15 * 60);
@@ -36,7 +36,7 @@ const ENDLESS: &str = "the declarations never end";
 /// Why a change that was made is made again.
 const UNCHANGED: &str = "it was made, and is found as it was before";
 
-/// Why nothing [outside](Maker::OUTSIDE) a host changes from a declaration that is
+/// Why nothing [outside](Controller::OUTSIDE) a host changes from a declaration that is
 /// [undeployed](Declaration::undeployed).
 pub(crate) const UNDEPLOYED: &str = "it waits for the first `locket deploy`, which shows it";
 
@@ -44,8 +44,8 @@ pub(crate) const UNDEPLOYED: &str = "it waits for the first `locket deploy`, whi
 pub(crate) const SILENT: &str =
     "the database does not answer, and only it says what was made before";
 
-/// Makes what the newest declaration says exists, with `maker`, for as long as the component runs: the
-/// whole of its `wasi:cli/run`. A newer declaration ends what an older one began.
+/// Makes what the newest declaration says exists, with `controller`, for as long as the component
+/// runs: the whole of its `wasi:cli/run`. A newer declaration ends what an older one began.
 ///
 /// # Errors
 ///
@@ -55,21 +55,21 @@ pub(crate) const SILENT: &str =
 /// # Panics
 ///
 /// Never panics: the declarations never end.
-pub async fn run<M: Maker>(maker: M) -> locket::Result<Infallible> {
-    follow(&maker, &Locket, declarations(), setting(HOST)?).await
+pub async fn run<M: Controller>(controller: M) -> locket::Result<Infallible> {
+    follow(&controller, &Locket, declarations(), setting(HOST)?).await
 }
 
-/// Returns what `maker` would do with the declaration whose encoding is `body`: the whole of a component's
-/// `locket:maker/look`. Nothing is made or published.
+/// Returns what `controller` would do with the declaration whose encoding is `body`: the whole of a
+/// component's `locket:controller/look`. Nothing is made or published.
 ///
 /// The answer is the encoding of the event of each thing, at the stage that [`run`] would first give it:
 /// [`Stage::Settled`] where nothing changes, [`Stage::Making`] with the change, or [`Stage::Refused`]. It
 /// is found and planned as [`run`] does, so also in each place that a declaration had and this one does
-/// not. The maker's own event is part of the answer where the answer is not all of it, and says why:
-/// [`Stage::Failing`] where something is not known yet, and [`Stage::Refused`] where a place refuses to be
-/// read.
+/// not. The controller's own event is part of the answer where the answer is not all of it, and
+/// says why: [`Stage::Failing`] where something is not known yet, and [`Stage::Refused`] where a
+/// place refuses to be read.
 ///
-/// `maker` is one of its own, so that the one that [runs](run) keeps what it has read.
+/// `controller` is one of its own, so that the one that [runs](run) keeps what it has read.
 ///
 /// # Errors
 ///
@@ -79,7 +79,7 @@ pub async fn run<M: Maker>(maker: M) -> locket::Result<Infallible> {
 /// # Panics
 ///
 /// Never panics: the declarations never end.
-pub async fn look<M: Maker>(maker: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
+pub async fn look<M: Controller>(controller: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
     let declaration: Declaration = locket::schema::decode(&body)
         .map_err(|error| Error::Reject(format!("the declaration does not decode: {error}")))?;
     let newest = declarations().next().await.expect(ENDLESS)?;
@@ -87,19 +87,19 @@ pub async fn look<M: Maker>(maker: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
         envelope: Signed::draft(&declaration, Some(&newest.envelope)).envelope,
         declaration: Arc::new(declaration),
     };
-    let mut following = Following::new(&maker, &Locket, setting(HOST)?);
+    let mut following = Following::new(&controller, &Locket, setting(HOST)?);
     let things = following.look(&declared).await;
     Ok(things.iter().map(locket::schema::encode).collect())
 }
 
-/// Runs `maker` on `host` in `world`, for each of `declarations` ([`run`]).
-pub(crate) async fn follow<M: Maker, W: World, E>(
-    maker: &M,
+/// Runs `controller` on `host` in `world`, for each of `declarations` ([`run`]).
+pub(crate) async fn follow<M: Controller, W: World, E>(
+    controller: &M,
     world: &W,
     mut declarations: impl Stream<Item = Result<Arc<Declared>, E>> + Unpin,
     host: Name,
 ) -> Result<Infallible, E> {
-    let mut following = Following::new(maker, world, host);
+    let mut following = Following::new(controller, world, host);
     let mut newest = declarations.next().await.expect(ENDLESS)?;
     loop {
         let newer = {
@@ -113,9 +113,9 @@ pub(crate) async fn follow<M: Maker, W: World, E>(
     }
 }
 
-/// A maker as it follows the declarations.
+/// A controller as it follows the declarations.
 pub(crate) struct Following<'a, M, W> {
-    maker: &'a M,
+    controller: &'a M,
     journal: Journal<'a, W>,
     /// Why each place that cannot be read refuses.
     unread: BTreeMap<String, String>,
@@ -132,7 +132,7 @@ struct Pass {
 
 impl Pass {
     /// Returns the pass of `M` that nothing but `declared` caused.
-    fn of<M: Maker>(declared: &Declared) -> Pass {
+    fn of<M: Controller>(declared: &Declared) -> Pass {
         Pass {
             serial: declared.envelope.serial,
             refuses: M::OUTSIDE && declared.declaration.undeployed(),
@@ -151,15 +151,15 @@ struct Planned<S> {
     steps: Vec<S>,
 }
 
-impl<'a, M: Maker, W: World> Following<'a, M, W> {
-    pub(crate) fn new(maker: &'a M, world: &'a W, host: Name) -> Following<'a, M, W> {
+impl<'a, M: Controller, W: World> Following<'a, M, W> {
+    pub(crate) fn new(controller: &'a M, world: &'a W, host: Name) -> Following<'a, M, W> {
         let own = Key {
             host,
-            maker: M::NAME,
+            controller: M::NAME,
             thing: None,
         };
         Following {
-            maker,
+            controller,
             journal: Journal::new(world, own),
             unread: BTreeMap::new(),
         }
@@ -173,7 +173,7 @@ impl<'a, M: Maker, W: World> Following<'a, M, W> {
         let mut unknown = (!read).then(|| SILENT.to_owned());
         let mut refused = None;
         let pass = Pass::of::<M>(declared);
-        match self.maker.wanted(declared).await {
+        match self.controller.wanted(declared).await {
             Err(Error::Retry(why)) => drop(unknown.get_or_insert(why)),
             Err(Error::Reject(why)) => refused = Some(why),
             Ok(wanted) => {
@@ -208,7 +208,7 @@ impl<'a, M: Maker, W: World> Following<'a, M, W> {
         let mut pass = Pass::of::<M>(declared);
         let serial = pass.serial;
         self.say(serial, Stage::Making);
-        pass.cause = Some(Cause::Own(self.journal.maker().clone()));
+        pass.cause = Some(Cause::Own(self.journal.controller().clone()));
         let mut short = SHORTEST;
         loop {
             // The places left to make, or `None` for all of them.
@@ -244,12 +244,12 @@ impl<'a, M: Maker, W: World> Following<'a, M, W> {
         }
     }
 
-    /// Waits `time`, until the database is another one, or until what the maker read has changed:
-    /// returns the place of the event that says so.
+    /// Waits `time`, until the database is another one, or until what the controller read has
+    /// changed: returns the place of the event that says so.
     async fn wait(&self, time: Duration) -> Option<Position> {
         let slept = pin!(self.journal.world().sleep(time));
         let replaced = pin!(self.journal.replaced());
-        match select(select(slept, replaced), pin!(self.maker.changed())).await {
+        match select(select(slept, replaced), pin!(self.controller.changed())).await {
             Either::Left(_) => None,
             Either::Right((changed, _)) => Some(changed),
         }
@@ -271,14 +271,14 @@ impl<'a, M: Maker, W: World> Following<'a, M, W> {
         })
     }
 
-    /// Records the maker's [own](Following::own) event.
+    /// Records the controller's [own](Following::own) event.
     fn say(&mut self, serial: u64, stage: impl FnOnce(thing::Change) -> Stage) {
         let own = self.own(serial, stage);
         self.journal.record(own, None);
     }
 
-    /// Returns the event of the maker itself, at the stage that `stage` returns for the declaration of
-    /// `serial`.
+    /// Returns the event of the controller itself, at the stage that `stage` returns for the
+    /// declaration of `serial`.
     fn own(&self, serial: u64, stage: impl FnOnce(thing::Change) -> Stage) -> Thing {
         let change = thing::Change {
             from: None,
@@ -286,7 +286,7 @@ impl<'a, M: Maker, W: World> Following<'a, M, W> {
             loses: None,
         };
         Thing {
-            key: self.journal.maker().clone(),
+            key: self.journal.controller().clone(),
             serial,
             found: None,
             outputs: BTreeMap::new(),
@@ -317,7 +317,7 @@ impl<'a, M: Maker, W: World> Following<'a, M, W> {
         let synced = self.journal.sync(M::WAITS).await;
         synced.map_err(|error| error.to_string())?;
         self.unread.clear();
-        let wanted = match self.maker.wanted(declared).await {
+        let wanted = match self.controller.wanted(declared).await {
             Ok(wanted) => wanted,
             Err(Error::Retry(why)) => return Err(why),
             Err(Error::Reject(why)) => {
@@ -379,7 +379,7 @@ impl<'a, M: Maker, W: World> Following<'a, M, W> {
     ) -> Result<Vec<Planned<M::Step>>> {
         let nothing = M::Wanted::default();
         let wants = wanted.unwrap_or(&nothing);
-        let mut found = self.maker.find(place, wants).await?;
+        let mut found = self.controller.find(place, wants).await?;
         let mut changes = plan::<M>(wants, &mut found, |name| {
             let newest = self.journal.newest(&self.journal.key(place, name));
             newest.is_some_and(|newest| newest.whose == Whose::Ours)
@@ -505,7 +505,7 @@ impl<'a, M: Maker, W: World> Following<'a, M, W> {
     /// Makes `steps` in order, up to the first that fails.
     async fn steps(&self, place: &str, steps: &[M::Step]) -> Result<()> {
         for step in steps {
-            self.maker.make(place, step, &Permit(())).await?;
+            self.controller.make(place, step, &Permit(())).await?;
         }
         Ok(())
     }

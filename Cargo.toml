@@ -66,7 +66,7 @@ simulation = { path = "tests/simulation" }
 unsafe = { path = "core/unsafe" }
 system = { path = "system/system" }
 provider = { path = "infrastructure/provider" }
-maker = { path = "core/maker" }
+controller = { path = "core/controller" }
 # The command as a library, which the tests run in process.
 cli = { path = "bin/locket" }
 

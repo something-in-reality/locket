@@ -1,4 +1,4 @@
-//! What a maker's events say, and those it has yet to send.
+//! What a controller's events say, and those it has yet to send.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
@@ -10,10 +10,11 @@ use locket::schema::thing::{At, Key, Stage, Thing};
 use locket::schema::{Error, Event as _, Result};
 use locket::{Database, Topic, sleep};
 
-/// What a maker needs of the world besides the declarations: its events, and time.
+/// What a controller needs of the world besides the declarations: its events, and time.
 pub(crate) trait World {
-    /// Returns the newest event of `maker` and of each of its things, waiting for the database.
-    async fn read(&self, maker: &Key) -> Result<Vec<(Position, Thing)>>;
+    /// Returns the newest event of `controller` and of each of its things, waiting for the
+    /// database.
+    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Thing)>>;
 
     /// Publishes `thing` as the newest event of `key`, or its removal, caused by the event at
     /// `cause`, and returns its place.
@@ -37,12 +38,12 @@ pub(crate) trait World {
 pub(crate) struct Locket;
 
 impl World for Locket {
-    async fn read(&self, maker: &Key) -> Result<Vec<(Position, Thing)>> {
+    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Thing)>> {
         let followed = Topic::<Thing>::new().follow().await?;
         let events = followed.table().iter();
         let events = events.filter_map(|(_, event)| Some((event.position, event.value.clone()?)));
         let own = |(_, thing): &(Position, Thing)| {
-            (&thing.key.host, &thing.key.maker) == (&maker.host, &maker.maker)
+            (&thing.key.host, &thing.key.controller) == (&controller.host, &controller.controller)
         };
         Ok(events.filter(own).collect())
     }
@@ -77,13 +78,13 @@ impl World for Locket {
     }
 }
 
-/// How long a maker that does not wait for the database gives it to answer.
+/// How long a controller that does not wait for the database gives it to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What caused an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Cause {
-    /// The maker's own newest event of this key when the event is sent.
+    /// The controller's own newest event of this key when the event is sent.
     Own(Key),
     /// The event at this place.
     Event(Position),
@@ -97,7 +98,7 @@ struct Unsent {
     cause: Option<Cause>,
 }
 
-/// The newest event of a maker and of each of its things, kept as it publishes more.
+/// The newest event of a controller and of each of its things, kept as it publishes more.
 ///
 /// An event is kept as soon as it is recorded, and sent in the order recorded. One whose answer was
 /// lost is sent again, which leaves the newest event of its key as it is. So is one that the database
@@ -105,8 +106,8 @@ struct Unsent {
 #[derive(Debug)]
 pub(crate) struct Journal<'w, W> {
     world: &'w W,
-    /// The maker's own key.
-    maker: Key,
+    /// The controller's own key.
+    controller: Key,
     newest: BTreeMap<Key, Thing>,
     /// Where the database has the newest event of each key.
     sent: BTreeMap<Key, Position>,
@@ -118,10 +119,10 @@ pub(crate) struct Journal<'w, W> {
 }
 
 impl<'w, W: World> Journal<'w, W> {
-    pub(crate) fn new(world: &'w W, maker: Key) -> Journal<'w, W> {
+    pub(crate) fn new(world: &'w W, controller: Key) -> Journal<'w, W> {
         Journal {
             world,
-            maker,
+            controller,
             newest: BTreeMap::new(),
             sent: BTreeMap::new(),
             unsent: VecDeque::new(),
@@ -134,9 +135,9 @@ impl<'w, W: World> Journal<'w, W> {
         self.world
     }
 
-    /// Returns the key of the maker itself.
-    pub(crate) fn maker(&self) -> &Key {
-        &self.maker
+    /// Returns the key of the controller itself.
+    pub(crate) fn controller(&self) -> &Key {
+        &self.controller
     }
 
     /// Returns the key of the thing `name` at `place`.
@@ -146,7 +147,7 @@ impl<'w, W: World> Journal<'w, W> {
                 place: place.to_owned(),
                 name: name.to_owned(),
             }),
-            ..self.maker.clone()
+            ..self.controller.clone()
         }
     }
 
@@ -228,10 +229,10 @@ impl<'w, W: World> Journal<'w, W> {
         self.read = false;
     }
 
-    /// Waits until the database is another one than the maker's own newest event was sent to.
+    /// Waits until the database is another one than the controller's own newest event was sent to.
     pub(crate) async fn replaced(&self) {
-        let sent = self.sent.get(&self.maker).copied();
-        self.world.replaced(&self.maker, sent).await;
+        let sent = self.sent.get(&self.controller).copied();
+        self.world.replaced(&self.controller, sent).await;
     }
 
     /// Reads what the database holds, once after each [`Journal::refresh`], and sends each event that it
@@ -260,7 +261,7 @@ impl<'w, W: World> Journal<'w, W> {
     /// Reads what is not read, and sends what is not sent.
     async fn exchange(&mut self) -> Result<()> {
         if !self.read {
-            let held = self.world.read(&self.maker).await?;
+            let held = self.world.read(&self.controller).await?;
             self.compare(held);
             self.read = true;
         }
@@ -284,8 +285,8 @@ impl<'w, W: World> Journal<'w, W> {
 
     /// Takes `held`, all that the database holds. A key with an event that is not sent stays as it is. Of
     /// the others, what only the database has is kept, and what it lacks, or has otherwise, is to be sent
-    /// again: before what is not sent, but for the maker's own event, which is last, so that nobody reads
-    /// that it is settled before the things that it speaks of.
+    /// again: before what is not sent, but for the controller's own event, which is last, so that
+    /// nobody reads that it is settled before the things that it speaks of.
     fn compare(&mut self, held: Vec<(Position, Thing)>) {
         let unsent = self.unsent.iter().map(|event| event.key.clone());
         let unsent: BTreeSet<Key> = unsent.collect();
@@ -307,7 +308,7 @@ impl<'w, W: World> Journal<'w, W> {
                 thing: Some(thing.clone()),
                 cause: None,
             };
-            if *key == self.maker {
+            if *key == self.controller {
                 self.unsent.push_back(again);
             } else {
                 self.unsent.push_front(again);

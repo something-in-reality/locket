@@ -53,7 +53,7 @@ branch of its own, the model is wrong. Derive state instead of storing it.
 | `builder` | A build marked ready is complete, and is what was declared |
 | `nixos`, `nix-darwin` | A host runs the declared system, or the one before it |
 | `edge` | Only declared hostnames are served, each with its own certificate |
-| makers of accounts and machines | What somebody else made is never changed |
+| controllers of accounts and machines | What somebody else made is never changed |
 | `simulation` | The same seed gives the same run |
 
 ## The files
@@ -95,7 +95,7 @@ installs the system that the envelope names: that is how one version installs th
   hear once the other stores another one. So a host that was away, or lost its disk, needs no deploy, no database
   and nobody in particular.
 - Serial 1 is what a host's first files say, with nobody to ask. No account and no guest changes from it
-  (`Maker::OUTSIDE`): that waits for a deploy, which shows it first.
+  (`Controller::OUTSIDE`): that waits for a deploy, which shows it first.
 
 ## The kernel
 
@@ -146,20 +146,20 @@ One file of events that only grows, or is replaced whole, and a directory of the
 |---|---|
 | `locket.declaration.v1` | Who deployed what |
 | `locket.status.v1` | What a host's kernel runs, and its addresses |
-| `locket.thing.v1` | How a maker last found a thing, and what it does about it |
+| `locket.thing.v1` | How a controller last found a thing, and what it does about it |
 | `locket.certificate.v1` | A hostname's certificate |
 | `locket.failure.v1` | Why a service failed, or that it runs again |
 
-## Makers
+## Controllers
 
 A build, a host's system, a sealed file on it, a machine, a DNS record, a bucket and a repository are *things*. A
-*maker* is an ordinary component that makes them, and `maker::run` is the loop of all of them: follow the declaration,
-`find`, `plan`, publish each change, make it, look again. What fails for now is tried again. What is refused waits for a
-newer declaration, or for the thing to be found otherwise. The maker's own event, `settled` or `refused`, is what a
-deploy follows. A maker looks for drift every fifteen minutes. Asked about a declaration that is not deployed
-(`locket:maker/look`), it finds and plans the same way, and makes and publishes nothing.
+*controller* is an ordinary component that makes them, and `controller::run` is the loop of all of them: follow the
+declaration, `find`, `plan`, publish each change, make it, look again. What fails for now is tried again. What is
+refused waits for a newer declaration, or for the thing to be found otherwise. The controller's own event, `settled` or
+`refused`, is what a deploy follows. A controller looks for drift every fifteen minutes. Asked about a declaration that
+is not deployed (`locket:controller/look`), it finds and plans the same way, and makes and publishes nothing.
 
-| Maker | Runs on | Makes |
+| Controller | Runs on | Makes |
 |---|---|---|
 | `builder` | the host that the files name | Builds, one at a time, signed with a key derived for it |
 | `nixos`, `nix-darwin` | each host | The host's system, its apps' files, its sealed files, its buckets' access |
@@ -175,8 +175,8 @@ deploy follows. A maker looks for drift every fifteen minutes. Asked about a dec
 - **A switch, and a boot into a new kernel, is kept once any other host answers.** Otherwise a timer switches back, or
   boot counting falls back to the entry before. `locket-boot-check.service` alone decides whether a boot was good. A
   host remembers the system it kept, so a restart while the others are away needs nobody.
-- **A machine is an image, a credential, and joining.** The release has one image per platform. The maker writes the
-  host's credential on it as it passes. The machine boots, joins, and gets its system as any change of it. One that
+- **A machine is an image, a credential, and joining.** The release has one image per platform. The controller writes
+  the host's credential on it as it passes. The machine boots, joins, and gets its system as any change of it. One that
   would have to move, to another zone or platform, is refused: its disk goes only when its host leaves the files.
 - **A bucket admits one writer**, the component whose tokens its vendor exchanges for access. No vendor's key is on a
   host. That component writes the files that reach it from the outputs of the bucket's thing, and nothing else waits
@@ -193,17 +193,18 @@ components. A host's own software reaches the internet as on any machine.
 
 ## The command
 
-`locket` is a caller of its own machine's `locketd`, as the user who types it. It evaluates the files, asks each maker what
-it would do, prints that, asks the person, gives the builder the derivations, and hands the declaration over. The rest is
-the hosts' work, so closing the terminal stops nothing. Where the builder does not answer, the hosts have the declaration
-without it, and a later `locket deploy` gives it the derivations.
+`locket` is a caller of its own machine's `locketd`, as the user who types it. It evaluates the files, asks each
+controller what it would do, prints that, asks the person, gives the builder the derivations, and hands the declaration
+over. The rest is the hosts' work, so closing the terminal stops nothing. Where the builder does not answer, the hosts
+have the declaration without it, and a later `locket deploy` gives it the derivations.
 
 `diff`, `deploy`, `log`, `run`, `seal`, `read`, `key`, `new`. Exit codes: 0 done, 1 refused or failed, 2 usage, 75 some
 host does not run it yet, 130 interrupted, and for `run` the program's own.
 
-- `diff` prints how the declaration differs, then what each maker would do. What does not run yet, as on a new host, has
-  only the first. A maker that does not answer, or waits for something to exist, is a note. A refusal fails the diff.
-- The same files are deployed again where something was refused, or where a maker would change what it had settled.
+- `diff` prints how the declaration differs, then what each controller would do. What does not run yet, as on a new
+  host, has only the first. A controller that does not answer, or waits for something to exist, is a note. A refusal
+  fails the diff.
+- The same files are deployed again where something was refused, or where a controller would change what it had settled.
 - `read` is the inverse of `seal`: it writes the secret to standard output, byte for byte, and nothing else.
 - Only `key`, `new` and a deploy that adds a host need the locket's key.
 
@@ -211,7 +212,7 @@ host does not run it yet, 130 interrupted, and for `run` the program's own.
 
 ```
 bin/{locket, locketd, launcher}
-core/{identity, schema, locket, net, kernel, database, unsafe, manifest, maker}
+core/{identity, schema, locket, net, kernel, database, unsafe, manifest, controller}
 system/{builder, nixos, nix-darwin, system}
 infrastructure/{cloudflare, github, google-cloud, hypervisor, provider}
 proxy/edge

@@ -1,13 +1,13 @@
 //! `builder`: builds each app that the newest declaration names, and the system of each host of its
 //! own platform, and lets each host copy them from its store.
 //!
-//! It is a [`Maker`] with one place, its own host, and a thing for each path that it keeps there: `app
-//! <name>`, `system <host>`, and `derivation <host>` for a host of another platform, which copies the
-//! derivation and builds its system itself. A thing is found if the builder has a link of its name,
-//! against nix's garbage collector, and it is made once the link leads to the declared path. A build
-//! gets its link once nix has realised it and the builder has signed its closure, so what a host reads
-//! of a thing on `locket.thing.v1` is that the path is ready to copy, or why it was refused. The
-//! collector may delete what the newest declaration does not name.
+//! It is a [`Controller`] with one place, its own host, and a thing for each path that it keeps
+//! there: `app <name>`, `system <host>`, and `derivation <host>` for a host of another platform,
+//! which copies the derivation and builds its system itself. A thing is found if the builder has a
+//! link of its name, against nix's garbage collector, and it is made once the link leads to the
+//! declared path. A build gets its link once nix has realised it and the builder has signed its
+//! closure, so what a host reads of a thing on `locket.thing.v1` is that the path is ready to copy,
+//! or why it was refused. The collector may delete what the newest declaration does not name.
 //!
 //! The key that signs is the one it derives through `locket:key` for [`SIGNER`], whose public half
 //! the declaration names. nix reads it from its standard input, and it is written nowhere.
@@ -21,15 +21,15 @@ use std::collections::BTreeMap;
 
 use bindings::exports::locket::builder::derivations;
 use bindings::exports::locket::builder::store::{self as served, Contents};
-use bindings::exports::locket::maker::look;
+use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
+use controller::{Change, Controller, Found, Permit, Things};
 use locket::Declared;
 use locket::key::derive::{Kind, derive};
 use locket::schema::declaration::System;
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
 use locket::schema::{Name, Report};
 use locket::types::Error;
-use maker::{Change, Found, Maker, Permit, Things};
 use system::log::Child;
 use system::store;
 use wit_bindgen::StreamReader;
@@ -41,7 +41,7 @@ struct Builder;
 
 impl run::Guest for Builder {
     async fn run() -> Result<(), ()> {
-        let Err(error) = maker::run(Builder).await;
+        let Err(error) = controller::run(Builder).await;
         eprintln!("builder stopped: {}", Report::new(&error));
         Err(())
     }
@@ -49,7 +49,7 @@ impl run::Guest for Builder {
 
 impl look::Guest for Builder {
     async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>, Error> {
-        maker::look(Builder, declaration).await
+        controller::look(Builder, declaration).await
     }
 }
 
@@ -115,7 +115,7 @@ impl Wanted {
     }
 }
 
-impl Maker for Builder {
+impl Controller for Builder {
     const NAME: Name = BUILDER;
 
     // What it builds may be what repairs the database's host.

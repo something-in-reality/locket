@@ -4,7 +4,7 @@
 //!
 //! The declaration has each secret as an item of its own, sealed to the component that places the
 //! host's files and named by the file's path, which `locket:key` opens on that host. The files of a
-//! bucket hold no secret, and come from what the bucket's maker says of it ([`Buckets`]).
+//! bucket hold no secret, and come from what the bucket's controller says of it ([`Buckets`]).
 //!
 //! What is published of a file is whether its contents are the ones wanted, and never the contents.
 
@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
+use controller::{Change, Things};
 use locket::filesystem::write;
 use locket::schema::Name;
 use locket::{Declared, key};
-use maker::{Change, Things};
 use serde::Serialize;
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
@@ -68,21 +68,21 @@ pub struct Placed {
     pub current: bool,
 }
 
-/// Returns the files that `declared` has for `host`, whose component `maker` places them: those of its
-/// `buckets`, and each secret, opened where the kernel runs a declaration that has it.
+/// Returns the files that `declared` has for `host`, whose component `controller` places them:
+/// those of its `buckets`, and each secret, opened where the kernel runs a declaration that has it.
 ///
 /// # Errors
 ///
 /// Returns the kernel's error where it cannot answer now.
 pub(crate) async fn wanted(
     declared: &Declared,
-    maker: &Name,
+    controller: &Name,
     host: &Name,
     buckets: &Buckets,
 ) -> Result<Files> {
     let declaration = &declared.declaration;
     let mut files = buckets.wanted(declaration, host);
-    let placer = declaration.components.get(maker);
+    let placer = declaration.components.get(controller);
     let sealed = placer.iter().flat_map(|placer| &placer.sealed);
     for (path, _) in sealed.filter(|(_, item)| item.0.contains_key(host)) {
         let opened = match key::open::open(path.clone()).await {
@@ -236,7 +236,7 @@ async fn present() -> Result<BTreeMap<String, Vec<u8>>> {
 
 #[cfg(test)]
 mod tests {
-    use maker::Found;
+    use controller::Found;
 
     use super::*;
 

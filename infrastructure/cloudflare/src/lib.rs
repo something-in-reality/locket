@@ -1,8 +1,8 @@
 //! `cloudflare`: makes the locket's DNS records, and what each zone's file configures, in the zones of
 //! Cloudflare that the locket has.
 //!
-//! It is a [`Maker`] whose place is a zone, `accounts.cloudflare.<zone>`. Nobody calls it. A zone's
-//! things are:
+//! It is a [`Controller`] whose place is a zone, `accounts.cloudflare.<zone>`. Nobody calls it. A
+//! zone's things are:
 //!
 //! | Thing | What it is | Whose |
 //! |---|---|---|
@@ -23,8 +23,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use bindings::exports::locket::maker::look;
+use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
+use controller::{Change, Controller, Found, Permit, Things, Whose, changed};
 use http::Method;
 use locket::schema::database::Position;
 use locket::schema::declaration::Declaration;
@@ -33,7 +34,6 @@ use locket::schema::edge::Table;
 use locket::schema::setting::LOCKET_ID;
 use locket::schema::{Error, Name, Report, Result};
 use locket::{Declared, setting};
-use maker::{Change, Found, Maker, Permit, Things, Whose, changed};
 use provider::http::Write;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -45,12 +45,12 @@ use crate::edge::Edge;
 /// The name of a zone's bot management as a thing.
 const BOTS: &str = "bot-management";
 
-/// The component, whose `wasi:cli/run` is the loop of the maker.
+/// The component, whose `wasi:cli/run` is the loop of the controller.
 struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = maker::run(Cloudflare::default()).await;
+        let Err(error) = controller::run(Cloudflare::default()).await;
         eprintln!("{}", Report::new(&error));
         Err(())
     }
@@ -58,11 +58,11 @@ impl run::Guest for Component {
 
 impl look::Guest for Component {
     async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
-        maker::look(Cloudflare::default(), declaration).await
+        controller::look(Cloudflare::default(), declaration).await
     }
 }
 
-/// The maker of the zones.
+/// The controller of the zones.
 #[derive(Debug, Default)]
 struct Cloudflare {
     edge: Edge,
@@ -101,7 +101,7 @@ enum State {
     Fields(Map<String, Value>),
 }
 
-impl Maker for Cloudflare {
+impl Controller for Cloudflare {
     const NAME: Name = Name::from_static("cloudflare");
 
     type Wanted = Zone;

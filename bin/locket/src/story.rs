@@ -41,7 +41,7 @@ pub(crate) enum Says {
     Declared(Envelope),
     /// What a host's kernel runs.
     Runs(Status),
-    /// What a maker does about a thing.
+    /// What a controller does about a thing.
     Makes(Thing),
     /// A thing is gone.
     Gone(thing::Key),
@@ -146,7 +146,7 @@ impl Events {
 pub(crate) struct Story {
     /// The newest status of each host.
     pub(crate) statuses: BTreeMap<Name, Status>,
-    /// The newest event of each maker, and of each thing that one makes.
+    /// The newest event of each controller, and of each thing that one makes.
     pub(crate) things: BTreeMap<thing::Key, Thing>,
 }
 
@@ -259,8 +259,9 @@ fn runs_as(host: &Name, component: &Name, before: Option<&State>, state: &State)
     }
 }
 
-/// Returns what `thing` tells after `before`: that a maker begins to change it, has changed it, failed
-/// to, or refuses to. A maker itself tells nothing, as the thing that failed says so.
+/// Returns what `thing` tells after `before`: that a controller begins to change it, has changed
+/// it, failed to, or refuses to. A controller itself tells nothing, as the thing that failed says
+/// so.
 fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
     let known = before.is_some_and(|before| before.stage == thing.stage);
     if known || thing.key.thing.is_none() {
@@ -287,7 +288,7 @@ fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
 fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
     let own = key.thing.as_ref().is_some_and(|at| at.name == SYSTEM);
     match (&change.from, &change.to) {
-        (_, Some(_)) if key.maker == BUILDER => ("Building", "Built"),
+        (_, Some(_)) if key.controller == BUILDER => ("Building", "Built"),
         (_, Some(_)) if own => ("Switching", "Switched"),
         (None, _) => ("Creating", "Created"),
         (Some(_), Some(_)) => ("Changing", "Changed"),
@@ -295,11 +296,12 @@ fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
     }
 }
 
-/// Returns `key` as a line names it: the thing, with its maker and place, or the maker, with its host.
+/// Returns `key` as a line names it: the thing, with its controller and place, or the controller,
+/// with its host.
 pub(crate) fn subject(key: &thing::Key) -> String {
     match &key.thing {
-        Some(at) => format!("{} {}: {}", key.maker, at.place, at.name),
-        None => format!("{} on {}", key.maker, key.host),
+        Some(at) => format!("{} {}: {}", key.controller, at.place, at.name),
+        None => format!("{} on {}", key.controller, key.host),
     }
 }
 
@@ -365,7 +367,7 @@ mod tests {
     fn told(stages: impl IntoIterator<Item = Option<Stage>>) -> Vec<(String, bool)> {
         let key = Key {
             host: schema::test::GUEST,
-            maker: Name::from_static("cloudflare"),
+            controller: Name::from_static("cloudflare"),
             thing: Some(At {
                 place: "example.org".to_owned(),
                 name: "record www.example.org A".to_owned(),
@@ -437,7 +439,7 @@ mod tests {
     fn a_change_of_a_thing_that_exists_tells_what_differs() {
         let key = Key {
             host: schema::test::GUEST,
-            maker: Name::from_static("google-cloud"),
+            controller: Name::from_static("google-cloud"),
             thing: Some(At {
                 place: "acme".to_owned(),
                 name: "machine web".to_owned(),

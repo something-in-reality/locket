@@ -455,8 +455,8 @@ dependencies = [
 name = "builder"
 version = "3.1.0"
 dependencies = [
+ "controller",
  "locket",
- "maker",
  "system",
  "wasip3",
  "wit-bindgen",
@@ -650,9 +650,9 @@ dependencies = [
 name = "cloudflare"
 version = "3.1.0"
 dependencies = [
+ "controller",
  "http",
  "locket",
- "maker",
  "proptest",
  "provider",
  "serde",
@@ -725,6 +725,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "controller"
+version = "3.1.0"
+dependencies = [
+ "futures",
+ "locket",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1785,9 +1796,9 @@ name = "github"
 version = "3.1.0"
 dependencies = [
  "bytes",
+ "controller",
  "http",
  "locket",
- "maker",
  "proptest",
  "provider",
  "serde",
@@ -1817,10 +1828,10 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "bytesize",
+ "controller",
  "flate2",
  "http",
  "locket",
- "maker",
  "provider",
  "rustls-pki-types",
  "serde",
@@ -2086,9 +2097,9 @@ name = "hypervisor"
 version = "3.1.0"
 dependencies = [
  "bytesize",
+ "controller",
  "futures",
  "locket",
- "maker",
  "provider",
  "ruzstd",
  "serde",
@@ -2939,17 +2950,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
-name = "maker"
-version = "3.1.0"
-dependencies = [
- "futures",
- "locket",
- "proptest",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "manifest"
 version = "3.1.0"
 dependencies = [
@@ -3252,9 +3252,9 @@ dependencies = [
 name = "nix-darwin"
 version = "3.1.0"
 dependencies = [
+ "controller",
  "futures",
  "locket",
- "maker",
  "system",
  "wasip3",
  "wit-bindgen",
@@ -3264,9 +3264,9 @@ dependencies = [
 name = "nixos"
 version = "3.1.0"
 dependencies = [
+ "controller",
  "futures",
  "locket",
- "maker",
  "serde",
  "serde_json",
  "system",
@@ -3861,13 +3861,13 @@ version = "3.1.0"
 dependencies = [
  "backon",
  "bytes",
+ "controller",
  "fatfs",
  "futures",
  "gpt",
  "http",
  "http-body-util",
  "locket",
- "maker",
  "ruzstd",
  "serde",
  "serde_json",
@@ -4915,9 +4915,9 @@ name = "system"
 version = "3.1.0"
 dependencies = [
  "anstream",
+ "controller",
  "futures",
  "locket",
- "maker",
  "postcard",
  "serde",
  "serde_json",

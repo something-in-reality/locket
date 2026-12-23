@@ -1,7 +1,7 @@
 //! Cloudflare's API, version 4.
 
+use controller::Permit;
 use locket::schema::{Error, Result};
-use maker::Permit;
 use provider::http::{self, Answer, Means, Reason, Write, url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

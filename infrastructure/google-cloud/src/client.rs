@@ -1,6 +1,6 @@
 //! Calls to Google's APIs with the service account's access token: the JSON APIs of Compute
 //! Engine and Cloud Storage, and Cloud Storage's resumable upload. Each that writes takes the [`Permit`]
-//! of the maker's loop.
+//! of the controller's loop.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use bytes::Bytes;
+use controller::Permit;
 use http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use locket::schema::Transient as _;
-use maker::Permit;
 use provider::http::Answer;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
