@@ -236,7 +236,7 @@ mod tests {
     use proptest::sample::{Index, select};
 
     use super::*;
-    use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, SITE, declaration};
+    use crate::test::{CLOUD, HOSTNAME, LAPTOP, SITE, VM};
 
     const MAIL: Hostname = Hostname::from_static("mail.example.org");
 
@@ -249,15 +249,15 @@ mod tests {
     }
 
     fn serving(ports: &[(u16, Forward)]) -> Declaration {
-        let mut declaration = declaration();
-        let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
-        guest.serve.insert(MAIL, ports.iter().copied().collect());
+        let mut declaration = Declaration::default();
+        let vm = declaration.hosts.get_mut(&VM).expect("the vm");
+        vm.serve.insert(MAIL, ports.iter().copied().collect());
         declaration
     }
 
     #[test]
     fn an_apps_hostname_is_served_on_443_by_the_app() {
-        let table = Table::of(&declaration()).expect("a table");
+        let table = Table::of(&Declaration::default()).expect("a table");
         let named = BTreeMap::from([(HOSTNAME, Route::App(SITE))]);
         assert_eq!(table.ports, BTreeMap::from([(HTTPS, Port::Named(named))]));
     }
@@ -268,10 +268,7 @@ mod tests {
         let smtp = forward(25, Tls::Raw);
         let relay = forward(7843, Tls::Passthrough);
         let table = Table::of(&serving(&[(993, imap), (25, smtp), (443, relay)]));
-        let to = |forward| Forwarded {
-            host: GUEST,
-            forward,
-        };
+        let to = |forward| Forwarded { host: VM, forward };
         let named = |routes: &[(Hostname, Route)]| Port::Named(routes.iter().cloned().collect());
         let expected = BTreeMap::from([
             (25, Port::Raw(MAIL, to(smtp))),
@@ -294,8 +291,8 @@ mod tests {
         laptop.serve.insert(MAIL, BTreeMap::new());
         assert_eq!(Table::of(&declaration), Err(Conflict::Twice(MAIL)));
         let mut declaration = serving(&[]);
-        let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
-        guest.serve.insert(HOSTNAME, BTreeMap::new());
+        let vm = declaration.hosts.get_mut(&VM).expect("the vm");
+        vm.serve.insert(HOSTNAME, BTreeMap::new());
         assert_eq!(Table::of(&declaration), Err(Conflict::Twice(HOSTNAME)));
     }
 
@@ -354,7 +351,7 @@ mod tests {
         apps: &[(Index, Hostname)],
         hosts: &[(Index, Hostname, BTreeMap<u16, Forward>)],
     ) -> Declaration {
-        let mut declaration = declaration();
+        let mut declaration = Declaration::default();
         for component in declaration.components.values_mut() {
             component.hostnames.clear();
         }
@@ -443,10 +440,7 @@ mod tests {
     #[test]
     fn the_proxy_and_the_server_hold_a_key() {
         let declaration = serving(&[(25, forward(25, Tls::Raw))]);
-        assert_eq!(
-            holders(&declaration, &MAIL),
-            BTreeSet::from([&CLOUD, &GUEST])
-        );
+        assert_eq!(holders(&declaration, &MAIL), BTreeSet::from([&CLOUD, &VM]));
         assert_eq!(holders(&declaration, &HOSTNAME), BTreeSet::from([&CLOUD]));
     }
 

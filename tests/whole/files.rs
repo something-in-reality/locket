@@ -2,26 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The Mac that the owner sits at.
-pub(crate) const LAPTOP: &str = "laptop";
-
-/// The Linux machine that builds.
-pub(crate) const VM: &str = "vm";
-
-/// The machine in the cloud, with the database, facing the internet.
-pub(crate) const CLOUD: &str = "cloud";
+pub(crate) use schema::test::names::{CLOUD, LAPTOP, OTHER_USER, USER, VM};
 
 /// A machine that comes and goes: a guest of the laptop, or another in the cloud.
 pub(crate) const SPARE: &str = "spare";
 
 /// Each host that the files may declare.
 pub(crate) const HOSTS: [&str; 4] = [LAPTOP, VM, CLOUD, SPARE];
-
-/// The owner's user, on every host.
-pub(crate) const ALICE: &str = "alice";
-
-/// The other user, who comes and goes.
-pub(crate) const BOB: &str = "bob";
 
 /// An app that tries to reach what no app may.
 pub(crate) const INTRUDER: &str = "intruder";
@@ -50,7 +37,7 @@ pub(crate) struct Files {
     pub(crate) records: BTreeMap<String, String>,
     /// What hosts' modules serve, by hostname and public port.
     pub(crate) ports: BTreeMap<(String, u16), Port>,
-    /// Bob's secret, which each of their hosts reads.
+    /// the other user's secret, which each of their hosts reads.
     pub(crate) secret: Option<String>,
     /// Whether `cloud` has a bucket for its backups.
     pub(crate) backups: bool,
@@ -102,11 +89,11 @@ impl App {
     }
 }
 
-impl Files {
-    /// Returns the files of a new locket: `laptop`, `vm` and `cloud`, with both users on
-    /// each, and the app `notes` on `cloud`.
-    pub(crate) fn new() -> Files {
-        let host = |name: &str| (name.to_owned(), Host::new());
+/// The files of a new locket: `laptop`, `vm` and `cloud`, with both users on each, and the app `notes`
+/// on `cloud`.
+impl Default for Files {
+    fn default() -> Files {
+        let host = |name: &str| (name.to_owned(), Host::default());
         let notes = App {
             revision: 1,
             host: CLOUD.to_owned(),
@@ -121,7 +108,9 @@ impl Files {
             abroad: false,
         }
     }
+}
 
+impl Files {
     /// Returns the host `name`, to edit it.
     ///
     /// # Panics
@@ -132,12 +121,12 @@ impl Files {
     }
 }
 
-impl Host {
-    /// Returns a new host, with both users.
-    pub(crate) fn new() -> Host {
+/// A new host, with both users.
+impl Default for Host {
+    fn default() -> Host {
         Host {
             revision: 1,
-            users: BTreeSet::from([ALICE, BOB].map(str::to_owned)),
+            users: BTreeSet::from([USER, OTHER_USER].map(str::to_owned)),
         }
     }
 }

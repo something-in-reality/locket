@@ -55,8 +55,8 @@ pub(crate) fn job(printed: &str) -> Unit {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::declaration::System;
-    use locket::schema::test::{declaration, path};
+    use locket::schema::declaration::{Declaration, System};
+    use locket::schema::test::path;
 
     use super::*;
 
@@ -69,7 +69,7 @@ mod tests {
             },
             thing: "derivation laptop".to_owned(),
             own: true,
-            builder: declaration().builder,
+            builder: Declaration::default().builder,
             serial: 1,
         };
         for (runs, boots, expected) in [

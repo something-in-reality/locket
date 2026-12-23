@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::command::Ran;
-use crate::files::{ALICE, App, BOB, CLOUD, Files, LAPTOP, RELAY, SPARE, VM};
+use crate::files::{App, CLOUD, Files, LAPTOP, OTHER_USER, RELAY, SPARE, USER, VM};
 use crate::life::{LONG, Life};
 use crate::mistakes::mistakes;
 use crate::nix::{self, PASSWORD, PLACED, SECRET};
@@ -174,7 +174,7 @@ async fn a_host_runs_what_is_declared_or_what_it_ran_before(life: &Life) -> Resu
 async fn nobody_gets_in_where_they_are_not_listed(life: &Life) -> Result<(), String> {
     let lists = |host: &str| {
         let seen = life.world.seen(host)?;
-        Some(seen.declared(host)?.users.contains(BOB))
+        Some(seen.declared(host)?.users.contains(OTHER_USER))
     };
     for to in life.world.followed().into_keys() {
         for from in [LAPTOP, VM] {
@@ -184,10 +184,12 @@ async fn nobody_gets_in_where_they_are_not_listed(life: &Life) -> Result<(), Str
             if there && here {
                 continue;
             }
-            let login = life.world.command.login(BOB, from, &to, "whoami");
+            let login = life.world.command.login(OTHER_USER, from, &to, "whoami");
             let login = tokio::time::timeout(Duration::from_secs(5), login).await;
             holds(!login.as_ref().is_ok_and(|login| login.code == 0), || {
-                format!("`{BOB}` is not listed on `{from}` and `{to}`, and got in: {login:?}")
+                format!(
+                    "`{OTHER_USER}` is not listed on `{from}` and `{to}`, and got in: {login:?}"
+                )
             })?;
         }
     }
@@ -548,7 +550,7 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
         } else if host == SPARE {
             needed.push(("hypervisor", format!("credential {host}"), LAPTOP));
         }
-        if files.secret.is_some() && configured.users.contains(BOB) {
+        if files.secret.is_some() && configured.users.contains(OTHER_USER) {
             let places = if host == LAPTOP {
                 "nix-darwin"
             } else {
@@ -645,7 +647,7 @@ async fn a_login_runs_as_its_user_and_ends_with_the_programs_code(
     life: &Life,
 ) -> Result<(), String> {
     let files = life.world.files();
-    for user in [ALICE, BOB] {
+    for user in [USER, OTHER_USER] {
         let listed = |host: &str| files.hosts[host].users.contains(user);
         for from in [LAPTOP, VM].into_iter().filter(|from| listed(from)) {
             for to in files.hosts.keys().filter(|to| listed(to)) {
@@ -669,7 +671,7 @@ async fn a_secret_is_on_its_readers_and_nowhere_else(life: &Life) -> Result<(), 
     let files = life.world.files();
     for (host, declared) in &files.hosts {
         let expected = files.secret.clone();
-        let expected = expected.filter(|_| declared.users.contains(BOB));
+        let expected = expected.filter(|_| declared.users.contains(OTHER_USER));
         let placed = life.world.file(host, &format!("/run/secrets/{PLACED}"));
         holds(placed == expected, || {
             format!("`{host}` has the secret {placed:?}, and is to have {expected:?}")
@@ -709,16 +711,16 @@ async fn a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log(
     let (Some(secret), command) = (files.secret, &life.world.command) else {
         return Ok(());
     };
-    const COPY: &str = "users/bob/secrets/copy.secret";
+    const COPY: &str = "users/other-user/secrets/copy.secret";
     let [from, to] = [SECRET, COPY].map(|path| command.files.join(path));
     std::fs::copy(from, &to).expect("a copy");
-    let copy = command.read(ALICE, LAPTOP, COPY).await;
+    let copy = command.read(USER, LAPTOP, COPY).await;
     std::fs::remove_file(to).expect("the copy is there");
     let helps = format!("run `locket seal {COPY} --from <OLD>`");
     let refused = copy.code == 1 && copy.out.is_empty() && copy.err.contains(&helps);
     holds(refused, || format!("a copy of the secret opens: {copy:?}"))?;
     for (from, declared) in &files.hosts {
-        for user in [ALICE, BOB] {
+        for user in [USER, OTHER_USER] {
             let listed = declared.users.contains(user);
             let read = command.read(user, from, SECRET).await;
             let expected = if listed { (0, &*secret) } else { (1, "") };

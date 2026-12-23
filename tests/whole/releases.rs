@@ -19,7 +19,7 @@ use crate::world::Over;
 
 /// Lives `story` for each seed on hosts that run the release before.
 fn before(story: impl AsyncFn(&Life) -> Result<(), Broken>) {
-    before_with(&Files::new(), story);
+    before_with(&Files::default(), story);
 }
 
 /// Lives `story` for each seed on hosts that run the release before, which has deployed `files`.
@@ -72,8 +72,8 @@ fn a_release_installs_the_next() {
 
 #[test]
 fn a_guest_that_the_release_before_made_stays_as_it_is_and_is_the_lockets() {
-    let mut files = Files::new();
-    files.hosts.insert(SPARE.to_owned(), Host::new());
+    let mut files = Files::default();
+    files.hosts.insert(SPARE.to_owned(), Host::default());
     before_with(&files, async |life| {
         let guests = || life.world.hypervisor().guests();
         let made = guests();

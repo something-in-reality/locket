@@ -76,13 +76,13 @@ pub(crate) fn admitted(
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::test::{CLOUD, LOCKET, declaration, root};
+    use locket::schema::test::{CLOUD, LOCKET, root};
 
     use super::*;
 
     #[test]
     fn the_relay_admits_the_lockets_key_and_each_host() {
-        let declaration = declaration();
+        let declaration = Declaration::default();
         let [locket, stranger] = [0, 1].map(|seed| root(seed).child(&LOCKET).id().into());
         let cloud = declaration.hosts[&CLOUD].id.into();
         let admitted = |endpoint| admitted(endpoint, locket, Some(&declaration));

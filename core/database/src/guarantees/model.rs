@@ -9,7 +9,7 @@ use std::path::Path;
 use proptest::prelude::*;
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state_machine};
 use schema::database::{Conflict, Expected, Position, Put, Start};
-use schema::test::alice;
+use schema::test::user;
 use schema::{Retention, TopicName};
 
 use crate::disk::cut;
@@ -267,7 +267,7 @@ impl StateMachineTest for Modelled {
     }
 
     fn apply(tested: Tested, model: &Model, transition: Transition) -> Tested {
-        let by = alice();
+        let by = user();
         let Tested {
             mut store,
             directory,

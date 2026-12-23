@@ -91,7 +91,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             it["locket"]["apps"]["notes"]["host"] = json!("attic");
         }),
         nix("`vm` lists `root` as a user", |it| {
-            it["locket"]["hosts"]["vm"]["users"] = json!(["alice", "root"]);
+            it["locket"]["hosts"]["vm"]["users"] = json!(["user", "root"]);
         }),
         // What would delete a disk.
         nix("the locket's events are on `cloud`, not on `vm`", |it| {
@@ -259,7 +259,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             ..nix("invalid secret's path", |_| {})
         },
         Mistake {
-            sealed: &["users/alice/secrets/-lost.secret"],
+            sealed: &["users/user/secrets/-lost.secret"],
             ..nix("invalid secret's path", |_| {})
         },
         Mistake {
@@ -293,16 +293,16 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             )
         },
         nix(
-            "warning: secret `absent` of user `alice` on `vm` not found",
+            "warning: secret `absent` of user `user` on `vm` not found",
             |it| {
-                let secret = json!({ "owner": "alice", "path": "alice/absent" });
+                let secret = json!({ "owner": "user", "path": "user/absent" });
                 it["hosts"]["vm"]["secrets"]["absent"] = secret;
             },
         ),
         Mistake {
-            sealed: &["users/alice/secrets/unread.secret"],
+            sealed: &["users/user/secrets/unread.secret"],
             ..nix(
-                "warning: secret `users/alice/secrets/unread.secret` is not read by any host",
+                "warning: secret `users/user/secrets/unread.secret` is not read by any host",
                 |_| {},
             )
         },

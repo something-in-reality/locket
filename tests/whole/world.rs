@@ -109,7 +109,7 @@ pub(crate) struct World {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Seen {
     /// The declaration that it follows, if it has one: its serial, and the files that it says, but
-    /// for bob's secret.
+    /// for the other user's secret.
     pub(crate) follows: Option<(u64, Files)>,
     /// The revision of the configuration that it runs: 0 for the system of its image.
     pub(crate) runs: Option<u32>,
@@ -239,7 +239,7 @@ impl World {
 
     // The files.
 
-    /// Returns the files that `host` was last installed with, but for bob's secret: its first ones, which
+    /// Returns the files that `host` was last installed with, but for the other user's secret: its first ones, which
     /// it runs until another host hands it what is deployed.
     pub(crate) fn first(&self, host: &str) -> Option<Files> {
         self.first.borrow().get(host).cloned()
@@ -265,7 +265,7 @@ impl World {
         *self.files.files() = files;
     }
 
-    /// Writes bob's secret among the files, sealed, or removes it.
+    /// Writes the other user's secret among the files, sealed, or removes it.
     async fn seal(&self, secret: Option<String>) {
         if secret == self.files().secret {
             return;
@@ -289,7 +289,7 @@ impl World {
             let mut sealed = self.command.seal(LAPTOP, file, "value").await;
             if sealed.code != 0 {
                 // The command seals no file at such a path, so the owner moves one there.
-                const FIRST: &str = "users/alice/secrets/first.secret";
+                const FIRST: &str = "users/user/secrets/first.secret";
                 sealed = self.command.seal(LAPTOP, FIRST, "value").await;
                 let [from, to] = [FIRST, file].map(|file| self.command.files.join(file));
                 let directory = to.parent().expect("a directory of the files");
@@ -961,14 +961,15 @@ impl World {
         }
     }
 
-    /// Hands `host` a declaration newer than any, which gives mallory an account on each host, and
+    /// Hands `host` a declaration newer than any, which gives a-stranger an account on each host, and
     /// which the key of another locket of the same name has signed.
     pub(crate) fn forge(&self, host: &str) {
         let newest = self.declarations.borrow().values().last().cloned();
         if let Some(mut forged) = newest {
             forged.serial += 1;
             for host in forged.hosts.values_mut() {
-                host.users.insert("mallory".parse().expect("a user's name"));
+                host.users
+                    .insert("a-stranger".parse().expect("a user's name"));
             }
             self.hand(host, &forged, !self.seed);
         }
@@ -1023,7 +1024,7 @@ fn short(path: &StorePath) -> &str {
     path.as_str().split_once('-').map_or("", |(_, name)| name)
 }
 
-/// Returns what `declaration` says of the files, but for bob's secret, which it has sealed, and where
+/// Returns what `declaration` says of the files, but for the other user's secret, which it has sealed, and where
 /// `spare` is.
 fn said(declaration: &Declaration) -> Files {
     let hosts = declaration.hosts.iter().map(|(name, host)| {

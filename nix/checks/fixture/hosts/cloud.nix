@@ -4,5 +4,5 @@
     "base/host"
     "mail"
   ];
-  users = [ "alice" ];
+  users = [ "user" ];
 }

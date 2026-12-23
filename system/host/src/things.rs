@@ -291,7 +291,7 @@ mod tests {
     use std::sync::Arc;
 
     use locket::schema::declaration::{Declaration, Envelope};
-    use locket::schema::test::{CLOUD, LOCKET, declaration, path, root};
+    use locket::schema::test::{CLOUD, LOCKET, path, root};
 
     use super::*;
 
@@ -300,11 +300,11 @@ mod tests {
     fn planned(serial: u64) -> Vec<(String, bool)> {
         let newest = Declaration {
             serial,
-            ..declaration()
+            ..Declaration::default()
         };
         let declared = Declared {
             envelope: Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope,
-            declaration: Arc::new(declaration()),
+            declaration: Arc::new(Declaration::default()),
         };
         let (controller, host) = (Name::from_static("no-controller"), CLOUD);
         let buckets = Buckets::default();

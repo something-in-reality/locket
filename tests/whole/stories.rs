@@ -8,7 +8,7 @@ use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use tokio::time::Instant;
 
-use crate::files::{ALICE, CLOUD, Files, HOSTS, LAPTOP, SPARE, VM, ZONE};
+use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
 use crate::guarantees::{Broken, once_mended};
 use crate::life::{LONG, Life};
 use crate::ports;
@@ -234,7 +234,7 @@ async fn guest(life: &Life) -> Result<(), Broken> {
         drop(
             files
                 .hosts
-                .insert(SPARE.to_owned(), crate::files::Host::new()),
+                .insert(SPARE.to_owned(), crate::files::Host::default()),
         )
     };
     life.world.edit(edit).await;
@@ -269,7 +269,7 @@ async fn service(life: &Life) -> Result<(), Broken> {
         last.unwrap_or_default().to_owned()
     };
     // A program that a person runs is a unit too, and none of the host's.
-    let typed = world.command.login(ALICE, LAPTOP, VM, "whoam").await;
+    let typed = world.command.login(USER, LAPTOP, VM, "whoam").await;
     must(
         typed.code == 127,
         "a_login_ends_with_the_programs_code",
@@ -406,11 +406,11 @@ async fn blank(life: &Life) -> Result<(), Broken> {
         "the_lockets_key_opens_every_host_whatever_it_runs",
         root,
     )?;
-    let alice = command.login(ALICE, LAPTOP, VM, "whoami").await;
+    let user = command.login(USER, LAPTOP, VM, "whoami").await;
     must(
-        alice.code != 0,
+        user.code != 0,
         "nobody_gets_in_where_they_are_not_listed",
-        alice,
+        user,
     )?;
     alone(life, VM, false);
     life.world.start(CLOUD).await;

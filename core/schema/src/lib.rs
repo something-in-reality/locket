@@ -328,7 +328,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::declaration::Envelope;
+    use crate::declaration::{Declaration, Envelope};
+    use crate::test::names::USER;
     use crate::test::{CLOUD, SITE};
 
     fn round_trips<E: Event + PartialEq + fmt::Debug>(event: &E) -> Result<(), TestCaseError> {
@@ -361,10 +362,10 @@ mod tests {
         });
         assert_eq!(component.to_string(), "component:site@cloud");
         let user = Caller::User {
-            user: "alice".parse().expect("a user"),
+            user: USER.parse().expect("a user"),
             host: CLOUD,
         };
-        assert_eq!(user.to_string(), "user:alice@cloud");
+        assert_eq!(user.to_string(), "user:user@cloud");
         for caller in [component, Caller::Holder, user] {
             let read = caller.to_string().parse::<Caller>();
             assert_eq!(read.expect("a caller's text"), caller);
@@ -407,7 +408,7 @@ mod tests {
 
     #[test]
     fn an_event_value_with_bytes_after_it_does_not_decode() {
-        let status = test::status(&test::declaration(), &CLOUD);
+        let status = test::status(&Declaration::default(), &CLOUD);
         let bytes = [encode(&status), vec![0]].concat();
         let read = decode::<kernel::Status>(&bytes);
         assert_eq!(read, Err(postcard::Error::DeserializeBadEncoding));
@@ -445,7 +446,7 @@ mod tests {
             format: 1,
             digest: vec![1, 2],
             signer: Some(declaration::Signer {
-                user: "alice".parse().expect("a user"),
+                user: USER.parse().expect("a user"),
                 host: CLOUD,
             }),
             signature: vec![3],
@@ -461,7 +462,7 @@ mod tests {
             format: 1,
             digest: vec![1, 2],
             signer: Some(wit::locket::kernel::host::Signer {
-                user: "alice".to_owned(),
+                user: USER.to_owned(),
                 host: CLOUD.to_string(),
             }),
             signature: vec![3],

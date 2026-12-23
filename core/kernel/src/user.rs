@@ -62,9 +62,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use identity::EndpointId;
+    use schema::declaration::Declaration;
     use schema::declaration::Envelope;
     use schema::kernel::Declared;
-    use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
+    use schema::test::{CLOUD, LAPTOP, LOCKET, VM, root};
     use schema::wire::{Answer, Request};
     use schema::{Request as _, native};
 
@@ -73,12 +74,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_host_vouches_for_no_user_but_those_the_declaration_gives_it() {
-        let mut declaration = declaration();
+        let mut declaration = Declaration::default();
         let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
         laptop.users.insert("user".parse().expect("a user"));
         let network = net::Network::new(0);
         let directory = tempfile::tempdir().expect("a directory");
-        let kernel = crate::fixture::host(&network, directory.path(), GUEST).start();
+        let kernel = crate::fixture::host(&network, directory.path(), VM).start();
         let kernel = kernel.await.expect("the kernel starts");
         let locket = root(0).child(&LOCKET);
         let declared = kernel.declare(Envelope::seal(&declaration, &locket));
@@ -95,7 +96,7 @@ mod tests {
                 values: schema::encode(&Declared { after: None }),
             };
             let endpoint = network.endpoint(id, BTreeSet::new());
-            let peer = EndpointId::from(locket.child(&GUEST).id());
+            let peer = EndpointId::from(locket.child(&VM).id());
             let answer = endpoint.call(peer, Message::from(schema::encode(&request)));
             let answer = answer
                 .await

@@ -1427,7 +1427,7 @@ impl Default for Github {
         };
         Github {
             token: GITHUB_TOKEN.to_owned(),
-            user: "alice".to_owned(),
+            user: "user".to_owned(),
             owners: BTreeMap::from([(OWNER.to_owned(), owner)]),
             requests: Vec::new(),
             failures: Failures::default(),
@@ -1871,7 +1871,7 @@ mod tests {
     #[test]
     fn a_users_repositories_are_the_tokens_users() {
         let mut github = Github::default();
-        github.owners.insert("alice".to_owned(), Owner::default());
+        github.owners.insert("user".to_owned(), Owner::default());
         let mut sent = |method: Method, path: &str, body: &Value| {
             let request = request(
                 method,
@@ -1890,11 +1890,11 @@ mod tests {
         let theirs = sent(Method::GET, "/orgs/example/repos", &Value::Null);
         assert_eq!([named(mine), named(theirs)], [json!("notes"), Value::Null]);
         let kind = |login: &str| format!("/users/{login}");
-        let user = sent(Method::GET, &kind("alice"), &Value::Null).1;
+        let user = sent(Method::GET, &kind("user"), &Value::Null).1;
         let organization = sent(Method::GET, &kind("example"), &Value::Null).1;
         let kinds = [user["type"].clone(), organization["type"].clone()];
         assert_eq!(kinds, [json!("User"), json!("Organization")]);
-        let (status, _) = sent(Method::GET, "/orgs/alice", &Value::Null);
+        let (status, _) = sent(Method::GET, "/orgs/user", &Value::Null);
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 

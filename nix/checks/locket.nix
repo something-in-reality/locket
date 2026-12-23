@@ -24,7 +24,7 @@
   hosts.laptop = {
     platform = "aarch64-darwin";
     modules = [ "base" ];
-    users = [ "alice" ];
+    users = [ "user" ];
   };
   hosts.vm = {
     platform = "aarch64-linux";
@@ -34,7 +34,7 @@
       disk = "100GiB";
     };
     modules = [ "base" ];
-    users = [ "alice" ];
+    users = [ "user" ];
   };
   hosts.cloud = {
     platform = "aarch64-linux";
@@ -45,7 +45,7 @@
       disk = "50GiB";
     };
     modules = [ "base" ];
-    users = [ "alice" ];
+    users = [ "user" ];
   };
 
   # The project `acme` needs no line: the machine names it.

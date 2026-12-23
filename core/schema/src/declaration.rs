@@ -937,7 +937,8 @@ mod tests {
     use crate::interface::http::HANDLER as HTTP_HANDLER;
     use crate::kernel::Status;
     use crate::native::{DATABASE, KERNEL, UNSAFE};
-    use crate::test::{CLOUD, GUEST, LAPTOP, LOCKET, SITE, built};
+    use crate::test::names::{OTHER_USER, USER};
+    use crate::test::{CLOUD, LAPTOP, LOCKET, SITE, VM, built};
     use crate::thing::{Key, Stage, Thing, Whose};
 
     fn name(text: &str) -> Name {
@@ -950,8 +951,8 @@ mod tests {
 
     const PROXY: Name = Name::from_static("proxy");
 
-    fn declaration() -> Declaration {
-        let mut declaration = crate::test::declaration();
+    fn with_proxy() -> Declaration {
+        let mut declaration = Declaration::default();
         let site = declaration.components[&SITE].clone();
         let proxy = Component {
             instance: Instance {
@@ -962,7 +963,7 @@ mod tests {
                 },
                 ..site.instance.clone()
             },
-            hosts: vec![CLOUD, GUEST],
+            hosts: vec![CLOUD, VM],
             hostnames: Vec::new(),
             ..site
         };
@@ -974,27 +975,20 @@ mod tests {
         crate::test::root(0).child(&LOCKET)
     }
 
-    fn alice() -> Signer {
+    fn signer() -> Signer {
         Signer {
-            user: "alice".parse().expect("a user"),
+            user: USER.parse().expect("a user"),
             host: LAPTOP,
         }
     }
 
-    fn peopled() -> Declaration {
-        let mut declaration = declaration();
-        let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
-        laptop.users = BTreeSet::from([alice().user]);
-        declaration
-    }
-
     #[test]
     fn a_declaration_opens_if_the_locket_or_a_host_with_its_user_signed_it() {
-        let (locket, before) = (canonical(), peopled());
-        let next = Declaration {
-            serial: before.serial + 1,
-            ..declaration()
-        };
+        let (locket, before) = (canonical(), Declaration::default());
+        // It no longer lists the user who signs it.
+        let mut next = before.clone();
+        next.serial += 1;
+        next.hosts.values_mut().for_each(|host| host.users.clear());
         let draft = || Signed::draft(&next, None, 0);
         let signed = |signer: Option<Signer>, seed: &Seed<identity::Host>| Signed {
             envelope: draft().envelope.sign(signer, seed),
@@ -1010,12 +1004,12 @@ mod tests {
         let other = Envelope::seal(&next, &crate::test::root(1).child(&LOCKET));
         assert_matches!(opened(&other, Some(&before)), Err(Unopened::Signature(_)));
 
-        let deployed = signed(Some(alice()), &laptop);
+        let deployed = signed(Some(signer()), &laptop);
         assert_eq!(opened(&deployed, Some(&before)).expect("it opens"), next);
         assert_matches!(opened(&deployed, None), Err(Unopened::Unsigned));
         assert_matches!(opened(&deployed, Some(&next)), Err(Unopened::Signer(_)));
         for forged in [
-            signed(Some(alice()), &locket.child(&CLOUD)),
+            signed(Some(signer()), &locket.child(&CLOUD)),
             signed(None, &laptop),
         ] {
             let opened = opened(&forged, Some(&before));
@@ -1027,7 +1021,7 @@ mod tests {
     fn a_body_opens_only_as_its_envelope_says() {
         let locket = canonical();
         let sealed = |edit: fn(&mut Signed)| {
-            let mut draft = Signed::draft(&declaration(), None, 0);
+            let mut draft = Signed::draft(&with_proxy(), None, 0);
             edit(&mut draft);
             Signed {
                 envelope: draft.envelope.sign(None, &locket),
@@ -1035,7 +1029,7 @@ mod tests {
             }
         };
         let opened = |signed: Signed| signed.open(&locket.id(), None);
-        assert_eq!(opened(sealed(|_| {})).expect("it opens"), declaration());
+        assert_eq!(opened(sealed(|_| {})).expect("it opens"), with_proxy());
         assert_matches!(
             opened(sealed(|signed| signed.body.push(0))),
             Err(Unopened::Digest)
@@ -1057,7 +1051,7 @@ mod tests {
         let envelope = |serial: u64, digest: u8| Envelope {
             serial,
             digest: vec![digest; 32],
-            ..Signed::draft(&declaration(), None, 0).envelope
+            ..Signed::draft(&with_proxy(), None, 0).envelope
         };
         let ordered = [
             envelope(1, 9),
@@ -1096,7 +1090,7 @@ mod tests {
             systems: BTreeMap::from([(CLOUD, system)]),
             format: 1,
             digest: vec![0xab; 32],
-            signer: Some(alice()),
+            signer: Some(signer()),
             signature: vec![0xcd; 64],
         };
         expect![[r#"
@@ -1105,10 +1099,10 @@ mod tests {
             66387767326e667a33646e70357a376a6439646478306d2d73797374656d362f
             6e69782f73746f72652f30633078673166703466387767326e667a33646e7035
             7a376a6439646478306d2d73797374656d2e6472760120ababababababababab
-            ababababababababababababababababababababababab0105616c696365066c
-            6170746f7040cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+            ababababababababababababababababababababababab010475736572066c61
+            70746f7040cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
             cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
-            cdcdcdcdcdcd"#]]
+            cdcdcdcdcd"#]]
         .assert_eq(&hex(&crate::encode(&envelope)));
         expect![[r#"
             6c6f636b657420323032362d31322d323220656e76656c6f7065ac020120efef
@@ -1117,14 +1111,14 @@ mod tests {
             667a33646e70357a376a6439646478306d2d73797374656d362f6e69782f7374
             6f72652f30633078673166703466387767326e667a33646e70357a376a643964
             6478306d2d73797374656d2e6472760120ababababababababababababababab
-            ababababababababababababababababab0105616c696365066c6170746f70"#]]
+            ababababababababababababababababab010475736572066c6170746f70"#]]
         .assert_eq(&hex(&envelope.message()));
     }
 
     #[test]
     fn a_hosts_exporter_of_an_interface_is_its_one_component_that_exports_it() {
         let greeter = &Interface::from_static("test:greeter/greeter@1.0.0");
-        let mut declaration = declaration();
+        let mut declaration = with_proxy();
         let site = declaration
             .components
             .get_mut(&SITE)
@@ -1154,8 +1148,8 @@ mod tests {
             declaration.admits(&caller, target, read)
         };
         let lacks = Err(Refused::Unimported(read.clone()));
-        assert_eq!(calls(&declaration(), SITE, CLOUD, &DATABASE), lacks);
-        let mut declaration = declaration();
+        assert_eq!(calls(&with_proxy(), SITE, CLOUD, &DATABASE), lacks);
+        let mut declaration = with_proxy();
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.instance.world.imports.push(read.clone());
         assert_eq!(calls(&declaration, SITE, CLOUD, &DATABASE), Ok(()));
@@ -1170,21 +1164,18 @@ mod tests {
 
     #[test]
     fn a_user_calls_what_is_exported_from_a_host_that_has_them() {
-        let mut declaration = declaration();
-        let user = |name: &str| name.parse::<UserName>().expect("a user");
-        let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
-        laptop.users = BTreeSet::from([user("alice")]);
+        let declaration = Declaration::default();
         let calls = |name: &str, host: Name, target: &Name| {
             let caller = Caller::User {
-                user: user(name),
+                user: name.parse().expect("a user"),
                 host,
             };
             declaration.admits(&caller, target, &interface::database::READ)
         };
-        assert_eq!(calls("alice", LAPTOP, &DATABASE), Ok(()));
-        let refused = calls("alice", LAPTOP, &KERNEL);
+        assert_eq!(calls(USER, LAPTOP, &DATABASE), Ok(()));
+        let refused = calls(USER, LAPTOP, &KERNEL);
         assert_matches!(refused, Err(Refused::Unexported { .. }));
-        for (name, host) in [("bob", LAPTOP), ("root", LAPTOP), ("alice", CLOUD)] {
+        for (name, host) in [(OTHER_USER, LAPTOP), ("root", LAPTOP), (USER, CLOUD)] {
             let refused = calls(name, host.clone(), &DATABASE);
             assert_matches!(refused, Err(Refused::User { .. }), "{name}@{host}");
         }
@@ -1192,7 +1183,7 @@ mod tests {
 
     #[test]
     fn a_topic_is_its_components_and_those_of_locket_are_lockets_components() {
-        let mut declaration = declaration();
+        let mut declaration = with_proxy();
         let notes = TopicName::from_static("site.notes.v1");
         let orders = TopicName::from_static("shop.orders.v1");
         let site = declaration.components.get_mut(&SITE).expect("the app");
@@ -1216,7 +1207,7 @@ mod tests {
 
     #[test]
     fn whoever_holds_the_lockets_key_logs_in_and_declares_and_calls_nothing_else() {
-        let declaration = declaration();
+        let declaration = with_proxy();
         let admits = |target: Name, interface: Interface| {
             let admitted = declaration.admits(&Caller::Holder, &target, &interface);
             admitted.is_ok()
@@ -1237,20 +1228,20 @@ mod tests {
 
     #[test]
     fn a_request_is_served_on_the_senders_host_first() {
-        let mut declaration = declaration();
+        let mut declaration = with_proxy();
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.hosts = vec![LAPTOP, CLOUD];
         let elsewhere = Name::from_static("elsewhere");
         assert_eq!(declaration.host(&SITE, &LAPTOP), Some(&LAPTOP));
-        assert_eq!(declaration.host(&SITE, &GUEST), Some(&LAPTOP));
+        assert_eq!(declaration.host(&SITE, &VM), Some(&LAPTOP));
         assert_eq!(declaration.host(&SITE, &elsewhere), Some(&LAPTOP));
         let unplaced = Name::from_static("unplaced");
-        assert_eq!(declaration.host(&unplaced, &GUEST), None);
+        assert_eq!(declaration.host(&unplaced, &VM), None);
     }
 
     #[test]
     fn each_build_is_listed_once() {
-        let mut declaration = declaration();
+        let mut declaration = with_proxy();
         let site = declaration.components[&SITE].clone();
         declaration
             .components
@@ -1259,8 +1250,8 @@ mod tests {
         let linux = |name: &str| built(name, Platform::Aarch64Linux);
         let expected = [
             &linux("system-cloud-1"),
-            &linux("system-guest-1"),
             &built("system-laptop-1", Platform::Aarch64Darwin),
+            &linux("system-vm-1"),
             &linux("site"),
         ];
         assert_eq!(builds, expected);
@@ -1268,7 +1259,7 @@ mod tests {
 
     #[test]
     fn a_host_holds_its_system_and_its_apps() {
-        let declaration = declaration();
+        let declaration = with_proxy();
         let holds: Vec<&Built> = declaration.holds(&CLOUD).collect();
         let linux = |name: &str| built(name, Platform::Aarch64Linux);
         assert_eq!(holds, [&linux("system-cloud-1"), &linux("site")]);
@@ -1292,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_topic_keyed_by_host_takes_the_keys_of_the_writers_host_alone() {
-        let declaration = crate::test::declaration();
+        let declaration = Declaration::default();
         let controller = |host: &Name| Key {
             host: host.clone(),
             controller: nix::BUILDER,
@@ -1306,8 +1297,8 @@ mod tests {
             whose: Whose::Ours,
             stage: Stage::Settled,
         };
-        for host in [CLOUD, GUEST, LAPTOP] {
-            for key in [CLOUD, GUEST, LAPTOP] {
+        for host in [CLOUD, VM, LAPTOP] {
+            for key in [CLOUD, VM, LAPTOP] {
                 let puts: [(TopicName, Put<()>); 4] = [
                     (
                         Status::TOPIC,
@@ -1327,19 +1318,11 @@ mod tests {
 
     #[test]
     fn a_key_is_of_a_host_if_it_is_its_name_or_begins_with_it_and_a_slash() {
-        for key in ["guest", "guest/", "guest/postgresql.service"] {
-            assert!(hosts(&GUEST, key), "`{key}`");
+        for key in ["vm", "vm/", "vm/postgresql.service"] {
+            assert!(hosts(&VM, key), "`{key}`");
         }
-        for key in [
-            "",
-            "/",
-            "gues",
-            "guests",
-            "guest-2/unit",
-            "cloud/guest",
-            "Guest",
-        ] {
-            assert!(!hosts(&GUEST, key), "`{key}`");
+        for key in ["", "/", "gues", "vms", "vm-2/unit", "cloud/vm", "Guest"] {
+            assert!(!hosts(&VM, key), "`{key}`");
         }
     }
 
@@ -1374,18 +1357,18 @@ mod tests {
 
     #[test]
     fn a_put_whose_value_is_not_its_keys_event_is_written_by_nobody() {
-        let declaration = crate::test::declaration();
-        let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
+        let declaration = Declaration::default();
+        let vm = crate::encode(&crate::test::status(&declaration, &VM));
         let Signed { envelope, .. } = Envelope::seal(&declaration, &canonical());
         let envelope = crate::encode(&envelope);
-        let kernel = kernel(&GUEST);
-        let honest = put(Some("guest"), Some(guest.clone()));
+        let kernel = kernel(&VM);
+        let honest = put(Some("vm"), Some(vm.clone()));
         assert!(takes(&kernel, &Status::TOPIC, &honest));
         for (topic, refused) in [
-            (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
-            (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
-            (Status::TOPIC, put(Some("guest"), Some(envelope.clone()))),
-            (Envelope::TOPIC, put(Some("guest"), Some(envelope.clone()))),
+            (Status::TOPIC, put(Some("cloud"), Some(vm.clone()))),
+            (Status::TOPIC, put(Some("vm"), Some(vec![0xff]))),
+            (Status::TOPIC, put(Some("vm"), Some(envelope.clone()))),
+            (Envelope::TOPIC, put(Some("vm"), Some(envelope.clone()))),
         ] {
             let taken = takes(&kernel, &topic, &refused);
             assert!(!taken, "`{:?}` of `{topic}`", refused.key);
@@ -1398,31 +1381,31 @@ mod tests {
     fn a_component_writes_any_key_of_a_topic_not_lockets() {
         let notes = TopicName::from_static("site.notes.v1");
         let note = put(Some("cloud"), Some(vec![1]));
-        assert!(takes(&kernel(&GUEST), &notes, &note));
+        assert!(takes(&kernel(&VM), &notes, &note));
     }
 
     #[test]
     fn a_user_writes_the_keys_of_their_host_alone() {
-        let declaration = crate::test::declaration();
-        let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
-        let status = put(Some("guest"), Some(guest));
+        let declaration = Declaration::default();
+        let vm = crate::encode(&crate::test::status(&declaration, &VM));
+        let status = put(Some("vm"), Some(vm));
         let root = |host: Name| Caller::User {
             user: "root".parse().expect("a user"),
             host,
         };
-        assert!(takes(&root(GUEST), &Status::TOPIC, &status));
+        assert!(takes(&root(VM), &Status::TOPIC, &status));
         assert!(!takes(&root(CLOUD), &Status::TOPIC, &status));
     }
 
     #[test]
     fn an_item_opens_only_for_its_host_component_and_name() {
-        let (cloud, guest) = (canonical().child(&CLOUD), canonical().child(&GUEST));
+        let (cloud, vm) = (canonical().child(&CLOUD), canonical().child(&VM));
         let nixos = name("nixos");
         let sealed = Item::seal(&cloud, &nixos, "token", b"re_123");
         let opened = Item::open(&cloud, &nixos, "token", &sealed);
         assert_eq!(*opened.expect("its host, component and name"), b"re_123");
         for (host, component, item) in [
-            (&guest, &nixos, "token"),
+            (&vm, &nixos, "token"),
             (&cloud, &SITE, "token"),
             (&cloud, &nixos, "key"),
         ] {
@@ -1435,7 +1418,7 @@ mod tests {
     fn a_host_opens_each_secret_with_its_own_seed_and_its_share_of_the_files_key() {
         let root = crate::test::root(0);
         let seed = root.child(&LOCKET).child(&CLOUD);
-        let share = &crate::test::declaration().hosts[&CLOUD].key;
+        let share = &Declaration::default().hosts[&CLOUD].key;
         let path = "accounts/cloudflare/token.secret";
         let file = Secret::File {
             path: path.to_owned(),
@@ -1461,7 +1444,7 @@ mod tests {
             serial,
             hosts: BTreeMap::new(),
             database: name("home"),
-            builder: crate::test::declaration().builder,
+            builder: Declaration::default().builder,
             proxy: None,
             accounts: BTreeMap::new(),
             components: BTreeMap::new(),

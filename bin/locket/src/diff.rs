@@ -273,7 +273,7 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
 #[cfg(test)]
 mod tests {
     use schema::nix::NIXOS;
-    use schema::test::{GUEST, declaration};
+    use schema::test::VM;
     use schema::thing::{At, Whose};
 
     use super::*;
@@ -282,16 +282,16 @@ mod tests {
     fn a_declaration_is_deployed_again_where_it_was_refused_or_what_was_settled_changes() {
         let running = Declaration {
             serial: 2,
-            ..declaration()
+            ..Declaration::default()
         };
         let own = Key {
-            host: GUEST,
+            host: VM,
             controller: NIXOS,
             thing: None,
         };
         let system = Key {
             thing: Some(At {
-                place: "guest".to_owned(),
+                place: "vm".to_owned(),
                 name: "system".to_owned(),
             }),
             ..own.clone()
@@ -318,9 +318,9 @@ mod tests {
         let serial = running.serial;
         let because =
             |why: &str| Some(format!("the files are those of deploy {serial}, but {why}"));
-        let drifted = because("`guest/nixos` finds otherwise now");
+        let drifted = because("`vm/nixos` finds otherwise now");
         assert_eq!(again(Stage::Settled, makes()), drifted);
         let refused = again(refused(), Stage::Settled);
-        assert_eq!(refused, because("`guest/nixos` was refused"));
+        assert_eq!(refused, because("`vm/nixos` was refused"));
     }
 }

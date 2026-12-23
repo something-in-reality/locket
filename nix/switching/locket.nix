@@ -8,6 +8,6 @@
 
   hosts.machine = {
     platform = "aarch64-linux";
-    users = [ "alice" ];
+    users = [ "user" ];
   };
 }

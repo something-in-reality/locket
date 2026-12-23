@@ -438,14 +438,14 @@ impl Following<'_> {
 #[cfg(test)]
 mod tests {
     use schema::nix::NIXOS;
-    use schema::test::{CLOUD, GUEST, declaration, status};
+    use schema::test::{CLOUD, VM, status};
     use schema::thing::{At, Change, Key, Whose};
 
     use super::*;
 
     #[tokio::test(start_paused = true)]
     async fn a_deploy_gets_further_by_each_step_once_and_while_a_host_at_work_is_heard_from() {
-        let declaration = declaration();
+        let declaration = Declaration::default();
         let envelope = Signed::draft(&declaration, None, 0).envelope;
         let mut following = Following {
             envelope: &envelope,
@@ -467,8 +467,8 @@ mod tests {
         };
         let runs = |host| Says::Runs(status(&declaration, &host));
         assert!(advances(CLOUD, runs(CLOUD)));
-        assert!(advances(GUEST, runs(GUEST)));
-        assert!(!advances(GUEST, runs(GUEST)));
+        assert!(advances(VM, runs(VM)));
+        assert!(!advances(VM, runs(VM)));
         let makes = |host, controller, name: Option<&str>, stage| {
             let thing = name.map(|name| At {
                 place: "store".to_owned(),
@@ -488,18 +488,18 @@ mod tests {
             })
         };
         let making = || Stage::Making(Change::default());
-        let builds = |stage| makes(GUEST, BUILDER, Some("system"), stage);
+        let builds = |stage| makes(VM, BUILDER, Some("system"), stage);
         let switches = || makes(CLOUD, NIXOS, Some("system"), making());
-        assert!(advances(GUEST, builds(making())));
-        assert!(advances(GUEST, runs(GUEST)));
+        assert!(advances(VM, builds(making())));
+        assert!(advances(VM, runs(VM)));
         assert!(advances(CLOUD, switches()));
         assert!(!advances(CLOUD, runs(CLOUD)), "it waits for the builder");
         let failing = Stage::Failing(Change::default(), "no answer".to_owned());
-        assert!(!advances(GUEST, builds(failing)));
-        assert!(!advances(GUEST, runs(GUEST)));
-        assert!(!advances(GUEST, builds(making())));
-        assert!(advances(GUEST, builds(Stage::Settled)));
-        assert!(advances(GUEST, makes(GUEST, BUILDER, None, Stage::Settled)));
+        assert!(!advances(VM, builds(failing)));
+        assert!(!advances(VM, runs(VM)));
+        assert!(!advances(VM, builds(making())));
+        assert!(advances(VM, builds(Stage::Settled)));
+        assert!(advances(VM, makes(VM, BUILDER, None, Stage::Settled)));
         assert!(advances(CLOUD, runs(CLOUD)), "it has what it waited for");
         tokio::time::advance(LONG).await;
         assert!(!advances(CLOUD, runs(CLOUD)), "it is at it for too long");

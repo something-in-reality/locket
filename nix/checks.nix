@@ -41,8 +41,8 @@ in
             null
         );
 
-      intel = fixture.nixosConfigurations.intel.config;
-      mac = fixture.darwinConfigurations.mac.config;
+      cloud = fixture.nixosConfigurations.cloud.config;
+      laptop = fixture.darwinConfigurations.laptop.config;
 
       # A store path of `name` whose hash is the first 32 characters of its name's SHA-256 in
       # nix's base 32.
@@ -116,7 +116,7 @@ in
         "the locket template installs each class's first host with its newest release" = {
           holds =
             installed.nixos.system.stateVersion == lib.trivial.release
-            && installed.darwin.system.stateVersion == mac.system.maxStateVersion;
+            && installed.darwin.system.stateVersion == laptop.system.maxStateVersion;
           got = installed;
         };
         "each host is a configuration of its platform's class, by its name" =
@@ -131,13 +131,13 @@ in
             holds =
               got == [
                 [
-                  "arm"
-                  "intel"
+                  "cloud"
+                  "vm"
                 ]
-                [ "mac" ]
+                [ "laptop" ]
                 [
-                  "acomb"
-                  "york"
+                  "other"
+                  "proxy"
                 ]
               ];
             inherit got;
@@ -171,7 +171,7 @@ in
                 hosts.guest = {
                   platform = "aarch64-linux";
                   machine.hypervisor = {
-                    host = "mac";
+                    host = "laptop";
                     memory = "4GiB";
                     disk = "20GiB";
                     home = true;
@@ -199,7 +199,7 @@ in
               };
             };
             hypervisor = {
-              host = "mac";
+              host = "laptop";
               memory = "4GiB";
               disk = "20GiB";
             };
@@ -233,11 +233,11 @@ in
           let
             guested = self.lib.outputs { self = ./checks/guest; };
             systems = guested.darwinConfigurations // guested.nixosConfigurations;
-            mac = systems.mac.config;
+            laptop = systems.laptop.config;
             got = {
-              inherit (mac.services.hypervisor) enable;
-              found = lib.elem (dirOf mac.services.hypervisor.command) (
-                lib.splitString ":" mac.launchd.daemons.locket.path
+              inherit (laptop.services.hypervisor) enable;
+              found = lib.elem (dirOf laptop.services.hypervisor.command) (
+                lib.splitString ":" laptop.launchd.daemons.locket.path
               );
               without = systems.other.config.services.hypervisor.enable;
               module = systems.vm.config.systemd.sockets ? hypervisor-agent;
@@ -262,8 +262,8 @@ in
           {
             holds =
               got == {
-                acomb = false;
-                york = true;
+                other = false;
+                proxy = true;
               };
             inherit got;
           };
@@ -284,17 +284,17 @@ in
         "a host's system installs its host file: its locket's name, its own, and its locket's relay" =
           let
             got = lib.filterAttrs (name: file: !installs (configuration name) file) {
-              intel = {
+              cloud = {
                 locket = "fixture";
-                host = "intel";
+                host = "cloud";
               };
-              mac = {
+              laptop = {
                 locket = "fixture";
-                host = "mac";
+                host = "laptop";
               };
-              york = {
+              proxy = {
                 locket = "relay";
-                host = "york";
+                host = "proxy";
                 relay = "relay.example.org";
               };
             };
@@ -305,12 +305,12 @@ in
           };
       };
 
-      kept = map (directory: directory.dirPath) intel.environment.persistence."/persist".directories;
-      restart = intel.systemd.paths.locket-secret-resend-key.pathConfig;
-      restarts = intel.systemd.services.locket-secret-resend-key.serviceConfig.ExecStart;
-      renewal = intel.systemd.paths."locket-certificate-mail.example.org".pathConfig;
-      renews = intel.systemd.services."locket-certificate-mail.example.org".serviceConfig.ExecStart;
-      kickstart = mac.environment.launchDaemons."org.nixos.locket-secret-sync-key.plist".text;
+      kept = map (directory: directory.dirPath) cloud.environment.persistence."/persist".directories;
+      restart = cloud.systemd.paths.locket-secret-resend-key.pathConfig;
+      restarts = cloud.systemd.services.locket-secret-resend-key.serviceConfig.ExecStart;
+      renewal = cloud.systemd.paths."locket-certificate-mail.example.org".pathConfig;
+      renews = cloud.systemd.services."locket-certificate-mail.example.org".serviceConfig.ExecStart;
+      kickstart = laptop.environment.launchDaemons."org.nixos.locket-secret-sync-key.plist".text;
 
       # The configuration of a NixOS system of `modules` on the checks' platform.
       nixos =
@@ -339,9 +339,9 @@ in
       # The profile alone.
       profile = nixos [ self.nixosModules.host ];
 
-      # intel where systemd-boot does not count boots.
+      # The cloud where systemd-boot does not count boots.
       uncounted =
-        (fixture.nixosConfigurations.intel.extendModules {
+        (fixture.nixosConfigurations.cloud.extendModules {
           modules = [ { boot.loader.systemd-boot.bootCounting.enable = lib.mkForce false; } ];
         }).config;
 
@@ -401,7 +401,7 @@ in
         "a host without boot counting has no boot check" =
           let
             got = map (config: config.systemd.services ? locket-boot-check) [
-              intel
+              cloud
               uncounted
             ];
           in
@@ -437,8 +437,8 @@ in
           got = kept;
         };
         "a NixOS host's pre-switch check reads each path it keeps" = {
-          holds = lib.hasInfix "/home/alice/notes" intel.system.preSwitchChecks.locket-persistence;
-          got = intel.system.preSwitchChecks.locket-persistence;
+          holds = lib.hasInfix "/home/user/notes" cloud.system.preSwitchChecks.locket-persistence;
+          got = cloud.system.preSwitchChecks.locket-persistence;
         };
         "a sealed file restarts each unit its `restartUnits` lists each time it is written" = {
           holds =
@@ -457,9 +457,9 @@ in
           let
             got = {
               paths = lib.attrNames (
-                lib.filterAttrs (name: _: lib.hasPrefix "locket-secret-" name) intel.systemd.paths
+                lib.filterAttrs (name: _: lib.hasPrefix "locket-secret-" name) cloud.systemd.paths
               );
-              conditions = intel.systemd.services.backup.unitConfig;
+              conditions = cloud.systemd.services.backup.unitConfig;
             };
           in
           {
@@ -470,7 +470,7 @@ in
           let
             got = map (assertion: assertion.message) (
               lib.filter (assertion: !assertion.assertion)
-                (fixture.nixosConfigurations.intel.extendModules {
+                (fixture.nixosConfigurations.cloud.extendModules {
                   modules = [ { locket.derivedSecrets.resend-key = { }; } ];
                 }).config.assertions
             );
@@ -488,7 +488,7 @@ in
         "a port a hostname is served on that is no port's number is refused by its type" =
           let
             got = builtins.tryEval (
-              (fixture.nixosConfigurations.intel.extendModules {
+              (fixture.nixosConfigurations.cloud.extendModules {
                 modules = [
                   {
                     locket.serve."site.example.org".tcp.https = {
@@ -513,9 +513,9 @@ in
           {
             holds =
               got == {
-                arm = false;
-                intel = true;
-                mac = true;
+                vm = false;
+                cloud = true;
+                laptop = true;
               };
             inherit got;
           };
@@ -526,12 +526,12 @@ in
                 (
                   config:
                   lib.filter (lib.hasPrefix "/run/secrets") (
-                    map (file: toString (file.source or "")) (lib.attrValues config.hjem.users.alice.files)
+                    map (file: toString (file.source or "")) (lib.attrValues config.hjem.users.user.files)
                   )
                 )
                 [
-                  intel
-                  mac
+                  cloud
+                  laptop
                 ];
           in
           {

@@ -9,7 +9,7 @@ use rand::rngs::StdRng;
 use rand::seq::{IndexedRandom as _, SliceRandom as _};
 use rand::{RngExt as _, SeedableRng as _};
 
-use crate::files::{ALICE, App, BOB, CLOUD, Files, HOSTS, Host, LAPTOP, SPARE, VM, ZONE};
+use crate::files::{App, CLOUD, Files, HOSTS, LAPTOP, OTHER_USER, SPARE, USER, VM, ZONE};
 use crate::guarantees::Broken;
 use crate::life::Life;
 use crate::ports;
@@ -86,10 +86,10 @@ pub(crate) enum Edit {
     Mail(Option<&'static str>),
     /// `cloud` has a bucket for its backups from now on.
     Backups,
-    /// Bob's secret has a new value.
+    /// the other user's secret has a new value.
     Secret(u8),
-    /// Bob is a user of a host, or is not.
-    Bob(&'static str, bool),
+    /// The other user is a user of a host, or is not.
+    OtherUser(&'static str, bool),
     /// The files are again what they were so many deploys ago.
     Undo(usize),
 }
@@ -154,8 +154,8 @@ impl fmt::Display for Edit {
             Edit::Mail(None) => write!(f, "removes the mail server"),
             Edit::Backups => write!(f, "has {CLOUD} back up"),
             Edit::Secret(value) => write!(f, "seals the secret {value}"),
-            Edit::Bob(host, true) => write!(f, "lists {BOB} on {host}"),
-            Edit::Bob(host, false) => write!(f, "no longer lists {BOB} on {host}"),
+            Edit::OtherUser(host, true) => write!(f, "lists {OTHER_USER} on {host}"),
+            Edit::OtherUser(host, false) => write!(f, "no longer lists {OTHER_USER} on {host}"),
             Edit::Undo(deploys) => write!(f, "takes the files of {deploys} deploys ago"),
         }
     }
@@ -296,7 +296,7 @@ const EDITS: [&[Kind]; 2] = [
         |_| Step::Edit(Edit::Mail(Some(VM))),
         |_| Step::Edit(Edit::Backups),
         |random| Step::Edit(Edit::Secret(random.random())),
-        |_| Step::Edit(Edit::Bob(VM, true)),
+        |_| Step::Edit(Edit::OtherUser(VM, true)),
     ],
     &[
         |random| Step::Edit(Edit::Host(host(random))),
@@ -311,7 +311,7 @@ const EDITS: [&[Kind]; 2] = [
         },
         |random| Step::Edit(Edit::Mail(random.random::<bool>().then_some(CLOUD))),
         |random| Step::Edit(Edit::Secret(random.random())),
-        |random| Step::Edit(Edit::Bob(host(random), random.random())),
+        |random| Step::Edit(Edit::OtherUser(host(random), random.random())),
         |random| Step::Edit(Edit::Undo(random.random_range(1..4))),
     ],
 ];
@@ -320,8 +320,8 @@ const EDITS: [&[Kind]; 2] = [
 const USES: [Kind; 6] = [
     |random| Step::Write("notes", random.random_range(1..6)),
     |random| Step::Write(DIARY, random.random_range(1..6)),
-    |random| Step::Login(ALICE, any(random, &[LAPTOP, VM]), host(random)),
-    |random| Step::Login(BOB, any(random, &[LAPTOP, VM]), host(random)),
+    |random| Step::Login(USER, any(random, &[LAPTOP, VM]), host(random)),
+    |random| Step::Login(OTHER_USER, any(random, &[LAPTOP, VM]), host(random)),
     |_| Step::BackUp,
     |random| Step::Wait(random.random_range(1..90)),
 ];
@@ -451,12 +451,7 @@ impl Edit {
                 files.apps.insert(DIARY.to_owned(), App { revision, host });
             }
             Edit::Diary(None) => drop(files.apps.remove(DIARY)),
-            Edit::Spare(true) => drop(
-                files
-                    .hosts
-                    .entry(SPARE.to_owned())
-                    .or_insert_with(Host::new),
-            ),
+            Edit::Spare(true) => drop(files.hosts.entry(SPARE.to_owned()).or_default()),
             Edit::Spare(false) => drop(files.hosts.remove(SPARE)),
             Edit::Record(name, text) => {
                 let name = format!("{name}.{ZONE}");
@@ -468,11 +463,11 @@ impl Edit {
             Edit::Mail(host) => files.ports = host.map(ports::mail).unwrap_or_default(),
             Edit::Backups => files.backups = true,
             Edit::Secret(value) => files.secret = Some(format!("secret {value}")),
-            Edit::Bob(host, listed) => {
+            Edit::OtherUser(host, listed) => {
                 if let Some(host) = files.hosts.get_mut(*host) {
                     match listed {
-                        true => host.users.insert(BOB.to_owned()),
-                        false => host.users.remove(BOB),
+                        true => host.users.insert(OTHER_USER.to_owned()),
+                        false => host.users.remove(OTHER_USER),
                     };
                 }
             }

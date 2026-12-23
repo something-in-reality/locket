@@ -269,11 +269,11 @@ in
 
               def deploying(name: str, hosts: str, locket: str = "locket") -> str:
                   """Has nix print the flake with the system `name`, in a locket of `hosts`, and returns the
-                  command by which alice deploys it with the program `locket`. Only the key makes the
+                  command by which `user` deploys it with the program `locket`. Only the key makes the
                   credential of `other`."""
                   machine.succeed(f"ln -sfn {FILES}/{name}-{hosts}.json ${evaluation}")
                   key = f"{KEY} " if hosts == "unanswered" else ""
-                  return f"su - alice -c '{key}{locket} -C {FILES}/locket deploy --yes'"
+                  return f"su - user -c '{key}{locket} -C {FILES}/locket deploy --yes'"
 
 
               def deploy(name: str, locket: str = "locket") -> tuple[int, str]:
@@ -332,7 +332,7 @@ in
               deploying("first", "alone")
               machine.succeed(f"{KEY} locket -C {FILES}/locket new switching")
               machine.succeed(f"{KEY} locket -C {FILES}/locket key credential machine /root/first")
-              machine.succeed(f"chown -R alice {FILES}")
+              machine.succeed(f"chown -R user {FILES}")
               machine.succeed("install -D /root/first/locket.cred /boot/loader/credentials/locket.cred")
               machine.succeed("install -D /root/first/declarations /var/lib/locket/kernel/declarations")
               machine.wait_for_unit("locket.service")

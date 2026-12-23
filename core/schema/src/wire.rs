@@ -122,14 +122,14 @@ mod tests {
     #[test]
     fn a_component_is_sent_as_its_name_and_a_user_as_no_component_is_named() {
         let component = Sender::Component(Name::from_static("nixos"));
-        let user = Sender::User("alice".parse().expect("a user"));
+        let user = Sender::User("user".parse().expect("a user"));
         assert_eq!(crate::encode(&component), crate::encode(&"nixos"));
-        assert_eq!(crate::encode(&user), crate::encode(&"user:alice"));
+        assert_eq!(crate::encode(&user), crate::encode(&"user:user"));
         for sender in [component, user] {
             assert_eq!(crate::decode::<Sender>(&crate::encode(&sender)), Ok(sender));
         }
-        assert!("user:alice".parse::<Name>().is_err());
-        assert!("user:Alice".parse::<Sender>().is_err());
+        assert!("user:user".parse::<Name>().is_err());
+        assert!("user:User".parse::<Sender>().is_err());
     }
 
     #[test]

@@ -20,8 +20,6 @@ mod locket;
 mod running;
 mod secret;
 mod secrets;
-#[cfg(feature = "test-utils")]
-pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Runs};
 pub use declare::Declared;

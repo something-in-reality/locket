@@ -1,6 +1,6 @@
 //! The plan of a zone.
 
-use locket::schema::test::declaration;
+use locket::schema::declaration::Declaration;
 use proptest::collection::{btree_map, btree_set};
 use proptest::prelude::*;
 
@@ -125,7 +125,7 @@ fn a_text_that_someone_else_wrote_is_neither_deleted_nor_written_again() {
 
 #[test]
 fn a_record_is_made_in_the_zone_with_the_longest_name_that_its_own_ends_with() {
-    let mut declaration = declaration();
+    let mut declaration = Declaration::default();
     let accounts = ["example.org", "mail.example.org"];
     let accounts = accounts.map(|name| (name.to_owned(), "{}".to_owned()));
     declaration.accounts = [(Cloudflare::NAME, accounts.into())].into();

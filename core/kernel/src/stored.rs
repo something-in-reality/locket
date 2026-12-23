@@ -156,7 +156,7 @@ mod tests {
     use std::assert_matches;
 
     use identity::{Host, Name, Seed};
-    use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
+    use schema::test::{CLOUD, LAPTOP, LOCKET, VM, root};
 
     use super::*;
 
@@ -165,8 +165,10 @@ mod tests {
     }
 
     fn at(serial: u64, hosts: &[Name]) -> Declaration {
-        let mut declaration = declaration();
-        declaration.serial = serial;
+        let mut declaration = Declaration {
+            serial,
+            ..Declaration::default()
+        };
         for host in hosts {
             let host = declaration.hosts.get_mut(host).expect("a host");
             host.users.insert("user".parse().expect("a user"));
@@ -200,7 +202,7 @@ mod tests {
         let first = Envelope::seal(&at(1, &[LAPTOP, CLOUD]), &locket());
         let stored = taken(&Stored::default(), std::slice::from_ref(&first));
         let one = by(&LAPTOP, &at(2, &[LAPTOP, CLOUD]));
-        let two = by(&CLOUD, &at(2, &[LAPTOP, CLOUD, GUEST]));
+        let two = by(&CLOUD, &at(2, &[LAPTOP, CLOUD, VM]));
         let (loser, winner) = if two.envelope.newer(&one.envelope) {
             (one, two)
         } else {
@@ -217,8 +219,8 @@ mod tests {
     #[test]
     fn a_kernel_follows_those_before_to_a_signer_that_its_own_does_not_have() {
         let first = Envelope::seal(&at(1, &[LAPTOP]), &locket());
-        let second = by(&LAPTOP, &at(2, &[LAPTOP, GUEST]));
-        let third = by(&GUEST, &at(3, &[LAPTOP, GUEST]));
+        let second = by(&LAPTOP, &at(2, &[LAPTOP, VM]));
+        let third = by(&VM, &at(3, &[LAPTOP, VM]));
         let behind = taken(&Stored::default(), std::slice::from_ref(&first));
         let alone = behind.take(vec![third.clone()], &locket().id());
         assert_matches!(alone, Err(Unopened::Signer(_)));
@@ -230,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_kernel_keeps_only_those_before_that_another_needs() {
-        let users = [LAPTOP, GUEST];
+        let users = [LAPTOP, VM];
         let mut stored = taken(
             &Stored::default(),
             &[Envelope::seal(&at(1, &users), &locket())],

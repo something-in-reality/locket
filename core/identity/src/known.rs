@@ -100,9 +100,9 @@ fn the_words_are_bip_39s() {
 
 #[test]
 fn a_file_is_sealed_as_ever() {
-    let path = "users/alice/.netrc.secret";
+    let path = "users/user/.netrc.secret";
     let sealed = root().files_key().seal(path, b"hunter2");
-    let known = "001729aa8cb921a98f9719a6f5c6fc543af946e4facf00a360";
+    let known = "0017abce48fe2077107c867b5ed4aafbaed1338f6b5b508070";
     assert_eq!(hex::encode(sealed.encode()), known);
     assert_eq!(root().seal(&[path.as_bytes()], b"hunter2"), sealed);
     let mut newer = sealed.encode();

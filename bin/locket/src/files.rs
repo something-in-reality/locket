@@ -184,7 +184,10 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
+
+    use manifest::Locket;
 
     use super::{named, read};
 
@@ -204,7 +207,17 @@ mod tests {
             let sealed = key.seal(path, b"hunter2").encode();
             super::write(&directory.path().join(path), &sealed).expect("the file is written");
         }
-        let files = read(directory.path(), manifest::test::locket()).expect("the files are read");
+        let locket = Locket {
+            name: schema::test::LOCKET,
+            relay: None,
+            builder: None,
+            database: None,
+            proxy: None,
+            hosts: BTreeMap::new(),
+            apps: BTreeMap::new(),
+            accounts: BTreeMap::new(),
+        };
+        let files = read(directory.path(), locket).expect("the files are read");
         let mut read: Vec<String> = files.sealed.keys().map(ToString::to_string).collect();
         read.sort();
         assert_eq!(read, &paths[..2]);

@@ -217,7 +217,7 @@ mod tests {
     use std::sync::Arc;
 
     use locket::schema::declaration::{Declaration, Envelope};
-    use locket::schema::test::{LOCKET, declaration, path, root};
+    use locket::schema::test::{LOCKET, path, root};
 
     use super::*;
 
@@ -226,11 +226,11 @@ mod tests {
     fn dropped(serial: u64) -> Vec<String> {
         let newest = Declaration {
             serial,
-            ..declaration()
+            ..Declaration::default()
         };
         let declared = Declared {
             envelope: Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope,
-            declaration: Arc::new(declaration()),
+            declaration: Arc::new(Declaration::default()),
         };
         let kept = |name: &str| (name.to_owned(), Found::ours(Kept { path: path("old") }));
         let found: Things<Kept> = ["app site", "app gone"].map(kept).into();

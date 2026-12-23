@@ -248,12 +248,12 @@ fn entries<K: Ord + fmt::Display, V: PartialEq>(
 mod tests {
     use schema::Retention;
     use schema::interface::programs;
-    use schema::test::{GUEST, LAPTOP, SITE};
+    use schema::test::{LAPTOP, SITE, VM};
 
     use super::*;
 
     fn shown(change: impl FnOnce(&mut Declaration)) -> Vec<String> {
-        let running = schema::test::declaration();
+        let running = Declaration::default();
         let mut declaration = running.clone();
         change(&mut declaration);
         plain(&changes(&running, &declaration))
@@ -272,7 +272,7 @@ mod tests {
             site.instance.world.imports.push(programs::UNSAFE);
         };
         assert_eq!(shown(root), ["+ component site: root", "~ component site"]);
-        let running = schema::test::declaration();
+        let running = Declaration::default();
         let mut before = running.clone();
         root(&mut before);
         assert_eq!(
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_change_names_what_differs_of_each_part_and_nothing_else() {
-        let mut running = schema::test::declaration();
+        let mut running = Declaration::default();
         let zones = |zones: &[&str]| {
             let zones = zones.iter();
             let zones = zones.map(|zone| ((*zone).to_owned(), "{}".to_owned()));
@@ -300,15 +300,15 @@ mod tests {
             Vec::<String>::new()
         );
         declaration.accounts = zones(&["example.com", "example.org"]);
-        let guest = declaration.hosts.get_mut(&GUEST).expect("guest");
-        guest.system = None;
-        guest.records = [("example.org".parse().expect("a hostname"), Vec::new())].into();
+        let vm = declaration.hosts.get_mut(&VM).expect("vm");
+        vm.system = None;
+        vm.records = [("example.org".parse().expect("a hostname"), Vec::new())].into();
         declaration.builder.host = LAPTOP;
         let site = declaration.components.get_mut(&SITE).expect("site");
         site.topics.clear();
         let expected = [
-            "~ host guest: its image's system",
-            "~ host guest: +records of example.org",
+            "~ host vm: its image's system",
+            "~ host vm: +records of example.org",
             "~ component site: -topic notes.note.v1",
             "+ account cloudflare example.org",
             "~ builder: laptop",
@@ -319,9 +319,9 @@ mod tests {
     #[test]
     fn a_difference_that_has_no_words_of_its_own_has_a_line_all_the_same() {
         let key = |declaration: &mut Declaration| {
-            let guest = declaration.hosts.get_mut(&GUEST).expect("guest");
-            guest.key.push(0);
+            let vm = declaration.hosts.get_mut(&VM).expect("vm");
+            vm.key.push(0);
         };
-        assert_eq!(shown(key), ["~ host guest"]);
+        assert_eq!(shown(key), ["~ host vm"]);
     }
 }

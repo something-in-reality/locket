@@ -527,9 +527,9 @@ mod tests {
     use parking_lot::Mutex;
     use schema::certificate::Certificate;
     use schema::database::{Hash, Put, Record, Start};
-    use schema::declaration::Envelope;
+    use schema::declaration::{Declaration, Envelope};
     use schema::kernel::State;
-    use schema::test::{CLOUD, LOCKET, alice, declaration, root};
+    use schema::test::{CLOUD, LOCKET, root, user};
     use schema::{Event as _, Retention, TopicName, native};
 
     use super::{Database, Open, RETAIN};
@@ -579,13 +579,13 @@ mod tests {
             let staged = block_on(staged).expect("staged");
             let file = open.files.keep(&staged).expect("kept");
             let append = |topic: TopicName, put| {
-                let appended = open.store.append(alice(), 0, &topic, vec![put], None);
+                let appended = open.store.append(user(), 0, &topic, vec![put], None);
                 appended.expect("appended").expect("no conflict");
             };
             append(NOTES, put(note.clone().into_bytes(), Some(file)));
             acknowledged.lock().push(note);
             append(FILLER, put(vec![0; 300 << 10], None));
-            let retained = open.store.retain(&alice(), 0, retention);
+            let retained = open.store.retain(&user(), 0, retention);
             retained.expect("retained");
             thread::sleep(Duration::from_millis(2));
         }
@@ -690,7 +690,7 @@ mod tests {
             expected: None,
         };
         let open = Open::new(&events, 0).expect("opened");
-        let appended = (open.store).append(alice(), 0, &TOPIC, vec![put], None);
+        let appended = (open.store).append(user(), 0, &TOPIC, vec![put], None);
         appended.expect("appended").expect("no conflict");
         drop(open);
 
@@ -711,7 +711,7 @@ mod tests {
             .start()
             .await
             .expect("the kernel starts");
-        let declared = Envelope::seal(&declaration(), &root(0).child(&LOCKET));
+        let declared = Envelope::seal(&Declaration::default(), &root(0).child(&LOCKET));
         kernel.declare(declared).expect("the declaration applies");
         let database = kernel.native::<Database>(&native::DATABASE);
         let database = database.expect("registered");

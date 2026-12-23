@@ -10,18 +10,18 @@ use serde_json::{Value, json};
 use simulation::Boot;
 
 use crate::files::{
-    App, BOB, CLOUD, Files, INTRUDER, LAPTOP, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
+    App, CLOUD, Files, INTRUDER, LAPTOP, OTHER_USER, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
 };
 use crate::mistakes::Mistake;
 
 /// The locket's name.
 pub(crate) const NAME: &str = "home";
 
-/// The file of bob's secret, below the locket's directory.
-pub(crate) const SECRET: &str = "users/bob/secrets/token.secret";
+/// The file of the other user's secret, below the locket's directory.
+pub(crate) const SECRET: &str = "users/other-user/secrets/token.secret";
 
-/// Where a host finds bob's secret, below `/run/secrets`.
-pub(crate) const PLACED: &str = "bob/token";
+/// Where a host finds the other user's secret, below `/run/secrets`.
+pub(crate) const PLACED: &str = "other-user/token";
 
 /// The bucket for the backups of `cloud`, as its modules name it.
 pub(crate) const BACKUPS: &str = "backups";
@@ -230,9 +230,9 @@ fn printed(files: &Files) -> Value {
                 ports[public.to_string()] = forward;
             }
         }
-        let secret = files.secret.is_some() && host.users.contains(BOB);
+        let secret = files.secret.is_some() && host.users.contains(OTHER_USER);
         let secrets = match secret {
-            true => json!({ "token": { "owner": BOB, "path": PLACED } }),
+            true => json!({ "token": { "owner": OTHER_USER, "path": PLACED } }),
             false => json!({}),
         };
         let (mut buckets, mut derived) = (json!({}), json!({}));

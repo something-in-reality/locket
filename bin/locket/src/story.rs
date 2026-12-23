@@ -329,7 +329,7 @@ mod tests {
         stages: impl IntoIterator<Item = Option<(Option<&'static str>, Stage)>>,
     ) -> Vec<(String, bool)> {
         let key = Key {
-            host: schema::test::GUEST,
+            host: schema::test::VM,
             controller: Name::from_static("cloudflare"),
             thing: Some(At {
                 place: "example.org".to_owned(),
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn a_change_of_a_thing_that_exists_tells_what_differs() {
         let key = Key {
-            host: schema::test::GUEST,
+            host: schema::test::VM,
             controller: Name::from_static("google-cloud"),
             thing: Some(At {
                 place: "acme".to_owned(),

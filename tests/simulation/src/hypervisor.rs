@@ -17,7 +17,7 @@ use crate::hosts::Hosts;
 use crate::programs::Output;
 
 /// The directory of a Mac's guests, below its root.
-const DIRECTORY: &str = "/Users/alice/.hypervisor";
+const DIRECTORY: &str = "/Users/user/.hypervisor";
 
 /// The Mac's user and their group.
 const OWNER: &str = "501:20";

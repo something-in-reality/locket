@@ -699,8 +699,10 @@ mod tests {
     }
 
     fn placed(serial: u64, source: Source, exports: &[Interface]) -> Declaration {
-        let mut declaration = schema::test::declaration();
-        declaration.serial = serial;
+        let mut declaration = Declaration {
+            serial,
+            ..Declaration::default()
+        };
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.instance.source = source;
         site.instance.world = schema::declaration::World {

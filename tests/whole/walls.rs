@@ -41,7 +41,7 @@ const TRIES: [(&str, Result<&str, &str>); 13] = [
 
 /// Returns the files of a new locket, and the app `name` on the vm.
 fn with(name: &str) -> Files {
-    let mut files = Files::new();
+    let mut files = Files::default();
     let (revision, host) = (1, VM.to_owned());
     files.apps.insert(name.to_owned(), App { revision, host });
     files

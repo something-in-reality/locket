@@ -197,8 +197,8 @@ pub(crate) fn units(shown: &str) -> BTreeMap<String, Unit> {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::declaration::System;
-    use locket::schema::test::{declaration, path};
+    use locket::schema::declaration::{Declaration, System};
+    use locket::schema::test::path;
 
     use super::*;
 
@@ -226,7 +226,7 @@ mod tests {
             },
             thing: "system guest".to_owned(),
             own: false,
-            builder: declaration().builder,
+            builder: Declaration::default().builder,
             serial: 1,
         };
         let armed = |runs, boots, tries| Host {

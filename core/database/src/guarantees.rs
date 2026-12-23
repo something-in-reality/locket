@@ -12,7 +12,7 @@ use std::path::Path;
 
 use schema::TopicName;
 use schema::database::{Position, Put, Start};
-use schema::test::alice;
+use schema::test::user;
 
 use super::Open;
 use crate::disk::cut;
@@ -33,7 +33,7 @@ pub(crate) fn note(key: &str, value: impl Into<Vec<u8>>) -> Put {
 
 /// Appends `puts` to [`NOTES`] at time 1000.
 pub(crate) fn append(store: &Store, puts: Vec<Put>) -> Result<Appended, Error> {
-    store.append(alice(), 1000, &NOTES, puts, None)
+    store.append(user(), 1000, &NOTES, puts, None)
 }
 
 /// Returns each value that `store` holds of [`NOTES`], in order.

@@ -279,8 +279,9 @@ mod tests {
     use futures::executor::block_on;
 
     use super::*;
+    use crate::declaration::Declaration;
     use crate::kernel::Status;
-    use crate::test::{CLOUD, GUEST, alice, declaration, status};
+    use crate::test::{CLOUD, VM, status, user};
 
     #[derive(Debug, Clone, Default)]
     struct Memory {
@@ -336,7 +337,7 @@ mod tests {
                     key: put.key,
                     value: put.value,
                     file: None,
-                    by: alice(),
+                    by: user(),
                     time: 0,
                     cause,
                 });
@@ -362,15 +363,15 @@ mod tests {
 
     #[test]
     fn a_topic_reads_back_each_keys_newest_event_as_its_type() {
-        let declaration = declaration();
+        let declaration = Declaration::default();
         let topic = Topic::<Status, Memory>::new();
-        let (cloud, guest) = (status(&declaration, &CLOUD), status(&declaration, &GUEST));
+        let (cloud, vm) = (status(&declaration, &CLOUD), status(&declaration, &VM));
         block_on(async {
             topic.set(&cloud).await.expect("appended");
-            let position = topic.set(&guest).await.expect("appended");
-            let read = topic.get(&GUEST).await.expect("read");
+            let position = topic.set(&vm).await.expect("appended");
+            let read = topic.get(&VM).await.expect("read");
             let read = read.map(|event| (event.position, event.value));
-            assert_eq!(read, Some((position, Some(guest))));
+            assert_eq!(read, Some((position, Some(vm))));
         });
     }
 
@@ -393,25 +394,25 @@ mod tests {
 
     #[test]
     fn a_followed_topic_begins_with_every_event_stored_and_reaches_each_one_after() {
-        let declaration = declaration();
+        let declaration = Declaration::default();
         let topic = Topic::<Status, Memory>::new();
-        let (cloud, guest) = (status(&declaration, &CLOUD), status(&declaration, &GUEST));
+        let (cloud, vm) = (status(&declaration, &CLOUD), status(&declaration, &VM));
         block_on(async {
             topic.set(&cloud).await.expect("appended");
-            topic.set(&guest).await.expect("appended");
+            topic.set(&vm).await.expect("appended");
             let mut followed = topic.follow().await.expect("folded");
-            assert_eq!(keys(&followed), [Some("cloud"), Some("guest")]);
+            assert_eq!(keys(&followed), [Some("cloud"), Some("vm")]);
             assert!(followed.changed().now_or_never().is_none(), "nothing new");
             let removed = topic.delete(&CLOUD).await.expect("appended");
             followed.reach(removed).await.expect("folded");
-            assert_eq!(keys(&followed), [Some("guest")]);
+            assert_eq!(keys(&followed), [Some("vm")]);
         });
     }
 
     #[test]
     fn a_followed_topic_is_folded_again_where_the_database_lacks_its_position() {
-        let declaration = declaration();
-        let (cloud, guest) = (status(&declaration, &CLOUD), status(&declaration, &GUEST));
+        let declaration = Declaration::default();
+        let (cloud, vm) = (status(&declaration, &CLOUD), status(&declaration, &VM));
         let topic = Topic::<Status, Memory>::new();
         block_on(async {
             for _ in 0..3 {
@@ -419,20 +420,20 @@ mod tests {
             }
             let mut followed = topic.follow().await.expect("folded");
             topic.database.events.lock().expect("unpoisoned").clear();
-            topic.set(&guest).await.expect("appended");
+            topic.set(&vm).await.expect("appended");
             followed.changed().await.expect("folded again");
-            assert_eq!(keys(&followed), [Some("guest")]);
+            assert_eq!(keys(&followed), [Some("vm")]);
         });
     }
 
     #[test]
     fn a_read_dropped_before_its_page_comes_loses_no_event() {
-        let declaration = declaration();
+        let declaration = Declaration::default();
         let topic = Topic::<Status, Memory>::new();
         let mut pages = topic.pages(Start::After(Position::ZERO));
         assert!(pages.next().now_or_never().is_none(), "no event is read");
         block_on(async {
-            for host in [&CLOUD, &GUEST] {
+            for host in [&CLOUD, &VM] {
                 let status = status(&declaration, host);
                 topic.set(&status).await.expect("appended");
             }

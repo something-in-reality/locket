@@ -470,9 +470,10 @@ mod tests {
     use expect_test::expect;
 
     use super::*;
+    use crate::declaration::Declaration;
     use crate::kernel::Status;
     use crate::native::KERNEL;
-    use crate::test::{CLOUD, GUEST, declaration, status};
+    use crate::test::{CLOUD, VM, status};
     use crate::{Name, Placement};
 
     fn event<V>(position: u64, host: &Name, value: Option<V>) -> Record<V> {
@@ -500,8 +501,8 @@ mod tests {
 
     #[test]
     fn a_table_is_the_fold_of_each_keys_newest_event() {
-        let declaration = declaration();
-        let (cloud, guest) = (status(&declaration, &CLOUD), status(&declaration, &GUEST));
+        let declaration = Declaration::default();
+        let (cloud, vm) = (status(&declaration, &CLOUD), status(&declaration, &VM));
         let older = Status {
             serial: None,
             ..cloud.clone()
@@ -511,7 +512,7 @@ mod tests {
             ..page(
                 [
                     event(1, &CLOUD, Some(crate::encode(&older))),
-                    event(2, &GUEST, Some(crate::encode(&guest))),
+                    event(2, &VM, Some(crate::encode(&vm))),
                 ],
                 2,
             )
@@ -519,7 +520,7 @@ mod tests {
         let second = page(
             [
                 event(5, &CLOUD, Some(crate::encode(&cloud))),
-                event(6, &GUEST, None),
+                event(6, &VM, None),
             ],
             9,
         );
@@ -536,14 +537,14 @@ mod tests {
         );
         let expected = |host: &Name| table.expected(host.as_str());
         assert_eq!(expected(&CLOUD), Expected::Newest(Position::from(5)));
-        assert_eq!(expected(&GUEST), Expected::Absent);
+        assert_eq!(expected(&VM), Expected::Absent);
         assert_eq!(table.position(), Position::from(9));
     }
 
     #[test]
     fn a_value_of_another_type_binds_its_key_to_none_and_keeps_its_position() {
         let mut table = Table::<Status>::default();
-        let status = crate::encode(&status(&declaration(), &CLOUD));
+        let status = crate::encode(&status(&Declaration::default(), &CLOUD));
         let events = [
             event(1, &CLOUD, Some(status)),
             event(3, &CLOUD, Some(vec![0xff])),

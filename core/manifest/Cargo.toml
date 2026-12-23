@@ -9,10 +9,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# `test`: the canonical locket as nix evaluates it, for tests.
-test-utils = ["schema/test-utils"]
-
 [dependencies]
 identity.workspace = true
 schema.workspace = true

@@ -733,7 +733,7 @@ mod tests {
     use std::os::unix::fs::MetadataExt as _;
 
     use expect_test::expect;
-    use schema::test::alice;
+    use schema::test::user;
 
     use super::*;
     use crate::disk::cut;
@@ -741,7 +741,7 @@ mod tests {
 
     /// Applies the retention `retention` to `store` at time 1000.
     fn retain(store: &Store, retention: Retention) -> Result<(), Error> {
-        store.retain(&alice(), 1000, |_| retention)
+        store.retain(&user(), 1000, |_| retention)
     }
 
     /// Returns each value that the store in `directory`, opened, holds.
@@ -861,11 +861,11 @@ mod tests {
             ..note("a", [1])
         };
         let cause = Some(Position::from(7));
-        let appended = store.append(alice(), 1000, &NOTES, vec![put], cause);
+        let appended = store.append(user(), 1000, &NOTES, vec![put], cause);
         assert_matches!(appended, Ok(Ok(_)));
         let file = fs::read(directory.path().join("events")).expect("the file");
         // A change of this is a new `FORMAT`.
-        expect!["50daf9614aca844f363e75b32e0e698be82a16c404ab18be5823b76d1e5682f7"]
+        expect!["982ffb63e4c3bf15ed765906677b613b2e939e100d94ce9322b5b09422e0ff78"]
             .assert_eq(&blake3::hash(&file).to_string());
     }
 

@@ -68,8 +68,9 @@ pub(crate) fn append<B>(by: &Caller, topic: &TopicName, batch: &[Put<B>]) -> Res
 mod tests {
     use std::assert_matches;
 
+    use schema::declaration::Declaration;
     use schema::kernel::Status;
-    use schema::test::{CLOUD, GUEST, alice, declaration, status};
+    use schema::test::{CLOUD, VM, status, user};
     use schema::{Event as _, Name, Placement, native};
 
     use super::*;
@@ -103,11 +104,11 @@ mod tests {
             (vec![large], Invalid::Value),
             (vec![note(None, Some(()))], Invalid::Removal),
         ] {
-            let refused = append(&alice(), &NOTES, &batch);
+            let refused = append(&user(), &NOTES, &batch);
             assert_matches!(refused, Err(Error::Invalid(found)) if found == invalid);
         }
         let batch = [valued(), note(None, None)];
-        assert_matches!(append(&alice(), &NOTES, &batch), Ok(()));
+        assert_matches!(append(&user(), &NOTES, &batch), Ok(()));
     }
 
     #[test]
@@ -118,9 +119,9 @@ mod tests {
                 host,
             })
         };
-        let put = Put::<()>::set(&status(&declaration(), &GUEST));
+        let put = Put::<()>::set(&status(&Declaration::default(), &VM));
         let batch = std::slice::from_ref(&put);
-        assert_matches!(append(&kernel(GUEST), &Status::TOPIC, batch), Ok(()));
+        assert_matches!(append(&kernel(VM), &Status::TOPIC, batch), Ok(()));
         assert_matches!(
             append(&kernel(CLOUD), &Status::TOPIC, batch),
             Err(Error::Untaken { topic, .. }) if topic == Status::TOPIC

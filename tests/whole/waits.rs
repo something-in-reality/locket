@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::days::{live, lived, seeds};
-use crate::files::{ALICE, CLOUD, Files, LAPTOP, VM};
+use crate::files::{CLOUD, Files, LAPTOP, USER, VM};
 use crate::guarantees::{Broken, the_first_two};
 use crate::life::Life;
 use crate::world::Over;
@@ -45,7 +45,7 @@ async fn answers(life: &Life, limit: Duration) -> Result<(), Broken> {
 /// database, whose host the deploy makes, and ten for the controllers that act without it.
 #[test]
 fn a_deploy_waits_no_longer_than_it_must() {
-    live(Files::new(), async |life| {
+    live(Files::default(), async |life| {
         life.watch();
         deploys(life, Duration::from_secs(40)).await?;
         answers(life, Duration::from_secs(10)).await?;
@@ -67,15 +67,15 @@ fn a_deploy_waits_no_longer_than_it_must() {
 #[test]
 fn a_locket_lives_over_iroh_in_real_time() {
     let seed = *seeds().first().expect("a seed");
-    let lived = lived(seed, Files::new(), Over::Iroh, None, async |life| {
+    let lived = lived(seed, Files::default(), Over::Iroh, None, async |life| {
         life.watch();
         deploys(life, 2 * PATIENCE).await?;
         let login = life
             .world
             .command
-            .login(ALICE, LAPTOP, CLOUD, "whoami")
+            .login(USER, LAPTOP, CLOUD, "whoami")
             .await;
-        if login.out != format!("{ALICE}\n") {
+        if login.out != format!("{USER}\n") {
             return Err(Broken {
                 guarantee: "a_login_runs_as_its_user",
                 why: format!("{login:?}"),

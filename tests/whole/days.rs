@@ -38,7 +38,7 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
     let mut before: Option<String> = None;
     for seed in again.into_iter().chain(seeds) {
         let now = RefCell::new(String::new());
-        let day = lived(seed, Files::new(), Over::Memory, None, async |life| {
+        let day = lived(seed, Files::default(), Over::Memory, None, async |life| {
             for (number, step) in steps::short(seed).iter().enumerate() {
                 life.tell(format!("{}. {step}", number + 1));
                 step.take(life).await?;
@@ -69,7 +69,7 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
 fn day(seed: u64, halves: &[Vec<Step>; 2]) -> Result<(), String> {
     let files = Files {
         abroad: seed.is_multiple_of(2),
-        ..Files::new()
+        ..Files::default()
     };
     lived(seed, files, Over::Memory, None, async |life| {
         for host in [VM, CLOUD] {

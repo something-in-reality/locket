@@ -15,7 +15,7 @@ the reference. Read this file whole before changing anything: it is short so tha
 | **Declaration** | What should be: one document, signed by the host that somebody deployed from |
 | **Host** | A machine |
 | **Component** | A program, placed on hosts. Its WIT world says what it calls and what it offers. An *app* is one that a person writes |
-| **User** | A person on a host, `alice@laptop` |
+| **User** | A person on a host, `user@laptop` |
 | **Event** | Something that happened, in one ordered log |
 
 ## The rules
@@ -269,6 +269,12 @@ A new rule is a sentence in `SPECIFICATION.md` and a check in `tests/whole`. Bre
 
 A test that breaks while the code is right is a bad test, and goes. Assert values, and text only where a person reads it.
 
+There is one fixture, `Declaration::default()`, `Files::default()` and `nix/checks/fixture`, and a test states only what it
+needs otherwise. A name says the role and is never a person's: `user` and `other-user`, a host by what it does.
+
 **Checking.** `nix/cg` is cargo, one run at a time on a machine. `nix/gate` proves a batch of commits, and `--full` a
 release. `LOCKET_SEEDS=<seed> nix/gate test` lives other days. `nix build .#switching` boots the real image, switches it,
 and breaks a switch and a boot: run it before a release too.
+
+**A release** is a commit `chore: release <version>` that changes the file `version`. The crates have no number of their own,
+so a release compiles no dependency again.

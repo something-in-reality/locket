@@ -21,7 +21,7 @@ use simulation::Hosts;
 use tokio::io::AsyncWrite;
 use zeroize::Zeroizing;
 
-use crate::files::{ALICE, LAPTOP};
+use crate::files::{LAPTOP, USER};
 use crate::nix::{self, Evaluated};
 
 /// The bytes that the socket of a host's kernel keeps in each direction.
@@ -57,12 +57,12 @@ pub(crate) struct Ran {
 impl Command {
     /// Deploys the files from `host`.
     pub(crate) async fn deploy(&self, host: &str) -> Ran {
-        self.run(ALICE, host, &["deploy", "--yes"], "").await
+        self.run(USER, host, &["deploy", "--yes"], "").await
     }
 
     /// Deploys the files from `host` without a terminal at which to ask.
     pub(crate) async fn deploy_unasked(&self, host: &str) -> Ran {
-        self.run(ALICE, host, &["deploy"], "").await
+        self.run(USER, host, &["deploy"], "").await
     }
 
     /// Deploys the files from `host` at a terminal, where `answer` is typed to what the command asks.
@@ -75,19 +75,19 @@ impl Command {
             err: shown,
             ..Terminal::default()
         };
-        let ran = self.typed(ALICE, host, &["deploy"], terminal).await;
+        let ran = self.typed(USER, host, &["deploy"], terminal).await;
         (ran.code == 0, ran.out)
     }
 
     /// Runs `program` on `to` by the locket's key, which the machine `from` has.
     pub(crate) async fn recover(&self, from: &str, to: &str, program: &str) -> Ran {
-        self.run(ALICE, from, &["run", "--recover", to, program], "")
+        self.run(USER, from, &["run", "--recover", to, program], "")
             .await
     }
 
     /// Prints what a deploy from `host` would change.
     pub(crate) async fn diff(&self, host: &str) -> Ran {
-        self.run(ALICE, host, &["diff"], "").await
+        self.run(USER, host, &["diff"], "").await
     }
 
     /// Runs `program` on `to` as `user`, who sits at `from`.
@@ -98,12 +98,12 @@ impl Command {
 
     /// Returns everything that `locket log` prints at `host`.
     pub(crate) async fn log(&self, host: &str) -> Ran {
-        self.run(ALICE, host, &["log"], "").await
+        self.run(USER, host, &["log"], "").await
     }
 
     /// Seals `value` as the file `path` of the files.
     pub(crate) async fn seal(&self, host: &str, path: &str, value: &str) -> Ran {
-        self.run(ALICE, host, &["seal", path], value).await
+        self.run(USER, host, &["seal", path], value).await
     }
 
     /// Prints what the file `path` of the files holds, at `host`, which does not have the locket's key.
@@ -137,7 +137,7 @@ impl Command {
 
     /// Prints the secret `name` that `host` derives, at the laptop.
     pub(crate) async fn derived(&self, host: &str, name: &str) -> Ran {
-        self.run(ALICE, LAPTOP, &["key", "secret", host, name], "")
+        self.run(USER, LAPTOP, &["key", "secret", host, name], "")
             .await
     }
 
@@ -145,7 +145,7 @@ impl Command {
     pub(crate) async fn credential(&self, host: &str, directory: &Path) -> Ran {
         let directory = directory.to_str().expect("a path of text");
         let words = ["key", "credential", host, directory];
-        self.run(ALICE, LAPTOP, &words, "").await
+        self.run(USER, LAPTOP, &words, "").await
     }
 
     /// Runs `locket` with `arguments` at `host`, as `user`, with `input` as its standard input and no

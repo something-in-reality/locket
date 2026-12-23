@@ -11,7 +11,7 @@ use futures::{FutureExt as _, StreamExt as _, stream};
 use locket::Declared;
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Envelope};
-use locket::schema::test::{LAPTOP, LOCKET, declaration, root};
+use locket::schema::test::{LAPTOP, LOCKET, root};
 use locket::schema::thing::{Key, Stage, Thing};
 use locket::schema::{Error, Name, Result};
 use proptest::collection::{btree_map, vec};
@@ -109,7 +109,7 @@ impl Toy {
     fn declared(serial: u64) -> Declared {
         let declaration = Declaration {
             serial,
-            ..declaration()
+            ..Declaration::default()
         };
         Declared {
             envelope: Envelope::seal(&declaration, &root(0).child(&LOCKET)).envelope,

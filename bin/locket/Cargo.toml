@@ -59,7 +59,6 @@ tokio-util.workspace = true
 [dev-dependencies]
 # The canonical locket as values.
 schema = { workspace = true, features = ["test-utils"] }
-manifest = { workspace = true, features = ["test-utils"] }
 # The directories of the tests' files.
 tempfile.workspace = true
 # Retries over tokio's paused clock.

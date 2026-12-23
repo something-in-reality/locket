@@ -1,14 +1,14 @@
-# A locket with a relay, which its proxy, `york`, serves, and not its other host, `acomb`.
+# A locket with a relay, which its proxy, `proxy`, serves, and not its other host, `other`.
 {
   name = "relay";
   relay = "relay.example.org";
 
-  proxy = "york";
+  proxy = "proxy";
 
   # Its user has no configuration of their own.
-  hosts.acomb = {
+  hosts.other = {
     platform = "x86_64-linux";
-    users = [ "alice" ];
+    users = [ "user" ];
   };
-  hosts.york.platform = "x86_64-linux";
+  hosts.proxy.platform = "x86_64-linux";
 }

@@ -2,33 +2,7 @@
   "apps": {},
   "format": 0,
   "hosts": {
-    "arm": {
-      "buckets": {},
-      "derived": {},
-      "firewall": {
-        "tcp": [],
-        "udp": [
-          23566
-        ]
-      },
-      "hostnames": {},
-      "platform": "aarch64-linux",
-      "secrets": {},
-      "serve": {
-        "site.example.org": {
-          "8443": {
-            "port": 3000,
-            "proxy": true,
-            "tls": "terminate"
-          }
-        }
-      },
-      "system": {
-        "derivation": "/nix/store/1f3i8wrbnb3wyvdcl3h3vgc5csybwkij-system-arm.drv",
-        "path": "/nix/store/06s0li1kzfza8gsvnxl8dzzlp9q64d3w-system-arm"
-      }
-    },
-    "intel": {
+    "cloud": {
       "buckets": {
         "backup": {
           "account": "acme",
@@ -81,8 +55,8 @@
           "path": "resend-key"
         },
         "token": {
-          "owner": "alice",
-          "path": "alice/token"
+          "owner": "user",
+          "path": "user/token"
         }
       },
       "serve": {
@@ -100,11 +74,11 @@
         }
       },
       "system": {
-        "derivation": "/nix/store/1bgn8n9zbkq87lizinrxdaz5sf0md51z-system-intel.drv",
-        "path": "/nix/store/0dmvbcc1cydva805hp5s7xq5m191sd8y-system-intel"
+        "derivation": "/nix/store/09kfh62pq6b8bvlrwza36psn4dg9iciw-system-cloud.drv",
+        "path": "/nix/store/04fda3s362ywyzvmyvjvn4rxz5ya0v24-system-cloud"
       }
     },
-    "mac": {
+    "laptop": {
       "buckets": {},
       "derived": {},
       "firewall": {
@@ -119,14 +93,40 @@
           "path": "sync-key"
         },
         "token": {
-          "owner": "alice",
-          "path": "alice/token"
+          "owner": "user",
+          "path": "user/token"
         }
       },
       "serve": {},
       "system": {
-        "derivation": "/nix/store/1ckb4y43h7b5n6i701ammp7w8n1w17mn-system-mac.drv",
-        "path": "/nix/store/1ic134q3gdvdrcjw5z027fa322mfpbdz-system-mac"
+        "derivation": "/nix/store/11kx2ywr228rq5afkaism6fqmyp0jzqq-system-laptop.drv",
+        "path": "/nix/store/1r4qv1fcds8zghx9mxj2mn28m97q8vmg-system-laptop"
+      }
+    },
+    "vm": {
+      "buckets": {},
+      "derived": {},
+      "firewall": {
+        "tcp": [],
+        "udp": [
+          23566
+        ]
+      },
+      "hostnames": {},
+      "platform": "aarch64-linux",
+      "secrets": {},
+      "serve": {
+        "site.example.org": {
+          "8443": {
+            "port": 3000,
+            "proxy": true,
+            "tls": "terminate"
+          }
+        }
+      },
+      "system": {
+        "derivation": "/nix/store/19a4cjd3n0b439k0iqcfz2gbnnjsgbir-system-vm.drv",
+        "path": "/nix/store/0p8dhx30bjssj4gvn2amy74s7hl3dmyh-system-vm"
       }
     }
   },
@@ -150,38 +150,38 @@
       }
     },
     "apps": {},
-    "builder": "arm",
-    "database": "intel",
-    "proxy": "intel",
+    "builder": "vm",
+    "database": "cloud",
     "hosts": {
-      "arm": {
-        "modules": [
-          "base/host",
-          "web/site"
-        ],
-        "platform": "aarch64-linux",
-        "users": []
-      },
-      "intel": {
+      "cloud": {
         "modules": [
           "base/host",
           "mail"
         ],
         "platform": "x86_64-linux",
         "users": [
-          "alice"
+          "user"
         ]
       },
-      "mac": {
+      "laptop": {
         "modules": [
           "base/host"
         ],
         "platform": "aarch64-darwin",
         "users": [
-          "alice"
+          "user"
         ]
+      },
+      "vm": {
+        "modules": [
+          "base/host",
+          "web/site"
+        ],
+        "platform": "aarch64-linux",
+        "users": []
       }
     },
-    "name": "fixture"
+    "name": "fixture",
+    "proxy": "cloud"
   }
 }

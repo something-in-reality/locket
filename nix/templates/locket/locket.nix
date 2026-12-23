@@ -5,7 +5,7 @@
 #   {
 #     platform = "x86_64-linux";
 #     modules = [ "base" ];
-#     users = [ "alice" ];
+#     users = [ "user" ];
 #   }
 #
 # Each vendor's accounts are a file `accounts/<vendor>.nix`.
