@@ -19,6 +19,8 @@ net.workspace = true
 serde.workspace = true
 # The host's P-256 key, which signs its components' tokens.
 p256.workspace = true
+# A sealed file opened, which is zeroized when dropped.
+zeroize.workspace = true
 postcard.workspace = true
 # The stored declaration, written whole.
 atomic-write-file.workspace = true

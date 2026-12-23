@@ -22,6 +22,9 @@ pub enum Refusal {
     /// This machine's `locketd` has no declaration.
     #[error("this machine has no declaration, so it cannot say who may deploy")]
     Undeclared,
+    /// The secret at this path in the locket's directory is not opened.
+    #[error("failed to read secret `{0}`")]
+    Unopened(String, #[source] schema::Error),
     /// Something needs the locket's key, which is not on this machine.
     #[error("{0} needs the locket's key, which is not on this machine")]
     Keyless(String),
@@ -51,8 +54,14 @@ impl Refusal {
             Refusal::Keyless(_) => {
                 "run the command where the key is, or restore the key with `locket key import`"
             }
+            Refusal::Unopened(path, schema::Error::Reject(_)) => {
+                return Some(format!(
+                    "a sealed file opens only at the path it was sealed for: if it was moved, move it \
+                     back and run `locket seal {path} --from <OLD>`"
+                ));
+            }
             Refusal::Unasked => "pass `--yes` to deploy without asking",
-            Refusal::Nix(_) | Refusal::Cancelled => return None,
+            Refusal::Nix(_) | Refusal::Unopened(..) | Refusal::Cancelled => return None,
         };
         Some(help.to_owned())
     }

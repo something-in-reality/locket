@@ -1,9 +1,9 @@
 //! The native component `kernel`: the requests it handles, [`Declare`], [`Declared`], [`Answered`],
-//! [`Deploy`], [`Seal`] and [`Reseal`], and its own work. It keeps the declarations it stores those of
-//! every other host ([`hand`]). On the database's host it publishes the envelope of each declaration it
-//! applies, on the topic of [`Envelope`]. On a host it publishes the kernel's status, including its
-//! endpoint's addresses, on the topic of [`Status`]. It reaches the database as any component does
-//! ([`Database`]).
+//! [`Deploy`], [`Seal`], [`Reseal`] and [`Open`], and its own work. It keeps the declarations it stores
+//! those of every other host ([`hand`]). On the database's host it publishes the envelope of each
+//! declaration it applies, on the topic of [`Envelope`]. On a host it publishes the kernel's status,
+//! including its endpoint's addresses, on the topic of [`Status`]. It reaches the database as any
+//! component does ([`Database`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -11,14 +11,15 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::StreamExt as _;
-use identity::{Format as _, Sealed};
+use identity::{FilesKey, Format as _, Sealed};
 use schema::database::{Followed, Position, Table, Topic};
 use schema::declaration::{Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Status};
-use schema::key::{Reseal, Seal};
+use schema::key::{Open, Reseal, Seal};
 use schema::{Caller, Error, Interface, Name, Request, Result, native};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior};
+use zeroize::Zeroizing;
 
 use crate::inner::Inner;
 use crate::instance::{LONGEST, WAITS};
@@ -40,14 +41,15 @@ const CALLS: ExponentialBuilder = ExponentialBuilder::new()
 
 /// Handles `message`, the values of `request` of `caller` to `kernel`: a [`Declare`]
 /// ([`Inner::declare`]), a [`Deploy`] ([`Inner::deploy`]), a [`Seal`] or a [`Reseal`]
-/// ([`Inner::files_key`]), a [`Declared`], once the newest declaration the kernel stores is not its
-/// `after`, or an [`Answered`] ([`Inner::answered`]).
+/// ([`Inner::files_key`]), an [`Open`] of a user of the kernel's own host ([`Inner::user`]), a
+/// [`Declared`], once the newest declaration the kernel stores is not its `after`, or an [`Answered`]
+/// ([`Inner::answered`]).
 ///
 /// # Errors
 ///
 /// Returns [`Error::Reject`] if the request is none of them, if its values do not decode as the
-/// request's type, or if the declaration is refused; and [`Error::Retry`] if the kernel is dropped
-/// while the request waits.
+/// request's type, or if the declaration, the sealed file or the caller is refused; and
+/// [`Error::Retry`] if the kernel is dropped while the request waits.
 pub(crate) async fn handle(
     inner: &Inner,
     caller: &Caller,
@@ -92,13 +94,28 @@ pub(crate) async fn handle(
             sealed,
         } = schema::decode(&message.value)?;
         let key = inner.files_key()?;
-        let opened = Sealed::decode(&sealed).and_then(|sealed| key.open(&source, &sealed));
-        let opened = opened.map_err(|error| Refused::File(source, error))?;
+        let opened = opened(&key, source, &sealed)?;
         return Ok(Message::from(schema::encode(
             &key.seal(&path, &opened).encode(),
         )));
     }
+    if of(Open::INTERFACE, Open::FUNCTION) {
+        inner.user(caller)?;
+        let Open { path, sealed } = schema::decode(&message.value)?;
+        let opened = opened(&inner.files_key()?, path, &sealed)?;
+        return Ok(Message::from(schema::encode(&*opened)));
+    }
     handed(inner, request, &message)
+}
+
+/// Returns what `sealed`, the bytes of the locket's file at `path`, holds.
+///
+/// # Errors
+///
+/// Returns [`Refused::File`] if it does not open under `key` for `path`.
+fn opened(key: &FilesKey, path: String, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, Refused> {
+    let opened = Sealed::decode(sealed).and_then(|sealed| key.open(&path, &sealed));
+    opened.map_err(|error| Refused::File(path, error))
 }
 
 /// Handles `message`, the values of `request` to `kernel`, if it is a [`Declare`].

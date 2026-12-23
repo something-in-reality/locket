@@ -302,17 +302,11 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] unless `caller` is a user of the kernel's own host, for whom alone
-    /// the kernel vouches, and the declaration was made from the newest one the kernel stores; and
-    /// the errors of [`Inner::declare`].
+    /// Returns [`Error::Reject`] unless `caller` is a user of the kernel's own host ([`Inner::user`])
+    /// and the declaration was made from the newest one the kernel stores; and the errors of
+    /// [`Inner::declare`].
     pub(crate) fn deploy(&self, caller: &Caller, draft: Signed) -> Result<()> {
-        let signer = match caller {
-            Caller::User { user, host } if self.identity.host() == host => Signer {
-                user: user.clone(),
-                host: host.clone(),
-            },
-            _ => return Err(Refused::Foreign(caller.clone()).into()),
-        };
+        let signer = self.user(caller)?;
         let _declaring = self.declaring.lock();
         let stored = self.stored();
         let Signed { envelope, body } = draft;
@@ -328,6 +322,21 @@ impl Inner {
             self.apply(stored);
         }
         Ok(())
+    }
+
+    /// Returns `caller`, a user of the kernel's own host, for whom alone the kernel vouches.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused::Foreign`] for any other caller.
+    pub(crate) fn user(&self, caller: &Caller) -> std::result::Result<Signer, Refused> {
+        match caller {
+            Caller::User { user, host } if self.identity.host() == host => Ok(Signer {
+                user: user.clone(),
+                host: host.clone(),
+            }),
+            _ => Err(Refused::Foreign(caller.clone())),
+        }
     }
 
     /// Returns the key of the locket's sealed files, which the declaration shares with the kernel's

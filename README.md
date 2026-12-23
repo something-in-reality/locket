@@ -41,6 +41,7 @@ that need it.
 | `locket log [host]` | What happened, and why |
 | `locket run <host>` | A shell on a host. With a program after it, that program |
 | `locket seal <path>` | Seals a secret for the hosts that read it |
+| `locket read <path>` | Prints a sealed secret, as for `TOKEN=$(locket read <path>) <program>` |
 | `locket key` | Prints or restores the locket's key |
 | `locket new [name]` | A new locket in this directory |
 | `locket new app <name>` | A new app in a repository of its own |

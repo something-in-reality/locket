@@ -2814,6 +2814,7 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-config",
  "wasmtime-wasi-http",
+ "zeroize",
 ]
 
 [[package]]

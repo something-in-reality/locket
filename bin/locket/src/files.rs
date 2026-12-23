@@ -1,9 +1,10 @@
 //! The locket's directory: where it is ([`directory`]), its files as [`manifest::Files`] ([`read`]),
-//! and `locket seal`.
+//! `locket seal` and `locket read`.
 //!
 //! A sealed file ([`SecretFile`]) holds its value sealed under the files' key ([`FilesKey`]), with its
 //! path in the directory as associated data. Every host of the locket has that key, so a file is sealed
-//! by this machine's `locketd` where the machine doesn't have the locket's key. A deploy opens none.
+//! and opened by this machine's `locketd` where the machine doesn't have the locket's key. A deploy
+//! opens none.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -13,7 +14,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use identity::{FilesKey, Format as _, Sealed};
 use manifest::{Files, SecretFile};
 use schema::Request;
-use schema::key::{Reseal, Seal};
+use schema::key::{Open, Reseal, Seal};
+use tokio::io::AsyncWriteExt as _;
 use zeroize::Zeroizing;
 
 use crate::line::Line;
@@ -153,6 +155,35 @@ pub(crate) async fn seal(
             .with_context(|| format!("failed to remove `{}`", old.display()))?;
     }
     writeln!(machine.terminal.err(), "{}", Line::status("Sealed", said))?;
+    Ok(Exit::Converged)
+}
+
+/// Writes what the secret `file` in the locket's directory that `within` finds holds to standard output,
+/// byte for byte.
+///
+/// # Errors
+///
+/// Returns [`Refusal::Unopened`] if the file does not open, or this machine has neither the locket's key
+/// nor a `locketd` that answers, and an error if the file cannot be read or the value written.
+pub(crate) async fn print(
+    machine: &Machine,
+    within: Option<&Path>,
+    file: &SecretFile,
+) -> Result<Exit> {
+    let path = file.to_string();
+    let sealed = open(&directory(machine, within)?, Path::new(&path))?;
+    let opened = match key::held(machine)? {
+        Some(root) => (root.files_key().open(&path, &sealed)).map_err(schema::Error::from),
+        None => {
+            let (path, sealed) = (path.clone(), sealed.encode());
+            let answer = machine.locketd().call(None, Open { path, sealed }).await;
+            answer.map(|answer| Zeroizing::new(answer.value))
+        }
+    };
+    let value = opened.map_err(|error| Refusal::Unopened(path, error))?;
+    let mut output = machine.terminal.attach()?.output;
+    output.write_all(&value).await?;
+    output.flush().await?;
     Ok(Exit::Converged)
 }
 

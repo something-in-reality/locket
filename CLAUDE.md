@@ -111,6 +111,8 @@ on another host, and it runs exactly what the newest declaration places on its h
   otherwise: the kernel, `database` and `unsafe`.
 - A program of the host calls through `/var/run/locket.sock`. The operating system says which user runs it, so no user
   has a key.
+- The kernel opens a sealed file for a user of its own host alone, as it signs a deploy. Whoever may deploy can already
+  read every secret, by deploying a module that prints it, so this grants nothing new.
 - `error` is `retry` or `reject`: may pass later, or never for this declaration. A caller that needs a deadline sets it.
 
 | A world imports | Answered by |
@@ -196,12 +198,13 @@ it would do, prints that, asks the person, gives the builder the derivations, an
 the hosts' work, so closing the terminal stops nothing. Where the builder does not answer, the hosts have the declaration
 without it, and a later `locket deploy` gives it the derivations.
 
-`diff`, `deploy`, `log`, `run`, `seal`, `key`, `new`. Exit codes: 0 done, 1 refused or failed, 2 usage, 75 some host does
-not run it yet, 130 interrupted, and for `run` the program's own.
+`diff`, `deploy`, `log`, `run`, `seal`, `read`, `key`, `new`. Exit codes: 0 done, 1 refused or failed, 2 usage, 75 some
+host does not run it yet, 130 interrupted, and for `run` the program's own.
 
 - `diff` prints how the declaration differs, then what each maker would do. What does not run yet, as on a new host, has
   only the first. A maker that does not answer, or waits for something to exist, is a note. A refusal fails the diff.
 - The same files are deployed again where something was refused, or where a maker would change what it had settled.
+- `read` is the inverse of `seal`: it writes the secret to standard output, byte for byte, and nothing else.
 - Only `key`, `new` and a deploy that adds a host need the locket's key.
 
 ## The tree

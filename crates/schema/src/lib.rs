@@ -5,10 +5,10 @@
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Caller`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`], [`thing`]); what the edge serves ([`edge`]); the calls
-//! that run a program on a host ([`programs`]), and those that seal a file ([`key`]); the requests
-//! that native components send each other ([`native`]), and the messages two kernels exchange to
-//! carry them ([`wire`]). Each is encoded as postcard on the wire and at rest, and a test next to each
-//! pins its [`schema_hash`].
+//! that run a program on a host ([`programs`]), and those that seal or open a file ([`key`]); the
+//! requests that native components send each other ([`native`]), and the messages two kernels exchange
+//! to carry them ([`wire`]). Each is encoded as postcard on the wire and at rest, and a test next to
+//! each pins its [`schema_hash`].
 //!
 //! The [`Name`]s of lockets, hosts and components, and the ids and seeds that sign the
 //! declaration and seal its items, are defined in [`identity`].

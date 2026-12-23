@@ -96,6 +96,11 @@ pub enum Verb {
         #[arg(long, value_name = "OLD")]
         from: Option<PathBuf>,
     },
+    /// Decrypt a secret to standard output
+    Read {
+        /// Path of the secret, ending in .secret
+        path: SecretFile,
+    },
     /// Export, import or derive from the locket's key
     #[command(subcommand_required = true)]
     Key {
@@ -166,6 +171,7 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             program,
         } => login::run(machine, within, &host, program, recover).await,
         Verb::Seal { path, from } => files::seal(machine, within, &path, from.as_deref()).await,
+        Verb::Read { path } => files::print(machine, within, &path).await,
         Verb::Key { action } => match action {
             KeyAction::Export => key::export(machine),
             KeyAction::Import => key::import(machine).await,
