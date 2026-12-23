@@ -30,8 +30,8 @@ pub enum Port {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    /// The proxy ends TLS, and sends the app each request through `locket:kernel/apps`.
-    App(Name),
+    /// The proxy ends TLS, and sends each request to the app through `wasi:http/handler`.
+    App,
     Forward(Forwarded),
 }
 
@@ -62,10 +62,10 @@ impl Table {
                 .ok_or_else(|| Conflict::Twice(name.clone()))
         };
         let mut entries = Vec::new();
-        for (app, component) in &declaration.components {
+        for component in declaration.components.values() {
             for name in &component.hostnames {
                 once(name)?;
-                entries.push((HTTPS, name.clone(), Route::App(app.clone())));
+                entries.push((HTTPS, name.clone(), Route::App));
             }
         }
         for (host, declared) in &declaration.hosts {
@@ -236,7 +236,7 @@ mod tests {
     use proptest::sample::{Index, select};
 
     use super::*;
-    use crate::test::{CLOUD, HOSTNAME, LAPTOP, SITE, VM};
+    use crate::test::{CLOUD, HOSTNAME, LAPTOP, VM};
 
     const MAIL: Hostname = Hostname::from_static("mail.example.org");
 
@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn an_apps_hostname_is_served_on_443_by_the_app() {
         let table = Table::of(&Declaration::default()).expect("a table");
-        let named = BTreeMap::from([(HOSTNAME, Route::App(SITE))]);
+        let named = BTreeMap::from([(HOSTNAME, Route::App)]);
         assert_eq!(table.ports, BTreeMap::from([(HTTPS, Port::Named(named))]));
     }
 
@@ -274,10 +274,7 @@ mod tests {
             (25, Port::Raw(MAIL, to(smtp))),
             (
                 443,
-                named(&[
-                    (HOSTNAME, Route::App(SITE)),
-                    (MAIL, Route::Forward(to(relay))),
-                ]),
+                named(&[(HOSTNAME, Route::App), (MAIL, Route::Forward(to(relay)))]),
             ),
             (993, named(&[(MAIL, Route::Forward(to(imap)))])),
         ]);
@@ -405,10 +402,10 @@ mod tests {
             let declaration = served(&apps, &hosts);
             let mut servers = BTreeMap::<&Hostname, usize>::new();
             let mut routes = BTreeMap::new();
-            for (app, component) in &declaration.components {
+            for component in declaration.components.values() {
                 for name in &component.hostnames {
                     *servers.entry(name).or_default() += 1;
-                    routes.insert((HTTPS, name.clone()), Route::App(app.clone()));
+                    routes.insert((HTTPS, name.clone()), Route::App);
                 }
             }
             for (host, declared) in &declaration.hosts {

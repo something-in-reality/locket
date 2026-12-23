@@ -620,12 +620,11 @@ impl Inner {
 
     /// Sends `request` to the `wasi:http/handler` of `app` as the kernel itself, on the host that
     /// the declaration chooses for this one.
-    pub(crate) async fn app(
-        &self,
-        app: &Name,
-        request: web::HttpRequest,
-    ) -> Result<web::HttpResponse> {
+    pub(crate) async fn app(&self, request: web::HttpRequest) -> Result<web::HttpResponse> {
         let declaration = self.declaration().ok_or_else(undeclared)?;
+        let hostname = request.uri().host().unwrap_or_default();
+        let app = declaration.app(hostname);
+        let app = app.ok_or_else(|| Refused::Unserved(hostname.to_owned()))?;
         let host = declaration.host(app, self.identity.host()).cloned();
         let host = host.ok_or_else(|| Refused::Unplaced(app.clone()))?;
         let head = self.head(

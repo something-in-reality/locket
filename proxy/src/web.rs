@@ -14,13 +14,13 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use locket::schema::Hostname;
 use locket::schema::proxy::{HTTPS, Port, Table};
-use locket::schema::{Hostname, Name};
 use tokio::io::{AsyncRead, AsyncWrite};
 use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
-use crate::bindings::locket::kernel::apps;
+use crate::bindings::wasi::http::handler;
 use crate::io::Idle;
 use crate::state;
 
@@ -56,31 +56,25 @@ pub(crate) fn hop_by_hop(headers: &mut HeaderMap) {
 }
 
 /// Serves the HTTP/1.1 requests of `io`, a connection from `client` to `name` with its TLS ended, by
-/// sending each to `app`.
-pub(crate) async fn serve<T>(
-    io: T,
-    name: Hostname,
-    app: Name,
-    client: SocketAddr,
-) -> Result<(), hyper::Error>
+/// sending each to the app that has it.
+pub(crate) async fn serve<T>(io: T, name: Hostname, client: SocketAddr) -> Result<(), hyper::Error>
 where
     T: AsyncRead + AsyncWrite + Unpin + 'static,
 {
     let service = service_fn(move |request| {
-        let (name, app) = (name.clone(), app.clone());
-        async move { Ok::<_, Infallible>(forward(request, &name, &app, client).await) }
+        let name = name.clone();
+        async move { Ok::<_, Infallible>(forward(request, &name, client).await) }
     });
     http1::Builder::new()
         .serve_connection(TokioIo::new(Idle::new(io, IDLE)), service)
         .await
 }
 
-/// Sends `request` to `app` and returns its response: `421` where the `Host` is not `name`, and `502` where
+/// Sends `request` to the app `name` and returns its response: `421` where the `Host` is not `name`, and `502` where
 /// the app gives none.
 async fn forward(
     request: Request<Incoming>,
     name: &Hostname,
-    app: &Name,
     client: SocketAddr,
 ) -> Response<Body> {
     if request.method() == Method::CONNECT {
@@ -89,7 +83,7 @@ async fn forward(
     if !addressed(request.headers().get(header::HOST), name) {
         return status(StatusCode::MISDIRECTED_REQUEST);
     }
-    match send(request, name, app, client).await {
+    match send(request, name, client).await {
         Ok(response) => response,
         Err(code) => {
             eprintln!("a request to `{name}` failed: {code:?}");
@@ -108,12 +102,11 @@ pub(crate) fn addressed(host: Option<&HeaderValue>, name: &Hostname) -> bool {
     host.eq_ignore_ascii_case(name.as_str())
 }
 
-/// Sends `request` to `app`, with an absolute URI and the `Forwarded` field (RFC 7239) of `client` in place
-/// of any that the client sent.
+/// Sends `request` to the app that has the hostname `name`, with an absolute URI and the `Forwarded` field
+/// (RFC 7239) of `client` in place of any that the client sent.
 async fn send(
     request: Request<Incoming>,
     name: &Hostname,
-    app: &Name,
     client: SocketAddr,
 ) -> Result<Response<Body>, ErrorCode> {
     let (mut parts, body) = request.into_parts();
@@ -130,7 +123,7 @@ async fn send(
         .headers
         .insert(header::FORWARDED, forwarded(client.ip()));
     let request = http_into_wasi_request(Request::from_parts(parts, body))?;
-    let response = http_from_wasi_response(apps::handle(app.to_string(), request).await?)?;
+    let response = http_from_wasi_response(handler::handle(request).await?)?;
     Ok(response.map(|body| {
         body.map_err(|code| format!("{code:?}").into())
             .boxed_unsync()

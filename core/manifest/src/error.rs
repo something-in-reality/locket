@@ -70,8 +70,6 @@ pub enum Error {
         component: Name,
         interface: Interface,
     },
-    #[error("`{0}` imports `wasi:http/handler`, which no component may import")]
-    Handler(Name),
     #[error("`{component}` sets `{setting}`, which is reserved for locket")]
     Settled { component: Name, setting: String },
     #[error("sealed file `{0}` not found")]
@@ -131,7 +129,6 @@ impl Error {
             Error::Unrelayed(_) => {
                 Some("name a host of a Linux platform as the `proxy`".to_owned())
             }
-            Error::Handler(_) => Some("send requests through `wasi:http/client`".to_owned()),
             _ => None,
         }
     }

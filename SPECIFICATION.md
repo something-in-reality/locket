@@ -28,8 +28,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 **Apps**
 
 - An app has a name that nothing of locket's has, and runs on one host.
-- Each interface that a component imports is exported by exactly one other, or is WASI's, and none imports
-  `wasi:http/handler`.
+- Each interface that a component imports is exported by exactly one other, or is WASI's.
 - An app is built against the interfaces of the release: a package in its `deps/` that differs is refused.
 - A topic belongs to the one component that declares it, with one retention, and `locket.*` to locket.
 - An app has the memory, the settings and the topics of its `component.toml`, where it says neither where it runs nor a

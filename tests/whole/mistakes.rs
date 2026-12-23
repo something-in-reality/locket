@@ -232,12 +232,6 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             "[settings",
         ),
         source(
-            "`notes` imports `wasi:http/handler`, which no component may import",
-            WORLD,
-            IMPORT,
-            "    import wasi:http/handler@0.3.2;\n    import locket:database/read",
-        ),
-        source(
             "`notes` imports `locket:controller/look@3.0.0`, which no one component exports",
             WORLD,
             IMPORT,

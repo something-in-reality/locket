@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Format as _, Root, Seed};
 use schema::declaration::{self, Declaration, NAMESPACE, Ports, Secret};
 use schema::dns::{Kind, Record};
-use schema::interface::{self, builder::STORE};
+use schema::interface::builder::STORE;
 use schema::proxy::{self, PROXY, Table};
 use schema::{Hostname, Name, native, setting};
 
@@ -464,10 +464,6 @@ fn component(
             component: name.clone(),
             setting: setting.clone(),
         });
-    }
-    let mut imports = definition.world.imports.iter();
-    if imports.any(|import| import.eq_ignore_version(&interface::http::HANDLER)) {
-        return Err(Error::Handler(name.clone()));
     }
     Ok(declaration::Component {
         instance: declaration::Instance {

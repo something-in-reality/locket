@@ -110,17 +110,3 @@ interface deploy {
     /// the kernel stores.
     deploy: async func(envelope: envelope, body: list<u8>) -> result<_, error>;
 }
-
-/// The locket's apps, each a component that exports `wasi:http/handler`, by name. Served by every
-/// kernel to the components of its own host alone, as it passes `wasi:http`'s resources.
-interface apps {
-    use wasi:http/types@0.3.2.{request, response, error-code};
-
-    /// Sends `request` to the `wasi:http/handler` of the app `app`, on this host if it runs here
-    /// and otherwise on the host the declaration places it on for this one, and returns its
-    /// response.
-    ///
-    /// `destination-unavailable` where the app may answer later, and `destination-not-found`
-    /// where no host runs an app of that name.
-    handle: async func(app: string, request: request) -> result<response, error-code>;
-}

@@ -4,8 +4,8 @@ package locket:kernel-component;
 /// theirs, through `locket:kernel/host`, signs one for a user of its host through
 /// `locket:kernel/deploy`, publishes the declarations and its host's status through
 /// `locket:database`, answers each component's calls for its keys, its directory and the host's
-/// network, and sends each request a component of its host makes through
-/// `locket:kernel/apps` to the app's `wasi:http/handler`.
+/// network, and sends each request that a component of its host makes through `wasi:http/handler`
+/// to the app that has its hostname, on whichever host that runs.
 world kernel {
     import locket:kernel/host@3.0.0;
     import locket:database/read@3.0.0;
@@ -18,7 +18,6 @@ world kernel {
     export locket:key/open@3.0.0;
     export locket:key/seal@3.0.0;
     export locket:key/token@3.0.0;
-    export locket:kernel/apps@3.0.0;
     export wasi:filesystem/preopens@0.3.2;
     export wasi:sockets/types@0.3.2;
     export wasi:sockets/ip-name-lookup@0.3.2;

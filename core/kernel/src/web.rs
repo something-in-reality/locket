@@ -1,5 +1,5 @@
-//! `wasi:http` between components: a request to the app that `locket:kernel/apps` names, on any
-//! host, and one of `wasi:http/client`, which `proxy` answers on the same host. The kernel sends
+//! `wasi:http` between components: a request of `wasi:http/handler`, to the app that has its
+//! hostname, on any host, and one of `wasi:http/client`, which `proxy` answers on the same host. The kernel sends
 //! nothing to the internet itself.
 
 use std::future::Future;
@@ -12,7 +12,7 @@ use http::header::HOST;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty, StreamBody};
 use schema::Name;
-use schema::interface::kernel::APPS;
+use schema::interface::http::HANDLER;
 use serde::{Deserialize, Serialize};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
@@ -199,12 +199,13 @@ impl WasiHttpHooks for Client {
     }
 }
 
-/// Defines `locket:kernel/apps`, whose `handle` takes the request out of the caller's table, sends
-/// it to the app it names, and puts the response in the table.
+/// Defines `wasi:http/handler`, whose `handle` takes the request out of the caller's table, sends it
+/// to the app that has its hostname, and puts the response in the table: `destination-unavailable`
+/// where the app may answer later, and `destination-not-found` where no app has the hostname.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    linker.instance(&APPS)?.func_wrap_concurrent(
+    linker.instance(&HANDLER)?.func_wrap_concurrent(
         "handle",
-        |accessor: &Accessor<State>, (app, request): (String, Resource<Request>)| {
+        |accessor: &Accessor<State>, (request,): (Resource<Request>,)| {
             Box::pin(async move {
                 let taken = accessor.with(
                     |mut store| -> wasmtime::Result<Result<HttpRequest, ErrorCode>> {
@@ -225,9 +226,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                 };
                 let inner = accessor.with(|mut store| store.get().client.inner.clone());
                 let delivered = async {
-                    let app: Name = app.parse()?;
                     let inner = inner.upgrade().ok_or(Refused::Stopped)?;
-                    inner.app(&app, request).await
+                    inner.app(request).await
                 };
                 let delivered = delivered.await;
                 let response = match delivered {

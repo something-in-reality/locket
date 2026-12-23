@@ -51,7 +51,7 @@ mod bindings {
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,
             "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:kernel/apps@3.0.0": generate,
+            "wasi:http/handler@0.3.2": generate,
             "locket:proxy/proxy@3.0.0": generate,
             "wasi:cli/run@0.3.2": generate,
             "wasi:http/client@0.3.2": generate,

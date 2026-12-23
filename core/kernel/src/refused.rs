@@ -25,6 +25,8 @@ pub(crate) enum Refused {
     Unanswered(Interface),
     #[error("no host runs `{0}`")]
     Unplaced(Name),
+    #[error("no app has the hostname `{0}`")]
+    Unserved(String),
     #[error("no host `{0}`")]
     Unknown(Name),
     #[error("failed to reach `{host}`")]

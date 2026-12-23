@@ -662,6 +662,17 @@ impl Declaration {
         self.serial == 1
     }
 
+    /// Returns the app that has the hostname `name`.
+    #[must_use]
+    pub fn app(&self, name: &str) -> Option<&Name> {
+        let mut components = self.components.iter();
+        let app = components.find(|(_, component)| {
+            let mut hostnames = component.hostnames.iter();
+            hostnames.any(|hostname| hostname.as_str().eq_ignore_ascii_case(name))
+        });
+        app.map(|(name, _)| name)
+    }
+
     /// Returns each controller that `host` runs: each component of locket's that exports
     /// `locket:controller/look`.
     pub fn controllers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {

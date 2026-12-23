@@ -2,7 +2,7 @@ package locket:proxy-component;
 
 /// The locket's one door to the internet, in both directions, on every host. Where its host is the
 /// proxy it listens on the public ports of the declaration's hostnames: it ends TLS for an app's
-/// hostname and sends each request to the app by name through `locket:kernel/apps`, and carries
+/// hostname and sends each request to the app through `wasi:http/handler`, and carries
 /// each connection for a module's hostname to the proxy of the host that serves it, through
 /// `locket:proxy`. The proxy orders each certificate over ACME and publishes its chain on
 /// `locket.certificate.v1`. On every host it opens the certificates' keys sealed to it through
@@ -14,7 +14,7 @@ world proxy {
     import wasi:sockets/types@0.3.2;
     import wasi:sockets/ip-name-lookup@0.3.2;
     import wasi:http/types@0.3.2;
-    import locket:kernel/apps@3.0.0;
+    import wasi:http/handler@0.3.2;
     import wasi:filesystem/types@0.3.2;
     import wasi:filesystem/preopens@0.3.2;
     import locket:database/read@3.0.0;
