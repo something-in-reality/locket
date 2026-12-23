@@ -3,10 +3,12 @@
 
 use std::time::Duration;
 
-use backon::{ExponentialBuilder, Retryable as _};
-use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Record, Start};
-use schema::{Caller, Placement, TopicName};
-use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamWriter};
+use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
+use schema::database::{
+    Conflict, Database as _, Expected, File, Hash, Page, Position, Put, Record, Start,
+};
+use schema::{Caller, Placement, TopicName, Transient as _};
+use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamResult, StreamWriter};
 
 use crate::bindings::{wit_future, wit_stream};
 use crate::database::{read, types, write};
@@ -93,6 +95,53 @@ impl schema::database::Database for Database {
     }
 }
 
+/// The bytes of each read of a file.
+const CHUNK: usize = 64 * 1024;
+
+impl Database {
+    /// Hands the bytes of `file`, the file of the event of `topic` at `position`, to `take`, chunk
+    /// by chunk. A transfer that is interrupted goes on where it stopped, once the database
+    /// answers. Returns once the whole is verified against the file's hash.
+    pub async fn download(
+        &self,
+        topic: &TopicName,
+        position: Position,
+        file: &File,
+        mut take: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let mut hasher = blake3::Hasher::new();
+        let mut waits = WAITS.build();
+        while let Err(error) = self.transfer(topic, position, &mut hasher, &mut take).await {
+            let wait = waits.next().filter(|_| error.is_transient());
+            crate::sleep(wait.ok_or(error)?).await;
+        }
+        if Hash::from(hasher.finalize()) == file.hash {
+            return Ok(());
+        }
+        let damaged = format!("the file {} is damaged", file.hash);
+        Err(schema::Error::Reject(damaged).into())
+    }
+
+    /// Hands the bytes that `hasher` has not taken yet to it and to `take`.
+    async fn transfer(
+        &self,
+        topic: &TopicName,
+        position: Position,
+        hasher: &mut blake3::Hasher,
+        take: &mut impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let Contents { mut stream, end } = self.file(topic, position, hasher.count()).await?;
+        loop {
+            let (read, chunk) = stream.read(Vec::with_capacity(CHUNK)).await;
+            take(&chunk)?;
+            hasher.update(&chunk);
+            if !matches!(read, StreamResult::Complete(_)) {
+                return Ok(end.await?);
+            }
+        }
+    }
+}
+
 /// A file's bytes: chunks, then how they ended.
 pub struct Contents {
     stream: StreamReader<u8>,
@@ -116,13 +165,6 @@ impl Contents {
             end: ended,
         };
         (contents, Writer { stream, end })
-    }
-
-    /// Returns every byte, once they have ended complete.
-    pub async fn collect(self) -> Result<Vec<u8>> {
-        let bytes = self.stream.collect().await;
-        self.end.await?;
-        Ok(bytes)
     }
 
     /// Returns the stream of bytes and the future of their end, as other interfaces take them.

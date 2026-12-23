@@ -88,14 +88,23 @@ async fn show(whole: bool) -> locket::Result<String> {
     let topic = topic()?;
     let mut notes = Pages::new(Database, topic.clone(), None, Start::All);
     for Record {
-        position, value, ..
+        position,
+        value,
+        file,
+        ..
     } in notes.held().await?
     {
         let note = String::from_utf8_lossy(&value.unwrap_or_default()).into_owned();
         if whole {
-            let file = Database.file(&topic, position, 0).await?;
-            let file = file.collect().await?;
-            if file != note.repeat(REPEATED).into_bytes() {
+            let mut bytes = Vec::new();
+            let take = |chunk: &[u8]| {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            };
+            if let Some(file) = file {
+                Database.download(&topic, position, &file, take).await?;
+            }
+            if bytes != note.repeat(REPEATED).into_bytes() {
                 continue;
             }
         }

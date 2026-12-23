@@ -25,3 +25,5 @@ futures.workspace = true
 thiserror.workspace = true
 # The error of an event that is not its topic's type.
 postcard.workspace = true
+# A file that is read in parts, checked against its hash.
+blake3.workspace = true

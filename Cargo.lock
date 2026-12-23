@@ -2847,6 +2847,7 @@ name = "locket"
 version = "0.0.0"
 dependencies = [
  "backon",
+ "blake3",
  "futures",
  "postcard",
  "schema",
