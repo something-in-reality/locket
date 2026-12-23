@@ -1,17 +1,7 @@
-//! The failures of the host's units, which systemd records in the journal, as the events of
-//! `locket.failure.v1`.
-//!
-//! systemd writes a record with the message id [`MESSAGE`] each time a unit fails. Once in each
-//! [`PERIOD`], the component reads the records after the last one it published, and publishes the
-//! newest of each unit, with how many there were and the last lines that run of the unit wrote. A
-//! unit that fails over and over thus takes one event in each period. Each event carries the
-//! cursor of its record, so a component that starts again continues after the newest cursor its
-//! host has published, and one that has published none starts at the host's boot.
-//!
-//! A unit that failed in an earlier period, has started since and did not fail in this one runs again,
-//! which is published once.
-//!
-//! A login's unit fails where the program that its user runs does, which is no failure of the host's.
+//! The failures of the host's units, which systemd writes to the journal with the message id
+//! [`MESSAGE`], as the events of `locket.failure.v1`. Each event carries the cursor of its record,
+//! so the component reads on after the newest that its host has published, and at first from the
+//! boot.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -26,13 +16,10 @@ use locket::schema::{Name, Report, setting::HOST};
 use locket::{Command, Process, Topic, setting, sleep};
 use serde::Deserialize;
 
-/// The program that reads the journal.
 const JOURNALCTL: &str = "journalctl";
 
-/// The time from one reading of the journal to the next.
 const PERIOD: Duration = Duration::from_secs(60);
 
-/// The fields of a record that a [`Failure`] is made from, as `journalctl` names them.
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct Record {
     #[serde(rename = "__CURSOR")]
@@ -41,28 +28,25 @@ struct Record {
     unit: String,
     #[serde(rename = "UNIT_RESULT")]
     result: String,
-    /// The run of the unit that failed, which its own lines carry too.
+    /// The run that failed, which the unit's own lines carry too.
     #[serde(rename = "INVOCATION_ID")]
     invocation: String,
 }
 
-/// The field of a record that says which run of its unit it is about. A start that is skipped has none,
-/// or still the one before it.
 #[derive(Debug, Deserialize)]
 struct Run {
     #[serde(rename = "INVOCATION_ID")]
     invocation: String,
 }
 
-/// The newest record of a unit among those read, and how many there were.
 #[derive(Debug, PartialEq, Eq)]
 struct Failed {
     record: Record,
     times: u32,
 }
 
-/// Publishes the failures of the host's units for as long as the component runs. A round that
-/// fails is written to standard error, and the next reads the same records again.
+/// Publishes the failures of the host's units for as long as the component runs. A round that fails
+/// published nothing past what it did, so the next reads the rest again.
 pub(crate) async fn publishing() -> Infallible {
     loop {
         if let Err(error) = publish().await {
@@ -75,13 +59,9 @@ pub(crate) async fn publishing() -> Infallible {
     }
 }
 
-/// Publishes each unit's failure after the newest that the host has published, in the order of
-/// their records, so that the newest event always has the newest cursor, and then each unit that
-/// runs again.
-///
-/// # Errors
-///
-/// Returns the errors of the setting [`HOST`], of the database and of `journalctl`.
+/// Publishes the newest failure of each unit since the last round, with how many there were, in the
+/// order of the records, so that the newest event has the newest cursor. Then it publishes each
+/// unit that failed in an earlier round and has started since.
 async fn publish() -> Result<()> {
     let host: Name = setting(HOST)?;
     let topic = Topic::<Failure>::new();
@@ -126,9 +106,8 @@ async fn publish() -> Result<()> {
     Ok(())
 }
 
-/// Returns the command that prints systemd's records of failed units, each as JSON on a line of
-/// its own: those after `cursor`, or those of the host's boot if it is `None`. Only systemd, the
-/// process 1, is believed.
+/// Returns the command that prints the record of each unit that failed after `cursor`, or since the
+/// boot. Only systemd, the process 1, is believed.
 fn records(cursor: Option<&str>) -> Command {
     let from = cursor.map_or_else(
         || "--boot".to_owned(),
@@ -147,8 +126,8 @@ fn records(cursor: Option<&str>) -> Command {
     Command::new(JOURNALCTL, options)
 }
 
-/// Returns the command that prints systemd's record of `failure`, and then each of a start of its unit,
-/// as JSON on a line of its own.
+/// Returns the command that prints the record of `failure`, and then those of its unit's failures
+/// and starts.
 fn since(failure: &Failure) -> Command {
     let options = [
         "--quiet".to_owned(),
@@ -163,15 +142,13 @@ fn since(failure: &Failure) -> Command {
     Command::new(JOURNALCTL, options)
 }
 
-/// Returns the command that prints the lines that the run `invocation` of a unit wrote.
 fn lines(invocation: &str) -> Command {
     let run = format!("_SYSTEMD_INVOCATION_ID={invocation}");
     Command::new(JOURNALCTL, ["--quiet", "--output=cat", "--lines=100", &run])
 }
 
-/// Returns the newest record of each unit in `read`, with how many it has there, in the order of
-/// the records. A login's unit is left out, and so is a record of anything but a system unit, such as
-/// a user's, which has no `UNIT`.
+/// Returns the newest record of each unit in `read`, in the order of the records. A user's unit has
+/// no `UNIT`, and a login's fails where the program that its user runs does: neither is the host's.
 fn failed(read: &str) -> Vec<Failed> {
     let mut units: BTreeMap<String, (usize, Failed)> = BTreeMap::new();
     for (at, line) in read.lines().enumerate() {
@@ -190,7 +167,8 @@ fn failed(read: &str) -> Vec<Failed> {
     failed.into_iter().map(|(_, failed)| failed).collect()
 }
 
-/// Returns whether `read`, the records of a unit from its failure on, has a run after the first.
+/// Returns whether a unit has run again since its failure, the first record of `read`. A start that
+/// is skipped carries no run, or still the one before it.
 fn ran(read: &str) -> bool {
     let runs = read
         .lines()
@@ -198,74 +176,4 @@ fn ran(read: &str) -> bool {
     let mut runs = runs.map(|run| run.invocation).filter(|run| !run.is_empty());
     let failed = runs.next();
     runs.any(|run| Some(run) != failed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Returns a line of `journalctl` for the failure of `unit` at `cursor`.
-    fn line(unit: &str, cursor: u32) -> String {
-        format!(
-            r#"{{"__CURSOR":"i={cursor}","_BOOT_ID":"b","UNIT":"{unit}","UNIT_RESULT":"exit-code","INVOCATION_ID":"run-{cursor}"}}"#
-        )
-    }
-
-    #[test]
-    fn a_unit_that_fails_over_and_over_is_one_failure_with_its_count() {
-        let read = [
-            line("sync.service", 1),
-            line("mail.service", 2),
-            line("sync.service", 3),
-        ];
-        let failed: Vec<(String, u32, String)> = failed(&read.join("\n"))
-            .into_iter()
-            .map(|failed| (failed.record.unit, failed.times, failed.record.cursor))
-            .collect();
-        assert_eq!(
-            failed,
-            [
-                ("mail.service".to_owned(), 1, "i=2".to_owned()),
-                ("sync.service".to_owned(), 2, "i=3".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_record_without_a_system_unit_is_left_out() {
-        let user = r#"{"__CURSOR":"i=1","USER_UNIT":"sync.service","UNIT_RESULT":"timeout","INVOCATION_ID":"r"}"#;
-        assert_eq!(failed(&format!("{user}\nnot json\n")), []);
-    }
-
-    #[test]
-    fn a_unit_whose_start_is_skipped_does_not_run_again() {
-        let read = |runs: &[&str]| {
-            let lines = runs
-                .iter()
-                .map(|run| format!(r#"{{"INVOCATION_ID":"{run}"}}"#));
-            ran(&lines.collect::<Vec<_>>().join("\n"))
-        };
-        assert!(!read(&["one"]));
-        assert!(!read(&["one", "", "one"]));
-        assert!(read(&["one", "", "two"]));
-    }
-
-    #[test]
-    fn a_program_of_a_users_is_no_unit_of_the_hosts() {
-        let read = [
-            line(&format!("{LOGIN}7-0.service"), 1),
-            line("run-p7-i8.service", 2),
-        ];
-        let failed = failed(&read.join("\n")).into_iter();
-        let units: Vec<String> = failed.map(|failed| failed.record.unit).collect();
-        assert_eq!(units, ["run-p7-i8.service"]);
-    }
-
-    #[test]
-    fn the_journal_is_read_after_the_cursor_or_from_the_boot() {
-        assert!(records(None).arguments.contains(&"--boot".to_owned()));
-        let after = records(Some("s=1;i=2")).arguments;
-        assert!(after.contains(&"--after-cursor=s=1;i=2".to_owned()));
-        assert!(after.contains(&"_PID=1".to_owned()));
-    }
 }

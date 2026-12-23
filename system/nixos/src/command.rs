@@ -1,11 +1,6 @@
-//! The commands that a NixOS host's switch runs in addition to those of [`host`]:
-//! systemd commands, and the readlink of each system's [`layout`](crate::layout).
-//!
-//! A system is activated by its own `switch-to-configuration`, in a transient unit started by
-//! `systemd-run` as `nixos-rebuild` does, so an activation survives the kernel it restarts. The
-//! unit writes its output to its file in [`LOGS`], which the switch reads when the unit fails
-//! ([`log`]). A switch to a new system runs its pre-switch checks; a switch back to the previous
-//! system skips them ([`Checks`]), so the checks cannot block it.
+//! The commands of a switch. A system is activated by its own `switch-to-configuration`, in a
+//! transient unit of `systemd-run` as `nixos-rebuild` does it, so an activation survives the kernel
+//! that it restarts, and what it writes is in its file in [`LOGS`].
 
 use host::log::LOGS;
 use host::store::READLINK;
@@ -16,28 +11,21 @@ use locket::schema::nix::StorePath;
 use crate::layout::{BOOTSPEC, FSTAB};
 use crate::switch::{ACTIVATION, CHECK, ConfirmTimeout, REVERT, ROLLBACK, SWITCH, TIMER};
 
-/// The systemd control program.
 pub(crate) const SYSTEMCTL: &str = "systemctl";
 
-/// The program that starts a transient unit.
 pub(crate) const SYSTEMD_RUN: &str = "systemd-run";
 
-/// The transient unit that installs a system's boot entry.
 pub(crate) const BOOT: &str = "locket-boot";
 
-/// Whether `switch-to-configuration` runs the system's pre-switch checks
-/// (`system.preSwitchChecks`).
+/// Whether a switch runs the system's `system.preSwitchChecks`. One back to the previous system
+/// skips them, so that they cannot block it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Checks {
-    /// Runs the checks, for a switch to the system configured in the declaration.
     Run,
-    /// Skips the checks, as `NIXOS_NO_CHECK=1` does, for a switch back to the previous system.
     Skip,
 }
 
 impl Checks {
-    /// Returns the `systemd-run` options that apply these checks to the unit's
-    /// `switch-to-configuration`.
     fn options(self) -> &'static [&'static str] {
         match self {
             Checks::Run => &[],
@@ -46,33 +34,27 @@ impl Checks {
     }
 }
 
-/// Returns the path of the `switch-to-configuration` of `system`, a toplevel or a profile.
 fn switch_to_configuration(system: &str) -> String {
     format!("{system}/bin/switch-to-configuration")
 }
 
-/// Returns the command that describes the rollback's units and the activation's unit, with the
-/// state and result of each.
 pub(crate) fn show() -> Command {
     let property = "--property=Id,ActiveState,Result";
     Command::new(SYSTEMCTL, ["show", property, TIMER, REVERT, ACTIVATION])
 }
 
-/// Returns the command that prints the number of [`CHECK`]'s job, or nothing where it has none.
-/// systemd queues the job with the boot, and it ends with the check.
+/// Returns the command that prints the number of [`CHECK`]'s job, which systemd queues with the
+/// boot, or nothing once the check has ended.
 pub(crate) fn checking() -> Command {
     Command::new(SYSTEMCTL, ["show", "--property=Job", "--value", CHECK])
 }
 
-/// Returns the name of the file in [`LOGS`] to which the transient unit `unit` writes its
-/// standard output and standard error.
 pub(crate) fn log(unit: &str) -> String {
     format!("{unit}.log")
 }
 
-/// Returns the command that prints the paths of the files declaring the layouts of the running
-/// system and of `target`, fully resolved, one per line, whether or not each exists: the bootspec
-/// and then the fstab of each system.
+/// Returns the command that prints a line for each of the bootspec and the fstab of the running
+/// system and then of `target`: the path that it resolves to, whether or not it exists.
 pub(crate) fn layouts(target: &StorePath) -> Command {
     let files = [CURRENT, target.as_str()]
         .into_iter()
@@ -81,7 +63,6 @@ pub(crate) fn layouts(target: &StorePath) -> Command {
     Command::new(READLINK, words)
 }
 
-/// Returns the command that resets the failed state of `units`.
 pub(crate) fn reset(units: &[&str]) -> Command {
     Command::new(
         SYSTEMCTL,
@@ -89,8 +70,8 @@ pub(crate) fn reset(units: &[&str]) -> Command {
     )
 }
 
-/// Returns the command that starts the rollback's timer. After `period`, the timer starts the
-/// rollback's service, which activates the system the profile points to, skipping its checks.
+/// Returns the command that starts the rollback's timer, whose service activates the system that
+/// the profile names, after `period`.
 pub(crate) fn trial(period: ConfirmTimeout) -> Command {
     let (unit, after) = (
         format!("--unit={ROLLBACK}"),
@@ -110,24 +91,22 @@ pub(crate) fn trial(period: ConfirmTimeout) -> Command {
 }
 
 /// Returns the command that activates `system` under the rollback that starts after `period`.
-///
-/// `switch-to-configuration` fails at once while another runs, the rollback's too. So systemd ends an
-/// activation that takes nine tenths of `period`, and it fails, before the rollback starts.
+/// `switch-to-configuration` fails at once while another runs, the rollback's too, so systemd ends
+/// the activation before that starts.
 pub(crate) fn switch(system: &StorePath, period: ConfirmTimeout) -> Command {
     let limit = (period.0 * 9 / 10).as_secs();
     let limit = format!("--property=RuntimeMaxSec={limit}");
     activate(SWITCH, system.as_str(), &[&limit])
 }
 
-/// Returns the command that activates the system the profile points to, skipping its checks, in the
-/// rollback's unit. It has no limit: nothing comes after it.
+/// Returns the command that activates the system that the profile names, in the rollback's unit. It
+/// has no limit, as nothing comes after it.
 pub(crate) fn restore() -> Command {
     activate(ROLLBACK, PROFILE, Checks::Skip.options())
 }
 
-/// Returns the command that activates `system`, a toplevel or a profile, in the transient unit
-/// `unit`, with `options`, and returns once the unit has started. The unit replaces its file in
-/// [`LOGS`] with its standard output and standard error.
+/// Returns the command that activates `system`, a toplevel or a profile, in the unit `unit`, and
+/// ends once that has started.
 fn activate(unit: &str, system: &str, options: &[&str]) -> Command {
     let file = format!("{LOGS}/{}", log(unit));
     let output = [
@@ -143,19 +122,16 @@ fn activate(unit: &str, system: &str, options: &[&str]) -> Command {
     Command::new(SYSTEMD_RUN, words)
 }
 
-/// Returns the commands that revert immediately: start the rollback's service, then stop its
-/// timer.
 pub(crate) fn revert() -> [Command; 2] {
     [Command::new(SYSTEMCTL, ["start", REVERT]), stop()]
 }
 
-/// Returns the command that stops the rollback's timer.
 pub(crate) fn stop() -> Command {
     Command::new(SYSTEMCTL, ["stop", TIMER])
 }
 
-/// Returns the command that installs the boot entry of `system`, which the profile points to, as
-/// the default, with `checks`. The command returns once the entry is installed, with its output.
+/// Returns the command that installs the boot entry of `system`, which the profile must name
+/// already, and ends once it is there.
 pub(crate) fn boot(system: &StorePath, checks: Checks) -> Command {
     let (unit, install) = (
         format!("--unit={BOOT}"),
@@ -176,7 +152,6 @@ pub(crate) fn boot(system: &StorePath, checks: Checks) -> Command {
     Command::new(SYSTEMD_RUN, words)
 }
 
-/// Returns the command that reboots the host.
 pub(crate) fn reboot() -> Command {
     Command::new(SYSTEMCTL, ["reboot"])
 }
@@ -185,16 +160,18 @@ pub(crate) fn reboot() -> Command {
 mod tests {
     use std::time::Duration;
 
+    use locket::schema::test::path;
+
     use super::*;
 
     #[test]
     fn an_activation_ends_before_the_rollback_starts() {
         let period = ConfirmTimeout(Duration::from_secs(600));
-        let system: StorePath = "/nix/store/00000000000000000000000000000000-new"
-            .parse()
-            .expect("a store path");
         let has = |command: Command, word: &str| command.arguments.iter().any(|arg| arg == word);
         assert!(has(trial(period), "--on-active=600"));
-        assert!(has(switch(&system, period), "--property=RuntimeMaxSec=540"));
+        assert!(has(
+            switch(&path("new"), period),
+            "--property=RuntimeMaxSec=540"
+        ));
     }
 }

@@ -1,14 +1,5 @@
-//! `nixos`: switches a NixOS host to the system that the declaration configures, reverts a switch
-//! after which no other host answers, and places the host's files and apps.
-//!
-//! It is a [`Controller`] with one place, its own host. Beside the things that it shares with
-//! `nix-darwin` ([`host`]) it has `boot`, the confirmation of the host's boot, and plans
-//! how the host switches from what the host runs (`switch`).
-//!
-//! Beside the controller, it keeps the host's tokens fresh ([`refreshing`]) and publishes the
-//! failures of the host's units (`failures`).
-//!
-//! Its setting `confirm-timeout` is how long a switch waits for another host's answer.
+//! `nixos`: switches a NixOS host to its declared system, confirms its boot, and places its files
+//! and apps. Beside that it keeps the host's tokens fresh, and publishes the failures of its units.
 
 mod command;
 mod failures;
@@ -40,13 +31,10 @@ use crate::switch::{
     STATE, SWITCH, TIMER, TRIED, Undo,
 };
 
-/// The thing that is the confirmation of the host's boot.
 const BOOT: &str = "boot";
 
-/// The wait between two looks at a unit that is changing the host.
 const POLL: Duration = Duration::from_secs(5);
 
-/// The component: it exports `wasi:cli/run`.
 struct Component;
 
 impl run::Guest for Component {
@@ -63,7 +51,6 @@ impl look::Guest for Component {
     }
 }
 
-/// Runs the controller, with what runs beside it.
 async fn running() -> locket::Result<std::convert::Infallible> {
     let buckets = Buckets::default();
     let nixos = Nixos::here(&buckets)?;
@@ -75,22 +62,13 @@ async fn running() -> locket::Result<std::convert::Infallible> {
     }
 }
 
-/// The controller of a NixOS host.
 struct Nixos<'a> {
-    /// The host.
     host: Name,
-    /// How long a switch waits for another host's answer before it reverts.
     period: ConfirmTimeout,
-    /// The host's buckets.
     buckets: &'a Buckets,
 }
 
 impl<'a> Nixos<'a> {
-    /// Returns the controller of the host that the component runs on, whose buckets are `buckets`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a setting that is not there.
     fn here(buckets: &'a Buckets) -> locket::Result<Nixos<'a>> {
         Ok(Nixos {
             host: setting(HOST)?,
@@ -100,13 +78,10 @@ impl<'a> Nixos<'a> {
     }
 }
 
-/// What is found of a thing of a NixOS host's own.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(untagged)]
 enum Own {
-    /// The system.
     System(Host),
-    /// The boot.
     Boot(Boot),
 }
 
@@ -142,8 +117,7 @@ impl Controller for Nixos<'_> {
 
     /// Returns the files, the confirmation of the boot, the apps, and then the switch, so that a
     /// system starts with what it needs. What continues a trial comes before the apps, as its timer
-    /// runs. A system whose boot awaits another host's answer awaits it too, so it is not settled before,
-    /// and no other is tried.
+    /// runs. While a boot awaits another host's answer its system does too, and no other is tried.
     fn plan(wanted: &Wanted, found: &Things<State<Own>>) -> Vec<Change<Step<Act>>> {
         let own = |name: &str| match &found.get(name)?.state {
             State::Own(own) => Some(own),
@@ -194,10 +168,6 @@ impl Controller for Nixos<'_> {
 
 impl Nixos<'_> {
     /// Performs `act`. A trial that fails for good is undone, and given up.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of the programs and files, and [`Error::GivenUp`] for a trial given up.
     async fn act(&self, act: &Act) -> Result<()> {
         match act {
             Act::Reach => {
@@ -239,12 +209,10 @@ impl Nixos<'_> {
     }
 }
 
-/// Returns `why` as an error that may pass.
 fn transient(why: impl std::fmt::Display) -> Error {
     locket::schema::Error::Retry(why.to_string()).into()
 }
 
-/// Runs `command` until it exits.
 async fn ran(command: locket::Command) -> Result<()> {
     Process::output(command).await?;
     Ok(())
@@ -256,13 +224,11 @@ async fn install(system: &StorePath, checks: Checks) -> Result<()> {
     ran(command::boot(system, checks)).await
 }
 
-/// Begins the trial of the system that `need` names, in this boot.
 async fn begin(need: &Need) -> Result<()> {
     locket::filesystem::write(RUN, TRIED, &[]).await?;
     host::begin(need).await
 }
 
-/// Records that the host has committed to `system`, which it runs, and ends the trial.
 async fn keep(system: &StorePath) -> Result<()> {
     locket::filesystem::write(STATE, KEPT, system.as_str().as_bytes()).await?;
     host::end().await
@@ -287,7 +253,6 @@ async fn activate(target: &StorePath, period: ConfirmTimeout) -> Result<()> {
     undone(activated.await, Undo::Revert).await
 }
 
-/// Reboots into `target`, and waits for the reboot to end the component.
 async fn reboot(target: &StorePath) -> Result<()> {
     let runs = host::systems().await?.runs;
     let rebooting = async {
@@ -298,8 +263,8 @@ async fn reboot(target: &StorePath) -> Result<()> {
     pending().await
 }
 
-/// Returns `made`, the result of a step of a trial. If the step failed for good, gives the trial up
-/// with `undo`.
+/// Returns `made`, the result of a step of a trial, which is given up with `undo` if the step
+/// failed for good.
 async fn undone(made: Result<()>, undo: Undo) -> Result<()> {
     match made {
         Err(error) if !error.is_transient() => {
@@ -309,19 +274,14 @@ async fn undone(made: Result<()>, undo: Undo) -> Result<()> {
     }
 }
 
-/// Undoes the trial with `undo`, and ends it.
-///
-/// # Errors
-///
-/// Returns [`Error::GivenUp`] with `why`, and why the trial could not be undone if it could not. A
-/// failure that may pass leaves the trial, to be given up again.
 async fn give_up(why: &str, undo: &Undo) -> Result<()> {
     let undone = async {
         match undo {
             Undo::Nothing => return Ok(()),
             Undo::Install(system) => return install(system, Checks::Skip).await,
             Undo::Revert => {
-                // Either fails if the timer elapses first. Whether the host reverted is found below.
+                // Either fails if the timer elapses first. Whether the host reverted is found
+                // below.
                 for command in command::revert() {
                     if let Err(error) = ran(command).await {
                         eprintln!("reverting: {}", Report::new(&error));
@@ -377,7 +337,6 @@ async fn settled() -> Result<Host> {
     })
 }
 
-/// Returns what is found of the host's boot, which runs one of `systems`.
 async fn boot(systems: &Systems) -> Result<Boot> {
     let job = Process::output(command::checking()).await?;
     if job.trim_ascii().is_empty() || locket::filesystem::read(RUN, CONFIRMED).await?.is_some() {
@@ -394,8 +353,6 @@ async fn boot(systems: &Systems) -> Result<Boot> {
     })
 }
 
-/// Returns whether switching from the running system to `target` requires a reboot, according
-/// to their layouts. A layout file missing from the store contributes nothing to the layout.
 async fn reboots(target: &StorePath) -> Result<bool> {
     let files = Process::output(command::layouts(target)).await?;
     let files = String::from_utf8_lossy(&files);
@@ -423,7 +380,6 @@ async fn reboots(target: &StorePath) -> Result<bool> {
     }
 }
 
-/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![expect(
         unsafe_code,
