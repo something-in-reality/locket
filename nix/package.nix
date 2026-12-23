@@ -8,9 +8,8 @@
 #
 # `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake
 # build with: `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its
-# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3;
-# `simulationEnv`, rustc's flags of a program that contains the simulation; `component`, the one
-# build of a component; `release`, each component of components/ as `<name>/`; `wit`, the WIT
+# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `component`, the
+# one build of a component; `release`, each component of components/ as `<name>/`; `wit`, the WIT
 # packages an app's world resolves against; `app`, an app's flake source built by it; and `deps`,
 # the dependency builds of the programs and the release with what they build from, which the checks
 # reuse from one commit to the next.
@@ -117,14 +116,6 @@
         AR_wasm32_wasip3 = "${llvm.llvm}/bin/llvm-ar";
         CFLAGS_wasm32_wasip3 = "--sysroot=${wasiSysroot}";
         CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
-      };
-
-      # rustc's flags for this machine's target in a program that contains the simulation: tokio's
-      # unstable interfaces, with which the runtime of a simulation draws its randomness from a seed
-      # (`runtime::Builder::rng_seed`).
-      simulationEnv = {
-        "CARGO_TARGET_${pkgs.stdenv.hostPlatform.rust.cargoEnvVarTarget}_RUSTFLAGS" =
-          "--cfg tokio_unstable";
       };
 
       # The components of the Cargo source `src`: each package of `crates`, a directory of `src` by
@@ -238,15 +229,14 @@
         into = name: "$out/${name}";
       };
 
-      # The program of the workspace's package `crate`, built by itself with the environment `env`: cargo
-      # gives the packages it builds together each other's features, and a host's kernel has none that
-      # only the command's simulation needs. It names the release at compile time.
+      # The program of the workspace's package `crate`, built by itself, as cargo gives the packages it
+      # builds together each other's features. It names the release at compile time.
       program =
-        crate: env:
+        crate:
         let
           common = {
             pname = crate;
-            inherit src version env;
+            inherit src version;
             strictDeps = true;
             cargoVendorDir = vendor;
             doCheck = false;
@@ -257,13 +247,11 @@
           common
           // {
             cargoArtifacts = craneLib.buildDepsOnly common;
-            env = env // {
-              LOCKET_COMPONENTS = release;
-            };
+            env.LOCKET_COMPONENTS = release;
           }
         );
-      cli = program "cli" simulationEnv;
-      locketd = program "locketd" { };
+      cli = program "cli";
+      locketd = program "locketd";
 
       locket = pkgs.symlinkJoin {
         pname = "locket";
@@ -295,7 +283,6 @@
           src
           vendor
           wasmEnv
-          simulationEnv
           component
           release
           wit
