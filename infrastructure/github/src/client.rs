@@ -2,12 +2,14 @@
 
 use controller::Permit;
 use http::header::{HeaderName, HeaderValue};
-use http::{StatusCode, header};
-use locket::schema::Result;
-use provider::http::{self as api, Answer, Means, Reason, Write, url};
+use http::{Method, StatusCode, header};
+use locket::schema::{Error, Result};
+use provider::http::{self as api, Answer, Means, Reason, url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use crate::Account;
 
 const API: &str = "https://api.github.com/";
 
@@ -15,9 +17,6 @@ const VERSION: (HeaderName, HeaderValue) = (
     HeaderName::from_static("x-github-api-version"),
     HeaderValue::from_static("2022-11-28"),
 );
-
-/// The most objects that a page of a list may have.
-const PER_PAGE: &str = "100";
 
 /// The header that counts the requests left until the rate limit resets.
 const REMAINING: &str = "x-ratelimit-remaining";
@@ -61,15 +60,6 @@ fn reason(answer: &Answer) -> Option<Reason> {
     Some(Reason { message, means })
 }
 
-/// Returns the URL of the next page that the `Link` header `link` names, if there is one.
-fn next(link: &str) -> Option<String> {
-    link.split(',').find_map(|part| {
-        let (url, relation) = part.split_once(';')?;
-        let next = relation.trim() == "rel=\"next\"";
-        next.then(|| url.trim().trim_matches(['<', '>']).to_owned())
-    })
-}
-
 #[derive(Debug)]
 pub(crate) struct Client(api::Client);
 
@@ -81,32 +71,36 @@ impl Client {
         Ok(Client(client.header(VERSION.0, VERSION.1)))
     }
 
+    /// Returns the object at `path`, or `None` if there is none, or if GitHub has moved it: a repository
+    /// that was renamed is no longer the one of its old name.
     pub(crate) async fn find<T: DeserializeOwned>(&self, path: &[&str]) -> Result<Option<T>> {
-        Ok(self.0.find(url(API, path, &[]).as_str()).await?)
-    }
-
-    pub(crate) async fn list<T: DeserializeOwned>(
-        &self,
-        path: &[&str],
-        query: (&str, &str),
-    ) -> Result<Vec<T>> {
-        let first = url(API, path, &[query, ("per_page", PER_PAGE)]);
-        let mut page = Some(first.to_string());
-        let mut items = Vec::new();
-        while let Some(url) = page {
-            let answer = self.0.read(&url).await?;
-            items.extend(answer.json::<Vec<T>>()?);
-            let link = answer.headers.get(header::LINK);
-            page = link.and_then(|link| next(link.to_str().ok()?));
+        match self.0.find(url(API, path, &[]).as_str()).await {
+            Err(provider::Error::Status { status, .. }) if status.is_redirection() => Ok(None),
+            found => Ok(found?),
         }
-        Ok(items)
     }
 
-    pub(crate) async fn write(&self, permit: &Permit, write: &Write) -> Result<()> {
-        let url = url(API, &write.path, &[]);
-        let body = write.body.as_ref();
+    /// Checks that the token is of the user `login`, whose repositories no other token reaches.
+    pub(crate) async fn is_of(&self, login: &str) -> Result<()> {
+        let user: Option<Account> = self.find(&["user"]).await?;
+        if user.is_some_and(|user| user.login.eq_ignore_ascii_case(login)) {
+            return Ok(());
+        }
+        let refused = format!("the token is not of the user `{login}`");
+        Err(Error::Reject(refused))
+    }
+
+    pub(crate) async fn write(
+        &self,
+        permit: &Permit,
+        method: Method,
+        path: &[&str],
+        body: Option<&Map<String, Value>>,
+    ) -> Result<()> {
+        let body = body.map(|fields| Value::Object(fields.clone()));
+        let url = url(API, path, &[]);
         self.0
-            .write(permit, write.method.clone(), url.as_str(), body)
+            .write(permit, method, url.as_str(), body.as_ref())
             .await?;
         Ok(())
     }
@@ -141,16 +135,5 @@ mod tests {
             means(StatusCode::UNPROCESSABLE_ENTITY, None, set),
             Means::Done
         );
-    }
-
-    #[test]
-    fn a_list_is_followed_by_the_link_to_its_next_page() {
-        let (page, last) = (
-            "https://api.github.com/x?page=2",
-            "https://api.github.com/x?page=9",
-        );
-        let link = format!(r#"<{page}>; rel="next", <{last}>; rel="last""#);
-        assert_eq!(next(&link).as_deref(), Some(page));
-        assert_eq!(next(&format!(r#"<{page}>; rel="prev""#)), None);
     }
 }

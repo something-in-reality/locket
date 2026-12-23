@@ -5,7 +5,7 @@
 //! `config.toml` counts from its next start. Hypervisor does not know who made a guest, so one is the
 //! locket's if this controller's newest event says that it made it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use controller::{Change, Controller, Found, Permit, Things};
@@ -60,7 +60,12 @@ impl Controller for Hypervisor {
     }
 
     /// Returns every guest that the hypervisor lists, and each other of `wanted` that has a disk.
-    async fn find(&self, _: &str, wanted: &Self::Wanted) -> Result<Things<Guest>> {
+    async fn find(
+        &self,
+        _: &str,
+        wanted: &Self::Wanted,
+        _: &BTreeSet<String>,
+    ) -> Result<Things<Guest>> {
         let list = list().await?;
         let guests = directory(&list.directory).await?;
         let mut things = list.things();

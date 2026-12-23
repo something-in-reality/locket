@@ -3,7 +3,7 @@
 //! it. A path has its link once it is there and signed, so what a host reads of a thing on
 //! `locket.thing.v1` is that the path is ready to copy, or why it was refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bindings::exports::locket::builder::derivations;
 use bindings::exports::locket::builder::store::{self as served, Contents};
@@ -97,7 +97,12 @@ impl Controller for Builder {
         Ok([(host.to_string(), Wanted::of(declared))].into())
     }
 
-    async fn find(&self, _: &str, _: &Wanted) -> locket::schema::Result<Things<Kept>> {
+    async fn find(
+        &self,
+        _: &str,
+        _: &Wanted,
+        _: &BTreeSet<String>,
+    ) -> locket::schema::Result<Things<Kept>> {
         let links = store::links(&BUILDER).await?.into_iter();
         let kept = links.map(|(name, path)| (name, Found::ours(Kept { path })));
         Ok(kept.collect())

@@ -10,7 +10,7 @@
 //! # Examples
 //!
 //! ```
-//! use std::collections::BTreeMap;
+//! use std::collections::{BTreeMap, BTreeSet};
 //!
 //! use locket::Declared;
 //! use locket::schema::{Name, Result};
@@ -30,7 +30,12 @@
 //!         Ok([("cloud".to_owned(), vec!["/srv".to_owned()])].into())
 //!     }
 //!
-//!     async fn find(&self, _: &str, wanted: &Vec<String>) -> Result<Things<()>> {
+//!     async fn find(
+//!         &self,
+//!         _: &str,
+//!         wanted: &Vec<String>,
+//!         _: &BTreeSet<String>,
+//!     ) -> Result<Things<()>> {
 //!         let there = wanted.iter().filter(|path| std::path::Path::new(path).is_dir());
 //!         Ok(there.map(|path| (path.clone(), Found::unmarked(()))).collect())
 //!     }
@@ -58,7 +63,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use locket::Declared;
@@ -109,8 +114,15 @@ pub trait Controller {
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>>;
 
     /// Returns each thing in `place` that the locket made or that `wanted` names, and any other
-    /// whose name it could come to need. `reject` says that the place refuses to be read.
-    async fn find(&self, place: &str, wanted: &Self::Wanted) -> Result<Things<Self::State>>;
+    /// whose name it could come to need. `known` has the names of those that are the locket's as
+    /// their newest events say, for a place that marks nothing. `reject` says that the place
+    /// refuses to be read.
+    async fn find(
+        &self,
+        place: &str,
+        wanted: &Self::Wanted,
+        known: &BTreeSet<String>,
+    ) -> Result<Things<Self::State>>;
 
     /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
     /// look at whose a thing is: no change of someone else's is made.
@@ -278,7 +290,7 @@ const THEIRS: &str = "it exists, and is not this locket's";
 fn plan<M: Controller>(
     wanted: &M::Wanted,
     found: &mut Things<M::State>,
-    known: impl Fn(&str) -> bool,
+    known: &BTreeSet<String>,
 ) -> Vec<Change<M::Step>> {
     let mut changes = M::plan(wanted, found);
     let unmarked = found
@@ -286,7 +298,7 @@ fn plan<M: Controller>(
         .filter(|(_, found)| found.whose == Whose::Unmarked);
     for (name, found) in unmarked {
         let deleted = |change: &Change<_>| change.thing == *name && change.to.is_none();
-        if known(name) || M::ADOPTS && !changes.iter().any(deleted) {
+        if known.contains(name) || M::ADOPTS && !changes.iter().any(deleted) {
             found.whose = Whose::Ours;
         }
     }

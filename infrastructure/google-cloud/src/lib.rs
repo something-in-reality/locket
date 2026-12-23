@@ -5,7 +5,7 @@
 //! is the locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a
 //! description.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Change, Controller, Permit, Things};
 use locket::schema::declaration::Declaration;
@@ -71,7 +71,12 @@ impl Controller for GoogleCloud {
         wanted(&declared.declaration)
     }
 
-    async fn find(&self, project: &str, wanted: &Wanted) -> Result<Things<State>> {
+    async fn find(
+        &self,
+        project: &str,
+        wanted: &Wanted,
+        _: &BTreeSet<String>,
+    ) -> Result<Things<State>> {
         let (client, locket) = (client(project).await?, locket()?);
         let listed = Listed::read(&client).await?;
         let mut things = machine::found(&listed, &locket, wanted.machines.keys());

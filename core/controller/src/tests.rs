@@ -2,7 +2,7 @@
 //! and stops at any point.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -216,7 +216,7 @@ impl Controller for Toy {
     }
 
     /// Finds each number, with what the account alone knows of it as its output.
-    async fn find(&self, place: &str, _: &Numbers) -> Result<Things<Number>> {
+    async fn find(&self, place: &str, _: &Numbers, _: &BTreeSet<String>) -> Result<Things<Number>> {
         let read = || {
             let account = self.account.borrow();
             let there = account.get(place).into_iter().flatten();

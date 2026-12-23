@@ -336,11 +336,11 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     ) -> Result<Vec<Planned<M::Step>>> {
         let nothing = M::Wanted::default();
         let wants = wanted.unwrap_or(&nothing);
-        let mut found = self.controller.find(place, wants).await?;
-        let mut changes = plan::<M>(wants, &mut found, |name| {
-            let newest = self.journal.newest(&self.journal.key(place, name));
-            newest.is_some_and(|newest| newest.whose == Whose::Ours)
-        });
+        let known = self.journal.at(place);
+        let known = known.filter(|(_, thing)| thing.whose == Whose::Ours);
+        let known = known.map(|(name, _)| name.to_owned()).collect();
+        let mut found = self.controller.find(place, wants, &known).await?;
+        let mut changes = plan::<M>(wants, &mut found, &known);
         if pass.refuses {
             let refused = changes.into_iter().map(|change| change.refused(UNDEPLOYED));
             changes = refused.collect();

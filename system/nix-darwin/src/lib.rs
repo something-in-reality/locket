@@ -4,7 +4,7 @@
 
 mod switch;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -63,6 +63,7 @@ impl Controller for Darwin {
         &self,
         _: &str,
         wanted: &Wanted,
+        _: &BTreeSet<String>,
     ) -> locket::schema::Result<Things<State<Systems>>> {
         job().await?;
         let own = [(SYSTEM, host::systems().await?)];

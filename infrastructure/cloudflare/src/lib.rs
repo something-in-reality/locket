@@ -87,7 +87,7 @@ impl Controller for Cloudflare {
         zones(declaration, &served, &addresses, &provider::mark()?)
     }
 
-    async fn find(&self, name: &str, wanted: &Zone) -> Result<Things<State>> {
+    async fn find(&self, name: &str, wanted: &Zone, _: &BTreeSet<String>) -> Result<Things<State>> {
         let client = Client::open().await?;
         let zone = client.zone(name).await?;
         let records: Vec<Stored> = client.list(&["zones", &zone, "dns_records"], &[]).await?;

@@ -6,7 +6,7 @@ mod command;
 mod failures;
 mod switch;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::pending;
 use std::pin::pin;
@@ -83,7 +83,12 @@ impl Controller for Nixos {
         Ok([(self.host.to_string(), wanted)].into())
     }
 
-    async fn find(&self, _: &str, wanted: &Wanted) -> locket::schema::Result<Things<State<Own>>> {
+    async fn find(
+        &self,
+        _: &str,
+        wanted: &Wanted,
+        _: &BTreeSet<String>,
+    ) -> locket::schema::Result<Things<State<Own>>> {
         let host = settled().await?;
         let boot = boot(&host.systems).await?;
         let boots = Box::new(boots(CURRENT).await?);

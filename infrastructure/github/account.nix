@@ -1,6 +1,6 @@
 # An owner of GitHub, `accounts.github.<login>`, a user or an organization: the organization's settings
-# and members, and the repositories, by GitHub's names. A table that is null is neither read nor changed,
-# and a field that is not configured keeps GitHub's value.
+# and members, and the repositories, by GitHub's names. A member or a repository that was never configured
+# is neither read nor changed, and a field that is not configured keeps GitHub's value.
 { lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -11,8 +11,8 @@ let
   table =
     example: description:
     mkOption {
-      type = types.nullOr (types.attrsOf fields);
-      default = null;
+      type = types.attrsOf fields;
+      default = { };
       inherit example description;
     };
 in
