@@ -35,7 +35,7 @@ pub enum Refusal {
     #[error("failed to read secret `{0}`")]
     Unopened(String, #[source] schema::Error),
     /// Something needs the locket's key, which is not on this machine.
-    #[error("{0} needs the locket's key, which is not on this machine")]
+    #[error("{0}, which takes the locket's key, and that is not on this machine")]
     Keyless(String),
     /// The deploy would change something, and standard input is not a terminal to ask at.
     #[error("cannot ask for confirmation: standard input is not a terminal")]
