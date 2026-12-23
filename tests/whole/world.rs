@@ -54,6 +54,9 @@ const BY_HAND: [(&str, &str, &str); 2] = [
     ("CNAME", "blog.example.org", "elsewhere.example.net"),
 ];
 
+/// A repository that the owner made by hand.
+pub(crate) const REPOSITORY: &str = "by-hand";
+
 /// A guest that the owner made by hand, and its file.
 const MADE: (&str, &str) = ("mine", "sound = { input = false }\n");
 
@@ -190,6 +193,7 @@ impl World {
         for (kind, hostname, content) in BY_HAND {
             (hosts.vendors().cloudflare.lock()).add(kind, hostname, content, None);
         }
+        (hosts.vendors().github.lock().owner()).add(REPOSITORY, false);
         let command = Command {
             hosts: Arc::clone(&hosts),
             key: path.join("key"),
@@ -210,12 +214,7 @@ impl World {
             directory,
             began,
         };
-        let locket = world.hosts.nix().locket();
-        for (vendor, token) in vendors::tokens(&locket) {
-            let path = format!("accounts/{vendor}/token.secret");
-            let sealed = world.command.seal(LAPTOP, &path, &token).await;
-            assert_eq!(sealed.code, 0, "a token is sealed: {sealed:?}");
-        }
+        world.tokens().await;
         world.seal(secret).await;
         for host in INSTALLED {
             world.install(host).await;
@@ -247,6 +246,30 @@ impl World {
             }
         }
         *self.files.files() = files;
+        self.tokens().await;
+    }
+
+    /// Seals the token of each vendor with an account in the files, where it has none yet, and removes the
+    /// folder of any other.
+    async fn tokens(&self) {
+        let tokens = vendors::tokens(&self.hosts.nix().locket());
+        let folders = std::fs::read_dir(self.command.files.join("accounts"));
+        for folder in folders.into_iter().flatten().flatten() {
+            let name = folder.file_name();
+            if !tokens
+                .iter()
+                .any(|(vendor, _)| *vendor.to_string() == *name)
+            {
+                std::fs::remove_dir_all(folder.path()).expect("the folder is removed");
+            }
+        }
+        for (vendor, token) in tokens {
+            let path = format!("accounts/{vendor}/token.secret");
+            if !self.command.files.join(&path).exists() {
+                let sealed = self.command.seal(LAPTOP, &path, &token).await;
+                assert_eq!(sealed.code, 0, "a token is sealed: {sealed:?}");
+            }
+        }
     }
 
     /// Writes the other user's secret among the files, sealed, or removes it.
@@ -420,14 +443,16 @@ impl World {
         let vendors = self.hosts.vendors();
         let cloudflare = vendors.cloudflare.lock();
         let google = vendors.google.lock();
+        let github = vendors.github.lock();
         let activations = self.hosts.activations().into_iter();
         Made {
             records: cloudflare.things(),
             machines: google.things(),
+            repositories: github.things(),
             guests: (self.hypervisor().guests().into_keys())
                 .filter(|guest| guest != MADE.0)
                 .collect(),
-            writes: cloudflare.writes().len() + google.writes().len(),
+            writes: cloudflare.writes().len() + google.writes().len() + github.writes().len(),
             builds: self.hosts.nix().builds().len(),
             activations: activations.map(|(_, activated)| activated.len()).sum(),
             certificates: vendors.acme.issued().len(),
@@ -955,6 +980,7 @@ impl World {
 pub(crate) struct Made {
     pub(crate) records: Vec<String>,
     pub(crate) machines: Vec<String>,
+    pub(crate) repositories: Vec<String>,
     pub(crate) guests: Vec<String>,
     pub(crate) writes: usize,
     pub(crate) builds: usize,
@@ -1026,6 +1052,14 @@ fn said(declaration: &Declaration) -> Files {
         large: (declaration.hosts.get(CLOUD))
             .and_then(|host| host.machine.as_ref())
             .is_some_and(|machine| machine.settings.contains(nix::LARGE)),
+        repositories: declaration.accounts.get("github").map(|owners| {
+            let owner: serde_json::Value =
+                serde_json::from_str(&owners[vendors::OWNER]).expect("an owner's settings");
+            let repositories = owner["repositories"].as_object().into_iter();
+            repositories
+                .flat_map(|names| names.keys().cloned())
+                .collect()
+        }),
     }
 }
 

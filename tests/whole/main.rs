@@ -38,7 +38,8 @@
 //! - An app whose proxy starts while the database does not open has no site until it opens: its
 //!   certificate is in the database alone.
 //! - What somebody changes by hand at a vendor is changed back without a deploy.
-//! - GitHub's repositories, a bucket that is removed, and a pool or a writer that is removed and added again.
+//! - A bucket that is removed, and a pool or a writer that is removed and added again.
+//! - An organization's settings and members on GitHub.
 //! - What remains of a machine whose instance is gone is deleted.
 //! - Hosts whose clocks differ by minutes, and certificates and tokens over weeks.
 //!

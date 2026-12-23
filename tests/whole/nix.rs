@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use schema::nix::{Boots, StorePath};
 use serde_json::{Value, json};
+use simulation::vendors::OWNER;
 
 use crate::files::{
     App, CLOUD, Files, INTRUDER, LAPTOP, OTHER_USER, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
@@ -195,6 +196,15 @@ fn locket(files: &Files) -> Value {
     });
     let buckets = json!({ "location": "us-central1", "storage-class": null });
     let buckets = files.backups.then_some(buckets);
+    let mut accounts = json!({
+        "cloudflare": { ZONE: {} },
+        "google-cloud": { "acme": { "buckets": buckets } },
+    });
+    if let Some(names) = &files.repositories {
+        let names = names.iter().map(|name| (name.clone(), json!({})));
+        let names = names.collect::<serde_json::Map<_, _>>();
+        accounts["github"] = json!({ OWNER: { "repositories": names } });
+    }
     json!({
         "name": NAME,
         "storage": "file:///srv/locket",
@@ -204,10 +214,7 @@ fn locket(files: &Files) -> Value {
         "proxy": CLOUD,
         "hosts": hosts.collect::<serde_json::Map<_, _>>(),
         "apps": apps.collect::<serde_json::Map<_, _>>(),
-        "accounts": {
-            "cloudflare": { ZONE: {} },
-            "google-cloud": { "acme": { "buckets": buckets } },
-        },
+        "accounts": accounts,
     })
 }
 
@@ -259,20 +266,20 @@ fn printed(files: &Files) -> Value {
         });
         (name.clone(), input)
     });
-    let tokens = ["cloudflare", "google-cloud"].map(|vendor| {
-        (
-            vendor.to_owned(),
-            json!(format!("accounts/{vendor}/token.secret")),
-        )
+    let locket = locket(files);
+    let providers = locket["accounts"].as_object().into_iter().flatten();
+    let tokens = providers.map(|(provider, _)| {
+        let file = format!("accounts/{provider}/token.secret");
+        (provider.clone(), Value::from(file))
     });
-    let tokens: serde_json::Map<_, _> = tokens.into_iter().collect();
+    let tokens: serde_json::Map<_, _> = tokens.collect();
     let secret = files.secret.is_some().then(|| json!(SECRET));
     let sealed: Vec<Value> = tokens.values().cloned().chain(secret).collect();
     let images = simulation::published().into_iter();
     let images = images.map(|(platform, image)| (platform.to_string(), json!(image)));
     json!({
         "format": release(files),
-        "locket": locket(files),
+        "locket": locket,
         "tokens": tokens,
         "sealed": sealed,
         "hosts": hosts.collect::<serde_json::Map<_, _>>(),

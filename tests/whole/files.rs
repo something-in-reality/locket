@@ -43,6 +43,8 @@ pub(crate) struct Files {
     pub(crate) abroad: bool,
     /// Whether `cloud` is of the larger machine type.
     pub(crate) large: bool,
+    /// The repositories of the owner on GitHub, or none where the files have no owner there.
+    pub(crate) repositories: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +101,7 @@ impl Default for Files {
             backups: false,
             abroad: false,
             large: false,
+            repositories: None,
         }
     }
 }

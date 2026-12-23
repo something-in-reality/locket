@@ -542,8 +542,11 @@ async fn a_buckets_password_is_what_the_command_prints(life: &Life) -> Result<()
 
 async fn no_controller_runs_for_a_vendor_without_an_account(life: &Life) -> Result<(), String> {
     let components = life.world.components();
-    holds(!components.contains_key("github"), || {
-        format!("no account is GitHub's, and there are {components:?}")
+    let account = life.world.files().repositories.is_some();
+    holds(components.contains_key("github") == account, || {
+        format!(
+            "whether the files have an owner on GitHub is {account}, and there are {components:?}"
+        )
     })
 }
 

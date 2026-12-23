@@ -12,6 +12,7 @@ use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
 use crate::guarantees::{Broken, once_mended};
 use crate::life::{LONG, Life};
 use crate::ports;
+use crate::world::REPOSITORY;
 
 pub(crate) type Story = (&'static str, for<'a> fn(&'a Life) -> Told<'a>);
 
@@ -36,7 +37,9 @@ pub(crate) const STORIES: [&[Story]; 2] = [
         ("the vm switches often, and restarts", |life| {
             often(life).boxed_local()
         }),
-        ("a machine is taken out", |life| lost(life).boxed_local()),
+        ("a machine and repositories are taken out", |life| {
+            lost(life).boxed_local()
+        }),
         ("a host is to restart", |life| restarted(life).boxed_local()),
         ("a configuration is bad", |life| bad(life).boxed_local()),
         ("two deploys are made at once", |life| {
@@ -196,42 +199,66 @@ async fn restarted(life: &Life) -> Result<(), Broken> {
     must(deployed.code == 0 && booted, guarantee, deployed)
 }
 
-/// What cannot be made again goes only once the owner names it, here a machine with its disk.
+/// What cannot be made again goes only once the owner names each: a machine with its disk, a repository, and
+/// the rest of the repositories. One that the owner made by hand stays.
 async fn lost(life: &Life) -> Result<(), Broken> {
     let guarantee = "what_cannot_be_made_again_goes_only_once_it_is_named";
     let command = &life.world.command;
-    let add = |files: &mut Files| {
-        files.hosts.entry(SPARE.to_owned()).or_default();
-    };
-    life.world.edit(add).await;
-    deploys(life, 0).await?;
+    let names = |names: &[&str]| Some(names.iter().map(|&name| name.to_owned()).collect());
     let there = || {
         let made = life.world.made();
         let mut machines = made.instances().into_iter().chain(made.guests);
-        machines.any(|machine| machine == SPARE)
+        let machine = machines.any(|machine| machine == SPARE);
+        (machine, made.repositories)
     };
-    must(there(), "a_deploy_ends_as_the_hosts_do", life.world.made())?;
-    let remove = |files: &mut Files| drop(files.hosts.remove(SPARE));
+    let has = |machine: bool, repositories: &[&str]| {
+        let repositories = repositories.iter().map(|name| format!("repository {name}"));
+        (machine, repositories.collect::<Vec<_>>())
+    };
+    let add = |files: &mut Files| {
+        files.hosts.entry(SPARE.to_owned()).or_default();
+        files.repositories = names(&["docs", "site"]);
+    };
+    life.world.edit(add).await;
+    deploys(life, 0).await?;
+    let all = has(true, &[REPOSITORY, "docs", "site"]);
+    must(there() == all, "a_deploy_ends_as_the_hosts_do", there())?;
+    let remove = |files: &mut Files| {
+        files.hosts.remove(SPARE);
+        files.repositories = names(&["site"]);
+    };
     life.world.edit(remove).await;
     let diff = command.diff(LAPTOP).await;
-    let named = |said: &str| said.contains("--losing \"machine spare\"");
-    must(named(&diff.out) && diff.code == 1, guarantee, diff)?;
-    for wrong in [
-        &[][..],
-        &[SPARE],
-        &["laptop/hypervisor/laptop/machine spare"],
-    ] {
-        let ran = command.deploy_losing(LAPTOP, wrong).await;
+    let named = |thing: &str| diff.out.contains(&format!("--losing \"{thing}\""));
+    let options = diff.out.matches("--losing \"").count();
+    let all_named = options == 2 && named("machine spare") && named("repository docs");
+    must(all_named && diff.code == 1, guarantee, &diff)?;
+    let docs = "repository docs";
+    let key = "laptop/hypervisor/laptop/machine spare";
+    for unnamed in [&[][..], &[docs], &[SPARE, docs], &[key, docs]] {
+        let ran = command.deploy_losing(LAPTOP, unnamed).await;
         let shown = ran.err.contains("`machine spare`");
-        must(ran.code == 1 && shown, guarantee, (wrong, ran))?;
+        must(ran.code == 1 && shown, guarantee, (unnamed, ran))?;
     }
     let (deployed, shown) = command.deploy_answered(LAPTOP, "y").await;
-    let asks = shown.contains("to lose everything on its disk");
+    let asks = shown.contains("to lose ");
     must(asks && !deployed, guarantee, shown)?;
     life.pass(SOON).await;
-    must(there(), guarantee, life.world.made())?;
+    must(there() == all, guarantee, there())?;
     deploys(life, 0).await?;
-    must(!there(), guarantee, life.world.made())
+    let left = has(false, &[REPOSITORY, "site"]);
+    must(there() == left, guarantee, there())?;
+    life.world
+        .edit(|files| files.repositories = names(&[]))
+        .await;
+    let ran = command.deploy_losing(LAPTOP, &[]).await;
+    let shown = ran.err.contains("`repository site`");
+    must(ran.code == 1 && shown, guarantee, ran)?;
+    deploys(life, 0).await?;
+    let left = has(false, &[REPOSITORY]);
+    must(there() == left, guarantee, there())?;
+    life.world.edit(|files| files.repositories = None).await;
+    deploys(life, 0).await.map(drop)
 }
 
 /// The vm keeps a system only once another host has answered it, and does not try it again.
