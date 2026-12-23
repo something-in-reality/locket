@@ -11,7 +11,7 @@
 "crates/database" = ["crates/schema", "crates/kernel"]
 "crates/unsafe" = ["crates/schema", "crates/kernel"]
 "crates/manifest" = ["crates/identity", "crates/schema"]
-"crates/simulation" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel", "crates/database", "crates/unsafe", "crates/manifest"]
+"tests/simulation" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel", "crates/database", "crates/unsafe", "crates/manifest"]
 "crates/maker" = ["crates/locket"]
 "crates/infrastructure" = ["crates/locket", "crates/maker"]
 "crates/system" = ["crates/locket", "crates/maker"]
