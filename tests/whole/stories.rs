@@ -6,6 +6,9 @@ use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
+use serde_json::{Map, json};
+use simulation::vendors::Vendor as _;
+use simulation::vendors::github::OWNER;
 use tokio::time::Instant;
 
 use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
@@ -67,7 +70,7 @@ const LOOKS: Duration = Duration::from_secs(31 * 60);
 const BACKUPS: [Duration; 3] = [Duration::from_secs(25 * 60); 3];
 
 /// Returns that `guarantee` is broken by what was `seen`, unless it `holds`.
-fn must(holds: bool, guarantee: &'static str, seen: impl Debug) -> Result<(), Broken> {
+pub(crate) fn must(holds: bool, guarantee: &'static str, seen: impl Debug) -> Result<(), Broken> {
     let why = format!("{seen:?}");
     match holds {
         true => Ok(()),
@@ -207,7 +210,6 @@ async fn restarted(life: &Life) -> Result<(), Broken> {
 async fn lost(life: &Life) -> Result<(), Broken> {
     let guarantee = "what_cannot_be_made_again_goes_only_once_it_is_named";
     let command = &life.world.command;
-    let names = |names: &[&str]| Some(names.iter().map(|&name| name.to_owned()).collect());
     let there = || {
         let made = life.world.made();
         let mut machines = made.instances().into_iter().chain(made.guests);
@@ -220,7 +222,7 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     };
     let add = |files: &mut Files| {
         files.hosts.entry(SPARE.to_owned()).or_default();
-        files.repositories = names(&["docs", "site"]);
+        github(files, Some(&["docs", "site"]));
     };
     life.world.edit(add).await;
     deploys(life, 0).await?;
@@ -228,7 +230,7 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     must(there() == all, "a_deploy_ends_as_the_hosts_do", there())?;
     let remove = |files: &mut Files| {
         files.hosts.remove(SPARE);
-        files.repositories = names(&["site"]);
+        github(files, Some(&["site"]));
     };
     life.world.edit(remove).await;
     let diff = command.diff(LAPTOP).await;
@@ -253,17 +255,27 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     must(there() == left, guarantee, there())?;
     taken_out(life).await?;
     must(there() == left, guarantee, there())?;
-    life.world
-        .edit(|files| files.repositories = names(&[]))
-        .await;
+    life.world.edit(|files| github(files, Some(&[]))).await;
     let ran = command.deploy_losing(LAPTOP, &[]).await;
     let shown = ran.err.contains("`repository site`");
     must(ran.code == 1 && shown, guarantee, ran)?;
     deploys(life, 0).await?;
     let left = has(false, &[REPOSITORY]);
     must(there() == left, guarantee, there())?;
-    life.world.edit(|files| files.repositories = None).await;
+    life.world.edit(|files| github(files, None)).await;
     deploys(life, 0).await.map(drop)
+}
+
+/// Gives the files an owner on GitHub who has `repositories`, or none.
+fn github(files: &mut Files, repositories: Option<&[&str]>) {
+    let owner = repositories.map(|names| {
+        let names = names.iter().map(|&name| (name.to_owned(), json!({})));
+        json!({ OWNER: { "repositories": names.collect::<Map<_, _>>() } })
+    });
+    match owner {
+        Some(owner) => files.accounts.insert("github".to_owned(), owner),
+        None => files.accounts.remove("github"),
+    };
 }
 
 /// The account on GitHub is taken out, which loses nothing: what was made there stays, and is named
@@ -271,13 +283,10 @@ async fn lost(life: &Life) -> Result<(), Broken> {
 async fn taken_out(life: &Life) -> Result<(), Broken> {
     let guarantee = "an_account_that_is_taken_out_is_left_as_it_is";
     let command = &life.world.command;
-    let written = life.world.written_to_github();
-    let repositories = life.world.files().repositories;
-    life.world.edit(|files| files.repositories = None).await;
-    let site = format!(
-        "github {}: repository site as it is",
-        simulation::vendors::OWNER
-    );
+    let vendor = || life.world.stand_ins().github.lock();
+    let written = vendor().writes().len();
+    life.world.edit(|files| github(files, None)).await;
+    let site = format!("github {}: repository site as it is", OWNER);
     let diff = command.diff(LAPTOP).await;
     let shown = diff.out.contains(&format!("this leaves {site}"));
     let token = "the token of `github` stays valid until it is revoked there";
@@ -291,19 +300,19 @@ async fn taken_out(life: &Life) -> Result<(), Broken> {
     must(ran.code == 0 && ran.out.contains(&line), guarantee, ran)?;
     let log = command.log(LAPTOP).await;
     must(log.out.contains(&line), guarantee, log)?;
-    let asked = life.world.asked_of_github();
+    let asked = vendor().requests().len();
     life.pass(LOOKS).await;
-    let more = life.world.asked_of_github() - asked;
+    let more = vendor().requests().len() - asked;
     must(
         more == 0,
         "a_vendor_without_an_account_is_asked_nothing",
         more,
     )?;
     life.world
-        .edit(|files| files.repositories = repositories)
+        .edit(|files| github(files, Some(&["site"])))
         .await;
     deploys(life, 0).await?;
-    let more = life.world.written_to_github() - written;
+    let more = vendor().writes().len() - written;
     must(more == 0, guarantee, more)
 }
 

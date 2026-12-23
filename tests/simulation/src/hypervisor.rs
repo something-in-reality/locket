@@ -132,8 +132,8 @@ impl Hypervisor {
         let disk = fs_err::read(self.directory.join(name).join("disk.raw"))?;
         self.running.lock().insert(name.to_owned(), config);
         if let Ok(host) = name.parse::<Name>() {
-            let esp = Cursor::new(crate::vendors::esp(disk));
-            hosts.joined(&host, crate::vendors::credential(esp));
+            let esp = Cursor::new(crate::image::esp(disk));
+            hosts.joined(&host, crate::image::credential(esp));
         }
         Ok(Output::default())
     }

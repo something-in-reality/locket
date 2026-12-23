@@ -1,4 +1,4 @@
-//! The credentials of [`Google`] and Cloud Storage's XML API.
+//! The credentials of [`StandIn`] and Cloud Storage's XML API.
 //!
 //! The OAuth 2.0 token endpoint exchanges a JWT signed by the service account's key (RFC 7523)
 //! for an access token of the service account. A pool's provider accepts each token signed by its
@@ -22,14 +22,14 @@ use aws_lc_rs::signature::{
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use http::{HeaderValue, Method, StatusCode, header};
+use http::{Method, StatusCode, header};
 use percent_encoding::percent_decode_str;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Google, Refusal, TOKEN_URI, absent, answer, body, empty, invalid, paged};
+use super::{Refusal, StandIn, TOKEN_URI, absent, answer, body, empty, invalid, paged, with};
 
 /// The grant type of a JWT assertion (RFC 7523 section 2.1).
 const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
@@ -164,16 +164,6 @@ fn tag(content: &[u8]) -> String {
     format!("\"{hex}\"")
 }
 
-fn with(
-    mut response: http::Response<Bytes>,
-    name: header::HeaderName,
-    value: &str,
-) -> http::Response<Bytes> {
-    let value = HeaderValue::from_str(value).expect("a header's value");
-    response.headers_mut().insert(name, value);
-    response
-}
-
 #[derive(Serialize)]
 #[serde(rename = "ListBucketResult", rename_all = "PascalCase")]
 struct Listing {
@@ -222,7 +212,7 @@ struct Completed {
     e_tag: String,
 }
 
-impl Google {
+impl StandIn {
     fn pooled(&self) -> String {
         format!("projects/{}/{POOLS}", self.number)
     }

@@ -22,47 +22,26 @@ use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
 use rustls::ServerConfig;
 use schema::Name;
-use serde_json::Value;
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 
-use crate::acme::{ACME, Directory};
+use crate::acme::ACME;
 use crate::hosts::Hosts;
 use crate::image;
 use crate::tasks::Tasks;
-use crate::vendors::{Cloudflare, Failures, Github, Google, Vendor as _};
+use crate::vendors::{Failures, Vendors};
 
 /// The address that a name served by a stand-in resolves to if no other is configured.
 pub const SERVICES: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 
 pub(crate) const INTERNET: &str = "internet";
 
-/// The names the internet's services answer at [`SERVICES`], each on port 443.
-const SERVED: [&str; 6] = [
-    ACME,
-    "api.cloudflare.com",
-    "api.github.com",
-    image::RELEASES[0],
-    image::RELEASES[1],
-    "*.googleapis.com",
-];
-
 /// The number of bytes a connection buffers in each direction.
 const BUFFERED: usize = 64 * 1024;
 
 /// The first port a place connects from.
 const EPHEMERAL: u16 = 49_152;
-
-/// The stand-ins for the services a kernel connects to on the internet.
-#[derive(Debug)]
-pub struct Vendors {
-    pub dns: Mutex<Dns>,
-    pub cloudflare: Mutex<Cloudflare>,
-    pub google: Mutex<Google>,
-    pub github: Mutex<Github>,
-    pub acme: Arc<Directory>,
-}
 
 /// The stand-in for DNS.
 #[derive(Debug, Default)]
@@ -72,69 +51,6 @@ pub struct Dns {
     /// Each connection the internet's services accepted, in order, as the name its ClientHello
     /// asked for and the address it was sent to.
     pub sent: Vec<(String, SocketAddr)>,
-}
-
-impl Vendors {
-    /// Returns the stand-ins with `acme` as the ACME directory, and empty accounts whose vendors
-    /// draw their failures from `seed`.
-    #[must_use]
-    pub fn new(seed: u64, acme: Directory) -> Vendors {
-        Vendors {
-            dns: Mutex::default(),
-            cloudflare: Mutex::new(Cloudflare {
-                failures: Failures::new(seed, "cloudflare"),
-                ..Cloudflare::default()
-            }),
-            google: Mutex::new(Google {
-                failures: Failures::new(seed, "google"),
-                ..Google::default()
-            }),
-            github: Mutex::new(Github {
-                failures: Failures::new(seed, "github"),
-                ..Github::default()
-            }),
-            acme: Arc::new(acme),
-        }
-    }
-
-    /// Returns the addresses `name` resolves to on the internet: those configured for it
-    /// ([`Dns::names`]); [`SERVICES`] for a name a stand-in serves; and otherwise the addresses of
-    /// its records in the Cloudflare account's zones.
-    pub fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
-        if let Some(addresses) = self.dns.lock().names.get(name) {
-            return Ok(addresses.clone());
-        }
-        let addresses = match Vendor::of(name) {
-            Some(_) => vec![SERVICES],
-            None => self.cloudflare.lock().resolve(name),
-        };
-        if addresses.is_empty() {
-            let unresolved = format!("`{name}` resolves to nothing");
-            return Err(io::Error::new(io::ErrorKind::NotFound, unresolved));
-        }
-        Ok(addresses)
-    }
-}
-
-enum Vendor {
-    Acme,
-    Cloudflare,
-    Github,
-    Google,
-    Releases,
-}
-
-impl Vendor {
-    fn of(host: &str) -> Option<Vendor> {
-        match host {
-            ACME => Some(Vendor::Acme),
-            "api.cloudflare.com" => Some(Vendor::Cloudflare),
-            "api.github.com" => Some(Vendor::Github),
-            host if host.ends_with(".googleapis.com") => Some(Vendor::Google),
-            host if image::RELEASES.contains(&host) => Some(Vendor::Releases),
-            _ => None,
-        }
-    }
 }
 
 /// A socket listening on one address, and the connections it accepts.
@@ -282,7 +198,7 @@ impl Internet {
         let unspecified = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
         let listener = self.net.listen(INTERNET, SocketAddr::new(unspecified, 443));
         let mut listener = listener.expect("the internet's port is free");
-        let tls = Arc::new(self.vendors.acme.server(&SERVED));
+        let tls = Arc::new(self.vendors.acme.server(&self.vendors.names()));
         tasks.spawn(async move {
             while let Some(connection) = listener.accepted.recv().await {
                 if let Some(hosts) = self.hosts.upgrade() {
@@ -336,57 +252,39 @@ impl Internet {
     }
 
     fn answer(&self, request: &http::Request<Bytes>) -> Option<http::Response<Bytes>> {
-        let vendors = &self.vendors;
         let hosts = self.hosts.upgrade()?;
-        let now = hosts.clock().now();
-        match Vendor::of(request.uri().host()?)? {
-            Vendor::Acme => Some(Arc::clone(&vendors.acme).answer(request, self, hosts.tasks())),
-            Vendor::Cloudflare => {
-                let mut cloudflare = vendors.cloudflare.lock();
-                let answer = cloudflare.answer(request, now);
-                Some(delivered(answer, request, cloudflare.failures_mut()))
-            }
-            Vendor::Github => {
-                let mut github = vendors.github.lock();
-                let answer = github.answer(request, now);
-                Some(delivered(answer, request, github.failures_mut()))
-            }
-            Vendor::Releases => Some(image::answer(request)),
-            Vendor::Google => {
-                let mut google = vendors.google.lock();
-                let instances = |google: &Google| -> BTreeMap<String, bool> {
-                    let instances = google.compute.get("instances").into_iter().flatten();
-                    let runs = |instance: &Value| instance["status"] == "RUNNING";
-                    let running = instances.map(|(name, instance)| (name.clone(), runs(instance)));
-                    running.collect()
-                };
-                let before = instances(&google);
-                let answer = google.answer(request, now);
-                let after = instances(&google);
-                let prefix = format!("{}-", hosts.locket());
-                let host = |instance: &str| instance.strip_prefix(&prefix)?.parse::<Name>().ok();
-                let gone = before.keys().filter(|it| !after.contains_key(*it));
-                for host in gone.filter_map(|instance| host(instance)) {
-                    hosts.discarded(&host);
-                }
-                for (instance, runs) in after {
-                    let Some(host) = host(&instance) else {
-                        continue;
-                    };
-                    match before.get(&instance) {
-                        Some(ran) if *ran == runs => {}
-                        Some(_) => hosts.powered(&host, runs),
-                        None => {
-                            if let Some(disk) = google.boot(&instance) {
-                                let esp = Cursor::new(crate::vendors::esp(disk));
-                                hosts.joined(&host, crate::vendors::credential(esp));
-                            }
-                        }
+        let host = request.uri().host()?;
+        if host == ACME {
+            let acme = Arc::clone(&self.vendors.acme);
+            return Some(acme.answer(request, self, hosts.tasks()));
+        }
+        if image::RELEASES.contains(&host) {
+            return Some(image::answer(request));
+        }
+        let mut vendor = self.vendors.at(host)?.lock();
+        let before = vendor.machines();
+        let answer = vendor.answer(request, hosts.clock().now());
+        let after = vendor.machines();
+        let prefix = format!("{}-", hosts.locket());
+        let machines: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+        for machine in machines {
+            let host = machine.strip_prefix(&prefix).map(str::parse::<Name>);
+            let Some(Ok(host)) = host else {
+                continue;
+            };
+            match (before.get(machine), after.get(machine)) {
+                (Some(ran), Some(runs)) if ran != runs => hosts.powered(&host, *runs),
+                (Some(_), None) => hosts.discarded(&host),
+                (None, Some(_)) => {
+                    if let Some(disk) = vendor.disk(machine) {
+                        let esp = Cursor::new(image::esp(disk));
+                        hosts.joined(&host, image::credential(esp));
                     }
                 }
-                Some(delivered(answer, request, google.failures_mut()))
+                _ => {}
             }
         }
+        Some(delivered(answer, request, vendor.failures_mut()))
     }
 }
 

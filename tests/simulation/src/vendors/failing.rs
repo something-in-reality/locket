@@ -1,7 +1,6 @@
 //! How a vendor's stand-in fails, as the vendor does: [`Failing`] configures it, and
-//! [`Failures`] draws each failure from the simulation's seed and counts what it did ([`Failed`]).
+//! [`Failures`] draws each failure from the simulation's seed.
 
-use std::cell::Cell;
 use std::time::Duration;
 
 use rand::rngs::StdRng;
@@ -38,18 +37,6 @@ impl Failing {
     }
 }
 
-/// What a stand-in's failures did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Failed {
-    /// The requests refused.
-    pub refused: u32,
-    pub paged: u32,
-    /// The polls answered `RUNNING`.
-    pub running: u32,
-    /// The answers lost after the vendor acted.
-    pub lost: u32,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// The rate is limited for `after`, the time a client is told to wait.
@@ -67,8 +54,8 @@ impl Refusal {
 }
 
 /// The failures of one stand-in: how it fails, the seeded draws, the requests left before one that
-/// is refused for certain and before one whose answer is lost for certain, the end of the rate
-/// limit's window, and what it did.
+/// is refused for certain and before one whose answer is lost for certain, and the end of the rate
+/// limit's window.
 #[derive(Debug)]
 pub struct Failures {
     failing: Failing,
@@ -76,10 +63,6 @@ pub struct Failures {
     before: Option<u32>,
     losing: Option<u32>,
     limited: Option<Duration>,
-    refused: Cell<u32>,
-    paged: Cell<u32>,
-    running: Cell<u32>,
-    lost: Cell<u32>,
 }
 
 impl Default for Failures {
@@ -99,10 +82,6 @@ impl Failures {
             before: None,
             losing: None,
             limited: None,
-            refused: Cell::default(),
-            paged: Cell::default(),
-            running: Cell::default(),
-            lost: Cell::default(),
         }
     }
 
@@ -110,15 +89,6 @@ impl Failures {
         self.failing = failing;
         self.before = (failing.refused > 0).then(|| self.random.random_range(0..5));
         self.losing = (failing.lost > 0).then(|| self.random.random_range(0..2));
-    }
-
-    pub(crate) fn failed(&self) -> Failed {
-        Failed {
-            refused: self.refused.get(),
-            paged: self.paged.get(),
-            running: self.running.get(),
-            lost: self.lost.get(),
-        }
     }
 
     pub(crate) fn refusal(&mut self, now: Duration) -> Option<Refusal> {
@@ -144,7 +114,6 @@ impl Failures {
             }
             None => return None,
         };
-        self.refused.set(self.refused.get() + 1);
         Some(refusal)
     }
 
@@ -159,33 +128,22 @@ impl Failures {
         let size = self.size();
         let end = from.saturating_add(size);
         let next = (end < items.len()).then_some(end);
-        if next.is_some() {
-            self.paged.set(self.paged.get() + 1);
-        }
         let page = items.into_iter().skip(from).take(size).collect();
         (page, next)
     }
 
     /// Returns whether the answer to a request the vendor acted on, which a read is not if `read`,
-    /// is lost on the way back, and counts it if it is.
+    /// is lost on the way back.
     pub(crate) fn lost(&mut self, read: bool) -> bool {
         if read || self.failing.lost == 0 {
             return false;
         }
         let certain = self.losing == Some(0);
         self.losing = self.losing.and_then(|losing| losing.checked_sub(1));
-        let lost = certain || self.random.random_range(0..100) < self.failing.lost;
-        if lost {
-            self.lost.set(self.lost.get() + 1);
-        }
-        lost
+        certain || self.random.random_range(0..100) < self.failing.lost
     }
 
     pub(crate) fn polls(&self) -> u32 {
         self.failing.running
-    }
-
-    pub(crate) fn polled(&self) {
-        self.running.set(self.running.get() + 1);
     }
 }

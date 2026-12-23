@@ -29,11 +29,12 @@ use wasmtime::component::Linker;
 use crate::clock::Paused;
 use crate::error::{Error, Result};
 use crate::hypervisor::Hypervisor;
-use crate::internet::{Connection, Internet, Net, Reach, Vendors};
+use crate::internet::{Connection, Internet, Net, Reach};
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
 use crate::tasks::Tasks;
+use crate::vendors::Vendors;
 use crate::{acme, client};
 
 /// The directories every host's image contains, which the release's components read and write.
@@ -366,8 +367,9 @@ impl Hosts {
     #[must_use]
     pub fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
-        let listed = self.internet.vendors.google.lock().address(&instance);
-        let address = listed.unwrap_or_else(|| {
+        let vendors = self.vendors().all().into_iter();
+        let mut listed = vendors.filter_map(|(_, vendor)| vendor.lock().address(&instance));
+        let address = listed.next().unwrap_or_else(|| {
             let id = EndpointId::from(self.credential(host).seed().id());
             let [a, b, c, ..] = *id.as_bytes();
             let low = u32::from_be_bytes([0, a, b, c]) & 0x1_ffff;
@@ -390,7 +392,11 @@ impl Hosts {
 
     /// Connects the client on the internet at `place` ([`Net::place`]) to `address`.
     pub fn connect(&self, place: &str, address: SocketAddr) -> io::Result<Connection> {
-        if !self.vendors().google.lock().reaches(address) {
+        let vendors = self.vendors().all();
+        if vendors
+            .iter()
+            .any(|(_, vendor)| !vendor.lock().reaches(address))
+        {
             return Err(io::ErrorKind::TimedOut.into());
         }
         self.net().connect(place, address)

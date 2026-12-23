@@ -548,8 +548,8 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
         ("google-cloud", "token".to_owned(), VM),
         ("proxy", "account-key".to_owned(), CLOUD),
     ];
-    if files.repositories.is_some() {
-        needed.push(("github", "token".to_owned(), VM));
+    for provider in files.accounts.keys() {
+        needed.push((provider, "token".to_owned(), VM));
     }
     for (host, configured) in &files.hosts {
         if nix::in_the_cloud(&files, host) {

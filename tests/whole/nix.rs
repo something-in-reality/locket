@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use schema::nix::{Boots, StorePath};
 use serde_json::{Value, json};
-use simulation::vendors::OWNER;
 
 use crate::files::{
     App, CLOUD, Files, INTRUDER, LAPTOP, OTHER_USER, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
@@ -200,10 +199,8 @@ fn locket(files: &Files) -> Value {
         "cloudflare": { ZONE: {} },
         "google-cloud": { "acme": { "buckets": buckets } },
     });
-    if let Some(names) = &files.repositories {
-        let names = names.iter().map(|name| (name.clone(), json!({})));
-        let names = names.collect::<serde_json::Map<_, _>>();
-        accounts["github"] = json!({ OWNER: { "repositories": names } });
+    for (provider, own) in &files.accounts {
+        accounts[provider] = own.clone();
     }
     json!({
         "name": NAME,
@@ -217,6 +214,9 @@ fn locket(files: &Files) -> Value {
         "accounts": accounts,
     })
 }
+
+/// The providers of which every locket has an account.
+pub(crate) const ACCOUNTS: [&str; 2] = ["cloudflare", "google-cloud"];
 
 /// Returns what `nix eval` prints of `files`.
 fn printed(files: &Files) -> Value {

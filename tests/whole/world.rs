@@ -19,9 +19,10 @@ use schema::kernel::{State, Status};
 use schema::nix::StorePath;
 use schema::thing::{Stage, Thing};
 use schema::{Event, Name};
+use serde_json::Value;
 use simulation::acme::{Directory, First};
-use simulation::vendors::{self, Failing, Vendor as _};
-use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused};
+use simulation::vendors::{Failing, Vendor as _};
+use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused, Vendors};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 use tokio_rustls::rustls;
@@ -187,7 +188,7 @@ impl World {
             clock: Paused::new(EPOCH),
             skew: Duration::ZERO,
             nix: simulation::Nix::new(written.clone(), Arc::new(files.clone())),
-            vendors: Arc::new(simulation::Vendors::new(seed, acme)),
+            vendors: Arc::new(Vendors::new(seed, acme)),
             net,
         });
         for (kind, hostname, content) in BY_HAND {
@@ -252,7 +253,7 @@ impl World {
     /// Seals the token of each vendor with an account in the files, where it has none yet, and removes the
     /// folder of any other.
     async fn tokens(&self) {
-        let tokens = vendors::tokens(&self.hosts.nix().locket());
+        let tokens = self.hosts.vendors().tokens(&self.hosts.nix().locket());
         let folders = std::fs::read_dir(self.command.files.join("accounts"));
         for folder in folders.into_iter().flatten().flatten() {
             let name = folder.file_name();
@@ -427,8 +428,8 @@ impl World {
                 &format!("/run/secrets/buckets/{}/{file}", nix::BACKUPS),
             )
         };
-        let credential: serde_json::Value = serde_json::from_str(&file("credential.json")?).ok()?;
-        let google = self.hosts.vendors().google.lock();
+        let credential: Value = serde_json::from_str(&file("credential.json")?).ok()?;
+        let google = self.hosts.vendors().google_cloud.lock();
         let audience = credential["audience"].as_str()?;
         google.admits(audience, &file("token")?, self.hosts.clock().now())
     }
@@ -437,34 +438,29 @@ impl World {
         self.hosts.hypervisor(&name(LAPTOP))
     }
 
+    pub(crate) fn stand_ins(&self) -> &Vendors {
+        self.hosts.vendors()
+    }
+
     /// Returns everything made so far, outside the hosts and on them: each thing in the vendors'
     /// accounts, and the number of writes to them, builds, activations and certificates.
     pub(crate) fn made(&self) -> Made {
-        let vendors = self.hosts.vendors();
-        let cloudflare = vendors.cloudflare.lock();
-        let google = vendors.google.lock();
-        let github = vendors.github.lock();
+        let vendors = self.stand_ins();
+        let writes = vendors.all().into_iter();
+        let writes = writes.map(|(_, vendor)| vendor.lock().writes().len()).sum();
         let activations = self.hosts.activations().into_iter();
         Made {
-            records: cloudflare.things(),
-            machines: google.things(),
-            repositories: github.things(),
+            records: vendors.cloudflare.lock().things(),
+            machines: vendors.google_cloud.lock().things(),
+            repositories: vendors.github.lock().things(),
             guests: (self.hypervisor().guests().into_keys())
                 .filter(|guest| guest != MADE.0)
                 .collect(),
-            writes: cloudflare.writes().len() + google.writes().len() + github.writes().len(),
+            writes,
             builds: self.hosts.nix().builds().len(),
             activations: activations.map(|(_, activated)| activated.len()).sum(),
             certificates: vendors.acme.issued().len(),
         }
-    }
-
-    pub(crate) fn asked_of_github(&self) -> usize {
-        self.hosts.vendors().github.lock().requests().len()
-    }
-
-    pub(crate) fn written_to_github(&self) -> usize {
-        self.hosts.vendors().github.lock().writes().len()
     }
 
     /// Returns what has been reached: a line for each thing that a host has done, or a vendor has.
@@ -913,8 +909,9 @@ impl World {
             },
             false => Failing::default(),
         };
-        self.hosts.vendors().cloudflare.lock().fail(failing);
-        self.hosts.vendors().google.lock().fail(failing);
+        for (_, vendor) in self.stand_ins().all() {
+            vendor.lock().fail(failing);
+        }
     }
 
     /// Makes the build of `host`'s configuration at `revision` fail from now on.
@@ -1050,6 +1047,14 @@ fn said(declaration: &Declaration) -> Files {
             })
         })
     });
+    let accounts = declaration.accounts.iter().map(|(provider, accounts)| {
+        let accounts = accounts.iter().map(|(name, settings)| {
+            let settings = serde_json::from_str(settings).expect("JSON");
+            (name.clone(), settings)
+        });
+        (provider.to_string(), Value::Object(accounts.collect()))
+    });
+    let accounts = accounts.filter(|(provider, _)| !nix::ACCOUNTS.contains(&provider.as_str()));
     Files {
         hosts: hosts.collect(),
         apps: apps.collect(),
@@ -1061,14 +1066,7 @@ fn said(declaration: &Declaration) -> Files {
         large: (declaration.hosts.get(CLOUD))
             .and_then(|host| host.machine.as_ref())
             .is_some_and(|machine| machine.settings.contains(nix::LARGE)),
-        repositories: declaration.accounts.get("github").map(|owners| {
-            let owner: serde_json::Value =
-                serde_json::from_str(&owners[vendors::OWNER]).expect("an owner's settings");
-            let repositories = owner["repositories"].as_object().into_iter();
-            repositories
-                .flat_map(|names| names.keys().cloned())
-                .collect()
-        }),
+        accounts: accounts.collect(),
     }
 }
 
