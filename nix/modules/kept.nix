@@ -74,7 +74,7 @@ in
         "!~/.mozilla/firefox/*/storage/default/http*"
         "/var/lib/samba"
       ];
-      description = "The folders that outlive a restart of a NixOS host, whose root is empty at each start, and that the backup saves: `~/<path>` in the home of each user of the host, `~<user>/<path>` in one user's, and `/<path>` elsewhere. The `StateDirectory` of a service is one without being named. With `!` in front, a folder is kept and the backup leaves it out; below a folder that is kept, `*` in a name is any text. `~/.cache` is on the disk too, and in no backup. A Mac keeps everything.";
+      description = "The folders that outlive a restart of a NixOS host, whose root is empty at each start, and that the backup saves: `~/<path>` in the home of each user of the host, `~<user>/<path>` in one user's, and `/<path>` elsewhere. The `StateDirectory` of a service is one without being named. With `!` in front, a folder is kept and the backup leaves it out; below a folder that is kept, `*` in a name is any text. `~/.cache` is on the disk too, emptied at each start and in no backup. A Mac keeps everything.";
     };
 
     kept = {

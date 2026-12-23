@@ -5,8 +5,8 @@
 # The root is tmpfs, so each boot starts it empty. The disk holds two partitions, found by label:
 # the ESP, mounted at /boot, and `persist`, mounted at /persist. /nix and /etc/machine-id bind from
 # the same paths under /persist, and impermanence binds each folder of `locket.kept.mounted` (kept.nix): what
-# a tmpfs root needs, the `StateDirectory` of each service and the folders of `locket.state`. /tmp is
-# emptied at each boot. A host's credential is on the ESP (nixos.nix).
+# a tmpfs root needs, the `StateDirectory` of each service and the folders of `locket.state`. /tmp and each
+# user's ~/.cache are emptied at each boot. A host's credential is on the ESP (nixos.nix).
 #
 # A switch is refused while /persist holds data no kept path holds, as a system that stops
 # keeping a path leaves it there (`system.preSwitchChecks.locket-persistence`).
@@ -123,6 +123,16 @@ in
       }) homes;
     };
   boot.tmp.cleanOnBoot = true;
+  systemd.tmpfiles.settings.locket = lib.mapAttrs' (
+    user: home:
+    lib.nameValuePair "${home}/.cache" {
+      "D!" = {
+        inherit user;
+        inherit (config.users.users.${user}) group;
+        mode = "0700";
+      };
+    }
+  ) homes;
 
   # The refusal of a system whose /persist holds data it does not keep, which
   # `switch-to-configuration` runs before it switches: each entry of each home, of /var/lib, and of
