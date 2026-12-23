@@ -12,6 +12,7 @@ use controller::Permit;
 use futures::{Stream, TryStreamExt as _};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyDataStream, BodyExt as _, Full};
+use locket::schema::identity::VERSION;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -20,9 +21,6 @@ use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{Response, http_from_wasi_response, http_into_wasi_request};
 
 use crate::Error;
-
-/// The `User-Agent` of every request, which some hosts require.
-const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 
 /// The waits before a refused request is sent again, where the host asks for none.
 const RESENDS: ExponentialBuilder = ExponentialBuilder::new()
@@ -175,9 +173,9 @@ async fn sent(request: Request<Bytes>) -> Result<Answer, Error> {
 /// Sends `request` once, and returns its host and the response, whose body is not read yet.
 async fn opened(mut request: Request<Bytes>) -> Result<(String, Response), Error> {
     let host = request.uri().host().unwrap_or_default().to_owned();
-    request
-        .headers_mut()
-        .insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
+    // Some hosts refuse a request without one.
+    let agent = HeaderValue::from_str(&format!("locket/{VERSION}")).expect("a version is ASCII");
+    request.headers_mut().insert(header::USER_AGENT, agent);
     let uri = request.uri().to_string();
     let request =
         http_into_wasi_request(request.map(Full::new)).map_err(|source| Error::Invalid {

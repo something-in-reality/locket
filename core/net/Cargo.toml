@@ -1,7 +1,6 @@
 [package]
 name = "net"
 description = "Hosts joined: an iroh endpoint, a message with its streams, a protocol's streams"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

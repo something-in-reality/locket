@@ -40,4 +40,5 @@ pub use sealed::Sealed;
 pub use seed::{Kind, Seed};
 pub use token::{Claims, issuer, jwk, token};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The release of locket.
+pub const VERSION: &str = include_str!("../../../version").trim_ascii();

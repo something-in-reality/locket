@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "builder"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "controller",
  "host",
@@ -614,7 +614,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "cloudflare"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "controller",
  "http",
@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "controller"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "futures",
  "locket",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "database"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "backon",
  "blake3",
@@ -1766,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "github"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "bytes",
  "controller",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "google-cloud"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "backon",
@@ -1842,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "guest-intruder"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "bytes",
  "http",
@@ -1854,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "guest-notes"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -1938,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "host"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "anstream",
  "controller",
@@ -2083,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "hypervisor"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "bytesize",
  "controller",
@@ -2217,7 +2217,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "aes",
  "aes-siv",
@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "atomic-write-file",
  "backon",
@@ -2850,7 +2850,7 @@ dependencies = [
 
 [[package]]
 name = "locket"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "backon",
  "futures",
@@ -2863,7 +2863,7 @@ dependencies = [
 
 [[package]]
 name = "locketd"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "clap",
  "database",
@@ -2938,7 +2938,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "manifest"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "bytesize",
  "identity",
@@ -3096,7 +3096,7 @@ checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
 name = "net"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -3235,7 +3235,7 @@ dependencies = [
 
 [[package]]
 name = "nix-darwin"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "controller",
  "futures",
@@ -3247,7 +3247,7 @@ dependencies = [
 
 [[package]]
 name = "nixos"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "controller",
  "futures",
@@ -3842,7 +3842,7 @@ dependencies = [
 
 [[package]]
 name = "provider"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "backon",
  "bytes",
@@ -3865,7 +3865,7 @@ dependencies = [
 
 [[package]]
 name = "proxy"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "backon",
@@ -4375,7 +4375,7 @@ dependencies = [
 
 [[package]]
 name = "schema"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -4722,7 +4722,7 @@ dependencies = [
 
 [[package]]
 name = "simulation"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -5393,7 +5393,7 @@ dependencies = [
 
 [[package]]
 name = "unsafe"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -6027,7 +6027,7 @@ dependencies = [
 
 [[package]]
 name = "whole"
-version = "4.0.1"
+version = "0.0.0"
 dependencies = [
  "anstream",
  "bytes",

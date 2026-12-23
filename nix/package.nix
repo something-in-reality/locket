@@ -2,7 +2,7 @@
 #
 # - `default`: locket, the one package a machine installs: `bin/locket`, the command, with its
 #   bash, fish and zsh completions, and `bin/locketd`, a host's kernel, each built by itself. Both
-#   name the release at compile time as `LOCKET_COMPONENTS`. Its version is the workspace's.
+#   name the release at compile time as `LOCKET_COMPONENTS`. Its version is the file `version`.
 # - `iroh-relay`: iroh's relay server, the version the workspace's `iroh` speaks.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
 #
@@ -28,7 +28,8 @@
       toolchain = rust pkgs;
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain rust;
 
-      inherit ((lib.importTOML ../Cargo.toml).workspace.package) version repository;
+      inherit ((lib.importTOML ../Cargo.toml).workspace.package) repository;
+      version = lib.fileContents ../version;
 
       # The components of the release, each its crate's path by its name: each folder of the tree, or
       # of one of its folders, that has a `component.toml`.
@@ -46,14 +47,15 @@
         in
         lib.listToAttrs (map (path: lib.nameValuePair (baseNameOf path) path) crates);
 
-      # The workspace's Cargo sources, its WIT, each `component.toml`, and the lock files the
-      # crates include; less the launcher and the fuzz targets, which are no members.
+      # The workspace's Cargo sources, its WIT, each `component.toml`, its version, and the lock files
+      # the crates include; less the launcher and the fuzz targets, which are no members.
       src = lib.fileset.toSource {
         root = ../.;
         fileset =
           lib.fileset.difference
             (lib.fileset.unions [
               (craneLib.fileset.commonCargoSources ../.)
+              ../version
               (lib.fileset.fileFilter (
                 file: file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml"
               ) ../.)
@@ -111,6 +113,10 @@
         CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
       };
 
+      # The dependencies of what crane builds with `args`, which are the same for each release that
+      # names the same crates.
+      dependencies = args: craneLib.buildDepsOnly (args // { version = "0.0.0"; });
+
       # The components of the Cargo source `src`: each package of `crates`, a directory of `src` by
       # its package's name, built for wasm32-wasip3 in release against the registry's crates
       # `cargoVendorDir`, and laid out by nix/scripts/component.sh at the directory `into` gives of its
@@ -153,7 +159,7 @@
         craneLib.mkCargoDerivation (
           common
           // {
-            cargoArtifacts = craneLib.buildDepsOnly common;
+            cargoArtifacts = dependencies common;
             disallowedReferences = [
               toolchain
               cargoVendorDir
@@ -245,7 +251,9 @@
         craneLib.buildPackage (
           common
           // {
-            cargoArtifacts = craneLib.buildDepsOnly common;
+            cargoArtifacts = dependencies (
+              common // { buildPhaseCargoCommand = "cargoWithProfile build ${common.cargoExtraArgs}"; }
+            );
             env.LOCKET_COMPONENTS = release;
           }
         );

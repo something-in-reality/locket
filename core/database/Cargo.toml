@@ -1,7 +1,6 @@
 [package]
 name = "database"
 description = "Topics of events, each with a file of any size, on one host's disk"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

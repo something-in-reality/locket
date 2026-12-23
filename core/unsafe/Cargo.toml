@@ -1,7 +1,6 @@
 [package]
 name = "unsafe"
 description = "The one door to native code: any program run as root for a component, and a user's own login"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

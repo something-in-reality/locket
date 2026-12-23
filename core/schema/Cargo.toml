@@ -1,7 +1,6 @@
 [package]
 name = "schema"
 description = "What locket signs, logs and sends"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

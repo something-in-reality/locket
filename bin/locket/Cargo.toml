@@ -1,7 +1,6 @@
 [package]
 name = "cli"
 description = "The `locket` command: a caller of its own machine's `locketd`"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

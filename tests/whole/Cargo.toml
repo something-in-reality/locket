@@ -1,7 +1,6 @@
 [package]
 name = "whole"
 description = "A whole locket, lived through: random days of its owner, and a few stories"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

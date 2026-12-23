@@ -204,9 +204,6 @@ impl World {
         for (kind, hostname, content) in BY_HAND {
             (hosts.vendors().cloudflare.lock()).add(kind, hostname, content, None);
         }
-        let (guest, config) = MADE;
-        let made = hosts.hypervisor(&name(LAPTOP)).write(guest, Some(config));
-        made.expect("the owner makes a guest");
         let command = Command {
             hosts: Arc::clone(&hosts),
             key: path.join("key"),
@@ -802,8 +799,12 @@ impl World {
     }
 
     /// Writes the first files of `host` to its empty disk, as a person who installs it does, and
-    /// turns it on.
+    /// turns it on. The laptop's makes their own guest again.
     async fn install(&self, host: &str) {
+        if host == LAPTOP {
+            let made = self.hypervisor().write(MADE.0, Some(MADE.1));
+            made.expect("the owner makes a guest");
+        }
         let written = Files {
             secret: None,
             ..self.files()

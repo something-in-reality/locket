@@ -1,7 +1,6 @@
 [package]
 name = "locketd"
 description = "The program a host runs: its kernel, until a signal ends it"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

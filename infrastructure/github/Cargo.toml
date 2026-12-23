@@ -1,7 +1,6 @@
 [package]
 name = "github"
 description = "Makes what each GitHub owner configures: its organization, its members, its repositories"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

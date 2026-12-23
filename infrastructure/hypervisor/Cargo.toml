@@ -1,7 +1,6 @@
 [package]
 name = "hypervisor"
 description = "Makes the guests of a Mac of the locket"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,7 +1,6 @@
 [package]
 name = "nix-darwin"
 description = "Switches a Mac to its declared system"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

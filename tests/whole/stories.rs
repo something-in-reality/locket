@@ -329,7 +329,8 @@ async fn bad(life: &Life) -> Result<(), Broken> {
         life.world.break_activation(host, false);
         let again = comes_to(life, host, after, LONG).await;
         must(!again, guarantee, (host, before, runs(life, host)))?;
-        if host == VM {
+        // The builder's store would lack what the other hosts copy from it, until a deploy.
+        if host == CLOUD {
             life.lose(host).await;
             let joins = comes_to(life, host, after, LONG).await;
             must(

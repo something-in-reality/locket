@@ -1,7 +1,6 @@
 [package]
 name = "proxy"
 description = "The locket's one door to the internet, in both directions"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true

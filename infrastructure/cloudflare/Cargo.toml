@@ -1,7 +1,6 @@
 [package]
 name = "cloudflare"
 description = "Makes the locket's DNS records and what each zone of Cloudflare configures"
-version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
