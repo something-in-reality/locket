@@ -13,7 +13,7 @@ use wasip3::wit_stream;
 use wit_bindgen::StreamReader;
 
 use crate::error::failed;
-use crate::log::{Child, NIX_OPTIONS, nix, output};
+use crate::log::{self, NIX_OPTIONS, nix, output};
 use crate::{Error, Result};
 
 pub const NIX_STORE: &str = "nix-store";
@@ -28,8 +28,7 @@ pub const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
 pub const READLINK: &str = "readlink";
 
-/// Returns the command that runs `nix-store` with `arguments`, and has a log that a [`Child`]
-/// reads.
+/// Returns the command that runs `nix-store` with `arguments`, and writes nix's log.
 pub fn nix_store(arguments: impl IntoIterator<Item = impl Into<String>>) -> Command {
     let options = ["--log-format", "internal-json"].map(String::from);
     let arguments = arguments.into_iter().map(Into::into);
@@ -100,8 +99,8 @@ pub async fn copy(
     paths: &[StorePath],
     trusted: Option<&PublicKey>,
     answered: StreamReader<u8>,
-) -> Result<(Child, StreamReader<u8>)> {
-    Child::start(copying(paths, trusted), Some(answered)).await
+) -> Result<(Process, StreamReader<u8>)> {
+    log::start(copying(paths, trusted), Some(answered)).await
 }
 
 /// Signs `path` and its closure with `secret`, a key as nix writes it, which nix reads from its
@@ -110,13 +109,14 @@ pub async fn sign(path: &StorePath, secret: &str) -> Result<()> {
     let words = ["store", "sign", "--key-file", "/dev/stdin", "--recursive"];
     let command = nix(words.into_iter().chain([path.as_str()]));
     let (mut input, stdin) = wit_stream::new::<u8>();
-    let (child, printed) = Child::start(command, Some(stdin)).await?;
+    let (nix, printed) = log::start(command, Some(stdin)).await?;
     let written = async move {
         // Where nix stops reading its key, its exit says why.
         drop(input.write_all(secret.as_bytes().to_vec()).await);
     };
-    let ((), _, signed) = futures::join!(written, printed.collect(), child.wait());
-    signed
+    let ((), signed) = futures::join!(written, nix.read(printed));
+    signed?;
+    Ok(())
 }
 
 /// Makes the link `name` of `controller` lead to `path`, wherever it led before. A derivation is

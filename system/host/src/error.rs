@@ -1,16 +1,14 @@
 use std::path::PathBuf;
 
 use locket::schema;
-use locket::schema::nix::{Exited, StorePath};
+use locket::schema::nix::StorePath;
 use wasip3::filesystem::types::ErrorCode;
 
 /// The error of a program, of what it prints, or of a request to locket.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Locket(locket::Error),
-    #[error(transparent)]
-    Exited(#[from] Exited),
+    Locket(#[from] locket::Error),
     #[error("invalid {what}: `{value}`")]
     Invalid { what: &'static str, value: String },
     /// A copy changes nothing that the host runs, so it is made again.
@@ -39,8 +37,7 @@ impl schema::Transient for Error {
         match self {
             Error::Locket(error) => error.is_transient(),
             Error::Fetch(_) | Error::Uncopied(_) => true,
-            Error::Exited(_)
-            | Error::Invalid { .. }
+            Error::Invalid { .. }
             | Error::Unbuilt(_)
             | Error::Unnamed(_)
             | Error::Activation(_)
@@ -55,15 +52,6 @@ impl From<schema::ParseError> for Error {
         Error::Invalid {
             what: error.expected(),
             value: error.found().to_owned(),
-        }
-    }
-}
-
-impl From<locket::Error> for Error {
-    fn from(error: locket::Error) -> Error {
-        match error {
-            locket::Error::Exited(exited) => Error::Exited(exited),
-            error => Error::Locket(error),
         }
     }
 }

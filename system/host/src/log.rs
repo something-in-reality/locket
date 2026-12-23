@@ -1,17 +1,12 @@
 //! nix's command line, and its standard error under `--log-format internal-json`: a line for each
 //! event, `@nix ` and a JSON object, and between them the lines of other programs.
 
-use std::collections::VecDeque;
-use std::fmt;
-
-use locket::Command;
-use locket::Process;
+use locket::schema::nix::tail;
+use locket::{Command, Process};
 use serde::Deserialize;
-use wit_bindgen::{FutureReader, StreamReader, StreamResult};
+use wit_bindgen::StreamReader;
 
-use crate::{Error, Result};
-use locket::schema::kernel::Exit;
-use locket::schema::nix::{Exited, LINES, tail};
+use crate::Result;
 
 const PREFIX: &str = "@nix ";
 
@@ -46,8 +41,6 @@ fn cause(line: &str) -> Option<String> {
 
 pub const NIX: &str = "nix";
 
-const READ: usize = 64 * 1024;
-
 pub(crate) const NIX_OPTIONS: [&str; 4] = [
     "--extra-experimental-features",
     "nix-command",
@@ -64,93 +57,20 @@ pub fn nix(arguments: impl IntoIterator<Item = impl Into<String>>) -> Command {
     )
 }
 
-/// A running program whose standard error is read as nix's log, for the cause of its failure.
-pub struct Child {
-    program: String,
-    stderr: Option<StreamReader<u8>>,
-    read: Vec<u8>,
-    status: FutureReader<locket::schema::Result<Exit>>,
+/// Starts `command`, a program that writes nix's log, with its standard input closed if `stdin` is
+/// `None`, and returns it and its standard output.
+pub async fn start(
+    command: Command,
+    stdin: Option<StreamReader<u8>>,
+) -> Result<(Process, StreamReader<u8>)> {
+    let (process, stdout) = Process::start(command, stdin).await?;
+    Ok((process.told_by(cause), stdout))
 }
 
-impl fmt::Debug for Child {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Child")
-            .field("program", &self.program)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Child {
-    /// Starts `command`, with its standard input closed if `stdin` is `None`, and returns it and
-    /// its standard output.
-    pub async fn start(
-        command: Command,
-        stdin: Option<StreamReader<u8>>,
-    ) -> Result<(Child, StreamReader<u8>)> {
-        let (
-            Process {
-                program,
-                stderr,
-                status,
-            },
-            stdout,
-        ) = Process::start(command, stdin).await?;
-        let child = Child {
-            program,
-            stderr: Some(stderr),
-            read: Vec::new(),
-            status,
-        };
-        Ok((child, stdout))
-    }
-
-    /// Waits for the program to exit, and returns the last lines of the cause if it fails.
-    pub async fn wait(mut self) -> Result<()> {
-        let mut causes = VecDeque::with_capacity(LINES);
-        while let Some(line) = self.line().await {
-            if let Some(cause) = cause(&line) {
-                if causes.len() == LINES {
-                    causes.pop_front();
-                }
-                causes.push_back(cause);
-            }
-        }
-        let status = self.status.await.map_err(locket::Error::from)?;
-        if status.success() {
-            return Ok(());
-        }
-        Err(Error::Exited(Exited {
-            program: self.program,
-            status,
-            output: tail(causes.iter().map(String::as_str)),
-        }))
-    }
-
-    async fn line(&mut self) -> Option<String> {
-        loop {
-            if let Some(end) = self.read.iter().position(|&byte| byte == b'\n') {
-                let line: Vec<u8> = self.read.drain(..=end).collect();
-                return Some(String::from_utf8_lossy(&line[..end]).into_owned());
-            }
-            let Some(stderr) = &mut self.stderr else {
-                let rest = std::mem::take(&mut self.read);
-                return (!rest.is_empty()).then(|| String::from_utf8_lossy(&rest).into_owned());
-            };
-            let (result, chunk) = stderr.read(Vec::with_capacity(READ)).await;
-            self.read.extend_from_slice(&chunk);
-            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
-                self.stderr = None;
-            }
-        }
-    }
-}
-
-/// Runs `command` until it exits, and returns its standard output.
+/// Runs `command`, a program that writes nix's log, until it exits, and returns its standard output.
 pub async fn output(command: Command) -> Result<Vec<u8>> {
-    let (child, stdout) = Child::start(command, None).await?;
-    let (stdout, waited) = futures::join!(stdout.collect(), child.wait());
-    waited?;
-    Ok(stdout)
+    let (process, stdout) = start(command, None).await?;
+    Ok(process.read(stdout).await?)
 }
 
 /// Returns the last lines of the file `name` in [`LOGS`], and none if there is no such file.

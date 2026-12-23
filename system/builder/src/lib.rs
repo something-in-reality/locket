@@ -10,7 +10,7 @@ use bindings::exports::locket::builder::store::{self as served, Contents};
 use bindings::exports::locket::controller::look;
 use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Found, Permit, Things};
-use host::log::Child;
+use host::log;
 use host::store;
 use locket::Declared;
 use locket::key::derive::{Kind, derive};
@@ -182,8 +182,8 @@ async fn sign(path: &StorePath, key: &PublicKey) -> host::Result<()> {
 
 impl served::Guest for Builder {
     async fn serve(asked: StreamReader<u8>) -> Result<Contents, Error> {
-        let (child, answers) = Child::start(store::nix_store(["--serve"]), Some(asked)).await?;
-        Ok(contents(child, answers))
+        let (process, answers) = log::start(store::nix_store(["--serve"]), Some(asked)).await?;
+        Ok(contents(process, answers))
     }
 }
 
@@ -191,21 +191,21 @@ impl derivations::Guest for Builder {
     async fn add(derivations: Vec<String>, answered: StreamReader<u8>) -> Result<Contents, Error> {
         let paths = derivations.iter().map(|path| path.parse::<StorePath>());
         let paths = paths.collect::<Result<Vec<_>, _>>()?;
-        let (child, asks) = store::copy(&paths, None, answered).await?;
-        Ok(contents(child, asks))
+        let (process, asks) = store::copy(&paths, None, answered).await?;
+        Ok(contents(process, asks))
     }
 }
 
-/// Returns `written`, the output of `child`, as contents that end as the program does. Any failure
+/// Returns `written`, the output of `process`, as contents that end as the program does. Any failure
 /// may pass, as that of a call that was cut short does.
-fn contents(child: Child, written: StreamReader<u8>) -> Contents {
+fn contents(process: Process, written: StreamReader<u8>) -> Contents {
     let (end, ended) = bindings::wit_future::new(|| {
         Err(Error::Retry(
             "the program was stopped before it ended".to_owned(),
         ))
     });
     wit_bindgen::spawn_local(async move {
-        let ended = child.wait().await;
+        let ended = process.wait().await;
         let ended = ended.map_err(|error| Error::Retry(Report::new(&error).to_string()));
         drop(end.write(ended).await);
     });

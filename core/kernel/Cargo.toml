@@ -46,7 +46,7 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "rt-mul
 tokio-util = { workspace = true, features = ["io", "rt"] }
 thiserror.workspace = true
 # A restarted instance's wait.
-backon.workspace = true
+backon = { workspace = true, features = ["tokio-sleep"] }
 tracing.workspace = true
 
 # The fuzz target `codec`, which writes its component as text and reaches wasmtime through

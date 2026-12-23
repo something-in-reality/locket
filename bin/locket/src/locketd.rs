@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use backon::{BackoffBuilder as _, ExponentialBuilder};
+use backon::{ExponentialBuilder, Retryable as _};
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::Message;
@@ -101,25 +101,20 @@ impl Database for Locketd {
     }
 
     async fn next(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Page> {
-        let mut waits = WAITS.build();
-        loop {
+        let read = || {
             let request = Next {
                 topic: topic.to_string(),
                 key: key.map(str::to_owned),
                 start,
             };
-            match self.call(None, request).await {
-                Err(Error::Retry(why)) => {
-                    *self.unanswered.lock() = Some(why);
-                    let wait = waits.next().expect("the waits are without end");
-                    tokio::time::sleep(wait).await;
-                }
-                answer => {
-                    *self.unanswered.lock() = None;
-                    return Ok(answer?.value);
-                }
-            }
-        }
+            self.call(None, request)
+        };
+        let read = (read.retry(WAITS))
+            .when(Error::is_transient)
+            .notify(|error, _| *self.unanswered.lock() = Some(error.to_string()));
+        let read = read.await;
+        *self.unanswered.lock() = None;
+        Ok(read?.value)
     }
 
     async fn file(&self, topic: &TopicName, position: Position) -> Result<Self::Contents> {

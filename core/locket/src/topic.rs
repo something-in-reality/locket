@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use backon::{BackoffBuilder as _, ExponentialBuilder};
+use backon::{ExponentialBuilder, Retryable as _};
 use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Record, Start};
 use schema::{Caller, Placement, TopicName};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamWriter};
@@ -66,20 +66,16 @@ impl schema::database::Database for Database {
         key: Option<&str>,
         start: Start,
     ) -> schema::Result<Page> {
-        let mut waits = WAITS.build();
-        loop {
+        let read = || {
             let start = match start {
                 Start::All => read::Start::All,
                 Start::Newest => read::Start::Newest,
                 Start::After(position) => read::Start::After(position.into()),
             };
-            match read::next(topic.to_string(), key.map(str::to_owned), start).await {
-                Err(error) if error.is_transient() => {
-                    crate::sleep(waits.next().expect("the waits are without end")).await;
-                }
-                answer => return page_of(answer?),
-            }
-        }
+            read::next(topic.to_string(), key.map(str::to_owned), start)
+        };
+        let read = read.retry(WAITS).sleep(crate::sleep);
+        page_of(read.when(schema::Error::is_transient).await?)
     }
 
     async fn file(&self, topic: &TopicName, position: Position) -> schema::Result<Contents> {

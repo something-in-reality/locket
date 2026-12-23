@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use backon::{BackoffBuilder as _, ExponentialBuilder};
+use backon::{ExponentialBuilder, Retryable as _};
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use schema::database::{Append, Conflict, Next, Page, Position, Put, ReadFile, Start};
@@ -79,22 +79,17 @@ impl schema::database::Database for Database {
     }
 
     async fn next(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Page> {
-        let mut waits = WAITS.build();
-        loop {
-            let request = Next {
+        let read = || {
+            self.call(Next {
                 topic: topic.to_string(),
                 key: key.map(str::to_owned),
                 start,
-            };
-            match self.call(request).await {
-                Err(error) if error.is_transient() && self.runs() => {
-                    tracing::debug!("failed to read `{topic}`: {error}");
-                    let wait = waits.next().expect("the waits are without end");
-                    tokio::time::sleep(wait).await;
-                }
-                answer => return Ok(answer?.value),
-            }
-        }
+            })
+        };
+        let read = (read.retry(WAITS))
+            .when(|error| error.is_transient() && self.runs())
+            .notify(|error, _| tracing::debug!("failed to read `{topic}`: {error}"));
+        Ok(read.await?.value)
     }
 
     async fn file(&self, topic: &TopicName, position: Position) -> Result<Self::Contents> {

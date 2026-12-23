@@ -21,7 +21,7 @@ use wit_bindgen::{FutureReader, StreamReader, StreamResult};
 pub use schema;
 use schema::Transient;
 use schema::kernel::Exit;
-use schema::nix::{Exited, tail};
+use schema::nix::{Exited, LINES, tail};
 pub use schema::programs::Command;
 
 #[expect(
@@ -143,13 +143,15 @@ where
     value.map(parse).transpose()
 }
 
-const KEPT: usize = 64 * 1024;
+/// The bytes of each read of standard error, and the most of a line.
+const LINE: usize = 64 * 1024;
 
 /// A program that runs on the host, as `root`.
 pub struct Process {
-    pub program: String,
-    pub stderr: StreamReader<u8>,
-    pub status: FutureReader<schema::Result<Exit>>,
+    program: String,
+    stderr: StreamReader<u8>,
+    status: FutureReader<schema::Result<Exit>>,
+    cause: fn(&str) -> Option<String>,
 }
 
 impl fmt::Debug for Process {
@@ -178,31 +180,57 @@ impl Process {
             program,
             stderr,
             status,
+            cause: |line| Some(line.to_owned()),
         };
         Ok((process, stdout))
+    }
+
+    /// Returns the program, whose failure is told by what `cause` returns of each line of its
+    /// standard error.
+    #[must_use]
+    pub fn told_by(self, cause: fn(&str) -> Option<String>) -> Process {
+        Process { cause, ..self }
     }
 
     /// Runs `command` until it exits, and returns its standard output.
     pub async fn output(command: Command) -> Result<Vec<u8>> {
         let (process, stdout) = Process::start(command, None).await?;
-        let (stdout, waited) = futures::join!(stdout.collect(), process.wait());
+        process.read(stdout).await
+    }
+
+    /// Waits for the program to exit, and returns what `stdout` holds.
+    pub async fn read(self, stdout: StreamReader<u8>) -> Result<Vec<u8>> {
+        let (stdout, waited) = futures::join!(stdout.collect(), self.wait());
         waited?;
         Ok(stdout)
     }
 
-    /// Waits for the program to exit, and returns the last lines of its standard error if it fails.
+    /// Waits for the program to exit, and returns the last lines of the cause if it fails.
     pub async fn wait(self) -> Result<()> {
         let Process {
             program,
             mut stderr,
             status,
+            cause,
         } = self;
-        let mut kept = VecDeque::with_capacity(KEPT);
+        let mut causes = VecDeque::with_capacity(LINES);
+        let mut read = Vec::new();
         loop {
-            let (result, chunk) = stderr.read(Vec::with_capacity(KEPT)).await;
-            kept.extend(chunk);
-            kept.drain(..kept.len().saturating_sub(KEPT));
-            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+            let (result, chunk) = stderr.read(Vec::with_capacity(LINE)).await;
+            read.extend(chunk);
+            let ended = matches!(result, StreamResult::Dropped | StreamResult::Cancelled);
+            let line = read.iter().rposition(|byte| *byte == b'\n');
+            let lines = match line {
+                Some(end) if !ended => end + 1,
+                None if !ended && read.len() < LINE => 0,
+                _ => read.len(),
+            };
+            let lines: Vec<u8> = read.drain(..lines).collect();
+            for cause in String::from_utf8_lossy(&lines).lines().filter_map(cause) {
+                causes.truncate(LINES - 1);
+                causes.push_front(cause);
+            }
+            if ended {
                 break;
             }
         }
@@ -210,11 +238,10 @@ impl Process {
         if status.success() {
             return Ok(());
         }
-        let output = tail(String::from_utf8_lossy(kept.make_contiguous()).lines());
         Err(Error::Exited(Exited {
             program,
             status,
-            output,
+            output: tail(causes.iter().rev().map(String::as_str)),
         }))
     }
 }

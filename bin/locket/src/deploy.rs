@@ -10,7 +10,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
-use backon::BackoffBuilder as _;
+use backon::Retryable as _;
 use futures::StreamExt as _;
 use futures::stream;
 use kernel::Message;
@@ -145,15 +145,7 @@ async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
         }
         anyhow::Ok(())
     };
-    let mut waits = WAITS.build();
-    loop {
-        match copy().await {
-            Err(error) if passes(&error) => {
-                tokio::time::sleep(waits.next().unwrap_or(PATIENCE)).await;
-            }
-            copied => return copied,
-        }
-    }
+    copy.retry(WAITS).when(passes).await
 }
 
 fn passes(error: &anyhow::Error) -> bool {
@@ -236,15 +228,14 @@ pub(crate) fn by(envelope: &Envelope) -> String {
 
 /// Returns the envelope that took the place of `envelope` on this machine, once one has.
 async fn overtaken(locketd: &Locketd, envelope: &Envelope) -> Envelope {
-    let mut waits = WAITS.build();
-    loop {
+    let other = || async {
         let declared = locketd.declared(Some(envelope.digest.clone())).await;
         let newest = declared.ok().and_then(|mut declared| declared.pop());
-        match newest {
-            Some(newest) if newest.envelope.digest != envelope.digest => return newest.envelope,
-            _ => tokio::time::sleep(waits.next().unwrap_or(PATIENCE)).await,
-        }
-    }
+        let other = newest.filter(|newest| newest.envelope.digest != envelope.digest);
+        other.map(|newest| newest.envelope).ok_or(())
+    };
+    let other = other.retry(WAITS).await;
+    other.expect("the attempts are without end")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
