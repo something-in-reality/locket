@@ -35,6 +35,10 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # A task aborted when dropped.
 tokio-util = { workspace = true, features = ["rt"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Room on the disk for an append, before it is written.
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 schema = { workspace = true, features = ["test-utils"] }
 # The credential of a host's kernel, and the network in memory it reaches no peer on.

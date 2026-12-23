@@ -7,10 +7,19 @@
 //!
 //! An append writes one frame at the file's end and returns once the disk holds it, so a power cut
 //! tears at most the last frame, which no append had acknowledged. A deleted event is deleted from
-//! the index alone. Once more of the file is of deleted events than of kept ones, or the file has a
-//! torn frame, it is written again: to `events.new`, which then takes the name `events`. So
-//! `events` only ever grows or is replaced whole, and a copy of it taken at any time, by reading it
-//! from start to end, is a file that opens with every event appended before the copy began.
+//! the index alone. Once more of the file is of deleted events than of kept ones, or its end is not
+//! a frame that the disk holds, it is written again: to `events.new`, which then takes the name
+//! `events`. So `events` only ever grows or is replaced whole, and a copy of it taken at any time,
+//! by reading it from start to end, is a file that opens with every event appended before the copy
+//! began.
+//!
+//! The room for a frame is reserved before it is written, so a full disk refuses an append and
+//! leaves the file as it is: the next one needs room for its own frame alone.
+//!
+//! A process that ends after a sync fails leaves a last frame that is read, though the disk may not
+//! hold it ([`disk`]). So a file is opened by writing its last frame again, with the same bytes, and
+//! syncing it. Where a full disk refuses that, the file is read, and is written again before the
+//! next append.
 //!
 //! A copy may be opened after the database that it is of went on without it, whose readers then have
 //! positions that the copy never gave. So each time a file is opened, its positions go on from the
@@ -106,8 +115,8 @@ struct Event {
 pub(crate) struct Store {
     directory: PathBuf,
     state: RwLock<State>,
-    /// Whether the last write failed, after which the file may hold part of a frame, or not be the
-    /// one named `events`. Locked while a write is made.
+    /// Whether a write failed midway, after which the file may end with part of a frame, or not be
+    /// the one named `events`. Locked while a write is made.
     failed: Mutex<bool>,
     /// The position of the last event, published after each write.
     stored: watch::Sender<Position>,
@@ -260,19 +269,24 @@ impl Store {
     pub(crate) fn open(directory: &Path, time: u64) -> Result<Store, Error> {
         let path = directory.join("events");
         let mut state = match fs::OpenOptions::new().read(true).write(true).open(&path) {
-            Ok(file) => {
-                disk::sync(&file)?;
-                read(file)?
-            }
+            Ok(file) => read(file)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if Files::exist(directory) {
                     return Err(Unreadable::Missing.into());
                 }
-                write(directory, Head::new(Position::ZERO, 0), std::iter::empty())?
+                let head = Head::new(Position::ZERO, 0);
+                let state = write(directory, head, std::iter::empty())?;
+                name(directory)?;
+                state
             }
             Err(error) => return Err(error.into()),
         };
-        let torn = state.file.metadata()?.len() != state.end;
+        let mut failed = state.file.metadata()?.len() != state.end;
+        if let Some((at, last)) = state.frames.last_key_value() {
+            let (frame, _) = encoded(&state.file, *at, last.bytes)?;
+            failed |= disk::write(&state.file, *at, &frame).is_err();
+        }
+        disk::sync(&state.file)?;
         let begun = state.last.max(Position::from(time));
         state.opened = (state.last, begun);
         state.last = begun;
@@ -280,7 +294,7 @@ impl Store {
             directory: directory.to_owned(),
             stored: watch::Sender::new(state.last),
             state: RwLock::new(state),
-            failed: Mutex::new(torn),
+            failed: Mutex::new(failed),
         })
     }
 
@@ -341,7 +355,7 @@ impl Store {
     }
 
     /// Writes `batch` at the end of the file, and adds its events once the disk holds them. Writes the
-    /// file again first if the last write `failed`: nothing follows a frame that is not whole.
+    /// file again first if a write `failed`: nothing follows a frame that is not whole.
     fn write(&self, failed: &mut bool, batch: &Batch) -> Result<(), Error> {
         if *failed {
             self.rewrite(failed)?;
@@ -351,8 +365,9 @@ impl Store {
             let state = self.state.read();
             (Arc::clone(&state.file), state.end)
         };
+        disk::reserve(&file, at, size(&frame))?;
         *failed = true;
-        file.write_all_at(&frame, at)?;
+        disk::write(&file, at, &frame)?;
         disk::sync(&file)?;
         *failed = false;
         let mut state = self.state.write();
@@ -363,7 +378,6 @@ impl Store {
 
     /// Writes the file again with the kept events alone.
     fn rewrite(&self, failed: &mut bool) -> Result<(), Error> {
-        *failed = true;
         let mut written = {
             let state = self.state.read();
             let batches = state.frames.iter().map(|(at, frame)| {
@@ -375,6 +389,8 @@ impl Store {
             let head = Head::new(state.last, state.time);
             write(&self.directory, head, batches)?
         };
+        *failed = true;
+        name(&self.directory)?;
         let mut state = self.state.write();
         written.opened = state.opened;
         *state = written;
@@ -595,11 +611,18 @@ fn decoded<T: DeserializeOwned>(at: u64, value: &[u8]) -> Result<T, Error> {
     Ok(schema::decode(value).map_err(|_| Unreadable::Damaged(at))?)
 }
 
-/// Reads the batch whose frame of `bytes` bytes begins at `at` in `file`.
-fn batch(file: &fs::File, at: u64, bytes: u64) -> Result<Batch, Error> {
+/// Reads the frame of `bytes` bytes that begins at `at` in `file`, and returns it and its encoded
+/// value.
+fn encoded(file: &fs::File, at: u64, bytes: u64) -> Result<(Vec<u8>, Vec<u8>), Error> {
     let mut frame = vec![0; usize::try_from(bytes).expect("a frame was in memory")];
     blocking(|| file.read_exact_at(&mut frame, at))?;
     let value = opened(&frame).ok_or(Unreadable::Damaged(at))?;
+    Ok((frame, value))
+}
+
+/// Reads the batch whose frame of `bytes` bytes begins at `at` in `file`.
+fn batch(file: &fs::File, at: u64, bytes: u64) -> Result<Batch, Error> {
+    let (_, value) = encoded(file, at, bytes)?;
     decoded(at, &value)
 }
 
@@ -653,9 +676,9 @@ fn read(file: fs::File) -> Result<State, Error> {
     Ok(state.ok_or(Unreadable::Damaged(0))?)
 }
 
-/// Writes the file `events` in `directory`, with `head` and `batches`, in place of the one there if
-/// there is one, and returns its state. Leaves nothing of a file that it cannot finish, which on a
-/// full disk is all the room there was.
+/// Writes `head` and `batches` to the file `events.new` in `directory`, and returns its state once
+/// the disk holds it. Leaves nothing of a file that it cannot finish, which on a full disk is all
+/// the room there was.
 ///
 /// # Errors
 ///
@@ -666,9 +689,16 @@ fn write(
     batches: impl Iterator<Item = Result<Batch, Error>>,
 ) -> Result<State, Error> {
     let path = directory.join("events.new");
-    let state = fill(&path, head, batches).inspect_err(|_| drop(fs::remove_file(&path)))?;
-    disk::rename(&path, &directory.join("events"))?;
-    Ok(state)
+    fill(&path, head, batches).inspect_err(|_| drop(fs::remove_file(&path)))
+}
+
+/// Names the file `events.new` in `directory` `events`, in place of the one there if there is one.
+///
+/// # Errors
+///
+/// Returns the disk's error, after which `events` may be either.
+fn name(directory: &Path) -> io::Result<()> {
+    disk::rename(&directory.join("events.new"), &directory.join("events"))
 }
 
 /// Writes `head` and `batches` to the file `path`, and returns its state once the disk holds it.
@@ -681,10 +711,7 @@ fn fill(
     head: Head,
     batches: impl Iterator<Item = Result<Batch, Error>>,
 ) -> Result<State, Error> {
-    let file = (fs::OpenOptions::new().read(true).write(true))
-        .create(true)
-        .truncate(true)
-        .open(path)?;
+    let file = disk::create(path)?;
     let mut writer = BufWriter::with_capacity(1 << 20, file.try_clone()?);
     let head_frame = frame(&head);
     writer.write_all(&head_frame)?;
@@ -706,6 +733,7 @@ mod model;
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    use std::os::unix::fs::MetadataExt as _;
 
     use expect_test::expect;
     use schema::test::alice;
@@ -950,9 +978,62 @@ mod tests {
             let left = tempfile::tempdir().expect("a directory");
             cut::power(directory.path(), left.path());
             for directory in [directory.path(), left.path()] {
-                assert_eq!(values(directory), [vec![2; 1 << 20], vec![3]], "{step}");
+                // A deleted event is there until the file is written again.
+                let values = values(directory);
+                assert!(values.ends_with(&[vec![2; 1 << 20], vec![3]]), "{step}");
             }
         }
+    }
+
+    #[test]
+    fn an_event_whose_sync_failed_is_on_the_disk_once_another_is_appended_to_the_opened_store() {
+        cut::record();
+        // A disk that is full while the store is opened refuses to write the event again.
+        for full in [false, true] {
+            let (directory, _) = noted();
+            let store = Store::open(directory.path(), 1000).expect("the store opens");
+            cut::fail(0);
+            assert_matches!(append(&store, vec![note("a", [4])]), Err(Error::Io(_)));
+            drop(store);
+            assert_matches!(Store::open(directory.path(), 1000), Err(Error::Io(_)));
+            cut::succeed();
+            cut::full(full);
+            let store = Store::open(directory.path(), 1000).expect("the store opens");
+            cut::full(false);
+            assert_matches!(append(&store, vec![note("a", [5])]), Ok(Ok(_)));
+            let left = tempfile::tempdir().expect("a directory");
+            cut::power(directory.path(), left.path());
+            assert_eq!(
+                values(left.path()),
+                [[0], [1], [2], [3], [4], [5]],
+                "{full}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_disk_refuses_an_append_and_leaves_the_file_as_it_is() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = Store::open(directory.path(), 0).expect("the store opens");
+        for value in 0..3 {
+            let large = vec![value; 1 << 20];
+            assert_matches!(append(&store, vec![note("a", large)]), Ok(Ok(_)));
+        }
+        let path = directory.path().join("events");
+        let file = || {
+            let metadata = fs::metadata(&path).expect("the file");
+            (metadata.ino(), metadata.len())
+        };
+        let before = file();
+        cut::full(true);
+        assert_matches!(append(&store, vec![note("b", [3])]), Err(Error::Io(_)));
+        assert_matches!(retain(&store, Retention::Compact), Err(Error::Io(_)));
+        assert_eq!(file(), before);
+        cut::full(false);
+        assert_matches!(append(&store, vec![note("b", [4])]), Ok(Ok(_)));
+        let (inode, length) = file();
+        assert_eq!(inode, before.0, "the file is not written again");
+        assert!(length > before.1);
     }
 
     #[test]

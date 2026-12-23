@@ -1170,6 +1170,7 @@ dependencies = [
  "postcard",
  "proptest",
  "proptest-state-machine",
+ "rustix",
  "schema",
  "serde",
  "tempfile",

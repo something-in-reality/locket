@@ -694,9 +694,7 @@ mod tests {
         appended.expect("appended").expect("no conflict");
         drop(open);
 
-        // The opening syncs the kernel's directory, the events and its own directory. The removal
-        // of the event is the first write.
-        cut::fail(3);
+        cut::full(true);
         let names = Names {
             locket: LOCKET,
             host: CLOUD,
@@ -728,7 +726,7 @@ mod tests {
         };
         assert_eq!(values(), [Some(vec![1])]);
 
-        cut::succeed();
+        cut::full(false);
         tokio::time::sleep(RETAIN).await;
         assert_eq!(values(), [None], "the event is removed once there is room");
     }

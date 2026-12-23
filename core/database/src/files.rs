@@ -102,7 +102,7 @@ impl Files {
             },
             path: self.staging.join(number.to_string()),
         };
-        let mut file = fs::File::create_new(&staged.path)?;
+        let mut file = disk::create(&staged.path)?;
         let mut hasher = blake3::Hasher::new();
         while let Some(chunk) = contents.next().await {
             let chunk = chunk.map_err(Error::Incomplete)?;
@@ -203,6 +203,7 @@ mod tests {
     use futures::stream;
 
     use super::*;
+    use crate::disk::cut;
 
     /// Returns `chunks` as the bytes of a put's file.
     fn contents(chunks: Vec<schema::Result<&'static [u8]>>) -> Contents {
@@ -247,6 +248,18 @@ mod tests {
         assert_eq!(count(&files.staging), 0);
         assert_eq!(read(&files, file.hash), Some(Ok(b"content".to_vec())));
         assert_eq!(read(&files, Hash::of(b"another")), None);
+    }
+
+    #[test]
+    fn a_file_that_is_kept_is_whole_after_a_power_cut() {
+        cut::record();
+        let directory = tempfile::tempdir().expect("a directory");
+        let files = Files::open(directory.path()).expect("opened");
+        let file = keep(&files, b"content");
+        let left = tempfile::tempdir().expect("a directory");
+        cut::power(directory.path(), left.path());
+        let files = Files::open(left.path()).expect("opened");
+        assert_eq!(read(&files, file.hash), Some(Ok(b"content".to_vec())));
     }
 
     #[test]
