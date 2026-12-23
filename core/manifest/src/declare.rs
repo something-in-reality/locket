@@ -41,10 +41,6 @@ fn answered(components: &BTreeMap<Name, declaration::Component>) -> Result<(), E
     }
 }
 
-fn provides(accounts: &BTreeSet<Account>, name: &Name) -> bool {
-    accounts.iter().any(|account| account.vendor == *name)
-}
-
 pub(crate) fn evaluations<'a>(
     locket: &'a Locket,
     printed: &'a Printed,
@@ -61,13 +57,11 @@ pub(crate) fn placements(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
 ) -> BTreeMap<Name, Vec<Name>> {
-    let accounts = accounts(locket);
     release
         .iter()
         .map(|(component, definition)| {
             let runs = &definition.component.runs;
-            let controller = runs.lists(Place::Account) && provides(&accounts, component);
-            let builder = controller || runs.lists(Place::Builder);
+            let builder = runs.lists(Place::Builder);
             let hosts = locket.hosts.iter().filter(|(name, host)| {
                 runs.lists(Place::Class(Class::from(host.platform)))
                     || (builder && locket.builder.as_ref() == Some(name))
@@ -152,12 +146,12 @@ impl Manifest<'_> {
             path: file.to_string(),
             sealed: files.sealed[file].encode(),
         };
-        for (vendor, file) in self.tokens()? {
-            let controller = declaration.components.get_mut(&vendor);
+        for (provider, file) in self.tokens()? {
+            let controller = declaration.components.get_mut(provider);
             let controller =
-                controller.expect("the component of a vendor with an account is placed");
+                controller.expect("the component of a provider with an account is placed");
             for host in controller.hosts.clone() {
-                give(controller, setting::TOKEN.to_owned(), host, filed(&file));
+                give(controller, setting::TOKEN.to_owned(), host, filed(file));
             }
         }
         let opened =

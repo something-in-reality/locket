@@ -98,9 +98,9 @@ pub trait Controller {
     /// says.
     const ADOPTS: bool = true;
 
-    /// What is wanted in a place. The default is nothing: that of a place that the declaration no
-    /// longer has, where what the locket made is deleted.
-    type Wanted: Default;
+    /// What is wanted in a place. What the locket made there and this no longer has is deleted. In a
+    /// place that the declaration no longer has, everything is left as it is.
+    type Wanted;
 
     /// What there is to know of a thing that exists. It is published as JSON, so it holds no
     /// secret.
@@ -127,6 +127,12 @@ pub trait Controller {
     /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
     /// look at whose a thing is: no change of someone else's is made.
     fn plan(wanted: &Self::Wanted, found: &Things<Self::State>) -> Vec<Change<Self::Step>>;
+
+    /// Returns what goes on of the thing `name` that is left, such as `keeps running, and costs`, or
+    /// `None` where it only stays.
+    fn remains(_name: &str) -> Option<&'static str> {
+        None
+    }
 
     /// Waits until an event that [`wanted`](Controller::wanted) or [`find`](Controller::find) read
     /// is no longer the newest, and returns the newer one's place, the cause of what is then made.

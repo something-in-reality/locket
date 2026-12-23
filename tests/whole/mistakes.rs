@@ -105,6 +105,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         nix("the machine of `cloud` is in `google-cloud acme`", |it| {
             let machine = &mut it["locket"]["hosts"]["cloud"]["machine"];
             machine["google-cloud"]["account"] = json!("another");
+            it["locket"]["accounts"]["google-cloud"]["another"] = json!({});
         }),
         // Who makes a machine or a bucket.
         nix("no image is published for the platform of `laptop`", |it| {
@@ -120,6 +121,10 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         ),
         nix("`vm` needs an account for `hetzner`", |it| {
             let machine = json!({ "hetzner": { "account": "acme" } });
+            it["locket"]["hosts"]["vm"]["machine"] = machine;
+        }),
+        nix("unknown account `google-cloud another` for `vm`", |it| {
+            let machine = json!({ "google-cloud": { "account": "another" } });
             it["locket"]["hosts"]["vm"]["machine"] = machine;
         }),
         nix("unknown account `google-cloud another` for `cloud`", |it| {
@@ -250,12 +255,10 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             "now: func() -> u32;",
         ),
         // Secrets.
-        nix(
-            "the locket has no folder of the accounts of `google-cloud`",
-            |it| {
-                it["tokens"] = json!({ "cloudflare": it["tokens"]["cloudflare"] });
-            },
-        ),
+        nix("unknown account `google-cloud acme` for `cloud`", |it| {
+            it["locket"]["accounts"] = json!({});
+            it["tokens"] = json!({});
+        }),
         nix("sealed file `accounts/work/token.secret` not found", |it| {
             it["tokens"]["google-cloud"] = json!("accounts/work/token.secret");
         }),

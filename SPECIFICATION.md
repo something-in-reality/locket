@@ -16,7 +16,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The database stays on its host, and a machine where it was made, because moving either would delete a disk.
 - A machine is made by a vendor that locket has, for a platform with a published image; a guest, by a Mac that runs the
   hypervisor.
-- A bucket is in an account that the files name, and needs the relay, which issues its writer's tokens.
+- A machine and a bucket are each in an account that the files name. A bucket needs the relay, which issues its writer's tokens.
 
 **What is served**
 
@@ -52,8 +52,10 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
 - Any host with a user can deploy everything but a new host, a new builder and a guest on another Mac, which take the
   locket's key.
-- Each component of locket's runs where its `component.toml` says, and a vendor's controller only if the files name an
-  account of it.
+- What an account no longer has is deleted there. An account that the files no longer have is left as it is, with all that
+  was made in it: `diff` and the log name each thing that stays, first what still costs or answers.
+- Each component of locket's runs where its `component.toml` says. A provider asks nothing of a vendor that the files have
+  no account of.
 
 ## What a host keeps (`nix/modules/kept.nix`)
 

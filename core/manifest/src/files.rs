@@ -6,7 +6,7 @@ use std::fmt;
 use identity::Sealed;
 use schema::Name;
 
-use crate::{At, Error, Locket, SecretFile};
+use crate::{Error, Locket, SecretFile};
 
 /// A locket's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,27 +47,17 @@ impl Files {
     }
 }
 
-/// Returns each account that the files configure, or that a host's machine names.
+/// Returns each account that the files configure.
 #[must_use]
 pub fn accounts(locket: &Locket) -> BTreeSet<Account> {
-    let account = |vendor: &Name, name: &str, settings| Account {
-        vendor: vendor.clone(),
-        name: name.to_owned(),
-        settings,
-    };
-    let configured = locket.accounts.iter().flat_map(|(vendor, accounts)| {
-        let accounts = accounts.iter();
-        accounts.map(move |(name, options)| account(vendor, name, options.to_string()))
+    let accounts = locket.accounts.iter().flat_map(|(vendor, accounts)| {
+        accounts.iter().map(move |(name, options)| Account {
+            vendor: vendor.clone(),
+            name: name.clone(),
+            settings: options.to_string(),
+        })
     });
-    let mut accounts: BTreeSet<Account> = configured.collect();
-    for machine in (locket.hosts.values()).filter_map(|host| host.machine.as_ref()) {
-        if let At::Account(name) = &machine.at
-            && filed(&accounts, &machine.vendor, name).is_none()
-        {
-            accounts.insert(account(&machine.vendor, name, "{}".to_owned()));
-        }
-    }
-    accounts
+    accounts.collect()
 }
 
 pub(crate) fn filed<'a>(

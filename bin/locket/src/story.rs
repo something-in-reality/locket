@@ -244,13 +244,14 @@ fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
                     Some(over(verbs(&thing.key, change).1, subject))
                 }
                 // Its refusal has said what became of it.
-                Stage::Refused(..) | Stage::Settled => None,
+                Stage::Refused(..) | Stage::Settled | Stage::Left(_) => None,
             }
         }
         Stage::Failing(_, reason) => {
             Some(Line::warning(format!("{subject}: {reason}; trying again")).into())
         }
         Stage::Refused(_, reason) => Some(Line::error(format!("{subject}: {reason}")).into()),
+        Stage::Left(remains) => Some(Line::status("Left", left(&thing.key, remains)).into()),
     }
 }
 
@@ -279,6 +280,14 @@ pub(crate) fn subject(key: &thing::Key) -> String {
     match &key.thing {
         Some(at) => format!("{} {}: {}", key.controller, at.place, at.name),
         None => format!("{} on {}", key.controller, key.host),
+    }
+}
+
+/// Returns what a line tells of the thing `key` that is left, of which `remains` goes on.
+pub(crate) fn left(key: &thing::Key, remains: &Option<String>) -> String {
+    match remains {
+        Some(remains) => format!("{}, which {remains}", subject(key)),
+        None => format!("{} as it is", subject(key)),
     }
 }
 

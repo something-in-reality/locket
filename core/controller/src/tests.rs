@@ -38,6 +38,9 @@ const UNMARKED: &str = "there";
 /// The number that cannot be made again.
 const KEPT: &str = "kept";
 
+/// What goes on of the number `one` that is left.
+const COUNTS: &str = "keeps counting";
+
 /// What the account refuses.
 const REFUSED: u8 = 9;
 
@@ -134,7 +137,12 @@ impl Toy {
 
     /// Runs the controller for the declaration of `serial` until it waits, or stops.
     fn run(&self, serial: u64) {
-        for (place, numbers) in &self.wanted[&serial] {
+        let wanted = &self.wanted[&serial];
+        // A place that is left takes with it who made what carries no mark.
+        self.ever
+            .borrow_mut()
+            .retain(|(place, _)| wanted.contains_key(place));
+        for (place, numbers) in wanted {
             let names = numbers.keys().map(|name| (place.clone(), name.clone()));
             self.ever.borrow_mut().extend(names);
         }
@@ -251,6 +259,10 @@ impl Controller for Toy {
             }
         });
         set.chain(deleted).collect()
+    }
+
+    fn remains(name: &str) -> Option<&'static str> {
+        (name == "one").then_some(COUNTS)
     }
 
     async fn make(&self, place: &str, step: &Step, _: &Permit) -> Result<()> {
@@ -380,6 +392,12 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
         let found = account
             .get(&at.place)
             .and_then(|numbers| numbers.get(&at.name));
+        if let Stage::Left(remains) = &thing.stage {
+            prop_assert_eq!(remains.as_deref(), Toy::remains(&at.name));
+            prop_assert!(!wanted.contains_key(&at.place), "{} is looked after", key);
+            continue;
+        }
+        prop_assert!(wanted.contains_key(&at.place), "{} is not left", key);
         let found = found.map(|found| serde_json::to_string(&found.state).expect("JSON"));
         prop_assert_eq!(&thing.found, &found, "{}", key);
         let address = found.map(|_| format!("{}/{}", at.place, at.name));
@@ -467,6 +485,48 @@ fn a_change_that_is_refused_is_made_once_until_the_thing_is_found_otherwise() {
     toy.account.borrow_mut().clear();
     toy.run(2);
     assert_eq!(toy.writes.get(), 4);
+}
+
+#[test]
+fn a_place_that_is_taken_out_is_left_as_it_is_and_nothing_is_made_twice_once_it_is_back() {
+    for place in ["here", UNMARKED] {
+        let both: Numbers = [("one".to_owned(), 1), ("two".to_owned(), 2)].into();
+        let one: Numbers = [("one".to_owned(), 1)].into();
+        let out = Places::new;
+        let with = |numbers: &Numbers| Places::from([(place.to_owned(), numbers.clone())]);
+        let toy = Toy {
+            wanted: [with(&both), out(), with(&both), out(), with(&one)]
+                .into_iter()
+                .zip(2..)
+                .map(|(wanted, serial)| (serial, wanted))
+                .collect(),
+            ..Toy::default()
+        };
+        let stages = || {
+            let newest = toy.newest().into_iter();
+            let stages = newest.filter_map(|(key, thing)| Some((key.thing?.name, thing.stage)));
+            stages.collect::<Vec<_>>()
+        };
+        let all = |[one, two]: [Stage; 2]| vec![("one".to_owned(), one), ("two".to_owned(), two)];
+        toy.run(2);
+        let (account, writes) = (toy.account.borrow().clone(), toy.writes.get());
+        let left = [Stage::Left(Some(COUNTS.to_owned())), Stage::Left(None)];
+        for (serial, stages_after) in [
+            (3, left.clone()),
+            (4, [Stage::Settled, Stage::Settled]),
+            (5, left),
+        ] {
+            toy.run(serial);
+            assert_eq!(stages(), all(stages_after), "{serial}");
+            assert_eq!(*toy.account.borrow(), account, "{serial}");
+            assert_eq!(toy.writes.get(), writes, "{serial}");
+        }
+        // Only a mark still says whose the other is.
+        toy.run(6);
+        let marked = place != UNMARKED;
+        assert_eq!(!toy.account.borrow()[place].contains_key("two"), marked);
+        assert_eq!(toy.writes.get(), writes + usize::from(marked));
+    }
 }
 
 #[test]

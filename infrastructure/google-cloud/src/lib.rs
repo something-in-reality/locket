@@ -94,6 +94,14 @@ impl Controller for GoogleCloud {
             .collect()
     }
 
+    fn remains(name: &str) -> Option<&'static str> {
+        match name.split_once(' ')?.0 {
+            "machine" => Some("keeps running, and costs"),
+            "bucket" => Some("keeps its objects, and costs"),
+            _ => None,
+        }
+    }
+
     async fn make(&self, project: &str, step: &Step, permit: &Permit) -> Result<()> {
         let (client, locket) = (client(project).await?, locket()?);
         let making = Making {

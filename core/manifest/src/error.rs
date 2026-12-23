@@ -74,8 +74,6 @@ pub enum Error {
     Settled { component: Name, setting: String },
     #[error("sealed file `{0}` not found")]
     Unsealed(SecretFile),
-    #[error("the locket has no folder of the accounts of `{0}`")]
-    Folderless(Name),
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
     Unissued(Name),
     #[error("`{host}` needs an account for `{vendor}`, which provides {need}")]
@@ -115,8 +113,10 @@ impl Error {
             Error::NoStorage => Some(
                 "name it: `storage = \"gs://<bucket>\";` or `\"file:///srv/locket\"`".to_owned(),
             ),
-            Error::Folderless(vendor) => Some(format!(
-                "name their folder: `accounts.{vendor} = ./accounts/{vendor};`"
+            Error::Unaccounted {
+                vendor, account, ..
+            } => Some(format!(
+                "add `{account}` to the `default.nix` of the folder that `accounts.{vendor}` names"
             )),
             Error::Unsealed(file) => Some(format!("seal it: `locket seal {file}`")),
             Error::NoBuilder => Some("name its host: `builder = \"<host>\";`".to_owned()),

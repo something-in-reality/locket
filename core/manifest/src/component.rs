@@ -65,8 +65,6 @@ impl Runs {
 pub enum Place {
     Class(Class),
     Builder,
-    /// The builder's host, if the locket configures an account in `accounts.<component>`.
-    Account,
 }
 
 impl FromStr for Place {
@@ -75,9 +73,8 @@ impl FromStr for Place {
     fn from_str(text: &str) -> Result<Place, ParseError> {
         match text {
             "builder" => Ok(Place::Builder),
-            "account" => Ok(Place::Account),
             _ => text.parse().map(Place::Class).map_err(|_| {
-                let expected = "place: `nixos`, `darwin`, `builder` or `account`";
+                let expected = "place: `nixos`, `darwin` or `builder`";
                 ParseError::new(expected, text)
             }),
         }
@@ -89,7 +86,6 @@ impl fmt::Display for Place {
         match self {
             Place::Class(class) => class.fmt(f),
             Place::Builder => f.write_str("builder"),
-            Place::Account => f.write_str("account"),
         }
     }
 }

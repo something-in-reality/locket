@@ -145,17 +145,13 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             Err(Error::Retry(why)) => drop(unknown.get_or_insert(why)),
             Err(Error::Reject(why)) => refused = Some(why),
             Ok(wanted) => {
-                for place in self.places(&wanted) {
-                    let wanted = wanted.get(&place);
+                things.extend(self.left(&wanted, pass.serial));
+                for (place, wanted) in &wanted {
                     let named = |why| format!("{place}: {why}");
-                    match self.planned(&place, wanted, &pass).await {
+                    match self.planned(place, wanted, &pass).await {
                         Ok(planned) => things.extend(planned.into_iter().map(|it| it.thing)),
-                        Err(Error::Reject(why)) if wanted.is_some() => {
-                            refused.get_or_insert(named(why));
-                        }
-                        Err(Error::Retry(why) | Error::Reject(why)) => {
-                            unknown.get_or_insert(named(why));
-                        }
+                        Err(Error::Reject(why)) => drop(refused.get_or_insert(named(why))),
+                        Err(Error::Retry(why)) => drop(unknown.get_or_insert(named(why))),
                     }
                 }
             }
@@ -178,13 +174,13 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         pass.cause = Some(Cause::Own(self.journal.controller().clone()));
         let mut short = SHORTEST;
         loop {
-            let mut left = None;
+            let mut todo = None;
             let mut wait = SHORTEST;
-            while let Err(failed) = self.pass(declared, &pass, &mut left).await {
+            while let Err(failed) = self.pass(declared, &pass, &mut todo).await {
                 self.say(serial, |change| Stage::Failing(change, failed));
                 if let Some(changed) = self.wait(wait).await {
                     pass.cause = Some(Cause::Event(changed));
-                    left = None;
+                    todo = None;
                     wait = SHORTEST;
                 } else {
                     wait = LONGEST.min(wait * 2);
@@ -256,19 +252,33 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    fn places(&self, wanted: &BTreeMap<String, M::Wanted>) -> BTreeSet<String> {
-        let known = self.journal.things().map(|(at, _)| at.place.clone());
-        wanted.keys().cloned().chain(known).collect()
+    /// Returns the event of each thing that is left, as `wanted` no longer has its place: of each that
+    /// the locket made, or was making.
+    fn left(&self, wanted: &BTreeMap<String, M::Wanted>, serial: u64) -> Vec<Thing> {
+        let things = self.journal.things();
+        let things = things.filter(|(at, thing)| {
+            let made = thing.found.is_some()
+                || matches!(thing.stage, Stage::Making(_) | Stage::Failing(..));
+            let left = matches!(thing.stage, Stage::Left(_));
+            !wanted.contains_key(&at.place) && thing.whose == Whose::Ours && made && !left
+        });
+        let left = things.map(|(at, thing)| Thing {
+            serial,
+            stage: Stage::Left(M::remains(&at.name).map(str::to_owned)),
+            ..thing.clone()
+        });
+        left.collect()
     }
 
-    /// Makes what `declared` wants in each place that is `left`, all where that is `None`, and
-    /// leaves those that failed for now. A place that refuses to be read is left until the next
-    /// look, which comes soon.
+    /// Says what is left in each place that `declared` no longer has, and forgets what else was there.
+    /// Makes what it wants in each place of `todo`, all where that is `None`, and keeps there
+    /// those that failed for now. A place that refuses to be read waits until the next look, which
+    /// comes soon.
     async fn pass(
         &mut self,
         declared: &Declared,
         pass: &Pass<'_>,
-        left: &mut Option<BTreeSet<String>>,
+        todo: &mut Option<BTreeSet<String>>,
     ) -> Result<(), String> {
         self.journal.refresh();
         let synced = self.journal.sync(M::WAITS).await;
@@ -282,65 +292,48 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 return Ok(());
             }
         };
-        let places = left.take().unwrap_or_else(|| self.places(&wanted));
+        for thing in self.left(&wanted, pass.serial) {
+            self.journal.record(thing, pass.cause.as_ref());
+        }
+        let others = self.journal.things().filter(|(at, thing)| {
+            !wanted.contains_key(&at.place) && !matches!(thing.stage, Stage::Left(_))
+        });
+        let others: Vec<Key> = others.map(|(_, thing)| thing.key.clone()).collect();
+        for key in others {
+            self.journal.remove(&key, None);
+        }
+        let places = todo.take();
+        let places = places.unwrap_or_else(|| wanted.keys().cloned().collect());
         let mut failures = BTreeMap::new();
-        for place in places {
-            let made = match wanted.get(&place) {
-                Some(wanted) => self.place(&place, Some(wanted), pass).await,
-                None => self.undeclared(&place, pass).await,
-            };
-            match made {
+        for (place, wanted) in wanted.iter().filter(|(place, _)| places.contains(*place)) {
+            match self.place(place, wanted, pass).await {
                 Ok(()) => {}
-                Err(Error::Retry(why)) => drop(failures.insert(place, why)),
-                Err(Error::Reject(why)) => drop(self.unread.insert(place, why)),
+                Err(Error::Retry(why)) => drop(failures.insert(place.clone(), why)),
+                Err(Error::Reject(why)) => drop(self.unread.insert(place.clone(), why)),
             }
         }
         let Some((place, why)) = failures.first_key_value() else {
             return Ok(());
         };
         let failure = format!("{place}: {why}");
-        *left = Some(failures.into_keys().collect());
+        *todo = Some(failures.into_keys().collect());
         Err(failure)
     }
 
-    /// Deletes what the locket made in `place`, which the declaration no longer has, and forgets
-    /// it. One that refuses to be read is forgotten as it is.
-    async fn undeclared(&mut self, place: &str, pass: &Pass<'_>) -> Result<()> {
-        let refused = match self.place(place, None, pass).await {
-            Err(Error::Reject(why)) => {
-                eprintln!("`{place}` is no longer declared, and cannot be read: {why}");
-                true
-            }
-            made => {
-                made?;
-                false
-            }
-        };
-        let things = self.journal.at(place);
-        let gone = things.filter(|(_, thing)| refused || thing.stage == Stage::Settled);
-        let gone: Vec<Key> = gone.map(|(_, thing)| thing.key.clone()).collect();
-        for key in gone {
-            self.journal.remove(&key, None);
-        }
-        self.journal.sync(M::WAITS).await
-    }
-
     /// Returns what is to be done about each thing in `place`, the changes last and in order.
-    /// `wanted` is `None` for a place that the declaration no longer has, where only what is the
-    /// locket's counts.
     async fn planned(
         &self,
         place: &str,
-        wanted: Option<&M::Wanted>,
+        wanted: &M::Wanted,
         pass: &Pass<'_>,
     ) -> Result<Vec<Planned<M::Step>>> {
-        let nothing = M::Wanted::default();
-        let wants = wanted.unwrap_or(&nothing);
         let known = self.journal.at(place);
-        let known = known.filter(|(_, thing)| thing.whose == Whose::Ours);
+        let known = known.filter(|(_, thing)| {
+            thing.whose == Whose::Ours && !matches!(thing.stage, Stage::Left(_))
+        });
         let known = known.map(|(name, _)| name.to_owned()).collect();
-        let mut found = self.controller.find(place, wants, &known).await?;
-        let mut changes = plan::<M>(wants, &mut found, &known);
+        let mut found = self.controller.find(place, wanted, &known).await?;
+        let mut changes = plan::<M>(wanted, &mut found, &known);
         if pass.refuses {
             let refused = changes.into_iter().map(|change| change.refused(UNDEPLOYED));
             changes = refused.collect();
@@ -360,10 +353,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             })
             .collect();
         let changed: BTreeSet<String> = changes.iter().map(|change| change.thing.clone()).collect();
-        let settled = found.iter().filter(|(name, found)| {
-            !changed.contains(*name) && (wanted.is_some() || found.whose == Whose::Ours)
-        });
-        let settled = settled.map(|(name, _)| (name.clone(), None));
+        let settled = found.keys().filter(|name| !changed.contains(*name));
+        let settled = settled.map(|name| (name.clone(), None));
         let changes = changes.into_iter();
         let changes = changes.map(|change| (change.thing.clone(), Some(change)));
         let planned = settled.chain(changes).map(|(name, change)| {
@@ -394,12 +385,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
 
     /// Makes `wanted` in `place`, until a plan has nothing left to make but what is refused, and
     /// returns the first failure once every other thing is made.
-    async fn place(
-        &mut self,
-        place: &str,
-        wanted: Option<&M::Wanted>,
-        pass: &Pass<'_>,
-    ) -> Result<()> {
+    async fn place(&mut self, place: &str, wanted: &M::Wanted, pass: &Pass<'_>) -> Result<()> {
         let cause = pass.cause.as_ref();
         let mut made: Vec<(String, thing::Change)> = Vec::new();
         // Each thing whose change was refused here, after steps that may have changed what is

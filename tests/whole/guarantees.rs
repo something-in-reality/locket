@@ -74,7 +74,6 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         each_port_leads_to_its_service_and_no_other_is_open,
         a_host_writes_to_its_own_bucket,
         a_buckets_password_is_what_the_command_prints,
-        no_controller_runs_for_a_vendor_without_an_account,
         a_secret_opens_for_who_needs_it_alone,
         the_zone_has_what_is_declared_and_no_more,
         each_machine_exists_once,
@@ -540,16 +539,6 @@ async fn a_buckets_password_is_what_the_command_prints(life: &Life) -> Result<()
     })
 }
 
-async fn no_controller_runs_for_a_vendor_without_an_account(life: &Life) -> Result<(), String> {
-    let components = life.world.components();
-    let account = life.world.files().repositories.is_some();
-    holds(components.contains_key("github") == account, || {
-        format!(
-            "whether the files have an owner on GitHub is {account}, and there are {components:?}"
-        )
-    })
-}
-
 /// A vendor's token is its controller's, a machine's credential is its maker's, a certificate's key is
 /// the proxy's and that of the host which serves the name, and a user's secret is each of their hosts'.
 async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String> {
@@ -559,6 +548,9 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
         ("google-cloud", "token".to_owned(), VM),
         ("proxy", "account-key".to_owned(), CLOUD),
     ];
+    if files.repositories.is_some() {
+        needed.push(("github", "token".to_owned(), VM));
+    }
     for (host, configured) in &files.hosts {
         if nix::in_the_cloud(&files, host) {
             needed.push(("google-cloud", format!("credential {host}"), VM));

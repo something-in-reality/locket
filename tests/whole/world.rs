@@ -459,6 +459,14 @@ impl World {
         }
     }
 
+    pub(crate) fn asked_of_github(&self) -> usize {
+        self.hosts.vendors().github.lock().requests().len()
+    }
+
+    pub(crate) fn written_to_github(&self) -> usize {
+        self.hosts.vendors().github.lock().writes().len()
+    }
+
     /// Returns what has been reached: a line for each thing that a host has done, or a vendor has.
     pub(crate) fn reached(&self) -> BTreeSet<String> {
         self.look();
@@ -539,6 +547,7 @@ impl World {
                 Stage::Making(_) => "being made".to_owned(),
                 Stage::Failing(_, why) => format!("failing: {why}"),
                 Stage::Refused(_, why) => format!("refused: {why}"),
+                Stage::Left(_) => "left".to_owned(),
             };
             format!("{} is {does}", thing.key)
         });

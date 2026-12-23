@@ -2,7 +2,7 @@
 
 use schema::Name;
 
-use crate::{Error, Manifest, SecretFile, accounts, declare};
+use crate::{Error, Manifest, SecretFile, declare};
 
 /// A sealed file that a host reads.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,20 +32,17 @@ impl Manifest<'_> {
         }
     }
 
-    /// Returns the file of the token of each vendor that has an account.
-    pub(crate) fn tokens(&self) -> Result<Vec<(Name, SecretFile)>, Error> {
-        let mut tokens = Vec::new();
-        for account in accounts(&self.files.locket) {
-            let vendor = account.vendor;
-            let file = self.printed.tokens.get(&vendor);
-            let file = file.ok_or_else(|| Error::Folderless(vendor.clone()))?;
-            if !self.has(file) {
-                return Err(Error::Unsealed(file.clone()));
-            }
-            tokens.push((vendor, file.clone()));
-        }
-        tokens.dedup();
-        Ok(tokens)
+    /// Returns the file of the token of each provider that has an account.
+    pub(crate) fn tokens(&self) -> Result<Vec<(&Name, &SecretFile)>, Error> {
+        let accounts = &self.files.locket.accounts;
+        let has = |provider: &Name| accounts.get(provider).is_some_and(|it| !it.is_empty());
+        let tokens = self.printed.tokens.iter();
+        let tokens = tokens.filter(|(provider, _)| has(provider));
+        let tokens = tokens.map(|(provider, file)| match self.has(file) {
+            true => Ok((provider, file)),
+            false => Err(Error::Unsealed(file.clone())),
+        });
+        tokens.collect()
     }
 
     fn has(&self, file: &SecretFile) -> bool {

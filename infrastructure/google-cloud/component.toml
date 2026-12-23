@@ -1,2 +1,2 @@
 memory = "256 MiB"
-runs = ["account"]
+runs = ["builder"]

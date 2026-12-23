@@ -114,6 +114,9 @@ pub enum Stage {
     Failing(Change, String),
     /// The same change is not made again for this serial.
     Refused(Change, String),
+    /// The declaration no longer has its place, so the thing is left as it is. What goes on of it,
+    /// if anything does, such as `keeps running, and costs`.
+    Left(Option<String>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -144,7 +147,7 @@ impl Stage {
     #[must_use]
     pub fn change(&self) -> Option<&Change> {
         match self {
-            Stage::Settled => None,
+            Stage::Settled | Stage::Left(_) => None,
             Stage::Making(change) | Stage::Failing(change, _) | Stage::Refused(change, _) => {
                 Some(change)
             }
@@ -185,6 +188,7 @@ impl fmt::Display for Thing {
             Stage::Failing(change, reason) | Stage::Refused(change, reason) => {
                 write!(f, " {change}: {reason}")
             }
+            Stage::Left(_) => f.write_str(" is left as it is"),
         }
     }
 }
@@ -199,7 +203,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Thing de53afbdea42a8c2
+            Thing 72e762e2dbbb3b3d
         "#]]
         .assert_eq(&schemas!(Thing));
     }

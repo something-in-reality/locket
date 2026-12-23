@@ -79,6 +79,9 @@ impl Controller for Cloudflare {
 
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Zone>> {
         let declaration = &declared.declaration;
+        if !declaration.accounts.contains_key(&Cloudflare::NAME) {
+            return Ok(BTreeMap::new());
+        }
         let served = served(declaration)?;
         let addresses = match &declaration.proxy {
             Some(proxy) if !served.is_empty() => self.proxy.addresses(proxy).await?,
@@ -153,6 +156,10 @@ impl Controller for Cloudflare {
             &["bot_management"],
         );
         deleted.chain(records).chain(settings).chain(bots).collect()
+    }
+
+    fn remains(name: &str) -> Option<&'static str> {
+        name.starts_with("record ").then_some("still resolves")
     }
 
     async fn make(&self, zone: &str, step: &Write, permit: &Permit) -> Result<()> {

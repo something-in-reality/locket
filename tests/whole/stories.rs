@@ -60,6 +60,9 @@ pub(crate) const STORIES: [&[Story]; 2] = [
 /// The time in which a host says what it sees, and its proxy serves after a start.
 const SOON: Duration = Duration::from_secs(2 * 60);
 
+/// The time in which a controller looks twice for what drifted.
+const LOOKS: Duration = Duration::from_secs(31 * 60);
+
 /// The backups of an hour's token, and half of the next.
 const BACKUPS: [Duration; 3] = [Duration::from_secs(25 * 60); 3];
 
@@ -248,6 +251,8 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     deploys(life, 0).await?;
     let left = has(false, &[REPOSITORY, "site"]);
     must(there() == left, guarantee, there())?;
+    taken_out(life).await?;
+    must(there() == left, guarantee, there())?;
     life.world
         .edit(|files| files.repositories = names(&[]))
         .await;
@@ -259,6 +264,47 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     must(there() == left, guarantee, there())?;
     life.world.edit(|files| files.repositories = None).await;
     deploys(life, 0).await.map(drop)
+}
+
+/// The account on GitHub is taken out, which loses nothing: what was made there stays, and is named
+/// once. The account is put back, and nothing is made twice.
+async fn taken_out(life: &Life) -> Result<(), Broken> {
+    let guarantee = "an_account_that_is_taken_out_is_left_as_it_is";
+    let command = &life.world.command;
+    let written = life.world.written_to_github();
+    let repositories = life.world.files().repositories;
+    life.world.edit(|files| files.repositories = None).await;
+    let site = format!(
+        "github {}: repository site as it is",
+        simulation::vendors::OWNER
+    );
+    let diff = command.diff(LAPTOP).await;
+    let shown = diff.out.contains(&format!("this leaves {site}"));
+    let token = "the token of `github` stays valid until it is revoked there";
+    must(
+        diff.code == 0 && shown && diff.out.contains(token),
+        guarantee,
+        &diff,
+    )?;
+    let ran = command.deploy_losing(LAPTOP, &[]).await;
+    let line = format!("Left {site}");
+    must(ran.code == 0 && ran.out.contains(&line), guarantee, ran)?;
+    let log = command.log(LAPTOP).await;
+    must(log.out.contains(&line), guarantee, log)?;
+    let asked = life.world.asked_of_github();
+    life.pass(LOOKS).await;
+    let more = life.world.asked_of_github() - asked;
+    must(
+        more == 0,
+        "a_vendor_without_an_account_is_asked_nothing",
+        more,
+    )?;
+    life.world
+        .edit(|files| files.repositories = repositories)
+        .await;
+    deploys(life, 0).await?;
+    let more = life.world.written_to_github() - written;
+    must(more == 0, guarantee, more)
 }
 
 /// The vm keeps a system only once another host has answered it, and does not try it again.

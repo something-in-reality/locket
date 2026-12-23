@@ -24,7 +24,7 @@ use crate::files::{self, Within};
 use crate::line::{Line, Mark};
 use crate::locketd::Locketd;
 use crate::loss::{Loss, Losses};
-use crate::story::{Events, Story, described, subject};
+use crate::story::{Events, Story, described, left, subject};
 use crate::{Exit, Machine, Refusal, key};
 
 /// How long the controllers and the database are waited for; a controller waits ten seconds for the
@@ -139,6 +139,7 @@ impl Plan {
             let made;
             (made, losses) = shown(&makes, unsaid, here.as_ref());
             lines.extend(made);
+            lines.extend(leaves(&running, &declaration, &makes));
             notes.extend(again.map(Line::note));
         } else {
             let mut text = format!("nothing changes since deploy {}", running.serial);
@@ -367,13 +368,40 @@ fn refuses(stage: &Stage) -> bool {
 fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
     let subject = subject(key);
     match stage {
-        Stage::Settled => None,
+        Stage::Settled | Stage::Left(_) => None,
         Stage::Failing(_, why) => Some(Line::note(format!(
             "{subject} cannot say yet all that it would do: {why}"
         ))),
         Stage::Refused(_, why) => Some(Line::error(format!("{subject}: {why}"))),
         Stage::Making(change) => Some(changed(key, change)),
     }
+}
+
+/// Returns a line for each thing that `to` leaves as it is, as it no longer has its account: first those
+/// of which something goes on. Then one for each provider whose token `to` no longer has.
+fn leaves(from: &Declaration, to: &Declaration, makes: &BTreeMap<Key, Stage>) -> Vec<Line> {
+    let leaves = makes.iter().filter_map(|(key, stage)| match stage {
+        Stage::Left(remains) => Some((remains.is_none(), key, remains)),
+        _ => None,
+    });
+    let leaves: BTreeSet<_> = leaves.collect();
+    let leaves = leaves.into_iter().map(|(quiet, key, remains)| {
+        let text = format!("this leaves {}", left(key, remains));
+        match quiet {
+            true => Line::note(text),
+            false => Line::warning(text),
+        }
+    });
+    let gone = from
+        .accounts
+        .keys()
+        .filter(|it| !to.accounts.contains_key(*it));
+    let tokens = gone.map(|provider| {
+        Line::warning(format!(
+            "the token of `{provider}` stays valid until it is revoked there"
+        ))
+    });
+    leaves.chain(tokens).collect()
 }
 
 /// Returns the line of what a controller does to the thing `key`.
@@ -393,6 +421,39 @@ mod tests {
     use schema::thing::{At, Whose};
 
     use super::*;
+
+    #[test]
+    fn what_a_deploy_leaves_begins_with_what_goes_on() {
+        let account = |it: &str| (it.to_owned(), "{}".to_owned());
+        let provider = Name::from_static("google-cloud");
+        let with = |accounts: BTreeMap<_, _>| Declaration {
+            accounts,
+            ..Declaration::default()
+        };
+        let both = [account("acme"), account("lab")].into();
+        let both = with([(provider.clone(), both)].into());
+        let one = with([(provider.clone(), [account("lab")].into())].into());
+        let key = |name: &str| format!("vm/google-cloud/acme/{name}").parse::<Key>();
+        let costs = Some("keeps running, and costs".to_owned());
+        let makes = [
+            (key("bucket web").expect("a key"), Stage::Left(None)),
+            (key("machine web").expect("a key"), Stage::Left(costs)),
+        ];
+        let lines = |to: &Declaration| {
+            let lines = leaves(&both, to, &makes.clone().into()).into_iter();
+            lines.map(|line| line.text().to_owned()).collect::<Vec<_>>()
+        };
+        let left = [
+            "this leaves google-cloud acme: machine web, which keeps running, and costs",
+            "this leaves google-cloud acme: bucket web as it is",
+        ];
+        let token = "the token of `google-cloud` stays valid until it is revoked there";
+        assert_eq!(lines(&one), left);
+        assert_eq!(
+            lines(&with(BTreeMap::new())),
+            [&left[..], &[token]].concat()
+        );
+    }
 
     #[test]
     fn a_declaration_is_deployed_again_where_it_was_refused_or_what_was_settled_changes() {

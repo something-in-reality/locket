@@ -297,7 +297,7 @@ impl Following<'_> {
                     advances |= match &thing.stage {
                         Stage::Making(_) => self.reaches(Reached::Begun(key)),
                         Stage::Settled => self.reaches(Reached::Made(key)),
-                        Stage::Failing(..) | Stage::Refused(..) => false,
+                        Stage::Failing(..) | Stage::Refused(..) | Stage::Left(_) => false,
                     };
                 }
                 _ => {}
