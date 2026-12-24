@@ -23,10 +23,12 @@ the reference. Read this file whole before changing anything: it is short so tha
 1. **Permissions are the standard component model.** A component can call what its world imports. The one
    component that exports the interface answers, and nothing else is written down.
 2. **A caller is `name@host`.** The endpoint's key proves the host, and the host says which of its components or
-   users is asking.
+   users is asking. A host that the declaration admits is trusted to behave. What is sealed to another host stays
+   closed to it.
 3. **A user is the same user everywhere**, on each host that lists them, and nobody anywhere else. Root is `sudo`
    there. Any host with a user can deploy. Locket's own key makes new hosts, and recovers one.
-4. **State is a fold of events**, in one database on one host. The hourly backup of that host is the second copy.
+4. **State is a fold of events**, in one database on one host. The log is in the locket's `storage`, and the host has a
+   second copy of it, in locket's own format.
 5. **Facts go through the database, bytes move by a call.** A build stays on the builder, and hosts copy it.
 6. **Everything that makes something works one way**: find what exists, plan with a pure function, make the plan.
    Doing it twice changes nothing the second time.
@@ -63,27 +65,32 @@ person writes.
 
 | Path | Contents |
 |---|---|
-| `locket.nix` | The name; the `storage`; the hosts of the `builder`, the `database` and the `proxy`; each host, by its platform or by the vendor that makes its machine; each app's host and hostnames |
+| `locket.nix` | The name; the `storage`; the hosts of the `builder`, the `database` and the `proxy`; each host, by its platform or by the provider that makes its machine; each app's hosts and hostnames |
 | `chain/<name>.nix` | The same for each of several lockets, which share everything below. A command takes the locket's name |
-| `accounts/<vendor>/` | `default.nix`, a vendor's accounts and their settings, and `token.secret` |
+| `accounts/<provider>/` | `default.nix`, the accounts that the provider works in and their settings, and `token.secret` |
 | `modules/<module>/`, `modules/<module>.nix` | Plain NixOS or nix-darwin; `home/` is placed in the home of each of the host's users, and `root/` at `/` |
 | `users/<user>/` | A module of one user, whose `home/` is theirs alone |
 
-- Nix's option types check the shape (`nix/options`, and beside each vendor's component). `manifest`, a pure
+- Nix's option types check the shape (`nix/options`, and in each provider's folder). `manifest`, a pure
   function, checks the meaning and computes the declaration. Anything refused is refused before anything changes.
 - No permission and none of locket's own components is written there. Each component's `component.toml` says where
   it runs, and its settings, memory and topics.
-- A module tells locket what it needs through `locket.state`, `locket.serve` and `locket.records`, and its buckets
-  through `locket.buckets`. A hostname is served by exactly one thing.
+- A module tells locket what it needs through `locket.state`, `locket.serve` and `locket.records`. A hostname is served
+  by exactly one thing.
 - A host's root starts empty. What outlives a restart, and is backed up, is each service's `StateDirectory` and
   each folder of `locket.state`; `!` in front of one leaves it out of the backup. The folder of the locket's key is
   in no backup.
+- Each host saves that to `backup/<host>/` of the storage each hour, with rustic. A NixOS host with a new disk restores
+  it before any service with a `StateDirectory` starts. One without, which reads such a folder, is `after`
+  `locket-restore.service`.
 - A file `<path>.secret` of a module stands opened at `<path>`: in memory, with a link to it. A systemd service restarts
   when a file that its `LoadCredential` names changes.
 - A sealed file, `*.secret`, stays in the declaration as it is in the files, and each host has the key that opens
   it, sealed to the host. So a deploy opens no secret.
-- An app is a repository of its own: a flake over `lib.app`, a `world.wit`, a `src/lib.rs` and, if it needs one, a
-  `component.toml`. It is the flake input of its name.
+- An app is a flake over `lib.app`, a `world.wit`, a `src/lib.rs` and, if it needs one, a `component.toml`: a component
+  that exports `wasi:http/handler`, which any host of WASI serves. It is the flake input of its name, in the locket's
+  directory or in a repository of its own. It runs on each host that the files list for it, and the first that answers
+  serves a request. One that has a folder of state, as its world imports `wasi:filesystem`, runs on one host.
 
 ## The declaration
 
@@ -132,11 +139,11 @@ on another host, and it runs exactly what the newest declaration places on its h
 
 | A world imports | Answered by |
 |---|---|
-| `wasi:clocks`, `random`, `cli`, `config`, and `filesystem` for its own directory | the kernel |
+| `wasi:clocks`, `random`, `cli`, whose environment has the component's settings, and `filesystem` for its own directory | the kernel |
 | `wasi:http/client` | `proxy`: any site over HTTPS, no local address |
 | `wasi:sockets` | the kernel, for locket's own components, of which only `proxy` imports it; for an app, nothing |
 | `locket:key/{derive, open, token}` | the kernel, for the component's own name |
-| `locket:kernel/{host, apps}` | the kernel of its own host |
+| `locket:kernel/{host, deploy}` | the kernel of its own host |
 | `locket:database/{read, write}` | `database` |
 | `locket:programs/unsafe` | `unsafe` on its own host: any program, as root, with the host's disk at `/` |
 | any other interface | the component that exports it |
@@ -147,12 +154,16 @@ that and handing over a declaration are all it can do.
 
 ## The database
 
-One file of events that only grows, or is replaced whole, and a directory of the files that events carry.
+A log in SlateDB, in `log/` of the storage, and the files that events carry, in `files/<hash>`. The storage is a bucket
+or a folder, and one path of the code writes both. One process at a time has the log: a later one closes it to the one
+before.
 
-- `append` writes a batch, all or nothing, each put on the condition its writer gives. `next` returns a page: from the
+- `append` writes a batch, all or nothing. `next` returns a page: from the
   start, from each key's newest, or after a position, where it waits up to a minute. `file` streams a file, checked
-  against its hash. A table is a fold over pages, by one type everywhere.
+  against its hash, from any byte on, so a transfer that breaks goes on where it stopped. A table is a fold over pages,
+  by one type everywhere.
 - A position is never given twice, not even after a restore. A reader from before one folds again.
+- A host's clock is right, as NTP keeps it. Nothing here corrects one.
 - A host writes only its own keys of `locket.*`. A topic says how long it keeps events. A changed shape is a new
   major version of the topic.
 - What a program writes to its log is not a fact. It stays on its host, in the journal. A failure is a fact.
@@ -161,31 +172,42 @@ One file of events that only grows, or is replaced whole, and a directory of the
 |---|---|
 | `locket.declaration.v1` | Who deployed what |
 | `locket.status.v1` | What a host's kernel runs, and its addresses |
-| `locket.thing.v1` | How a controller last found a thing, and what it does about it |
+| `locket.resource.v1` | How a controller last found a resource, and what it does about it |
 | `locket.certificate.v1` | A hostname's certificate |
 | `locket.failure.v1` | Why a service failed, or that it runs again |
+| `locket.outage.v1` | From when to when the storage took no event, and why |
+| `locket.backup.v1` | A backup of a host, with its size |
 
 ## Controllers
 
-A build, a host's system, a sealed file on it, a machine, a DNS record, a bucket and a repository are *things*. A
-*controller* is an ordinary component that makes them, and `controller::run` is the loop of all of them: follow the
-declaration, `find`, `plan`, publish each change, make it, look again. What fails for now is tried again. What is
-refused waits for a newer declaration, or for the thing to be found otherwise. The controller's own event, `settled` or
-`refused`, is what a deploy follows. A controller looks for drift every fifteen minutes. Asked about a declaration that
-is not deployed (`locket:controller/look`), it finds and plans the same way, and makes and publishes nothing.
+A build, a host's system, a sealed file on it, a machine, a DNS record, a bucket and a repository are *resources*. A
+*controller* is an ordinary component that makes them, one whose resources are in an account is a *provider*, and
+`controller::run` is the loop of all of them: follow the declaration, `find`, `plan`, publish each change, make it, look
+again. What fails for now is tried again. What is refused waits for a newer declaration, or for the resource to be found
+otherwise. The controller's own event, `settled` or `refused`, is what a deploy follows. A controller looks for drift
+every fifteen minutes. Asked about a declaration that is not deployed (`locket:controller/look`), it finds and plans the
+same way, and makes and publishes nothing.
 
 | Controller | Runs on | Makes |
 |---|---|---|
 | `builder` | the host that the files name | Builds, one at a time, signed with a key derived for it |
-| `nixos`, `nix-darwin` | each host | The host's system, its apps' files, its sealed files, its buckets' access |
+| `nixos`, `nix-darwin` | each host | The host's system, its apps' files, its sealed files, its access to the bucket |
 | `cloudflare`, `github` | the builder's host | Records and zone settings; repositories |
-| `google-cloud` | the builder's host | Machines and buckets |
+| `google-cloud` | the builder's host | Machines, and the locket's bucket |
 | `hypervisor` | the Mac that a guest names | Guests, as directories of the app Hypervisor |
 
-- A thing carries the locket's mark where its vendor has a place for one, and one without is somebody else's: never
-  changed, never deleted. A guest has no place for one: it is the locket's if the controller's events say that it made
-  it, and any other is never deleted. A thing's *outputs* are the facts that only its vendor knows, for whoever needs
-  them.
+- **A provider is its folder** in `providers/`: its component, the options of its accounts and its machines
+  (`account.nix`, `machine.nix`), what it needs on a host, and the stand-in for its account in the tests.
+  `accounts/<name>/` in the files has it run. The declaration holds what each is to make as one map of `resources`,
+  whose settings only the provider reads. `tests/guests/paper` is the smallest.
+- A resource carries the locket's mark where its provider has a place for one, and one without is somebody else's: never
+  changed, never deleted, and refused where the files want it. A guest has no place for one: it is the locket's if the
+  controller's events say that it made it, and any other is never deleted. A resource's *outputs* are the facts that
+  only its provider knows, for whoever needs them.
+- **What cannot be made again is lost only by name**: a machine's disk, a repository, the locket's bucket. The
+  controller refuses to lose anything that the deploy does not name with `--losing`.
+- An account that the files no longer have is left as it is, with all that was made in it, and its token stays valid
+  until it is revoked there. What is no longer in an account that stays is deleted.
 - `builder`, `nixos` and `nix-darwin` do not wait for the database, because they may be what repairs its host.
 - **A host copies a build** from the builder by nix's own protocol, over a call. The host's nix checks the signature. A
   host of another platform than the builder's builds its own system, from a derivation it copies the same way.
@@ -195,9 +217,10 @@ is not deployed (`locket:controller/look`), it finds and plans the same way, and
 - **A machine is an image, a credential, and joining.** The release has one image per platform. The controller writes
   the host's credential on it as it passes. The machine boots, joins, and gets its system as any change of it. One that
   would have to move, to another zone or platform, is refused: its disk goes only when its host leaves the files.
-- **A bucket admits one writer**, the component whose tokens its vendor exchanges for access. No vendor's key is on a
-  host. That component writes the files that reach it from the outputs of the bucket's thing, and nothing else waits
-  for them. A bucket that has objects is never deleted.
+- **The locket has one bucket**, or a folder on a disk, as `storage` says, with a folder for the log, for the files and
+  for the backups of each host. Each component reaches its own folder alone, with a token of its host's kernel that
+  Google exchanges for access, so no key of Google's is on a host. The locket never deletes a bucket: one that is no
+  longer wanted is let go, and stays with all that is in it.
 
 ## The proxy
 
@@ -229,19 +252,19 @@ host does not run it yet, 130 interrupted, and for `run` the program's own.
 
 ```
 bin/{locket, locketd, launcher}
-core/{identity, schema, locket, net, kernel, database, unsafe, manifest, controller}
+core/{identity, schema, locket, net, kernel, database, unsafe, manifest, controller, provider}
 system/{builder, nixos, nix-darwin, host}
-infrastructure/{cloudflare, github, google-cloud, hypervisor, provider}
+providers/{cloudflare, github, google-cloud, hypervisor}
 proxy
 tests/{whole, simulation, guests}  nix/
 ```
 
-`core` depends on no other folder, and no tool on another. `nix/tree.toml` lists what each crate may depend on, and the gate
-checks it.
+`core` depends on no other folder, and no tool on another. `nix/tree.toml` lists what each crate may depend on, and the
+gate checks it.
 
 - A crate's interface is what its `lib.rs` exports. An item that is public for a test alone is a defect. What the
   simulation gives a kernel (clock, seed, network) is not.
-- `kernel` knows no component's logic, no vendor, no TLS, and what no topic means. Components do not name each other.
+- `kernel` knows no component's logic, no provider, no TLS, and what no topic means. Components do not name each other.
 - A type is in `schema` only if it is signed, stored or sent, or if two crates must agree on it.
 - Interface types are generated from the WIT, never written by hand.
 - `bin/launcher` is what launchd runs on a Mac. Changing a byte of it costs the Mac's owner a grant of Full Disk Access.
@@ -258,29 +281,30 @@ checks it.
 - When the design does not cover a case, stop and say so. Do not add a branch for it.
 
 **Voice.** What a person reads is in the register of cargo, rustc and the standard library. Use the ordinary word. A
-message is lowercase, without a period, and says what went wrong and with what: `failed to read credential at {path}`. What
-to do about it is a `help:` line. A comment says what the code does, never its history: one
-sentence on a public item, and on anything else only what its name and its type do not say.
+message is lowercase, without a period, and says what went wrong and with what: `failed to read credential at {path}`.
+What to do about it is a `help:` line. A comment says what the code does, never its history: one sentence on a public
+item, and on anything else only what its name and its type do not say.
 
-**Tests.** There are two kinds, few enough to know.
+**Tests.** Standard Rust testing.
 
-1. *The whole system*, `tests/whole`. A day in the simulation meets each kind of edit, of use and of failure once, in an
-   order drawn from a seed, and tries each mistake in the files. Every rule of `SPECIFICATION.md` is checked at noon, when
-   what comes in a day is there, and at night, when it has gone. A failure prints the seed that repeats it
-   (`LOCKET_SEEDS`; `LOCKET_SHRINK=1` shortens it, `LOCKET_TELL=1` tells the day). A stand-in refuses what the real system
-   refuses.
-2. *Units per module*: stored formats, derived secrets, hostile bytes, and a rule that no day can meet.
+1. *Unit tests*, beside the code. A pure function has property tests: carrying out a plan gives what was wanted, and
+   planning again gives nothing. The format of what is stored or signed is pinned.
+2. *Integration tests*, `tests/whole`. They run whole lockets in a deterministic simulation, with failures drawn from a
+   seed, and use only what a person can use: the files, the command, the log and an app's hostname. Every rule of
+   `SPECIFICATION.md` is checked there. A failure prints the seed that repeats it (`LOCKET_SEEDS`; `LOCKET_SHRINK=1`
+   shortens it, `LOCKET_TELL=1` prints each step).
 
-A new rule is a sentence in `SPECIFICATION.md` and a check in `tests/whole`. Break the rule in the code, and see the days fail.
+A new rule is a sentence in `SPECIFICATION.md` and a check in `tests/whole`. Before writing a test for a fault, look for
+the design in which it cannot happen. A test that breaks while the code is right is a bad test, and goes. Assert values,
+and text only where a person reads it.
 
-A test that breaks while the code is right is a bad test, and goes. Assert values, and text only where a person reads it.
+There is one fixture, `Declaration::default()`, `Files::default()` and `nix/checks/fixture`, and a test states only what
+it needs otherwise. A name says the role and is never a person's: `user` and `other-user`, a host by what it does.
 
-There is one fixture, `Declaration::default()`, `Files::default()` and `nix/checks/fixture`, and a test states only what it
-needs otherwise. A name says the role and is never a person's: `user` and `other-user`, a host by what it does.
+**Checking.** `nix/cg` is cargo, one run at a time on a machine. A branch runs the tests of what it changed. The commit
+that is released runs everything once: `nix/gate --full`, and three more: `LOCKET_MAC=<host>
+nix/gate mac`, the flake's checks on a Mac; `nix build .#switching`, which boots the real image, switches it, and breaks
+a switch and a boot; and `nix build .#restore`, in which a machine that lost its disk restores itself.
 
-**Checking.** `nix/cg` is cargo, one run at a time on a machine. `nix/gate` proves a batch of commits, and `--full` a
-release. `LOCKET_SEEDS=<seed> nix/gate test` lives other days. `nix build .#switching` boots the real image, switches it,
-and breaks a switch and a boot: run it before a release too.
-
-**A release** is a commit `chore: release <version>` that changes the file `version`. The crates have no number of their own,
-so a release compiles no dependency again.
+**A release** is a commit `chore: release <version>` that changes the file `version`. The crates have no number of their
+own, so a release compiles no dependency again.
