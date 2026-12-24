@@ -88,15 +88,13 @@ impl Manifest<'_> {
     /// Returns the settings of the machine of `host`, which are `settings` and what only the core knows.
     fn machine(&self, host: &Name, settings: &Value) -> Result<declaration::Machine<Value>, Error> {
         let locket = &self.files.locket;
-        let platform = locket.hosts[host].platform;
-        let image = self.printed.images.get(&platform);
+        let image = self.printed.images.get(&locket.hosts[host].platform);
         let image = image.ok_or_else(|| Error::Imageless(host.clone()))?;
         let ports = match self.printed.hosts.get(host) {
             Some(evaluation) if locket.proxy.as_ref() == Some(host) => evaluation.firewall.clone(),
             _ => Ports::default(),
         };
         Ok(declaration::Machine {
-            platform,
             ports,
             image: image.into(),
             settings: settings.clone(),

@@ -384,7 +384,6 @@ impl FromStr for Platform {
 /// The settings of the resource [`machine`], which a provider makes of an image and the host's credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine<S> {
-    pub platform: Platform,
     /// The ports open to any address.
     pub ports: Ports,
     pub image: Image,

@@ -338,7 +338,6 @@ mod tests {
         let over = settings.as_object().expect("settings").clone();
         all.as_object_mut().expect("settings").extend(over);
         let wanted = Wanted {
-            platform: declaration::Platform::Aarch64Linux,
             settings: serde_json::from_value(all).expect("a machine's settings"),
             ports: Ports {
                 tcp: [80, 443].into(),

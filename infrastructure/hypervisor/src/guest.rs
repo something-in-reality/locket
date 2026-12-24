@@ -162,7 +162,7 @@ impl List {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::declaration::{Digest, Platform, Ports};
+    use locket::schema::declaration::{Digest, Ports};
 
     use super::*;
 
@@ -177,7 +177,6 @@ mod tests {
         let settings = format!(r#"{{"memory":"{memory}","disk":"{disk}"}}"#);
         let wanted = Wanted {
             settings: serde_json::from_str(&settings).expect("a guest's settings"),
-            platform: Platform::Aarch64Linux,
             ports: Ports::default(),
             image: Image {
                 url: "https://images.example.org/base.raw.zst".to_owned(),
