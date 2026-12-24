@@ -1,0 +1,21 @@
+[package]
+name = "seal"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+age.workspace = true
+age-core.workspace = true
+identity.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+identity = { workspace = true, features = ["test-utils"] }
+proptest.workspace = true

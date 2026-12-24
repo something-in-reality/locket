@@ -4,7 +4,7 @@
 # any text. A tool's folder depends on `core` alone.
 
 "core/identity" = []
-"core/schema" = ["core/identity"]
+"core/(schema|seal)" = ["core/identity"]
 "core/(net|manifest|locket)" = ["core/(identity|schema)"]
 "core/kernel" = ["core/(identity|schema|net)"]
 "core/(database|unsafe)" = ["core/(schema|kernel)"]

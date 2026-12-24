@@ -50,6 +50,7 @@ allow_attributes_without_reason = "warn"
 
 [workspace.dependencies]
 identity = { path = "core/identity" }
+seal = { path = "core/seal" }
 schema = { path = "core/schema" }
 locket = { path = "core/locket" }
 manifest = { path = "core/manifest" }
@@ -114,6 +115,10 @@ parking_lot = "0.12"
 aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
 aes = { version = "0.9", features = ["zeroize"] }
 cmac = { version = "0.8", features = ["zeroize"] }
+# Sealed files. `pq`, its hybrid of ML-KEM-768 and X25519, needs no feature.
+age = { version = "0.13", default-features = false }
+# The stanzas of an age header.
+age-core = "0.13"
 # The text form of an age identity.
 bech32 = "0.12"
 bip39 = { version = "3", features = ["zeroize"] }
