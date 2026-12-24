@@ -13,7 +13,7 @@ use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
 use identity::{EndpointId, Format as _, SecretKey};
 use schema::certificate::Certificate;
-use schema::database::{Pages, Start};
+use schema::database::{Hash, Pages, Start};
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{State, Status};
 use schema::nix::StorePath;
@@ -824,9 +824,12 @@ impl World {
     /// Returns `declaration`, signed with the locket's key, in the format of the release in the
     /// machines' images.
     fn signed(&self, declaration: Declaration) -> Signed {
-        let key = schema::test::root(self.seed).child(&name(nix::NAME));
         let format = if self.before { BEFORE } else { 0 };
-        let Signed { envelope, body } = Signed::draft(&declaration, None, format);
+        self.sealed(Signed::draft(&declaration, None, format))
+    }
+
+    fn sealed(&self, Signed { envelope, body }: Signed) -> Signed {
+        let key = schema::test::root(self.seed).child(&name(nix::NAME));
         let envelope = envelope.sign(None, &key);
         Signed { envelope, body }
     }
@@ -843,6 +846,18 @@ impl World {
         kernel
             .declare(self.signed(first))
             .expect("the host takes it");
+    }
+
+    /// Declares again what the laptop runs, as a release does whose declarations no other reads.
+    pub(crate) fn deploy_unreadable(&self) {
+        let kernel = self.hosts.kernel(&name(LAPTOP)).expect("the laptop is on");
+        let mut same = (*kernel.declaration().expect("a declaration")).clone();
+        same.serial += 1;
+        let mut signed = Signed::draft(&same, None, u32::MAX);
+        signed.body.push(0);
+        signed.envelope.digest = Hash::of(&signed.body).0.to_vec();
+        let taken = kernel.declare(self.sealed(signed));
+        taken.expect("the host takes it");
     }
 
     /// Copies the database while it runs, a file each second, as a backup does. Returns the copy.

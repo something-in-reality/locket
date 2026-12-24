@@ -50,8 +50,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A diff says which hosts restart, for their new system or another machine type, and why, or that one may where its `nixos`
   does not answer. The host that a person deploys from restarts only if they name it in the same way.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
-- Any host with a user can deploy everything but a new host, a new builder and a guest on another Mac, which take the
-  locket's key.
+- Any host with a user can deploy everything but a new host, a new builder, a guest on another Mac and a release of locket
+  that cannot read the declaration of the one before, which take the locket's key. Without it the deploy says why, and
+  changes nothing.
 - What an account no longer has is deleted there. An account that the files no longer have is left as it is, with all that
   was made in it: `diff` and the log name each thing that stays, first what still costs or answers.
 - Each component of locket's runs where its `component.toml` says. A provider asks nothing of a vendor that the files have

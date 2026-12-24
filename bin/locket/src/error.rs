@@ -68,7 +68,7 @@ impl Refusal {
                  locket's key is"
             }
             Refusal::Keyless(_) | Refusal::Foreign(..) => {
-                "run the command where the key is, or restore the key with `locket key import`"
+                "run the command on the machine that has the key, or restore the key with `locket key import`"
             }
             Refusal::Unopened(path, _, schema::Error::Reject(_)) => {
                 return Some(format!(

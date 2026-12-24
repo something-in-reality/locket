@@ -81,6 +81,14 @@ impl Plan {
             Err(manifest::Error::Keyless(what)) => (made(Some(&stand())), Some(what)),
             made => (made, None),
         };
+        // Every host is new to a command that cannot read the declaration before.
+        let keyless = keyless.map(|what| match running {
+            Some(_) => what,
+            None => format!(
+                "another release of locket made deploy {}, so this one makes the hosts' keys again",
+                before.serial
+            ),
+        });
         let (mut declaration, unread) = made.map_err(Refusal::Manifest)?;
         files::check(machine, &declaration).await?;
         declaration.serial = before.serial + 1;

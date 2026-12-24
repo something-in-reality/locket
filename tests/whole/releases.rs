@@ -4,7 +4,8 @@
 //! The hosts begin with the components of the release before, whose directory `LOCKET_BEFORE` is,
 //! and with a declaration of another format. Without it, two releases have the same components, and
 //! differ in their format alone. What runs the components is this release's kernel in both, so the
-//! gate sets it only where the two releases have the same `Declaration`.
+//! gate sets it only where the two releases have the same `Declaration`. A declaration that nothing
+//! here reads stands in for that of a release with another one.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use crate::files::{CLOUD, Files, Host, LAPTOP, SPARE, VM};
 use crate::guarantees::{Broken, as_shown, in_the_end, once_mended, the_first_two};
 use crate::life::{LONG, Life};
 use crate::nix::{NEXT, RELEASED};
-use crate::stories::deploys;
+use crate::stories::{deploys, must};
 use crate::world::Over;
 
 /// Lives `story` for each seed on hosts that run the release before.
@@ -167,6 +168,22 @@ fn another_release_of_locket_is_deployed_by_itself() {
         }
         life.world.edit(|it| *it = files).await;
         life.world.edit(next).await;
+        deploys(life, 0).await?;
+        runs_the_next(life).await
+    });
+}
+
+#[test]
+fn a_release_that_cannot_read_the_declaration_takes_the_lockets_key() {
+    before(async |life| {
+        life.world.deploy_unreadable();
+        life.pass(Duration::from_secs(60)).await;
+        life.world.edit(next).await;
+        let refused = life.world.command.deploy(VM).await;
+        let why = "another release of locket made deploy 3, so this one makes the hosts' keys again, \
+                   which takes the locket's key";
+        let says = refused.code == 1 && refused.err.contains(why);
+        must(says, "a_deploy_without_the_lockets_key_says_why", refused)?;
         deploys(life, 0).await?;
         runs_the_next(life).await
     });
