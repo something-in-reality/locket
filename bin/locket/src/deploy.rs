@@ -354,8 +354,6 @@ impl Following<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use schema::resource::{Change, Key, Whose};
     use schema::test::{VM, status};
 
@@ -390,7 +388,6 @@ mod tests {
                 },
                 serial: envelope.serial,
                 found: None,
-                outputs: BTreeMap::new(),
                 whose: Whose::Ours,
                 stage,
             })

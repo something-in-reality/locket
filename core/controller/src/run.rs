@@ -244,7 +244,6 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             key: self.journal.controller().clone(),
             serial,
             found: None,
-            outputs: BTreeMap::new(),
             whose: Whose::Ours,
             stage: stage(change),
         }
@@ -375,7 +374,6 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 key: self.journal.key(place, &name),
                 serial: pass.serial,
                 found: shown.as_ref().map(Value::to_string),
-                outputs: there.map(|found| found.outputs.clone()).unwrap_or_default(),
                 whose: there.map_or(Whose::Ours, |found| found.whose),
                 stage,
             };

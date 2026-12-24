@@ -159,9 +159,6 @@ pub type Resources<T> = BTreeMap<String, Found<T>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found<T> {
     pub state: T,
-    /// What others need to know of it and only its place can say, such as a machine's address, by
-    /// name. Its event carries them.
-    pub outputs: BTreeMap<String, String>,
     /// As far as the place says.
     pub whose: Whose,
 }
@@ -169,33 +166,26 @@ pub struct Found<T> {
 impl<T> Found<T> {
     /// Returns a resource that the locket made, or may change as it is, as a setting of an account.
     pub fn ours(state: T) -> Found<T> {
-        Found::whose(state, Whose::Ours)
+        Found {
+            state,
+            whose: Whose::Ours,
+        }
     }
 
     /// Returns a resource that is marked as someone else's, or lacks the mark of the locket's.
     pub fn theirs(state: T) -> Found<T> {
-        Found::whose(state, Whose::Theirs)
+        Found {
+            state,
+            whose: Whose::Theirs,
+        }
     }
 
     /// Returns a resource of a kind that carries no mark.
     pub fn unmarked(state: T) -> Found<T> {
-        Found::whose(state, Whose::Unmarked)
-    }
-
-    fn whose(state: T, whose: Whose) -> Found<T> {
-        let outputs = BTreeMap::new();
         Found {
             state,
-            outputs,
-            whose,
+            whose: Whose::Unmarked,
         }
-    }
-
-    /// Returns the resource with `value` as its output `name`, which others read in its event.
-    #[must_use]
-    pub fn output(mut self, name: impl Into<String>, value: impl Into<String>) -> Found<T> {
-        self.outputs.insert(name.into(), value.into());
-        self
     }
 }
 

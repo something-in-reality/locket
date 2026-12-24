@@ -1324,7 +1324,6 @@ mod tests {
             key: controller(host),
             serial: declaration.serial,
             found: None,
-            outputs: BTreeMap::new(),
             whose: Whose::Ours,
             stage: Stage::Settled,
         };

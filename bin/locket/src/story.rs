@@ -534,8 +534,6 @@ fn plain(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use schema::Name;
     use schema::database::Position;
     use schema::resource::{At, Change, Key, Resource, Stage, Whose};
@@ -561,7 +559,6 @@ mod tests {
                     key: key.clone(),
                     serial: 1,
                     found: found.map(str::to_owned),
-                    outputs: BTreeMap::new(),
                     whose: Whose::Ours,
                     stage,
                 }),

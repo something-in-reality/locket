@@ -556,7 +556,6 @@ mod tests {
                 key: own.clone(),
                 serial: running.serial,
                 found: None,
-                outputs: BTreeMap::new(),
                 whose: Whose::Ours,
                 stage: logged,
             };

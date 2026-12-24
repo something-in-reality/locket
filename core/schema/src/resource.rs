@@ -6,7 +6,6 @@
 //! has none. The newest event of the controller itself, whose key has no resource, says how far it is:
 //! [`Stage::Settled`] once it finds everything that the declaration of its serial says.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -89,8 +88,6 @@ pub struct Resource {
     pub serial: u64,
     /// As JSON, or `None` where it does not exist.
     pub found: Option<String>,
-    /// What others need of the resource and only its place knows, such as the address of a machine.
-    pub outputs: BTreeMap<String, String>,
     pub whose: Whose,
     pub stage: Stage,
 }
@@ -206,7 +203,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Resource aaea5641ce692f41
+            Resource 7d7943f1fbf51ac1
         "#]]
         .assert_eq(&schemas!(Resource));
     }

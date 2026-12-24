@@ -223,7 +223,6 @@ impl Controller for Toy {
         Ok(self.wanted[&declared.envelope.serial].clone())
     }
 
-    /// Finds each number, with what the account alone knows of it as its output.
     async fn find(
         &self,
         place: &str,
@@ -233,10 +232,7 @@ impl Controller for Toy {
         let read = || {
             let account = self.account.borrow();
             let there = account.get(place).into_iter().flatten();
-            let found = there.map(|(name, found)| {
-                let address = format!("{place}/{name}");
-                (name.clone(), found.clone().output("address", address))
-            });
+            let found = there.map(|(name, found)| (name.clone(), found.clone()));
             Ok(found.collect())
         };
         self.ask(read).await
@@ -409,8 +405,6 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
         prop_assert!(wanted.contains_key(&at.place), "{} is not left", key);
         let found = found.map(|found| serde_json::to_string(&found.state).expect("JSON"));
         prop_assert_eq!(&resource.found, &found, "{}", key);
-        let address = found.map(|_| format!("{}/{}", at.place, at.name));
-        prop_assert_eq!(resource.outputs.get("address"), address.as_ref(), "{}", key);
         let left = matches!(resource.stage, Stage::Settled | Stage::Refused(..));
         prop_assert!(left, "{:?} is left to make", resource);
     }
