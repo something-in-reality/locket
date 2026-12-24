@@ -63,8 +63,7 @@ where
         })
     });
     let answer = call(connection, request).await?;
-    let answer = answer.try_map(|value| schema::decode::<Answer>(&value))?;
-    let answer = answer.try_map(|values| values)?;
+    let answer = answer.try_map(|value| schema::decode::<Answer>(&value)?)?;
     Ok(answer.try_map(|values| schema::decode(&values))?)
 }
 

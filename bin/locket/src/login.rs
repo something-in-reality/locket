@@ -106,8 +106,7 @@ async fn recovery(
     });
     let answered = async {
         let answer = endpoint.call(seed.child(host).id().into(), request).await?;
-        let answer = answer.try_map(|value| schema::decode::<Answer>(&value))?;
-        let answer = answer.try_map(|values| values)?;
+        let answer = answer.try_map(|value| schema::decode::<Answer>(&value)?)?;
         Ok(answer.try_map(|values| schema::decode(&values))?)
     };
     let answer = answered.await;

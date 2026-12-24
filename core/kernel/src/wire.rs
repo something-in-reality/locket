@@ -23,24 +23,13 @@ pub(crate) async fn call(
     head: Head,
     message: Message,
 ) -> Result<Message> {
-    let request = Request {
-        head,
-        values: message.value,
-    };
-    let sent = Message {
-        value: schema::encode(&request),
-        streams: message.streams,
-    };
-    let answer = endpoint.call(peer, sent).await;
+    let request = message.map(|values| schema::encode(&Request { head, values }));
+    let answer = endpoint.call(peer, request).await;
     let answer = answer.map_err(|source| Refused::Unreached {
         host: host.clone(),
         source,
     })?;
-    let values: Answer = schema::decode(&answer.value)?;
-    Ok(Message {
-        value: values?,
-        streams: answer.streams,
-    })
+    answer.try_map(|value| schema::decode::<Answer>(&value)?)
 }
 
 /// The time a kernel is given to answer whether it can be reached.
