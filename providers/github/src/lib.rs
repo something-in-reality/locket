@@ -70,12 +70,11 @@ type Owner = BTreeMap<String, Fields>;
 enum Step {
     /// Creates a private repository.
     Create(String),
-    /// Gives a repository the mark.
-    Mark(String),
+    Change(Repository),
     /// Deletes a repository.
     Delete(String),
-    /// Sets the fields of the organization or of a repository.
-    Set(String, Fields),
+    /// Sets fields of the organization.
+    Set(Fields),
     /// Gives the user with this login the role, and invites them if they are no member.
     Admit(String, Value),
     /// Removes the member with this login, or takes their invitation back.
@@ -88,6 +87,19 @@ struct Account {
     login: String,
     #[serde(default, rename = "type")]
     kind: String,
+}
+
+/// The change of a repository that exists. While it is archived it takes no other, so it is archived last,
+/// and also where the mark or a field was refused: none is left open for that.
+#[derive(Debug, Clone, PartialEq)]
+struct Repository {
+    name: String,
+    unarchive: bool,
+    /// Whether it gets the mark.
+    mark: bool,
+    /// The other fields that change.
+    fields: Fields,
+    archive: bool,
 }
 
 impl Controller for Github {
@@ -166,8 +178,8 @@ impl Controller for Github {
                 None => {
                     let has = Value::Object(has.cloned().unwrap_or_default());
                     let differing = changed(&has, &Value::Object(wanted.clone()));
-                    let set = || Step::Set(name.clone(), differing.clone());
-                    (!differing.is_empty()).then(set).into_iter().collect()
+                    let set = (!differing.is_empty()).then_some(Step::Set(differing));
+                    set.into_iter().collect()
                 }
             };
             (!steps.is_empty()).then(|| Change::to(name, wanted, steps))
@@ -200,18 +212,40 @@ impl Controller for Github {
                 let body = body.as_object();
                 client.write(permit, Method::POST, path, body).await
             }
-            Step::Mark(name) => {
-                let body = json!({ "name": LOCKET, "value": provider::mark()? });
-                let path = ["repos", login, name, "actions", "variables"];
-                let body = body.as_object();
-                client.write(permit, Method::POST, &path, body).await
+            Step::Change(repository) => {
+                let path = ["repos", login, &repository.name];
+                let set = async |fields: &Fields| {
+                    let method = Method::PATCH;
+                    client.write(permit, method, &path, Some(fields)).await
+                };
+                if repository.unarchive {
+                    set(&archived(false)).await?;
+                }
+                let changed = async {
+                    if repository.mark {
+                        let mark = provider::mark()?;
+                        client
+                            .set_mark(permit, login, &repository.name, &mark)
+                            .await?;
+                    }
+                    if !repository.fields.is_empty() {
+                        set(&repository.fields).await?;
+                    }
+                    Ok(())
+                };
+                let changed: Result<()> = changed.await;
+                if repository.archive {
+                    let archived = set(&archived(true)).await;
+                    return changed.and(archived);
+                }
+                changed
             }
             Step::Delete(name) => {
                 let path = ["repos", login, name];
                 client.write(permit, Method::DELETE, &path, None).await
             }
-            Step::Set(name, fields) => {
-                let path = path(login, name);
+            Step::Set(fields) => {
+                let path = ["orgs", login];
                 client
                     .write(permit, Method::PATCH, &path, Some(fields))
                     .await
@@ -317,41 +351,33 @@ fn renamed(found: &Value, login: &str, name: &str) -> Option<Fields> {
     other.then_some(now)
 }
 
-/// Returns the steps that turn `found` into the repository `wanted`, called `name`: it is created private,
-/// unarchived before it gets the mark and its other fields, and archived after them. One that has the mark,
-/// is archived and stays so is not changed.
+/// Returns the steps that turn `found` into the repository `wanted`, called `name`, which is created
+/// private. One that has the mark, is archived and stays so is not changed.
 fn repository(name: &str, found: Option<&Fields>, wanted: &Fields) -> Vec<Step> {
-    let archive = |archived: bool| Fields::from_iter([(ARCHIVED.to_owned(), json!(archived))]);
-    let mut created = archive(false);
+    let mut created = archived(false);
     created.insert("visibility".to_owned(), json!("private"));
     created.insert(MARKED.to_owned(), json!(false));
     let has = found.unwrap_or(&created);
-    let archived = |fields: &Fields| fields.get(ARCHIVED) == Some(&json!(true));
-    let marked = has.get(MARKED) == wanted.get(MARKED);
-    if marked && archived(has) && archived(wanted) {
-        return Vec::new();
-    }
-    let set = |fields| Step::Set(format!("{REPOSITORY}{name}"), fields);
-    let mut differing = changed(&Value::Object(has.clone()), &Value::Object(wanted.clone()));
-    differing.remove(ARCHIVED);
-    let unmarked = differing.remove(MARKED).is_some();
-    let mut steps = Vec::new();
-    if found.is_none() {
-        steps.push(Step::Create(name.to_owned()));
-    }
-    if archived(has) {
-        steps.push(set(archive(false)));
-    }
-    if unmarked {
-        steps.push(Step::Mark(name.to_owned()));
-    }
-    if !differing.is_empty() {
-        steps.push(set(differing));
-    }
-    if archived(wanted) {
-        steps.push(set(archive(true)));
-    }
-    steps
+    let is_archived = |fields: &Fields| fields.get(ARCHIVED) == Some(&json!(true));
+    let mut fields = changed(&Value::Object(has.clone()), &Value::Object(wanted.clone()));
+    fields.remove(ARCHIVED);
+    let change = Repository {
+        name: name.to_owned(),
+        unarchive: is_archived(has),
+        mark: fields.remove(MARKED).is_some(),
+        fields,
+        archive: is_archived(wanted),
+    };
+    let frozen = change.unarchive && change.archive && !change.mark;
+    let same = !change.unarchive && !change.archive && !change.mark && change.fields.is_empty();
+    let create = found.is_none().then(|| Step::Create(name.to_owned()));
+    let change = (!frozen && !same).then_some(Step::Change(change));
+    create.into_iter().chain(change).collect()
+}
+
+/// Returns the field that archives a repository, or makes it writable again.
+fn archived(archived: bool) -> Fields {
+    Fields::from_iter([(ARCHIVED.to_owned(), json!(archived))])
 }
 
 /// Returns the fields `names` of `object`. A text that is not set is empty, as it is written.

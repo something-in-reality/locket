@@ -8,7 +8,7 @@ use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use serde_json::{Map, json};
 use simulation::providers::Provider as _;
-use simulation::providers::github::OWNER;
+use simulation::providers::github::{OWNER, StandIn};
 use tokio::time::Instant;
 
 use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
@@ -257,6 +257,7 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     must(there() == left, guarantee, there())?;
     taken_out(life).await?;
     renamed(life).await?;
+    archived(life).await?;
     must(there() == left, guarantee, there())?;
     life.world.edit(|files| github(files, Some(&[]))).await;
     let ran = command.deploy_losing(LAPTOP, &[]).await;
@@ -387,6 +388,49 @@ async fn renamed(life: &Life) -> Result<(), Broken> {
     named("page").await?;
     provider().owner().rename("page", "site");
     named("site").await
+}
+
+/// A repository that the files have archived is archived again where its mark is refused, and also where it
+/// was left open before that. It gets the mark once the token may write it.
+async fn archived(life: &Life) -> Result<(), Broken> {
+    let guarantee = "a_repository_whose_mark_is_refused_stays_archived";
+    let provider = || life.world.stand_ins().github.lock();
+    let is = |archived: bool, marked: bool| {
+        let mut provider = provider();
+        let owner = provider.owner();
+        let has = owner.repositories["old"]["archived"] == json!(archived);
+        must(
+            has && owner.mark("old").is_some() == marked,
+            guarantee,
+            owner,
+        )
+    };
+    provider().owner().add("old", true);
+    provider().reads_variables_only = true;
+    let add = |files: &mut Files| {
+        github(files, Some(&["old", "site"]));
+        let account = files.accounts.get_mut("github").expect("the account");
+        account[OWNER]["repository old"] = json!({ "archived": true });
+    };
+    life.world.edit(add).await;
+    let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
+    let why = "the variable `LOCKET` of `old`";
+    must(ran.code == 1 && ran.out.contains(why), guarantee, ran)?;
+    is(true, false)?;
+    let open = |provider: &mut StandIn| {
+        let old = provider.owner().repositories.get_mut("old");
+        old.expect("the repository")["archived"] = json!(false);
+    };
+    open(&mut provider());
+    life.pass(LOOKS).await;
+    is(true, false)?;
+    provider().reads_variables_only = false;
+    deploys(life, 0).await?;
+    is(true, true)?;
+    life.world
+        .edit(|files| github(files, Some(&["site"])))
+        .await;
+    deploys(life, 0).await.map(drop)
 }
 
 /// The vm keeps a system only once another host has answered it, and does not try it again.

@@ -3,11 +3,11 @@
 use controller::Permit;
 use http::header::{HeaderName, HeaderValue};
 use http::{Method, StatusCode, header};
-use locket::schema::{Error, Result};
+use locket::schema::{Error, Report, Result, Transient as _};
 use provider::http::{self as api, Answer, Means, Reason, url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{Account, LOCKET};
 
@@ -77,6 +77,26 @@ fn reason(answer: &Answer) -> Option<Reason> {
     Some(Reason { message, means })
 }
 
+/// Returns `error`, for which the mark of the repository `name` was not read or written, with the
+/// repository and the permission that a token without it needs.
+fn unmarked(name: &str, error: &provider::Error) -> Error {
+    let forbidden = StatusCode::FORBIDDEN;
+    let needs = match error {
+        provider::Error::Status { status, .. } if *status == forbidden => {
+            "; the token needs the permission `Variables`, to read and write"
+        }
+        _ => "",
+    };
+    let why = format!(
+        "the variable `{LOCKET}` of `{name}`: {}{needs}",
+        Report::new(error)
+    );
+    match error.is_transient() {
+        true => Error::Retry(why),
+        false => Error::Reject(why),
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Client(api::Client);
 
@@ -112,8 +132,27 @@ impl Client {
     /// Returns the mark of the repository `name` of `login`, whoever's it is.
     pub(crate) async fn mark(&self, login: &str, name: &str) -> Result<Option<String>> {
         let path = ["repos", login, name, "actions", "variables", LOCKET];
-        let variable: Option<Variable> = self.find(&path).await?;
-        Ok(variable.map(|variable| variable.value))
+        let variable = self.0.find(url(API, &path, &[]).as_str()).await;
+        let variable = variable.map_err(|error| unmarked(name, &error))?;
+        Ok(variable.map(|variable: Variable| variable.value))
+    }
+
+    /// Gives the repository `name` of `login` the `mark`.
+    pub(crate) async fn set_mark(
+        &self,
+        permit: &Permit,
+        login: &str,
+        name: &str,
+        mark: &str,
+    ) -> Result<()> {
+        let path = ["repos", login, name, "actions", "variables"];
+        let body = json!({ "name": LOCKET, "value": mark });
+        let url = url(API, &path, &[]);
+        let written = self
+            .0
+            .write(permit, Method::POST, url.as_str(), Some(&body));
+        let written = written.await;
+        written.map(drop).map_err(|error| unmarked(name, &error))
     }
 
     /// Returns the role of each member of the organization `login`, and of each user that it has invited, by
@@ -191,6 +230,20 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
+
+    #[test]
+    fn a_token_that_reads_no_variables_is_told_the_permission_and_the_repository() {
+        let answer = Answer {
+            host: "api.github.com".to_owned(),
+            status: StatusCode::FORBIDDEN,
+            headers: http::HeaderMap::new(),
+            body: r#"{"message":"Resource not accessible by personal access token"}"#.into(),
+        };
+        let error = answer.success(reason).expect_err("it is forbidden");
+        let why = "the variable `LOCKET` of `site`: api.github.com answered 403: Resource not accessible \
+                   by personal access token; the token needs the permission `Variables`, to read and write";
+        assert_eq!(unmarked("site", &error), Error::Reject(why.to_owned()));
+    }
 
     #[test]
     fn a_rate_limit_is_read_by_its_headers_and_a_visibility_set_before_by_its_message() {

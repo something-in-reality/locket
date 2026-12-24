@@ -10,8 +10,7 @@ fn fields(fields: &Value) -> Fields {
     fields.as_object().cloned().expect("an object")
 }
 
-/// Performs `step` on the repository `has`, as GitHub does: one that is archived takes no change but
-/// that it no longer is.
+/// Performs `step` on the repository `has`.
 fn perform(has: &mut Option<Fields>, step: &Step) {
     match step {
         Step::Create(_) => {
@@ -21,22 +20,13 @@ fn perform(has: &mut Option<Fields>, step: &Step) {
                 "marked": false,
             })));
         }
-        Step::Mark(_) => {
+        Step::Change(change) => {
             let has = has.as_mut().expect("it exists");
-            assert_eq!(has[ARCHIVED], json!(false), "it is read-only");
-            assert_eq!(
-                has.insert(MARKED.to_owned(), json!(true)),
-                Some(json!(false))
-            );
-        }
-        Step::Set(_, body) => {
-            let has = has.as_mut().expect("it exists");
-            let archived = has[ARCHIVED] == json!(true);
-            assert!(
-                !archived || *body == fields(&json!({ "archived": false })),
-                "{body:?}"
-            );
-            has.extend(body.clone());
+            assert_eq!(has[ARCHIVED], json!(change.unarchive));
+            assert_eq!(has[MARKED], json!(!change.mark));
+            has.extend(change.fields.clone());
+            has.extend([(MARKED.to_owned(), json!(true))]);
+            has.extend(archived(change.archive));
         }
         step => panic!("{step:?} is no step to a repository that is wanted"),
     }

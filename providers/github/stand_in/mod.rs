@@ -21,6 +21,8 @@ pub struct StandIn {
     pub user: String,
     pub owners: BTreeMap<String, Owner>,
     pub requests: Vec<(Method, String)>,
+    /// Whether the token lacks the permission to write a repository's variables.
+    pub reads_variables_only: bool,
     pub(crate) failures: Failures,
 }
 
@@ -80,6 +82,7 @@ impl Default for StandIn {
             user: "user".to_owned(),
             owners: BTreeMap::from([(OWNER.to_owned(), owner)]),
             requests: Vec::new(),
+            reads_variables_only: false,
             failures: Failures::default(),
         }
     }
@@ -230,6 +233,10 @@ impl Provider for StandIn {
                 };
                 if repository["archived"] == json!(true) {
                     return read_only();
+                }
+                if self.reads_variables_only {
+                    let message = "Resource not accessible by personal access token";
+                    return answer(StatusCode::FORBIDDEN, &json!({ "message": message }));
                 }
                 let body = body(request);
                 let variable = body["name"].as_str().unwrap_or_default();
