@@ -183,7 +183,7 @@ pub(crate) enum Step {
     Grant {
         bucket: String,
         folder: String,
-        principals: String,
+        settings: Settings,
         components: BTreeSet<String>,
     },
 }
@@ -318,7 +318,7 @@ fn grant(
         let grant = Step::Grant {
             bucket: bucket.clone(),
             folder: folder.clone(),
-            principals: principals(&wanted.settings),
+            settings: wanted.settings.clone(),
             components: to.components.clone(),
         };
         let resource = format!("{FOLDER}{folder}");
@@ -351,15 +351,13 @@ pub(crate) async fn find(
         false => Found::theirs(state),
     };
     if let Some(wanted) = wanted {
-        let Settings { number, pool, .. } = &wanted.bucket.settings;
-        numbered(client, *number).await?;
-        let url = format!("{}/{pool}", pools(client));
-        let found: Option<Value> = client.find(&url).await?;
+        let settings = &wanted.bucket.settings;
+        let (pool, found) = (&settings.pool, pooled(client, settings).await?);
         if let Some(found) = found.filter(|found| found["state"] != DELETED) {
             let ours = locket.marks(found["description"].as_str());
             resources.insert(format!("{POOL}{pool}"), whose(ours, State::Pool {}));
             if ours {
-                let providers = format!("{url}/providers");
+                let providers = format!("{}/{pool}/providers", pools(client));
                 let providers: Vec<Value> = client.list::<Vec<_>>(&providers).await?;
                 let access = providers.iter().filter_map(access);
                 let access = access.map(|(host, access)| {
@@ -395,20 +393,26 @@ pub(crate) async fn find(
     Ok(resources)
 }
 
-/// Checks that the project has the number `said`, by which each host and Google name the pool.
-async fn numbered(client: &Client, said: u64) -> Result<()> {
-    let project = client.project().to_owned();
-    let url = format!("https://cloudresourcemanager.googleapis.com/v3/projects/{project}");
+/// Returns the pool of `settings`, if it exists. Google's name for it has the project's number, by which each
+/// host and each policy names the pool too: it fails where `settings` have another.
+async fn pooled(client: &Client, settings: &Settings) -> Result<Option<Value>> {
+    let url = format!("{}/{}", pools(client), settings.pool);
     let found: Option<Value> = client.find(&url).await?;
     let name = found.as_ref().and_then(|found| found["name"].as_str());
-    match name.and_then(|name| name.strip_prefix("projects/")) {
-        None => Err(Error::Project { project }),
-        Some(number) if number != said.to_string() => Err(Error::Number {
-            project,
-            number: number.to_owned(),
-            said,
+    let number = name.and_then(|name| {
+        name.strip_prefix("projects/")?
+            .split('/')
+            .next()?
+            .parse()
+            .ok()
+    });
+    match number {
+        Some(number) if number != settings.number => Err(Error::Number {
+            project: client.project().to_owned(),
+            number,
+            said: settings.number,
         }),
-        Some(_) => Ok(()),
+        _ => Ok(found),
     }
 }
 
@@ -590,11 +594,12 @@ impl Making<'_> {
             Step::Grant {
                 bucket,
                 folder,
-                principals,
+                settings,
                 components,
             } => {
+                pooled(client, settings).await?;
                 let policy = policy(client, bucket, folder).await?;
-                let granting = granting(policy, principals, components);
+                let granting = granting(policy, &principals(settings), components);
                 write(Method::PUT, folder_policy(bucket, folder), granting).await
             }
         }

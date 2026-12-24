@@ -1,9 +1,8 @@
 //! `google-cloud`: makes the machines of the locket's Google Cloud projects, and the locket's bucket.
 //!
 //! A place is a project. The service account whose JSON key the declaration seals to the component needs
-//! Compute Admin, Storage Admin, Workload Identity Pool Admin and Browser there. What the component makes
-//! is the locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a
-//! description.
+//! Compute Admin, Storage Admin and Workload Identity Pool Admin there. What the component makes is the
+//! locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a description.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

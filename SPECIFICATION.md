@@ -85,6 +85,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   make, such as the storage: as soon as it answers, within two minutes of a change, and as the deploy gives up. It goes on
   once that is made.
 - The log and its files go to another storage as soon as that answers, and take events where they are until then.
+- No folder of the bucket is anybody's where the declaration has a wrong number of the project. The controller says the
+  right one.
 - A log that is older than the host's copy of it, or gone, is not opened. The reason names the command that makes the log
   from the copy.
 - A host that restarts for its new system while the database does not answer tells only the end of that switch.

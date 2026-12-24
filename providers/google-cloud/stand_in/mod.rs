@@ -204,6 +204,7 @@ impl Provider for StandIn {
                     .to_owned();
                 self.compute(request, &path)
             }
+            // The provider of the release before reads the project's number there.
             "cloudresourcemanager.googleapis.com"
                 if path == format!("/v3/projects/{}", self.project) =>
             {

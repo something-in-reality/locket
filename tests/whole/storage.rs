@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use simulation::providers::google_cloud::StandIn;
+use simulation::providers::google_cloud::{NUMBER, PROJECT, StandIn};
 use simulation::providers::{Failing, Provider as _};
 
 use crate::command::Ran;
@@ -24,6 +24,14 @@ const SOON: Duration = Duration::from_secs(5 * 60);
 
 /// What a deploy says first of a database that does not answer.
 const SILENT: &str = "the hosts go on without the database";
+
+/// The pool of the locket's hosts.
+const POOL: &str = "locket-example";
+
+/// Returns Google's name for the pool in the project whose number is `number`.
+fn pool(number: u64) -> String {
+    format!("projects/{number}/locations/global/workloadIdentityPools/{POOL}")
+}
 
 /// Everything that a project has of buckets, pools and what is in them.
 fn stored(google: &StandIn) -> Value {
@@ -162,13 +170,9 @@ fn a_locket_keeps_to_the_bucket_that_it_made() {
 #[test]
 fn a_locket_takes_no_pool_of_somebody_elses() {
     live(Files::default(), async |life| {
-        let pool =
-            json!({ "description": "by hand", "state": "ACTIVE", "name": "pools/locket-example" });
+        let pool = json!({ "description": "by hand", "state": "ACTIVE", "name": pool(NUMBER) });
         let google = &life.world.stand_ins().google_cloud;
-        google
-            .lock()
-            .pools
-            .insert("locket-example".to_owned(), pool);
+        google.lock().pools.insert(POOL.to_owned(), pool);
         life.world.deploy_first();
         let guarantee = "a_locket_takes_no_pool_of_somebody_elses";
         let why = ["pool locket-example", "it exists, and is not this locket's"];
@@ -193,6 +197,39 @@ fn a_locket_takes_no_pool_of_somebody_elses() {
         let google = google.lock();
         let kept = google.providers.is_empty() && google.folders.is_empty();
         must(kept && google.pools.len() == 1, guarantee, stored(&google))
+    });
+}
+
+#[test]
+fn a_wrong_number_of_the_project_is_said_and_admits_nobody() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_wrong_number_of_the_project_is_said_and_admits_nobody";
+        let google = &life.world.stand_ins().google_cloud;
+        google.lock().number = NUMBER + 1;
+        life.world.deploy_first();
+        let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
+        let why = format!(
+            "the number of the project `{PROJECT}` is {}, not {NUMBER}: set `accounts.google-cloud",
+            NUMBER + 1
+        );
+        let after = ran
+            .out
+            .split_once(SILENT)
+            .map(|(_, out)| out.contains(&why));
+        must(after == Some(true) && ran.code == 75, guarantee, ran)?;
+        let shown = life.world.command.diff(LAPTOP).await;
+        must(shown.out.contains(&why), guarantee, shown)?;
+        {
+            let mut google = google.lock();
+            let admits = |policy: &Value| policy.to_string().contains("principal:");
+            let nobody = !google.folders.is_empty() && !google.folders.values().any(admits);
+            must(nobody, guarantee, stored(&google))?;
+            // The number that the files have is the right one.
+            google.number = NUMBER;
+            google.pools.get_mut(POOL).expect("it is made")["name"] = json!(pool(NUMBER));
+        }
+        deploys(life, 0).await?;
+        in_the_end(life).await
     });
 }
 

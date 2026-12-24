@@ -50,8 +50,6 @@ pub(crate) enum Error {
     /// Cloud Storage stored only a part of an upload's chunk.
     #[error("{host} stored only part of an upload chunk")]
     Partial { host: String },
-    #[error("project `{project}` does not exist")]
-    Project { project: String },
     #[error("address `{address}` has no IP address yet")]
     Unaddressed { address: String },
     #[error("failed to make the disk of `{host}`")]
@@ -75,10 +73,12 @@ pub(crate) enum Error {
         #[source]
         source: provider::Error,
     },
-    #[error("the number of the project `{project}` is {number}, not {said}")]
+    #[error(
+        "the number of the project `{project}` is {number}, not {said}: set `accounts.google-cloud.{project}.buckets.number`"
+    )]
     Number {
         project: String,
-        number: String,
+        number: u64,
         said: u64,
     },
     #[error("invalid JWK for a host's key")]
@@ -106,7 +106,6 @@ impl Transient for Error {
             | Error::Operation(_)
             | Error::Unfinished(_)
             | Error::Session { .. }
-            | Error::Project { .. }
             | Error::Archive(_)
             | Error::Taken { .. }
             | Error::Number { .. }
