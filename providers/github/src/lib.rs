@@ -225,7 +225,7 @@ impl Controller for Github {
                     if repository.mark {
                         let mark = provider::mark()?;
                         client
-                            .set_mark(permit, login, &repository.name, &mark)
+                            .set_mark(permit, login, &repository.name, &mark, repository.archive)
                             .await?;
                     }
                     if !repository.fields.is_empty() {

@@ -87,6 +87,8 @@ pub struct StandIn {
     pub buckets: BTreeMap<String, Value>,
     /// The names of buckets that another project has.
     pub taken: BTreeSet<String>,
+    /// Whether the service account lacks the right to create a bucket.
+    pub creates_no_bucket: bool,
     /// The policy of each managed folder of a bucket, by the bucket's name and the folder's.
     pub folders: BTreeMap<(String, String), Value>,
     pub objects: BTreeMap<(String, String), Vec<u8>>,
@@ -113,6 +115,7 @@ impl Default for StandIn {
             requests: Vec::new(),
             buckets: BTreeMap::new(),
             taken: BTreeSet::new(),
+            creates_no_bucket: false,
             folders: BTreeMap::new(),
             objects: BTreeMap::new(),
             uploads: BTreeMap::new(),
@@ -606,6 +609,14 @@ impl StandIn {
                     StatusCode::OK,
                     &json!({ "kind": "storage#buckets", "items": items, "nextPageToken": next }),
                 )
+            }
+            (Method::POST, ["storage", "v1", "b"]) if self.creates_no_bucket => {
+                let account = &self.account.client_email;
+                let message = format!(
+                    "{account} does not have storage.buckets.create access to the Google Cloud project."
+                );
+                let error = json!({ "error": { "code": 403, "message": message } });
+                answer(StatusCode::FORBIDDEN, &error)
             }
             (Method::POST, ["storage", "v1", "b"]) => {
                 let mut bucket = body(request);

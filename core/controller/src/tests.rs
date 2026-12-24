@@ -1,6 +1,7 @@
 //! The laws of [`run`](crate::run), of a controller of numbers in a world that fails, loses answers
 //! and stops at any point.
 
+use std::assert_matches;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -545,6 +546,31 @@ fn a_look_says_why_a_place_is_not_read() {
         panic!("{resources:?}");
     };
     assert_eq!(why, "here: away");
+}
+
+#[test]
+fn a_look_says_what_became_of_the_same_change_before() {
+    let refused = Places::from([(
+        "here".to_owned(),
+        Numbers::from([("one".to_owned(), REFUSED)]),
+    )]);
+    let toy = Toy {
+        wanted: [(2, refused.clone()), (3, refused)].into(),
+        ..Toy::default()
+    };
+    let events = Events::new(own::<Toy>(LAPTOP));
+    let declared = stream::iter([Ok::<_, Infallible>(Arc::new(toy.declared(2)))]);
+    let run = follow(&toy, &toy, declared.chain(stream::pending()), &events);
+    assert!(run.now_or_never().is_none(), "a controller never ends");
+    let look = |serial| {
+        let following = Following::new(&toy, &toy, &events);
+        let resources = following.look(&toy.declared(serial)).now_or_never();
+        let mut resources = resources.expect("a look ends");
+        resources.pop().expect("the number").stage
+    };
+    let says = "the account refuses 9";
+    assert_matches!(look(2), Stage::Refused(_, why) if why == says);
+    assert_matches!(look(3), Stage::Failing(_, why) if why == says);
 }
 
 #[test]

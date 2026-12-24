@@ -41,7 +41,8 @@ pub enum Error {
         /// The host's `Retry-After`, if it is a number of seconds.
         after: Option<Duration>,
     },
-    /// Any other status that is no success.
+    /// Any other status that is no success. The same request may succeed later where it lacks a right, which
+    /// somebody can give, or names what is not there yet, and after an error of the host's own.
     #[error("{host} answered {}: {}", .status.as_u16(), .reason.message)]
     Status {
         host: String,
@@ -60,7 +61,14 @@ impl Transient for Error {
     fn is_transient(&self) -> bool {
         match self {
             Error::Unanswered { .. } | Error::Refused { .. } => true,
-            Error::Status { status, .. } => status.is_server_error(),
+            Error::Status { status, .. } => {
+                let later = [
+                    StatusCode::UNAUTHORIZED,
+                    StatusCode::FORBIDDEN,
+                    StatusCode::NOT_FOUND,
+                ];
+                status.is_server_error() || later.contains(status)
+            }
             Error::Settings { .. } | Error::Invalid { .. } | Error::Decode { .. } => false,
         }
     }

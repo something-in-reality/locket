@@ -70,7 +70,8 @@ pub async fn run<M: Controller>(
 /// `body`: the whole of a component's `locket:controller/look`. The answer is the event of each
 /// resource at the stage that [`run`] would first give it. Where that is not all, the controller's own
 /// event is part of it and says why: failing where something is not known yet, and refused where a
-/// place refuses to be read.
+/// place refuses to be read. A change that did not succeed before is failing, with why, or refused where
+/// that was for the same declaration.
 pub async fn look<M: Controller>(controller: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
     let declaration: Declaration = locket::schema::decode(&body)
         .map_err(|error| Error::Reject(format!("the declaration does not decode: {error}")))?;
@@ -80,8 +81,7 @@ pub async fn look<M: Controller>(controller: M, body: Vec<u8>) -> Result<Vec<Vec
             .envelope,
         declaration: Arc::new(declaration),
     };
-    let events = Events::new(own::<M>(setting(HOST)?));
-    let resources = Following::new(&controller, &Locket, &events)
+    let resources = Following::new(&controller, &Locket, events::<M>()?)
         .look(&declared)
         .await;
     Ok(resources.iter().map(locket::schema::encode).collect())
@@ -164,7 +164,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    /// Returns what the first pass for `declared` would do, and makes and records nothing.
+    /// Returns what the first pass for `declared` would do, with what became of the same change before, and
+    /// makes and records nothing.
     pub(crate) async fn look(&self, declared: &Declared) -> Vec<Resource> {
         let mut resources = Vec::new();
         let (mut unknown, mut refused) = (None, None);
@@ -176,7 +177,10 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 for (place, wanted) in &wanted {
                     let named = |why| format!("{place}: {why}");
                     match self.planned(place, wanted, &pass).await {
-                        Ok(planned) => resources.extend(planned.into_iter().map(|it| it.resource)),
+                        Ok(planned) => {
+                            let planned = planned.into_iter();
+                            resources.extend(planned.map(|planned| self.tried(planned.resource)));
+                        }
                         Err(Error::Reject(why)) => drop(refused.get_or_insert(named(why))),
                         Err(Error::Retry(why)) => drop(unknown.get_or_insert(named(why))),
                     }
@@ -190,6 +194,26 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         };
         resources.extend(own);
         resources
+    }
+
+    /// Returns `planned`, with why its change did not succeed if it was tried before.
+    fn tried(&self, planned: Resource) -> Resource {
+        let Stage::Making(change) = &planned.stage else {
+            return planned;
+        };
+        let newest = self.events.newest(&planned.key);
+        let newest = newest.filter(|newest| newest.stage.change() == Some(change));
+        let change = change.clone();
+        let stage = match newest.map(|newest| (newest.serial, newest.stage)) {
+            Some((serial, Stage::Refused(_, why))) if serial == planned.serial => {
+                Stage::Refused(change, why)
+            }
+            Some((_, Stage::Failing(_, why) | Stage::Refused(_, why))) => {
+                Stage::Failing(change, why)
+            }
+            _ => return planned,
+        };
+        Resource { stage, ..planned }
     }
 
     /// Makes what `declared` wants, and looks again every [`LOOK`], once a newer fact has it want

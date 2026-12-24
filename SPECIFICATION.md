@@ -66,6 +66,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - What lies outside the hosts and has a name of its own is the locket's if it has the locket's mark. Nothing else is
   changed, but for a repository that the files name, which gets the mark. What has the mark and is no longer in the files is
   deleted.
+- What a provider refuses for want of a right is asked for again every five minutes, without another deploy.
 - A diff says which hosts restart, for their new system or another machine type, and why, or that one may where its `nixos`
   does not answer. The host that a person deploys from restarts only if they name it in the same way.
 - A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought

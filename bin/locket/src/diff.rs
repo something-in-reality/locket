@@ -143,10 +143,12 @@ impl Plan {
         });
         notes.extend(unsaved(&running, &story, machine.now));
         let unsaid = unsaid(&before, &declaration, &looked);
-        let (unknown, makes): (BTreeMap<_, _>, BTreeMap<_, _>) = looked
-            .into_iter()
-            .partition(|(_, stage)| matches!(stage, Stage::Failing(..)));
+        let (unknown, makes): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            looked.into_iter().partition(|(key, stage)| {
+                key.resource.is_none() && matches!(stage, Stage::Failing(..))
+            });
         notes.extend(unknown.iter().filter_map(planned));
+        notes.extend(makes.iter().filter_map(tried));
         let mut lines = changes(&running, &declaration);
         let again = match lines.is_empty() {
             true => again(&running, &makes, &story),
@@ -425,10 +427,20 @@ fn refuses(stage: &Stage) -> bool {
     matches!(stage, Stage::Refused(..))
 }
 
+/// Returns why the change of the resource `key` did not succeed when it was tried before.
+fn tried((key, stage): (&Key, &Stage)) -> Option<Line> {
+    let Stage::Failing(change, why) = stage else {
+        return None;
+    };
+    let text = format!("{} failed before: {why}", described(key, change));
+    Some(Line::warning(text))
+}
+
 fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
     let subject = subject(key);
     match stage {
         Stage::Settled => None,
+        Stage::Failing(change, _) if key.resource.is_some() => Some(changed(key, change)),
         Stage::Failing(_, why) => Some(Line::note(format!(
             "{subject} cannot say yet all that it would do: {why}"
         ))),

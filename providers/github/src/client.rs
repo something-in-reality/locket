@@ -137,13 +137,15 @@ impl Client {
         Ok(variable.map(|variable: Variable| variable.value))
     }
 
-    /// Gives the repository `name` of `login` the `mark`.
+    /// Gives the repository `name` of `login` the `mark`. Where that is refused, it is refused for good if the
+    /// repository `closes` after it: another try would open the repository again.
     pub(crate) async fn set_mark(
         &self,
         permit: &Permit,
         login: &str,
         name: &str,
         mark: &str,
+        closes: bool,
     ) -> Result<()> {
         let path = ["repos", login, name, "actions", "variables"];
         let body = json!({ "name": LOCKET, "value": mark });
@@ -152,7 +154,13 @@ impl Client {
             .0
             .write(permit, Method::POST, url.as_str(), Some(&body));
         let written = written.await;
-        written.map(drop).map_err(|error| unmarked(name, &error))
+        written.map(drop).map_err(|error| {
+            let refused = matches!(&error, provider::Error::Status { status, .. } if status.is_client_error());
+            match unmarked(name, &error) {
+                Error::Retry(why) if refused && closes => Error::Reject(why),
+                error => error,
+            }
+        })
     }
 
     /// Returns the role of each member of the organization `login`, and of each user that it has invited, by
@@ -242,7 +250,7 @@ mod tests {
         let error = answer.success(reason).expect_err("it is forbidden");
         let why = "the variable `LOCKET` of `site`: api.github.com answered 403: Resource not accessible \
                    by personal access token; the token needs the permission `Variables`, to read and write";
-        assert_eq!(unmarked("site", &error), Error::Reject(why.to_owned()));
+        assert_eq!(unmarked("site", &error), Error::Retry(why.to_owned()));
     }
 
     #[test]

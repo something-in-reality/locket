@@ -268,6 +268,31 @@ fn a_deploy_says_what_keeps_the_log_from_its_storage() {
     });
 }
 
+/// The storage can be read, and a right to make it is missing. Nobody deploys again once that is given.
+#[test]
+fn a_deploy_says_which_right_keeps_the_log_from_its_storage() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_deploy_says_which_right_keeps_the_log_from_its_storage";
+        let google = &life.world.stand_ins().google_cloud;
+        let why = "does not have storage.buckets.create access";
+        google.lock().creates_no_bucket = true;
+        let ended = life.deploy(LAPTOP, SOON).await;
+        must(ended.is_none(), guarantee, &ended)?;
+        let shown = life.world.command.diff(LAPTOP).await;
+        must(shown.out.contains(why), guarantee, shown)?;
+
+        google.lock().creates_no_bucket = false;
+        let ended = life.ended(LAPTOP, LONG).await;
+        let says = |ended: &Ran| {
+            let said = ended.out.split_once(SILENT).map(|(_, said)| said);
+            ended.code == 0 && said.is_some_and(|said| said.contains(why))
+        };
+        let right = ended.as_ref().is_some_and(says);
+        must(right, guarantee, &ended)?;
+        in_the_end(life).await
+    });
+}
+
 /// A person puts the log back by hand while a deploy runs. That deploy ends, though the restart of the hosts
 /// may cut it short, and the next one succeeds. A command that follows the log goes on.
 #[test]

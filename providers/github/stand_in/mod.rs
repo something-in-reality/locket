@@ -21,9 +21,19 @@ pub struct StandIn {
     pub user: String,
     pub owners: BTreeMap<String, Owner>,
     pub requests: Vec<(Method, String)>,
-    /// Whether the token lacks the permission to write a repository's variables.
-    pub reads_variables_only: bool,
+    /// What the token may do with a repository's variables.
+    pub variables: Access,
+    /// How often an archived repository was made writable.
+    pub opened: usize,
     pub(crate) failures: Failures,
+}
+
+/// The access that a permission gives a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    None,
+    Read,
+    Write,
 }
 
 /// An owner of repositories on [`StandIn`].
@@ -82,7 +92,8 @@ impl Default for StandIn {
             user: "user".to_owned(),
             owners: BTreeMap::from([(OWNER.to_owned(), owner)]),
             requests: Vec::new(),
-            reads_variables_only: false,
+            variables: Access::Write,
+            opened: 0,
             failures: Failures::default(),
         }
     }
@@ -220,6 +231,11 @@ impl Provider for StandIn {
                 let repositories = repositories.map(|repository| whole(&login, repository));
                 ok(&page(request, repositories.collect()))
             }
+            (Method::GET, ["repos", _, "actions", "variables", _])
+                if self.variables == Access::None =>
+            {
+                forbidden()
+            }
             (Method::GET, ["repos", name, "actions", "variables", variable]) => {
                 let repository = owner.repositories.get(*name);
                 match repository.and_then(|it| it["variables"].get(*variable)) {
@@ -234,9 +250,8 @@ impl Provider for StandIn {
                 if repository["archived"] == json!(true) {
                     return read_only();
                 }
-                if self.reads_variables_only {
-                    let message = "Resource not accessible by personal access token";
-                    return answer(StatusCode::FORBIDDEN, &json!({ "message": message }));
+                if self.variables != Access::Write {
+                    return forbidden();
                 }
                 let body = body(request);
                 let variable = body["name"].as_str().unwrap_or_default();
@@ -326,6 +341,9 @@ impl Provider for StandIn {
                     }
                     repository["private"] = json!(visibility != "public");
                 }
+                if frozen && fields.get("archived") == Some(&json!(false)) {
+                    self.opened += 1;
+                }
                 if let Some(existing) = repository.as_object_mut() {
                     existing.extend(fields);
                 }
@@ -334,6 +352,11 @@ impl Provider for StandIn {
             _ => missing(),
         }
     }
+}
+
+fn forbidden() -> http::Response<Bytes> {
+    let message = json!({ "message": "Resource not accessible by personal access token" });
+    answer(StatusCode::FORBIDDEN, &message)
 }
 
 fn read_only() -> http::Response<Bytes> {

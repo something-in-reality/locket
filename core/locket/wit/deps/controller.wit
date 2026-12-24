@@ -8,7 +8,8 @@ interface look {
     /// Returns what the controller would do if `declaration`, a declaration's body, were deployed:
     /// each resource that it finds or would make, as the encoding of an event of `locket.resource.v1`
     /// with the declaration's serial. The event is `settled` where nothing changes, `making` with
-    /// the change, or `refused`. The controller's own event is among them where something is not
+    /// the change, or `refused`. A change that did not succeed before is `failing`, with why, or `refused`
+    /// where that was for the same declaration. The controller's own event is among them where something is not
     /// known, `failing`, or where a place refuses to be read, `refused`, and says why. It makes and
     /// publishes nothing.
     look: async func(declaration: list<u8>) -> result<list<list<u8>>, error>;

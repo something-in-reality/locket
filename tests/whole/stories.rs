@@ -8,9 +8,10 @@ use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use serde_json::{Map, json};
 use simulation::providers::Provider as _;
-use simulation::providers::github::{OWNER, StandIn};
+use simulation::providers::github::{Access, OWNER, StandIn};
 use tokio::time::Instant;
 
+use crate::command::Ran;
 use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
 use crate::guarantees::{Broken, once_mended};
 use crate::life::{LONG, Life};
@@ -387,8 +388,9 @@ async fn renamed(life: &Life) -> Result<(), Broken> {
     named("site").await
 }
 
-/// A repository that the files have archived is archived again where its mark is refused, and also where it
-/// was left open before that. It gets the mark once the token may write it.
+/// A repository that the files have archived is not opened by a token that cannot read its mark. One that may
+/// read it and not write it opens the repository once for a deploy, and archives it again, also where it was
+/// left open. It gets the mark once the token may write it.
 async fn archived(life: &Life) -> Result<(), Broken> {
     let guarantee = "a_repository_whose_mark_is_refused_stays_archived";
     let provider = || life.world.stand_ins().github.lock();
@@ -402,17 +404,28 @@ async fn archived(life: &Life) -> Result<(), Broken> {
             owner,
         )
     };
+    let opened = |times: usize| {
+        let opened = provider().opened;
+        must(opened == times, guarantee, ("opened", opened))
+    };
     provider().owner().add("old", true);
-    provider().reads_variables_only = true;
+    provider().variables = Access::None;
     let add = |files: &mut Files| {
         github(files, Some(&["old", "site"]));
         let account = files.accounts.get_mut("github").expect("the account");
         account[OWNER]["repository old"] = json!({ "archived": true });
     };
     life.world.edit(add).await;
-    let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
+    let ended = life.deploy(LAPTOP, SOON).await;
+    must(ended.is_none(), guarantee, &ended)?;
+    is(true, false)?;
+    opened(0)?;
+
+    provider().variables = Access::Read;
+    let ended = life.ended(LAPTOP, LONG).await;
     let why = "the variable `LOCKET` of `old`";
-    must(ran.code == 1 && ran.out.contains(why), guarantee, ran)?;
+    let right = |ended: &Ran| ended.code == 1 && ended.out.contains(why);
+    must(ended.as_ref().is_some_and(right), guarantee, &ended)?;
     is(true, false)?;
     let open = |provider: &mut StandIn| {
         let old = provider.owner().repositories.get_mut("old");
@@ -421,9 +434,12 @@ async fn archived(life: &Life) -> Result<(), Broken> {
     open(&mut provider());
     life.pass(LOOKS).await;
     is(true, false)?;
-    provider().reads_variables_only = false;
+    opened(1)?;
+
+    provider().variables = Access::Write;
     deploys(life, 0).await?;
     is(true, true)?;
+    opened(2)?;
     life.world
         .edit(|files| github(files, Some(&["site"])))
         .await;
@@ -473,7 +489,7 @@ async fn away(life: &Life) -> Result<(), Broken> {
                 .to_owned(),
             _ => format!("{host} does not run it yet"),
         };
-        let says = |ended: &crate::command::Ran| ended.code == 75 && ended.out.contains(&said);
+        let says = |ended: &Ran| ended.code == 75 && ended.out.contains(&said);
         must(ended.as_ref().is_some_and(says), guarantee, &ended)?;
         let expected = if host == VM { before } else { after };
         let found = runs(life, other);
@@ -620,7 +636,7 @@ async fn often(life: &Life) -> Result<(), Broken> {
 }
 
 /// A configuration that does not build or start is refused, and its host runs what it ran. It is not
-/// tried again, but by a host whose disk is new.
+/// tried again, also where `locketd` restarts, but by a host whose disk is new.
 async fn bad(life: &Life) -> Result<(), Broken> {
     for host in [LAPTOP, CLOUD, VM] {
         let guarantee = "a_host_runs_what_it_ran_until_another_system_does";
@@ -633,6 +649,7 @@ async fn bad(life: &Life) -> Result<(), Broken> {
         life.world.break_activation(host, true);
         deploys(life, 1).await?;
         life.world.break_activation(host, false);
+        life.world.restart(host).await;
         let again = comes_to(life, host, after, LONG).await;
         must(!again, guarantee, (host, before, runs(life, host)))?;
         // The builder's store would lack what the other hosts copy from it, until a deploy.
