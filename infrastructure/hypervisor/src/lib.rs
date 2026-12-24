@@ -40,22 +40,14 @@ impl Controller for Hypervisor {
     /// A person's own guest is not the locket's because a declaration names it.
     const ADOPTS: bool = false;
 
-    type Wanted = BTreeMap<Name, Wanted>;
+    type Wanted = BTreeMap<String, Wanted>;
     type State = Guest;
     type Step = Step;
 
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>> {
         let mac: String = setting(HOST)?;
-        let hosts = declared.declaration.hosts.iter();
-        let machines = hosts.filter_map(|(name, host)| Some((name, host.machine.as_ref()?)));
-        let guests =
-            machines.filter(|(_, machine)| machine.provider == Self::NAME && machine.place == mac);
-        let guests = guests.map(|(name, machine)| {
-            let settings = provider::settings(&guest::thing(name.as_str()), &machine.settings)?;
-            let image = machine.image.clone();
-            Ok((name.clone(), Wanted { settings, image }))
-        });
-        let guests = guests.collect::<Result<_>>()?;
+        let mut places = provider::wanted(declared, &Self::NAME)?;
+        let guests = places.remove(&mac).unwrap_or_default();
         Ok([(mac, guests)].into())
     }
 
@@ -69,15 +61,14 @@ impl Controller for Hypervisor {
         let list = list().await?;
         let guests = directory(&list.directory).await?;
         let mut things = list.things();
-        for name in wanted.keys() {
-            let thing = guest::thing(name.as_str());
-            if !things.contains_key(&thing) && has_disk(&guests, name.as_str()).await? {
+        for thing in wanted.keys() {
+            if !things.contains_key(thing) && has_disk(&guests, guest::name(thing)).await? {
                 let guest = Guest {
                     memory: None,
                     disk: None,
                     state: State::Off,
                 };
-                things.insert(thing, Found::unmarked(guest));
+                things.insert(thing.clone(), Found::unmarked(guest));
             }
         }
         Ok(things)

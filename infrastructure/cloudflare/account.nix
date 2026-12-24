@@ -1,7 +1,7 @@
 # A zone of Cloudflare, `accounts.cloudflare.<zone>`, which holds the records of the names that end
 # with its own: its settings and its bot management, by Cloudflare's names. What is not configured is
 # neither read nor changed.
-{ lib, ... }:
+{ config, lib, ... }:
 let
   fields =
     example: description:
@@ -23,4 +23,8 @@ in
       ai_training = "disallow";
     } "The fields of the zone's bot management.";
   };
+
+  config.resources =
+    lib.mapAttrs' (id: lib.nameValuePair "setting ${id}") config.settings
+    // lib.optionalAttrs (config.bot-management != { }) { inherit (config) bot-management; };
 }

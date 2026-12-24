@@ -80,7 +80,15 @@ in
     accounts = lib.mapAttrs (
       provider: module:
       mkOption {
-        type = types.nullOr (folder module);
+        type = types.nullOr (folder {
+          imports = [ module ];
+          options.resources = mkOption {
+            type = types.attrsOf types.anything;
+            internal = true;
+            readOnly = true;
+            description = "What the options mean: each resource that `${provider}` makes in the account, by its name, with its settings.";
+          };
+        });
         default = null;
         example = lib.literalExpression "./accounts/${provider}";
         description = "The folder of the accounts of `${provider}`: `default.nix`, which has the options of each account by its name, and the sealed file `token.secret`, the token that the provider acts with.";

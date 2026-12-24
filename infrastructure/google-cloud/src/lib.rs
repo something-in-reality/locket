@@ -32,6 +32,8 @@ struct GoogleCloud;
 
 #[derive(Debug, Default)]
 struct Wanted {
+    /// The locket's builder, on which this controller runs.
+    builder: String,
     /// By host.
     machines: BTreeMap<String, machine::Wanted>,
     /// By name.
@@ -86,7 +88,7 @@ impl Controller for GoogleCloud {
     }
 
     fn plan(wanted: &Wanted, found: &Things<State>) -> Vec<Change<Step>> {
-        let machines = machine::plan(&wanted.machines, found).into_iter();
+        let machines = machine::plan(&wanted.machines, &wanted.builder, found).into_iter();
         let buckets = bucket::plan(&wanted.buckets, found).into_iter();
         let machines = machines.map(|change| change.map(Step::Machine));
         machines
@@ -118,40 +120,30 @@ impl Controller for GoogleCloud {
 }
 
 fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
-    let projects = declaration
-        .accounts
-        .get(&GoogleCloud::NAME)
-        .into_iter()
-        .flatten();
-    let mut wanted: BTreeMap<String, Wanted> = projects
-        .map(|(project, _)| (project.clone(), Wanted::default()))
-        .collect();
-    for (name, host) in &declaration.hosts {
-        let machine = host.machine.as_ref();
-        if let Some(machine) = machine.filter(|machine| machine.provider == GoogleCloud::NAME) {
-            let what = format!("machine `{name}`");
-            let made = machine::Wanted {
-                platform: host.platform,
-                settings: provider::settings(&what, &machine.settings)?,
-                ports: machine.ports.clone(),
-                image: machine.image.clone(),
-                builder: *name == declaration.builder.host,
-            };
-            let project = wanted.entry(machine.place.clone()).or_default();
-            project.machines.insert(name.to_string(), made);
+    let mut wanted: BTreeMap<String, Wanted> = BTreeMap::new();
+    let mut stored = BTreeMap::new();
+    let projects = declaration.resources.get(&GoogleCloud::NAME);
+    for (project, resources) in projects.into_iter().flatten() {
+        let made = wanted.entry(project.clone()).or_default();
+        made.builder = declaration.builder.host.to_string();
+        for (name, text) in resources {
+            match name.strip_prefix("machine ") {
+                Some(host) => {
+                    let machine = provider::settings(name, text)?;
+                    made.machines.insert(host.to_owned(), machine);
+                }
+                None => {
+                    let buckets: account::Buckets = provider::settings(name, text)?;
+                    stored.insert(project, bucket::Stored::from(&buckets));
+                }
+            }
         }
+    }
+    for host in declaration.hosts.values() {
         let buckets = host.buckets.values();
         for bucket in buckets.filter(|bucket| bucket.provider == GoogleCloud::NAME) {
-            let settings = declaration.accounts.get(&GoogleCloud::NAME);
-            let settings = settings.and_then(|projects| projects.get(&bucket.place));
-            let settings: account::Settings = match settings {
-                Some(settings) => {
-                    provider::settings(&format!("project `{}`", bucket.place), settings)?
-                }
-                None => account::Settings::default(),
-            };
             let made = bucket::Wanted {
-                stored: settings.buckets.as_ref().map(bucket::Stored::from),
+                stored: stored.get(&bucket.place).cloned(),
                 writer: bucket::Writer::new(&bucket.writer, &host.tokens),
             };
             let project = wanted.entry(bucket.place.clone()).or_default();

@@ -1,10 +1,8 @@
-//! A locket's directory, and the accounts that it configures.
+//! A locket's directory.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::collections::BTreeMap;
 
 use identity::Sealed;
-use schema::Name;
 
 use crate::{Error, Locket, SecretFile};
 
@@ -13,21 +11,6 @@ use crate::{Error, Locket, SecretFile};
 pub struct Files {
     pub locket: Locket,
     pub sealed: BTreeMap<SecretFile, Sealed>,
-}
-
-/// A vendor's account, `accounts.<vendor>.<account>`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Account {
-    pub vendor: Name,
-    pub name: String,
-    /// The account's options, as JSON.
-    pub settings: String,
-}
-
-impl fmt::Display for Account {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.vendor, self.name)
-    }
 }
 
 impl Files {
@@ -45,25 +28,4 @@ impl Files {
             .collect::<Result<_, Error>>()?;
         Ok(Files { locket, sealed })
     }
-}
-
-/// Returns each account that the files configure.
-#[must_use]
-pub fn accounts(locket: &Locket) -> BTreeSet<Account> {
-    let accounts = locket.accounts.iter().flat_map(|(vendor, accounts)| {
-        accounts.iter().map(move |(name, options)| Account {
-            vendor: vendor.clone(),
-            name: name.clone(),
-            settings: options.to_string(),
-        })
-    });
-    accounts.collect()
-}
-
-pub(crate) fn filed<'a>(
-    accounts: &'a BTreeSet<Account>,
-    vendor: &Name,
-    name: &str,
-) -> Option<&'a Account> {
-    (accounts.iter()).find(|account| account.vendor == *vendor && account.name == name)
 }

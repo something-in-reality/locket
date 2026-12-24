@@ -1,14 +1,8 @@
-//! A project's settings, `accounts.google-cloud.<project>`.
+//! A project's own resource.
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub(crate) struct Settings {
-    /// Where the buckets of hosts' services are made, or `None` if none may be.
-    pub(crate) buckets: Option<Buckets>,
-}
-
+/// Where the buckets of hosts' services are made, the resource `buckets`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Buckets {

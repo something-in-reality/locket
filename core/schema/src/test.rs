@@ -103,9 +103,7 @@ impl Default for Declaration {
                 platform,
                 system: Some(system),
                 boots: None,
-                machine: None,
                 serve: BTreeMap::new(),
-                records: BTreeMap::new(),
                 buckets: BTreeMap::new(),
                 users: users
                     .iter()
@@ -149,7 +147,7 @@ impl Default for Declaration {
             },
             builder: builder(),
             proxy: Some(CLOUD),
-            accounts: BTreeMap::new(),
+            resources: BTreeMap::new(),
             components,
             losing: BTreeSet::new(),
         }

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::nix::workspace;
+use crate::nix::{guest_of, machine, workspace};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Mistake {
@@ -104,27 +104,21 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         }),
         nix("the machine of `cloud` is in `google-cloud acme`", |it| {
             let machine = &mut it["locket"]["hosts"]["cloud"]["machine"];
-            machine["google-cloud"]["account"] = json!("another");
+            machine["place"] = json!("another");
             it["locket"]["accounts"]["google-cloud"]["another"] = json!({});
         }),
         // Who makes a machine or a bucket.
         nix("no image is published for the platform of `laptop`", |it| {
-            let machine = json!({ "hypervisor": { "host": "laptop" } });
-            it["locket"]["hosts"]["laptop"]["machine"] = machine;
+            it["locket"]["hosts"]["laptop"]["machine"] = guest_of("laptop");
         }),
         nix(
             "`vm` cannot run on `cloud`, which has no `hypervisor`",
             |it| {
-                let machine = json!({ "hypervisor": { "host": "cloud" } });
-                it["locket"]["hosts"]["vm"]["machine"] = machine;
+                it["locket"]["hosts"]["vm"]["machine"] = guest_of("cloud");
             },
         ),
-        nix("`vm` needs an account for `hetzner`", |it| {
-            let machine = json!({ "hetzner": { "account": "acme" } });
-            it["locket"]["hosts"]["vm"]["machine"] = machine;
-        }),
         nix("unknown account `google-cloud another` for `vm`", |it| {
-            let machine = json!({ "google-cloud": { "account": "another" } });
+            let machine = machine("google-cloud", "another", json!({}));
             it["locket"]["hosts"]["vm"]["machine"] = machine;
         }),
         nix("unknown account `google-cloud another` for `cloud`", |it| {
@@ -150,12 +144,18 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             ..nix(
                 "is to make the machine of `vm`, which takes the locket's key",
                 |it| {
-                    let guest = json!({ "host": "laptop", "memory": "4GiB", "disk": "20GiB" });
-                    it["locket"]["hosts"]["vm"]["machine"] = json!({ "hypervisor": guest });
+                    it["locket"]["hosts"]["vm"]["machine"] = guest_of("laptop");
                 },
             )
         },
         // What is served.
+        nix(
+            "no zone of `accounts.cloudflare` has the name `www.example.net`",
+            |it| {
+                let record = json!([{ "type": "TXT", "value": "a text" }]);
+                it["hosts"]["vm"]["records"]["www.example.net"] = record;
+            },
+        ),
         nix("`notes.example.org` is served twice", |it| {
             it["hosts"]["vm"]["serve"]["notes.example.org"]["443"] = forward();
         }),

@@ -1,11 +1,13 @@
 //! What the controllers of vendors share: the vendor's API ([`http`]) and its token ([`token`]), the
-//! settings of an account or a machine ([`settings`]), the mark on what the locket made ([`owner`]), and a
+//! resources that it makes ([`wanted`]), the mark on what the locket made ([`owner`]), and a
 //! new machine's disk ([`disk`]).
 
-use locket::key;
+use std::collections::BTreeMap;
+
 use locket::schema::identity::{Id, Locket};
 use locket::schema::setting::{LOCKET_ID, TOKEN};
-use locket::schema::{self, Result};
+use locket::schema::{self, Name, Result};
+use locket::{Declared, key};
 use serde::de::DeserializeOwned;
 
 pub use crate::error::Error;
@@ -22,6 +24,22 @@ pub fn settings<T: DeserializeOwned>(what: &str, settings: &str) -> Result<T, Er
         what: what.to_owned(),
         source,
     })
+}
+
+/// Returns what `declared` has `provider` make: the resources of each of its places, by name.
+pub fn wanted<T: DeserializeOwned>(
+    declared: &Declared,
+    provider: &Name,
+) -> Result<BTreeMap<String, BTreeMap<String, T>>> {
+    let places = declared.declaration.resources.get(provider);
+    let places = places.into_iter().flatten().map(|(place, resources)| {
+        let resources = resources.iter().map(|(name, text)| {
+            let what = format!("`{name}` of `{provider} {place}`");
+            Ok((name.clone(), settings(&what, text)?))
+        });
+        Ok((place.clone(), resources.collect::<Result<_>>()?))
+    });
+    places.collect()
 }
 
 /// Returns the text that marks a thing as made by `locket`: `locket <id>`, with its id in z-base-32.

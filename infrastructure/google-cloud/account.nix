@@ -1,6 +1,6 @@
 # A project of Google Cloud, `accounts.google-cloud.<project>`: where the buckets of hosts'
 # services are created.
-{ lib, ... }:
+{ config, lib, ... }:
 let
   inherit (lib) mkOption types;
 in
@@ -27,4 +27,6 @@ in
     default = null;
     description = "Where the project creates the buckets of hosts' services; null to create none.";
   };
+
+  config.resources = lib.optionalAttrs (config.buckets != null) { inherit (config) buckets; };
 }

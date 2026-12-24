@@ -4,13 +4,11 @@ use std::collections::BTreeMap;
 
 use identity::{Credential, Names, RelayUrl, Root, Seed};
 use schema::declaration::Platform;
-use schema::{Hostname, Name, ParseError};
+use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::UserName;
-
-type Options = serde_json::Map<String, serde_json::Value>;
 
 /// A locket as its file configures it. Nix's options have checked its shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,7 +25,8 @@ pub struct Locket {
     pub proxy: Option<Name>,
     pub hosts: BTreeMap<Name, Host>,
     pub apps: BTreeMap<Name, App>,
-    pub accounts: BTreeMap<Name, BTreeMap<String, serde_json::Value>>,
+    /// The accounts of each provider: the resources that each one's options mean, by name, with their settings.
+    pub accounts: BTreeMap<Name, BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
 }
 
 /// A host, `hosts.<host>`.
@@ -42,71 +41,15 @@ pub struct Host {
     pub users: Vec<UserName>,
 }
 
-/// What makes a host's machine, written `{ <vendor> = { … }; }`.
+/// What makes a host's machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "BTreeMap<Name, Options>", into = "BTreeMap<Name, Options>")]
+#[serde(deny_unknown_fields)]
 pub struct Machine {
-    pub vendor: Name,
-    pub at: At,
-    pub settings: Options,
-}
-
-/// Where a vendor makes a machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum At {
-    Account(String),
-    Host(Name),
-}
-
-impl At {
-    pub(crate) fn place(&self) -> &str {
-        match self {
-            At::Account(account) => account,
-            At::Host(host) => host.as_str(),
-        }
-    }
-}
-
-impl TryFrom<BTreeMap<Name, Options>> for Machine {
-    type Error = ParseError;
-
-    fn try_from(vendors: BTreeMap<Name, Options>) -> Result<Machine, ParseError> {
-        let refused = || {
-            let options = serde_json::to_string(&vendors).unwrap_or_default();
-            ParseError::new("machine: one vendor, with its `account` or `host`", options)
-        };
-        let mut entries = vendors.iter();
-        let (Some((vendor, options)), None) = (entries.next(), entries.next()) else {
-            return Err(refused());
-        };
-        let mut settings = options.clone();
-        let named = ["account", "host"].map(|option| match settings.remove(option) {
-            Some(serde_json::Value::String(name)) => Some(name),
-            _ => None,
-        });
-        let at = match named {
-            [Some(account), None] => At::Account(account),
-            [None, Some(host)] => At::Host(host.parse().map_err(|_| refused())?),
-            _ => return Err(refused()),
-        };
-        Ok(Machine {
-            vendor: vendor.clone(),
-            at,
-            settings,
-        })
-    }
-}
-
-impl From<Machine> for BTreeMap<Name, Options> {
-    fn from(machine: Machine) -> BTreeMap<Name, Options> {
-        let mut options = machine.settings;
-        let (option, name) = match machine.at {
-            At::Account(account) => ("account", account),
-            At::Host(host) => ("host", host.to_string()),
-        };
-        options.insert(option.to_owned(), name.into());
-        BTreeMap::from([(machine.vendor, options)])
-    }
+    pub provider: Name,
+    /// An account of the provider's, or the host whose machines it makes.
+    pub place: String,
+    /// The provider's own options.
+    pub settings: serde_json::Value,
 }
 
 /// An app, `apps.<app>`: the flake input of its name.

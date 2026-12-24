@@ -17,13 +17,8 @@ controller::export!(Paper);
 
 struct Paper;
 
-/// What `accounts.paper.<desk>` configures.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Desk {
-    /// The text of each sheet, by its name.
-    sheets: BTreeMap<String, String>,
-}
+/// The text of each sheet of a desk, by its name as a resource, `sheet <name>`.
+type Desk = BTreeMap<String, String>;
 
 #[derive(Debug, Deserialize)]
 struct Sheet {
@@ -33,8 +28,8 @@ struct Sheet {
 
 #[derive(Debug, Clone)]
 enum Step {
-    Write { name: String, text: String },
-    Burn { name: String },
+    Write(String, String),
+    Burn(String),
 }
 
 impl Controller for Paper {
@@ -45,12 +40,7 @@ impl Controller for Paper {
     type Step = Step;
 
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Desk>> {
-        let desks = declared.declaration.accounts.get(&Paper::NAME);
-        let desks = desks.into_iter().flatten().map(|(desk, settings)| {
-            let settings = provider::settings(&format!("desk `{desk}`"), settings)?;
-            Ok((desk.clone(), settings))
-        });
-        desks.collect()
+        provider::wanted(declared, &Paper::NAME)
     }
 
     async fn find(&self, desk: &str, _: &Desk, _: &BTreeSet<String>) -> Result<Things<String>> {
@@ -69,16 +59,15 @@ impl Controller for Paper {
     }
 
     fn plan(desk: &Desk, found: &Things<String>) -> Vec<Change<Step>> {
-        let written = desk.sheets.iter().filter_map(|(name, text)| {
-            let thing = format!("sheet {name}");
-            let same = found.get(&thing).is_some_and(|found| found.state == *text);
-            let (name, text) = (name.clone(), text.clone());
-            (!same).then(|| Change::to(thing, &text.clone(), vec![Step::Write { name, text }]))
+        let written = desk.iter().filter_map(|(thing, text)| {
+            let same = found.get(thing).is_some_and(|found| found.state == *text);
+            let write = Step::Write(thing.clone(), text.clone());
+            (!same).then(|| Change::to(thing, text, vec![write]))
         });
-        let burnt = found.keys().filter_map(|thing| {
-            let name = thing.strip_prefix("sheet ")?.to_owned();
-            let burn = (!desk.sheets.contains_key(&name)).then_some(Step::Burn { name })?;
-            Some(Change::delete(thing, vec![burn]).losing("what is written on it"))
+        let burnt = found.keys().filter(|thing| !desk.contains_key(*thing));
+        let burnt = burnt.map(|thing| {
+            let change = Change::delete(thing, vec![Step::Burn(thing.clone())]);
+            change.losing("what is written on it")
         });
         written.chain(burnt).collect()
     }
@@ -88,17 +77,17 @@ impl Controller for Paper {
     }
 
     async fn make(&self, desk: &str, step: &Step, permit: &Permit) -> Result<()> {
-        let at = |name: &str| url(API, &[desk, name], &[]);
+        let at = |thing: &str| url(API, &[desk, thing.trim_start_matches("sheet ")], &[]);
         let client = client().await?;
         match step {
-            Step::Write { name, text } => {
+            Step::Write(name, text) => {
                 let sheet = json!({ "text": text, "owner": provider::mark()? });
                 let url = at(name);
                 client
                     .write(permit, Method::PUT, url.as_str(), Some(&sheet))
                     .await?;
             }
-            Step::Burn { name } => {
+            Step::Burn(name) => {
                 let url = at(name);
                 client
                     .write(permit, Method::DELETE, url.as_str(), None)

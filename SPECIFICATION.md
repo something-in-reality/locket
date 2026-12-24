@@ -38,7 +38,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 - A sealed file is opened on each host that has its module, or its user, at the path that nix gives it.
 - One that nix knows and that is not among the files is refused. One that no locket of the directory reads is a warning.
-- Each vendor that an account or a machine names has the folder of its accounts, with its token.
+- The folder of a provider's accounts has its token.
 - A sealed file, a bucket's password, a certificate's key and a machine's credential open for the component that uses them,
   on the hosts that need them, and for nobody else.
 

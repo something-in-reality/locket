@@ -1,6 +1,5 @@
 //! The plan of a zone.
 
-use locket::schema::declaration::Declaration;
 use proptest::collection::{btree_map, btree_set};
 use proptest::prelude::*;
 
@@ -8,6 +7,7 @@ use super::*;
 
 const MARK: &str = "locket mark";
 const NAME: &str = "www.example.org";
+const BOTS: &str = "bot-management";
 
 /// Returns a zone where the records of [`NAME`] of type `kind` have `values`.
 fn zone(kind: Kind, values: impl IntoIterator<Item = String>) -> Zone {
@@ -15,12 +15,9 @@ fn zone(kind: Kind, values: impl IntoIterator<Item = String>) -> Zone {
         name: NAME.to_owned(),
         kind,
         values: values.into_iter().collect(),
-    };
-    Zone {
         mark: MARK.to_owned(),
-        records: [(thing(NAME, kind.as_str()), set)].into(),
-        ..Zone::default()
-    }
+    };
+    [(thing(NAME, kind.as_str()), Wanted::Records(set))].into()
 }
 
 /// Returns `records`, each value by its id, as they are found.
@@ -82,10 +79,7 @@ proptest! {
         let fields = |fields: &BTreeMap<String, u8>| -> Map<String, Value> {
             fields.iter().map(|(field, value)| (field.clone(), json!(value))).collect()
         };
-        let zone = Zone {
-            settings: Settings { bot_management: fields(&wanted), ..Settings::default() },
-            ..Zone::default()
-        };
+        let zone = [(BOTS.to_owned(), Wanted::Fields(fields(&wanted)))].into();
         let things: Things<State> =
             [(BOTS.to_owned(), Found::ours(State::Fields(fields(&found))))].into();
         let plan = Cloudflare::plan(&zone, &things);
@@ -124,24 +118,26 @@ fn a_text_that_someone_else_wrote_is_neither_deleted_nor_written_again() {
 }
 
 #[test]
-fn a_record_is_made_in_the_zone_with_the_longest_name_that_its_own_ends_with() {
-    let mut declaration = Declaration::default();
-    let accounts = ["example.org", "mail.example.org"];
-    let accounts = accounts.map(|name| (name.to_owned(), "{}".to_owned()));
-    declaration.accounts = [(Cloudflare::NAME, accounts.into())].into();
-    let zones = |name: &str| -> Result<Vec<String>> {
-        let addresses = ["192.0.2.1".parse().expect("an address")].into();
-        let zones = zones(&declaration, &[name.to_owned()].into(), &addresses, MARK)?;
-        let made = |(_, zone): &(String, Zone)| zone.records.contains_key(&thing(name, "A"));
-        Ok(zones
-            .into_iter()
-            .filter(made)
-            .map(|(zone, _)| zone)
-            .collect())
+fn a_name_that_points_at_a_host_has_a_record_of_each_type_of_its_addresses() {
+    let host = Name::from_static("cloud");
+    let addresses =
+        ["192.0.2.1", "2001:db8::7"].map(|address| address.parse().expect("an address"));
+    let resources = [
+        (format!("address {NAME}"), r#""cloud""#.to_owned()),
+        (format!("record {NAME} TXT"), r#"["a", "b"]"#.to_owned()),
+        ("setting ssl".to_owned(), r#""strict""#.to_owned()),
+    ];
+    let zone = wanted(&resources.into(), &[(host, addresses.into())].into(), MARK);
+    let shown = |(name, wanted): (String, Wanted)| match wanted {
+        Wanted::Records(set) => (name, json!(set.values)),
+        Wanted::Fields(fields) => (name, Value::Object(fields)),
     };
-    let zone = |name: &str| Ok(vec![name.to_owned()]);
-    assert_eq!(zones("example.org"), zone("example.org"));
-    assert_eq!(zones("in.mail.example.org"), zone("mail.example.org"));
-    assert_eq!(zones("voicemail.example.org"), zone("example.org"));
-    assert!(matches!(zones("example.net"), Err(Error::Reject(_))));
+    let zone: Vec<_> = zone.expect("a zone").into_iter().map(shown).collect();
+    let expected = [
+        (thing(NAME, "A"), json!(["192.0.2.1"])),
+        (thing(NAME, "AAAA"), json!(["2001:db8::7"])),
+        (thing(NAME, "TXT"), json!(["a", "b"])),
+        ("setting ssl".to_owned(), json!({ "value": "strict" })),
+    ];
+    assert_eq!(zone, expected);
 }

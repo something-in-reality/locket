@@ -16,9 +16,9 @@ const GUARANTEE: &str = "a_provider_is_its_folder";
 /// The time in which a controller looks for what drifted.
 const LOOKS: Duration = Duration::from_secs(16 * 60);
 
-/// Gives the files `sheets` on `desk`.
+/// Gives the files the resources `sheets` on `desk`.
 async fn lay(life: &Life, desk: &str, sheets: Value) {
-    let account = json!({ desk: { "sheets": sheets } });
+    let account = json!({ desk: sheets });
     let edit = |files: &mut Files| drop(files.accounts.insert("paper".to_owned(), account));
     life.world.edit(edit).await;
 }
@@ -49,7 +49,7 @@ fn a_provider_is_its_folder() {
             json!({ "text": "by hand", "owner": "somebody" }),
         );
 
-        lay(life, "desk", json!({ "one": "a", "two": "b" })).await;
+        lay(life, "desk", json!({ "sheet one": "a", "sheet two": "b" })).await;
         let diff = command.diff(LAPTOP).await;
         let shown = diff.out.contains("paper desk") && diff.out.contains("comes with a deploy");
         must(diff.code == 0 && shown, GUARANTEE, diff)?;
@@ -78,7 +78,7 @@ fn a_provider_is_its_folder() {
         let shown = diff.out.contains("there is no desk `table`");
         must(diff.code == 1 && shown, GUARANTEE, diff)?;
 
-        lay(life, "desk", json!({ "one": "a" })).await;
+        lay(life, "desk", json!({ "sheet one": "a" })).await;
         let ran = command.deploy_losing(LAPTOP, &[]).await;
         let shown = ran.err.contains("--losing") && ran.err.contains("sheet two");
         must(ran.code == 1 && shown, GUARANTEE, ran)?;

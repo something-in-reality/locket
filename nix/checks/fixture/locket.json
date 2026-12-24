@@ -152,10 +152,7 @@
   "locket": {
     "accounts": {
       "cloudflare": {
-        "example.org": {
-          "bot-management": {},
-          "settings": {}
-        }
+        "example.org": {}
       },
       "google-cloud": {
         "acme": {}

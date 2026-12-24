@@ -3,18 +3,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Format as _, Root, Seed};
-use schema::declaration::{self, Declaration, NAMESPACE, Ports, Secret};
+use schema::declaration::{self, Declaration, NAMESPACE, Secret};
 use schema::dns::{Kind, Record};
 use schema::interface::builder::STORE;
 use schema::proxy::{self, PROXY, Table};
 use schema::{Hostname, Name, native, setting};
 
-use crate::files::filed;
 use crate::keys::{HostKeys, Keys};
 use crate::locket::BUILDER;
 use crate::{
-    Account, At, Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Need, Place,
-    Printed, Runs, SecretFile, accounts,
+    Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Place, Printed, Runs,
+    SecretFile,
 };
 
 /// The declaration of the files, and what a person should know of them.
@@ -101,12 +100,7 @@ impl Manifest<'_> {
         let placements = placements(locket, release);
         let components = self.components(&placements, database)?;
         answered(&components)?;
-        let providers = Providers {
-            locket,
-            placements: &placements,
-            accounts: accounts(locket),
-        };
-        let hosts = hosts(&providers, &keys, printed)?;
+        let hosts = hosts(&keys, printed)?;
         let signer = declaration::exporter(&components, builder, &STORE);
         let signer = signer.map_err(|source| Error::Unserved {
             host: builder.clone(),
@@ -126,22 +120,21 @@ impl Manifest<'_> {
                 key: keys.builder(builder, signer)?,
             },
             proxy: locket.proxy.clone(),
-            accounts: BTreeMap::new(),
+            resources: BTreeMap::new(),
             components,
             losing: BTreeSet::new(),
         };
         let table = Table::of(&declaration)?;
         certify(&mut declaration, &table);
-        credentials(&mut declaration, &keys)?;
-        for Account {
-            vendor,
-            name,
-            settings,
-        } in accounts(locket)
-        {
-            let vendor = declaration.accounts.entry(vendor).or_default();
-            vendor.insert(name, settings);
+        for (provider, places) in self.resources(&placements, &table.names())? {
+            let places = places.into_iter().map(|(place, resources)| {
+                let settings = resources.into_iter();
+                let settings = settings.map(|(name, settings)| (name, settings.to_string()));
+                (place, settings.collect())
+            });
+            declaration.resources.insert(provider, places.collect());
         }
+        credentials(&mut declaration, &keys)?;
         let filed = |file: &SecretFile| Secret::File {
             path: file.to_string(),
             sealed: files.sealed[file].encode(),
@@ -281,46 +274,9 @@ pub(crate) fn served<'a>(
     apps.chain(modules(evaluations)).collect()
 }
 
-struct Providers<'a> {
-    locket: &'a Locket,
-    placements: &'a BTreeMap<Name, Vec<Name>>,
-    accounts: BTreeSet<Account>,
-}
-
-impl Providers<'_> {
-    fn account(
-        &self,
-        host: &Name,
-        need: Need,
-        vendor: &Name,
-        account: &str,
-    ) -> Result<Account, Error> {
-        let placed = (self.placements.get(vendor)).is_some_and(|hosts| !hosts.is_empty());
-        if !placed {
-            return Err(Error::Unprovided {
-                host: host.clone(),
-                vendor: vendor.clone(),
-                need,
-            });
-        }
-        let filed = filed(&self.accounts, vendor, account).cloned();
-        filed.ok_or_else(|| Error::Unaccounted {
-            host: host.clone(),
-            vendor: vendor.clone(),
-            account: account.to_owned(),
-        })
-    }
-}
-
-fn hosts(
-    providers: &Providers<'_>,
-    keys: &Keys<'_>,
-    printed: &Printed,
-) -> Result<BTreeMap<Name, declaration::Host>, Error> {
-    let hosts = providers.locket.hosts.iter().map(|(name, host)| {
+fn hosts(keys: &Keys<'_>, printed: &Printed) -> Result<BTreeMap<Name, declaration::Host>, Error> {
+    let hosts = keys.locket.hosts.iter().map(|(name, host)| {
         let evaluation = printed.hosts.get(name);
-        let machine = host.machine.as_ref();
-        let machine = machine.map(|configured| machine_of(providers, printed, name, configured));
         if host.users.iter().any(|user| user.as_str() == "root") {
             return Err(Error::Root(name.clone()));
         }
@@ -332,15 +288,11 @@ fn hosts(
             platform: host.platform,
             system: evaluation.map(Evaluation::built),
             boots: evaluation.and_then(|evaluation| evaluation.boots.clone()),
-            machine: machine.transpose()?,
             serve: evaluation
                 .map(|evaluation| evaluation.serve.clone())
                 .unwrap_or_default(),
-            records: evaluation
-                .map(|evaluation| evaluation.records.clone())
-                .unwrap_or_default(),
             buckets: match evaluation {
-                Some(evaluation) => buckets(providers, name, evaluation)?,
+                Some(evaluation) => buckets(keys.locket, name, evaluation)?,
                 None => BTreeMap::new(),
             },
             users: host.users.iter().cloned().collect(),
@@ -350,61 +302,22 @@ fn hosts(
     hosts.collect()
 }
 
-fn machine_of(
-    providers: &Providers<'_>,
-    printed: &Printed,
-    host: &Name,
-    configured: &Machine,
-) -> Result<declaration::Machine, Error> {
-    let locket = providers.locket;
-    let image = printed.images.get(&locket.hosts[host].platform);
-    let image = image.ok_or_else(|| Error::Imageless(host.clone()))?;
-    let provider = &configured.vendor;
-    let place = match &configured.at {
-        At::Host(on) => {
-            let on_it = |hosts: &Vec<Name>| hosts.contains(on);
-            if !providers.placements.get(provider).is_some_and(on_it) {
-                return Err(Error::Unhosted {
-                    host: host.clone(),
-                    on: on.clone(),
-                    provider: provider.clone(),
-                });
-            }
-            on.to_string()
-        }
-        At::Account(account) => {
-            providers
-                .account(host, Need::Machine, provider, account)?
-                .name
-        }
-    };
-    let ports = match printed.hosts.get(host) {
-        Some(evaluation) if locket.proxy.as_ref() == Some(host) => evaluation.firewall.clone(),
-        _ => Ports::default(),
-    };
-    Ok(declaration::Machine {
-        provider: provider.clone(),
-        place,
-        settings: serde_json::Value::Object(configured.settings.clone()).to_string(),
-        ports,
-        image: image.into(),
-    })
-}
-
 /// Gives the credential of each machine to the component that makes the machine.
 fn credentials(declaration: &mut Declaration, keys: &Keys<'_>) -> Result<(), Error> {
     for (name, host) in &keys.locket.hosts {
-        let Some(Machine { vendor, at, .. }) = &host.machine else {
+        let Some(Machine {
+            provider, place, ..
+        }) = &host.machine
+        else {
             continue;
         };
-        let component = declaration.components.get_mut(vendor);
-        let component = component.expect("a machine's vendor is a component that is placed");
-        let on = match at {
-            At::Host(on) => vec![on.clone()],
-            At::Account(_) => component.hosts.clone(),
-        };
+        let component = declaration.components.get_mut(provider);
+        let component = component.expect("the provider of a machine is a component that is placed");
+        // Of a provider whose places are hosts, only the one that makes the machine reads it.
+        let on = component.hosts.iter().find(|host| host.as_str() == place);
+        let on = on.map_or_else(|| component.hosts.clone(), |on| vec![on.clone()]);
         for on in on {
-            let credential = keys.credential(name, vendor, &on)?;
+            let credential = keys.credential(name, provider, &on)?;
             give(component, declaration::credential(name), on, credential);
         }
     }
@@ -412,16 +325,22 @@ fn credentials(declaration: &mut Declaration, keys: &Keys<'_>) -> Result<(), Err
 }
 
 fn buckets(
-    providers: &Providers<'_>,
+    locket: &Locket,
     host: &Name,
     evaluation: &Evaluation,
 ) -> Result<BTreeMap<String, declaration::Bucket>, Error> {
-    let locket = providers.locket;
     let relay = locket.relay_url().as_ref().map(identity::issuer);
     let component = Class::from(locket.hosts[host].platform).switcher();
     let buckets = evaluation.buckets.iter().map(|(name, options)| {
-        let need = Need::Bucket(name.clone());
-        let place = (providers.account(host, need, &options.vendor, &options.account)?).name;
+        let (provider, place) = (&options.vendor, &options.account);
+        let accounts = locket.accounts.get(provider);
+        if !accounts.is_some_and(|accounts| accounts.contains_key(place)) {
+            return Err(Error::Unaccounted {
+                host: host.clone(),
+                provider: provider.clone(),
+                account: place.clone(),
+            });
+        }
         let placement = schema::Placement {
             component: component.clone(),
             host: host.clone(),
@@ -431,9 +350,9 @@ fn buckets(
             subject: schema::Caller::Component(placement).to_string(),
         };
         let bucket = declaration::Bucket {
-            provider: options.vendor.clone(),
+            provider: provider.clone(),
             name: format!("{place}-{}-{host}-{name}", locket.name),
-            place,
+            place: place.clone(),
             writer,
         };
         Ok((name.clone(), bucket))

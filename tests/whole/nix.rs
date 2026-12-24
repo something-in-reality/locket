@@ -165,21 +165,30 @@ fn firewall(files: &Files, host: &str) -> Value {
     json!({ "tcp": tcp, "udp": [] })
 }
 
+/// Returns the machine that `provider` makes in `place` as `settings` say.
+pub(crate) fn machine(provider: &str, place: &str, settings: Value) -> Value {
+    json!({ "provider": provider, "place": place, "settings": settings })
+}
+
+/// Returns a guest of the Mac `host`.
+pub(crate) fn guest_of(host: &str) -> Value {
+    let settings = json!({ "memory": "4GiB", "disk": "20GiB" });
+    machine("hypervisor", host, settings)
+}
+
 /// Returns `locket.nix` of `files`, as nix prints it.
 fn locket(files: &Files) -> Value {
     let hosts = files.hosts.iter().map(|(name, host)| {
         let machine = match name.as_str() {
-            _ if in_the_cloud(files, name) => json!({ "google-cloud": {
-                "account": "acme",
-                "zone": "us-central1-a",
-                "machine-type": match files.large && name == CLOUD {
+            _ if in_the_cloud(files, name) => {
+                let machine_type = match files.large && name == CLOUD {
                     true => LARGE,
                     false => "c4a-standard-1",
-                },
-            } }),
-            SPARE => json!({ "hypervisor": {
-                "host": LAPTOP, "memory": "4GiB", "disk": "20GiB",
-            } }),
+                };
+                let settings = json!({ "zone": "us-central1-a", "machine-type": machine_type });
+                machine("google-cloud", "acme", settings)
+            }
+            SPARE => guest_of(LAPTOP),
             _ => Value::Null,
         };
         let host = json!({
@@ -193,11 +202,14 @@ fn locket(files: &Files) -> Value {
         let app = json!({ "hosts": [app.host], "hostnames": [App::hostname(name)] });
         (name.clone(), app)
     });
-    let buckets = json!({ "location": "us-central1", "storage-class": null });
-    let buckets = files.backups.then_some(buckets);
+    let buckets = json!({ "location": "us-central1" });
+    let project = match files.backups {
+        true => json!({ "buckets": buckets }),
+        false => json!({}),
+    };
     let mut accounts = json!({
         "cloudflare": { ZONE: {} },
-        "google-cloud": { "acme": { "buckets": buckets } },
+        "google-cloud": { "acme": project },
     });
     for (provider, own) in &files.accounts {
         accounts[provider] = own.clone();
@@ -215,8 +227,8 @@ fn locket(files: &Files) -> Value {
     })
 }
 
-/// The providers of which every locket has an account.
-pub(crate) const ACCOUNTS: [&str; 2] = ["cloudflare", "google-cloud"];
+/// The providers that have what [`Files`] says in other words than those of their accounts.
+pub(crate) const OWN: [&str; 3] = ["cloudflare", "google-cloud", "hypervisor"];
 
 /// Returns what `nix eval` prints of `files`.
 fn printed(files: &Files) -> Value {

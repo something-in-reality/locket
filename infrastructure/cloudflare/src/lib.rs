@@ -1,5 +1,4 @@
-//! `cloudflare`: makes the locket's DNS records, and what a zone's file configures, in the zones of
-//! Cloudflare.
+//! `cloudflare`: makes DNS records, and a zone's settings, in the zones of Cloudflare.
 //!
 //! A place is a zone. Its things are its records, as sets of one name and type, its settings, and its bot
 //! management.
@@ -9,27 +8,25 @@ mod dns;
 mod proxy;
 
 use std::cell::RefCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use controller::{Change, Controller, Found, Permit, Things, Whose, changed};
 use http::Method;
 use locket::schema::database::Position;
-use locket::schema::declaration::Declaration;
-use locket::schema::dns::{Kind, Record};
-use locket::schema::proxy::Table;
+use locket::schema::dns::Kind;
 use locket::schema::setting::LOCKET_ID;
 use locket::schema::{Error, Name, Result};
 use locket::{Declared, setting};
 use provider::http::Write;
-use serde::{Deserialize, Serialize};
+use provider::settings;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 use crate::dns::{Set, Stored, thing};
 use crate::proxy::Proxy;
-
-const BOTS: &str = "bot-management";
 
 controller::export!(Cloudflare::default());
 
@@ -40,22 +37,14 @@ struct Cloudflare {
     zones: RefCell<BTreeMap<String, String>>,
 }
 
-/// What a zone's file configures. A setting or a field that it leaves out keeps Cloudflare's value.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case", default)]
-struct Settings {
-    settings: BTreeMap<String, Value>,
-    bot_management: Map<String, Value>,
-}
+/// The resources of a zone, by name.
+type Zone = BTreeMap<String, Wanted>;
 
-/// What is wanted of a zone.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct Zone {
-    /// The comment of each record, which marks it as the locket's.
-    mark: String,
-    /// Each set by its name as a thing.
-    records: BTreeMap<String, Set>,
-    settings: Settings,
+#[derive(Debug, Clone, PartialEq)]
+enum Wanted {
+    Records(Set),
+    /// The fields of a setting or of the bot management. One that is left out keeps Cloudflare's value.
+    Fields(Map<String, Value>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -78,16 +67,23 @@ impl Controller for Cloudflare {
     type Step = Write;
 
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Zone>> {
-        let declaration = &declared.declaration;
-        if !declaration.accounts.contains_key(&Cloudflare::NAME) {
-            return Ok(BTreeMap::new());
+        let zones = declared.declaration.resources.get(&Cloudflare::NAME);
+        let zones: Vec<_> = zones.into_iter().flatten().collect();
+        let mut addresses = BTreeMap::new();
+        for (name, host) in zones.iter().flat_map(|(_, resources)| *resources) {
+            if name.starts_with("address ") {
+                let host: Name = settings(name, host)?;
+                if let Entry::Vacant(unknown) = addresses.entry(host) {
+                    let own = self.proxy.addresses(unknown.key()).await?;
+                    unknown.insert(own);
+                }
+            }
         }
-        let served = served(declaration)?;
-        let addresses = match &declaration.proxy {
-            Some(proxy) if !served.is_empty() => self.proxy.addresses(proxy).await?,
-            _ => BTreeSet::new(),
-        };
-        zones(declaration, &served, &addresses, &provider::mark()?)
+        let mark = provider::mark()?;
+        let zones = zones.into_iter();
+        let zones = zones
+            .map(|(zone, resources)| Ok((zone.clone(), wanted(resources, &addresses, &mark)?)));
+        zones.collect()
     }
 
     async fn find(&self, name: &str, wanted: &Zone, _: &BTreeSet<String>) -> Result<Things<State>> {
@@ -95,17 +91,13 @@ impl Controller for Cloudflare {
         let zone = client.zone(name).await?;
         let records: Vec<Stored> = client.list(&["zones", &zone, "dns_records"], &[]).await?;
         let mut things = dns::found(records, &setting(LOCKET_ID)?);
-        let mut fields = |thing: String, fields: Map<String, Value>| {
-            things.insert(thing, Found::ours(State::Fields(fields)));
-        };
-        for id in wanted.settings.settings.keys() {
-            if let Some(setting) = client.find(&["zones", &zone, "settings", id]).await? {
-                fields(format!("setting {id}"), setting);
+        let fields = wanted.iter();
+        let fields = fields.filter(|(_, wanted)| matches!(wanted, Wanted::Fields(_)));
+        for (thing, _) in fields {
+            let path = [&["zones", &zone][..], &path(thing).1].concat();
+            if let Some(found) = client.find(&path).await? {
+                things.insert(thing.clone(), Found::ours(State::Fields(found)));
             }
-        }
-        if !wanted.settings.bot_management.is_empty() {
-            let found = client.find(&["zones", &zone, "bot_management"]).await?;
-            fields(BOTS.to_owned(), found.unwrap_or_default());
         }
         self.zones.borrow_mut().insert(name.to_owned(), zone);
         Ok(things)
@@ -118,44 +110,13 @@ impl Controller for Cloudflare {
                 return None;
             };
             let deletes = ids.iter().map(|id| delete(id)).collect();
-            (!zone.records.contains_key(thing)).then(|| Change::delete(thing, deletes))
+            (!zone.contains_key(thing)).then(|| Change::delete(thing, deletes))
         });
-        let records = zone.records.iter().filter_map(|(thing, set)| {
-            let state = |thing: &str| found.get(thing).map(|found| &found.state);
-            let mut missing = set.clone();
-            if let Some(State::Records { values, .. }) = state(&dns::other(thing)) {
-                missing.values.retain(|value| !values.contains(value));
-            }
-            let steps = records(&missing, state(thing), &zone.mark);
-            let wanted = json!({ "values": set.values });
-            let change = (!steps.is_empty()).then(|| Change::to(thing, &wanted, steps))?;
-            Some(match excluding(set, found) {
-                Some(other) => change.refused(format!(
-                    "`{other}` is not this locket's, and a name has either an alias or addresses"
-                )),
-                None => change,
-            })
+        let changed = zone.iter().filter_map(|(thing, wanted)| match wanted {
+            Wanted::Records(set) => set_of(thing, set, found),
+            Wanted::Fields(wanted) => fields(thing, wanted, found),
         });
-        let settings = zone.settings.settings.iter().filter_map(|(id, value)| {
-            let wanted = Map::from_iter([("value".to_owned(), value.clone())]);
-            let path = ["settings", id];
-            fields(
-                format!("setting {id}"),
-                &wanted,
-                found,
-                Method::PATCH,
-                &path,
-            )
-        });
-        let bots = &zone.settings.bot_management;
-        let bots = fields(
-            BOTS.to_owned(),
-            bots,
-            found,
-            Method::PUT,
-            &["bot_management"],
-        );
-        deleted.chain(records).chain(settings).chain(bots).collect()
+        deleted.chain(changed).collect()
     }
 
     fn remains(name: &str) -> Option<&'static str> {
@@ -177,9 +138,35 @@ fn delete(id: &str) -> Write {
     Write::new(Method::DELETE, &["dns_records", id], None)
 }
 
+/// Returns the method that writes the fields of `thing`, and their path below the zone's.
+fn path(thing: &str) -> (Method, Vec<&str>) {
+    match thing.strip_prefix("setting ") {
+        Some(id) => (Method::PATCH, vec!["settings", id]),
+        None => (Method::PUT, vec!["bot_management"]),
+    }
+}
+
+/// Returns the change of `thing` to the records of `set`, if they differ.
+fn set_of(thing: &str, set: &Set, found: &Things<State>) -> Option<Change<Write>> {
+    let state = |thing: &str| found.get(thing).map(|found| &found.state);
+    let mut missing = set.clone();
+    if let Some(State::Records { values, .. }) = state(&dns::other(thing)) {
+        missing.values.retain(|value| !values.contains(value));
+    }
+    let steps = records(&missing, state(thing));
+    let wanted = json!({ "values": set.values });
+    let change = (!steps.is_empty()).then(|| Change::to(thing, &wanted, steps))?;
+    Some(match excluding(set, found) {
+        Some(other) => change.refused(format!(
+            "`{other}` is not this locket's, and a name has either an alias or addresses"
+        )),
+        None => change,
+    })
+}
+
 /// Returns the writes that turn `found` into the records of `set`: each record with a value that is not
 /// wanted takes one that is missing, before any is created or deleted.
-fn records(set: &Set, found: Option<&State>, mark: &str) -> Vec<Write> {
+fn records(set: &Set, found: Option<&State>) -> Vec<Write> {
     let (values, ids) = match found {
         Some(State::Records { values, ids }) => (values.as_slice(), ids.as_slice()),
         _ => (&[][..], &[][..]),
@@ -192,7 +179,7 @@ fn records(set: &Set, found: Option<&State>, mark: &str) -> Vec<Write> {
     let mut unwanted = unwanted.map(|(_, id)| id);
     let mut writes = Vec::new();
     for value in missing {
-        let record = Some(set.record(value, mark));
+        let record = Some(set.record(value));
         writes.push(match unwanted.next() {
             Some(id) => Write::new(Method::PATCH, &["dns_records", id], record),
             None => Write::new(Method::POST, &["dns_records"], record),
@@ -217,93 +204,72 @@ fn excluding(set: &Set, found: &Things<State>) -> Option<String> {
     })
 }
 
-/// Returns the change of `thing` that writes those of its fields to `path` that differ from `wanted`.
+/// Returns the change of `thing` that writes those of its fields that differ from `wanted`.
 fn fields(
-    thing: String,
+    thing: &str,
     wanted: &Map<String, Value>,
     found: &Things<State>,
-    method: Method,
-    path: &[&str],
 ) -> Option<Change<Write>> {
-    let found = match found.get(&thing).map(|found| &found.state) {
+    let found = match found.get(thing).map(|found| &found.state) {
         Some(State::Fields(fields)) => Value::Object(fields.clone()),
         _ => Value::Null,
     };
     let differing = changed(&found, &Value::Object(wanted.clone()));
-    let write = || Write::new(method, path, Some(Value::Object(differing.clone())));
-    (!differing.is_empty()).then(|| Change::to(thing, wanted, vec![write()]))
+    let write = |(method, path): (Method, Vec<&str>)| {
+        Write::new(method, &path, Some(Value::Object(differing.clone())))
+    };
+    (!differing.is_empty()).then(|| Change::to(thing, wanted, vec![write(path(thing))]))
 }
 
-fn served(declaration: &Declaration) -> Result<BTreeSet<String>> {
-    let table = Table::of(declaration).map_err(|conflict| Error::Reject(conflict.to_string()))?;
-    Ok(table.names().into_iter().map(ToString::to_string).collect())
-}
-
-/// Returns what is wanted of each zone, where each name of `served` points at `addresses`. A record is made
-/// in the zone with the longest name that its own ends with.
-fn zones(
-    declaration: &Declaration,
-    served: &BTreeSet<String>,
-    addresses: &BTreeSet<IpAddr>,
+/// Returns `resources` as they are made: the records of a name that points at a host, `address <name>`, have
+/// the host's `addresses`. `mark` is the comment of each record.
+fn wanted(
+    resources: &BTreeMap<String, String>,
+    addresses: &BTreeMap<Name, BTreeSet<IpAddr>>,
     mark: &str,
-) -> Result<BTreeMap<String, Zone>> {
-    let accounts = declaration.accounts.get(&Cloudflare::NAME);
-    let zones = accounts.into_iter().flatten().map(|(name, settings)| {
-        let settings = serde_json::from_str(settings);
-        let settings =
-            settings.map_err(|error| Error::Reject(format!("zone `{name}`: {error}")))?;
-        let zone = Zone {
+) -> Result<Zone> {
+    let records = |name: &str, kind: Kind, values: Vec<String>| -> Result<(String, Wanted)> {
+        let values = values.iter().map(|value| dns::value(kind, value));
+        let set = Set {
+            name: name.to_owned(),
+            kind,
+            values: values.collect::<Result<_>>()?,
             mark: mark.to_owned(),
-            records: BTreeMap::new(),
-            settings,
         };
-        Ok((name.clone(), zone))
-    });
-    let mut zones = zones.collect::<Result<BTreeMap<String, Zone>>>()?;
-    let pointed = served.iter().flat_map(|name| {
-        let records = addresses.iter().map(|address| Record {
-            kind: if address.is_ipv4() {
-                Kind::A
-            } else {
-                Kind::Aaaa
-            },
-            value: address.to_string(),
-        });
-        records.map(|record| (name.clone(), record))
-    });
-    let declared = declaration.hosts.values().flat_map(|host| &host.records);
-    let declared = declared.flat_map(|(name, records)| {
-        records
-            .iter()
-            .map(|record| (name.to_string(), record.clone()))
-    });
-    for (name, Record { kind, value }) in pointed.chain(declared) {
-        let within = |zone: &&String| {
-            let label = name.strip_suffix(zone.as_str());
-            label.is_some_and(|label| label.is_empty() || label.ends_with('.'))
-        };
-        let zone = zones
-            .keys()
-            .filter(within)
-            .max_by_key(|zone| zone.len())
-            .cloned();
-        let zone = zone.and_then(|zone| zones.get_mut(&zone));
-        let zone = zone.ok_or_else(|| {
-            Error::Reject(format!(
-                "no zone of `accounts.cloudflare` has the name `{name}`"
-            ))
-        })?;
-        let set = zone
-            .records
-            .entry(thing(&name, kind.as_str()))
-            .or_insert_with(|| Set {
-                name: name.clone(),
-                kind,
-                values: BTreeSet::new(),
-            });
-        set.values.insert(dns::value(kind, &value)?);
+        Ok((thing(name, kind.as_str()), Wanted::Records(set)))
+    };
+    let mut zone = Zone::new();
+    for (resource, text) in resources {
+        match resource.split_once(' ') {
+            Some(("address", name)) => {
+                let host: Name = settings(resource, text)?;
+                let (v4, v6): (Vec<&IpAddr>, Vec<&IpAddr>) = addresses[&host]
+                    .iter()
+                    .partition(|address| address.is_ipv4());
+                for (kind, own) in [(Kind::A, v4), (Kind::Aaaa, v6)] {
+                    if !own.is_empty() {
+                        let own = own.iter().map(ToString::to_string).collect();
+                        zone.extend([records(name, kind, own)?]);
+                    }
+                }
+            }
+            Some(("record", record)) => {
+                let (name, kind) = record.rsplit_once(' ').unwrap_or((record, ""));
+                zone.extend([records(name, kind.parse()?, settings(resource, text)?)?]);
+            }
+            Some(_) => {
+                let value = [("value".to_owned(), settings(resource, text)?)];
+                zone.insert(
+                    resource.clone(),
+                    Wanted::Fields(value.into_iter().collect()),
+                );
+            }
+            None => {
+                zone.insert(resource.clone(), Wanted::Fields(settings(resource, text)?));
+            }
+        }
     }
-    Ok(zones)
+    Ok(zone)
 }
 
 #[cfg(test)]

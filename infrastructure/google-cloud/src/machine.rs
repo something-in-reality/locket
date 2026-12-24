@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Change, Found, Things, Whose};
-use locket::schema::declaration::{Image, Platform, Ports};
+use locket::schema::declaration::{self, Platform, Ports};
 use provider::disk::CONTENTS;
 use serde::Serialize;
 
@@ -22,17 +22,7 @@ mod make;
 pub(crate) use found::{HOST, LOCKET, Listed, Locket, found};
 pub(crate) use make::Making;
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Wanted {
-    pub(crate) platform: Platform,
-    pub(crate) settings: Settings,
-    /// The ports admitted from any address.
-    pub(crate) ports: Ports,
-    /// The image its disk is made from, if it is made.
-    pub(crate) image: Image,
-    /// Whether it is the locket's builder, on which this controller runs.
-    pub(crate) builder: bool,
-}
+pub(crate) type Wanted = declaration::Machine<Settings>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -122,7 +112,12 @@ pub(crate) const NETWORK: &str = "network";
 
 /// Returns the changes that turn `found` into the machines `wanted`: the network before the first, and gone
 /// after the last. A wanted machine that is somebody else's is one of them however it is, as it is refused then.
-pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> Vec<Change<Step>> {
+/// The machine of `builder` keeps its type, as nothing starts it again once it is stopped.
+pub(crate) fn plan(
+    wanted: &BTreeMap<String, Wanted>,
+    builder: &str,
+    found: &Things<State>,
+) -> Vec<Change<Step>> {
     let mut changes = Vec::new();
     let network = found.contains_key(NETWORK);
     let foreign = found
@@ -146,7 +141,7 @@ pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> 
             _ => (&nothing, false),
         };
         let same = || Change::to(thing(host), &State::Machine(has.clone()), Vec::new());
-        let change = change(host, wanted, has).or_else(|| theirs.then(same));
+        let change = change(host, wanted, host == builder, has).or_else(|| theirs.then(same));
         changes.extend(change.map(|change| match foreign {
             true => {
                 change.refused("the project's network of the locket's name is not this locket's")
@@ -173,7 +168,7 @@ pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> 
     changes
 }
 
-fn change(host: &str, wanted: &Wanted, has: &Machine) -> Option<Change<Step>> {
+fn change(host: &str, wanted: &Wanted, builder: bool, has: &Machine) -> Option<Change<Step>> {
     let host = host.to_owned();
     let Settings {
         zone,
@@ -198,7 +193,7 @@ fn change(host: &str, wanted: &Wanted, has: &Machine) -> Option<Change<Step>> {
     if *has == to {
         return None;
     }
-    if let Some(why) = had.and_then(|had| unchangeable(had, wanted)) {
+    if let Some(why) = had.and_then(|had| unchangeable(had, wanted, builder)) {
         return Some(Change::to(thing(&host), &State::Machine(to), Vec::new()).refused(why));
     }
     let retyped = had.is_some_and(|had| had.running && had.machine_type != *machine_type);
@@ -293,7 +288,7 @@ pub(crate) fn disk_type(machine_type: &str) -> &'static str {
 }
 
 /// Returns why the instance `had` cannot become `wanted` with the disk it has, if it cannot.
-fn unchangeable(had: &Instance, wanted: &Wanted) -> Option<String> {
+fn unchangeable(had: &Instance, wanted: &Wanted, builder: bool) -> Option<String> {
     let settings = &wanted.settings;
     let again = "remove the host, deploy, and add it again: the disk is deleted then";
     if had.zone != settings.zone {
@@ -316,7 +311,7 @@ fn unchangeable(had: &Instance, wanted: &Wanted) -> Option<String> {
         ));
     }
     let (from, to) = (&had.machine_type, &settings.machine_type);
-    if wanted.builder && from != to {
+    if builder && from != to {
         return Some(format!(
             "the machine is the locket's builder, and once it is stopped nothing starts it again; move \
              `builder` to another host, deploy, and then make it a {to}"
@@ -361,11 +356,10 @@ mod tests {
                 tcp: [80, 443].into(),
                 udp: [443].into(),
             },
-            image: Image {
+            image: declaration::Image {
                 url: "https://images.example.org/base.raw.zst".to_owned(),
                 digest: Digest([7; 32]),
             },
-            builder: false,
         };
         [("host".to_owned(), wanted)].into()
     }
@@ -414,7 +408,7 @@ mod tests {
 
     /// Returns the plan of `wanted` in `project`.
     fn planned(wanted: &BTreeMap<String, Wanted>, project: &Listed) -> Vec<Change<Step>> {
-        plan(wanted, &found(project, &locket(), wanted.keys()))
+        plan(wanted, "", &found(project, &locket(), wanted.keys()))
     }
 
     /// Returns the steps, each by its name alone, that make of the machine of `project` one with `settings`.
@@ -473,9 +467,9 @@ mod tests {
         let larger = json!({ "machine-type": "c4a-standard-4", "disk": "80GiB" });
         for settings in [json!({}), json!({ "disk": "80GiB" }), larger] {
             let other = settings.get("machine-type").is_some();
-            let mut wanted = wanted(settings);
-            wanted.values_mut().for_each(|wanted| wanted.builder = true);
-            let changes = planned(&wanted, &project());
+            let wanted = wanted(settings);
+            let found = found(&project(), &locket(), wanted.keys());
+            let changes = plan(&wanted, "host", &found);
             assert_eq!(changes.iter().any(|change| change.steps.is_err()), other);
         }
     }

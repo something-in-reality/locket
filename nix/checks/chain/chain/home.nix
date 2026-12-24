@@ -15,6 +15,7 @@
 
   # Each provider's accounts: a folder with `default.nix`, their settings, and `token.secret`.
   accounts.cloudflare = ../accounts/cloudflare;
+  accounts.github = ../accounts/github;
   accounts.google-cloud = ../accounts/google-cloud;
 
   # The machines, each with one of `platform`, for a machine that a person installs, and the provider that

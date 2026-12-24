@@ -64,7 +64,10 @@ let
         else
           {
             inherit (said.${kind}.made) platform;
-            machine.${kind} = said.${kind}.made.machine;
+            machine = {
+              provider = kind;
+              inherit (said.${kind}.made) place settings;
+            };
           }
       );
 
@@ -159,7 +162,7 @@ let
             }
           ))
         ]
-        ++ lib.optionals (class == "nixos" && host ? machine.hypervisor) [
+        ++ lib.optionals (class == "nixos" && host.machine.provider or null == "hypervisor") [
           self.inputs.hypervisor.nixosModules.guest
         ]
         ++ lib.optional (class == "nixos" && name == locket.proxy or null) (
@@ -272,12 +275,13 @@ in
   configurations = class: lib.filterAttrs (name: _: classOf hosts.${name}.platform == class) systems;
 
   # The format of the declarations that this release of locket makes, the locket as its file configures
-  # it, each host as evaluated, each app's input, and the published image of each platform, from which a
-  # machine is made.
+  # it, with the resources that each account means, each host as evaluated, each app's input, and the published
+  # image of each platform, from which a machine is made.
   printed = {
     inherit (self.packages.${lib.head platforms}.default) format;
     locket = removeAttrs locket [ "users" ] // {
       hosts = lib.mapAttrs (_: host: removeAttrs host [ "modules" ]) hosts;
+      accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) locket.accounts;
     };
     inherit tokens;
     hosts = lib.mapAttrs (_: hostOf) systems;

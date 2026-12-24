@@ -15,6 +15,7 @@ use schema::database::Start;
 use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
 use schema::nix::{NIXOS, SYSTEM};
+use schema::setting::TOKEN;
 use schema::thing::{At, Change, Key, Look, Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::timeout;
@@ -392,11 +393,12 @@ fn leaves(from: &Declaration, to: &Declaration, makes: &BTreeMap<Key, Stage>) ->
             false => Line::warning(text),
         }
     });
-    let gone = from
-        .accounts
-        .keys()
-        .filter(|it| !to.accounts.contains_key(*it));
-    let tokens = gone.map(|provider| {
+    let [had, has] = [from, to].map(|it| -> BTreeSet<&Name> {
+        let components = it.components.iter();
+        let holders = components.filter(|(_, component)| component.sealed.contains_key(TOKEN));
+        holders.map(|(name, _)| name).collect()
+    });
+    let tokens = had.difference(&has).map(|provider| {
         Line::warning(format!(
             "the token of `{provider}` stays valid until it is revoked there"
         ))
@@ -416,23 +418,22 @@ pub(crate) fn changed(key: &Key, change: &Change) -> Line {
 
 #[cfg(test)]
 mod tests {
+    use schema::declaration::Item;
     use schema::nix::NIXOS;
-    use schema::test::VM;
+    use schema::test::{SITE, VM};
     use schema::thing::{At, Whose};
 
     use super::*;
 
     #[test]
     fn what_a_deploy_leaves_begins_with_what_goes_on() {
-        let account = |it: &str| (it.to_owned(), "{}".to_owned());
-        let provider = Name::from_static("google-cloud");
-        let with = |accounts: BTreeMap<_, _>| Declaration {
-            accounts,
-            ..Declaration::default()
-        };
-        let both = [account("acme"), account("lab")].into();
-        let both = with([(provider.clone(), both)].into());
-        let one = with([(provider.clone(), [account("lab")].into())].into());
+        let mut without = Declaration::default();
+        let provider = without.components[&SITE].clone();
+        let name = Name::from_static("google-cloud");
+        without.components.insert(name.clone(), provider);
+        let mut with = without.clone();
+        let provider = with.components.get_mut(&name).expect("the provider");
+        provider.sealed.insert(TOKEN.to_owned(), Item::default());
         let key = |name: &str| format!("vm/google-cloud/acme/{name}").parse::<Key>();
         let costs = Some("keeps running, and costs".to_owned());
         let makes = [
@@ -440,7 +441,7 @@ mod tests {
             (key("machine web").expect("a key"), Stage::Left(costs)),
         ];
         let lines = |to: &Declaration| {
-            let lines = leaves(&both, to, &makes.clone().into()).into_iter();
+            let lines = leaves(&with, to, &makes.clone().into()).into_iter();
             lines.map(|line| line.text().to_owned()).collect::<Vec<_>>()
         };
         let left = [
@@ -448,11 +449,8 @@ mod tests {
             "this leaves google-cloud acme: bucket web as it is",
         ];
         let token = "the token of `google-cloud` stays valid until it is revoked there";
-        assert_eq!(lines(&one), left);
-        assert_eq!(
-            lines(&with(BTreeMap::new())),
-            [&left[..], &[token]].concat()
-        );
+        assert_eq!(lines(&with), left);
+        assert_eq!(lines(&without), [&left[..], &[token]].concat());
     }
 
     #[test]

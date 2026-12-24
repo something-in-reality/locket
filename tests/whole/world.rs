@@ -19,7 +19,7 @@ use schema::kernel::{State, Status};
 use schema::nix::StorePath;
 use schema::thing::{Stage, Thing};
 use schema::{Event, Name};
-use serde_json::Value;
+use serde_json::{Value, json};
 use simulation::acme::{Directory, First};
 use simulation::vendors::{Failing, Vendor as _};
 use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused, Vendors};
@@ -1030,9 +1030,23 @@ fn said(declaration: &Declaration) -> Files {
         };
         Some((name.to_string(), app))
     });
-    let records = (declaration.hosts.values()).flat_map(|host| &host.records);
-    let records = records.flat_map(|(name, records)| {
-        (records.iter()).map(|record| (name.to_string(), record.value.clone()))
+    let resources = |provider| -> BTreeMap<&String, Value> {
+        let places = declaration.resources.get(provider).into_iter().flatten();
+        let places = places.map(|(place, resources)| {
+            let resources = resources.iter().map(|(name, settings)| {
+                (name.clone(), serde_json::from_str(settings).expect("JSON"))
+            });
+            (place, Value::Object(resources.collect()))
+        });
+        places.collect()
+    };
+    let zones = resources("cloudflare");
+    let zone = zones
+        .values()
+        .flat_map(|zone| zone.as_object().expect("an object"));
+    let records = zone.filter_map(|(name, values)| {
+        let name = name.strip_prefix("record ")?.strip_suffix(" TXT")?;
+        Some((name.to_owned(), values[0].as_str()?.to_owned()))
     });
     let ports = declaration.hosts.iter().flat_map(|(host, declared)| {
         let serve = declared.serve.iter();
@@ -1049,14 +1063,9 @@ fn said(declaration: &Declaration) -> Files {
             })
         })
     });
-    let accounts = declaration.accounts.iter().map(|(provider, accounts)| {
-        let accounts = accounts.iter().map(|(name, settings)| {
-            let settings = serde_json::from_str(settings).expect("JSON");
-            (name.clone(), settings)
-        });
-        (provider.to_string(), Value::Object(accounts.collect()))
-    });
-    let accounts = accounts.filter(|(provider, _)| !nix::ACCOUNTS.contains(&provider.as_str()));
+    let others = declaration.resources.keys().map(Name::as_str);
+    let others = others.filter(|provider| !nix::OWN.contains(provider));
+    let accounts = others.map(|provider| (provider.to_owned(), json!(resources(provider))));
     Files {
         hosts: hosts.collect(),
         apps: apps.collect(),
@@ -1065,9 +1074,13 @@ fn said(declaration: &Declaration) -> Files {
         secret: None,
         backups: (declaration.hosts.values()).any(|host| !host.buckets.is_empty()),
         abroad: false,
-        large: (declaration.hosts.get(CLOUD))
-            .and_then(|host| host.machine.as_ref())
-            .is_some_and(|machine| machine.settings.contains(nix::LARGE)),
+        large: (declaration
+            .resources
+            .get("google-cloud")
+            .into_iter()
+            .flatten())
+        .filter_map(|(_, resources)| resources.get(&format!("machine {CLOUD}")))
+        .any(|settings| settings.contains(nix::LARGE)),
         accounts: accounts.collect(),
     }
 }

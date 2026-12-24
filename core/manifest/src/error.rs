@@ -1,6 +1,5 @@
 //! What can be wrong in the files, and what to do about it.
 
-use std::fmt;
 use std::path::PathBuf;
 
 use schema::proxy::Conflict;
@@ -61,6 +60,9 @@ pub enum Error {
     Unrelayed(Hostname),
     #[error("hostname `{0}` is served by the proxy and cannot have its own address records")]
     Addressed(Hostname),
+    /// The provider's accounts are zones.
+    #[error("no zone of `accounts.{1}` has the name `{0}`")]
+    Zoneless(Hostname, Name),
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
     #[error("`{component}` defines `{topic}`, and every topic of `locket` is locket's own")]
@@ -76,24 +78,18 @@ pub enum Error {
     Unsealed(SecretFile),
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
     Unissued(Name),
-    #[error("`{host}` needs an account for `{vendor}`, which provides {need}")]
-    Unprovided {
-        host: Name,
-        vendor: Name,
-        need: Need,
-    },
     #[error("no image is published for the platform of `{0}`, so nothing makes its `machine`")]
     Imageless(Name),
-    #[error("unknown account `{vendor} {account}` for `{host}`")]
+    #[error("unknown account `{provider} {account}` for `{host}`")]
     Unaccounted {
         host: Name,
-        vendor: Name,
+        provider: Name,
         account: String,
     },
     #[error("`{host}` cannot run on `{on}`, which has no `{provider}`")]
     Unhosted {
         host: Name,
-        on: Name,
+        on: String,
         provider: Name,
     },
     #[error("the locket's events are on `{from}`, not on `{to}`")]
@@ -114,9 +110,12 @@ impl Error {
                 "name it: `storage = \"gs://<bucket>\";` or `\"file:///srv/locket\"`".to_owned(),
             ),
             Error::Unaccounted {
-                vendor, account, ..
+                provider, account, ..
             } => Some(format!(
-                "add `{account}` to the `default.nix` of the folder that `accounts.{vendor}` names"
+                "add `{account}` to the `default.nix` of the folder that `accounts.{provider}` names"
+            )),
+            Error::Zoneless(_, provider) => Some(format!(
+                "add its zone to the `default.nix` of the folder that `accounts.{provider}` names"
             )),
             Error::Unsealed(file) => Some(format!("seal it: `locket seal {file}`")),
             Error::NoBuilder => Some("name its host: `builder = \"<host>\";`".to_owned()),
@@ -130,22 +129,6 @@ impl Error {
                 Some("name a host of a Linux platform as the `proxy`".to_owned())
             }
             _ => None,
-        }
-    }
-}
-
-/// What a host needs a provider for, which [`Error::Unprovided`] names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Need {
-    Machine,
-    Bucket(String),
-}
-
-impl fmt::Display for Need {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Need::Machine => f.write_str("its machine"),
-            Need::Bucket(bucket) => write!(f, "its bucket `{bucket}`"),
         }
     }
 }

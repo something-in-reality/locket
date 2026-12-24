@@ -1,8 +1,9 @@
 //! [`Locket::continues`]: the files checked against the declaration the hosts run.
 
-use schema::declaration::Declaration;
+use schema::Name;
+use schema::declaration::{self, Declaration};
 
-use crate::{Error, Locket, Machine};
+use crate::{Error, Locket};
 
 impl Locket {
     /// Checks that no disk goes because a line of a file differs from the declaration that runs: the
@@ -22,17 +23,19 @@ impl Locket {
             });
         }
         for (name, host) in &self.hosts {
-            let had = running.hosts.get(name);
-            let Some(had) = had.and_then(|had| had.machine.as_ref()) else {
-                continue;
+            let machine = declaration::machine(name);
+            let places = running.resources.iter().flat_map(|(provider, places)| {
+                let has = places.iter().filter(|(_, it)| it.contains_key(&machine));
+                has.map(move |(place, _)| (provider, place))
+            });
+            let same = |at: &(&Name, &String)| {
+                let machine = host.machine.as_ref();
+                machine.is_some_and(|it| (&it.provider, &it.place) == *at)
             };
-            let same = |machine: &Machine| {
-                (&machine.vendor, machine.at.place()) == (&had.provider, had.place.as_str())
-            };
-            if !host.machine.as_ref().is_some_and(same) {
+            if let Some((provider, place)) = places.into_iter().find(|at| !same(at)) {
                 return Err(Error::Remade {
                     host: name.clone(),
-                    place: format!("{} {}", had.provider, had.place),
+                    place: format!("{provider} {place}"),
                 });
             }
         }

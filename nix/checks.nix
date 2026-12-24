@@ -189,6 +189,7 @@ in
                   name = "home";
                   tokens = {
                     cloudflare = "accounts/cloudflare/token.secret";
+                    github = "accounts/github/token.secret";
                     google-cloud = "accounts/google-cloud/token.secret";
                   };
                 };
@@ -214,6 +215,30 @@ in
                 false
                 false
               ];
+            inherit got;
+          };
+        "an account's options are the resources of its provider" =
+          let
+            got = chain.lockets.home.locket.accounts;
+          in
+          {
+            holds =
+              got == {
+                cloudflare."example.org" = {
+                  "setting ssl" = "strict";
+                  bot-management.fight_mode = false;
+                };
+                github.acme = {
+                  organization.blog = "example.org";
+                  "member user".role = "admin";
+                  "repository site" = {
+                    archived = false;
+                    visibility = "private";
+                    description = "The site";
+                  };
+                };
+                google-cloud.acme = { };
+              };
             inherit got;
           };
         "a machine's provider says its platform" =

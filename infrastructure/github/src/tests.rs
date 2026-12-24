@@ -10,11 +10,6 @@ fn fields(fields: &Value) -> Fields {
     fields.as_object().cloned().expect("an object")
 }
 
-/// Returns the owner that the file `settings` configures.
-fn owner(settings: Value) -> Owner {
-    serde_json::from_value(settings).expect("the settings")
-}
-
 /// Returns `names` as things that the locket made, each with `fields`.
 fn made(names: &[&str], fields: &Fields) -> Things<Fields> {
     let made = names
@@ -33,7 +28,7 @@ fn perform(has: &mut Option<Fields>, step: &Step) {
                 "description": "", "visibility": "private", "has_wiki": true, "archived": false,
             })));
         }
-        Step::Set(_, body) => {
+        Step::Send(Method::PATCH, _, Some(body)) => {
             let has = has.as_mut().expect("it exists");
             let archived = has[ARCHIVED] == json!(true);
             assert!(
@@ -76,17 +71,6 @@ proptest! {
 }
 
 #[test]
-fn a_repositorys_own_fields_are_over_the_shared_ones() {
-    let owner = owner(json!({
-        "repository": { "visibility": "private", "has_wiki": false },
-        "repositories": { "site": { "visibility": "public" } },
-    }));
-    let expected = json!({ "visibility": "public", "has_wiki": false, "archived": false });
-    let site = (&"site".to_owned(), fields(&expected));
-    assert_eq!(owner.repositories().collect::<Vec<_>>(), [site]);
-}
-
-#[test]
 fn what_the_file_no_longer_names_is_deleted_and_a_repository_says_what_it_loses() {
     let found = made(&["member user", "repository old"], &fields(&json!({})));
     let changes = |owner: Owner| {
@@ -94,12 +78,14 @@ fn what_the_file_no_longer_names_is_deleted_and_a_repository_says_what_it_loses(
         let changes = plan.map(|change| (change.thing, change.steps, change.loses.is_some()));
         changes.collect::<Vec<_>>()
     };
-    let dismissed = Ok(vec![Step::Dismiss("user".to_owned())]);
-    let deleted = Ok(vec![Step::Delete("old".to_owned())]);
-    let dismissed = ("member user".to_owned(), dismissed, false);
-    let deleted = ("repository old".to_owned(), deleted, true);
+    let deleted = |name: &str, loses| {
+        let delete = Step::Send(Method::DELETE, name.to_owned(), None);
+        (name.to_owned(), Ok(vec![delete]), loses)
+    };
+    let dismissed = deleted("member user", false);
+    let deleted = deleted("repository old", true);
     assert_eq!(changes(Owner::default()), [dismissed.clone(), deleted]);
-    let kept = owner(json!({ "repositories": { "old": {} } }));
+    let kept = [("repository old".to_owned(), Fields::new())].into();
     assert_eq!(changes(kept), [dismissed]);
 }
 
@@ -107,8 +93,9 @@ fn what_the_file_no_longer_names_is_deleted_and_a_repository_says_what_it_loses(
 fn a_name_that_the_file_spells_otherwise_is_no_other_name() {
     let known = ["member user", "repository Site", "repository old"];
     let known = known.map(str::to_owned).into();
-    let wanted = ["site".to_owned()];
-    assert_eq!(names("repository ", wanted.iter(), &known), ["site", "old"]);
+    let wanted = [("repository site".to_owned(), Fields::new())].into();
+    let expected = ["repository site", "member user", "repository old"];
+    assert_eq!(names(&wanted, &known), expected);
 }
 
 #[test]

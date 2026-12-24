@@ -269,8 +269,11 @@ async fn lost(life: &Life) -> Result<(), Broken> {
 /// Gives the files an owner on GitHub who has `repositories`, or none.
 fn github(files: &mut Files, repositories: Option<&[&str]>) {
     let owner = repositories.map(|names| {
-        let names = names.iter().map(|&name| (name.to_owned(), json!({})));
-        json!({ OWNER: { "repositories": names.collect::<Map<_, _>>() } })
+        let repositories = names.iter().map(|name| {
+            let fields = json!({ "archived": false });
+            (format!("repository {name}"), fields)
+        });
+        json!({ OWNER: repositories.collect::<Map<_, _>>() })
     });
     match owner {
         Some(owner) => files.accounts.insert("github".to_owned(), owner),

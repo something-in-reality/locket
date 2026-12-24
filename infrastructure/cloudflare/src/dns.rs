@@ -20,14 +20,16 @@ pub(crate) struct Set {
     pub(crate) name: String,
     pub(crate) kind: Kind,
     pub(crate) values: BTreeSet<String>,
+    /// The comment of each record, which marks it as the locket's.
+    pub(crate) mark: String,
 }
 
 impl Set {
-    /// Returns the record of the set with `value`, whose comment is `mark`. A TTL of 1 is automatic.
-    pub(crate) fn record(&self, value: &str, mark: &str) -> Value {
+    /// Returns the record of the set with `value`. A TTL of 1 is automatic.
+    pub(crate) fn record(&self, value: &str) -> Value {
         let mut record = json!({
             "type": self.kind.as_str(), "name": self.name, "content": value,
-            "ttl": 1, "proxied": false, "comment": mark,
+            "ttl": 1, "proxied": false, "comment": self.mark,
         });
         if let (Kind::Mx, Some((preference, host))) = (self.kind, value.split_once(' ')) {
             record["content"] = json!(host);
@@ -188,8 +190,9 @@ mod tests {
             name: "example.org".to_owned(),
             kind: Kind::Mx,
             values: [value.clone()].into(),
+            mark: provider::owner(&locket),
         };
-        let mut record = set.record(&value, &provider::owner(&locket));
+        let mut record = set.record(&value);
         record["id"] = json!("r1");
         let stored = serde_json::from_value(record).expect("a stored record");
         let state = State::Records {

@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::database::{Hash, Put};
-use crate::dns::Record;
 use crate::interface::programs;
 use crate::thing::Key;
 use crate::{
@@ -236,9 +235,9 @@ pub struct Declaration {
     pub builder: Builder,
     /// The host that the locket's hostnames point to.
     pub proxy: Option<Name>,
-    /// The accounts of each vendor, by the name of the component that makes them: each account's
-    /// options as JSON, which only that component reads.
-    pub accounts: BTreeMap<Name, BTreeMap<String, String>>,
+    /// What each provider makes: in each of its places, an account or a host, each resource by its name,
+    /// with its settings as JSON, which only that provider reads.
+    pub resources: BTreeMap<Name, BTreeMap<String, BTreeMap<String, String>>>,
     pub components: BTreeMap<Name, Component>,
     /// Each thing that whoever deployed it named as lost. A controller changes no other in a way
     /// that loses what cannot be made again.
@@ -269,12 +268,8 @@ pub struct Host {
     pub system: Option<Built>,
     /// What the system boots, or `None` for a Mac's or where there is none.
     pub boots: Option<nix::Boots>,
-    /// The machine that a component makes, or `None` for one that a person installs.
-    pub machine: Option<Machine>,
     /// `locket.serve` of its modules: each public port of each hostname, and where it is forwarded.
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
-    /// `locket.records` of its modules.
-    pub records: BTreeMap<Hostname, Vec<Record>>,
     /// `locket.buckets` of its modules.
     pub buckets: BTreeMap<String, Bucket>,
     pub users: BTreeSet<UserName>,
@@ -384,18 +379,15 @@ impl FromStr for Platform {
     }
 }
 
-/// The machine of a host, which a component makes of an image and the host's credential.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Machine {
-    /// The component that makes it, named after its vendor.
-    pub provider: Name,
-    /// An account of the vendor's, or the host whose hypervisor runs it.
-    pub place: String,
-    /// Its options as JSON, which only the component reads.
-    pub settings: String,
+/// The settings of the resource [`machine`], which a provider makes of an image and the host's credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Machine<S> {
+    pub platform: Platform,
     /// The ports open to any address.
     pub ports: Ports,
     pub image: Image,
+    /// The provider's own options.
+    pub settings: S,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -458,6 +450,12 @@ impl FromStr for Digest {
         let digest = digest.map(Digest);
         digest.ok_or_else(|| ParseError::new("a SHA-256 digest: `sha256-<base64>`", text))
     }
+}
+
+/// Returns the name of the resource that is the machine of `host`.
+#[must_use]
+pub fn machine(host: &Name) -> String {
+    format!("machine {host}")
 }
 
 /// Returns the name of the item that is the credential of `host`, for the component that makes its
@@ -1474,7 +1472,7 @@ mod tests {
             storage: Declaration::default().storage,
             builder: Declaration::default().builder,
             proxy: None,
-            accounts: BTreeMap::new(),
+            resources: BTreeMap::new(),
             components: BTreeMap::new(),
             losing: BTreeSet::new(),
         }
@@ -1517,10 +1515,9 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration c34b0f05e7a27217
-            Host e07347f352bda8aa
+            Declaration f8efe2edb4e66387
+            Host 526c78fa376fe224
             Platform 4ca45adfd164c8cd
-            Machine 317b7ea56b40e7be
             Ports 74f31a34ee88ce01
             Image eaea7755a2cabb1d
             Component 05ef9f24a7b3640c
@@ -1537,7 +1534,6 @@ mod tests {
             Declaration,
             Host,
             Platform,
-            Machine,
             Ports,
             Image,
             Component,

@@ -73,16 +73,10 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
     let components = (&from.components, &to.components);
     lines.extend(compared("component", components, component));
     let none = BTreeMap::new();
-    for vendor in from
-        .accounts
-        .keys()
-        .chain(to.accounts.keys())
-        .collect::<BTreeSet<_>>()
-    {
-        let accounts = [from, to].map(|it| it.accounts.get(vendor).unwrap_or(&none));
-        let options = |_: &String, _: &String| vec!["options".to_owned()];
-        let what = format!("account {vendor}");
-        lines.extend(compared(&what, (accounts[0], accounts[1]), options));
+    let providers: BTreeSet<&Name> = from.resources.keys().chain(to.resources.keys()).collect();
+    for provider in providers {
+        let [had, has] = [from, to].map(|it| it.resources.get(provider).unwrap_or(&none));
+        lines.extend(compared(provider.as_str(), (had, has), |_, _| Vec::new()));
     }
     let places = |it: &Declaration| {
         [
@@ -124,14 +118,27 @@ pub(crate) fn unlike(from: &Declaration, to: &Declaration) -> Option<&'static st
             let sealed = it.components.get(&name)?.sealed.iter();
             Some(sealed.map(|(name, item)| (name, item.0.keys().collect::<Vec<_>>())))
         });
+        let resources = it.resources.iter().flat_map(|(provider, places)| {
+            let resources = places
+                .iter()
+                .flat_map(|(place, it)| it.iter().map(move |it| (place, it)));
+            resources.map(move |(place, (name, settings))| {
+                // A release has the images of its machines.
+                let settings = (!name.starts_with("machine ")).then_some(settings);
+                (provider, place, name, settings)
+            })
+        });
         [
             (
                 "the hosts of the builder, the database or the proxy",
                 shown((&it.builder.host, &it.database, &it.proxy)),
             ),
             ("the hosts or their users", shown(hosts.collect::<Vec<_>>())),
-            ("the accounts", shown(&it.accounts)),
             ("the apps", shown(apps.collect::<Vec<_>>())),
+            (
+                "the resources of the providers",
+                shown(resources.collect::<Vec<_>>()),
+            ),
             ("the secrets", shown(placed.flatten().collect::<Vec<_>>())),
         ]
     };
@@ -203,13 +210,9 @@ fn host(from: &Host, to: &Host) -> Vec<String> {
             None => "its image's system".to_owned(),
         });
     }
-    if from.machine != to.machine {
-        how.push("machine".to_owned());
-    }
     how.extend(listed("user", &from.users, &to.users));
     how.extend(entries("bucket", &from.buckets, &to.buckets));
     how.extend(entries("hostname", &from.serve, &to.serve));
-    how.extend(entries("records of", &from.records, &to.records));
     how
 }
 
@@ -285,11 +288,11 @@ mod tests {
     fn a_change_names_what_differs_of_each_part_and_nothing_else() {
         let zones = |zones: &[&str]| {
             let zones = zones.iter();
-            let zones = zones.map(|zone| ((*zone).to_owned(), "{}".to_owned()));
+            let zones = zones.map(|zone| ((*zone).to_owned(), BTreeMap::new()));
             [(Name::from_static("cloudflare"), zones.collect())].into()
         };
         let mut running = Declaration {
-            accounts: zones(&["example.com"]),
+            resources: zones(&["example.com"]),
             ..Declaration::default()
         };
         let topic = "notes.note.v1".parse().expect("a topic");
@@ -309,14 +312,13 @@ mod tests {
         let mut next = running.clone();
         next.serial += 1;
         assert_eq!(told(&running, &next), Vec::<String>::new());
-        next.accounts = zones(&["example.com", "example.org"]);
+        next.resources = zones(&["example.com", "example.org"]);
         let laptop = next.hosts.get_mut(&LAPTOP).expect("laptop");
         // It has no words of its own.
         laptop.key.push(0);
         let vm = next.hosts.get_mut(&VM).expect("vm");
         vm.system = None;
         vm.buckets.clear();
-        vm.records = [("example.org".parse().expect("a hostname"), Vec::new())].into();
         next.builder.host = LAPTOP;
         let site = next.components.get_mut(&SITE).expect("site");
         site.topics.clear();
@@ -326,10 +328,9 @@ mod tests {
             "~ host laptop",
             "~ host vm: its image's system",
             "~ host vm: -bucket backup",
-            "~ host vm: +records of example.org",
             "- access of `component:nixos@vm` to the bucket backup of vm",
             "~ component site: -topic notes.note.v1",
-            "+ account cloudflare example.org",
+            "+ cloudflare example.org",
             "~ builder: laptop",
         ];
         assert_eq!(told(&running, &next), expected);

@@ -38,10 +38,8 @@ in
       readOnly = true;
       default = {
         platform = if arm then "aarch64-linux" else "x86_64-linux";
-        machine = {
-          account = config.project;
-          inherit (config) zone machine-type disk;
-        };
+        place = config.project;
+        settings = { inherit (config) zone machine-type disk; };
       };
     };
   };

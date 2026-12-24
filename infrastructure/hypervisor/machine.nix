@@ -34,7 +34,8 @@ in
       readOnly = true;
       default = {
         platform = "aarch64-linux";
-        machine = { inherit (config) host memory disk; };
+        place = config.host;
+        settings = { inherit (config) memory disk; };
       };
     };
   };

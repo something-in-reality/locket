@@ -30,6 +30,9 @@ pub struct Component {
     pub memory: u64,
     #[serde(default)]
     pub runs: Runs,
+    /// Whether the accounts of the component, a provider, are the zones of the locket's DNS records.
+    #[serde(default)]
+    pub zones: bool,
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "topics")]
@@ -297,6 +300,7 @@ impl Component {
         Component {
             memory: Component::MEMORY,
             runs: Runs::Placed,
+            zones: false,
             settings: BTreeMap::new(),
             topics: BTreeMap::new(),
         }

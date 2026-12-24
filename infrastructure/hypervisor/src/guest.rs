@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use bytesize::ByteSize;
 use controller::{Change, Found, Things};
-use locket::schema::declaration::Image;
-use locket::schema::{Error, Name, Result};
+use locket::schema::declaration::{Image, Machine};
+use locket::schema::{Error, Result};
 use provider::disk::CONTENTS;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, TomlError, value};
@@ -64,12 +64,7 @@ fn text(ByteSize(size): ByteSize) -> String {
     format!("{}{}", size >> (10 * unit), UNITS[unit])
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Wanted {
-    pub(crate) settings: Settings,
-    /// The image its disk is made from.
-    pub(crate) image: Image,
-}
+pub(crate) type Wanted = Machine<Settings>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -82,17 +77,18 @@ pub(crate) enum Step {
     Delete(String),
 }
 
-pub(crate) fn thing(name: &str) -> String {
-    format!("machine {name}")
+/// Returns the name of the guest that is the thing `thing`.
+pub(crate) fn name(thing: &str) -> &str {
+    thing.strip_prefix("machine ").unwrap_or(thing)
 }
 
 /// Returns the changes that turn the guests `found` into those `wanted`.
-pub(crate) fn plan(wanted: &BTreeMap<Name, Wanted>, found: &Things<Guest>) -> Vec<Change<Step>> {
-    let made = wanted.iter().filter_map(|(name, wanted)| {
-        let (thing, name) = (thing(name.as_str()), name.to_string());
+pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<Guest>) -> Vec<Change<Step>> {
+    let made = wanted.iter().filter_map(|(thing, wanted)| {
+        let name = name(thing).to_owned();
         let (settings, image) = (wanted.settings, wanted.image.clone());
         let configure = Step::Configure(name.clone(), settings);
-        let Some(Found { state: guest, .. }) = found.get(&thing) else {
+        let Some(Found { state: guest, .. }) = found.get(thing) else {
             let steps = vec![
                 Step::Create(name.clone(), image),
                 configure,
@@ -114,11 +110,10 @@ pub(crate) fn plan(wanted: &BTreeMap<Name, Wanted>, found: &Things<Guest>) -> Ve
             change
         })
     });
-    let unwanted = found.keys().filter_map(|thing| {
-        let name = thing.strip_prefix("machine ")?;
-        let kept = wanted.keys().any(|wanted| wanted.as_str() == name);
-        let change = Change::delete(thing, vec![Step::Delete(name.to_owned())]);
-        (!kept).then(|| change.losing(CONTENTS))
+    let unwanted = found.keys().filter(|thing| !wanted.contains_key(*thing));
+    let unwanted = unwanted.map(|thing| {
+        let steps = vec![Step::Delete(name(thing).to_owned())];
+        Change::delete(thing, steps).losing(CONTENTS)
     });
     made.chain(unwanted).collect()
 }
@@ -159,7 +154,7 @@ impl List {
                 disk: guest.disk_size,
                 state,
             };
-            (thing(&guest.name), Found::unmarked(found))
+            (format!("machine {}", guest.name), Found::unmarked(found))
         });
         guests.collect()
     }
@@ -167,7 +162,7 @@ impl List {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::declaration::Digest;
+    use locket::schema::declaration::{Digest, Platform, Ports};
 
     use super::*;
 
@@ -182,12 +177,14 @@ mod tests {
         let settings = format!(r#"{{"memory":"{memory}","disk":"{disk}"}}"#);
         let wanted = Wanted {
             settings: serde_json::from_str(&settings).expect("a guest's settings"),
+            platform: Platform::Aarch64Linux,
+            ports: Ports::default(),
             image: Image {
                 url: "https://images.example.org/base.raw.zst".to_owned(),
                 digest: Digest([7; 32]),
             },
         };
-        let changes = plan(&[(Name::from_static("guest"), wanted)].into(), &found);
+        let changes = plan(&[("machine guest".to_owned(), wanted)].into(), &found);
         let [change] = <[_; 1]>::try_from(changes).expect("one change");
         let to = change.to.expect("the guest stays");
         Ok((change.steps?, to["state"].to_string()))
