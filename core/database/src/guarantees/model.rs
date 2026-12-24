@@ -7,13 +7,13 @@ use std::collections::BTreeMap;
 use object_store::memory::InMemory;
 use proptest::prelude::*;
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state_machine};
-use schema::database::{Conflict, Expected, Position, Put, Start};
+use schema::database::{Position, Put, Start};
 use schema::test::user;
 use schema::{Retention, TopicName};
 use tokio::runtime::Runtime;
 
 use super::Place;
-use crate::store::{Appended, Store};
+use crate::store::Store;
 
 /// A compacted topic of the model.
 const COMPACTED: TopicName = TopicName::from_static("test.compacted.v1");
@@ -48,7 +48,7 @@ struct Model {
     kept: BTreeMap<Position, Event>,
     last: Position,
     time: u64,
-    answer: Option<Appended>,
+    answer: Option<Position>,
 }
 
 /// What a test does to the store.
@@ -68,14 +68,6 @@ enum Transition {
 }
 
 impl Model {
-    /// Returns the position of the newest event of `key` of `topic`, if that event has a value.
-    fn valued(&self, topic: &TopicName, key: Option<&str>) -> Option<Position> {
-        let mut events = self.kept.iter().rev();
-        let newest = events.find(|(_, event)| event.topic == *topic && event.key.as_deref() == key);
-        let valued = newest.filter(|(_, event)| event.value.is_some());
-        valued.map(|(position, _)| *position)
-    }
-
     /// Returns whether the event at `position` is the newest of its key.
     fn is_newest(&self, position: Position, event: &Event) -> bool {
         let mut later = self.kept.range(position.next()..);
@@ -88,16 +80,8 @@ impl Model {
         self.kept.insert(self.last, event);
     }
 
-    /// Appends `puts` to `topic` at the model's time, unless a condition does not hold.
-    fn append(&mut self, topic: &TopicName, puts: &[Put]) -> Appended {
-        for (index, put) in puts.iter().enumerate() {
-            let newest = self.valued(topic, put.key.as_deref());
-            let holds = |expected| Expected::of(newest) == expected;
-            if !put.expected.is_none_or(holds) {
-                let index = u32::try_from(index).expect("a few puts");
-                return Err(Conflict { index, newest });
-            }
-        }
+    /// Appends `puts` to `topic` at the model's time, and returns the position of the first.
+    fn append(&mut self, topic: &TopicName, puts: &[Put]) -> Position {
         let first = self.last.next();
         for put in puts {
             self.add(Event {
@@ -107,7 +91,7 @@ impl Model {
                 time: self.time,
             });
         }
-        Ok(first)
+        first
     }
 
     /// Deletes each event but the newest of its key of the compacted topic, and each older than its
@@ -155,25 +139,17 @@ impl ReferenceStateMachine for Model {
         Just(model).boxed()
     }
 
-    fn transitions(state: &Model) -> BoxedStrategy<Transition> {
-        let model = state.clone();
-        let put = (0..3_usize, any::<Option<u8>>(), 0..4_u8);
+    fn transitions(_: &Model) -> BoxedStrategy<Transition> {
+        let put = (0..3_usize, any::<Option<u8>>());
         let puts = (0..2_usize, proptest::collection::vec(put, 1..4));
-        let puts = puts.prop_map(move |(topic, puts)| {
+        let puts = puts.prop_map(|(topic, puts)| {
             let topic = [COMPACTED, PERIOD][topic].clone();
-            let put = |(key, value, condition): (usize, Option<u8>, u8)| {
+            let put = |(key, value): (usize, Option<u8>)| {
                 let key = KEYS[key];
-                let newest = model.valued(&topic, key);
                 Put {
                     key: key.map(str::to_owned),
                     value: value.map(|value| vec![value]),
                     file: None,
-                    expected: match condition {
-                        0 => None,
-                        1 => Some(Expected::Absent),
-                        2 => Some(Expected::of(newest)),
-                        _ => Some(Expected::Newest(newest.unwrap_or_default().next())),
-                    },
                 }
             };
             let puts = puts.into_iter().map(put).collect();

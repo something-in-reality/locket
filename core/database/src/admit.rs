@@ -78,7 +78,6 @@ mod tests {
             key: Some("a".into()),
             value,
             file,
-            expected: None,
         }
     }
 

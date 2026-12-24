@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use identity::{Credential, EndpointId, Names};
 use kernel::{Directories, Kernel, Native as _};
-use schema::database::{Conflict, Expected};
 use schema::declaration::{Declaration, Envelope, Storage};
 use schema::kernel::{Ended, State};
 use schema::outage::Outage;
@@ -119,19 +118,18 @@ impl Process {
     }
 
     /// Appends `puts` to [`NOTES`].
-    async fn append(&self, puts: Vec<Put>) -> Result<Appended, Error> {
+    async fn append(&self, puts: Vec<Put>) -> Result<Position, Error> {
         let puts = puts.into_iter().map(|put| Put {
             key: put.key,
             value: put.value,
             file: None,
-            expected: put.expected,
         });
         let shared = Arc::clone(&self.database().shared);
         shared.append(user(), &NOTES, puts.collect(), None).await
     }
 
     /// Appends `puts` again for as long as the database says that it has stopped, as a caller does.
-    async fn insist(&self, puts: Vec<Put>) -> Appended {
+    async fn insist(&self, puts: Vec<Put>) -> Position {
         loop {
             match self.append(puts.clone()).await {
                 Ok(appended) => return appended,
@@ -163,43 +161,9 @@ async fn an_append_whose_answers_are_lost_succeeds_and_is_stored_once() {
         place.faults.lost.store(11, SeqCst);
         for value in 0..24 {
             let appended = process.append(vec![note("a", [value])]).await;
-            assert_matches!(appended, Ok(Ok(_)), "{value} on {}", place.storage);
+            assert_matches!(appended, Ok(_), "{value} on {}", place.storage);
         }
         assert_eq!(process.values().await, numbers(24), "{}", place.storage);
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn of_two_callers_with_one_condition_one_appends_and_an_append_again_names_its_event() {
-    for place in local() {
-        let process = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
-        process.runs().await;
-        place.faults.lost.store(5, SeqCst);
-        let mut expected = Expected::Absent;
-        for value in 0..6 {
-            let put = |value| Put {
-                expected: Some(expected),
-                ..note("a", [value])
-            };
-            let (one, other) = tokio::join!(
-                process.insist(vec![put(value)]),
-                process.insist(vec![put(value + 100)]),
-            );
-            let (first, conflict, stored) = match (one, other) {
-                (Ok(first), Err(conflict)) => (first, conflict, value),
-                (Err(conflict), Ok(first)) => (first, conflict, value + 100),
-                both => panic!("{both:?}"),
-            };
-            let newest = Conflict {
-                index: 0,
-                newest: Some(first),
-            };
-            assert_eq!(conflict, newest);
-            // The caller whose answer was lost on the way to it.
-            assert_eq!(process.insist(vec![put(stored)]).await, Err(newest));
-            assert_eq!(process.values().await.len(), usize::from(value) + 1);
-            expected = Expected::Newest(first);
-        }
     }
 }
 
@@ -208,7 +172,7 @@ async fn an_append_waits_for_a_storage_that_is_away_and_a_log_opens_once_it_is_b
     let place = Place::memory(InMemory::new());
     let process = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
     process.runs().await;
-    assert_matches!(process.append(vec![note("a", [0])]).await, Ok(Ok(_)));
+    assert_matches!(process.append(vec![note("a", [0])]).await, Ok(_));
 
     place.faults.down.store(true, SeqCst);
     let began = Instant::now();
@@ -232,7 +196,7 @@ async fn an_append_waits_for_a_storage_that_is_away_and_a_log_opens_once_it_is_b
     };
     let append = process.append(vec![note("a", [1])]);
     let (appended, (), ()) = tokio::join!(append, returns, others);
-    assert_matches!(appended, Ok(Ok(_)));
+    assert_matches!(appended, Ok(_));
     assert!(began.elapsed() < Duration::from_secs(620));
     assert_eq!(process.values().await, numbers(2));
     sleep(Duration::from_secs(1)).await;
@@ -265,7 +229,7 @@ async fn an_append_waits_for_a_storage_that_is_away_and_a_log_opens_once_it_is_b
     let began = Instant::now();
     process.runs().await;
     assert!(began.elapsed() <= Duration::from_secs(60));
-    assert_matches!(process.append(vec![note("a", [2])]).await, Ok(Ok(_)));
+    assert_matches!(process.append(vec![note("a", [2])]).await, Ok(_));
     assert_eq!(process.values().await, numbers(3));
 }
 
@@ -274,7 +238,7 @@ async fn of_two_processes_of_one_host_the_first_gives_way_for_good() {
     let place = Place::memory(InMemory::new());
     let first = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
     first.runs().await;
-    assert_matches!(first.append(vec![note("a", [0])]).await, Ok(Ok(_)));
+    assert_matches!(first.append(vec![note("a", [0])]).await, Ok(_));
     let second = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
     second.runs().await;
     first.gives_way("on `cloud` by declaration 1").await;
@@ -284,7 +248,7 @@ async fn of_two_processes_of_one_host_the_first_gives_way_for_good() {
             first.append(vec![note("a", [9])]).await,
             Err(Error::Stopped(_))
         );
-        assert_matches!(second.append(vec![note("a", [value])]).await, Ok(Ok(_)));
+        assert_matches!(second.append(vec![note("a", [value])]).await, Ok(_));
     }
     assert_eq!(second.values().await, numbers(10));
     // A new declaration is for whoever has the log next.
@@ -299,7 +263,7 @@ async fn the_host_of_an_older_declaration_gives_way_to_that_of_a_newer_one() {
     let place = Place::memory(InMemory::new());
     let old = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
     old.runs().await;
-    assert_matches!(old.append(vec![note("a", [0])]).await, Ok(Ok(_)));
+    assert_matches!(old.append(vec![note("a", [0])]).await, Ok(_));
     let new = Process::start(&place, VM, &declaration(&place, 2, VM)).await;
     new.runs().await;
     old.gives_way("on `vm` by declaration 2").await;
@@ -307,7 +271,7 @@ async fn the_host_of_an_older_declaration_gives_way_to_that_of_a_newer_one() {
     // Restarted, it still has the older one.
     let old = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
     old.gives_way("on `vm` by declaration 2").await;
-    assert_matches!(new.append(vec![note("a", [1])]).await, Ok(Ok(_)));
+    assert_matches!(new.append(vec![note("a", [1])]).await, Ok(_));
     old.declare(&declaration(&place, 3, CLOUD));
     old.runs().await;
     assert_eq!(old.values().await, numbers(2));
@@ -318,7 +282,7 @@ async fn a_late_write_of_an_older_declarations_host_stops_no_newer_one() {
     let place = Place::memory(InMemory::new());
     let new = Process::start(&place, VM, &declaration(&place, 2, VM)).await;
     new.runs().await;
-    assert_matches!(new.append(vec![note("a", [0])]).await, Ok(Ok(_)));
+    assert_matches!(new.append(vec![note("a", [0])]).await, Ok(_));
     // The other read the head before the newer one wrote its own, and is asleep since.
     let late = Head {
         owner: Owner {
@@ -332,7 +296,7 @@ async fn a_late_write_of_an_older_declarations_host_stops_no_newer_one() {
     late.write(&place.storage).await.expect("written");
     let opened = Store::open(&place.storage, 0).await.expect("opened");
     opened.begin(1000).await.expect("it goes on");
-    assert_matches!(new.insist(vec![note("a", [1])]).await, Ok(_));
+    new.insist(vec![note("a", [1])]).await;
     assert_eq!(new.values().await, numbers(2));
 }
 
@@ -345,9 +309,9 @@ async fn a_log_stays_where_it_is_and_none_is_begun_in_another_storage() {
     let [one, other] = &places;
     let process = Process::among(&places, CLOUD, &declaration(one, 1, CLOUD)).await;
     process.runs().await;
-    assert_matches!(process.append(vec![note("a", [0])]).await, Ok(Ok(_)));
+    assert_matches!(process.append(vec![note("a", [0])]).await, Ok(_));
     sleep(HOURLY).await;
-    assert_matches!(process.append(vec![note("a", [1])]).await, Ok(Ok(_)));
+    assert_matches!(process.append(vec![note("a", [1])]).await, Ok(_));
 
     // It is left also where it does not answer.
     one.faults.down.store(true, SeqCst);
@@ -383,7 +347,7 @@ async fn an_idle_database_asks_little_of_its_storage_and_a_read_that_waits_nothi
     let process = Process::start(&place, CLOUD, &declared).await;
     process.runs().await;
     for value in 0..20 {
-        assert_matches!(process.append(vec![note("a", [value])]).await, Ok(Ok(_)));
+        assert_matches!(process.append(vec![note("a", [value])]).await, Ok(_));
     }
     drop(process);
     // The next one reads the events from the storage's tables.
@@ -439,7 +403,7 @@ async fn an_end_at_any_request_leaves_each_acknowledged_append_and_each_whole() 
                 .expect("staged");
             let mut puts = puts(number);
             puts[0].file = Some(open.files.keep(staged).await.expect("kept"));
-            assert_matches!(append(&open.store, &puts).await, Ok(Ok(_)));
+            assert_matches!(append(&open.store, &puts).await, Ok(_));
             *place.faults.acknowledged.lock() += 1;
         }
         let topics = [(NOTES, Retention::Forever)].into();

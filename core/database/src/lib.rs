@@ -18,9 +18,8 @@
 //!
 //! An append is acknowledged once its events and files are in the storage. Where the log closes
 //! before the storage answers, it is opened again and asked whether the events are there, so an
-//! append is stored once or refused. A caller whose connection ends before the answer cannot know,
-//! and appends again on the same condition ([`Expected`](schema::database::Expected)): the events
-//! are then there once, and the conflict names the first of them.
+//! append is stored once or refused. A caller whose connection ends before the answer cannot know: if
+//! it appends again, the events may be there twice.
 //!
 //! The database opens its log again whenever that closes: at once, and after longer and longer waits
 //! where that fails. Meanwhile the log of the host, the component's state and the `retry` that
@@ -59,7 +58,7 @@ mod store;
 use error::Error;
 use files::{Contents, Files, Staged};
 pub use storage::{Identity, Storage, Token, Unaddressed};
-use store::{Appended, Head, Owner, Store};
+use store::{Head, Owner, Store};
 
 /// How long a read waits for an event before it answers with an empty page.
 const WAIT: Duration = Duration::from_secs(60);
@@ -496,7 +495,7 @@ impl Shared {
         topic: &TopicName,
         puts: Vec<Put<Contents>>,
         cause: Option<Position>,
-    ) -> Result<Appended, Error> {
+    ) -> Result<Position, Error> {
         admit::append(&by, topic, &puts)?;
         let open = self.open()?;
         let mut staged = Vec::with_capacity(puts.len());
@@ -528,7 +527,7 @@ impl Shared {
         topic: TopicName,
         staged: Vec<(Put<()>, Option<Staged>)>,
         cause: Option<Position>,
-    ) -> Result<Appended, Error> {
+    ) -> Result<Position, Error> {
         let mut puts = Vec::with_capacity(staged.len());
         for (put, staged) in staged {
             let file = match staged {
@@ -539,7 +538,6 @@ impl Shared {
                 key: put.key,
                 value: put.value,
                 file,
-                expected: put.expected,
             });
         }
         let mut unknown = None;
@@ -553,7 +551,7 @@ impl Shared {
                 if let Some(first) = unknown
                     && open.store.has(first).await?
                 {
-                    return Ok(Ok(first));
+                    return Ok(first);
                 }
                 let now = self.now();
                 open.store.append(&by, now, &topic, &puts, cause).await
@@ -808,7 +806,6 @@ impl Shared {
                 key: None,
                 value: Some(schema::encode(&outage)),
                 file: None,
-                expected: None,
             };
             let (topic, puts) = (Outage::TOPIC, [put]);
             let append = open.store.append(&by, self.now(), &topic, &puts, None);

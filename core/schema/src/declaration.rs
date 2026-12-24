@@ -1308,7 +1308,6 @@ mod tests {
             key: key.map(str::to_owned),
             value,
             file: None,
-            expected: None,
         }
     }
 

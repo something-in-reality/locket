@@ -50,20 +50,17 @@ pub trait Database: Read {
     /// The bytes of a file, written into a put.
     type Contents;
 
-    /// Appends all of `puts` to `topic`, or none of them, and returns the position of the first, or
-    /// the conflict of the first put whose condition does not hold.
+    /// Appends all of `puts` to `topic`, or none of them, and returns the position of the first.
     fn append(
         &self,
         topic: &TopicName,
         puts: Vec<Put<Self::Contents>>,
         cause: Option<Position>,
-    ) -> impl Future<Output = Result<Result<Position, Conflict>>> + Send;
+    ) -> impl Future<Output = Result<Position>> + Send;
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("unconditional append conflicted")]
-    Conflict(Conflict),
     #[error("event does not match its topic's type")]
     Decode(#[source] postcard::Error),
 }
@@ -268,22 +265,6 @@ pub struct Put<B = File> {
     pub key: Option<String>,
     pub value: Option<Vec<u8>>,
     pub file: Option<B>,
-    pub expected: Option<Expected>,
-}
-
-/// What a put requires of its key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
-pub enum Expected {
-    /// The key has no event, or its newest is a removal.
-    Absent,
-    Newest(Position),
-}
-
-impl Expected {
-    /// Returns what a key whose newest event with a value is at `newest` is expected to be.
-    pub fn of(newest: Option<Position>) -> Expected {
-        newest.map_or(Expected::Absent, Expected::Newest)
-    }
 }
 
 impl<B> Put<B> {
@@ -296,7 +277,6 @@ impl<B> Put<B> {
             key: Some(event.key().to_string()),
             value: Some(crate::encode(event)),
             file: None,
-            expected: None,
         }
     }
 
@@ -306,7 +286,6 @@ impl<B> Put<B> {
             key: None,
             value: Some(crate::encode(event)),
             file: None,
-            expected: None,
         }
     }
 
@@ -319,16 +298,6 @@ impl<B> Put<B> {
             key: Some(key.to_string()),
             value: None,
             file: None,
-            expected: None,
-        }
-    }
-
-    /// Returns the put, appended only if its key is as `expected` ([`Table::expected`]).
-    #[must_use]
-    pub fn expected(self, expected: Expected) -> Put<B> {
-        Put {
-            expected: Some(expected),
-            ..self
         }
     }
 
@@ -345,16 +314,8 @@ impl<B> Put<B> {
             key: self.key,
             value: self.value,
             file: self.file.map(f),
-            expected: self.expected,
         }
     }
-}
-
-/// A batch that is not appended, as the condition of one put does not hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Conflict {
-    pub index: u32,
-    pub newest: Option<Position>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
@@ -374,7 +335,8 @@ pub struct Page {
     pub last: bool,
 }
 
-/// The newest event of each key of a topic, and the newest without a key.
+/// The newest event of each key of a topic, and the newest without a key, of those that have a value of the
+/// topic's type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table<V> {
     keyed: BTreeMap<String, Record<V>>,
@@ -395,24 +357,16 @@ impl<V> Default for Table<V> {
 }
 
 impl<V> Table<V> {
-    /// Returns the newest event of `key`, if it has a value.
+    /// Returns the newest event of `key`.
     pub fn get(&self, key: &str) -> Option<&Record<V>> {
-        self.keyed.get(key).filter(|event| event.value.is_some())
+        self.keyed.get(key)
     }
 
-    /// Returns the newest event without a key, then that of each key in order, of those that have a
-    /// value.
+    /// Returns the newest event without a key, then that of each key in order.
     pub fn iter(&self) -> impl Iterator<Item = (Option<&str>, &Record<V>)> {
         let unkeyed = self.unkeyed.iter().map(|event| (None, event));
         let keyed = (self.keyed.iter()).map(|(key, event)| (Some(key.as_str()), event));
-        unkeyed
-            .chain(keyed)
-            .filter(|(_, event)| event.value.is_some())
-    }
-
-    /// Returns the state of `key` as a put expects it ([`Put::expected`]).
-    pub fn expected(&self, key: &str) -> Expected {
-        Expected::of(self.keyed.get(key).map(|event| event.position))
+        unkeyed.chain(keyed)
     }
 
     /// Returns the position the table is folded to.
@@ -430,25 +384,17 @@ impl<V: DeserializeOwned> Table<V> {
     /// Folds the page after the last one folded.
     pub fn fold(&mut self, page: Page, mut undecodable: impl FnMut(Position, &postcard::Error)) {
         for event in page.events {
-            let Some(value) = &event.value else {
-                match &event.key {
-                    Some(key) => drop(self.keyed.remove(key)),
-                    None => self.unkeyed = None,
-                }
-                continue;
-            };
-            let value = match crate::decode::<V>(value) {
-                Ok(value) => Some(value),
-                Err(error) => {
-                    undecodable(event.position, &error);
-                    None
-                }
-            };
+            let value = event.value.as_deref().and_then(|value| {
+                let value = crate::decode::<V>(value);
+                let value = value.inspect_err(|error| undecodable(event.position, error));
+                value.ok()
+            });
             let key = event.key.clone();
-            let folded = event.with_value(value);
-            match key {
-                Some(key) => drop(self.keyed.insert(key, folded)),
-                None => self.unkeyed = Some(folded),
+            let folded = value.map(|value| event.with_value(Some(value)));
+            match (key, folded) {
+                (Some(key), Some(folded)) => drop(self.keyed.insert(key, folded)),
+                (Some(key), None) => drop(self.keyed.remove(&key)),
+                (None, folded) => self.unkeyed = folded,
             }
         }
         self.position = page.next;
@@ -528,14 +474,11 @@ mod tests {
             table.iter().collect::<Vec<_>>(),
             [(Some(CLOUD.as_str()), &event(5, &CLOUD, Some(cloud)))]
         );
-        let expected = |host: &Name| table.expected(host.as_str());
-        assert_eq!(expected(&CLOUD), Expected::Newest(Position::from(5)));
-        assert_eq!(expected(&VM), Expected::Absent);
         assert_eq!(table.position(), Position::from(9));
     }
 
     #[test]
-    fn a_value_of_another_type_binds_its_key_to_none_and_keeps_its_position() {
+    fn a_value_of_another_type_binds_its_key_to_none() {
         let mut table = Table::<Status>::default();
         let status = crate::encode(&status(&Declaration::default(), &CLOUD));
         let events = [
@@ -546,8 +489,6 @@ mod tests {
         table.fold(page(events, 3), |position, _| defects.push(position));
         assert_eq!(defects, [Position::from(3)]);
         assert_eq!(table.get(CLOUD.as_str()), None);
-        let expected = table.expected(CLOUD.as_str());
-        assert_eq!(expected, Expected::Newest(Position::from(3)));
     }
 
     #[test]
@@ -574,13 +515,11 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Append f087f0ce7cb15fd3
+            Append f50ea071899352ce
             Next f2550ca15b9bcd6b
             ReadFile 6a8e4bd66a6422bb
-            Expected 7fbefeeb335a33d2
-            Conflict c41715d7ecd23734
             Start 6c10467ae7591d8e
         "#]]
-        .assert_eq(&schemas!(Append, Next, ReadFile, Expected, Conflict, Start));
+        .assert_eq(&schemas!(Append, Next, ReadFile, Start));
     }
 }

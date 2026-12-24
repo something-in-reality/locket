@@ -5,7 +5,7 @@ use std::future::pending;
 use std::time::Duration;
 
 use futures::future::{Either, select};
-use locket::schema::database::{self, Database as _, Position, Put};
+use locket::schema::database::{Database as _, Position, Put};
 use locket::schema::resource::{At, Key, Resource, Stage, Whose};
 use locket::schema::{Error, Event as _, Result};
 use locket::{Database, Topic, sleep};
@@ -51,8 +51,7 @@ impl World for Locket {
         cause: Option<Position>,
     ) -> Result<Position> {
         let put = resource.map_or_else(|| Put::delete::<Resource>(key), Put::set);
-        let appended = Database.append(&Resource::TOPIC, vec![put], cause).await?;
-        appended.map_err(|conflict| database::Error::Conflict(conflict).into())
+        Database.append(&Resource::TOPIC, vec![put], cause).await
     }
 
     async fn replaced(&self, key: &Key, sent: Option<Position>) {

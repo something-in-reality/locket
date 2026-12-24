@@ -38,7 +38,7 @@ use tempfile::TempDir;
 use crate::error::Error;
 use crate::faults::{Faults, Faulty};
 use crate::files::Contents;
-use crate::store::{Appended, Head, Owner, Store};
+use crate::store::{Head, Owner, Store};
 use crate::{Identity, Open, Storage};
 
 const NOTES: TopicName = TopicName::from_static("test.notes.v1");
@@ -186,12 +186,11 @@ fn note(key: &str, value: impl Into<Vec<u8>>) -> Put {
         key: Some(key.to_owned()),
         value: Some(value.into()),
         file: None,
-        expected: None,
     }
 }
 
 /// Appends `puts` to [`NOTES`] at time 1000.
-async fn append(store: &Store, puts: &[Put]) -> Result<Appended, Error> {
+async fn append(store: &Store, puts: &[Put]) -> Result<Position, Error> {
     store.append(&user(), 1000, &NOTES, puts, None).await
 }
 

@@ -52,16 +52,6 @@ const TYPES: requests::Types<'static> = requests::Types {
         ("locket:database/read", "page", "crate::database::Page"),
         ("locket:database/write", "put", "crate::database::Put<()>"),
         (
-            "locket:database/write",
-            "conflict",
-            "crate::database::Conflict",
-        ),
-        (
-            "locket:database/write",
-            "expected",
-            "crate::database::Expected",
-        ),
-        (
             "locket:programs/unsafe",
             "command",
             "crate::programs::Command",

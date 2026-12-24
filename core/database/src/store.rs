@@ -29,7 +29,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use object_store::ObjectStoreExt as _;
 use object_store::path::Path as Location;
-use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Record, Start};
+use schema::database::{File, Hash, Page, Position, Put, Record, Start};
 use schema::{Caller, Report, Retention, TopicName};
 use serde::de::DeserializeOwned;
 use slatedb::config::{
@@ -61,10 +61,6 @@ const PAGE: usize = 256;
 
 /// The bytes of values at which a page ends.
 const PAGE_BYTES: usize = 1 << 20;
-
-/// What an append answers: the position of its first event, or the conflict of the first put whose
-/// condition does not hold.
-pub(crate) type Appended = Result<Position, Conflict>;
 
 /// Returns how SlateDB keeps a log that gets a few hundred events a day and fits in memory. Each of
 /// its own defaults is for a busy one, and an idle one would ask its storage 10,000 times an hour.
@@ -380,7 +376,7 @@ impl Store {
     }
 
     /// Appends `puts` to `topic` by `by` at `time`, which `cause` caused, at the positions after
-    /// the last, if every put's condition holds.
+    /// the last. Returns the first of them.
     pub(crate) async fn append(
         &self,
         by: &Caller,
@@ -388,18 +384,8 @@ impl Store {
         topic: &TopicName,
         puts: &[Put],
         cause: Option<Position>,
-    ) -> Result<Appended, Error> {
+    ) -> Result<Position, Error> {
         let mut last = self.last.write().await;
-        for (index, put) in puts.iter().enumerate() {
-            let Some(expected) = put.expected else {
-                continue;
-            };
-            let newest = self.valued(topic, put.key.as_deref()).await?;
-            if Expected::of(newest) != expected {
-                let index = u32::try_from(index).expect("a batch has at most 256 puts");
-                return Ok(Err(Conflict { index, newest }));
-            }
-        }
         let mut position = *last;
         let first = Position::from(position + 1);
         let mut batch = Batch::new();
@@ -421,7 +407,7 @@ impl Store {
             first,
             source: Box::new(source),
         })?;
-        Ok(Ok(first))
+        Ok(first)
     }
 
     /// Returns whether the log has the events of an append that began at `first` in an opening before

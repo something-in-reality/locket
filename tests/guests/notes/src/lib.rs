@@ -67,7 +67,6 @@ async fn write(note: &str) -> locket::Result<String> {
         key: None,
         value: Some(note.as_bytes().to_vec()),
         file: Some(contents),
-        expected: None,
     };
     let topic = topic()?;
     let half = note.repeat(REPEATED / 2).into_bytes();
@@ -77,7 +76,7 @@ async fn write(note: &str) -> locket::Result<String> {
         }
     };
     let (appended, ()) = futures::join!(Database.append(&topic, vec![put], None), written);
-    let position = appended?.expect("a put that expects nothing has no conflict");
+    let position = appended?;
     eprintln!("kept {note}");
     Ok(u64::from(position).to_string())
 }

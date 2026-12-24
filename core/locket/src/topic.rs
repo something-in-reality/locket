@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
-use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Read, Record, Start};
+use schema::database::{File, Hash, Page, Position, Put, Read, Record, Start};
 use schema::{Caller, Placement, TopicName, Transient as _};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamResult, StreamWriter};
 
@@ -62,22 +62,15 @@ impl schema::database::Database for Database {
         topic: &TopicName,
         puts: Vec<Put<Contents>>,
         cause: Option<Position>,
-    ) -> schema::Result<std::result::Result<Position, Conflict>> {
+    ) -> schema::Result<Position> {
         let puts = puts.into_iter().map(|put| write::Put {
             key: put.key,
             value: put.value,
             file: put.file.map(Contents::into_parts),
-            expected: put.expected.map(|expected| match expected {
-                Expected::Absent => write::Expected::Absent,
-                Expected::Newest(position) => write::Expected::Newest(position.into()),
-            }),
         });
         let cause = cause.map(u64::from);
         let appended = write::append(topic.to_string(), puts.collect(), cause).await?;
-        Ok(appended.map(Position::from).map_err(|conflict| Conflict {
-            index: conflict.index,
-            newest: conflict.newest.map(Position::from),
-        }))
+        Ok(appended.into())
     }
 }
 

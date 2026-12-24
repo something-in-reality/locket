@@ -114,14 +114,6 @@ interface write {
     use locket:kernel/types@3.0.0.{error, contents};
     use types.{position};
 
-    /// The newest event the key must have for a put to be written.
-    variant expected {
-        /// The key has no value.
-        absent,
-        /// The key's newest event has a value, and is at this position.
-        newest(position),
-    }
-
     /// One event to write.
     record put {
         /// The key; none for an event without one. In a topic keyed by host, the key is the
@@ -131,25 +123,15 @@ interface write {
         value: option<list<u8>>,
         /// The file. The event is written only if the future resolves `ok`.
         file: option<contents>,
-        expected: option<expected>,
-    }
-
-    /// Why nothing was written: the `expected` of one put did not hold.
-    record conflict {
-        /// The put, by its place in the list.
-        index: u32,
-        /// The position of the key's newest event, if that event has a value.
-        newest: option<position>,
     }
 
     /// Writes `puts` to `topic`, all of them or none, at consecutive positions, and returns the
-    /// first; or the conflict of the first put whose `expected` does not hold. `cause` is the
-    /// event they answer or result from. A value is at most 1 MiB, a key at most 1 KiB, and there
-    /// are at most 256 puts, of 16 MiB of keys and values together.
+    /// first. `cause` is the event they answer or result from. A value is at most 1 MiB, a key at
+    /// most 1 KiB, and there are at most 256 puts, of 16 MiB of keys and values together.
     ///
     /// `retry` where the database did not answer: the events may have been written. `reject` where
     /// a put is past a limit, removes a key and has a file, or is one the topic does not take from
     /// its writer.
     append: async func(topic: string, puts: list<put>, cause: option<position>)
-        -> result<result<position, conflict>, error>;
+        -> result<position, error>;
 }

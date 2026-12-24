@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
 
-use super::{Conflict, Database, Error, Expected, Page, Position, Put, Read, Record, Start, Table};
+use super::{Database, Error, Page, Position, Put, Read, Record, Start, Table};
 use crate::{Event, Result, TopicName};
 
 /// The topic of `E`, read and written as `E`s through `D`.
@@ -78,20 +78,6 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.put(Put::set(event)).await
     }
 
-    /// Publishes `event` as the newest of its key, if the key is as `expected`
-    /// ([`Table::expected`]).
-    pub async fn update(
-        &self,
-        event: &E,
-        expected: Expected,
-    ) -> Result<std::result::Result<Position, Conflict>>
-    where
-        E::Key: fmt::Display,
-    {
-        let put = Put::set(event).expected(expected);
-        self.database.append(&E::TOPIC, vec![put], None).await
-    }
-
     /// Publishes `event`, which has no key.
     pub async fn publish(&self, event: &E) -> Result<Position>
     where
@@ -126,8 +112,7 @@ impl<E: Event, D: Database> Topic<E, D> {
     }
 
     async fn put(&self, put: Put<D::Contents>) -> Result<Position> {
-        let appended = self.database.append(&E::TOPIC, vec![put], None).await?;
-        appended.map_err(|conflict| Error::Conflict(conflict).into())
+        self.database.append(&E::TOPIC, vec![put], None).await
     }
 
     async fn read_key(&self, key: Option<&str>) -> Result<Option<Record<E>>> {
@@ -331,7 +316,7 @@ mod tests {
             _: &TopicName,
             puts: Vec<Put<()>>,
             cause: Option<Position>,
-        ) -> Result<std::result::Result<Position, Conflict>> {
+        ) -> Result<Position> {
             let mut events = self.events.lock().expect("unpoisoned");
             let end = |events: &Vec<Record>| {
                 Position::from(u64::try_from(events.len()).expect("few")).next()
@@ -349,7 +334,7 @@ mod tests {
                     cause,
                 });
             }
-            Ok(Ok(first))
+            Ok(first)
         }
     }
 
@@ -379,11 +364,9 @@ mod tests {
                 key: Some(CLOUD.to_string()),
                 value: Some(vec![0xff]),
                 file: None,
-                expected: None,
             };
             let appended = topic.database.append(&Status::TOPIC, vec![put], None).await;
-            let appended = appended.expect("appended");
-            appended.expect("unconditional");
+            appended.expect("appended");
             assert_matches!(topic.get(&CLOUD).await, Err(crate::Error::Reject(_)));
         });
     }

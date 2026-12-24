@@ -8,7 +8,7 @@ use std::time::Duration;
 use backon::{ExponentialBuilder, Retryable as _};
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use schema::database::{Append, Conflict, Next, Page, Position, Put, Read, Start};
+use schema::database::{Append, Next, Page, Position, Put, Read, Start};
 use schema::{Name, Request, Result, TopicName};
 
 use crate::Message;
@@ -84,7 +84,7 @@ impl schema::database::Database for Database {
         topic: &TopicName,
         puts: Vec<Put<Self::Contents>>,
         cause: Option<Position>,
-    ) -> Result<std::result::Result<Position, Conflict>> {
+    ) -> Result<Position> {
         let mut streams = Vec::new();
         let puts = (puts.into_iter()).map(|put| put.map_file(|file| streams.push(file)));
         let value = Append {
