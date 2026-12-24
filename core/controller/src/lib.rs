@@ -179,6 +179,8 @@ pub struct Change<S> {
     /// What is deleted with it and cannot be made again, which a person reads before they agree to
     /// the change.
     pub loses: Option<String>,
+    /// Why the host restarts for it, which a person reads too.
+    pub restarts: Option<String>,
     /// Or why the change cannot be made.
     pub steps: Result<Vec<S>, String>,
 }
@@ -191,6 +193,7 @@ impl<S> Change<S> {
             thing: thing.into(),
             to: Some(serde_json::to_value(to).expect("what is wanted serializes to JSON")),
             loses: None,
+            restarts: None,
             steps: Ok(steps),
         }
     }
@@ -201,6 +204,7 @@ impl<S> Change<S> {
             thing: thing.into(),
             to: None,
             loses: None,
+            restarts: None,
             steps: Ok(steps),
         }
     }
@@ -212,6 +216,7 @@ impl<S> Change<S> {
             thing: self.thing,
             to: self.to,
             loses: self.loses,
+            restarts: self.restarts,
             steps: self
                 .steps
                 .map(|steps| steps.into_iter().map(step).collect()),
@@ -224,6 +229,15 @@ impl<S> Change<S> {
     pub fn losing(self, what: impl Into<String>) -> Change<S> {
         Change {
             loses: Some(what.into()),
+            ..self
+        }
+    }
+
+    /// Returns the change as one for which the host restarts if `why` is given.
+    #[must_use]
+    pub fn restarting(self, why: Option<String>) -> Change<S> {
+        Change {
+            restarts: why,
             ..self
         }
     }

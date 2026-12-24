@@ -40,7 +40,7 @@ pub use hypervisor::Hypervisor;
 pub use image::published;
 pub use internet::{Connection, Dns, Listener, Net, SERVICES, Vendors};
 pub use machine::Machine;
-pub use nix::{Boot, Files, Nix};
+pub use nix::{Files, Nix, boots};
 pub use programs::Programs;
 pub use release::{components, release};
 pub use runtime::run;

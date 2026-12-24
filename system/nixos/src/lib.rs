@@ -1,9 +1,9 @@
 //! `nixos`: switches a NixOS host to its declared system, confirms its boot, and places its files
 //! and apps. Beside that it keeps the host's tokens fresh, and publishes the failures of its units.
 
+mod boots;
 mod command;
 mod failures;
-mod layout;
 mod switch;
 
 use std::collections::BTreeMap;
@@ -16,16 +16,15 @@ use bindings::exports::wasi::cli::run;
 use controller::{Change, Controller, Permit, Things};
 use futures::future::{Either, select};
 use host::buckets::{Buckets, refreshing};
-use host::{Error, Need, Result};
+use host::{CURRENT, Error, Need, Result};
 use host::{State, Step, Unit, Wanted};
 use locket::schema::database::Position;
-use locket::schema::nix::{NIXOS, STORE, SYSTEM, StorePath, Systems};
+use locket::schema::nix::{Boots, NIXOS, STORE, SYSTEM, StorePath, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Declared, Process, setting, sleep};
 
 use crate::command::Checks;
-use crate::layout::Layout;
 use crate::switch::{
     ACTIVATION, Act, Boot, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Host, KEPT, REVERT, RUN,
     STATE, SWITCH, TIMER, TRIED, Undo,
@@ -81,7 +80,13 @@ impl<'a> Nixos<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(untagged)]
 enum Own {
-    System(Host),
+    System {
+        #[serde(flatten)]
+        host: Host,
+        /// What the system boots that the host runs.
+        #[serde(skip)]
+        boots: Box<Boots>,
+    },
     Boot(Boot),
 }
 
@@ -107,7 +112,11 @@ impl Controller for Nixos<'_> {
     async fn find(&self, _: &str, wanted: &Wanted) -> locket::schema::Result<Things<State<Own>>> {
         let host = settled().await?;
         let boot = boot(&host.systems).await?;
-        let own = [(SYSTEM, Own::System(host)), (BOOT, Own::Boot(boot))];
+        let boots = Box::new(boots(CURRENT).await?);
+        let own = [
+            (SYSTEM, Own::System { host, boots }),
+            (BOOT, Own::Boot(boot)),
+        ];
         Ok(host::find(&NIXOS, wanted, own).await?)
     }
 
@@ -134,22 +143,26 @@ impl Controller for Nixos<'_> {
             let steps = confirm.iter().cloned().map(Step::Own).collect();
             changes.push(Change::to(BOOT, &Boot::Confirmed, steps));
         }
-        let (Some(need), Some(Own::System(found))) = (&wanted.system, own(SYSTEM)) else {
+        let (Some(need), Some(Own::System { host, boots })) = (&wanted.system, own(SYSTEM)) else {
             changes.extend(apps);
             return changes;
         };
-        let acts = switch::steps(need, found);
+        let acts = switch::steps(need, host);
         let begins = acts.iter().any(|act| matches!(act, Act::Try(_)));
+        let switches = begins || acts.iter().any(|act| matches!(act, Act::Reboot(_)));
+        let to = wanted.boots.as_ref().filter(|_| switches);
+        let restarts = to.and_then(|to| boots::restarts(boots, to));
         let fetch = begins.then(|| Step::Fetch(need.clone()));
         let awaits = confirm.contains(&Act::Reach) || !acts.is_empty();
         let confirm = awaits.then_some(confirm).into_iter().flatten();
         let acts = confirm.chain(acts).map(Step::Own);
         let steps: Vec<_> = fetch.into_iter().chain(acts).collect();
         let to = Systems::of(&need.system.path);
-        let switch = (!steps.is_empty()).then(|| Change::to(SYSTEM, &to, steps));
+        let switch =
+            (!steps.is_empty()).then(|| Change::to(SYSTEM, &to, steps).restarting(restarts));
         if begins {
             changes.extend(apps);
-            let switch = switch.map(|switch| host::unless_refused(switch, need, &found.systems));
+            let switch = switch.map(|switch| host::unless_refused(switch, need, &host.systems));
             changes.extend(switch);
         } else {
             changes.extend(switch);
@@ -186,7 +199,7 @@ impl Nixos<'_> {
             }
             Act::Reset(units) => ran(command::reset(units)).await,
             Act::Restore(runs) => install(runs, Checks::Skip).await,
-            Act::Try(need) if reboots(&need.system.path).await? => {
+            Act::Try(need) if restarts(&need.system.path).await? => {
                 begin(need).await?;
                 reboot(&need.system.path).await
             }
@@ -353,8 +366,14 @@ async fn boot(systems: &Systems) -> Result<Boot> {
     })
 }
 
-async fn reboots(target: &StorePath) -> Result<bool> {
-    let files = Process::output(command::layouts(target)).await?;
+async fn restarts(target: &StorePath) -> Result<bool> {
+    let (from, to) = (boots(CURRENT).await?, boots(target.as_str()).await?);
+    Ok(boots::restarts(&from, &to).is_some())
+}
+
+/// Returns what `system`, a toplevel or a link to one, boots.
+async fn boots(system: &str) -> Result<Boots> {
+    let files = Process::output(command::boots(system)).await?;
     let files = String::from_utf8_lossy(&files);
     let mut read = Vec::new();
     for path in files.lines() {
@@ -368,13 +387,9 @@ async fn reboots(target: &StorePath) -> Result<bool> {
         read.push(locket::filesystem::read(STORE, relative).await?);
     }
     match read.as_slice() {
-        [bootspec, fstab, to_bootspec, to_fstab] => {
-            let running = Layout::read(bootspec.as_deref(), fstab.as_deref())?;
-            let to = Layout::read(to_bootspec.as_deref(), to_fstab.as_deref())?;
-            Ok(running.reboots(&to))
-        }
+        [bootspec, fstab] => boots::read(bootspec.as_deref(), fstab.as_deref()),
         _ => Err(Error::Invalid {
-            what: "layouts",
+            what: "files of a system",
             value: files.into_owned(),
         }),
     }

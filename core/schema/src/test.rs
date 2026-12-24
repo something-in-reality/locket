@@ -102,6 +102,7 @@ impl Default for Declaration {
                 tokens: identity::jwk(&seed.p256_key()),
                 platform,
                 system: Some(system),
+                boots: None,
                 machine: None,
                 serve: BTreeMap::new(),
                 records: BTreeMap::new(),

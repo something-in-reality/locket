@@ -1,6 +1,6 @@
 //! What locket guarantees, a function each, which returns why it does not hold.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::command::Ran;
@@ -349,14 +349,29 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
     };
     let diff = diffs(life, from).await?;
     holds(diff.code == 0, || format!("the diff: {diff:?}"))?;
+    let boots = || {
+        hosts
+            .keys()
+            .filter_map(|host| Some((host, life.world.seen(host)?.boots)))
+    };
+    let booted: BTreeMap<_, _> = boots().collect();
     let ended = life.deploy(from, LONG).await;
-    let right = |ended: &Ran| ended.code == 0 && ended.out.starts_with(&diff.out);
+    let lines = diff.out.split_inclusive('\n');
+    let plan: String = lines.filter(|line| !line.starts_with("help: ")).collect();
+    let right = |ended: &Ran| ended.code == 0 && ended.out.starts_with(&plan);
     holds(ended.as_ref().is_some_and(right), || {
         format!("the deploy ends with {ended:?} after {diff:?}")
     })?;
     let (Some((serial, before)), Some((next, files))) = (before, follows()) else {
         return Err("the laptop has no declaration".to_owned());
     };
+    for (host, boots) in boots() {
+        let restarted = booted.get(host).is_some_and(|before| boots != *before);
+        let said = |how: &str| diff.out.contains(&format!("warning: {host} {how}: "));
+        holds(said("restarts") == restarted || said("may restart"), || {
+            format!("`{host}` restarted, or did not: {restarted}, after {diff:?}")
+        })?;
+    }
     let shown = shown(&diff.out);
     let mut made = match serial == next {
         true => BTreeSet::new(),

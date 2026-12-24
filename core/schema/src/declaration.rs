@@ -267,6 +267,8 @@ pub struct Host {
     pub id: Id<identity::Host>,
     pub platform: Platform,
     pub system: Option<Built>,
+    /// What the system boots, or `None` for a Mac's or where there is none.
+    pub boots: Option<nix::Boots>,
     /// The machine that a component makes, or `None` for one that a person installs.
     pub machine: Option<Machine>,
     /// `locket.serve` of its modules: each public port of each hostname, and where it is forwarded.
@@ -1504,8 +1506,8 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 503e6498a245839d
-            Host 27538d1e0eb0d7cb
+            Declaration c34b0f05e7a27217
+            Host e07347f352bda8aa
             Platform 4ca45adfd164c8cd
             Machine 317b7ea56b40e7be
             Ports 74f31a34ee88ce01

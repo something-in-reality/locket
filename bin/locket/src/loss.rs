@@ -1,26 +1,33 @@
-//! What a deploy loses that cannot be made again, such as a machine's disk. None of it is lost
-//! until a person names the thing: at the prompt, or with `--losing`.
+//! What a deploy loses that cannot be made again, such as a machine's disk, or what is open on the
+//! host that a person works on when it restarts. None of it is lost until a person names the thing:
+//! at the prompt, or with `--losing`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anyhow::Result;
-use schema::thing::{Change, Key};
+use schema::thing::Key;
 
-use crate::diff::changed;
 use crate::line::Line;
 use crate::story::{short, subject};
 use crate::{Machine, Refusal};
 
+/// A change that loses something.
+#[derive(Debug)]
+pub(crate) struct Loss {
+    /// What shows the change.
+    pub(crate) lines: Vec<Line>,
+    pub(crate) what: String,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Losses {
-    /// Each change that loses something, and what that is.
-    changes: BTreeMap<Key, (Change, String)>,
+    changes: BTreeMap<Key, Loss>,
     named: BTreeSet<Key>,
 }
 
 impl Losses {
-    pub(crate) fn new(changes: BTreeMap<Key, (Change, String)>) -> Losses {
+    pub(crate) fn new(changes: BTreeMap<Key, Loss>) -> Losses {
         Losses {
             changes,
             named: BTreeSet::new(),
@@ -52,7 +59,7 @@ impl Losses {
 
     /// Has the person at the terminal type the words of each thing that is not named yet.
     pub(crate) async fn ask(&mut self, machine: &Machine) -> Result<()> {
-        for (key, (_, what)) in &self.changes {
+        for (key, Loss { what, .. }) in &self.changes {
             if self.named.contains(key) {
                 continue;
             }
@@ -80,14 +87,12 @@ impl Losses {
 
 impl fmt::Display for Losses {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (key, (change, _)) in &self.changes {
-            writeln!(f, "{}", changed(key, change))?;
+        for (key, Loss { lines, what }) in &self.changes {
+            lines.iter().try_for_each(|line| writeln!(f, "{line}"))?;
             if !self.named.contains(key) {
-                let help = format!(
-                    "to lose it, deploy with `{}`; to keep it, put it back in the files",
-                    option(&self.words(key))
-                );
-                writeln!(f, "{}", Line::help(help))?;
+                let option = option(&self.words(key));
+                let help = Line::help(format!("to lose {what}, deploy with `{option}`"));
+                writeln!(f, "{help}")?;
             }
         }
         Ok(())
@@ -103,32 +108,32 @@ pub(crate) fn option(words: &str) -> String {
 mod tests {
     use super::*;
 
-    const LOST: [&str; 4] = [
+    const LOST: [&str; 5] = [
         "laptop/hypervisor/laptop/machine spare",
         "vm/github/acme/repository site",
         "vm/github/lab/repository site",
         "vm/google-cloud/acme/machine web",
+        "vm/nixos/vm/system",
     ];
 
     /// The words of each, of which two have the same name.
-    const WORDS: [&str; 4] = [
+    const WORDS: [&str; 5] = [
         "machine spare",
         "github acme: repository site",
         "github lab: repository site",
         "machine web",
+        "system vm",
     ];
 
     fn losses(lost: &[&str]) -> Losses {
-        let change = |key: &&str| {
-            let what = "what it holds".to_owned();
-            let change = Change {
-                from: Some("{}".to_owned()),
-                to: None,
-                loses: Some(what.clone()),
+        let loss = |key: &&str| {
+            let loss = Loss {
+                lines: vec![Line::note(*key)],
+                what: "what it holds".to_owned(),
             };
-            (key.parse().expect("a key"), (change, what))
+            (key.parse().expect("a key"), loss)
         };
-        Losses::new(lost.iter().map(change).collect())
+        Losses::new(lost.iter().map(loss).collect())
     }
 
     fn named(lost: &[&str], losing: &[&str]) -> Result<Vec<String>, Refusal> {
@@ -170,11 +175,10 @@ mod tests {
         losses.name(&names).expect("both are lost");
         let shown = anstream::adapter::strip_str(&losses.to_string()).to_string();
         let expected = "\
-            - hypervisor laptop: machine spare, and what it holds\n\
-            - github acme: repository site, and what it holds\n\
-            help: to lose it, deploy with `--losing \"repository site\"`; to keep it, put it back \
-            in the files\n\
-            - google-cloud acme: machine web, and what it holds\n";
+            note: laptop/hypervisor/laptop/machine spare\n\
+            note: vm/github/acme/repository site\n\
+            help: to lose what it holds, deploy with `--losing \"repository site\"`\n\
+            note: vm/google-cloud/acme/machine web\n";
         assert_eq!(shown, expected);
     }
 }

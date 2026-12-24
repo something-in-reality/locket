@@ -269,6 +269,7 @@ fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
 /// Returns the name that a person gives the thing `key`, where no other thing beside it has the same.
 pub(crate) fn short(key: &thing::Key) -> String {
     match &key.thing {
+        Some(at) if at.name == SYSTEM => format!("{SYSTEM} {}", at.place),
         Some(at) => at.name.clone(),
         None => subject(key),
     }
@@ -442,7 +443,7 @@ mod tests {
         let change = Change {
             from: Some(r#"{"type":"small","zone":"a"}"#.to_owned()),
             to: Some(r#"{"type":"large","zone":"a"}"#.to_owned()),
-            loses: None,
+            ..Change::default()
         };
         assert_eq!(
             super::described(&key, &change),

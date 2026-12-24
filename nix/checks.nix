@@ -61,6 +61,15 @@ in
                 path = stored "system-${name}";
                 derivation = stored "system-${name}.drv";
               };
+              boots =
+                if host.boots == null then
+                  null
+                else
+                  host.boots
+                  // {
+                    kernel = stored "linux";
+                    initrd = stored "initrd";
+                  };
             }
           ) evaluated.hosts;
         };

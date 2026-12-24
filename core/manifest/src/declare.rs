@@ -337,6 +337,7 @@ fn hosts(
             tokens,
             platform: host.platform,
             system: evaluation.map(Evaluation::built),
+            boots: evaluation.and_then(|evaluation| evaluation.boots.clone()),
             machine: machine.transpose()?,
             serve: evaluation
                 .map(|evaluation| evaluation.serve.clone())

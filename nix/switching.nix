@@ -94,8 +94,8 @@ let
       ];
     };
 
-  # The systems the machine is declared, by name.
-  systems = lib.mapAttrs (_: module: (system self module).config.system.build.toplevel) {
+  # The configurations of the systems the machine is declared, by name.
+  systems = lib.mapAttrs (_: module: (system self module).config) {
     # Changes a unit, and `locketd`'s own, so the activation restarts it.
     next = {
       systemd.services.beside.environment.SYSTEM = "next";
@@ -124,21 +124,27 @@ let
     (system before {
       imports = [ "${before}/nix/modules/image.nix" ];
       image.repart.compression.enable = lib.mkForce false;
-      system.extraDependencies = lib.attrValues systems;
+      system.extraDependencies = map (config: config.system.build.toplevel) (lib.attrValues systems);
     }).config;
 
-  # The flake's `locket` by the release `flake`, with the machine's system `toplevel`, as the command reads
-  # it: with the machine alone, and with the host `other`.
+  # The flake's `locket` by the release `flake`, with the machine's system of the configuration `config`,
+  # as the command reads it: with the machine alone, and with the host `other`.
   printed =
-    flake: toplevel:
+    flake: config:
     let
       evaluated = (flake.lib.outputs { self = ./switching; }).locket;
-      host = evaluated.hosts.machine // {
-        system = {
-          path = toplevel.outPath;
-          derivation = toplevel.drvPath;
+      inherit (config.system.build) toplevel;
+      host =
+        evaluated.hosts.machine
+        // {
+          system = {
+            path = toplevel.outPath;
+            derivation = toplevel.drvPath;
+          };
+        }
+        // lib.optionalAttrs (evaluated.hosts.machine ? boots) {
+          boots = import ./boots.nix { inherit config lib; };
         };
-      };
       of =
         others:
         evaluated
@@ -177,15 +183,16 @@ in
           testScript =
             { nodes, ... }:
             let
-              declared = systems // {
-                first = disk.system.build.toplevel;
+              configs = systems // {
+                first = disk;
               };
+              declared = lib.mapAttrs (_: config: config.system.build.toplevel) configs;
               files = lib.mapAttrs (
-                name: toplevel:
+                name: config:
                 lib.mapAttrs (hosts: json: "${pkgs.writeText "${name}-${hosts}.json" json}") (
-                  printed (if name == "first" then before else self) toplevel
+                  printed (if name == "first" then before else self) config
                 )
-              ) declared;
+              ) configs;
               derivations = map (toplevel: builtins.unsafeDiscardOutputDependency toplevel.drvPath) (
                 lib.attrValues declared
               );
@@ -267,25 +274,27 @@ in
                   machine.succeed(f"nix-store --register-validity < {FILES}/registration")
 
 
-              def deploying(name: str, hosts: str, locket: str = "locket") -> str:
+              def deploying(name: str, hosts: str, locket: str = "locket", restarts: bool = False) -> str:
                   """Has nix print the flake with the system `name`, in a locket of `hosts`, and returns the
-                  command by which `user` deploys it with the program `locket`. Only the key makes the
-                  credential of `other`."""
+                  command by which `user` deploys it with the program `locket`, and agrees that the machine
+                  `restarts`. Only the key makes the credential of `other`."""
                   machine.succeed(f"ln -sfn {FILES}/{name}-{hosts}.json ${evaluation}")
                   key = f"{KEY} " if hosts == "unanswered" else ""
-                  return f"su - user -c '{key}{locket} -C {FILES}/locket deploy --yes'"
+                  losing = ' --losing "system machine"' if restarts else ""
+                  return f"su - user -c '{key}{locket} -C {FILES}/locket deploy --yes{losing}'"
 
 
-              def deploy(name: str, locket: str = "locket") -> tuple[int, str]:
+              def deploy(name: str, locket: str = "locket", restarts: bool = False) -> tuple[int, str]:
                   """Deploys the system `name` in a locket of the machine alone, and returns how the deploy
                   ended and what it printed."""
-                  return machine.execute(f"{deploying(name, 'alone', locket)} 2>&1")
+                  return machine.execute(f"{deploying(name, 'alone', locket, restarts)} 2>&1")
 
 
-              def begin(name: str, hosts: str) -> None:
+              def begin(name: str, hosts: str, restarts: bool = False) -> None:
                   """Begins a deploy of the system `name` in a locket of `hosts`. It does not end: the
                   machine reboots, or `other` never answers."""
-                  machine.succeed(f"{deploying(name, hosts)} > /root/deploy 2>&1 &")
+                  command = deploying(name, hosts, restarts=restarts)
+                  machine.succeed(f"{command} > /root/deploy 2>&1 &")
 
 
               def unanswered(name: str) -> None:
@@ -341,9 +350,10 @@ in
                   ended, printed = deploy("first")
                   t.assertEqual(ended, 0, printed)
                   before = machine.succeed("systemctl show --property=MainPID locket")
-                  ended, printed = deploy("next", "${lib.getExe (command self pkgs)}")
+                  ended, printed = deploy("next", "${lib.getExe (command self pkgs)}", restarts=True)
                   print(printed)
                   t.assertEqual(ended, 0, printed)
+                  t.assertIn("machine may restart: ", printed)
                   runs("next")
                   t.assertEqual(entries("next"), ["+1"])
                   machine.fail("systemctl is-active locket-rollback.timer")
@@ -366,10 +376,14 @@ in
                   # It falls back to a system that it has switched to in place, whose entry it never booted.
                   ended, printed = deploy("later")
                   t.assertEqual(ended, 0, printed)
+                  t.assertNotIn("restart", printed)
                   runs("later")
                   t.assertEqual((entries("later"), entries("rebooted")), (["+1"], []))
 
-                  begin("rebooted", "unanswered")
+                  ended, printed = deploy("rebooted")
+                  t.assertEqual(ended, 1, printed)
+                  t.assertIn("machine restarts: its kernel parameters change", printed)
+                  begin("rebooted", "unanswered", restarts=True)
                   reboots(300)
                   runs("rebooted")
                   machine.succeed("grep locket.system=rebooted /proc/cmdline")
@@ -383,7 +397,7 @@ in
                   t.assertEqual((trial["system"], trial["ended"] is None), (SYSTEMS["rebooted"], False), trial)
 
               with subtest("a host tries the system again in a newer deploy, and keeps it once answered"):
-                  begin("rebooted", "alone")
+                  begin("rebooted", "alone", restarts=True)
                   reboots(300)
                   stays("rebooted")
                   ended, printed = deploy("rebooted")

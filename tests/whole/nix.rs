@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use schema::nix::StorePath;
+use schema::nix::{Boots, StorePath};
 use serde_json::{Value, json};
-use simulation::Boot;
 
 use crate::files::{
     App, CLOUD, Files, INTRUDER, LAPTOP, OTHER_USER, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
@@ -130,12 +129,13 @@ pub(crate) fn release(files: &Files) -> u32 {
 }
 
 /// Returns what the system of `revision` boots: up to the third of a release, what the image boots.
-pub(crate) fn boots(revision: u32) -> Boot {
+pub(crate) fn boots(revision: u32) -> Boots {
+    let boots = simulation::boots();
     match revision % RELEASED / 4 {
-        0 => Boot::default(),
-        linux => Boot {
-            kernel: format!("/nix/store/a-linux-{linux}/bzImage"),
-            ..Boot::default()
+        0 => boots,
+        linux => Boots {
+            kernel: Some(format!("/nix/store/a-linux-{linux}/bzImage")),
+            ..boots
         },
     }
 }
@@ -235,6 +235,7 @@ fn printed(files: &Files) -> Value {
         }
         let evaluated = json!({
             "system": system(self::system(name, host.revision)),
+            "boots": (name != LAPTOP).then(|| boots(host.revision)),
             "platform": platform(name),
             "records": records.collect::<serde_json::Map<_, _>>(),
             "serve": serve,

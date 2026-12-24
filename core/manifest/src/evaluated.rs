@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use schema::declaration::{self, Built, Digest, Forward, Platform, Ports};
 use schema::dns::Record;
-use schema::nix::{Derivation, StorePath};
+use schema::nix::{Boots, Derivation, StorePath};
 use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
@@ -65,6 +65,8 @@ pub struct Input {
 #[serde(deny_unknown_fields)]
 pub struct Evaluation {
     pub system: System,
+    /// `None` for a Mac.
+    pub boots: Option<Boots>,
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
     pub records: BTreeMap<Hostname, Vec<Record>>,

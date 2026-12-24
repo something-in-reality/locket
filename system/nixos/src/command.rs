@@ -2,13 +2,13 @@
 //! transient unit of `systemd-run` as `nixos-rebuild` does it, so an activation survives the kernel
 //! that it restarts, and what it writes is in its file in [`LOGS`].
 
+use host::PROFILE;
 use host::log::LOGS;
 use host::store::READLINK;
-use host::{CURRENT, PROFILE};
 use locket::Command;
 use locket::schema::nix::StorePath;
 
-use crate::layout::{BOOTSPEC, FSTAB};
+use crate::boots::{BOOTSPEC, FSTAB};
 use crate::switch::{ACTIVATION, CHECK, ConfirmTimeout, REVERT, ROLLBACK, SWITCH, TIMER};
 
 pub(crate) const SYSTEMCTL: &str = "systemctl";
@@ -53,14 +53,11 @@ pub(crate) fn log(unit: &str) -> String {
     format!("{unit}.log")
 }
 
-/// Returns the command that prints a line for each of the bootspec and the fstab of the running
-/// system and then of `target`: the path that it resolves to, whether or not it exists.
-pub(crate) fn layouts(target: &StorePath) -> Command {
-    let files = [CURRENT, target.as_str()]
-        .into_iter()
-        .flat_map(|system| [BOOTSPEC, FSTAB].map(|file| format!("{system}/{file}")));
-    let words = ["-m".to_owned()].into_iter().chain(files);
-    Command::new(READLINK, words)
+/// Returns the command that prints a line for the bootspec and one for the fstab of `system`, a
+/// toplevel or a link to one: the path that it resolves to, whether or not it exists.
+pub(crate) fn boots(system: &str) -> Command {
+    let files = [BOOTSPEC, FSTAB].map(|file| format!("{system}/{file}"));
+    Command::new(READLINK, ["-m".to_owned()].into_iter().chain(files))
 }
 
 pub(crate) fn reset(units: &[&str]) -> Command {

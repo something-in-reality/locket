@@ -37,6 +37,7 @@ pub(crate) const STORIES: [&[Story]; 2] = [
             often(life).boxed_local()
         }),
         ("a machine is taken out", |life| lost(life).boxed_local()),
+        ("a host is to restart", |life| restarted(life).boxed_local()),
         ("a configuration is bad", |life| bad(life).boxed_local()),
         ("two deploys are made at once", |life| {
             both(life).boxed_local()
@@ -159,6 +160,34 @@ async fn asked(life: &Life) -> Result<(), Broken> {
     life.deployed.borrow_mut().push(life.world.files());
     let (deployed, shown) = command.deploy_answered(LAPTOP, "y").await;
     must(deployed, "a_deploy_ends_as_the_hosts_do", shown)
+}
+
+/// Whoever deploys is told which host restarts, and names it if it is the one that they work on.
+async fn restarted(life: &Life) -> Result<(), Broken> {
+    let guarantee = "a_host_restarts_only_once_that_is_said";
+    let command = &life.world.command;
+    revise(life, VM, true).await;
+    let restarts = format!("warning: {VM} restarts: its kernel changes\n");
+    let named = "--losing \"system vm\"";
+    let (there, elsewhere) = (command.diff(VM).await, command.diff(LAPTOP).await);
+    let said = [&there, &elsewhere].map(|diff| diff.out.contains(&restarts));
+    let asked = [&there, &elsewhere].map(|diff| diff.out.contains(named));
+    let right = said == [true, true] && asked == [true, false];
+    must(right, guarantee, (there, elsewhere))?;
+    alone(life, VM, true);
+    let away = command.diff(LAPTOP).await;
+    alone(life, VM, false);
+    let may = away.out.contains(&format!("warning: {VM} may restart: "));
+    must(may, guarantee, away)?;
+    let boots = || life.world.seen(VM).map(|seen| seen.boots);
+    let before = boots();
+    let unnamed = command.deploy_losing(VM, &[]).await;
+    life.pass(SOON).await;
+    let refused = unnamed.code == 1 && unnamed.err.contains(named) && boots() == before;
+    must(refused, guarantee, unnamed)?;
+    life.deployed.borrow_mut().push(life.world.files());
+    let deployed = command.deploy_losing(LAPTOP, &[]).await;
+    must(deployed.code == 0 && boots() > before, guarantee, deployed)
 }
 
 /// What cannot be made again goes only once the owner names it, here a machine with its disk.

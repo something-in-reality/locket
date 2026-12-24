@@ -14,7 +14,8 @@ use kernel::Message;
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
-use schema::thing::{Change, Key, Look, Stage, Thing};
+use schema::nix::{NIXOS, SYSTEM};
+use schema::thing::{At, Change, Key, Look, Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::timeout;
 
@@ -22,7 +23,7 @@ use crate::change::{Evaluated, changes, unlike};
 use crate::files::{self, Within};
 use crate::line::{Line, Mark};
 use crate::locketd::Locketd;
-use crate::loss::Losses;
+use crate::loss::{Loss, Losses};
 use crate::story::{Events, Story, described, subject};
 use crate::{Exit, Machine, Refusal, key};
 
@@ -89,19 +90,24 @@ impl Plan {
         });
         let mut notes: Vec<Line> = warnings.collect();
         let next = |declaration| keyless.map_or(Next::Deploys(declaration), Next::Keyless);
+        let here = machine.host_file()?.map(|file| file.host);
         let Some(running) = running else {
+            let nothing = BTreeMap::new();
+            let unsaid = unsaid(&before, &declaration, &nothing);
+            let (mut lines, losses) = shown(&nothing, unsaid, here.as_ref());
             let text = format!(
                 "another release of locket made deploy {}, and this one cannot read it: what a deploy \
                  changes is not shown",
                 before.serial
             );
-            notes.push(Line::warning(text));
+            lines.extend(notes);
+            lines.push(Line::warning(text));
             return Ok(Plan {
                 before,
                 next: next(declaration),
                 refused: false,
-                lines: notes,
-                losses: Losses::default(),
+                lines,
+                losses,
             });
         };
         if before.format != evaluated.format()
@@ -117,6 +123,7 @@ impl Plan {
             notes.push(silent);
             Story::default()
         });
+        let unsaid = unsaid(&before, &declaration, &looked);
         let (unknown, makes): (BTreeMap<_, _>, BTreeMap<_, _>) = looked
             .into_iter()
             .partition(|(_, stage)| matches!(stage, Stage::Failing(..)));
@@ -127,17 +134,11 @@ impl Plan {
             false => None,
         };
         let moves = !lines.is_empty() || again.is_some();
-        let mut losses = BTreeMap::new();
+        let mut losses = Losses::default();
         if moves {
-            for (key, stage) in &makes {
-                let loses = stage.change().and_then(|it| Some((it, it.loses.clone()?)));
-                match loses {
-                    Some((change, what)) => {
-                        drop(losses.insert(key.clone(), (change.clone(), what)))
-                    }
-                    None => lines.extend(planned((key, stage))),
-                }
-            }
+            let made;
+            (made, losses) = shown(&makes, unsaid, here.as_ref());
+            lines.extend(made);
             notes.extend(again.map(Line::note));
         } else {
             let mut text = format!("nothing changes since deploy {}", running.serial);
@@ -156,7 +157,7 @@ impl Plan {
             },
             refused: moves && makes.values().any(refuses),
             lines,
-            losses: Losses::new(losses),
+            losses,
         })
     }
 }
@@ -216,6 +217,79 @@ async fn looked(
         vec![(own, Stage::Failing(Change::default(), why))]
     });
     join_all(looks).await.into_iter().flatten().collect()
+}
+
+/// Returns why each NixOS host that gets another system may restart for it, by the key of its
+/// system, where that is not among what the controllers said as they `looked`.
+fn unsaid(
+    before: &Envelope,
+    to: &Declaration,
+    looked: &BTreeMap<Key, Stage>,
+) -> BTreeMap<Key, String> {
+    let hosts = to.hosts.iter().filter(|&(name, host)| {
+        let gets = host.boots.as_ref().and(host.system.as_ref());
+        let had = before.systems.get(name).zip(gets);
+        had.is_some_and(|(had, gets)| had.path != gets.path)
+    });
+    let unsaid = hosts.filter_map(|(name, _)| {
+        let own = Key {
+            host: name.clone(),
+            controller: NIXOS,
+            thing: None,
+        };
+        let system = At {
+            place: name.to_string(),
+            name: SYSTEM.to_owned(),
+        };
+        let system = Key {
+            thing: Some(system),
+            ..own.clone()
+        };
+        let why = match looked.get(&own) {
+            Some(Stage::Failing(_, why) | Stage::Refused(_, why)) => why.clone(),
+            _ => "another release of locket runs there".to_owned(),
+        };
+        (!looked.contains_key(&system)).then_some((system, why))
+    });
+    unsaid.collect()
+}
+
+/// Returns the lines of what the controllers make, and what that loses. A host restarts where a
+/// change says so, and may where it is `unsaid`: `here`, the host that the person works on, then
+/// loses what is open on it.
+fn shown(
+    makes: &BTreeMap<Key, Stage>,
+    unsaid: BTreeMap<Key, String>,
+    here: Option<&Name>,
+) -> (Vec<Line>, Losses) {
+    let open = |host: &Name| (Some(host) == here).then(|| format!("what is open on {host}"));
+    let made = makes.iter().map(|(key, stage)| {
+        let change = stage.change();
+        let loses = change.and_then(|change| change.loses.clone());
+        let restarts = change.filter(|_| !refuses(stage));
+        let restarts = restarts.and_then(|change| change.restarts.as_ref());
+        let line = match change.filter(|_| loses.is_some()) {
+            Some(change) => Some(changed(key, change)),
+            None => planned((key, stage)),
+        };
+        let warning = restarts.map(|why| format!("{} restarts: {why}", key.host));
+        let lines: Vec<Line> = line.into_iter().chain(warning.map(Line::warning)).collect();
+        let loses = loses.or_else(|| restarts.and_then(|_| open(&key.host)));
+        (key.clone(), lines, loses)
+    });
+    let unsaid = unsaid.into_iter().map(|(key, why)| {
+        let warning = Line::warning(format!("{} may restart: {why}", key.host));
+        let loses = open(&key.host);
+        (key, vec![warning], loses)
+    });
+    let (mut shown, mut losses) = (Vec::new(), BTreeMap::new());
+    for (key, lines, loses) in made.chain(unsaid) {
+        match loses {
+            Some(what) => drop(losses.insert(key, Loss { lines, what })),
+            None => shown.extend(lines),
+        }
+    }
+    (shown, Losses::new(losses))
 }
 
 /// Returns what the database holds of the hosts and their controllers, or a line that says why it

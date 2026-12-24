@@ -113,6 +113,18 @@ impl proptest::arbitrary::Arbitrary for StorePath {
     }
 }
 
+/// What a NixOS system boots and mounts, by the names of its bootspec (RFC 0125). A host restarts to
+/// switch to a system that boots something else, or lacks one of its mounts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Boots {
+    pub kernel: Option<String>,
+    pub initrd: Option<String>,
+    pub kernel_params: Vec<String>,
+    /// The text of `/etc/fstab`.
+    pub fstab: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Derivation {
     pub path: StorePath,

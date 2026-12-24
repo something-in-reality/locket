@@ -65,7 +65,8 @@ pub enum Verb {
     Deploy {
         /// The locket [default: the directory's only one]
         locket: Option<Name>,
-        /// Deploy without asking, unless something would be lost that cannot be made again
+        /// Deploy without asking, unless something would be lost that cannot be made again, as what
+        /// is open on this host when it restarts
         #[arg(short, long)]
         yes: bool,
         /// Lose what cannot be made again of THING, as `locket diff` names it

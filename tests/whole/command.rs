@@ -14,6 +14,7 @@ use cli::{Arguments, Attached, Connection, Exit, Kernels, Machine, Refusal, Rele
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use identity::{RelayUrl, SecretKey};
+use manifest::HostFile;
 use net::Message;
 use schema::key::Open;
 use schema::{Name, UserName};
@@ -21,8 +22,8 @@ use simulation::Hosts;
 use tokio::io::AsyncWrite;
 use zeroize::Zeroizing;
 
-use crate::files::{LAPTOP, USER};
-use crate::nix::{self, Evaluated};
+use crate::files::{LAPTOP, RELAY, USER};
+use crate::nix::{self, Evaluated, NAME};
 
 /// The bytes that the socket of a host's kernel keeps in each direction.
 const SOCKET: usize = 64 << 10;
@@ -210,6 +211,10 @@ impl Command {
         // A machine that has not started has a store all the same.
         let store = self.hosts.nix().root(&host, root.clone());
         store.expect("the machine has a store");
+        let file = root.join(HostFile::PATH.trim_start_matches('/'));
+        let text = format!("locket = \"{NAME}\"\nhost = \"{host}\"\nrelay = \"{RELAY}\"\n");
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("the directory");
+        std::fs::write(file, text).expect("the host's file");
         Machine {
             working: root.clone(),
             key: Ok(match host.as_str() {

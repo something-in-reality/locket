@@ -26,31 +26,21 @@ use manifest::{Locket, Printed, System};
 use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::Platform;
-use schema::nix::{PublicKey, StorePath};
-use serde::{Deserialize, Serialize};
+use schema::nix::{Boots, PublicKey, StorePath};
 use serde_json::json;
 use tokio::sync::oneshot;
 
 use crate::programs::Output;
 use crate::serve::Info;
 
-/// What a NixOS system boots, as its bootspec names it: a host restarts to switch to a system that
-/// boots another.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Boot {
-    pub kernel: String,
-    pub initrd: String,
-    pub kernel_params: Vec<String>,
-}
-
-impl Default for Boot {
-    fn default() -> Boot {
-        Boot {
-            kernel: "/nix/store/a-linux/bzImage".to_owned(),
-            initrd: "/nix/store/b-initrd/initrd".to_owned(),
-            kernel_params: vec!["console=ttyS0".to_owned()],
-        }
+/// Returns what a system boots whose Linux is that of the images.
+#[must_use]
+pub fn boots() -> Boots {
+    Boots {
+        kernel: Some("/nix/store/a-linux/bzImage".to_owned()),
+        initrd: Some("/nix/store/b-initrd/initrd".to_owned()),
+        kernel_params: vec!["console=ttyS0".to_owned()],
+        fstab: "none / tmpfs mode=0755 0 0\n".to_owned(),
     }
 }
 
@@ -93,8 +83,8 @@ struct State {
     sending: BTreeMap<Name, usize>,
     /// The public key of each key that signed a path in a machine's store, as nix writes it.
     signers: BTreeMap<(Name, StorePath), BTreeSet<String>>,
-    /// What each system boots, if it is not [`Boot::default`].
-    boots: BTreeMap<StorePath, Boot>,
+    /// What each system boots, if it is not what the images do ([`boots`]).
+    boots: BTreeMap<StorePath, Boots>,
     /// The release of locket that each system runs, if it is not that of the images.
     releases: BTreeMap<StorePath, PathBuf>,
     references: BTreeMap<StorePath, Vec<StorePath>>,
@@ -157,10 +147,10 @@ impl Nix {
         }
     }
 
-    /// Sets `boot` as what the system `path` boots, so that a switch to it from a system that boots
-    /// another restarts the host.
-    pub fn boot(&self, path: &StorePath, boot: Boot) {
-        self.state.lock().boots.insert(path.clone(), boot);
+    /// Sets `boots` as what the system `path` boots, so that a switch to it from a system that boots
+    /// something else restarts the host.
+    pub fn boot(&self, path: &StorePath, boots: Boots) {
+        self.state.lock().boots.insert(path.clone(), boots);
     }
 
     /// Sets `release` as the release of locket that the system `path` runs
@@ -364,38 +354,8 @@ impl Nix {
                 "--recursive",
                 path,
             ] => Ok(self.sign(machine, path, stdin)),
-            ["derivation", "show", derivations @ ..] => Ok(self.show(machine, derivations)),
             _ => Ok(unmodelled("nix", words)),
         }
-    }
-
-    /// Prints `derivations` as `nix derivation show` does: of a system's, the attributes with which
-    /// NixOS links what it boots.
-    fn show(&self, machine: &Name, derivations: &[&str]) -> Output {
-        let state = self.state.lock();
-        let mut shown = serde_json::Map::new();
-        for path in derivations {
-            let derivation = path.parse::<StorePath>().ok();
-            let stored = derivation.filter(|derivation| {
-                let store = state.stores.get(machine);
-                store.is_some_and(|store| store.contains(derivation))
-            });
-            let Some(derivation) = stored else {
-                return Output::failed(&format!("error: path '{path}' is not valid"), 1);
-            };
-            let system = state.outputs.get(&derivation);
-            let boot = system.and_then(|system| state.boots.get(system)).cloned();
-            let Boot {
-                kernel,
-                initrd,
-                kernel_params,
-            } = boot.unwrap_or_default();
-            let build = format!("ln -s {kernel} $out/kernel\nln -s {initrd} $out/initrd\n");
-            let attributes = json!({ "buildCommand": build, "kernelParams": kernel_params });
-            let name = path.trim_start_matches("/nix/store/").to_owned();
-            shown.insert(name, json!({ "structuredAttrs": attributes }));
-        }
-        Output::ok(json!({ "derivations": shown, "version": 4 }).to_string())
     }
 
     fn eval(&self, machine: &Name, installable: &str) -> io::Result<Output> {
@@ -648,11 +608,15 @@ fn realise(state: &State, root: &Path, path: &StorePath) -> io::Result<()> {
     let directory = root.join(path.as_str().trim_start_matches('/'));
     match state.contents.get(path) {
         Some(Content::System) => {
-            let boot = state.boots.get(path).cloned().unwrap_or_default();
-            let bootspec = json!({ "org.nixos.bootspec.v1": boot });
+            let boots = state.boots.get(path).cloned().unwrap_or_else(boots);
+            let bootspec = json!({ "org.nixos.bootspec.v1": {
+                "kernel": boots.kernel,
+                "initrd": boots.initrd,
+                "kernelParams": boots.kernel_params,
+            } });
             fs_err::create_dir_all(directory.join("etc"))?;
             fs_err::write(directory.join("boot.json"), bootspec.to_string())?;
-            fs_err::write(directory.join("etc/fstab"), "none / tmpfs mode=0755 0 0\n")
+            fs_err::write(directory.join("etc/fstab"), boots.fstab)
         }
         Some(Content::App(wasm)) => {
             fs_err::create_dir_all(&directory)?;

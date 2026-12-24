@@ -125,6 +125,8 @@ pub struct Change {
     pub to: Option<String>,
     /// What is deleted with the thing and cannot be made again, such as `everything on its disk`.
     pub loses: Option<String>,
+    /// Why the host restarts for it, such as `its kernel changes`.
+    pub restarts: Option<String>,
 }
 
 impl Change {
@@ -196,7 +198,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Thing a0f50d821f8dcb04
+            Thing de53afbdea42a8c2
         "#]]
         .assert_eq(&schemas!(Thing));
     }

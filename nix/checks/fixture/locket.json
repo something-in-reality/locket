@@ -3,6 +3,20 @@
   "format": 0,
   "hosts": {
     "cloud": {
+      "boots": {
+        "fstab": "# This is a generated file.  Do not edit!\n#\n# To make changes, edit the fileSystems and swapDevices NixOS options\n# in your /etc/nixos/configuration.nix file.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\n\n# Filesystems.\nnone / tmpfs x-initrd.mount,mode=0755 0 0\n/dev/disk/by-partlabel/esp /boot vfat umask=0077 0 2\n/dev/disk/by-partlabel/persist /persist ext4 x-systemd.growfs,x-initrd.mount,noatime 0 2\n/persist/etc/machine-id /etc/machine-id none x-initrd.mount,bind 0 0\n/persist/nix /nix none x-initrd.mount,bind 0 0\n\n\n\n\n",
+        "initrd": "/nix/store/1wkhwk6arrajizf0vi9fy6npxmc44jvx-initrd",
+        "kernel": "/nix/store/065gj1z12ngrrw30ihn5hclsx1mbjpvv-linux",
+        "kernelParams": [
+          "console=ttyS0,115200",
+          "console=hvc0",
+          "panic=10",
+          "boot.panic_on_fail",
+          "root=fstab",
+          "loglevel=4",
+          "lsm=landlock,yama,bpf"
+        ]
+      },
       "buckets": {
         "backup": {
           "account": "acme",
@@ -67,6 +81,7 @@
       }
     },
     "laptop": {
+      "boots": null,
       "buckets": {},
       "firewall": {
         "tcp": [],
@@ -86,6 +101,21 @@
       }
     },
     "vm": {
+      "boots": {
+        "fstab": "# This is a generated file.  Do not edit!\n#\n# To make changes, edit the fileSystems and swapDevices NixOS options\n# in your /etc/nixos/configuration.nix file.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\n\n# Filesystems.\nnone / tmpfs x-initrd.mount,mode=0755 0 0\n/dev/disk/by-partlabel/esp /boot vfat umask=0077 0 2\n/dev/disk/by-partlabel/persist /persist ext4 x-systemd.growfs,x-initrd.mount,noatime 0 2\n/persist/etc/machine-id /etc/machine-id none x-initrd.mount,bind 0 0\n/persist/nix /nix none x-initrd.mount,bind 0 0\n\n\n\n\n",
+        "initrd": "/nix/store/1wkhwk6arrajizf0vi9fy6npxmc44jvx-initrd",
+        "kernel": "/nix/store/065gj1z12ngrrw30ihn5hclsx1mbjpvv-linux",
+        "kernelParams": [
+          "console=ttyS0,115200",
+          "console=hvc0",
+          "console=ttyAMA0,115200",
+          "panic=10",
+          "boot.panic_on_fail",
+          "root=fstab",
+          "loglevel=4",
+          "lsm=landlock,yama,bpf"
+        ]
+      },
       "buckets": {},
       "firewall": {
         "tcp": [],

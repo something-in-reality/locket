@@ -181,8 +181,8 @@ let
 
   systems = lib.mapAttrs system hosts;
 
-  # The host whose system is `system` as the command reads it: its system's store path and derivation, its
-  # platform, the records of `locket.records`, the forwards of `locket.serve`, each sealed file by the path
+  # The host whose system is `system` as the command reads it: its system's store path and derivation, what
+  # a NixOS system boots, its platform, the records of `locket.records`, the forwards of `locket.serve`, each sealed file by the path
   # below /run/secrets where it is opened, `locket.buckets`, and the ports its own firewall admits.
   hostOf =
     system:
@@ -202,6 +202,8 @@ let
         path = toplevel.outPath;
         derivation = toplevel.drvPath;
       };
+      boots =
+        if config.nixpkgs.hostPlatform.isLinux then import ./boots.nix { inherit config lib; } else null;
       platform = config.nixpkgs.hostPlatform.system;
       records = lib.mapAttrs (
         _: records: lib.concatLists (lib.mapAttrsToList record records)

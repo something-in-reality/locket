@@ -10,7 +10,7 @@ use controller::{Change, Found, Things};
 use locket::filesystem::directory;
 use locket::schema::Name;
 use locket::schema::declaration::System;
-use locket::schema::nix::{Kept, Refusal, StorePath, Systems};
+use locket::schema::nix::{Boots, Kept, Refusal, StorePath, Systems};
 use locket::{Command, Declared, Process};
 use serde::{Deserialize, Serialize};
 use wasip3::filesystem::types::ErrorCode;
@@ -38,6 +38,8 @@ const NIX_ENV: &str = "nix-env";
 pub struct Wanted {
     /// `None` where the host runs its image.
     pub system: Option<Need>,
+    /// What the system boots, where the declaration says it.
+    pub boots: Option<Boots>,
     /// Each app of the host, by the name of its thing. `None` where another release made the newest
     /// declaration, of which only the envelope is read: the host keeps the apps that it has.
     apps: Option<BTreeMap<String, Need>>,
@@ -89,9 +91,12 @@ impl Wanted {
             let system = System::from(component.built()?);
             Some((app(name), need(system, app(name), false)))
         });
+        let readable = !declared.by_another_release();
+        let boots = declaration.hosts.get(host).filter(|_| readable);
         Ok(Wanted {
             system: named.map(|system| need(system.clone(), built, own)),
-            apps: (!declared.by_another_release()).then(|| apps.collect()),
+            boots: boots.and_then(|declared| declared.boots.clone()),
+            apps: readable.then(|| apps.collect()),
             files: files::wanted(declared, controller, host, buckets).await?,
         })
     }

@@ -240,7 +240,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         let change = thing::Change {
             from: None,
             to: Some(json!({ "declaration": serial }).to_string()),
-            loses: None,
+            ..thing::Change::default()
         };
         Thing {
             key: self.journal.controller().clone(),
@@ -487,6 +487,7 @@ fn written<S>(change: &Change<S>, state: Option<&Value>) -> thing::Change {
         from: from.map(|from| from.to_string()),
         to: change.to.as_ref().map(Value::to_string),
         loses: change.loses.clone(),
+        restarts: change.restarts.clone(),
     }
 }
 
