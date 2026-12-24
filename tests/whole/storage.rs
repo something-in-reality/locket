@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use simulation::vendors::google_cloud::StandIn;
+use simulation::vendors::{Failing, Vendor as _};
 
+use crate::command::Ran;
 use crate::days::live;
 use crate::files::{CLOUD, Files, LAPTOP, VM};
 use crate::guarantees::{Broken, in_the_end, the_first_two};
@@ -16,6 +18,12 @@ use crate::stories::{deploys, must};
 
 /// The time in which a controller looks for what drifted.
 const LOOKS: Duration = Duration::from_secs(16 * 60);
+
+/// The time in which a provider gives up a request that Google refuses, and says so.
+const SOON: Duration = Duration::from_secs(5 * 60);
+
+/// What a deploy says first of a database that does not answer.
+const SILENT: &str = "the hosts go on without the database";
 
 /// Everything that a project has of buckets, pools and what is in them.
 fn stored(google: &StandIn) -> Value {
@@ -150,19 +158,56 @@ fn a_locket_takes_no_pool_of_somebody_elses() {
             .pools
             .insert("locket-example".to_owned(), pool);
         life.world.deploy_first();
-        let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
         let guarantee = "a_locket_takes_no_pool_of_somebody_elses";
-        must(ran.code != 0, guarantee, ran)?;
-        // Nobody reaches the bucket, so the log says nothing: the provider itself does.
-        let edit = |files: &mut Files| files.host(VM).revision += 1;
-        life.world.edit(edit).await;
-        let shown = life.world.command.diff(LAPTOP).await;
         let why = ["pool locket-example", "it exists, and is not this locket's"];
-        let said = why.iter().all(|why| shown.out.contains(why));
-        must(said, guarantee, shown)?;
+        let says = |out: &str| {
+            let lines = out.lines();
+            lines
+                .filter(|line| why.iter().all(|why| line.contains(why)))
+                .count()
+        };
+        // Nobody reaches the bucket, so the log says nothing: the provider itself does, once it is
+        // asked and as the deploy gives up.
+        let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
+        let twice = ran.out.split_once(SILENT).map(|(_, out)| says(out)) == Some(2);
+        must(twice && ran.code == 75, guarantee, ran)?;
+        for changes in [false, true] {
+            let edit = |files: &mut Files| files.host(VM).revision += u32::from(changes);
+            life.world.edit(edit).await;
+            let shown = life.world.command.diff(LAPTOP).await;
+            let said = says(&shown.out) == 1 && shown.code == 1;
+            must(said, guarantee, (changes, shown))?;
+        }
         let google = google.lock();
         let kept = google.providers.is_empty() && google.folders.is_empty();
         must(kept && google.pools.len() == 1, guarantee, stored(&google))
+    });
+}
+
+#[test]
+fn a_deploy_says_what_keeps_the_log_from_its_storage() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_deploy_says_what_keeps_the_log_from_its_storage";
+        let refuses = |refused| {
+            let failing = Failing {
+                refused,
+                ..Failing::default()
+            };
+            life.world.stand_ins().google_cloud.lock().fail(failing);
+        };
+        refuses(100);
+        life.world.deploy_first();
+        let ended = life.deploy(LAPTOP, SOON).await;
+        must(ended.is_none(), guarantee, &ended)?;
+        refuses(0);
+        let ended = life.ended(LAPTOP, LONG).await;
+        let says = |ended: &Ran| {
+            let said = ended.out.split_once(SILENT).map(|(_, said)| said);
+            let why = "acme: oauth2.googleapis.com refused the request with ";
+            ended.code == 0 && said.is_some_and(|said| said.contains(why))
+        };
+        let right = ended.as_ref().is_some_and(says);
+        must(right, guarantee, &ended)
     });
 }
 

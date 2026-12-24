@@ -106,6 +106,9 @@ pub enum Whose {
     Unmarked,
 }
 
+/// Why a controller, asked what it would do, does not know all of it, where nothing else fails.
+pub const SILENT: &str = "the database does not answer, and only it says what was made before";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum Stage {

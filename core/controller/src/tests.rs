@@ -12,14 +12,14 @@ use locket::Declared;
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Envelope};
 use locket::schema::test::{LAPTOP, LOCKET, root};
-use locket::schema::thing::{At, Key, Stage, Thing};
+use locket::schema::thing::{At, Key, SILENT, Stage, Thing};
 use locket::schema::{Error, Name, Result};
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 use serde::Serialize;
 
 use crate::journal::World;
-use crate::run::{Following, LOOK, SILENT, follow};
+use crate::run::{Following, LOOK, follow};
 use crate::{Change, Controller, Found, Permit, Things, Whose};
 
 /// A thing of the account: a number, which is reserved before it has a value.

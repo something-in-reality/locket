@@ -8,7 +8,9 @@ use std::io::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use backon::BackoffBuilder as _;
 use futures::future::join_all;
+use futures::stream::{self, Stream, StreamExt as _};
 use identity::{Root, Seed};
 use kernel::Message;
 use schema::backup::Backup;
@@ -17,16 +19,16 @@ use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
 use schema::nix::{NIXOS, SYSTEM};
 use schema::setting::TOKEN;
-use schema::thing::{At, Change, Key, Look, Stage, Thing};
+use schema::thing::{At, Change, Key, Look, SILENT, Stage, Thing};
 use schema::{Error, Event as _, Name};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::change::{Evaluated, changes, unlike};
 use crate::files::{self, Within};
 use crate::line::{Line, Mark, time};
-use crate::locketd::Locketd;
+use crate::locketd::{Locketd, WAITS};
 use crate::loss::{Loss, Losses};
-use crate::story::{Events, Story, described, left, subject};
+use crate::story::{Events, Story, described, failing, left, subject};
 use crate::{Exit, Machine, Refusal, key};
 
 /// How long the controllers and the database are waited for; a controller waits ten seconds for the
@@ -192,6 +194,32 @@ fn stand() -> Seed<Root> {
     Seed::from_words(&words).expect("the words of a key of zeros")
 }
 
+/// Returns the own key of each controller that runs, and that `to` keeps.
+fn controllers(running: &Declaration, to: &Declaration) -> Vec<Key> {
+    let controllers = running.hosts.keys().flat_map(|host| {
+        let kept: BTreeSet<&Name> = to.controllers(host).collect();
+        let controllers = running.controllers(host);
+        let controllers = controllers.filter(move |controller| kept.contains(controller));
+        controllers.map(move |controller| Key {
+            host: host.clone(),
+            controller: controller.clone(),
+            thing: None,
+        })
+    });
+    controllers.collect()
+}
+
+/// Asks the controller `own` what it would do with `to`.
+async fn ask(locketd: &Locketd, own: &Key, to: &Declaration) -> Result<Vec<Thing>, Error> {
+    let look = Look {
+        declaration: schema::encode(to),
+    };
+    let asked = locketd.ask(Some(&own.controller), Some(&own.host), Message::from(look));
+    let events = asked.await?.value;
+    let things = events.iter().map(|event| schema::decode(event));
+    Ok(things.collect::<Result<_, _>>()?)
+}
+
 /// Asks each controller that runs, and that `to` keeps, what it would do with `to`. One that does
 /// not answer is [`Stage::Failing`].
 async fn looked(
@@ -199,24 +227,8 @@ async fn looked(
     running: &Declaration,
     to: &Declaration,
 ) -> BTreeMap<Key, Stage> {
-    let body = schema::encode(to);
-    let controllers = running.hosts.keys().flat_map(|host| {
-        let kept: BTreeSet<&Name> = to.controllers(host).collect();
-        let controllers = running.controllers(host);
-        let controllers = controllers.filter(move |controller| kept.contains(controller));
-        controllers.map(move |controller| (host, controller))
-    });
-    let looks = controllers.map(async |(host, controller)| {
-        let look = Look {
-            declaration: body.clone(),
-        };
-        let looked = async {
-            let asked = locketd.ask(Some(controller), Some(host), Message::from(look));
-            let events = asked.await?.value;
-            let things = events.iter().map(|event| schema::decode::<Thing>(event));
-            Ok::<Vec<_>, Error>(things.collect::<Result<_, _>>()?)
-        };
-        let why = match timeout(PATIENCE, looked).await {
+    let looks = controllers(running, to).into_iter().map(async |own| {
+        let why = match timeout(PATIENCE, ask(locketd, &own, to)).await {
             Ok(Ok(things)) => {
                 let things = things.into_iter();
                 return things.map(|thing| (thing.key, thing.stage)).collect();
@@ -224,14 +236,36 @@ async fn looked(
             Ok(Err(error)) => error.to_string(),
             Err(_) => "no answer".to_owned(),
         };
-        let own = Key {
-            host: host.clone(),
-            controller: controller.clone(),
-            thing: None,
-        };
         vec![(own, Stage::Failing(Change::default(), why))]
     });
     join_all(looks).await.into_iter().flatten().collect()
+}
+
+/// Asks each controller of `declaration`, which runs, again and again. Yields at each answer the
+/// controller's own key, and a line for each thing that it refuses or fails to make.
+pub(crate) fn failures<'a>(
+    locketd: &'a Locketd,
+    declaration: &'a Declaration,
+) -> impl Stream<Item = (Key, Vec<Line>)> + 'a {
+    let fails = |thing: &Thing| match &thing.stage {
+        stage @ Stage::Refused(..) => planned((&thing.key, stage)),
+        Stage::Failing(_, why) if why != SILENT => Some(failing(&thing.key, why)),
+        _ => None,
+    };
+    let controllers = controllers(declaration, declaration).into_iter();
+    let asks = controllers.map(move |own| {
+        let answers = stream::unfold((own, WAITS.build()), move |(own, mut waits)| async move {
+            loop {
+                sleep(waits.next()?).await;
+                if let Ok(things) = ask(locketd, &own, declaration).await {
+                    let lines = things.iter().filter_map(fails);
+                    return Some(((own.clone(), lines.collect()), (own, waits)));
+                }
+            }
+        });
+        answers.boxed()
+    });
+    stream::select_all(asks)
 }
 
 /// Returns why each NixOS host that gets another system may restart for it, by the key of its
@@ -349,7 +383,11 @@ fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> 
     let serial = running.serial;
     let mut things = story.things.values().filter(|it| it.serial == serial);
     let refused = things.find(|thing| refuses(&thing.stage));
-    let refused = refused.map(|thing| format!("`{}` was refused", thing.key));
+    let refused = refused.map(|thing| &thing.key).or_else(|| {
+        let mut makes = makes.iter();
+        makes.find_map(|(key, stage)| refuses(stage).then_some(key))
+    });
+    let refused = refused.map(|key| format!("`{key}` was refused"));
     let changed = makes.iter().filter(|(_, stage)| stage.change().is_some());
     let mut controllers = changed.map(|(key, _)| Key {
         thing: None,

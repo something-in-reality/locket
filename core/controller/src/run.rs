@@ -9,7 +9,7 @@ use futures::{Stream, StreamExt as _};
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Signed};
 use locket::schema::setting::HOST;
-use locket::schema::thing::{self, Key, Stage, Thing, Whose};
+use locket::schema::thing::{self, Key, SILENT, Stage, Thing, Whose};
 use locket::schema::{Error, Name, Result};
 use locket::{Declared, declarations, setting};
 use serde::Serialize;
@@ -32,9 +32,6 @@ const UNCHANGED: &str = "it was made, and is found as it was before";
 
 /// Why nothing [outside](Controller::OUTSIDE) a host changes before a deploy.
 pub(crate) const UNDEPLOYED: &str = "it waits for the first `locket deploy`, which shows it";
-
-pub(crate) const SILENT: &str =
-    "the database does not answer, and only it says what was made before";
 
 /// Makes what the newest declaration says exists, with `controller`, for as long as the component
 /// runs: the whole of its `wasi:cli/run`. A newer declaration ends what an older one began.

@@ -437,12 +437,14 @@ fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
                 Stage::Refused(..) | Stage::Settled | Stage::Left(_) => None,
             }
         }
-        Stage::Failing(_, reason) => {
-            Some(Line::warning(format!("{subject}: {reason}; trying again")).into())
-        }
+        Stage::Failing(_, why) => Some(failing(&thing.key, why).into()),
         Stage::Refused(_, reason) => Some(Line::error(format!("{subject}: {reason}")).into()),
         Stage::Left(remains) => Some(Line::status("Left", left(&thing.key, remains)).into()),
     }
+}
+
+pub(crate) fn failing(key: &thing::Key, why: &str) -> Line {
+    Line::warning(format!("{}: {why}; trying again", subject(key)))
 }
 
 /// The verb as a change begins, and once it is over.

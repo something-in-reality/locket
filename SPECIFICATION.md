@@ -80,6 +80,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - An append whose answer from the storage was lost is stored once, or refused.
 - While the storage does not answer, no event is taken. The command says so with the storage's address, and `locket log`
   says from when to when it was.
+- While a deploy hears nothing of the database, it asks the controllers themselves, and says what each refuses or fails to
+  make, such as the storage: as soon as it answers, at each change, and as the deploy gives up. It goes on once that is
+  made.
 - The log and its files go to another storage as soon as that answers, and take events where they are until then.
 - A log that is older than the host's copy of it, or gone, is not opened. The reason names the command that makes the log
   from the copy.

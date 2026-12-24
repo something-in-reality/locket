@@ -2,7 +2,7 @@
 //! machine's `locketd`. Every host then moves to it on its own; the command only follows their
 //! events until each runs it, or says why not.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::pin::pin;
 use std::time::Duration;
@@ -20,7 +20,7 @@ use schema::thing::{Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::Instant;
 
-use crate::diff::{Next, Plan};
+use crate::diff::{Next, Plan, failures};
 use crate::files::Within;
 use crate::line::{Line, elapsed};
 use crate::locketd::{Locketd, WAITS};
@@ -180,6 +180,9 @@ async fn follow(
         deployed: BTreeSet::new(),
     };
     let mut overtaken = pin!(overtaken(locketd, envelope));
+    // What the log would say if the database answered, such as why its storage cannot be made.
+    let mut failures = pin!(failures(locketd, declaration));
+    let mut failing: BTreeMap<_, Vec<Line>> = BTreeMap::new();
     let (mut advanced, mut done, mut noted) = (Instant::now(), 0, false);
     loop {
         let patience = following.patience();
@@ -205,8 +208,20 @@ async fn follow(
                 }
                 continue;
             }
+            Some((controller, lines)) = failures.next(),
+                if noted && following.story.statuses.is_empty() =>
+            {
+                if failing.get(&controller) != Some(&lines) {
+                    for line in &lines {
+                        writeln!(out, "{line}")?;
+                    }
+                    failing.insert(controller, lines);
+                }
+                continue;
+            }
             () = tokio::time::sleep_until(advanced + patience) => {
-                for line in following.story.lags(envelope, declaration) {
+                let failing = failing.values().flatten().filter(|_| following.story.statuses.is_empty());
+                for line in following.story.lags(envelope, declaration).iter().chain(failing) {
                     writeln!(out, "{line}")?;
                 }
                 let minutes = patience.as_secs() / 60;
