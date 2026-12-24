@@ -1,17 +1,18 @@
-//! `locket:key`: a component's named secrets, derived from its own seed, a child of its host's; its
-//! tokens, signed with its host's P-256 key, whose public half the declaration has; and its sealed
-//! items.
+//! `locket:key`: a component's named secrets, derived from its own seed, a child of its host's; what is
+//! sealed to it; and its tokens, signed with its host's P-256 key, whose public half the declaration has.
 
 use std::sync::{Arc, Weak};
 
 use identity::{Claims, Component, Kind, Seed};
 use schema::declaration::Declaration;
-use schema::{Hostname, Name};
+use schema::{Hostname, Name, Path};
+use seal::Sealed;
 use tokio::sync::watch;
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
+use zeroize::Zeroizing;
 
-use crate::bindings::key::{derive, open, token};
+use crate::bindings::key::{derive, open as opening, token};
 use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
 use crate::refused::Refused;
@@ -52,6 +53,20 @@ impl Tokens {
     }
 }
 
+/// Returns what `sealed` holds to `component` of the host `identity`, or to the host itself where that is
+/// `None`.
+pub(crate) fn open(
+    identity: &Identity,
+    component: Option<&Name>,
+    sealed: Vec<u8>,
+) -> Result<Zeroizing<Vec<u8>>, seal::Error> {
+    let caller = Path {
+        host: identity.host().clone(),
+        component: component.cloned(),
+    };
+    Sealed::try_from(sealed)?.open_for(identity.seed(), &caller)
+}
+
 pub(crate) struct Signer {
     seed: Arc<Seed<Component>>,
     tokens: Tokens,
@@ -70,30 +85,33 @@ impl Signer {
         }
     }
 
-    /// Returns the item `item` that the declaration gives the component on this host, opened, or
-    /// `None` if it gives it none.
-    pub(crate) fn open(&self, item: &str) -> schema::Result<Option<Vec<u8>>> {
+    /// Returns the secret `name` that the declaration gives the component on this host, or `None` if it
+    /// gives it none.
+    fn secret(&self, name: String) -> schema::Result<Option<Vec<u8>>> {
         let kernel = self.kernel.upgrade().ok_or(Refused::Stopped)?;
         let declaration = kernel.declared()?;
-        let host = kernel.identity.host();
-        let secret = (declaration.components.get(&self.component))
-            .and_then(|component| component.sealed.get(item))
-            .and_then(|item| item.0.get(host));
-        let (Some(secret), Some(declared)) = (secret, declaration.hosts.get(host)) else {
+        let component = declaration.components.get(&self.component);
+        let sealed = component
+            .and_then(|component| component.sealed.get(&name))
+            .and_then(|item| item.0.get(kernel.identity.host()));
+        let Some(sealed) = sealed else {
             return Ok(None);
         };
-        let opened = secret.open(kernel.identity.seed(), &declared.key, &self.component, item);
-        let opened = opened.map_err(|source| Refused::Sealed {
-            item: item.to_owned(),
-            source,
-        })?;
+        let opened = open(&kernel.identity, Some(&self.component), sealed.clone());
+        let opened = opened.map_err(|source| Refused::Secret { name, source })?;
         Ok(Some(opened.to_vec()))
+    }
+
+    fn open(&self, sealed: Vec<u8>) -> schema::Result<Vec<u8>> {
+        let kernel = self.kernel.upgrade().ok_or(Refused::Stopped)?;
+        let opened = open(&kernel.identity, Some(&self.component), sealed);
+        Ok(opened.map_err(Refused::Sealed)?.to_vec())
     }
 }
 
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
     derive::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)?;
-    open::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)?;
+    opening::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)?;
     token::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.signer)
 }
 
@@ -123,11 +141,15 @@ impl<T> derive::HostWithStore<T> for Served {
     }
 }
 
-impl open::Host for &mut Signer {}
+impl opening::Host for &mut Signer {}
 
-impl<T> open::HostWithStore<T> for Served {
-    async fn open(accessor: &Accessor<T, Self>, name: String) -> Answer<Option<Vec<u8>>> {
-        Ok(accessor.with(|mut access| access.get().open(&name)))
+impl<T> opening::HostWithStore<T> for Served {
+    async fn secret(accessor: &Accessor<T, Self>, name: String) -> Answer<Option<Vec<u8>>> {
+        Ok(accessor.with(|mut access| access.get().secret(name)))
+    }
+
+    async fn open(accessor: &Accessor<T, Self>, sealed: Vec<u8>) -> Answer<Vec<u8>> {
+        Ok(accessor.with(|mut access| access.get().open(sealed)))
     }
 }
 

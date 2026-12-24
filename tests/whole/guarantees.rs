@@ -262,7 +262,10 @@ async fn diffs(life: &Life, from: &str) -> Result<Ran, String> {
 }
 
 /// Returns how `command` ends, which is to change nothing.
-async fn changes_nothing(life: &Life, command: impl Future<Output = Ran>) -> Result<Ran, String> {
+pub(crate) async fn changes_nothing(
+    life: &Life,
+    command: impl Future<Output = Ran>,
+) -> Result<Ran, String> {
     let all = async || {
         let mut events = life.world.events().await;
         events.retain(|(_, event)| !event.contains("says it runs"));
@@ -286,6 +289,8 @@ pub(crate) fn shown(out: &str) -> BTreeSet<String> {
     let made = changes.filter(|(_, said)| !own.iter().any(|own| said.starts_with(own)));
     // Of an account that differs, the declaration's line names no thing.
     let made = made.filter(|(_, said)| said.contains(": "));
+    // The command seals the files.
+    let made = made.filter(|(_, said)| !said.contains(".secret: "));
     made.map(|(_, said)| said.to_owned()).collect()
 }
 
@@ -583,14 +588,13 @@ async fn the_password_of_a_hosts_backups_is_what_the_command_prints(
     })
 }
 
-/// A provider's token is its controller's, a machine's credential is its maker's, a certificate's key is
-/// the proxy's and that of the host which serves the name, and a user's secret is each of their hosts'.
+/// A provider's token is its controller's, a machine's credential is its maker's, and a user's secret is
+/// each of their hosts'.
 async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String> {
     let files = life.world.files();
     let mut needed = vec![
         ("cloudflare", "token".to_owned(), VM),
         ("google-cloud", "token".to_owned(), VM),
-        ("proxy", "account-key".to_owned(), CLOUD),
     ];
     for provider in files.accounts.keys() {
         needed.push((provider, "token".to_owned(), VM));
@@ -600,7 +604,6 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
             LAPTOP => "nix-darwin",
             _ => "nixos",
         };
-        needed.push((places, PASSWORD.to_owned(), host));
         if nix::in_the_cloud(&files, host) {
             needed.push(("google-cloud", format!("credential {host}"), VM));
         } else if host == SPARE {
@@ -609,13 +612,6 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
         if files.secret.is_some() && configured.users.contains(OTHER_USER) {
             needed.push((places, PLACED.to_owned(), host));
         }
-    }
-    let apps = files.apps.keys().map(|app| (App::hostname(app), CLOUD));
-    let ports = files.ports.iter();
-    let ports =
-        ports.flat_map(|((name, _), port)| [CLOUD, &port.host].map(|on| (name.clone(), on)));
-    for (name, host) in apps.chain(ports).chain([(files.relay.clone(), CLOUD)]) {
-        needed.push(("proxy", format!("key:{name}"), host));
     }
     let needed: BTreeSet<(String, String, String)> = (needed.into_iter())
         .map(|(component, item, host)| (component.to_owned(), item, host.to_owned()))

@@ -21,6 +21,8 @@ doc = false
 [dependencies]
 identity.workspace = true
 schema.workspace = true
+# The sealed files that it writes and reads.
+seal.workspace = true
 kernel.workspace = true
 # The programs of the machine it runs on: nix.
 unsafe.workspace = true

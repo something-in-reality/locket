@@ -1,8 +1,7 @@
 //! ACME (RFC 8555) on the proxy: ordering a hostname's certificate with the TLS-ALPN-01 challenge (RFC
 //! 8737), and answering that challenge.
 //!
-//! The account's key and each hostname's are derived by the command and sealed to the proxy, so no key is
-//! generated on a host.
+//! The account's key and each hostname's are derived by the component, so no key is generated on a host.
 
 use std::io;
 use std::pin::Pin;

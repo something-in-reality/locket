@@ -66,13 +66,13 @@ async fn serve(host: Name) -> Result<Infallible> {
         let names = ordered.then(|| served.table.names().into_iter().cloned());
         let known = Known {
             names: names.into_iter().flatten().collect(),
-            chains: certificates::chains(table),
+            issued: certificates::issued(table),
             position: table.position(),
         };
-        let mut chains = known.chains.clone();
+        let mut all = known.issued.clone();
         orders.order(known);
-        chains.extend(issued.borrow_and_update().clone());
-        certificates::apply(&served, &chains).await;
+        all.extend(issued.borrow_and_update().clone());
+        certificates::apply(&served, &all).await;
         let wait = if listens { LOOK } else { LISTEN };
         tokio::select! {
             biased;

@@ -2,18 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Format as _, Root, Seed};
-use schema::declaration::{self, Declaration, NAMESPACE, Secret};
+use identity::{Root, Seed};
+use schema::declaration::{self, Declaration, NAMESPACE};
 use schema::dns::{Kind, Record};
 use schema::interface::builder::STORE;
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::http::CLIENT;
-use schema::proxy::{self, PROXY, Table};
-use schema::{Hostname, Name, native, setting};
+use schema::proxy::{PROXY, Table};
+use schema::{Hostname, Name, native};
 
 use crate::keys::{HostKeys, Keys};
 use crate::locket::BUILDER;
-use crate::{Class, Component, Error, Evaluation, Locket, Machine, Manifest, Printed, SecretFile};
+use crate::secrets::Use;
+use crate::{Component, Error, Evaluation, Locket, Machine, Manifest, Printed, SecretFile};
 
 /// The declaration of the files, and what a person should know of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +69,7 @@ impl Manifest<'_> {
         let evaluations = evaluations(locket, printed);
         let (builder, database) = named(locket)?;
         let storage = locket.storage.clone().ok_or(Error::NoStorage)?;
-        let secrets = self.secrets()?;
+        let uses = self.uses()?;
         let keys = Keys {
             locket,
             root,
@@ -85,6 +86,7 @@ impl Manifest<'_> {
         })?;
         let mut declaration = Declaration {
             locket: locket.name.clone(),
+            recipient: keys.recipient()?,
             serial: 1,
             hosts,
             database: database.clone(),
@@ -103,7 +105,6 @@ impl Manifest<'_> {
             losing: BTreeSet::new(),
         };
         let table = Table::of(&declaration)?;
-        certify(&mut declaration, &table);
         let resources = self.resources(&declaration.hosts, &table.names())?;
         for (provider, places) in resources {
             let places = places.into_iter().map(|(place, resources)| {
@@ -114,29 +115,17 @@ impl Manifest<'_> {
             declaration.resources.insert(provider, places.collect());
         }
         credentials(&mut declaration, &keys)?;
-        let filed = |file: &SecretFile| Secret::File {
-            path: file.to_string(),
-            sealed: files.sealed[file].encode(),
-        };
-        for (provider, file) in self.tokens()? {
-            let controller = declaration.components.get_mut(provider);
-            let controller =
-                controller.expect("the component of a provider with an account is placed");
-            for host in controller.hosts.clone() {
-                give(controller, setting::TOKEN.to_owned(), host, filed(file));
-            }
-        }
-        let opened = secrets.iter();
-        let opened = opened.map(|it| (&it.host, it.path.clone(), filed(&it.file)));
-        let passwords = locket.hosts.keys().map(|host| {
-            let password = Secret::Password(declaration::BACKUP.to_owned());
-            (host, "storage/password".to_owned(), password)
-        });
-        for (host, path, secret) in opened.chain(passwords) {
-            let switcher = Class::from(locket.hosts[host].platform).switcher();
-            let switcher = declaration.components.get_mut(&switcher);
-            let switcher = switcher.expect("the component that switches a host is declared");
-            give(switcher, path, host.clone(), secret);
+        for Use {
+            host,
+            component,
+            name,
+            file,
+        } in uses
+        {
+            let component = declaration.components.get_mut(&component);
+            let component = component.expect("a component is declared on each host it runs on");
+            let sealed = files.sealed[file].as_bytes().to_vec();
+            give(component, name, host.clone(), sealed);
         }
         Ok(Declared {
             declaration,
@@ -224,10 +213,14 @@ fn hosts(keys: &Keys<'_>, printed: &Printed) -> Result<BTreeMap<Name, declaratio
         if host.users.iter().any(|user| user.as_str() == "root") {
             return Err(Error::Root(name.clone()));
         }
-        let HostKeys { id, key, tokens } = keys.host(name)?;
+        let HostKeys {
+            id,
+            recipient,
+            tokens,
+        } = keys.host(name)?;
         let declared = declaration::Host {
             id,
-            key,
+            recipient,
             tokens,
             platform: host.platform,
             system: evaluation.map(Evaluation::built),
@@ -264,9 +257,9 @@ fn credentials(declaration: &mut Declaration, keys: &Keys<'_>) -> Result<(), Err
     Ok(())
 }
 
-fn give(component: &mut declaration::Component, item: String, host: Name, secret: Secret) {
+fn give(component: &mut declaration::Component, item: String, host: Name, sealed: Vec<u8>) {
     let hosts = &mut component.sealed.entry(item).or_default().0;
-    hosts.insert(host, secret);
+    hosts.insert(host, sealed);
 }
 
 /// Returns `component` as a declaration lists it, without its secrets.
@@ -319,26 +312,5 @@ fn networks(
     match addressed {
         Some((name, _)) => Err(Error::Addressed(name.clone())),
         None => Ok(()),
-    }
-}
-
-/// Gives [`PROXY`] the key of each certificate on its [`holders`](proxy::holders), and that of the ACME
-/// account.
-fn certify(declaration: &mut Declaration, table: &Table) {
-    let mut keys = Vec::new();
-    for name in table.names() {
-        for host in proxy::holders(declaration, name) {
-            let key = Secret::Key(format!("certificate {name}"));
-            keys.push((proxy::certificate_key(name), host.clone(), key));
-        }
-    }
-    if let Some(proxy) = &declaration.proxy {
-        let key = Secret::Key("acme".to_owned());
-        keys.push((proxy::ACCOUNT_KEY.to_owned(), proxy.clone(), key));
-    }
-    for (item, host, key) in keys {
-        let component = declaration.components.get_mut(&PROXY);
-        let component = component.expect("`proxy` is declared, as each of the release is");
-        give(component, item, host, key);
     }
 }

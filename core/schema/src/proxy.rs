@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::declaration::{Declaration, Forward, Tls};
-use crate::{Hostname, Name};
+use crate::{Hostname, Name, Path};
 
 pub const PROXY: Name = Name::from_static("proxy");
 
@@ -127,22 +127,19 @@ impl Table {
     }
 }
 
-/// The item that holds the key of the proxy's ACME account.
-pub const ACCOUNT_KEY: &str = "account-key";
-
-/// Returns the item that holds the key of the certificate of `name`.
+/// Returns who reads the key of the certificate of `name` that the proxy made: [`PROXY`] of another host
+/// whose modules serve the name.
 #[must_use]
-pub fn certificate_key(name: &Hostname) -> String {
-    format!("key:{name}")
-}
-
-/// Returns the hosts that hold the key of the certificate of `name`: the proxy, and the host whose
-/// modules serve the name.
-pub fn holders<'a>(declaration: &'a Declaration, name: &Hostname) -> BTreeSet<&'a Name> {
-    let server = (declaration.hosts.iter())
-        .filter(|(_, host)| host.serve.contains_key(name))
-        .map(|(host, _)| host);
-    declaration.proxy.iter().chain(server).collect()
+pub fn readers(declaration: &Declaration, name: &Hostname) -> BTreeSet<Path> {
+    let hosts = declaration.hosts.iter();
+    let hosts = hosts.filter(|(host, declared)| {
+        declaration.proxy.as_ref() != Some(host) && declared.serve.contains_key(name)
+    });
+    let readers = hosts.map(|(host, _)| Path {
+        host: host.clone(),
+        component: Some(PROXY),
+    });
+    readers.collect()
 }
 
 /// Returns whether `address` is of the host itself, of its networks, or of no single host, so that
@@ -236,7 +233,7 @@ mod tests {
     use proptest::sample::{Index, select};
 
     use super::*;
-    use crate::test::{CLOUD, HOSTNAME, LAPTOP, VM};
+    use crate::test::{HOSTNAME, LAPTOP, VM};
 
     const MAIL: Hostname = Hostname::from_static("mail.example.org");
 
@@ -435,10 +432,16 @@ mod tests {
     }
 
     #[test]
-    fn the_proxy_and_the_server_hold_a_key() {
-        let declaration = serving(&[(25, forward(25, Tls::Raw))]);
-        assert_eq!(holders(&declaration, &MAIL), BTreeSet::from([&CLOUD, &VM]));
-        assert_eq!(holders(&declaration, &HOSTNAME), BTreeSet::from([&CLOUD]));
+    fn a_host_other_than_the_proxy_reads_the_keys_of_the_names_that_it_serves() {
+        let mut declaration = serving(&[(25, forward(25, Tls::Raw))]);
+        let read = |declaration: &Declaration, name: &Hostname| {
+            let readers = readers(declaration, name).into_iter();
+            readers.map(|reader| reader.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(read(&declaration, &MAIL), ["vm/proxy"]);
+        assert_eq!(read(&declaration, &HOSTNAME), Vec::<String>::new());
+        declaration.proxy = Some(VM);
+        assert_eq!(read(&declaration, &MAIL), Vec::<String>::new());
     }
 
     #[test]

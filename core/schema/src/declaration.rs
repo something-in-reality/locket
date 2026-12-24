@@ -17,10 +17,9 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use identity::{FilesKey, Format as _, Id, Level, Locket, Sealed, Seed, Signature};
+use identity::{Id, Level, Locket, Seed, Signature};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use crate::database::{Hash, Put};
 use crate::interface::programs;
@@ -227,6 +226,8 @@ impl Event for Envelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Declaration {
     pub locket: Name,
+    /// The age recipient of the locket's key, to which every file is sealed.
+    pub recipient: String,
     /// One above that of the declaration it was made from.
     pub serial: u64,
     pub hosts: BTreeMap<Name, Host>,
@@ -275,8 +276,8 @@ pub struct Host {
     /// `locket.serve` of its modules: each public port of each hostname, and where it is forwarded.
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
     pub users: BTreeSet<UserName>,
-    /// The key of the locket's sealed files, sealed to the host ([`FilesKey::share`]).
-    pub key: Vec<u8>,
+    /// The age recipient of what only the host opens.
+    pub recipient: String,
     /// The public key, as a JWK, that verifies the tokens of the host's components.
     pub tokens: String,
 }
@@ -460,7 +461,7 @@ pub fn bucket(name: &str) -> String {
     format!("bucket {name}")
 }
 
-/// The name of the password of a host's backups.
+/// The name of the password of a host's backups, which the component that switches the host derives.
 pub const BACKUP: &str = "backup";
 
 /// Returns the name of the item that is the credential of `host`, for the component that makes its
@@ -522,76 +523,10 @@ impl World {
     }
 }
 
-/// A secret of a component, by the host that it is for.
+/// A secret of a component, by the host that it is for: each an age file that names the component on
+/// that host among its readers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Item(pub BTreeMap<Name, Secret>);
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Secret {
-    File {
-        /// Where the file is in the locket's directory, which an error names.
-        path: String,
-        /// An `identity::Sealed` under the files' key.
-        sealed: Vec<u8>,
-    },
-    /// The private key of this name that the files' key derives.
-    Key(String),
-    /// The host's password of this name.
-    Password(String),
-    /// A value sealed to the host alone ([`Item::seal`]).
-    Sealed(Vec<u8>),
-}
-
-impl Secret {
-    /// Returns the secret, the item `item` of `component` on the host with the seed `host` and the
-    /// [`Host::key`] `key`.
-    pub fn open(
-        &self,
-        host: &Seed<identity::Host>,
-        key: &[u8],
-        component: &Name,
-        item: &str,
-    ) -> identity::Result<Zeroizing<Vec<u8>>> {
-        let files = || FilesKey::shared(host, &Sealed::decode(key)?);
-        match self {
-            Secret::File { path: _, sealed } => files()?.open(&Sealed::decode(sealed)?),
-            Secret::Key(name) => {
-                let key = files()?.private_key(name);
-                Ok(Zeroizing::new(key.as_bytes().to_vec()))
-            }
-            Secret::Password(name) => Ok(Zeroizing::new(host.password(name).as_bytes().to_vec())),
-            Secret::Sealed(sealed) => Item::open(host, component, item, sealed),
-        }
-    }
-}
-
-impl Item {
-    /// Returns `value` as a [`Secret::Sealed`].
-    #[must_use]
-    pub fn seal(
-        host: &Seed<identity::Host>,
-        component: &Name,
-        item: &str,
-        value: &[u8],
-    ) -> Vec<u8> {
-        host.seal(&associated(component, item), value).encode()
-    }
-
-    /// Returns the value of a [`Secret::Sealed`].
-    pub fn open(
-        host: &Seed<identity::Host>,
-        component: &Name,
-        item: &str,
-        sealed: &[u8],
-    ) -> identity::Result<Zeroizing<Vec<u8>>> {
-        let sealed = Sealed::decode(sealed)?;
-        host.open(&associated(component, item), &sealed)
-    }
-}
-
-fn associated<'a>(component: &'a Name, item: &'a str) -> [&'a [u8]; 2] {
-    [component.as_bytes(), item.as_bytes()]
-}
+pub struct Item(pub BTreeMap<Name, Vec<u8>>);
 
 impl Declaration {
     pub fn systems(&self) -> BTreeMap<Name, System> {
@@ -1139,6 +1074,7 @@ mod tests {
     #[test]
     fn a_certificate_is_written_from_any_host() {
         let certificate = Put::set(&Certificate {
+            key: None,
             name: crate::test::HOSTNAME,
             chain: String::new(),
         });
@@ -1207,49 +1143,10 @@ mod tests {
         assert!(!takes(&root(CLOUD), &Status::TOPIC, &status));
     }
 
-    #[test]
-    fn an_item_opens_only_for_its_host_component_and_name() {
-        let (cloud, vm) = (canonical().child(&CLOUD), canonical().child(&VM));
-        let nixos = name("nixos");
-        let sealed = Item::seal(&cloud, &nixos, "token", b"re_123");
-        let opened = Item::open(&cloud, &nixos, "token", &sealed);
-        assert_eq!(*opened.expect("its host, component and name"), b"re_123");
-        for (host, component, item) in [
-            (&vm, &nixos, "token"),
-            (&cloud, &SITE, "token"),
-            (&cloud, &nixos, "key"),
-        ] {
-            let opened = Item::open(host, component, item, &sealed);
-            assert_matches!(opened, Err(identity::Error::Open));
-        }
-    }
-
-    #[test]
-    fn a_host_opens_each_secret_with_its_own_seed_and_its_share_of_the_files_key() {
-        let locket = crate::test::root(0).child(&LOCKET);
-        let seed = locket.child(&CLOUD);
-        let share = &Declaration::default().hosts[&CLOUD].key;
-        let file = Secret::File {
-            path: "accounts/cloudflare/token.secret".to_owned(),
-            sealed: locket.files_key().seal(b"re_123").encode(),
-        };
-        let sealed = Secret::Sealed(Item::seal(&seed, &SITE, "item", b"alone"));
-        let password = seed.password("backups");
-        let key = locket.files_key().private_key("acme");
-        for (secret, value) in [
-            (file, b"re_123".as_slice()),
-            (sealed, b"alone"),
-            (Secret::Password("backups".to_owned()), password.as_bytes()),
-            (Secret::Key("acme".to_owned()), key.as_bytes()),
-        ] {
-            let opened = secret.open(&seed, share, &SITE, "item");
-            assert_eq!(*opened.expect("it opens"), value);
-        }
-    }
-
     fn empty(serial: u64) -> Declaration {
         Declaration {
             locket: name("home"),
+            recipient: String::new(),
             serial,
             hosts: BTreeMap::new(),
             database: name("home"),
@@ -1300,14 +1197,14 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 4a5b9e2dec34c13f
-            Host 195a1537b52a4e90
+            Declaration 0647a70d15c9f0d7
+            Host 1c1aa1574d93fb01
             Platform 4ca45adfd164c8cd
             Ports 74f31a34ee88ce01
             Image eaea7755a2cabb1d
-            Component 23f7727b002290ea
+            Component d6317ab24a60e453
             World 8f906a1f47187c91
-            Item 632e61cb593ae868
+            Item 4c937fd54c0dc375
             Forward 536f9e577be55cad
             Tls 768569c6ee8816d3
         "#]]

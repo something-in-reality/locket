@@ -36,7 +36,6 @@ dependencies = [
  "cipher",
  "cpubits",
  "cpufeatures 0.3.1",
- "zeroize",
 ]
 
 [[package]]
@@ -51,22 +50,6 @@ dependencies = [
  "ctr",
  "ctutils",
  "ghash",
-]
-
-[[package]]
-name = "aes-siv"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f60ec3717e40f849d065676ef76a0fbd76ed6c300b18cc70a9a3bde80d7c8e8"
-dependencies = [
- "aead",
- "aes",
- "cipher",
- "cmac",
- "ctr",
- "dbl",
- "digest 0.11.3",
- "zeroize",
 ]
 
 [[package]]
@@ -772,6 +755,7 @@ dependencies = [
  "rpassword",
  "rustix",
  "schema",
+ "seal",
  "serde",
  "serde_json",
  "tempfile",
@@ -794,17 +778,6 @@ dependencies = [
  "provider",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "cmac"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac78aa94ce13e432b332a4d1bf2eff167d3a2520188ee05b337180a42fd2e62e"
-dependencies = [
- "cipher",
- "dbl",
- "digest 0.11.3",
 ]
 
 [[package]]
@@ -1357,15 +1330,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "dbl"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0d7a944e61df464668c5f51f56cc667396a8821434273112948ea0b66e405d7"
-dependencies = [
- "hybrid-array",
 ]
 
 [[package]]
@@ -2169,11 +2133,11 @@ name = "guest-intruder"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "hex",
  "http",
  "http-body-util",
  "locket",
  "wasip3",
- "wit-bindgen 0.64.0",
 ]
 
 [[package]]
@@ -2657,13 +2621,10 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 name = "identity"
 version = "0.0.0"
 dependencies = [
- "aes",
- "aes-siv",
  "base64 0.23.1",
  "bech32",
  "bip39",
  "blake3",
- "cmac",
  "fs-err",
  "getrandom 0.4.4",
  "hex",
@@ -3294,6 +3255,7 @@ dependencies = [
  "proptest-derive",
  "rand 0.10.4",
  "schema",
+ "seal",
  "serde",
  "serde_json",
  "tempfile",
@@ -3304,6 +3266,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+ "zeroize",
 ]
 
 [[package]]
@@ -3465,6 +3428,7 @@ version = "0.0.0"
 dependencies = [
  "identity",
  "schema",
+ "seal",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -4714,10 +4678,12 @@ dependencies = [
  "hyper-util",
  "instant-acme",
  "locket",
+ "p256",
  "proxy-header",
  "rcgen",
  "rustls",
  "rustls-pki-types",
+ "seal",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -7392,6 +7358,7 @@ dependencies = [
  "cli",
  "database",
  "futures",
+ "hex",
  "http",
  "identity",
  "iroh",
@@ -7402,6 +7369,7 @@ dependencies = [
  "proxy-header",
  "rand 0.10.4",
  "schema",
+ "seal",
  "serde",
  "serde_json",
  "simulation",

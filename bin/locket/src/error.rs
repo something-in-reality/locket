@@ -28,9 +28,8 @@ pub enum Refusal {
     Unopened(String, Name, #[source] schema::Error),
     #[error("{0}, which takes the locket's key, and that is not on this machine")]
     Keyless(String),
-    /// The machine is of the first locket, and the sealed file of the second.
-    #[error("this machine has the key of the files of the locket `{0}`, not of `{1}`")]
-    Foreign(Name, Name),
+    #[error("`{}` is not a sealed file", .0.display())]
+    Unsealed(PathBuf, #[source] seal::Error),
     /// The machine is of the first locket, and the files of the second.
     #[error("this machine is a host of the locket `{0}`, not of `{1}`")]
     Elsewhere(Name, Name),
@@ -67,13 +66,16 @@ impl Refusal {
                 "make a host's first files with `locket key credential <HOST> <DIR>`, where the \
                  locket's key is"
             }
-            Refusal::Keyless(_) | Refusal::Foreign(..) => {
+            Refusal::Unsealed(path, _) => {
+                return Some(format!("seal its value: `locket seal {}`", path.display()));
+            }
+            Refusal::Keyless(_) => {
                 "run the command on the machine that has the key, or restore the key with `locket key import`"
             }
             Refusal::Unopened(path, _, schema::Error::Reject(_)) => {
                 return Some(format!(
-                    "a sealed file opens for the locket it was sealed for alone, so a module that two \
-                     lockets list has none: seal its value again with `locket seal {path}`"
+                    "a sealed file opens for the locket that it was sealed for, on the hosts that it names: \
+                     run the command on one of them, or seal its value again with `locket seal {path}`"
                 ));
             }
             Refusal::Unnamed(resources) => {

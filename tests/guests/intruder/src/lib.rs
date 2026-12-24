@@ -8,7 +8,7 @@
 //! | `GET /resolve/<name>` | To resolve a name itself |
 //! | `GET /connect/<address>` | To connect a socket of its own |
 //! | `GET /bind/<address>` | To listen on a socket of its own |
-//! | `GET /open` | To open what it sealed itself as a file of the locket's directory |
+//! | `GET /open/<file>` | To open a sealed file, written in hexadecimal digits |
 //! | `GET /trap` | Nothing: it panics |
 //!
 //! What it tries and may not is answered with `403 Forbidden` and the error, and any other request
@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 use bytes::Bytes;
 use http::StatusCode;
 use http_body_util::{Empty, Full};
-use locket::sockets;
+use locket::{key, sockets};
 use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{DescriptorFlags, OpenFlags, PathFlags};
 use wasip3::http::client;
@@ -31,26 +31,6 @@ use wasip3::http_compat::{
 use wasip3::sockets::ip_name_lookup;
 use wasip3::sockets::types::TcpSocket;
 use wasip3::wit_stream;
-
-use crate::bindings::locket::key::seal;
-
-/// The wit-bindgen bindings of `locket:key/seal`, which the library has for no component.
-mod bindings {
-    wit_bindgen::generate!({
-        inline: r"
-            package test:sealing;
-
-            world sealing {
-                import locket:key/seal@3.0.0;
-            }
-        ",
-        path: ["../../../core/locket/wit"],
-        with: {
-            "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:key/seal@3.0.0": generate,
-        },
-    });
-}
 
 wasip3::http::service::export!(Intruder);
 
@@ -68,7 +48,7 @@ impl wasip3::exports::http::handler::Guest for Intruder {
             "resolve" => resolve(of).await,
             "connect" => connect(of).await,
             "bind" => bind(of),
-            "open" => open().await,
+            "open" => open(of).await,
             "trap" => panic!("the intruder is told to panic"),
             _ => Ok("nothing".to_owned()),
         };
@@ -145,9 +125,8 @@ fn bind(address: &str) -> Result<String, String> {
     Ok("bound".to_owned())
 }
 
-async fn open() -> Result<String, String> {
-    let sealed = seal::seal(b"sealed".to_vec()).await;
-    let opened = seal::open(sealed.map_err(text)?).await;
-    opened.map_err(text)?;
+async fn open(sealed: &str) -> Result<String, String> {
+    let sealed = hex::decode(sealed).map_err(text)?;
+    key::open::open(sealed).await.map_err(text)?;
     Ok("opened".to_owned())
 }

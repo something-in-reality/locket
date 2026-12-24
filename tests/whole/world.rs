@@ -15,7 +15,7 @@ use database::Storage;
 use database::faults::{Faults, Faulty};
 use futures::future::{BoxFuture, FutureExt as _};
 use futures::stream::TryStreamExt as _;
-use identity::{EndpointId, Format as _, SecretKey};
+use identity::{EndpointId, SecretKey};
 use iroh::EndpointAddr;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
@@ -29,6 +29,7 @@ use schema::kernel::{State, Status};
 use schema::nix::StorePath;
 use schema::resource::{Resource, Stage};
 use schema::{Event, Name};
+use seal::{Recipients, Sealed, recipient};
 use serde_json::{Value, json};
 use simulation::acme::{Directory, First};
 use simulation::providers::{Failing, Provider as _};
@@ -347,10 +348,14 @@ impl World {
             let sealed = self.command.seal(LAPTOP, file, "value").await;
             assert_eq!(sealed.code, 0, "a secret is sealed: {sealed:?}");
             if let Some(other) = mistake.and_then(|mistake| mistake.other) {
-                let key = schema::test::root(self.seed)
-                    .child(&name(other))
-                    .files_key();
-                let sealed = key.seal(b"value").encode();
+                let other = schema::test::root(self.seed).child(&name(other));
+                let recipients = Recipients {
+                    locket: recipient(&other),
+                    hosts: BTreeMap::new(),
+                };
+                let sealed = recipients.seal(b"value", &BTreeSet::new());
+                let sealed = sealed.expect("no reader lacks a recipient");
+                let sealed = sealed.as_bytes();
                 std::fs::write(self.command.files.join(file), sealed).expect("it was sealed");
             }
         }
@@ -403,13 +408,26 @@ impl World {
         let declaration = kernel.and_then(|kernel| kernel.declaration());
         let components = declaration.map(|it| it.components.clone());
         let components = components.unwrap_or_default().into_iter();
+        let locket = schema::test::root(self.seed).child(&name(nix::NAME));
+        let opens = |host: &Name, component: &Name, sealed: Vec<u8>| {
+            let path = schema::Path {
+                host: host.clone(),
+                component: Some(component.clone()),
+            };
+            let sealed = Sealed::try_from(sealed);
+            let opened = sealed.and_then(|sealed| sealed.open_for(&locket.child(host), &path));
+            opened.is_ok()
+        };
         let opens = components.map(|(name, component)| {
-            let items = component.sealed.into_iter();
-            let items = items.flat_map(|(item, on)| {
-                on.0.into_keys()
-                    .map(move |host| (item.clone(), host.to_string()))
-            });
-            (name.to_string(), items.collect())
+            let mut items = BTreeSet::new();
+            for (item, on) in component.sealed {
+                for (host, sealed) in on.0 {
+                    if opens(&host, &name, sealed) {
+                        items.insert((item.clone(), host.to_string()));
+                    }
+                }
+            }
+            (name.to_string(), items)
         });
         opens.collect()
     }

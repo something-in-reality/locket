@@ -4,8 +4,6 @@ pub trait Level {
     const NAME: &'static str;
 
     const ENDPOINT_KEY: &'static str;
-
-    const SEALING_KEY: &'static str;
 }
 
 pub trait Parent: Level {
@@ -30,25 +28,21 @@ pub enum Component {}
 impl Level for Root {
     const NAME: &'static str = "Root";
     const ENDPOINT_KEY: &'static str = "locket 2026-12-04 root endpoint key";
-    const SEALING_KEY: &'static str = "locket 2026-12-04 root sealing key";
 }
 
 impl Level for Locket {
     const NAME: &'static str = "Locket";
     const ENDPOINT_KEY: &'static str = "locket 2026-12-04 locket endpoint key";
-    const SEALING_KEY: &'static str = "locket 2026-12-04 locket sealing key";
 }
 
 impl Level for Host {
     const NAME: &'static str = "Host";
     const ENDPOINT_KEY: &'static str = "locket 2026-12-04 host endpoint key";
-    const SEALING_KEY: &'static str = "locket 2026-12-04 host sealing key";
 }
 
 impl Level for Component {
     const NAME: &'static str = "Component";
     const ENDPOINT_KEY: &'static str = "locket 2026-12-04 unit endpoint key";
-    const SEALING_KEY: &'static str = "locket 2026-12-04 unit sealing key";
 }
 
 impl Parent for Root {

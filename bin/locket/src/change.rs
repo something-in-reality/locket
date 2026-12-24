@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use identity::{Root, Seed};
@@ -8,12 +9,13 @@ use schema::Name;
 use schema::declaration::{Component, Declaration, Host, World};
 use schema::nix::{NIX_DARWIN, NIXOS};
 
-use crate::files::{self, Within};
+use crate::files::{self, Again, Opener, Stale, Within};
 use crate::line::{Line, Mark};
 use crate::{Machine, Refusal};
 
 #[derive(Debug)]
 pub(crate) struct Evaluated {
+    directory: PathBuf,
     pub(crate) files: Files,
     printed: Printed,
 }
@@ -28,6 +30,7 @@ impl Evaluated {
         Ok(Evaluated {
             files: files::read(&directory.path, printed.locket.clone())?,
             printed,
+            directory: directory.path,
         })
     }
 
@@ -46,8 +49,47 @@ impl Evaluated {
         root: Option<&Seed<Root>>,
         before: Option<&Declaration>,
     ) -> Result<(Declaration, Vec<SecretFile>), manifest::Error> {
-        let declared = Manifest::new(&self.files, &self.printed).declare(root, before)?;
+        let declared = self.manifest().declare(root, before)?;
         Ok((declared.declaration, declared.unread))
+    }
+
+    fn manifest(&self) -> Manifest<'_> {
+        Manifest::new(&self.files, &self.printed)
+    }
+
+    /// Opens each sealed file that the locket reads, and seals those again that do not name the readers
+    /// they are to have, which writes none of them. Returns these, and the declaration that the files then
+    /// make in place of `declaration`.
+    pub(crate) async fn seal(
+        &mut self,
+        machine: &Machine,
+        root: Option<&Seed<Root>>,
+        before: Option<&Declaration>,
+        declaration: Declaration,
+    ) -> Result<(Declaration, Stale)> {
+        let readers = self.manifest().readers().map_err(Refusal::Manifest)?;
+        let opener = Opener::new(machine, declaration.locket.clone())?;
+        let recipients = files::recipients(&declaration)?;
+        let mut stale = Stale {
+            directory: self.directory.clone(),
+            files: Vec::new(),
+        };
+        for (file, readers) in readers {
+            let sealed = &self.files.sealed[&file];
+            let value = opener.open(file.to_string(), sealed).await?;
+            if *sealed.readers() == readers {
+                continue;
+            }
+            let from = sealed.readers().clone();
+            let sealed = recipients.seal(&value, &readers)?;
+            self.files.sealed.insert(file.clone(), sealed.clone());
+            stale.files.push(Again { file, from, sealed });
+        }
+        if stale.files.is_empty() {
+            return Ok((declaration, stale));
+        }
+        let (declaration, _) = self.declare(root, before).map_err(Refusal::Manifest)?;
+        Ok((declaration, stale))
     }
 }
 
@@ -214,7 +256,7 @@ fn component(from: &Component, to: &Component) -> Vec<String> {
     how
 }
 
-fn listed<T: Ord + fmt::Display>(
+pub(crate) fn listed<T: Ord + fmt::Display>(
     what: &str,
     from: impl IntoIterator<Item = T>,
     to: impl IntoIterator<Item = T>,
@@ -274,7 +316,7 @@ mod tests {
         next.resources = zones(&["example.com", "example.org"]);
         let laptop = next.hosts.get_mut(&LAPTOP).expect("laptop");
         // It has no words of its own.
-        laptop.key.push(0);
+        laptop.recipient.push('0');
         let vm = next.hosts.get_mut(&VM).expect("vm");
         vm.system = None;
         next.builder.host = LAPTOP;

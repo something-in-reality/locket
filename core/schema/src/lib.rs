@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub use declaration::retention;
 pub use hostname::Hostname;
-pub use identity::{self, Name};
+pub use identity::{self, Name, Path};
 pub use interface::Interface;
 pub use report::Report;
 pub use topic::{Retention, TopicName};
@@ -236,7 +236,6 @@ impl Transient for identity::Error {
             | identity::Error::Seed { .. }
             | identity::Error::Hex
             | identity::Error::Mnemonic(_)
-            | identity::Error::Open
             | identity::Error::Signature
             | identity::Error::Version { .. }
             | identity::Error::Level { .. }

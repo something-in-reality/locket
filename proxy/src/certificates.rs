@@ -1,21 +1,25 @@
-//! The certificates of the locket's hostnames: the keys sealed to this host, the chains of
-//! `locket.certificate.v1`, and the files that a host's modules read.
+//! The certificates of the locket's hostnames: their keys, the chains of `locket.certificate.v1`, and the
+//! files that a host's modules read. The proxy derives each key, and seals it to the host whose modules
+//! serve the hostname.
 //!
 //! The proxy of the host whose modules serve a hostname writes `certificates/<hostname>/key.pem` and then
 //! `chain.pem`, each whole: a unit of the module restarts on the change of `chain.pem`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use locket::key;
+use locket::key::derive::Kind;
 use locket::schema::certificate::Certificate;
 use locket::schema::database::Table;
-use locket::schema::proxy;
-use locket::schema::{Error, Hostname, Report};
+use locket::schema::{Error, Hostname, Path, Report};
 use locket::{Followed, Topic};
+use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::{CertifiedKey, SigningKey};
+use seal::{Recipients, Sealed};
 
 use crate::state::{self, Served};
 
@@ -25,7 +29,7 @@ pub(crate) const DIRECTORY: &str = "certificates";
 /// The wait before the topic is read again after an error.
 const REFUSED: Duration = Duration::from_secs(60);
 
-/// The key of a certificate, a P-256 key as PKCS #8 in PEM.
+/// The key of a certificate or of the ACME account, a P-256 key as PKCS #8 in PEM.
 pub(crate) struct Key {
     pub(crate) pem: String,
     /// The key as rcgen signs with it: a request for a certificate, or a challenge's response.
@@ -41,9 +45,8 @@ impl std::fmt::Debug for Key {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unkeyed {
-    /// The kernel did not open the item that holds the key.
-    #[error("failed to open the item `{0}`")]
-    Unopened(String, #[source] Error),
+    #[error("the kernel gives no key")]
+    Kernel(#[source] Error),
     #[error("invalid key")]
     Invalid(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
@@ -62,23 +65,19 @@ impl Key {
         })
     }
 
-    /// Returns the key of `name`, or `None` if none is sealed to this host, or it is reported as one that
-    /// is not used.
-    pub(crate) async fn of(name: &Hostname) -> Option<Key> {
-        Key::open(name).await.unwrap_or_else(|error| {
-            eprintln!("the key of `{name}` is not used: {}", Report::new(&error));
-            None
-        })
+    /// Returns the key that this component derives by `name`.
+    pub(crate) async fn derive(name: &str) -> Result<Key, Unkeyed> {
+        let scalar = key::derive::derive(name.to_owned(), Kind::P256).await;
+        let scalar = scalar.map_err(Unkeyed::Kernel)?;
+        let secret = p256::SecretKey::from_slice(&scalar);
+        let secret = secret.map_err(|error| Unkeyed::Invalid(error.into()))?;
+        let pem = secret.to_pkcs8_pem(LineEnding::LF);
+        Key::from_pem(&pem.map_err(|error| Unkeyed::Invalid(error.into()))?)
     }
 
-    async fn open(name: &Hostname) -> Result<Option<Key>, Unkeyed> {
-        let item = proxy::certificate_key(name);
-        let opened = locket::key::open::open(item.clone()).await;
-        let Some(opened) = opened.map_err(|error| Unkeyed::Unopened(item, error))? else {
-            return Ok(None);
-        };
-        let pem = String::from_utf8(opened).map_err(|error| Unkeyed::Invalid(error.into()))?;
-        Key::from_pem(&pem).map(Some)
+    /// Returns the key of the certificate of `name`, as the proxy derives it.
+    pub(crate) async fn of(name: &Hostname) -> Result<Key, Unkeyed> {
+        Key::derive(&format!("certificate {name}")).await
     }
 
     /// Returns the DER of the key's public half, as a certificate has it.
@@ -129,6 +128,64 @@ impl Chain {
     }
 }
 
+/// The certificate of a hostname as the log has it: its chain, and its key as the proxy sealed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Issued {
+    pub(crate) chain: Chain,
+    /// `None` where only the proxy uses the key.
+    key: Option<Sealed>,
+}
+
+impl Issued {
+    /// Returns `chain` with its key `key` sealed to `readers`, by the recipients of the hosts.
+    pub(crate) fn seal(
+        chain: Chain,
+        key: &Key,
+        readers: &BTreeSet<Path>,
+        recipients: &Recipients,
+    ) -> Result<Issued, seal::Error> {
+        let sealed = (!readers.is_empty()).then(|| recipients.seal(key.pem.as_bytes(), readers));
+        Ok(Issued {
+            chain,
+            key: sealed.transpose()?,
+        })
+    }
+
+    /// Returns the certificate of `event`, or `None` if its chain does not parse.
+    pub(crate) fn parse(event: &Certificate) -> Option<Issued> {
+        let key = event.key.clone().map(Sealed::try_from);
+        Some(Issued {
+            chain: Chain::parse(&event.chain)?,
+            key: key.and_then(Result::ok),
+        })
+    }
+
+    pub(crate) fn event(&self, name: &Hostname) -> Certificate {
+        Certificate {
+            name: name.clone(),
+            chain: self.chain.pem.clone(),
+            key: self.key.as_ref().map(|key| key.as_bytes().to_vec()),
+        }
+    }
+
+    /// Returns whether its key is sealed to `readers`.
+    pub(crate) fn is_for(&self, readers: &BTreeSet<Path>) -> bool {
+        self.key
+            .as_ref()
+            .map_or(readers.is_empty(), |key| key.readers() == readers)
+    }
+
+    /// Returns the key that is sealed to this host.
+    async fn open(&self) -> Result<Option<Key>, Unkeyed> {
+        let Some(sealed) = &self.key else {
+            return Ok(None);
+        };
+        let opened = key::open::open(sealed.as_bytes().to_vec()).await;
+        let pem = String::from_utf8(opened.map_err(Unkeyed::Kernel)?);
+        Key::from_pem(&pem.map_err(|error| Unkeyed::Invalid(error.into()))?).map(Some)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Certificates {
     /// The topic, once it has been read.
@@ -171,23 +228,30 @@ pub(crate) fn renewal(chain: Option<&Chain>, key: &Key) -> SystemTime {
     }
 }
 
-/// Returns the chains of `table` that parse.
-pub(crate) fn chains(table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
+/// Returns the certificates of `table` whose chains parse.
+pub(crate) fn issued(table: &Table<Certificate>) -> BTreeMap<Hostname, Issued> {
     let events = table.iter().filter_map(|(_, record)| record.value.as_ref());
     events
-        .filter_map(|certificate| {
-            Some((certificate.name.clone(), Chain::parse(&certificate.chain)?))
-        })
+        .filter_map(|event| Some((event.name.clone(), Issued::parse(event)?)))
         .collect()
 }
 
-/// Uses `chains` on this host, each with the key it certifies: the proxy ends TLS with it, and the host
+/// Uses `issued` on this host, each with the key it certifies: the proxy ends TLS with it, and the host
 /// whose modules serve the hostname writes it to files.
-pub(crate) async fn apply(served: &Served, chains: &BTreeMap<Hostname, Chain>) {
+pub(crate) async fn apply(served: &Served, issued: &BTreeMap<Hostname, Issued>) {
     let mut certified = BTreeMap::new();
-    for (name, chain) in chains {
-        let key = Key::of(name).await.filter(|key| chain.certifies(key));
-        let Some(key) = key else {
+    for (name, issued) in issued {
+        let key = match (served.proxy(), served.serves(name)) {
+            (true, _) => Key::of(name).await.map(Some),
+            (false, true) => issued.open().await,
+            (false, false) => continue,
+        };
+        let key = key.unwrap_or_else(|error| {
+            eprintln!("the key of `{name}` is not used: {}", Report::new(&error));
+            None
+        });
+        let chain = &issued.chain;
+        let Some(key) = key.filter(|key| chain.certifies(key)) else {
             continue;
         };
         if served.proxy() {
@@ -239,5 +303,34 @@ pub(crate) mod tests {
         assert_eq!(renewal(Some(&chain), &other), UNIX_EPOCH);
         let month = Duration::from_secs(30 * 24 * 60 * 60);
         assert_eq!(renewal(Some(&chain), &one), chain.not_after - month);
+    }
+
+    #[test]
+    fn a_key_is_sealed_again_once_another_host_serves_its_name() {
+        let recipient = |name: &str| {
+            let root = locket::schema::test::root(0);
+            seal::recipient(&root.child(&name.parse().expect("a name")))
+        };
+        let recipients = Recipients {
+            locket: recipient("home"),
+            hosts: ["vm", "cloud"]
+                .map(|host| (host.parse().expect("a name"), recipient(host)))
+                .into(),
+        };
+        let name: Hostname = "example.org".parse().expect("a hostname");
+        let key = key();
+        let readers = |of: &[&str]| -> BTreeSet<Path> {
+            let paths = of.iter().map(|path| path.parse().expect("a path"));
+            paths.collect()
+        };
+        for of in [&[][..], &["vm/proxy"]] {
+            let chain = chain(&key, "example.org", 1);
+            let sealed = Issued::seal(chain, &key, &readers(of), &recipients);
+            let sealed = sealed.expect("each reader has a recipient");
+            assert_eq!(Issued::parse(&sealed.event(&name)), Some(sealed.clone()));
+            for other in [&[][..], &["vm/proxy"], &["cloud/proxy"]] {
+                assert_eq!(sealed.is_for(&readers(other)), of == other);
+            }
+        }
     }
 }

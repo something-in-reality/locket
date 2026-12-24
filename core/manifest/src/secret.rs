@@ -6,8 +6,7 @@ use std::str::FromStr;
 use schema::ParseError;
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-/// A sealed file, by its `/`-separated path in the locket's directory, which is the associated data that
-/// it is sealed with.
+/// A sealed file, by its `/`-separated path in the locket's directory.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]

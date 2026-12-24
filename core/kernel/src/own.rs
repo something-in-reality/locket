@@ -8,11 +8,10 @@ use std::time::Duration;
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::stream::BoxStream;
 use futures::{Stream, StreamExt as _, stream};
-use identity::{Format as _, Sealed};
 use schema::database::Topic;
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Ping, Status};
-use schema::key::{Open, Seal};
+use schema::key::Open;
 use schema::{Caller, Error, Hostname, Interface, Name, Request, Result, native};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -21,6 +20,7 @@ use crate::database::WAITS;
 use crate::inner::Inner;
 use crate::instance::LONGEST;
 use crate::refused::Refused;
+use crate::signer;
 use crate::stored::Stored;
 use crate::wire::{Head, Sender};
 use crate::{Database, Message};
@@ -71,17 +71,10 @@ pub(crate) async fn handle(
         inner.answered().await?;
         return Ok(Message::from(schema::encode(&())));
     }
-    if of(Seal::INTERFACE, Seal::FUNCTION) {
-        let Seal { value } = schema::decode(&message.value)?;
-        let sealed = inner.files_key()?.seal(&value);
-        return Ok(Message::from(schema::encode(&sealed.encode())));
-    }
     if of(Open::INTERFACE, Open::FUNCTION) {
         inner.user(caller)?;
         let Open { sealed } = schema::decode(&message.value)?;
-        let key = inner.files_key()?;
-        let opened = Sealed::decode(&sealed).and_then(|sealed| key.open(&sealed));
-        let opened = opened.map_err(Refused::File)?;
+        let opened = signer::open(&inner.identity, None, sealed).map_err(Refused::Sealed)?;
         return Ok(Message::from(schema::encode(&*opened)));
     }
     handed(inner, request, &message)

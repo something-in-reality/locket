@@ -1,17 +1,19 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, anyhow};
-use identity::{FilesKey, Format as _, Root, Sealed, Seed};
+use anyhow::{Context as _, Result};
+use identity::{Locket, Root, Seed};
 use manifest::{Files, SecretFile};
-use schema::Name;
-use schema::declaration::{Declaration, Secret};
-use schema::key::{Open, Seal};
+use schema::declaration::Declaration;
+use schema::key::Open;
+use schema::{Name, Path as Reader};
+use seal::{Recipients, Sealed, recipient};
 use tokio::io::AsyncWriteExt as _;
 use zeroize::Zeroizing;
 
-use crate::line::Line;
+use crate::change::{Evaluated, listed};
+use crate::line::{Line, Mark};
 use crate::{Exit, Machine, Refusal, key};
 
 /// What a person says of the locket that a command is for: its directory, and its name there.
@@ -96,36 +98,117 @@ pub(crate) fn read(directory: &Path, locket: manifest::Locket) -> Result<Files> 
 }
 
 fn open(directory: &Path, path: &Path) -> Result<Sealed> {
-    let failed = || format!("failed to read `{}`", path.display());
-    let bytes = std::fs::read(directory.join(path)).with_context(failed)?;
-    Sealed::decode(&bytes).with_context(failed)
+    let bytes = std::fs::read(directory.join(path));
+    let bytes = bytes.with_context(|| format!("failed to read `{}`", path.display()))?;
+    let sealed = Sealed::try_from(bytes);
+    Ok(sealed.map_err(|error| Refusal::Unsealed(path.to_owned(), error))?)
 }
 
 /// What opens the sealed files of a locket.
-struct Opener<'a> {
+pub(crate) struct Opener<'a> {
     machine: &'a Machine,
     locket: Name,
-    /// The key of its files, or `None` where this machine's `locketd` has it.
-    key: Option<FilesKey>,
+    /// The locket's own seed, or `None` where this machine's `locketd` opens them.
+    seed: Option<Seed<Locket>>,
 }
 
-/// Returns the locket's directory, and what opens its files.
-async fn opener<'a>(machine: &'a Machine, within: Within<'_>) -> Result<(PathBuf, Opener<'a>)> {
-    let directory = within.find(machine)?;
-    let locket = machine.nix().locket(&directory).await;
-    let locket = locket.map_err(Refusal::Nix)?.name;
-    Ok((directory.path, Opener::new(machine, locket)?))
+impl Opener<'_> {
+    pub(crate) fn new(machine: &Machine, locket: Name) -> Result<Opener<'_>> {
+        let seed = key::held(machine)?.map(|root| root.child(&locket));
+        let own = machine.host_file()?.filter(|own| own.locket != locket);
+        match own {
+            Some(own) if seed.is_none() => Err(Refusal::Elsewhere(own.locket, locket).into()),
+            _ => Ok(Opener {
+                machine,
+                locket,
+                seed,
+            }),
+        }
+    }
+
+    /// Returns what `sealed`, the file at `path`, holds.
+    pub(crate) async fn open(&self, path: String, sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
+        let opened = match &self.seed {
+            Some(seed) => (sealed.open(seed))
+                .map_err(|error| schema::Error::Reject(schema::Report::new(&error).to_string())),
+            None => {
+                let sealed = sealed.as_bytes().to_vec();
+                let answer = self.machine.locketd().call(None, Open { sealed }).await;
+                answer.map(|answer| Zeroizing::new(answer.value))
+            }
+        };
+        Ok(opened.map_err(|error| Refusal::Unopened(path, self.locket.clone(), error))?)
+    }
+}
+
+/// The hosts of a locket as one seals to them.
+struct Hosts {
+    recipients: Recipients,
+    /// Each host with a user.
+    used: BTreeSet<Reader>,
+}
+
+impl Hosts {
+    /// Returns the hosts that `files` have, by the locket's key, or else those of the declaration that this
+    /// machine runs.
+    async fn read(
+        machine: &Machine,
+        files: &manifest::Locket,
+        seed: Option<&Seed<Locket>>,
+    ) -> Result<Hosts> {
+        if let Some(seed) = seed {
+            let hosts = files.hosts.keys();
+            let hosts = hosts.map(|name| (name.clone(), recipient(&seed.child(name))));
+            let used = files
+                .hosts
+                .iter()
+                .filter(|(_, host)| !host.users.is_empty());
+            return Ok(Hosts {
+                recipients: Recipients {
+                    locket: recipient(seed),
+                    hosts: hosts.collect(),
+                },
+                used: used.map(|(name, _)| Reader::from(name.clone())).collect(),
+            });
+        }
+        let declared = machine.locketd().declared(None).await;
+        let newest = declared.map_err(Refusal::Locketd)?.pop();
+        let newest = newest.ok_or(Refusal::Undeclared)?;
+        let running = newest.read().map_err(|_| {
+            let serial = newest.envelope.serial;
+            Refusal::Keyless(format!("another release of locket made deploy {serial}"))
+        })?;
+        let used = running
+            .hosts
+            .iter()
+            .filter(|(_, host)| !host.users.is_empty());
+        Ok(Hosts {
+            recipients: recipients(&running)?,
+            used: used.map(|(name, _)| Reader::from(name.clone())).collect(),
+        })
+    }
+}
+
+pub(crate) fn recipients(declaration: &Declaration) -> Result<Recipients> {
+    let hosts = declaration.hosts.iter();
+    let hosts = hosts.map(|(name, host)| (name, &host.recipient));
+    Ok(Recipients::read(&declaration.recipient, hosts)?)
 }
 
 /// Seals as `file` a password that nobody chooses, if `random`, or else what the person types without
-/// echo, or all of standard input.
+/// echo, or all of standard input. The readers of a file that is there stay the same, and those of a new
+/// one are the hosts with a user.
 pub(crate) async fn seal(
     machine: &Machine,
     within: Within<'_>,
     file: &SecretFile,
     random: bool,
 ) -> Result<Exit> {
-    let (directory, opener) = opener(machine, within).await?;
+    let directory = within.find(machine)?;
+    let locket = machine.nix().locket(&directory).await;
+    let locket = locket.map_err(Refusal::Nix)?;
+    let opener = Opener::new(machine, locket.name.clone())?;
+    let Hosts { recipients, used } = Hosts::read(machine, &locket, opener.seed.as_ref()).await?;
     let value = if random {
         let password = Seed::<Root>::generate().password("random");
         Zeroizing::new(password.as_bytes().to_vec())
@@ -136,72 +219,90 @@ pub(crate) async fn seal(
             None => machine.input().await?,
         }
     };
-    let sealed = match &opener.key {
-        Some(key) => key.seal(&value),
-        None => {
-            let value = value.to_vec();
-            let answer = machine.locketd().call(None, Seal { value }).await;
-            let answer = answer.map_err(|error| {
-                anyhow!(error).context("failed to seal it with this machine's `locketd`")
-            })?;
-            Sealed::decode(&answer.value)?
-        }
-    };
-    write(&directory.join(file.to_string()), &sealed.encode())?;
-    writeln!(
-        machine.terminal.err(),
-        "{}",
-        Line::status("Sealed", file.to_string())
-    )?;
+    let before = open(&directory.path, Path::new(&file.to_string())).ok();
+    let before = before.iter().flat_map(Sealed::readers);
+    let kept = before.filter(|reader| recipients.hosts.contains_key(&reader.host));
+    let kept: BTreeSet<Reader> = kept.cloned().collect();
+    let readers = if kept.is_empty() { used } else { kept };
+    let sealed = recipients.seal(&value, &readers)?;
+    write(&directory.path.join(file.to_string()), sealed.as_bytes())?;
+    writeln!(machine.terminal.err(), "{}", said(file))?;
     Ok(Exit::Converged)
 }
 
-impl Opener<'_> {
-    fn new(machine: &Machine, locket: Name) -> Result<Opener<'_>> {
-        let key = key::held(machine)?.map(|root| root.child(&locket).files_key());
-        let own = machine.host_file()?.filter(|own| own.locket != locket);
-        match own {
-            Some(own) if key.is_none() => Err(Refusal::Foreign(own.locket, locket).into()),
-            _ => Ok(Opener {
-                machine,
-                locket,
-                key,
-            }),
-        }
+/// Seals again each file that does not name the readers it is to have, as a deploy does.
+pub(crate) async fn seal_again(machine: &Machine, within: Within<'_>) -> Result<Exit> {
+    let mut evaluated = Evaluated::read(machine, within).await?;
+    let root = key::held(machine)?;
+    let running = match &root {
+        Some(_) => None,
+        None => key::running(machine).await,
+    };
+    let running = running.filter(|running| running.locket == evaluated.files.locket.name);
+    let (root, running) = (root.as_ref(), running.as_ref());
+    let declared = evaluated.declare(root, running);
+    let (declaration, _) = declared.map_err(|error| match error {
+        manifest::Error::Keyless(what) => Refusal::Keyless(what),
+        error => Refusal::Manifest(error),
+    })?;
+    let (_, stale) = evaluated.seal(machine, root, running, declaration).await?;
+    for line in stale.write()? {
+        writeln!(machine.terminal.err(), "{line}")?;
     }
-
-    /// Returns what `sealed`, the file at `path`, holds.
-    async fn open(&self, path: String, sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
-        let opened = match &self.key {
-            Some(key) => key.open(sealed).map_err(schema::Error::from),
-            None => {
-                let sealed = sealed.encode();
-                let answer = self.machine.locketd().call(None, Open { sealed }).await;
-                answer.map(|answer| Zeroizing::new(answer.value))
-            }
-        };
-        Ok(opened.map_err(|error| Refusal::Unopened(path, self.locket.clone(), error))?)
-    }
+    Ok(Exit::Converged)
 }
 
-/// Opens each sealed file of `declaration`, as its hosts will.
-pub(crate) async fn check(machine: &Machine, declaration: &Declaration) -> Result<()> {
-    let opener = Opener::new(machine, declaration.locket.clone())?;
-    let items = declaration
-        .components
-        .values()
-        .flat_map(|it| it.sealed.values());
-    let secrets = items.flat_map(|item| item.0.values());
-    let files: BTreeMap<_, _> = secrets
-        .filter_map(|secret| match secret {
-            Secret::File { path, sealed } => Some((path, sealed)),
-            _ => None,
-        })
-        .collect();
-    for (path, sealed) in files {
-        opener.open(path.clone(), &Sealed::decode(sealed)?).await?;
+fn said(file: &SecretFile) -> Line {
+    Line::status("Sealed", file.to_string())
+}
+
+/// The sealed files that did not name the readers they are to have, sealed again.
+#[derive(Debug, Default)]
+pub(crate) struct Stale {
+    pub(crate) directory: PathBuf,
+    pub(crate) files: Vec<Again>,
+}
+
+/// A file sealed again.
+#[derive(Debug)]
+pub(crate) struct Again {
+    pub(crate) file: SecretFile,
+    /// The readers that it named.
+    pub(crate) from: BTreeSet<Reader>,
+    pub(crate) sealed: Sealed,
+}
+
+impl Stale {
+    /// Returns a line for each reader that a file gains or loses, and a note for each file that a host
+    /// could open and no longer does.
+    pub(crate) fn lines(&self) -> Vec<Line> {
+        let changes = self.files.iter().flat_map(|Again { file, from, sealed }| {
+            let changes = listed("reader", from, sealed.readers()).into_iter();
+            changes.map(move |change| Line::change(Mark::Change, format!("{file}: {change}")))
+        });
+        let known = self
+            .files
+            .iter()
+            .filter_map(|Again { file, from, sealed }| {
+                let has: BTreeSet<&Name> = sealed.readers().iter().map(|it| &it.host).collect();
+                let had: BTreeSet<&Name> = from.iter().map(|reader| &reader.host).collect();
+                let lost: Vec<String> = had.difference(&has).map(ToString::to_string).collect();
+                let lost = (!lost.is_empty()).then(|| lost.join(" and "))?;
+                Some(Line::note(format!(
+                    "{lost} may know what `{file}` holds, until its value is another"
+                )))
+            });
+        changes.chain(known).collect()
     }
-    Ok(())
+
+    /// Writes the files, and returns a line for each.
+    pub(crate) fn write(&self) -> Result<Vec<Line>> {
+        let written = self.files.iter().map(|Again { file, sealed, .. }| {
+            write(&self.directory.join(file.to_string()), sealed.as_bytes())?;
+            Ok(said(file))
+        });
+        written.collect()
+    }
 }
 
 pub(crate) async fn print(
@@ -209,9 +310,11 @@ pub(crate) async fn print(
     within: Within<'_>,
     file: &SecretFile,
 ) -> Result<Exit> {
-    let (directory, opener) = opener(machine, within).await?;
+    let directory = within.find(machine)?;
+    let locket = machine.nix().locket(&directory).await;
+    let opener = Opener::new(machine, locket.map_err(Refusal::Nix)?.name)?;
     let path = file.to_string();
-    let sealed = open(&directory, Path::new(&path))?;
+    let sealed = open(&directory.path, Path::new(&path))?;
     let value = opener.open(path, &sealed).await?;
     let mut output = machine.terminal.attach()?.output;
     output.write_all(&value).await?;
@@ -237,18 +340,20 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use manifest::Locket;
+    use seal::{Recipients, recipient};
 
     use super::read;
 
     #[test]
     fn a_sealed_file_is_one_named_secret_but_for_those_beside_the_file_in_a_hidden_directory() {
         let directory = tempfile::tempdir().expect("a temporary directory");
-        let key = schema::test::root(0)
-            .child(&schema::test::LOCKET)
-            .files_key();
+        let recipients = Recipients {
+            locket: recipient(&schema::test::root(0).child(&schema::test::LOCKET)),
+            hosts: BTreeMap::new(),
+        };
         let paths = [
             "accounts/cloudflare/token.secret",
             "modules/mail/home/.config/password.secret",
@@ -256,10 +361,10 @@ mod tests {
             ".git/objects/password.secret",
         ];
         for path in paths {
-            use identity::Format as _;
-
-            let sealed = key.seal(b"hunter2").encode();
-            super::write(&directory.path().join(path), &sealed).expect("the file is written");
+            let sealed = recipients.seal(b"hunter2", &BTreeSet::new());
+            let sealed = sealed.expect("no reader lacks a recipient");
+            let path = directory.path().join(path);
+            super::write(&path, sealed.as_bytes()).expect("the file is written");
         }
         let locket = Locket {
             name: schema::test::LOCKET,

@@ -56,15 +56,13 @@ pub(crate) enum Refused {
     Foreign(Caller),
     #[error("overtaken by declaration {serial}{}", by(.signer.as_ref()))]
     Overtaken { serial: u64, signer: Option<Signer> },
-    #[error("failed to open the sealed file")]
-    File(#[source] identity::Error),
-    #[error("failed to open the files' key")]
-    FilesKey(#[source] identity::Error),
-    #[error("failed to open item `{item}`")]
-    Sealed {
-        item: String,
+    #[error("failed to open what is sealed")]
+    Sealed(#[source] seal::Error),
+    #[error("failed to open the secret `{name}`")]
+    Secret {
+        name: String,
         #[source]
-        source: identity::Error,
+        source: seal::Error,
     },
     #[error("no `relay` configured to issue tokens")]
     Unissued,

@@ -52,10 +52,10 @@ pub fn mark() -> Result<String> {
     Ok(owner(&locket::setting(LOCKET_ID)?))
 }
 
-/// Returns the token of the provider's accounts, the item [`TOKEN`], opened anew for each use, so that a
+/// Returns the token of the provider's accounts, the secret [`TOKEN`], opened anew for each use, so that a
 /// newer declaration's is used at once. The provider of a first account has it once that is deployed.
 pub async fn token() -> Result<String> {
-    let token = key::open::open(TOKEN.to_owned()).await?;
+    let token = key::open::secret(TOKEN.to_owned()).await?;
     let token = token.ok_or_else(|| {
         schema::Error::Retry("the token of the provider's accounts comes with a deploy".to_owned())
     })?;

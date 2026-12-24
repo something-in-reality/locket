@@ -24,6 +24,8 @@ const READERS: &str = "locket-reader";
 pub enum Error {
     #[error("`{0}` has no recipient")]
     Unknown(Name),
+    #[error("invalid recipient `{text}`: {why}")]
+    Recipient { text: String, why: &'static str },
     #[error("not an age file")]
     Invalid(#[source] age::DecryptError),
     #[error("a reader's name is invalid")]
@@ -53,6 +55,25 @@ pub struct Recipients {
 }
 
 impl Recipients {
+    /// Returns the recipients that are written as `locket` and `hosts`.
+    pub fn read<'a>(
+        locket: &str,
+        hosts: impl IntoIterator<Item = (&'a Name, &'a String)>,
+    ) -> Result<Recipients, Error> {
+        let read = |text: &str| {
+            text.parse().map_err(|why| Error::Recipient {
+                text: text.to_owned(),
+                why,
+            })
+        };
+        let hosts = hosts.into_iter();
+        let hosts = hosts.map(|(name, text)| Ok((name.clone(), read(text)?)));
+        Ok(Recipients {
+            locket: read(locket)?,
+            hosts: hosts.collect::<Result<_, Error>>()?,
+        })
+    }
+
     /// Returns `value` sealed to `readers` and to the locket's key.
     pub fn seal(&self, value: &[u8], readers: &BTreeSet<Path>) -> Result<Sealed, Error> {
         let hosts: BTreeSet<&Name> = readers.iter().map(|reader| &reader.host).collect();

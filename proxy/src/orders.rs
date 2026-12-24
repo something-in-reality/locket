@@ -12,13 +12,14 @@ use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
 use instant_acme::Account;
 use locket::schema::certificate::Certificate;
 use locket::schema::database::{Pages, Position, Start};
-use locket::schema::{self, Error, Event as _, Hostname, Report, proxy};
+use locket::schema::{self, Event as _, Hostname, Path, Report, proxy};
 use locket::{Database, Topic};
+use seal::Recipients;
 use tokio::sync::{OnceCell, watch};
 use wasip3::sockets::ip_name_lookup::resolve_addresses;
 
-use crate::acme;
-use crate::certificates::{self, Chain, Key};
+use crate::certificates::{self, Chain, Issued, Key, Unkeyed};
+use crate::{acme, state};
 
 /// The longest that the proxy waits before it looks at its certificates again.
 pub(crate) const LOOK: Duration = Duration::from_secs(60 * 60);
@@ -41,22 +42,25 @@ const STORES: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(60))
     .without_max_times();
 
+/// The name by which the key of the ACME account is derived.
+const ACCOUNT_KEY: &str = "acme";
+
 static ACCOUNT: OnceCell<Account> = OnceCell::const_new();
 
 /// The orders of the proxy, a task for each name it has served.
 #[derive(Default)]
 pub(crate) struct Orders {
     known: watch::Sender<Known>,
-    issued: watch::Sender<BTreeMap<Hostname, Chain>>,
+    issued: watch::Sender<BTreeMap<Hostname, Issued>>,
     kept: BTreeSet<Hostname>,
 }
 
-/// What the orders follow: the names whose certificates the proxy orders, and the chains of the topic
-/// as it is folded to `position`.
+/// What the orders follow: the names whose certificates the proxy orders, and the certificates of the
+/// topic as it is folded to `position`.
 #[derive(Default)]
 pub(crate) struct Known {
     pub(crate) names: BTreeSet<Hostname>,
-    pub(crate) chains: BTreeMap<Hostname, Chain>,
+    pub(crate) issued: BTreeMap<Hostname, Issued>,
     pub(crate) position: Position,
 }
 
@@ -72,19 +76,19 @@ impl Orders {
         self.known.send_replace(known);
     }
 
-    /// Returns a receiver of each chain that was issued and that the topic, as it was last read, lacks.
-    pub(crate) fn issued(&self) -> watch::Receiver<BTreeMap<Hostname, Chain>> {
+    /// Returns a receiver of each certificate that was issued and that the topic, as it was last read, lacks.
+    pub(crate) fn issued(&self) -> watch::Receiver<BTreeMap<Hostname, Issued>> {
         self.issued.subscribe()
     }
 }
 
-/// Keeps the certificate of `name`: orders it once it is due and the database has no newer one, and shares it through `issued` until the
-/// topic has it. A chain that is due as it is issued counts as a failure, so that the name is not ordered
-/// again at once.
+/// Keeps the certificate of `name`: orders it once it is due and the database has no newer one, seals its
+/// key again once others are to read it, and shares it through `issued` until the topic has it. A chain
+/// that is due as it is issued counts as a failure, so that the name is not ordered again at once.
 async fn keep(
     name: Hostname,
     mut known: watch::Receiver<Known>,
-    issued: watch::Sender<BTreeMap<Hostname, Chain>>,
+    issued: watch::Sender<BTreeMap<Hostname, Issued>>,
 ) {
     let mut waits = ORDERS.build();
     loop {
@@ -96,22 +100,21 @@ async fn keep(
             continue;
         }
         let ordered = async {
-            let held = held(&name)
-                .await
-                .filter(|(chain, _)| certificates::renewal(Some(chain), &key) > SystemTime::now());
-            let (chain, held) = match held {
-                Some((chain, position)) => (chain, Some(position)),
-                None => (order(&name, &key).await?, None),
+            let held = held(&name).await.filter(|(held, _)| {
+                certificates::renewal(Some(&held.chain), &key) > SystemTime::now()
+            });
+            let readers = readers(&name);
+            let (certificate, held) = match held {
+                Some((held, position)) if held.is_for(&readers) => (held, Some(position)),
+                Some((held, _)) => (sealed(held.chain, &key, &readers)?, None),
+                None => (sealed(order(&name, &key).await?, &key, &readers)?, None),
             };
-            let renewal = chain.renewal();
-            let certificate = Certificate {
-                name: name.clone(),
-                chain: chain.pem.clone(),
-            };
-            issued.send_modify(|issued| drop(issued.insert(name.clone(), chain)));
+            let renewal = certificate.chain.renewal();
+            let event = certificate.event(&name);
+            issued.send_modify(|issued| drop(issued.insert(name.clone(), certificate)));
             let stored = match held {
                 Some(position) => position,
-                None => store(&certificate).await,
+                None => store(&event).await,
             };
             drop(known.wait_for(|known| known.position >= stored).await);
             issued.send_modify(|issued| drop(issued.remove(&name)));
@@ -135,25 +138,31 @@ async fn keep(
     }
 }
 
-/// Returns the key of `name` once `known` has the name and its certificate is due, or `None` once nobody
-/// sends what is known.
+/// Returns the key of `name` once `known` has the name and its certificate is due or its key sealed to
+/// others than its readers, or `None` once nobody sends what is known.
 async fn due(name: &Hostname, known: &mut watch::Receiver<Known>) -> Option<Key> {
     loop {
-        let chain = {
+        let issued = {
             let known = known.borrow_and_update();
-            let chain = || known.chains.get(name).cloned();
-            known.names.contains(name).then(chain)
+            let issued = || known.issued.get(name).cloned();
+            known.names.contains(name).then(issued)
         };
         let mut wait = LOOK;
-        if let Some(chain) = chain {
-            if let Some(key) = Key::of(name).await {
-                let renewal = certificates::renewal(chain.as_ref(), &key);
-                match renewal.duration_since(SystemTime::now()) {
-                    Ok(left) if !left.is_zero() => wait = wait.min(left),
-                    _ => return Some(key),
+        if let Some(issued) = issued {
+            match Key::of(name).await {
+                Ok(key) => {
+                    let issued = issued.filter(|issued| issued.is_for(&readers(name)));
+                    let chain = issued.as_ref().map(|issued| &issued.chain);
+                    let renewal = certificates::renewal(chain, &key);
+                    match renewal.duration_since(SystemTime::now()) {
+                        Ok(left) if !left.is_zero() => wait = wait.min(left),
+                        _ => return Some(key),
+                    }
                 }
-            } else {
-                eprintln!("no key for the certificate of `{name}`");
+                Err(error) => {
+                    let error = Report::new(&error);
+                    eprintln!("no key for the certificate of `{name}`: {error}");
+                }
             }
         }
         tokio::select! {
@@ -170,8 +179,26 @@ async fn order(name: &Hostname, key: &Key) -> Result<Chain, Unordered> {
     Chain::parse(&pem).ok_or(Unordered::Unparsed)
 }
 
-/// Returns the newest chain of `name` that the database itself has, and its position, once it answers.
-async fn held(name: &Hostname) -> Option<(Chain, Position)> {
+/// Returns who is to read the key of `name`.
+fn readers(name: &Hostname) -> BTreeSet<Path> {
+    let served = state::served();
+    served.map_or_else(BTreeSet::new, |served| {
+        proxy::readers(&served.declaration, name)
+    })
+}
+
+/// Returns the certificate of `chain`, whose key `key` is sealed to `readers`.
+fn sealed(chain: Chain, key: &Key, readers: &BTreeSet<Path>) -> Result<Issued, seal::Error> {
+    let served = state::served().expect("a name is served before it is ordered");
+    let hosts = served.declaration.hosts.iter();
+    let hosts = hosts.map(|(name, host)| (name, &host.recipient));
+    let recipients = Recipients::read(&served.declaration.recipient, hosts)?;
+    Issued::seal(chain, key, readers, &recipients)
+}
+
+/// Returns the newest certificate of `name` that the database itself has, and its position, once it
+/// answers.
+async fn held(name: &Hostname) -> Option<(Issued, Position)> {
     let read = async || {
         let key = Some(name.to_string());
         let mut pages = Pages::new(Database, Certificate::TOPIC, key, Start::All);
@@ -185,7 +212,7 @@ async fn held(name: &Hostname) -> Option<(Chain, Position)> {
     let events = read.await.expect("the waits between attempts never end");
     let newest = events.into_iter().next_back()?;
     let certificate: Certificate = schema::decode(&newest.value?).ok()?;
-    Some((Chain::parse(&certificate.chain)?, newest.position))
+    Some((Issued::parse(&certificate)?, newest.position))
 }
 
 /// Stores `certificate` on its topic, again until the database has it, and returns its position.
@@ -204,10 +231,8 @@ async fn store(certificate: &Certificate) -> Position {
 async fn account() -> Result<Account, Unordered> {
     let directory = locket::setting::<String>(acme::DIRECTORY)
         .map_err(|error| Unordered::Setting(acme::DIRECTORY, error))?;
-    let opened = locket::key::open::open(proxy::ACCOUNT_KEY.to_owned()).await;
-    let opened = opened.map_err(|error| Unordered::Item(proxy::ACCOUNT_KEY, error))?;
-    let pem = opened.ok_or(Unordered::Unsealed(proxy::ACCOUNT_KEY))?;
-    Ok(acme::account(&directory, &pem).await?)
+    let key = Key::derive(ACCOUNT_KEY).await?;
+    Ok(acme::account(&directory, key.pem.as_bytes()).await?)
 }
 
 async fn resolves(name: &Hostname) -> bool {
@@ -219,10 +244,10 @@ async fn resolves(name: &Hostname) -> bool {
 enum Unordered {
     #[error("failed to read the setting `{0}`")]
     Setting(&'static str, #[source] locket::Error),
-    #[error("failed to open the item `{0}`")]
-    Item(&'static str, #[source] Error),
-    #[error("the item `{0}` is not sealed to this host")]
-    Unsealed(&'static str),
+    #[error("no key of the ACME account")]
+    Unkeyed(#[from] Unkeyed),
+    #[error("failed to seal the key")]
+    Unsealed(#[from] seal::Error),
     #[error(transparent)]
     Acme(#[from] acme::Error),
     #[error("the issued chain does not parse")]

@@ -13,6 +13,7 @@ workspace = true
 parking_lot.workspace = true
 identity.workspace = true
 schema = { workspace = true, features = ["wasmtime"] }
+seal.workspace = true
 # The endpoint a kernel reaches the others on, a request's message and its pipes.
 net.workspace = true
 serde.workspace = true
@@ -43,6 +44,8 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "rt-mul
 # A reader as a stream of chunks, and tasks aborted when dropped.
 tokio-util = { workspace = true, features = ["io", "rt"] }
 thiserror.workspace = true
+# What a sealed file holds, zeroized when dropped.
+zeroize.workspace = true
 # A restarted instance's wait.
 backon = { workspace = true, features = ["tokio-sleep"] }
 tracing.workspace = true

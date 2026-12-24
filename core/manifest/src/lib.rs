@@ -27,7 +27,6 @@ pub use host_file::HostFile;
 pub use locket::{Bucket, Host, Locket, Machine, Storage};
 pub use schema::UserName;
 pub use secret::SecretFile;
-pub use secrets::Secret;
 
 /// What a declaration is computed from.
 #[derive(Debug, Clone, Copy)]

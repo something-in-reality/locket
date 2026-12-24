@@ -93,12 +93,15 @@ pub enum Verb {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         program: Vec<String>,
     },
-    /// Encrypt a secret for the locket's hosts
+    /// Encrypt a secret for the hosts that read it
+    ///
+    /// Without a path, encrypts again each secret that other hosts are to read than do, as a deploy does.
+    /// A host opens what it reads already, so pull the newest files first.
     Seal {
         /// Path of the secret, ending in .secret
-        path: SecretFile,
+        path: Option<SecretFile>,
         /// Encrypt a new random password
-        #[arg(long)]
+        #[arg(long, requires = "path")]
         random: bool,
         #[command(flatten)]
         of: Of,
@@ -161,12 +164,17 @@ pub enum KeyAction {
         #[command(flatten)]
         of: Of,
     },
-    /// Print the password of a host's backups, which needs no files
+    /// Print a password that a component derives, which needs no files
+    ///
+    /// That of a host's backups is `backup`, of `<HOST>/nixos` or `<HOST>/nix-darwin`.
     Secret {
         /// The locket
         locket: Name,
-        /// The host
-        host: Name,
+        /// The component on its host, as `vm/nixos`
+        #[arg(value_name = "HOST/COMPONENT")]
+        of: schema::Path,
+        /// Name of the password
+        name: String,
     },
 }
 
@@ -188,9 +196,10 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             host,
             program,
         } => login::run(machine, within(of.locket), &host, program, recover).await,
-        Verb::Seal { path, random, of } => {
-            files::seal(machine, within(of.locket), &path, random).await
-        }
+        Verb::Seal { path, random, of } => match path {
+            Some(path) => files::seal(machine, within(of.locket), &path, random).await,
+            None => files::seal_again(machine, within(of.locket)).await,
+        },
         Verb::Read { path, of } => files::print(machine, within(of.locket), &path).await,
         Verb::Key { action } => match action {
             KeyAction::Export => key::export(machine),
@@ -198,7 +207,7 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             KeyAction::Credential { host, to, of } => {
                 key::credential(machine, within(of.locket), &host, &to).await
             }
-            KeyAction::Secret { locket, host } => key::secret(machine, &locket, &host),
+            KeyAction::Secret { locket, of, name } => key::secret(machine, &locket, &of, &name),
         },
         Verb::New { app: None, name } => new::locket(machine, directory, name).await,
         Verb::New {

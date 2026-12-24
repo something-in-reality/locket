@@ -40,6 +40,7 @@ that need it.
 | `locket run <host>` | A shell on a host. With a program after it, that program |
 | `locket seal <path>` | Seals a secret for the hosts that read it |
 | `locket seal --random <path>` | Makes a password, and seals it |
+| `locket seal` | Seals the secrets again that other hosts read now, as `locket deploy` does |
 | `locket read <path>` | Prints a sealed secret, as for `TOKEN=$(locket read <path>) <program>` |
 | `locket key` | Prints or restores the locket's key |
 | `locket new [name]` | A new locket in this directory |
@@ -119,11 +120,11 @@ daily, 4 weekly and 6 monthly.
 
 **If every machine is gone,** you need the 24 words, the names of the locket and of a host, the address of its `storage`,
 and a login at the provider that has the bucket: the words open what is in it, and not the account. On any computer with
-`nix`, type the words, and have the host's password printed:
+`nix`, type the words, and have the password of the host's backups printed, which `nixos` or `nix-darwin` made there:
 
 ```console
 $ nix run github:something-in-reality/locket -- key import
-$ nix run github:something-in-reality/locket -- key secret home laptop > password
+$ nix run github:something-in-reality/locket -- key secret home laptop/nix-darwin backup > password
 ```
 
 Log in, and rustic lists and restores without a locket. The restored files are the ones that a deploy begins from:

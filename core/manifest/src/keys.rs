@@ -4,10 +4,11 @@
 //! runs, a later one has the same. So the key is needed only for a host that is new, or for a host that
 //! is newly given another's credential.
 
-use identity::{Format as _, Id, Root, Seed};
-use schema::Name;
-use schema::declaration::{self, Declaration, Item, Secret};
+use identity::{Id, Root, Seed};
+use schema::declaration::{self, Declaration};
 use schema::nix::{PublicKey, SIGNER};
+use schema::{Name, Path};
+use seal::{Recipients, recipient};
 
 use crate::{Error, Locket};
 
@@ -21,7 +22,7 @@ pub(crate) struct Keys<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct HostKeys {
     pub(crate) id: Id<identity::Host>,
-    pub(crate) key: Vec<u8>,
+    pub(crate) recipient: String,
     pub(crate) tokens: String,
 }
 
@@ -30,30 +31,39 @@ impl Keys<'_> {
         self.root.ok_or_else(|| Error::Keyless(what()))
     }
 
+    /// Returns the recipient of the locket's key.
+    pub(crate) fn recipient(&self) -> Result<String, Error> {
+        if let Some(before) = self.before {
+            return Ok(before.recipient.clone());
+        }
+        let root = self.root(|| "the locket is new".to_owned())?;
+        Ok(recipient(&root.child(&self.locket.name)).to_string())
+    }
+
     pub(crate) fn host(&self, name: &Name) -> Result<HostKeys, Error> {
         if let Some(host) = self.before.and_then(|before| before.hosts.get(name)) {
             return Ok(HostKeys {
                 id: host.id,
-                key: host.key.clone(),
+                recipient: host.recipient.clone(),
                 tokens: host.tokens.clone(),
             });
         }
         let root = self.root(|| format!("host `{name}` is new"))?;
-        let locket = root.child(&self.locket.name);
-        let host = locket.child(name);
+        let host = root.child(&self.locket.name).child(name);
         Ok(HostKeys {
             id: host.id(),
-            key: locket.files_key().share(&host).encode(),
+            recipient: recipient(&host).to_string(),
             tokens: identity::jwk(&host.p256_key()),
         })
     }
 
+    /// Returns the credential of `host`, sealed to `controller` on the host `on`.
     pub(crate) fn credential(
         &self,
         host: &Name,
         controller: &Name,
         on: &Name,
-    ) -> Result<Secret, Error> {
+    ) -> Result<Vec<u8>, Error> {
         let item = declaration::credential(host);
         let before = self
             .before
@@ -64,14 +74,19 @@ impl Keys<'_> {
         }
         let root =
             self.root(|| format!("`{controller}` on {on} is to make the machine of `{host}`"))?;
+        let locket = root.child(&self.locket.name);
+        let recipients = Recipients {
+            hosts: [(on.clone(), recipient(&locket.child(on)))].into(),
+            locket: recipient(&locket),
+        };
+        let reader = Path {
+            host: on.clone(),
+            component: Some(controller.clone()),
+        };
         let credential = self.locket.credential(root, host).to_bytes();
-        let on = root.child(&self.locket.name).child(on);
-        Ok(Secret::Sealed(Item::seal(
-            &on,
-            controller,
-            &item,
-            &credential,
-        )))
+        let sealed = recipients.seal(&credential, &[reader].into());
+        let sealed = sealed.expect("the one reader has a recipient");
+        Ok(sealed.as_bytes().to_vec())
     }
 
     pub(crate) fn builder(&self, host: &Name, component: &Name) -> Result<PublicKey, Error> {

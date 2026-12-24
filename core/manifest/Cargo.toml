@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 identity.workspace = true
 schema.workspace = true
+# The sealed files, and the recipients of the hosts.
+seal.workspace = true
 serde.workspace = true
 # What nix evaluates of the locket's directory.
 serde_json.workspace = true

@@ -24,6 +24,7 @@ proxy-header.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+hex.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
 zeroize.workspace = true
@@ -36,6 +37,7 @@ net.workspace = true
 # Endpoints on loopback.
 iroh.workspace = true
 schema = { workspace = true, features = ["test-utils"] }
+seal.workspace = true
 simulation.workspace = true
 kernel.workspace = true
 # The locket's storage in memory, and what goes wrong with it.

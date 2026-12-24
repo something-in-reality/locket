@@ -9,6 +9,8 @@ use std::path::Path;
 
 use controller::{Change, Resources};
 use locket::filesystem::write;
+use locket::key::derive::Kind;
+use locket::schema::declaration::BACKUP;
 use locket::schema::{Name, Report};
 use locket::{Declared, key};
 use serde::Serialize;
@@ -24,6 +26,8 @@ use crate::{Error, Result, storage};
 pub const DIRECTORY: &str = "/run/secrets";
 
 const FILE: &str = "file ";
+
+const PASSWORD: &str = "storage/password";
 
 /// Held by each write, as two of one file would share the partial file that a write goes through, and
 /// while the files are listed, so that a partial one that is found is of a write that never ended.
@@ -59,15 +63,18 @@ pub struct Placed {
     pub current: bool,
 }
 
-/// Returns the files that `declared` has for `host`: those of the storage, and each secret, which
-/// `locket:key` opens for `controller`, the component that places them.
+/// Returns the files that `declared` has for `host`: those of the storage, the password of the host's
+/// backups, which `locket:key` derives for `controller`, the component that places them, and each secret,
+/// which it opens.
 pub(crate) async fn wanted(declared: &Declared, controller: &Name, host: &Name) -> Result<Files> {
     let declaration = &declared.declaration;
     let mut files = storage::wanted(declaration, host);
+    let password = key::derive::derive(BACKUP.to_owned(), Kind::Password).await?;
+    files.insert(PASSWORD.to_owned(), Ok(Content::Bytes(password)));
     let placer = declaration.components.get(controller);
     let sealed = placer.iter().flat_map(|placer| &placer.sealed);
     for (path, _) in sealed.filter(|(_, item)| item.0.contains_key(host)) {
-        let opened = match key::open::open(path.clone()).await {
+        let opened = match key::open::secret(path.clone()).await {
             Ok(Some(opened)) => Ok(Content::Bytes(opened)),
             // The kernel opens the secrets of the declaration that it runs, which may be another
             // one.

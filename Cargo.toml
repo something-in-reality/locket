@@ -112,9 +112,6 @@ backon = { version = "1.7", default-features = false, features = ["std"] }
 parking_lot = "0.12"
 
 # The root key, and sealing.
-aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
-aes = { version = "0.9", features = ["zeroize"] }
-cmac = { version = "0.8", features = ["zeroize"] }
 # Sealed files. `pq`, its hybrid of ML-KEM-768 and X25519, needs no feature.
 age = { version = "0.13", default-features = false }
 # The stanzas of an age header.

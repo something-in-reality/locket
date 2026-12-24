@@ -16,7 +16,6 @@ world kernel {
     export locket:kernel/deploy@3.0.0;
     export locket:key/derive@3.0.0;
     export locket:key/open@3.0.0;
-    export locket:key/seal@3.0.0;
     export locket:key/token@3.0.0;
     export wasi:filesystem/preopens@0.3.2;
     export wasi:sockets/types@0.3.2;

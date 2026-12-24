@@ -12,7 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::stream::{self, FuturesUnordered};
 use futures::{Stream, StreamExt as _};
-use identity::{Credential, EndpointId, FilesKey, Format as _, Host, Id, Locket, Sealed, Seed};
+use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
 use net::Body;
 use parking_lot::Mutex;
 use schema::database::Next;
@@ -310,17 +310,6 @@ impl Inner {
             }),
             _ => Err(Refused::Foreign(caller.clone())),
         }
-    }
-
-    /// Returns the key of the locket's sealed files, which the declaration shares with the kernel's
-    /// host.
-    pub(crate) fn files_key(&self) -> Result<FilesKey> {
-        let declaration = self.declared()?;
-        let declared = declaration.hosts.get(self.identity.host());
-        let declared = declared.ok_or(Refused::Undeclared)?;
-        let key = Sealed::decode(&declared.key);
-        let key = key.and_then(|key| FilesKey::shared(self.identity.seed(), &key));
-        Ok(key.map_err(Refused::FilesKey)?)
     }
 
     fn apply(&self, stored: Stored) {

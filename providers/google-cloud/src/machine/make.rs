@@ -121,7 +121,7 @@ impl Making<'_> {
     /// Compute Engine makes an image. One that is there but cannot be used is replaced.
     async fn stage(&self, host: &str, wanted: &Wanted) -> Result<()> {
         let name: Name = host.parse().map_err(schema::Error::from)?;
-        let sealed = key::open::open(credential(&name)).await?;
+        let sealed = key::open::secret(credential(&name)).await?;
         let sealed = sealed.ok_or_else(|| Error::Uncredentialed(host.to_owned()))?;
         let unread = |source| Error::Image {
             host: host.to_owned(),

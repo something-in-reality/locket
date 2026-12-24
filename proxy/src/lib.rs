@@ -45,6 +45,7 @@ mod bindings {
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:key/derive@3.0.0": ::locket::key::derive,
             "locket:key/open@3.0.0": ::locket::key::open,
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,

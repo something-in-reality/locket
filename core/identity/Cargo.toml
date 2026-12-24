@@ -13,8 +13,7 @@ workspace = true
 test-utils = ["dep:proptest"]
 
 [dependencies]
-aes-siv.workspace = true
-# The text form of sealed bytes.
+# The text form of a JWK and a token.
 base64.workspace = true
 # The text form of an age identity.
 bech32.workspace = true
@@ -40,11 +39,6 @@ serde_with.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 proptest = { workspace = true, optional = true }
-
-# Declared for their `zeroize` feature: the AES key schedules and the CMAC
-# state inside `aes-siv` are cleared on drop.
-aes.workspace = true
-cmac.workspace = true
 
 [dev-dependencies]
 # `to_allocvec`: the bare encoding of a value a test compares.

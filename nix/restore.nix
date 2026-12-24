@@ -1,13 +1,14 @@
 # The machine test of the backup, `nix build .#restore`: the host of restore/locket.nix in QEMU backs up what it
 # keeps to a folder on its second disk, loses its first disk, and starts again with a new one. Its new system
-# has nothing but its two first files, which the locket's key makes, and restores the rest by itself. A host that
-# has its disk restores nothing.
+# has nothing but its two first files, which the locket's key makes, and restores the rest by itself, and a service
+# of it reads a sealed file each time. A host that has its disk restores nothing.
 #
 # It is what a host has but for this:
 #
 # - It boots its system from the store of the machine that runs the test, and its second disk begins empty.
 # - It reaches no network.
-# - Its command's `nix` evaluates nothing: it answers with what the driver evaluated of the flake.
+# - Its command's `nix` evaluates nothing: it answers with what the driver evaluated of the flake, or the locket's
+#   file alone where that is asked.
 #
 # It is a package and no check, as `.#switching`, for the same reason.
 { self, inputs, ... }:
@@ -40,7 +41,14 @@ let
           (lib.hiPrio (
             pkgs.writeShellApplication {
               name = "locket";
-              runtimeInputs = [ (pkgs.writeShellScriptBin "nix" "exec cat ${evaluation}") ];
+              runtimeInputs = [
+                (pkgs.writeShellScriptBin "nix" ''
+                  case "''${@: -1}" in
+                    *#.locket.locket) exec ${lib.getExe pkgs.jq} .locket ${evaluation} ;;
+                    *) exec cat ${evaluation} ;;
+                  esac
+                '')
+              ];
               text = ''exec ${lib.getExe self.packages.${linux}.default} "$@"'';
             }
           ))

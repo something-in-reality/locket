@@ -57,6 +57,7 @@ pub(crate) async fn deploy(
         before,
         next,
         versions,
+        stale,
         mut losses,
         ..
     } = plan;
@@ -69,6 +70,9 @@ pub(crate) async fn deploy(
                 ask(machine).await?;
             }
             declaration.losing = losses.agreed()?;
+            for line in stale.write()? {
+                writeln!(out, "{line}")?;
+            }
             let copying = copied(machine, &declaration);
             if let Ok(copied) = tokio::time::timeout(PATIENCE, copying).await {
                 copied.context("failed to give the builder what it builds")?;

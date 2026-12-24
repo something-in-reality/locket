@@ -309,7 +309,7 @@ mod tests {
                 (DATABASE, interface::database::WRITE),
                 (KERNEL, interface::kernel::DEPLOY),
                 (UNSAFE, programs::UNSAFE),
-                (KERNEL, interface::key::SEAL),
+                (KERNEL, interface::key::OPEN),
                 (SITE, HANDLER),
             ] {
                 assert!(!admits(target, interface.clone()), "{interface}");

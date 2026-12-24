@@ -86,8 +86,8 @@ person writes.
   `locket-restore.service`.
 - A file `<path>.secret` of a module stands opened at `<path>`: in memory, with a link to it. A systemd service restarts
   when a file that its `LoadCredential` names changes.
-- A sealed file, `*.secret`, stays in the declaration as it is in the files, and each host has the key that opens
-  it, sealed to the host. So a deploy opens no secret.
+- A sealed file, `*.secret`, is an age file whose header names its readers: each component that uses it, on its host,
+  and each host with a user. A deploy seals a file again where other readers use it, with no key but its own host's.
 - An app is a flake over `lib.app`, which has its settings, a `world.wit` and a `src/lib.rs`: a component that exports `wasi:http/handler`, which any host of WASI serves. It is the flake input of its name, in the locket's
   directory or in a repository of its own. It runs on each host that the files list for it, and the first that answers
   serves a request. One that has hostnames and a folder of state, as its world imports `wasi:filesystem`, runs on one
@@ -137,8 +137,8 @@ of its file.
   otherwise: the kernel, `database` and `unsafe`.
 - A program of the host calls through `/var/run/locket.sock`. The operating system says which user runs it, so no user
   has a key.
-- The kernel opens a sealed file for a user of its own host alone, as it signs a deploy. Whoever may deploy can already
-  read every secret, by deploying a module that prints it, so this grants nothing new.
+- The kernel opens what is sealed to its host for a user of that host alone, as it signs a deploy. Whoever may deploy can
+  already read every secret, by deploying a module that prints it, so this grants nothing new.
 - `error` is `retry` or `reject`: may pass later, or never for this declaration. A caller that needs a deadline sets it.
 
 | A world imports | Answered by |
@@ -253,6 +253,7 @@ host does not run it yet, 130 interrupted, and for `run` the program's own.
   host, has only the first. A controller that does not answer, or waits for something to exist, is a note. A refusal
   fails the diff.
 - The same files are deployed again where something was refused, or where a controller would change what it had settled.
+- `seal` keeps the readers of a file that is there. Without a path it seals the files again as `deploy` does.
 - `read` is the inverse of `seal`: it writes the secret to standard output, byte for byte, and nothing else.
 - Only `key`, `new` and a deploy that adds a host need the locket's key.
 

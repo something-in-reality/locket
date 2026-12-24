@@ -11,7 +11,6 @@ use crate::error::{Error, Mnemonic, Result};
 use crate::id::Id;
 use crate::level::{Component, Host, Level, Parent, Root};
 use crate::name::Name;
-use crate::sealed::Sealed;
 
 /// 32 secret bytes of a level, from which every key is derived. A seed is neither `Clone` nor
 /// `Serialize`, and `Debug` writes its level alone.
@@ -118,22 +117,6 @@ impl<L: Level> Seed<L> {
         let seed = [L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice()];
         scalar(context, &[seed.as_slice(), material].concat())
     }
-
-    /// Returns `plaintext` sealed as `aad`, at most 126 parts, each apart. The same input gives the
-    /// same bytes.
-    #[must_use]
-    pub fn seal(&self, aad: &[&[u8]], plaintext: &[u8]) -> Sealed {
-        Sealed::seal(&self.sealing_key(), aad, plaintext)
-    }
-
-    /// Returns what was sealed as `aad`.
-    pub fn open(&self, aad: &[&[u8]], sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
-        sealed.open(&self.sealing_key(), aad)
-    }
-
-    pub(crate) fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
-        derive(L::SEALING_KEY, &[self.bytes.as_slice()])
-    }
 }
 
 impl<L: Parent> Seed<L> {
@@ -159,7 +142,7 @@ const PASSWORD: &str = "locket 2026-12-20 host secret";
 
 /// Returns the first valid scalar of the curve derived from `material` and a byte that counts up
 /// from 0.
-pub(crate) fn scalar(context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
+fn scalar(context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
     (0..=u8::MAX)
         .find_map(|round| {
             let round = [round];

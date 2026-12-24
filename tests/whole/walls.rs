@@ -20,7 +20,7 @@ const NOTES: &str = "notes";
 const INSIDE: &str = "inside.example.net";
 
 /// What an app tries, and what it is answered: a part of the answer, or of the error.
-const TRIES: [(&str, Result<&str, &str>); 11] = [
+const TRIES: [(&str, Result<&str, &str>); 10] = [
     ("directories", Ok("/state")),
     ("write//state/note", Ok("written")),
     ("write//state/../note", Err("NotPermitted")),
@@ -35,7 +35,6 @@ const TRIES: [(&str, Result<&str, &str>); 11] = [
         "fetch/https/inside.example.net/",
         Err("DestinationIpProhibited"),
     ),
-    ("open", Err("is not a user of this host")),
 ];
 
 /// Returns the files of a new locket, and the app `name` on `hosts`.
@@ -154,6 +153,10 @@ fn an_app_reaches_nothing_outside_its_walls() {
         for (what, expected) in TRIES {
             tries(life, what, expected).await?;
         }
+        // The token is sealed to another component of the host that the app runs on.
+        let token = hex::encode(life.world.command.file("accounts/cloudflare/token.secret"));
+        let refused = format!("not sealed to `{VM}/{INTRUDER}`");
+        tries(life, &format!("open/{token}"), Err(&refused)).await?;
         assert!(
             life.world.asked(INSIDE).is_empty(),
             "nobody inside is asked"

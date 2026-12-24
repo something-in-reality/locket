@@ -25,7 +25,7 @@ use schema::{Error, Event as _, Name};
 use tokio::time::{sleep, timeout};
 
 use crate::change::{Evaluated, changes, unlike};
-use crate::files::{self, Within};
+use crate::files::{Stale, Within};
 use crate::line::{Line, Mark, time};
 use crate::locketd::Locketd;
 use crate::loss::{Loss, Losses};
@@ -58,6 +58,8 @@ pub(crate) struct Plan {
     pub(crate) before: Envelope,
     pub(crate) next: Next,
     pub(crate) versions: Versions,
+    /// The files that the deploy writes.
+    pub(crate) stale: Stale,
     refused: bool,
     lines: Vec<Line>,
     pub(crate) losses: Losses,
@@ -74,7 +76,7 @@ pub(crate) enum Next {
 
 impl Plan {
     pub(crate) async fn read(machine: &Machine, within: Within<'_>) -> Result<Plan> {
-        let evaluated = Evaluated::read(machine, within).await?;
+        let mut evaluated = Evaluated::read(machine, within).await?;
         let locketd = machine.locketd();
         let mut declared = locketd.declared(None).await.map_err(Refusal::Locketd)?;
         let newest = declared.pop().ok_or(Refusal::Undeclared)?;
@@ -87,12 +89,13 @@ impl Plan {
         {
             return Err(Refusal::Elsewhere(own.clone(), locket.clone()).into());
         }
-        let root = key::held(machine)?;
-        let made = |root: Option<&Seed<Root>>| evaluated.declare(root, running.as_ref());
-        let (made, keyless) = match made(root.as_ref()) {
-            Err(manifest::Error::Keyless(what)) => (made(Some(&stand())), Some(what)),
-            made => (made, None),
-        };
+        let (mut root, running) = (key::held(machine)?, running.as_ref());
+        let mut made = evaluated.declare(root.as_ref(), running);
+        let mut keyless = None;
+        if let Err(manifest::Error::Keyless(what)) = made {
+            (root, keyless) = (Some(stand()), Some(what));
+            made = evaluated.declare(root.as_ref(), running);
+        }
         // Every host is new to a command that cannot read the declaration before.
         let keyless = keyless.map(|what| match running {
             Some(_) => what,
@@ -101,8 +104,9 @@ impl Plan {
                 before.serial
             ),
         });
-        let (mut declaration, unread) = made.map_err(Refusal::Manifest)?;
-        files::check(machine, &declaration).await?;
+        let (declaration, unread) = made.map_err(Refusal::Manifest)?;
+        let sealed = evaluated.seal(machine, root.as_ref(), running, declaration);
+        let (mut declaration, stale) = sealed.await?;
         declaration.serial = before.serial + 1;
         let warnings = unread.iter().map(|file| {
             Line::warning(format!(
@@ -116,6 +120,7 @@ impl Plan {
             let nothing = BTreeMap::new();
             let unsaid = unsaid(&before, &declaration, &nothing);
             let (mut lines, losses) = shown(&nothing, unsaid, here.as_ref());
+            lines.extend(stale.lines());
             let text = format!(
                 "another release of locket made deploy {}, and this one cannot read it: what a deploy \
                  changes is not shown",
@@ -127,25 +132,26 @@ impl Plan {
                 before,
                 next: next(declaration),
                 versions,
+                stale,
                 refused: false,
                 lines,
                 losses,
             });
         };
         if before.format != evaluated.format()
-            && let Some(what) = unlike(&running, &declaration)
+            && let Some(what) = unlike(running, &declaration)
         {
             return Err(Refusal::Together(what).into());
         }
         // Both at once, since a controller may need the database to answer.
-        let looks = looked(&locketd, &running, &declaration);
+        let looks = looked(&locketd, running, &declaration);
         let (looked, story) = futures::join!(looks, told(&locketd, &running.database));
 
         let story = story.unwrap_or_else(|silent| {
             notes.push(silent);
             Story::default()
         });
-        notes.extend(unsaved(&running, &story, machine.now));
+        notes.extend(unsaved(running, &story, machine.now));
         let unsaid = unsaid(&before, &declaration, &looked);
         let (unknown, makes): (BTreeMap<_, _>, BTreeMap<_, _>) =
             looked.into_iter().partition(|(key, stage)| {
@@ -153,9 +159,10 @@ impl Plan {
             });
         notes.extend(unknown.iter().filter_map(planned));
         notes.extend(makes.iter().filter_map(tried));
-        let mut lines = changes(&running, &declaration);
+        let mut lines = changes(running, &declaration);
+        lines.extend(stale.lines());
         let again = match lines.is_empty() {
-            true => again(&running, &makes, &story),
+            true => again(running, &makes, &story),
             false => None,
         };
         let moves = !lines.is_empty() || again.is_some();
@@ -168,7 +175,7 @@ impl Plan {
                 lines.extend(replaced(&story, &versions));
             }
             lines.extend(made);
-            lines.extend(leaves(&running, &declaration));
+            lines.extend(leaves(running, &declaration));
             notes.extend(again.map(Line::note));
         } else {
             let text = format!("nothing changes since deploy {}", running.serial);
@@ -176,7 +183,7 @@ impl Plan {
             if !story.statuses.is_empty() {
                 notes.extend(story.lags(Goal {
                     envelope: &before,
-                    declaration: &running,
+                    declaration: running,
                     versions: &versions,
                 }));
             }
@@ -186,9 +193,10 @@ impl Plan {
             before,
             next: match moves {
                 true => next(declaration),
-                false => Next::Nothing(running),
+                false => Next::Nothing(running.clone()),
             },
             versions,
+            stale,
             refused: moves && makes.values().any(refuses),
             lines,
             losses,

@@ -14,6 +14,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket.workspace = true
+# A certificate's key, sealed to the host whose modules serve the hostname.
+seal.workspace = true
 wasip3 = { workspace = true, features = ["http-compat"] }
 wit-bindgen.workspace = true
 futures.workspace = true
@@ -39,6 +41,8 @@ webpki-roots.workspace = true
 # ACME's orders, the CSR of each, and the TLS-ALPN-01 response's certificate.
 instant-acme.workspace = true
 rcgen.workspace = true
+# A derived key, written as PKCS #8.
+p256.workspace = true
 # A certificate's public key and validity.
 x509-parser.workspace = true
 # The PROXY protocol version 2 header a forwarded connection begins with.

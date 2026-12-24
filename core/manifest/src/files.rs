@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use identity::Sealed;
+use seal::Sealed;
 
 use crate::{Error, Locket, SecretFile};
 

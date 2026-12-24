@@ -145,6 +145,7 @@
           "locket:database/write@3.0.0",
           "locket:kernel/host@3.0.0",
           "wasi:filesystem/preopens@0.3.2",
+          "locket:key/derive@3.0.0",
           "locket:key/open@3.0.0",
           "locket:key/token@3.0.0",
           "locket:programs/unsafe@3.0.0",
@@ -174,6 +175,7 @@
           "locket:database/write@3.0.0",
           "locket:kernel/host@3.0.0",
           "wasi:filesystem/preopens@0.3.2",
+          "locket:key/derive@3.0.0",
           "locket:key/open@3.0.0",
           "locket:key/token@3.0.0",
           "locket:programs/unsafe@3.0.0",
@@ -208,6 +210,7 @@
           "locket:database/read@3.0.0",
           "locket:database/write@3.0.0",
           "locket:kernel/host@3.0.0",
+          "locket:key/derive@3.0.0",
           "locket:key/open@3.0.0",
           "locket:proxy/proxy@3.0.0"
         ]

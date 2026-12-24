@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Format as _, Root, Seed};
+use identity::{Root, Seed};
 
 use crate::declaration::{
     Builder, Built, Component, Declaration, Forward, Host, Platform, Signed, Storage, Tls, World,
@@ -89,13 +89,12 @@ pub fn built(name: &str, platform: Platform) -> Built {
 impl Default for Declaration {
     fn default() -> Declaration {
         let locket = root(0).child(&LOCKET);
-        let files = locket.files_key();
         let host = |name: Name, platform: Platform, users: &[&str]| {
             let system = built(&format!("system-{name}-1"), platform);
             let seed = locket.child(&name);
             let host = Host {
                 id: seed.id(),
-                key: files.share(&seed).encode(),
+                recipient: format!("recipient of {name}"),
                 tokens: identity::jwk(&seed.p256_key()),
                 platform,
                 system: Some(system),
@@ -129,6 +128,7 @@ impl Default for Declaration {
         components.extend(native::components(&every, &CLOUD));
         Declaration {
             locket: LOCKET,
+            recipient: format!("recipient of {LOCKET}"),
             serial: 1,
             hosts,
             database: CLOUD,

@@ -35,7 +35,7 @@ semver.workspace = true
 ed25519-dalek.workspace = true
 # The key that signs each build, written in base64 as nix reads it.
 base64.workspace = true
-# An item opened, which is zeroized when dropped.
+# That key's text, zeroized when dropped.
 zeroize.workspace = true
 proptest = { workspace = true, optional = true }
 wasmtime = { workspace = true, optional = true }

@@ -89,7 +89,7 @@ impl Controller for Hypervisor {
         match step {
             Step::Create(name, image) => {
                 let host: Name = name.parse()?;
-                let sealed = key::open::open(credential(&host)).await?.ok_or_else(|| {
+                let sealed = key::open::secret(credential(&host)).await?.ok_or_else(|| {
                     Error::Reject(format!("the declaration has no credential of `{name}`"))
                 })?;
                 let mut disk = disk::fetch(&image.url, image.digest, &sealed).await?;

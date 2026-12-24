@@ -16,8 +16,6 @@ pub enum Error {
     Hex,
     #[error("invalid key words")]
     Mnemonic(#[from] Mnemonic),
-    #[error("failed to decrypt sealed data")]
-    Open,
     #[error("failed to verify signature")]
     Signature,
     #[error("unsupported version {found} of {format}: expected {expected}")]

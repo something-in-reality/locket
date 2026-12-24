@@ -1,52 +1,82 @@
-//! The sealed files that each host reads, and where each is opened on the host.
+//! The sealed files of a locket, each with who opens it.
 
-use schema::Name;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Error, Manifest, SecretFile, declare};
+use schema::{Name, Path, setting};
 
-/// A sealed file that a host reads.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Secret {
-    pub host: Name,
-    pub file: SecretFile,
-    /// The path below the host's secrets directory.
-    pub path: String,
+use crate::{Class, Error, Manifest, SecretFile, declare};
+
+/// A sealed file that a component opens on a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Use<'a> {
+    pub(crate) host: &'a Name,
+    pub(crate) component: Name,
+    /// The component's name for it.
+    pub(crate) name: String,
+    pub(crate) file: &'a SecretFile,
 }
 
 impl Manifest<'_> {
-    /// Returns each sealed file that each host reads.
-    pub fn secrets(&self) -> Result<Vec<Secret>, Error> {
-        let evaluations = declare::evaluations(&self.files.locket, self.printed);
-        let secrets = evaluations.into_iter().flat_map(|(host, evaluation)| {
-            let secrets = evaluation.secrets.iter();
-            secrets.map(|(path, file)| Secret {
+    /// Returns the readers that each sealed file of the locket is to have: each component that opens it,
+    /// on its host, and each host with a user.
+    pub fn readers(&self) -> Result<BTreeMap<SecretFile, BTreeSet<Path>>, Error> {
+        let hosts = self.files.locket.hosts.iter();
+        let users = hosts.filter(|(_, host)| !host.users.is_empty());
+        let users: BTreeSet<Path> = users.map(|(name, _)| Path::from(name.clone())).collect();
+        let mut readers = BTreeMap::new();
+        for Use {
+            host,
+            component,
+            file,
+            ..
+        } in self.uses()?
+        {
+            let readers = readers.entry(file.clone()).or_insert_with(|| users.clone());
+            readers.insert(Path {
                 host: host.clone(),
-                file: file.clone(),
-                path: path.clone(),
+                component: Some(component),
+            });
+        }
+        Ok(readers)
+    }
+
+    /// Returns each use of a sealed file: a host's by its modules, and the token of each provider that
+    /// has an account.
+    pub(crate) fn uses(&self) -> Result<Vec<Use<'_>>, Error> {
+        let locket = &self.files.locket;
+        let evaluations = declare::evaluations(locket, self.printed).into_iter();
+        let modules = evaluations.flat_map(|(host, evaluation)| {
+            let switcher = Class::from(locket.hosts[host].platform).switcher();
+            let secrets = evaluation.secrets.iter();
+            secrets.map(move |(path, file)| Use {
+                host,
+                component: switcher.clone(),
+                name: path.clone(),
+                file,
             })
         });
-        let secrets: Vec<Secret> = secrets.collect();
-        match secrets.iter().find(|secret| !self.has(&secret.file)) {
-            Some(Secret { file, .. }) => Err(Error::Unsealed(file.clone())),
-            None => Ok(secrets),
-        }
-    }
-
-    /// Returns the file of the token of each provider that has an account.
-    pub(crate) fn tokens(&self) -> Result<Vec<(&Name, &SecretFile)>, Error> {
-        let accounts = &self.files.locket.accounts;
-        let has = |provider: &Name| accounts.get(provider).is_some_and(|it| !it.is_empty());
+        let has = |provider: &Name| {
+            let accounts = locket.accounts.get(provider);
+            accounts.is_some_and(|accounts| !accounts.is_empty())
+        };
         let tokens = self.printed.tokens.iter();
         let tokens = tokens.filter(|(provider, _)| has(provider));
-        let tokens = tokens.map(|(provider, file)| match self.has(file) {
-            true => Ok((provider, file)),
-            false => Err(Error::Unsealed(file.clone())),
+        let tokens = tokens.flat_map(|(provider, file)| {
+            let component = self.printed.components.get(provider);
+            let hosts = component.into_iter().flat_map(|component| &component.hosts);
+            hosts.map(move |host| Use {
+                host,
+                component: provider.clone(),
+                name: setting::TOKEN.to_owned(),
+                file,
+            })
         });
-        tokens.collect()
-    }
-
-    fn has(&self, file: &SecretFile) -> bool {
-        self.files.sealed.contains_key(file)
+        let uses: Vec<Use<'_>> = modules.chain(tokens).collect();
+        let sealed = &self.files.sealed;
+        match uses.iter().find(|it| !sealed.contains_key(it.file)) {
+            Some(Use { file, .. }) => Err(Error::Unsealed((*file).clone())),
+            None => Ok(uses),
+        }
     }
 
     /// Returns each sealed file that no locket of the directory reads.

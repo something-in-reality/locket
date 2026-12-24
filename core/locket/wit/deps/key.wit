@@ -28,30 +28,22 @@ interface derive {
     derive: async func(name: string, kind: kind) -> result<list<u8>, error>;
 }
 
-/// The files of the locket's directory that hold a secret. Each host has the key that seals them, so
-/// a person seals or opens one on any of their machines, and the locket's key is needed for none.
-interface seal {
-    use locket:kernel/types@3.0.0.{error};
-
-    /// Returns the bytes of a file that holds `value`: the same for the same value.
-    seal: async func(value: list<u8>) -> result<list<u8>, error>;
-
-    /// Returns what the file `sealed` holds, to a user of the kernel's own host. Whoever may deploy can
-    /// already read every secret, by deploying a module that prints it, so this grants nothing new.
-    ///
-    /// `reject` if it does not open with the key of this locket's files, and for any other caller.
-    open: async func(sealed: list<u8>) -> result<list<u8>, error>;
-}
-
-/// The items the declaration gives the component on this host.
+/// What is sealed: an age file, whose header names its readers, each a host, or a component of one as
+/// `vm/nixos`. A host's key opens a file for a caller that is one of its readers, or the host of one.
 interface open {
     use locket:kernel/types@3.0.0.{error};
 
-    /// Returns the item `name`, opened: `none` if the declaration gives the component no item of that
-    /// name here.
+    /// Returns the secret `name` of the component on this host: `none` if the declaration gives it no
+    /// secret of that name here.
     ///
-    /// `retry` while the kernel has no declaration, and `reject` for an item that does not open.
-    open: async func(name: string) -> result<option<list<u8>>, error>;
+    /// `retry` while the kernel has no declaration, and `reject` for a secret that does not open.
+    secret: async func(name: string) -> result<option<list<u8>>, error>;
+
+    /// Returns what `sealed` holds, to a component that it is sealed to, or to a user of the kernel's own
+    /// host, who is the host.
+    ///
+    /// `reject` for a file that does not open, that has no such reader, and for any other caller.
+    open: async func(sealed: list<u8>) -> result<list<u8>, error>;
 }
 
 /// The component's identity to what is outside the locket.

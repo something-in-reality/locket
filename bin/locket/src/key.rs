@@ -1,18 +1,17 @@
-//! The locket's key, and what it makes: a host's credential, and the password of its backups.
+//! The locket's key, and what it makes: a host's credential, and the passwords of its components.
 
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Host, Id, Root, Seed};
 use manifest::Class;
-use schema::declaration::{BACKUP, Declaration, Signed};
+use schema::declaration::{self, Declaration, Signed};
 use schema::{Name, native};
 use zeroize::Zeroizing;
 
 use crate::change::{Evaluated, changes};
-use crate::files::{self, Within};
+use crate::files::Within;
 use crate::line::Line;
 use crate::{Exit, Machine, Refusal};
 
@@ -51,8 +50,9 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 }
 
 /// Writes what `host` needs to start with nobody to ask: its credential, and the files' declaration
-/// signed with the locket's key. That has no resources of a provider, which wait for a deploy that shows
-/// them.
+/// signed with the locket's key, which is the same for every host. That has no resources of a provider, nor
+/// the credentials of machines that one makes, which wait for a deploy that shows them. A sealed file that
+/// does not name its readers is sealed again first.
 pub(crate) async fn credential(
     machine: &Machine,
     within: Within<'_>,
@@ -60,18 +60,24 @@ pub(crate) async fn credential(
     directory: &Path,
 ) -> Result<Exit> {
     let root = read(machine)?;
-    let evaluated = Evaluated::read(machine, within).await?;
-    let locket = &evaluated.files.locket;
+    let mut evaluated = Evaluated::read(machine, within).await?;
+    let locket = evaluated.files.locket.clone();
     let Some(configured) = locket.hosts.get(host) else {
         bail!("no host `{host}` in locket `{}`", locket.name);
     };
     let declared = evaluated.declare(Some(&root), None);
     let (declaration, _) = declared.map_err(Refusal::Manifest)?;
-    files::check(machine, &declaration).await?;
-    let declaration = Declaration {
-        resources: BTreeMap::new(),
-        ..declaration
-    };
+    let sealed = evaluated.seal(machine, Some(&root), None, declaration);
+    let (mut declaration, stale) = sealed.await?;
+    declaration.resources.clear();
+    for component in declaration.components.values_mut() {
+        for host in locket.hosts.keys() {
+            component.sealed.remove(&declaration::credential(host));
+        }
+    }
+    for line in stale.write()? {
+        writeln!(machine.terminal.err(), "{line}")?;
+    }
     let Signed { envelope, body } = Signed::draft(&declaration, None, evaluated.format());
     let envelope = envelope.sign(None, &root.child(&locket.name));
     let signed = Signed { envelope, body };
@@ -121,13 +127,23 @@ pub(crate) async fn credential(
     Ok(Exit::Converged)
 }
 
-async fn running(machine: &Machine) -> Option<Declaration> {
+/// Returns the declaration that this machine runs, if its `locketd` answers with one of this release.
+pub(crate) async fn running(machine: &Machine) -> Option<Declaration> {
     let declared = machine.locketd().declared(None).await.ok()?;
     declared.last()?.read().ok()
 }
 
-pub(crate) fn secret(machine: &Machine, locket: &Name, host: &Name) -> Result<Exit> {
-    let secret = read(machine)?.child(locket).child(host).password(BACKUP);
+pub(crate) fn secret(
+    machine: &Machine,
+    locket: &Name,
+    of: &schema::Path,
+    name: &str,
+) -> Result<Exit> {
+    let Some(component) = &of.component else {
+        bail!("`{of}` names no component, as `{of}/nixos` does");
+    };
+    let host = read(machine)?.child(locket).child(&of.host);
+    let secret = host.component(component).password(name);
     let mut out = machine.terminal.out();
     writeln!(out, "{}", *secret)?;
     out.flush()?;

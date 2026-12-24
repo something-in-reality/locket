@@ -10,6 +10,7 @@ package locket:nix-darwin-component;
 world nix-darwin {
     include locket:controller/controller@3.0.0;
     import wasi:filesystem/preopens@0.3.2;
+    import locket:key/derive@3.0.0;
     import locket:key/open@3.0.0;
     import locket:key/token@3.0.0;
     import locket:programs/unsafe@3.0.0;

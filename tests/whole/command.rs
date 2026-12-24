@@ -155,11 +155,25 @@ impl Command {
 
     /// Prints what the file `path` of the files holds, at `host`, which does not have the locket's key.
     pub(crate) async fn read(&self, user: &str, host: &str, path: &str) -> Ran {
-        let keyless = Command {
+        self.keyless().run(user, host, &["read", path], "").await
+    }
+
+    /// Returns the same machines without the locket's key.
+    pub(crate) fn keyless(&self) -> Command {
+        Command {
             key: self.files.join("absent"),
             ..self.clone()
-        };
-        keyless.run(user, host, &["read", path], "").await
+        }
+    }
+
+    /// Seals the files again whose readers are others, at `host`.
+    pub(crate) async fn seal_again(&self, host: &str) -> Ran {
+        self.run(USER, host, &["seal"], "").await
+    }
+
+    /// Returns the bytes of the file `path` of the files.
+    pub(crate) fn file(&self, path: &str) -> Vec<u8> {
+        std::fs::read(self.files.join(path)).expect("a file")
     }
 
     /// Returns what the kernel of `to` answers `user` of `from` who asks it what the file `path` of the
@@ -172,7 +186,7 @@ impl Command {
         path: &str,
     ) -> schema::Result<Vec<u8>> {
         let request = Open {
-            sealed: std::fs::read(self.files.join(path)).expect("a sealed file"),
+            sealed: self.file(path),
         };
         let machine = self.machine(user, from, Terminal::default());
         let connection = machine.kernels.local().await.expect("the host is on");
@@ -192,7 +206,12 @@ impl Command {
 
     /// Prints the password of the backups of `host`.
     pub(crate) async fn password(&self, host: &str) -> Ran {
-        self.run(USER, LAPTOP, &["key", "secret", NAME, host], "")
+        let system = match host {
+            LAPTOP => "nix-darwin",
+            _ => "nixos",
+        };
+        let of = format!("{host}/{system}");
+        self.run(USER, LAPTOP, &["key", "secret", NAME, &of, "backup"], "")
             .await
     }
 

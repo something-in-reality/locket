@@ -20,7 +20,7 @@ mod world;
 const REQUESTS: [&str; 6] = [
     "kernel",
     "database",
-    "key/seal",
+    "key/open",
     "controller",
     "programs",
     "builder",

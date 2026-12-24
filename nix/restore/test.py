@@ -1,4 +1,5 @@
 KEY = "LOCKET_KEY_FILE=/root/key"
+SECRET = "modules/state/root/run/secrets/key.secret"
 LOCKET = "locket -C /root/locket"
 HOME = "/home/user"
 BOOT = dt.timedelta(minutes=15)
@@ -80,6 +81,10 @@ def has_what_it_kept() -> None:
     as_user("touch notes/again && rm notes/again && test ! -e /run/nologin")
 
 
+def opens_its_secret() -> None:
+    machine.wait_until_succeeds("grep --line-regexp opened /run/reader-found", timeout=dt.timedelta(minutes=2))
+
+
 def installs() -> None:
     """Writes the first files of the machine, which has begun to boot, as a person does who installs it, and waits
     until it serves. Its backup then runs only where the test says so."""
@@ -101,6 +106,8 @@ starts_new()
 machine.copy_from_host(PRINTED, "/etc/printed.json")
 machine.succeed("mkdir /root/locket && echo '{ }' > /root/locket/locket.nix")
 machine.succeed(f"{KEY} {LOCKET} new restore")
+machine.fail(f"{KEY} {LOCKET} key credential machine /tmp/first")
+machine.succeed(f"echo opened | {KEY} {LOCKET} seal {SECRET}")
 machine.succeed(f"{KEY} {LOCKET} key credential machine /tmp/first")
 for made in ["/tmp/first", "/root/key"]:
     machine.copy_from_machine(made)
@@ -108,6 +115,7 @@ installs()
 machine.fail("test -e /var/lib/locket-restore/new")
 machine.succeed("journalctl --boot --unit locket-restore | grep 'No backup of this host in file:///srv/locket'")
 recovers("locket-restore.service")
+opens_its_secret()
 
 with subtest("a host backs up what it keeps, and nothing that opens its secrets"):
     as_user(r"""
@@ -148,6 +156,7 @@ with subtest("a host backs up what it keeps, and nothing that opens its secrets"
 with subtest("a host that has lost its disk restores what it kept, before the services that use it"):
     loses_its_disk()
     has_what_it_kept()
+    opens_its_secret()
     machine.fail(f"test -e {HOME}/downloads/image")
     machine.fail(f"test -e {HOME}/.config/locket/key")
 
@@ -183,7 +192,7 @@ with subtest("rustic alone reads the backup, by the password that the locket's k
     machine.copy_from_host(str(machine.out_dir / "key"), "/root/key")
     machine.copy_from_host(PRINTED, "/etc/printed.json")
     machine.succeed("mkdir -p /root/locket && echo '{ }' > /root/locket/locket.nix")
-    machine.succeed(f"{KEY} {LOCKET} key secret restore machine > /root/password")
+    machine.succeed(f"{KEY} {LOCKET} key secret restore machine/nixos backup > /root/password")
     machine.succeed("systemctl stop locket.service")
     alone = "cd / && env -i PATH=$PATH HOME=/root/none rustic --no-cache --password-file"
     alone = f"{alone} %s -r {BACKUP} dump latest:{HOME}/.config/app/settings"

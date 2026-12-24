@@ -64,7 +64,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 **The declaration**
 
 - Each deploy has a serial one above the last.
-- A host's first files name nothing that is made outside the hosts. That comes with the first deploy, whose diff shows it.
+- A host's first files name nothing that is made outside the hosts, and hold no key of a machine that a provider makes.
+  Both come with the first deploy, whose diff shows them. The same files give every host the same first declaration.
 - What cannot be made again, such as a machine's disk, a repository or the locket's bucket, goes only with a deploy that
   names it: at the prompt, or with `--losing`. So does the access of an organization's member. A controller refuses to lose
   anything else.
@@ -188,11 +189,8 @@ The tree says who somebody is. The declaration says whether they are admitted, a
 | The host | It can | It cannot |
 |---|---|---|
 | has no user | open what is sealed to it, read `locket.*` and the events of its own apps, write as itself | open another secret, write as another host, deploy |
-| has the key of the bucket too | read, forge and delete every event, and delete every backup | remove what the bucket still retains, read another host's backup, open another secret, deploy |
 | has a user, or is the builder | everything, as it deploys, or builds what every host runs | stay, once its host is out of the files and every secret is replaced |
 
-- The key of the bucket cannot change what the bucket retains, so what is deleted with it can be brought back for as long as
-  that lasts.
 - A host's keys follow from its name, so a host that was taken comes back under another one.
 
 ## Not kept yet
