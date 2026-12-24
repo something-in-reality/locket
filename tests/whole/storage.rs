@@ -270,6 +270,8 @@ fn the_log_has_each_backup_and_a_diff_names_a_host_without_a_new_one() {
             "error: `locket-backup` on laptop failed: exit code 1",
             "error: `locket-backup.service` on vm failed: exit-code",
         ];
+        let failed =
+            failed.map(|failed| format!("{failed}\n    error: the storage does not answer\n"));
         must(
             failed.iter().all(|failed| log.contains(failed)),
             guarantee,

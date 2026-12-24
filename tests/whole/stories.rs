@@ -478,6 +478,9 @@ async fn service(life: &Life) -> Result<(), Broken> {
     life.pass(SOON).await;
     // A failure within a minute of another is counted with it.
     must(said().await.contains(failed), guarantee, said().await)?;
+    let log = world.command.log(LAPTOP).await.out;
+    let wrote = log.contains("\n    no login with `***`\n");
+    must(wrote, guarantee, log)?;
     let secret = !world.records(password).await;
     must(secret, "the_log_has_no_secret_that_a_service_wrote", unit)?;
     world.start_unit(VM, unit, true);

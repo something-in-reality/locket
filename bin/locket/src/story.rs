@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use anstream::adapter::strip_str;
 use anyhow::Result;
 use bytesize::ByteSize;
 use futures::future::{FutureExt as _, select_all};
@@ -183,6 +184,9 @@ fn over(verb: &'static str, text: String) -> Told {
     Told { line, over: true }
 }
 
+/// How many of the last lines that a failed service wrote are told with its failure.
+const WRITTEN: usize = 5;
+
 impl Story {
     /// Returns what `event` tells: nothing where it only says again what is known.
     pub(crate) fn tell(&mut self, event: &Event) -> Vec<Told> {
@@ -242,13 +246,21 @@ impl Story {
                     unit,
                     result,
                     times,
+                    lines,
                     ..
                 } = failure;
                 let often = match times {
                     0 | 1 => String::new(),
                     times => format!(", {times} times"),
                 };
-                vec![Line::error(format!("`{unit}` on {host} failed: {result}{often}")).into()]
+                let mut lines: Vec<&str> = lines.lines().rev().take(WRITTEN).collect();
+                lines.reverse();
+                let written = lines
+                    .iter()
+                    .map(|line| format!("\n    {}", strip_str(line)));
+                let written: String = written.collect();
+                let text = format!("`{unit}` on {host} failed: {result}{often}{written}");
+                vec![Line::error(text).into()]
             }
         }
     }

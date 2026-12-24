@@ -97,8 +97,8 @@ impl Log {
         let time = dimmed(time(event.time));
         let lines = self.story.tell(event);
         if let Some(first) = lines.first() {
-            self.told
-                .insert(event.position, first.line.text().to_owned());
+            let text = first.line.text().lines().next().unwrap_or_default();
+            self.told.insert(event.position, text.to_owned());
         }
         let cause = event.cause.and_then(|cause| self.told.get(&cause));
         let cause = cause.map_or(String::new(), |cause| {
