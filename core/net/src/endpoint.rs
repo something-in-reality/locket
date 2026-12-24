@@ -192,6 +192,14 @@ impl Endpoint {
         }
     }
 
+    /// Returns whether `peer` answers. One that did within the last second is not asked.
+    pub async fn answers(&self, peer: EndpointId) -> bool {
+        match &self.0 {
+            Kind::Iroh(iroh) => iroh.answers(peer).await,
+            Kind::Memory(port) => port.answers(peer).await,
+        }
+    }
+
     /// Returns the next message that arrives from a member, or `None` once the endpoint is closed.
     /// Of concurrent callers, each receives a different one.
     pub async fn accept(&self) -> Option<Incoming> {

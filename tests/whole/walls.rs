@@ -39,11 +39,12 @@ const TRIES: [(&str, Result<&str, &str>); 13] = [
     ("open", Err("is not a user of this host")),
 ];
 
-/// Returns the files of a new locket, and the app `name` on the vm.
-fn with(name: &str) -> Files {
+/// Returns the files of a new locket, and the app `name` on `hosts`.
+fn with(name: &str, hosts: &[&str]) -> Files {
     let mut files = Files::default();
-    let (revision, host) = (1, VM.to_owned());
-    files.apps.insert(name.to_owned(), App { revision, host });
+    let hosts = hosts.iter().map(|&host| host.to_owned()).collect();
+    let app = App { revision: 1, hosts };
+    files.apps.insert(name.to_owned(), app);
     files
 }
 
@@ -90,7 +91,7 @@ async fn answers(life: &Life, app: &str, limit: Duration) -> Result<(), Broken> 
 
 #[test]
 fn a_file_whose_transfer_is_cut_off_comes_whole() {
-    live(with(NOTES), async |life| {
+    live(with(NOTES, &[VM]), async |life| {
         let guarantee = "a_file_whose_transfer_is_cut_off_comes_whole";
         deploys(life, 0).await?;
         answers(life, NOTES, LONG).await?;
@@ -119,15 +120,22 @@ fn a_file_whose_transfer_is_cut_off_comes_whole() {
 }
 
 #[test]
-fn a_new_app_answers_at_its_name() {
+fn a_new_app_answers_at_its_name_while_one_of_its_hosts_does() {
     live(Files::default(), async |life| {
         let guarantee = "a_new_app_answers_at_its_name";
         life.world.deploy_first();
         let made = life.world.command.new_app(LAPTOP, GREETER).await;
         must(made.code == 0, guarantee, made)?;
-        life.world.edit(|files| *files = with(GREETER)).await;
+        let placed = with(GREETER, &[LAPTOP, VM]);
+        life.world.edit(|files| *files = placed).await;
         deploys(life, 0).await?;
         answers(life, GREETER, LONG).await?;
+        for off in [LAPTOP, VM] {
+            life.world.stop(off).await;
+            answers(life, GREETER, Duration::from_secs(1)).await?;
+            life.world.start(off).await;
+            life.pass(Duration::from_secs(60)).await;
+        }
         let answer = life.world.get(GREETER, "/a/page").await;
         let expected = Answer::Ok("hello from /a/page\n".to_owned());
         must(answer == expected, guarantee, answer)
@@ -136,7 +144,7 @@ fn a_new_app_answers_at_its_name() {
 
 #[test]
 fn an_app_reaches_nothing_outside_its_walls() {
-    live(with(INTRUDER), async |life| {
+    live(with(INTRUDER, &[VM]), async |life| {
         begins(life).await?;
         let inside = [
             "169.254.169.254",
@@ -170,7 +178,7 @@ fn an_app_whose_world_does_not_say_what_it_imports_does_not_run() {
         };
         life.world.edit(smuggler).await;
     };
-    live(with(SMUGGLER), async |life| {
+    live(with(SMUGGLER, &[VM]), async |life| {
         for (revision, unsaid) in (1..).zip(UNSAID) {
             becomes(life, revision).await;
             let ended = life.deploy(LAPTOP, LONG).await;
@@ -198,7 +206,7 @@ fn an_app_whose_world_does_not_say_what_it_imports_does_not_run() {
 
 #[test]
 fn an_app_that_panics_is_started_again() {
-    live(with(INTRUDER), async |life| {
+    live(with(INTRUDER, &[VM]), async |life| {
         begins(life).await?;
         for _ in 0..3 {
             let answer = life.world.get(INTRUDER, "/trap").await;

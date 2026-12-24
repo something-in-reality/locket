@@ -9,7 +9,7 @@ in
     hosts = mkOption {
       type = types.listOf name;
       example = [ "cloud" ];
-      description = "The host the app runs on: one.";
+      description = "The hosts the app runs on: one, if its world imports `wasi:filesystem`, whose folder of state is there alone. A request goes to the proxy's own, or else to the first that answers.";
     };
 
     hostnames = mkOption {

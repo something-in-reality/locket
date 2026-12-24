@@ -497,7 +497,7 @@ async fn what_an_app_writes_is_in_the_log(life: &Life) -> Result<(), String> {
     for (app, declared) in life.world.files().apps {
         let kept = life.book(&app, |book| book.acknowledged.last().cloned());
         let (_, note) = kept.ok_or_else(|| format!("`{app}` has acknowledged no note"))?;
-        let line = format!("{app}@{}: kept {note}", declared.host);
+        let line = format!("{app}@{}: kept {note}", declared.hosts[0]);
         holds(log.contains(&line), || {
             format!("`{line}` is not in the log")
         })?;

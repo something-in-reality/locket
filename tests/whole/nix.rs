@@ -205,7 +205,7 @@ fn locket(files: &Files) -> Value {
         (name.clone(), host)
     });
     let apps = files.apps.iter().map(|(name, app)| {
-        let app = json!({ "hosts": [app.host], "hostnames": [App::hostname(name)] });
+        let app = json!({ "hosts": app.hosts, "hostnames": [App::hostname(name)] });
         (name.clone(), app)
     });
     let number = simulation::vendors::google_cloud::NUMBER;

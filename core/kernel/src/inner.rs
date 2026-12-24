@@ -562,14 +562,35 @@ impl Inner {
         jobs.client(request).await
     }
 
-    /// Sends `request` to the `wasi:http/handler` of `app` as the kernel itself, on the host that
-    /// the declaration chooses for this one.
+    /// Returns the host to which a request for `app` goes: this kernel's, if it runs there, or the first
+    /// that answers of those where it does.
+    async fn serves(&self, declaration: &Declaration, app: &Name) -> Result<Name, Refused> {
+        let chosen = self.placed(declaration, app)?;
+        let hosts = &declaration.components[app].hosts;
+        if *self.identity.host() == chosen || hosts.len() == 1 {
+            return Ok(chosen);
+        }
+        let hosts = hosts.iter();
+        let hosts = hosts.filter_map(|name| Some((name, declaration.hosts.get(name)?.id)));
+        let mut asked: FuturesUnordered<_> = hosts
+            .map(async |(name, id)| self.endpoint.answers(id.into()).await.then_some(name))
+            .collect();
+        while let Some(answered) = asked.next().await {
+            if let Some(name) = answered {
+                return Ok(name.clone());
+            }
+        }
+        Ok(chosen)
+    }
+
+    /// Sends `request` to the `wasi:http/handler` of the app that has its hostname as the kernel itself,
+    /// on the host that [serves](Inner::serves) it.
     pub(crate) async fn app(&self, request: web::HttpRequest) -> Result<web::HttpResponse> {
         let declaration = self.declared()?;
         let hostname = request.uri().host().unwrap_or_default();
         let app = declaration.app(hostname);
         let app = app.ok_or_else(|| Refused::Unserved(hostname.to_owned()))?;
-        let host = self.placed(&declaration, app)?;
+        let host = self.serves(&declaration, app).await?;
         let kernel = Sender::Component(native::KERNEL);
         let head = self.head(kernel, app.clone(), HTTP_HANDLER, "handle");
         let response = self.send(head, &host, web::message_of(request)).await?;

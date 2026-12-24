@@ -66,7 +66,7 @@ pub(crate) struct Host {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct App {
     pub(crate) revision: u32,
-    pub(crate) host: String,
+    pub(crate) hosts: Vec<String>,
 }
 
 /// Where a public port of a hostname leads: to a port of a host's loopback address.
@@ -97,7 +97,7 @@ impl Default for Files {
         let host = |name: &str| (name.to_owned(), Host::default());
         let notes = App {
             revision: 1,
-            host: CLOUD.to_owned(),
+            hosts: vec![CLOUD.to_owned()],
         };
         Files {
             hosts: BTreeMap::from([LAPTOP, VM, CLOUD].map(host)),

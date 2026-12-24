@@ -77,9 +77,22 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         nix("the locket has a `database`, and no `storage`", |it| {
             it["locket"]["storage"] = Value::Null;
         }),
-        nix("app `notes` is on 2 hosts, and an app runs on one", |it| {
-            it["locket"]["apps"]["notes"]["hosts"] = json!(["vm", "cloud"]);
+        nix("app `notes` is on no host", |it| {
+            it["locket"]["apps"]["notes"]["hosts"] = json!([]);
         }),
+        Mistake {
+            source: Some([
+                "world.wit",
+                "    export ",
+                "    import wasi:filesystem/preopens@0.3.2;\n\n    export ",
+            ]),
+            ..nix(
+                "app `notes` is on several hosts, and has a folder of state",
+                |it| {
+                    it["locket"]["apps"]["notes"]["hosts"] = json!(["vm", "cloud"]);
+                },
+            )
+        },
         nix("the locket has no `builder`", |it| {
             it["locket"]["builder"] = Value::Null;
         }),

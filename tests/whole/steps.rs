@@ -426,8 +426,8 @@ impl Edit {
             }
             Edit::Diary(Some(host)) => {
                 let revision = files.apps.get(DIARY).map_or(1, |diary| diary.revision);
-                let host = (*host).to_owned();
-                files.apps.insert(DIARY.to_owned(), App { revision, host });
+                let hosts = vec![(*host).to_owned()];
+                files.apps.insert(DIARY.to_owned(), App { revision, hosts });
             }
             Edit::Diary(None) => drop(files.apps.remove(DIARY)),
             Edit::Spare(true) => drop(files.hosts.entry(SPARE.to_owned()).or_default()),

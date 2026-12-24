@@ -34,7 +34,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 **Apps**
 
-- An app has a name that nothing of locket's has, and runs on one host.
+- An app has a name that nothing of locket's has, and runs on each host that it lists: on one, if it has a folder of
+  state. A request goes to one host that answers, and is sent once.
 - Each interface that a component imports is exported by exactly one other, or is WASI's.
 - An app is built against the interfaces of the release: a package in its `deps/` that differs is refused.
 - A topic belongs to the one component that declares it, with one retention, and `locket.*` to locket.

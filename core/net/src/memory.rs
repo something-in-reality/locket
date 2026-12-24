@@ -311,12 +311,21 @@ impl Port {
         self.inbox.next().await
     }
 
-    pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
+    pub(crate) async fn answers(&self, peer: EndpointId) -> bool {
+        self.reach(peer).await.is_ok()
+    }
+
+    /// Waits for the delay of a delivery to `peer`, as [`Network::reach`] does.
+    async fn reach(&self, peer: EndpointId) -> Result<(mpsc::Sender<Incoming>, CancellationToken)> {
         if self.closed.is_cancelled() {
             return Err(unreachable(peer));
         }
+        self.network.reach(self.id, peer).await
+    }
+
+    pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         let (network, from) = (&self.network, self.id);
-        let (arrived, cut) = network.reach(from, peer).await?;
+        let (arrived, cut) = self.reach(peer).await?;
         let rate = network.0.lock().rate;
         let message = carry(fits(message)?, &cut, rate);
         let (answer, answered) = oneshot::channel();

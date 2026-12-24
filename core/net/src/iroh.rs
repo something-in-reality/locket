@@ -366,11 +366,20 @@ impl Iroh {
     }
 
     pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
-        let mut connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
-        if !connected.answers().await {
-            connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
+        self.connected(peer).await?.call(message).await
+    }
+
+    pub(crate) async fn answers(&self, peer: EndpointId) -> bool {
+        self.connected(peer).await.is_ok()
+    }
+
+    /// Returns a connection to `peer`, which answered on it or has only now accepted it.
+    async fn connected(&self, peer: EndpointId) -> Result<Arc<Peer>> {
+        let connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
+        if connected.answers().await {
+            return Ok(connected);
         }
-        connected.call(message).await
+        self.peer(peer).await.map_err(|error| error.error(peer))
     }
 
     /// Returns the message connection to `id`: the one that is open or in progress, or a new one.
@@ -1188,7 +1197,12 @@ mod tests {
         let called = called.expect("the peer answers within two seconds");
         assert_matches!(called, Ok(Message { value, .. }) if value == [3]);
         assert!(!old.open());
-        runtime.shutdown_background();
+        assert!(a.answers(b).await);
+        let killed = tokio::task::spawn_blocking(|| drop(runtime)).await;
+        killed.expect("the peer ends");
+        tokio::time::sleep(QUIET).await;
+        let answers = timeout(QUIET * 2, a.answers(b)).await;
+        assert_ne!(answers, Ok(true));
     }
 
     #[tokio::test]

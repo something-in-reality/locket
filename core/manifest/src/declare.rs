@@ -6,6 +6,7 @@ use identity::{Format as _, Root, Seed};
 use schema::declaration::{self, Declaration, NAMESPACE, Secret};
 use schema::dns::{Kind, Record};
 use schema::interface::builder::STORE;
+use schema::interface::filesystem::PREOPENS;
 use schema::proxy::{self, PROXY, Table};
 use schema::{Hostname, Name, native, setting};
 
@@ -197,6 +198,9 @@ impl Manifest<'_> {
             if definition.component.runs != Runs::Placed {
                 return Err(Error::Runs(name.clone()));
             }
+            if app.hosts.len() > 1 && definition.world.imports(&PREOPENS) {
+                return Err(Error::Several(name.clone()));
+            }
             let source = declaration::Source::Store(flake.built.clone());
             let values = definition.component.settings.clone();
             let hosts = app.hosts.clone();
@@ -230,11 +234,8 @@ fn owned(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Erro
 fn named(locket: &Locket) -> Result<(&Name, &Name), Error> {
     let database = locket.database.as_ref().ok_or(Error::NoDatabase)?;
     let builder = locket.builder.as_ref().ok_or(Error::NoBuilder)?;
-    if let Some((name, app)) = locket.apps.iter().find(|(_, app)| app.hosts.len() != 1) {
-        return Err(Error::Several {
-            app: name.clone(),
-            hosts: app.hosts.len(),
-        });
+    if let Some((name, _)) = locket.apps.iter().find(|(_, app)| app.hosts.is_empty()) {
+        return Err(Error::Nowhere(name.clone()));
     }
     let apps = locket.apps.iter();
     let apps = apps.flat_map(|(name, app)| app.hosts.iter().map(move |host| (name, host)));

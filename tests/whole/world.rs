@@ -1059,7 +1059,7 @@ fn said(declaration: &Declaration) -> Files {
     let apps = declaration.components.iter().filter_map(|(name, app)| {
         let app = App {
             revision: nix::revision(&app.built()?.path)?,
-            host: app.hosts.first()?.to_string(),
+            hosts: app.hosts.iter().map(ToString::to_string).collect(),
         };
         Some((name.to_string(), app))
     });

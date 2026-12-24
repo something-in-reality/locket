@@ -40,8 +40,12 @@ pub enum Error {
     NoBuilder,
     #[error("the locket has a `database`, and no `storage`")]
     NoStorage,
-    #[error("app `{app}` is on {hosts} hosts, and an app runs on one")]
-    Several { app: Name, hosts: usize },
+    #[error("app `{0}` is on no host")]
+    Nowhere(Name),
+    #[error(
+        "app `{0}` is on several hosts, and has a folder of state, as its world imports `wasi:filesystem`: such an app runs on one"
+    )]
+    Several(Name),
     #[error("failed to find the one component that serves the builds of `{host}`")]
     Unserved {
         host: Name,
