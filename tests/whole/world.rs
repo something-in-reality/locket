@@ -1003,6 +1003,13 @@ impl World {
         self.broken.borrow().clone()
     }
 
+    /// Makes the record of the derivation of `host`'s system lack its content address, for which the
+    /// builder refuses it, or, if `addressed`, have it.
+    pub(crate) fn record_address(&self, host: &str, addressed: bool) {
+        let (_, derivation) = nix::system(&self.files(), host);
+        self.hosts.nix().address(&derivation, addressed);
+    }
+
     /// Makes each activation on `host` fail, or, if not `failing`, succeed.
     pub(crate) fn break_activation(&self, host: &str, failing: bool) {
         let machine = self.hosts.machine(&name(host));

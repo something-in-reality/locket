@@ -35,6 +35,8 @@ pub enum Refusal {
     Elsewhere(Name, Name),
     #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
+    #[error("failed to give {0} what it builds")]
+    Ungiven(Name),
     /// These would lose what cannot be made again.
     #[error("the deploy loses what cannot be made again: {}", listed(.0))]
     Unnamed(Vec<String>),
@@ -91,6 +93,11 @@ impl Refusal {
             }
             Refusal::Elsewhere(_, locket) => {
                 return Some(format!("run the command on a host of `{locket}`"));
+            }
+            Refusal::Ungiven(builder) => {
+                return Some(format!(
+                    "run `locket deploy` again once the cause is gone: the copy goes on from what {builder} has"
+                ));
             }
             Refusal::Unasked => "pass `--yes` to deploy without asking",
             Refusal::Nix(_) | Refusal::Unopened(..) | Refusal::Cancelled => return None,

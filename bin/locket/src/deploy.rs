@@ -51,8 +51,6 @@ pub(crate) async fn deploy(
     let mut out = machine.terminal.out();
     write!(out, "{plan}")?;
     let locketd = machine.locketd();
-    // Whether the builder has what it builds.
-    let mut given = false;
     let Plan {
         before,
         next,
@@ -61,8 +59,8 @@ pub(crate) async fn deploy(
         mut losses,
         ..
     } = plan;
-    let (envelope, declaration) = match next {
-        Next::Nothing(running) => (before, running),
+    let (declaration, new) = match next {
+        Next::Nothing(running) => (running, false),
         Next::Keyless(what) => return Err(Refusal::Keyless(what).into()),
         Next::Deploys(mut declaration) => {
             if !yes {
@@ -73,18 +71,23 @@ pub(crate) async fn deploy(
             for line in stale.write()? {
                 writeln!(out, "{line}")?;
             }
-            let copying = copied(machine, &declaration);
-            if let Ok(copied) = tokio::time::timeout(PATIENCE, copying).await {
-                copied.context("failed to give the builder what it builds")?;
-                given = true;
-            }
-            let format = machine.format?;
-            let draft = Signed::draft(&declaration, Some(&before), format);
-            (hand(&locketd, draft).await?, declaration)
+            (declaration, true)
         }
     };
-    // The builder that did not answer in time has it once it does.
     let mut copying = pin!(copied(machine, &declaration));
+    // Whether the builder has what it builds.
+    let mut given = false;
+    let envelope = if new {
+        // A copy that takes longer goes on beside the deploy.
+        if let Ok(copied) = tokio::time::timeout(PATIENCE, &mut copying).await {
+            copied?;
+            given = true;
+        }
+        let draft = Signed::draft(&declaration, Some(&before), machine.format?);
+        hand(&locketd, draft).await?
+    } else {
+        before
+    };
     let exit = {
         let goal = Goal {
             envelope: &envelope,
@@ -141,13 +144,15 @@ async fn hand(locketd: &Locketd, draft: Signed) -> Result<Envelope> {
     Ok(envelope)
 }
 
-/// Gives the builder each derivation of `declaration`, and asks again while it may answer later.
-/// Each copy goes on from what the one before it added.
+/// Gives the builder each derivation of `declaration`. A copy that is cut short is made again, and
+/// goes on from what the one before it added; the person is told why. What the builder's nix refuses
+/// is final.
 async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
     let (locketd, nix) = (machine.locketd(), machine.nix());
     let systems = declaration.systems().into_values();
     let derivations = systems.map(|system| system.derivation.to_string());
     let derivations: BTreeSet<String> = derivations.collect();
+    let builder = &declaration.builder.host;
     let copy = || async {
         // What the builder's nix asks for is in the answer to the call that carries this one's store.
         let (mut asks, asked) = futures::channel::mpsc::channel(1);
@@ -157,9 +162,7 @@ async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
             },
             body: nix.serve(asked.boxed())?,
         };
-        let answer = locketd
-            .ask(None, Some(&declaration.builder.host), request)
-            .await?;
+        let answer = locketd.ask(None, Some(builder), request).await?;
         let mut asking = answer.body;
         while let Some(chunk) = asking.next().await {
             // The store may stop once it has answered, before the builder's nix has.
@@ -167,7 +170,18 @@ async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
         }
         anyhow::Ok(())
     };
-    copy.retry(WAITS).when(passes).await
+    let mut told = None;
+    let tell = |error: &anyhow::Error, _| {
+        let why = format!("{error:#}");
+        if told.as_ref() != Some(&why) {
+            let text =
+                format!("{builder} does not have what it builds yet, and is given it again: {why}");
+            drop(writeln!(machine.terminal.out(), "{}", Line::warning(text)));
+            told = Some(why);
+        }
+    };
+    let copied = copy.retry(WAITS).when(passes).notify(tell).await;
+    copied.context(Refusal::Ungiven(builder.clone()))
 }
 
 fn passes(error: &anyhow::Error) -> bool {

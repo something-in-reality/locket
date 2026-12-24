@@ -515,6 +515,10 @@ async fn away(life: &Life) -> Result<(), Broken> {
         };
         let says = |ended: &Ran| ended.code == 75 && ended.out.contains(&said);
         must(ended.as_ref().is_some_and(says), guarantee, &ended)?;
+        let waits = "warning: vm does not have what it builds yet, and is given it again: ";
+        let says = |ended: &Ran| ended.out.contains(waits) == (host == VM);
+        let guarantee = "a_deploy_says_why_the_builder_is_given_the_derivations_again";
+        must(ended.as_ref().is_some_and(says), guarantee, &ended)?;
         let expected = if host == VM { before } else { after };
         let found = runs(life, other);
         must(

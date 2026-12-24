@@ -81,6 +81,8 @@ struct State {
     roots: BTreeMap<Name, Vec<PathBuf>>,
     builds: Vec<(Name, StorePath)>,
     failing: BTreeSet<StorePath>,
+    /// The derivations whose records in the stores lack that their contents determine them.
+    unaddressed: BTreeSet<StorePath>,
     /// The public key of each key that signed a path in a machine's store, as nix writes it.
     signers: BTreeMap<(Name, StorePath), BTreeSet<String>>,
     /// What each system boots, if it is not what the images do ([`boots`]).
@@ -169,6 +171,16 @@ impl Nix {
     /// Makes each build of `derivation` fail and write nix's final lines.
     pub fn fail(&self, derivation: &StorePath) {
         self.state.lock().failing.insert(derivation.clone());
+    }
+
+    /// Makes each store's record of `derivation` lack its content address, as the record of an imported
+    /// path (`nix-store --import`) does, or, if `addressed`, have it.
+    pub fn address(&self, derivation: &StorePath, addressed: bool) {
+        let mut state = self.state.lock();
+        match addressed {
+            true => state.unaddressed.remove(derivation),
+            false => state.unaddressed.insert(derivation.clone()),
+        };
     }
 
     /// Returns each realised derivation with the machine that built it, in order.
@@ -432,7 +444,8 @@ impl Nix {
         }
         let info = |path: StorePath| {
             let content = state.contents.get(&path);
-            let addressed = matches!(content, Some(Content::Derivation));
+            let addressed =
+                matches!(content, Some(Content::Derivation)) && !state.unaddressed.contains(&path);
             let signers = state.signers.get(&(machine.clone(), path.clone()));
             Info {
                 signers: signers.cloned().unwrap_or_default(),

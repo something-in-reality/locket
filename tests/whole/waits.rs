@@ -8,7 +8,8 @@ use tokio::time::Instant;
 use crate::days::{live, lived, seeds};
 use crate::files::{CLOUD, Files, LAPTOP, USER, VM};
 use crate::guarantees::{Broken, the_first_two};
-use crate::life::Life;
+use crate::life::{LONG, Life};
+use crate::stories::{self, must};
 use crate::world::Over;
 
 /// How long a deploy over iroh may take in real time, on a machine that does much else.
@@ -63,6 +64,27 @@ fn a_deploy_waits_no_longer_than_it_must() {
         };
         life.world.edit(changed).await;
         deploys(life, Duration::from_secs(23)).await
+    });
+}
+
+#[test]
+fn a_deploy_does_not_wait_for_a_builder_that_refuses_a_derivation() {
+    live(Files::default(), async |life| {
+        stories::deploys(life, 0).await?;
+        life.world
+            .edit(|files| files.host(CLOUD).revision = 2)
+            .await;
+        life.world.record_address(CLOUD, false);
+        let ended = life.deploy(LAPTOP, LONG).await;
+        let told = ended.as_ref().is_some_and(|ended| {
+            ended.code == 1 && ended.err.contains("lacks a signature by a trusted key")
+        });
+        let guarantee = "a_deploy_says_why_the_builder_refuses_a_derivation";
+        must(told, guarantee, &ended)?;
+        let runs = life.world.seen(CLOUD).and_then(|seen| seen.runs);
+        must(runs == Some(1), "a_refused_deploy_changes_nothing", runs)?;
+        life.world.record_address(CLOUD, true);
+        stories::deploys(life, 0).await.map(drop)
     });
 }
 

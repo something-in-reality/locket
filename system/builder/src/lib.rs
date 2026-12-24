@@ -10,11 +10,11 @@ use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use host::log;
 use host::store;
 use locket::key::derive::{Kind, derive};
+use locket::schema::Name;
 use locket::schema::declaration::System;
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
 use locket::schema::resource::{Resource, Stage};
 use locket::schema::setting::HOST;
-use locket::schema::{Name, Report};
 use locket::types::Error;
 use locket::{Declared, Process, setting};
 use wit_bindgen::StreamReader;
@@ -177,8 +177,8 @@ impl derivations::Guest for Builder {
     }
 }
 
-/// Returns `written`, the output of `process`, as contents that end as the program does. Any failure
-/// may pass, as that of a call that was cut short does.
+/// Returns `written`, the output of `process`, as contents that end as the program does: a failure of
+/// its own is final, and one that was stopped may be run again.
 fn contents(process: Process, written: StreamReader<u8>) -> Contents {
     let (end, ended) = bindings::wit_future::new(|| {
         Err(Error::Retry(
@@ -186,8 +186,7 @@ fn contents(process: Process, written: StreamReader<u8>) -> Contents {
         ))
     });
     wit_bindgen::spawn_local(async move {
-        let ended = process.wait().await;
-        let ended = ended.map_err(|error| Error::Retry(Report::new(&error).to_string()));
+        let ended = process.wait().await.map_err(Error::from);
         drop(end.write(ended).await);
     });
     (written, ended)

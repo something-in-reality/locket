@@ -78,6 +78,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A host commits to a system once the system's own `nixos` runs. Where that does not start, the host goes back.
 - A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought
   it down. The log says so.
+- What the builder's nix refuses of what the command gives it, or cannot store, ends the deploy with nix's reason. A copy
+  that is cut short is made again, and the command says why.
 - A diff of files that are deployed already names each host that does not run them, and what it waits for or what failed.
   Where that is its system, also in a deploy that was refused, the line begins with the one that the host runs.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
