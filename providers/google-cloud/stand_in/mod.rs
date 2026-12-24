@@ -204,17 +204,6 @@ impl Provider for StandIn {
                     .to_owned();
                 self.compute(request, &path)
             }
-            // The provider of the release before reads the project's number there.
-            "cloudresourcemanager.googleapis.com"
-                if path == format!("/v3/projects/{}", self.project) =>
-            {
-                let name = format!("projects/{}", self.number);
-                answer(
-                    StatusCode::OK,
-                    &json!({ "name": name, "projectId": self.project }),
-                )
-            }
-            "cloudresourcemanager.googleapis.com" => absent(path),
             "iam.googleapis.com" => self.iam(request),
             "storage.googleapis.com" => self.storage(request),
             _ => absent(host),

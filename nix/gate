@@ -85,17 +85,18 @@ body() {
   grep -oE '^ +Declaration [0-9a-f]{16}$'
 }
 
-# Sets LOCKET_BEFORE to the components of the release of locket before this commit, with which the tests of an
-# upgrade begin. A component reads the bodies of its own release alone, and the tests have this release's kernel,
-# so where the two bodies differ it is unset, and those tests have the same components in both releases.
+# Sets LOCKET_BEFORE to the components of the release of locket before this commit, after 5.0.0, with which the
+# tests of an upgrade begin. A component reads the bodies of its own release alone, and the tests have this release's
+# kernel, so where there is none with this body it is unset, and those tests have the same components in both releases.
 before() {
-  local release source=core/schema/src/declaration.rs was is locket
+  local release source=core/schema/src/declaration.rs was="" is locket
   unset LOCKET_BEFORE
-  release=$(git log -1 --format=%H --grep='^chore: release ' HEAD^)
-  was=$(git show "$release:$source" | body) && is=$(body <"$source") || return
+  is=$(body <"$source") || return
+  release=$(git log -1 --format=%H --grep='^chore: release ' v5.0.0..HEAD^) || return
+  [ -z "$release" ] || was=$(git show "$release:$source" | body) || return
   if [ "$was" != "$is" ]; then
-    echo "test: \`releases::\` runs with the same components in both releases, and none of those of" \
-      "\`$(git log -1 --format=%s "$release")\`, as the body of a declaration differs from that release's" >&3
+    echo "test: \`releases::\` runs with the same components in both releases: the last one" \
+      "after 5.0.0, if there is one, has another body of a declaration" >&3
     return
   fi
   locket=$(nix build --no-link --print-out-paths "git+file://$top?rev=$release#default") || return
