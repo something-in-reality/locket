@@ -31,7 +31,7 @@ async fn an_event_is_there_once_its_append_returns() {
 #[tokio::test]
 async fn an_append_whose_answers_are_lost_is_stored_once_or_closes_the_log() {
     on_each(async |place| {
-        let topics = [(NOTES, Retention::Compact)].into();
+        let topics = [(NOTES, Retention::Period(0))].into();
         let mut open = place.open(1000).await;
         place.faults.lost.store(3, SeqCst);
         for value in 0..12 {
@@ -45,10 +45,7 @@ async fn an_append_whose_answers_are_lost_is_stored_once_or_closes_the_log() {
             place.faults.lost.store(0, SeqCst);
             open = place.open(1000).await;
             // This deletes the event at `first`, if it is there.
-            open.store
-                .retain(&user(), 1000, &topics)
-                .await
-                .expect("retained");
+            open.store.retain(1000, &topics).await.expect("retained");
             if !open.store.has(first).await.expect("read") {
                 assert_matches!(append(&open.store, &puts).await, Ok(_));
             }

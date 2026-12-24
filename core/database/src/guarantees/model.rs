@@ -18,10 +18,10 @@ use crate::error::Error;
 use crate::files::Files;
 use crate::store::Store;
 
-/// A compacted topic of the model.
-const COMPACTED: TopicName = TopicName::from_static("test.compacted.v1");
+/// A topic of the model that keeps the newest event of each key alone.
+const NEWEST: TopicName = TopicName::from_static("test.newest.v1");
 
-/// A topic of the model that keeps its events for a minute.
+/// A topic of the model that keeps an event for a minute after the next of its key.
 const PERIOD: TopicName = TopicName::from_static("test.period.v1");
 
 /// How long a file stays that no event names, in milliseconds.
@@ -32,10 +32,7 @@ const KEYS: [Option<&str>; 3] = [None, Some("a"), Some("b")];
 
 /// Returns the retention of a topic of the model.
 fn retention(topic: &TopicName) -> Retention {
-    match *topic == PERIOD {
-        true => Retention::Period(60),
-        false => Retention::Compact,
-    }
+    Retention::Period(if *topic == PERIOD { 60 } else { 0 })
 }
 
 /// An event of the model.
@@ -147,34 +144,17 @@ impl Model {
         }
     }
 
-    /// Deletes each event but the newest of its key of the compacted topic, and each older than its
-    /// topic's period, and appends a removal of each key whose newest value that deletes.
+    /// Deletes each event that the next of its key replaced longer ago than its topic's retention.
     fn retain(&mut self) {
-        let deletes = |position: Position, event: &Event| match retention(&event.topic) {
-            Retention::Forever => false,
-            Retention::Compact => !self.is_newest(position, event),
-            Retention::Period(seconds) => event.time + seconds * 1000 < self.time,
-        };
-        let deleted: Vec<(Position, Event)> = (self.kept.iter())
-            .filter(|(position, event)| deletes(**position, event))
-            .map(|(position, event)| (*position, event.clone()))
-            .collect();
-        let valued = (deleted.iter())
-            .filter(|(position, event)| event.value.is_some() && self.is_newest(*position, event));
-        let removed: Vec<Event> = valued
-            .map(|(_, event)| Event {
-                value: None,
-                file: None,
-                time: self.time,
-                ..event.clone()
-            })
-            .collect();
-        for (position, _) in deleted {
-            self.kept.remove(&position);
-        }
-        for removal in removed {
-            self.add(removal);
-        }
+        let every = self.kept.clone();
+        self.kept.retain(|position, event| {
+            let mut later = every.range(position.next()..).map(|(_, later)| later);
+            let next = later.find(|it| it.topic == event.topic && it.key == event.key);
+            match (next, retention(&event.topic)) {
+                (Some(next), Retention::Period(seconds)) => next.time + seconds * 1000 > self.time,
+                _ => true,
+            }
+        });
     }
 }
 
@@ -199,7 +179,7 @@ impl ReferenceStateMachine for Model {
         let put = (0..3_usize, any::<Option<u8>>(), file);
         let puts = (0..2_usize, proptest::collection::vec(put, 1..4));
         let puts = puts.prop_map(|(topic, puts)| {
-            let topic = [COMPACTED, PERIOD][topic].clone();
+            let topic = [NEWEST, PERIOD][topic].clone();
             let put = |(key, value, file)| Draft {
                 key: KEYS[key],
                 value,
@@ -301,7 +281,7 @@ async fn events(
 /// Asserts that `store` holds what `model` keeps, whose files are `files`.
 async fn assert_holds(store: &Store, files: &[File], model: &Model) {
     let (mut every, mut newest) = (BTreeMap::new(), BTreeMap::new());
-    for topic in [COMPACTED, PERIOD] {
+    for topic in [NEWEST, PERIOD] {
         every.extend(events(store, files, &topic, Start::All).await);
         newest.extend(events(store, files, &topic, Start::Newest).await);
     }
@@ -311,7 +291,7 @@ async fn assert_holds(store: &Store, files: &[File], model: &Model) {
 }
 
 fn topics() -> BTreeMap<TopicName, Retention> {
-    BTreeMap::from([COMPACTED, PERIOD].map(|topic| (topic.clone(), retention(&topic))))
+    BTreeMap::from([NEWEST, PERIOD].map(|topic| (topic.clone(), retention(&topic))))
 }
 
 impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
@@ -382,7 +362,7 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
                     forgotten.expect("forgotten");
                 }
                 Transition::Retain { .. } => {
-                    let retained = store.retain(&by, model.time, &topics()).await;
+                    let retained = store.retain(model.time, &topics()).await;
                     retained.expect("retained");
                 }
                 Transition::Reopen { closes, .. } => {
@@ -392,7 +372,7 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
                     let opened = Store::open(&place.storage, 0).await;
                     *store = opened.expect("the store opens again");
                     store.begin(model.time).await.expect("it goes on");
-                    let retained = store.retain(&by, model.time, &topics()).await;
+                    let retained = store.retain(model.time, &topics()).await;
                     retained.expect("retained");
                 }
             }

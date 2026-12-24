@@ -338,25 +338,10 @@ fn topics<'de, D: Deserializer<'de>>(
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Produced {
-        #[serde_as(as = "Option<DisplayFromStr>")]
-        #[serde(default)]
-        retention: Option<Retention>,
-        #[serde(default)]
-        compact: bool,
+        #[serde_as(as = "DisplayFromStr")]
+        retention: Retention,
     }
 
-    let topics = BTreeMap::<TopicName, Produced>::deserialize(deserializer)?;
-    topics
-        .into_iter()
-        .map(
-            |(topic, produced)| match (produced.retention, produced.compact) {
-                (Some(retention), false) => Ok((topic, retention)),
-                (None, true) => Ok((topic, Retention::Compact)),
-                _ => Err(de::Error::custom(ParseError::new(
-                    "topic: exactly one of `retention` and `compact = true`",
-                    topic.to_string(),
-                ))),
-            },
-        )
-        .collect()
+    let topics = BTreeMap::<TopicName, Produced>::deserialize(deserializer)?.into_iter();
+    Ok(topics.map(|(topic, it)| (topic, it.retention)).collect())
 }

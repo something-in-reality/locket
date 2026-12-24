@@ -803,9 +803,6 @@ pub const NAMESPACE: &str = "locket";
 
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
-/// The lifetime of a certificate, in seconds.
-const LIFETIME: u64 = 90 * 24 * 60 * 60;
-
 struct Own {
     topic: TopicName,
     retention: Retention,
@@ -858,8 +855,8 @@ impl Own {
 fn own() -> [Own; 7] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
-        Own::hosted::<crate::kernel::Status>(Retention::Compact),
-        Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
+        Own::hosted::<crate::kernel::Status>(Retention::Period(0)),
+        Own::keyed::<crate::certificate::Certificate>(Retention::Period(PERIOD)),
         Own::keyed::<crate::service::Failure>(Retention::Period(PERIOD)),
         Own::hosted::<crate::resource::Resource>(Retention::Forever),
         Own::keyless::<crate::outage::Outage>(Retention::Period(PERIOD)),
@@ -1519,12 +1516,12 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration a69698127f77ec27
+            Declaration 52552df36f0252ff
             Host 195a1537b52a4e90
             Platform 4ca45adfd164c8cd
             Ports 74f31a34ee88ce01
             Image eaea7755a2cabb1d
-            Component 05ef9f24a7b3640c
+            Component 91d58d244767e37a
             Instance 8c0b801005bcf71a
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91

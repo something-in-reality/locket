@@ -369,10 +369,7 @@ async fn an_end_at_any_request_leaves_each_acknowledged_append_and_each_whole() 
             *place.faults.acknowledged.lock() += 1;
         }
         let topics = [(NOTES, Retention::Forever)].into();
-        open.store
-            .retain(&user(), time, &topics)
-            .await
-            .expect("retained");
+        open.store.retain(time, &topics).await.expect("retained");
         if opening > 0 {
             open.store.close().await;
         }

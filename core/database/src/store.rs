@@ -429,27 +429,23 @@ impl Store {
         Ok(before.is_some_and(|before| before >= first.into()))
     }
 
-    /// Deletes what `retention` no longer keeps of each topic at `time`: each event but its key's
-    /// newest, or each older than the topic's period and than every event before it. A key whose newest
-    /// event that deletes, and which had a value, gets a removal by `by`. After an error some topics may
-    /// be done.
+    /// Deletes what the retention of each of `topics` no longer keeps at `time`. After an error some
+    /// topics may be done.
     pub(crate) async fn retain(
         &self,
-        by: &Caller,
         time: u64,
         topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<(), Error> {
         for (topic, retention) in topics {
-            let mut last = self.last.write().await;
-            // The time from which events are kept, or `None` to keep each key's newest.
-            let begins = match retention {
-                Retention::Forever => continue,
-                Retention::Compact => None,
-                Retention::Period(seconds) => {
-                    Some(time.saturating_sub(seconds.saturating_mul(1000)))
-                }
+            let Retention::Period(seconds) = retention else {
+                continue;
             };
-            let (mut batch, mut removed) = (Batch::new(), Vec::new());
+            // An event that is not newer than this has replaced the one of its key before it.
+            let Some(until) = time.checked_sub(seconds.saturating_mul(1000)) else {
+                continue;
+            };
+            let mut last = self.last.write().await;
+            let (mut batch, mut newest) = (Batch::new(), BTreeMap::new());
             let mut from = under(b'e', topic);
             'topic: loop {
                 let page = self
@@ -459,47 +455,24 @@ impl Store {
                     break;
                 };
                 from = [&end[..], &[0]].concat();
-                for (at, value) in page {
-                    let old: Record = decode(&value)?;
-                    if begins.is_some_and(|begins| old.time >= begins) {
+                for (_, value) in page {
+                    let new: Record = decode(&value)?;
+                    if new.time > until {
                         break 'topic;
                     }
-                    let newest_event = self.newest(topic, old.key.as_deref()).await?;
-                    let is_newest =
-                        newest_event.is_some_and(|(at, _)| at == u64::from(old.position));
-                    if begins.is_none() && is_newest {
-                        continue;
-                    }
-                    batch.insert(at.to_vec(), None);
-                    if let Some(file) = old.file {
-                        batch.insert(named(file.id, old.position.into()), None);
-                    }
-                    if is_newest {
-                        batch.insert(newest(topic, old.key.as_deref()), None);
-                        if old.value.is_some() {
-                            removed.push(old.key);
+                    let position = u64::from(new.position);
+                    if let Some((old, file)) = newest.insert(new.key, (position, new.file)) {
+                        batch.insert(event(topic, old), None);
+                        if let Some(File { id, .. }) = file {
+                            batch.insert(named(id, old), None);
                         }
                     }
                 }
             }
-            if batch.is_empty() {
-                continue;
+            if !batch.is_empty() {
+                let end = *last;
+                self.commit(&mut last, batch, end).await?;
             }
-            let mut end = *last;
-            for key in removed {
-                end += 1;
-                let removal = Record {
-                    position: end.into(),
-                    key,
-                    value: None,
-                    file: None,
-                    by: by.clone(),
-                    time,
-                    cause: None,
-                };
-                add(&mut batch, topic, &removal);
-            }
-            self.commit(&mut last, batch, end).await?;
         }
         Ok(())
     }

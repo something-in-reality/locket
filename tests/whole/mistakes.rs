@@ -214,10 +214,10 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             "[topics.\"locket.",
         ),
         source(
-            "topic: exactly one of `retention` and `compact = true`",
+            "retention: `forever` or a period, as `30 days`: `a while`",
             FILE,
-            "retention = ",
-            "compact = true\nretention = ",
+            "retention = \"forever\"",
+            "retention = \"a while\"",
         ),
         source(
             "`notes` sets `host`, which is reserved for locket",

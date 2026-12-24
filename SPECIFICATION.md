@@ -40,6 +40,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - Each interface that a component imports is exported by exactly one other, or is WASI's.
 - An app is built against the interfaces of the release: a package in its `deps/` that differs is refused.
 - A topic belongs to the one component that declares it, with one retention, and `locket.*` to locket.
+- The newest event of a key stays. An older one stays as long as the retention says after the one that replaced it.
 - An app has the memory, the settings and the topics of its `component.toml`, where it says neither where it runs nor a
   setting that the kernel gives, and has no unknown key.
 

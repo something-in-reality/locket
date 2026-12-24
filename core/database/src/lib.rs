@@ -5,8 +5,8 @@
 //! `database`. It answers each caller for the caller's own topics alone ([`Declaration::owns`]).
 //!
 //! An event has a position, a key, a value, a file, who wrote it, a time, and the event that caused
-//! it. A key's newest event is its value, and a removal is an event. Each topic keeps its events
-//! forever, for a period, or as the newest of each key ([`Retention`](schema::Retention)).
+//! it. A key's newest event is its value, and a removal is an event. The newest event of a key is
+//! always kept, and an older one as long as its topic's [`Retention`](schema::Retention) says.
 //!
 //! The events (`store`) and their files (`files`) are in the locket's `storage`, a bucket or a
 //! folder, which alone keeps them: the database answers while the storage does. In its directory on
@@ -754,7 +754,7 @@ impl Shared {
         let topics = declaration.topics();
         let retained = {
             let _turn = self.writing.lock().await;
-            let retain = open.store.retain(&by, self.now(), &topics);
+            let retain = open.store.retain(self.now(), &topics);
             self.write(&open, retain).await
         };
         if opened.is_none() {
