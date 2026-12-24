@@ -14,7 +14,7 @@ filter = "package(net) & test(/^iroh::tests::/) | package(whole) & test(/_in_rea
 test-group = "iroh"
 priority = 100
 
-# A new locket in real time waits as long as an owner does.
+# A new locket in real time waits as long as an owner does, and a random day is lived for each seed.
 [[profile.default.overrides]]
-filter = "package(whole) & test(/_in_real_time$/)"
+filter = "package(whole) & test(/_in_real_time$|::whatever_happens/)"
 slow-timeout = { period = "60s", terminate-after = 5 }
