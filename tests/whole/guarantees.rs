@@ -324,8 +324,7 @@ pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<Stri
 /// what a diff shows, and nothing else but what follows from it:
 ///
 /// - What a new host makes of itself, which nobody is there to say.
-/// - What a host makes once it has booted the new kernel of the system that is shown: it keeps the boot,
-///   and writes its files again.
+/// - What a host makes once it has restarted, which is shown: it keeps the boot, and writes its files again.
 /// - A file whose secret is sealed again, which shows as a change of the declaration.
 /// - A system that a host still waited for, by the declaration before.
 async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
@@ -365,11 +364,13 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
     let (Some((serial, before)), Some((next, files))) = (before, follows()) else {
         return Err("the laptop has no declaration".to_owned());
     };
-    for (host, boots) in boots() {
-        let restarted = booted.get(host).is_some_and(|before| boots != *before);
+    let again = boots().filter(|(host, boots)| booted.get(host).is_some_and(|it| it != boots));
+    let restarted: BTreeSet<_> = again.map(|(host, _)| host).collect();
+    for host in hosts.keys() {
         let said = |how: &str| diff.out.contains(&format!("warning: {host} {how}: "));
-        holds(said("restarts") == restarted || said("may restart"), || {
-            format!("`{host}` restarted, or did not: {restarted}, after {diff:?}")
+        let right = said("restarts") == restarted.contains(host) || said("may restart");
+        holds(right, || {
+            format!("of `{host}`: {restarted:?} restarted, after {diff:?}")
         })?;
     }
     let shown = shown(&diff.out);
@@ -378,20 +379,20 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
         false => made(life, &shown).await,
     };
     let sealed = diff.out.contains(&format!("~secret {PLACED}"));
-    let shows = |begin: &str| shown.iter().any(|it| it.starts_with(begin));
     let follows = |made: &String| {
         let its_own = files.hosts.keys().any(|host| {
             let begins = |of: &str| made.starts_with(&format!("nixos {host}: {of}"));
-            let booted = ["boot, tried ", "system, tries ", "file "]
+            let booted = ["boot, ", "system, tries ", "file "]
                 .into_iter()
                 .any(begins);
-            let boots = shows(&format!("nixos {host}: system, boots "));
             let waited = before.hosts.get(host).is_some_and(|before| {
                 let (path, _) = nix::system(host, before.revision);
                 let to = made.rsplit(" -> ").next().unwrap_or_default();
                 begins("system, ") && path.to_string().starts_with(to.trim_end_matches('…'))
             });
-            begins("") && !before.hosts.contains_key(host) || booted && boots || waited
+            begins("") && !before.hosts.contains_key(host)
+                || booted && restarted.contains(host)
+                || waited
         });
         its_own || sealed && made.contains(&format!(": file {PLACED}, "))
     };
