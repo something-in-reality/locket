@@ -160,6 +160,8 @@ let
         restored "/$folder"
       done < <(grep --extended-regexp --line-regexp -- '${lib.removePrefix "/" state}/[^/]+' tree)
       systemctl start --no-block locket
+    else
+      echo "No backup of this host in ${storage}, so it begins empty"
     fi
     rm --force ${new}
   '';

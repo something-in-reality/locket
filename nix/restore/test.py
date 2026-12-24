@@ -95,6 +95,7 @@ for made in ["/tmp/first", "/root/key"]:
     machine.copy_from_machine(made)
 installs()
 machine.fail("test -e /var/lib/locket-restore/new")
+machine.succeed("journalctl --boot --unit locket-restore | grep 'No backup of this host in file:///srv/locket'")
 
 with subtest("a host backs up what it keeps, and nothing that opens its secrets"):
     as_user(r"""
