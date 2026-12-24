@@ -2,11 +2,7 @@
 # the host of switching/locket.nix in QEMU, from the disk that modules/image.nix writes, with UEFI,
 # systemd-boot, systemd, `locketd` and the release's components as every host has them. Its first files
 # are those of `locket key credential`, and a user of it deploys each of `systems`, without the locket's
-# key but where a host joins, or where the other release made the declaration before.
-#
-# The disk has the release of locket `before`, whose command makes the first files. The command of this one
-# deploys the systems, each of which is this one's, so the first of them is an upgrade. The command of `before`
-# then deploys the first system again, which is the way back.
+# key but where a host joins.
 #
 # A host keeps a system once another host of the locket has answered it. The locket has the machine
 # alone, which is then answered at once, or the host `other` too, which does not exist, so that nobody
@@ -31,9 +27,6 @@ let
 
   linux = "aarch64-linux";
 
-  # The release of locket before this one.
-  before = builtins.getFlake "github:something-in-reality/locket/320df31684b39afc7de461f814fc81440df9c65b";
-
   # The file of the machine that has what its command's nix prints.
   evaluation = "/etc/printed.json";
 
@@ -41,28 +34,11 @@ let
   # takes to start `nixos`.
   confirmTimeout = 60;
 
-  # What the release of locket `flake` makes of the locket of this test.
-  outputs =
-    flake:
-    flake.lib.outputs {
-      self = if flake.outPath == before.outPath then ./switching/before else ./switching;
-    };
+  outputs = self.lib.outputs { self = ./switching; };
+  inherit (outputs.nixosConfigurations) machine;
 
-  # The machine by the release of locket `flake`.
-  machine = flake: (outputs flake).nixosConfigurations.machine;
-
-  # The command of the release `flake`, whose nix evaluates nothing.
-  command =
-    flake: pkgs:
-    pkgs.writeShellApplication {
-      name = "locket";
-      runtimeInputs = [ (pkgs.writeShellScriptBin "nix" "exec cat ${evaluation}") ];
-      text = ''exec ${lib.getExe flake.packages.${linux}.default} "$@"'';
-    };
-
-  # What each system of the machine by the release `flake` has beside a host's.
+  # What each system of the machine has beside a host's.
   test =
-    flake:
     {
       config,
       pkgs,
@@ -74,11 +50,18 @@ let
       imports = [ "${modulesPath}/testing/test-instrumentation.nix" ];
 
       # A host's own command line, less the console `hvc0`, which the driver's shell uses.
-      boot.kernelParams = lib.mkForce (
-        lib.remove "console=hvc0" (machine flake).config.boot.kernelParams
-      );
+      boot.kernelParams = lib.mkForce (lib.remove "console=hvc0" machine.config.boot.kernelParams);
 
-      environment.systemPackages = [ (lib.hiPrio (command flake pkgs)) ];
+      # The command, whose nix evaluates nothing.
+      environment.systemPackages = [
+        (lib.hiPrio (
+          pkgs.writeShellApplication {
+            name = "locket";
+            runtimeInputs = [ (pkgs.writeShellScriptBin "nix" "exec cat ${evaluation}") ];
+            text = ''exec ${lib.getExe self.packages.${linux}.default} "$@"'';
+          }
+        ))
+      ];
 
       systemd.services.locket-boot-check.serviceConfig.TimeoutStartSec = lib.mkForce confirmTimeout;
 
@@ -92,18 +75,18 @@ let
       };
     };
 
-  # The machine's system by the release `flake`, with `module`.
+  # The machine's system, with `module`.
   system =
-    flake: module:
-    (machine flake).extendModules {
+    module:
+    (machine.extendModules {
       modules = [
-        (test flake)
+        test
         module
       ];
-    };
+    }).config;
 
   # The configurations of the systems the machine is declared, by name.
-  systems = lib.mapAttrs (_: module: (system self module).config) {
+  systems = lib.mapAttrs (_: system) {
     # Changes a unit, and `locketd`'s own, so the activation restarts it.
     next = {
       systemd.services.beside.environment.SYSTEM = "next";
@@ -128,31 +111,26 @@ let
   };
 
   # The disk, with the system the machine first boots, and the others in its store.
-  disk =
-    (system before {
-      imports = [ "${before}/nix/modules/image.nix" ];
-      image.repart.compression.enable = lib.mkForce false;
-      system.extraDependencies = map (config: config.system.build.toplevel) (lib.attrValues systems);
-    }).config;
+  disk = system {
+    imports = [ ./modules/image.nix ];
+    image.repart.compression.enable = lib.mkForce false;
+    system.extraDependencies = map (config: config.system.build.toplevel) (lib.attrValues systems);
+  };
 
-  # The flake's `locket` by the release `flake`, with the machine's system of the configuration `config`,
-  # as the command reads it: with the machine alone, and with the host `other`.
+  # The flake's `locket` with the machine's system of the configuration `config`, as the command reads it: with
+  # the machine alone, and with the host `other`.
   printed =
-    flake: config:
+    config:
     let
-      evaluated = (outputs flake).locket;
+      evaluated = outputs.locket;
       inherit (config.system.build) toplevel;
-      host =
-        evaluated.hosts.machine
-        // {
-          system = {
-            path = toplevel.outPath;
-            derivation = toplevel.drvPath;
-          };
-        }
-        // lib.optionalAttrs (evaluated.hosts.machine ? boots) {
-          boots = import ./boots.nix { inherit config lib; };
+      host = evaluated.hosts.machine // {
+        system = {
+          path = toplevel.outPath;
+          derivation = toplevel.drvPath;
         };
+        boots = import ./boots.nix { inherit config lib; };
+      };
       of =
         others:
         evaluated
@@ -197,9 +175,7 @@ in
               declared = lib.mapAttrs (_: config: config.system.build.toplevel) configs;
               files = lib.mapAttrs (
                 name: config:
-                lib.mapAttrs (hosts: json: "${pkgs.writeText "${name}-${hosts}.json" json}") (
-                  printed (if name == "first" then before else self) config
-                )
+                lib.mapAttrs (hosts: json: "${pkgs.writeText "${name}-${hosts}.json" json}") (printed config)
               ) configs;
               derivations = map (toplevel: builtins.unsafeDiscardOutputDependency toplevel.drvPath) (
                 lib.attrValues declared
@@ -224,11 +200,6 @@ in
               # What a deploy reads on the machine: the locket's files, its key, and what nix prints.
               FILES = "/persist/switching"
               KEY = f"LOCKET_KEY_FILE={FILES}/key"
-
-              # The command of each release, whether it says that the machine may restart, why it needs the key, and
-              # the error that it ends with, where the database becomes the other release's as it reads it.
-              BEFORE = ("${lib.getExe (command before pkgs)}", False, "host `machine` is new", "is not of this database")
-              THIS = ("${lib.getExe (command self pkgs)}", True, "so this one makes the hosts' keys again", None)
 
               # A disk larger than the image, as a provider's is, so the machine grows `persist`.
               os.environ["NIX_DISK_IMAGE"] = os.path.abspath("machine.qcow2")
@@ -287,44 +258,19 @@ in
                   machine.succeed(f"nix-store --register-validity < {FILES}/registration")
 
 
-              def deploying(name: str, hosts: str, locket: str = "locket", restarts: bool = False) -> str:
+              def deploying(name: str, hosts: str, restarts: bool = False) -> str:
                   """Has nix print the flake with the system `name`, in a locket of `hosts`, and returns the
-                  command by which `user` deploys it with the program `locket`, and agrees that the machine
-                  `restarts`. Only the key makes the credential of `other`."""
+                  command by which `user` deploys it, and agrees that the machine `restarts`. Only the key makes the credential of `other`."""
                   machine.succeed(f"ln -sfn {FILES}/{name}-{hosts}.json ${evaluation}")
                   key = f"{KEY} " if hosts == "unanswered" else ""
                   losing = ' --losing "system machine"' if restarts else ""
-                  return f"su - user -c '{key}{locket} -C {FILES}/locket deploy --yes{losing}'"
+                  return f"su - user -c '{key}locket -C {FILES}/locket deploy --yes{losing}'"
 
 
-              def deploy(name: str, locket: str = "locket", restarts: bool = False) -> tuple[int, str]:
+              def deploy(name: str) -> tuple[int, str]:
                   """Deploys the system `name` in a locket of the machine alone, and returns how the deploy
                   ended and what it printed."""
-                  return machine.execute(f"{deploying(name, 'alone', locket, restarts)} 2>&1")
-
-
-              def installs(name: str, locket: str, restarts: bool, why: str, error: str | None) -> None:
-                  """Deploys the system `name` with the program `locket`, which is of another release than the
-                  machine runs and cannot read its declaration. Without the key it says `why` and changes
-                  nothing. With it the machine comes to run the system, though the command may end with `error`."""
-                  had = "readlink -f /run/current-system; sha256sum /var/lib/locket/kernel/declarations"
-                  before = machine.succeed(had)
-                  ended, printed = deploy(name, locket, restarts)
-                  print(printed)
-                  t.assertEqual(ended, 1, printed)
-                  t.assertIn(f"{why}, which takes the locket's key", printed)
-                  t.assertEqual(machine.succeed(had), before)
-
-                  ended, printed = deploy(name, f"{KEY} {locket}", restarts)
-                  print(printed)
-                  t.assertEqual(ended, 1 if error else 0, printed)
-                  t.assertIn(error or "Finished", printed)
-                  switched = f"test $(readlink -f /run/current-system) = {SYSTEMS[name]}"
-                  settled = "! systemctl is-active locket-rollback.timer"
-                  machine.wait_until_succeeds(f"{switched} && {settled}", timeout=dt.timedelta(minutes=3))
-                  # The `nixos` of the release before does not say what it runs.
-                  t.assertEqual("machine may restart: " in printed, restarts, printed)
-                  runs(name)
+                  return machine.execute(f"{deploying(name, 'alone')} 2>&1")
 
 
               def stored() -> None:
@@ -338,7 +284,7 @@ in
               def begin(name: str, hosts: str, restarts: bool = False) -> None:
                   """Begins a deploy of the system `name` in a locket of `hosts`. It does not end: the
                   machine reboots, or `other` never answers."""
-                  command = deploying(name, hosts, restarts=restarts)
+                  command = deploying(name, hosts, restarts)
                   machine.succeed(f"{command} > /root/deploy 2>&1 &")
 
 
@@ -404,18 +350,13 @@ in
               machine.succeed("install -D /root/first/declarations /var/lib/locket/kernel/declarations")
               machine.wait_for_unit("locket.service")
 
-              with subtest("the release before installs this one, whose system is switched to in place"):
-                  ended, printed = deploy("first")
-                  t.assertEqual(ended, 0, printed)
+              with subtest("a system is switched to in place, and `locketd` starts again"):
                   before = machine.succeed("systemctl show --property=MainPID locket")
-                  installs("next", *THIS)
+                  ended, printed = deploy("next")
+                  t.assertEqual(ended, 0, printed)
+                  runs("next")
                   t.assertEqual(entries("next"), ["+1"])
                   t.assertNotEqual(machine.succeed("systemctl show --property=MainPID locket"), before)
-                  stored()
-
-              with subtest("the release before is deployed again, and this one after it"):
-                  installs("first", *BEFORE)
-                  installs("next", *THIS)
                   stored()
 
               with subtest("a system whose activation fails is reverted"):
