@@ -114,6 +114,8 @@ parking_lot = "0.12"
 aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
 aes = { version = "0.9", features = ["zeroize"] }
 cmac = { version = "0.8", features = ["zeroize"] }
+# The text form of an age identity.
+bech32 = "0.12"
 bip39 = { version = "3", features = ["zeroize"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 

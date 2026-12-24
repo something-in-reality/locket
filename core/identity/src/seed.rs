@@ -56,6 +56,18 @@ impl<L: Level> Seed<L> {
         Id::new(self.endpoint_key().public())
     }
 
+    /// Returns the seed's age identity, `AGE-SECRET-KEY-PQ-1…`, whose public half a file is sealed
+    /// to.
+    #[must_use]
+    pub fn age_identity(&self) -> Zeroizing<String> {
+        let level = L::ENDPOINT_KEY.as_bytes();
+        let key: Zeroizing<[u8; 32]> = derive(AGE_IDENTITY, &[level, self.bytes.as_slice()]);
+        let mut text = Zeroizing::new(String::with_capacity(AGE_IDENTITY_LEN));
+        bech32::encode_upper_to_fmt::<bech32::Bech32, _>(&mut *text, AGE_PREFIX, key.as_slice())
+            .expect("32 bytes are within the length of a Bech32 text");
+        text
+    }
+
     /// Returns the key that signs the tokens of the seed's principal.
     #[must_use]
     pub fn p256_key(&self) -> p256::ecdsa::SigningKey {
@@ -135,6 +147,8 @@ impl<L: Parent> Seed<L> {
 
 const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
+const AGE_IDENTITY: &str = "locket 2026-12-25 age identity";
+
 const P256_KEY: &str = "locket 2026-12-11 p256 key";
 
 const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
@@ -155,6 +169,11 @@ pub(crate) fn scalar(context: &'static str, material: &[&[u8]]) -> p256::ecdsa::
         })
         .expect("one of 256 derivations is a scalar of the curve")
 }
+
+const AGE_PREFIX: bech32::Hrp = bech32::Hrp::parse_unchecked("AGE-SECRET-KEY-PQ-");
+
+/// The prefix and its `1`, 32 bytes in 52 letters, and 6 of checksum.
+const AGE_IDENTITY_LEN: usize = 18 + 1 + 52 + 6;
 
 /// What a named secret is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

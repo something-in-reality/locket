@@ -57,6 +57,16 @@ fn each_level_has_its_id_and_its_sealing_key() {
 }
 
 #[test]
+fn a_seed_has_its_age_identity() {
+    let known = [
+        "AGE-SECRET-KEY-PQ-1A0GNLEVXRCQF593JSWRPZ38UJQL2J0MV8NAHG9U0GTPA275MD3QSJGHUV2",
+        "AGE-SECRET-KEY-PQ-1DKKQCNEZNM8X4Q3VYZKSQVFN568RY2SPG3FWCJJUAQ044GC7EE3S8HD2TZ",
+    ];
+    let locket = root().child(&LOCKET);
+    assert_eq!([&*locket.age_identity(), &*host().age_identity()], known);
+}
+
+#[test]
 fn each_kind_of_secret_is_derived_as_ever() {
     let (proxy, files) = (component("proxy"), root().child(&LOCKET).files_key());
     let file = p256::SecretKey::from_pkcs8_pem(&files.private_key("acme")).expect("a key");
