@@ -166,9 +166,10 @@ fn tried(target: &StorePath, found: &Host, running: bool, booting: bool) -> Opti
     match (running, booting) {
         (true, true) if found.rebooted => Some(Act::End),
         (true, _) => None,
-        (false, _) if found.rebooted => {
-            give_up(Error::Runs(found.systems.runs.clone()).to_string())
-        }
+        (false, _) if found.rebooted => give_up(format!(
+            "host restarted while it switched, and runs `{}` until the next deploy",
+            found.systems.runs
+        )),
         (false, true) => Some(Act::Reboot(target.clone())),
         (false, false) if found.reverts => Some(Act::Activate(target.clone())),
         (false, false) => give_up(UNCONFIRMED.to_owned()),

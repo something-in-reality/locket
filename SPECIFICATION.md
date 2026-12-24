@@ -49,6 +49,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   or with `--losing`. A controller refuses to lose anything else.
 - A diff says which hosts restart, for their new system or another machine type, and why, or that one may where its `nixos`
   does not answer. The host that a person deploys from restarts only if they name it in the same way.
+- A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought
+  it down. The log says so.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
 - Any host with a user can deploy everything but a new host, a new builder, a guest on another Mac and a release of locket
   that cannot read the declaration of the one before, which take the locket's key. Without it the deploy says why, and
