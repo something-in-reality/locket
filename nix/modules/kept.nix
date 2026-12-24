@@ -15,11 +15,10 @@ let
       names = lib.splitString "/" folder;
       parts = lib.splitString "/" path;
       text = name: lib.concatMapStringsSep ".*" lib.escapeRegex (lib.splitString "*" name);
+      # The name before the first `/` is empty, which macOS takes for no regular expression.
+      is = name: part: name == part || lib.hasInfix "*" name && builtins.match (text name) part != null;
     in
-    lib.length names <= lib.length parts
-    && lib.all lib.id (
-      lib.zipListsWith (name: part: builtins.match (text name) part != null) names parts
-    );
+    lib.length names <= lib.length parts && lib.all lib.id (lib.zipListsWith is names parts);
 
   folder =
     types.addCheck (types.strMatching "(~[a-z0-9_-]*)?(/[^/*]+)+|!(~[a-z0-9_-]*)?(/[^/]+)+") (
