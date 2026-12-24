@@ -19,7 +19,7 @@ use proptest::prelude::*;
 use serde::Serialize;
 
 use crate::journal::World;
-use crate::run::{LOOK, follow};
+use crate::run::{Following, LOOK, SILENT, follow};
 use crate::{Change, Controller, Found, Permit, Things, Whose};
 
 /// A thing of the account: a number, which is reserved before it has a value.
@@ -559,4 +559,31 @@ fn what_cannot_be_made_again_goes_only_with_a_declaration_that_names_it() {
     }
     toy.run(4);
     assert_eq!(left(&toy), Vec::<String>::new());
+}
+
+#[test]
+fn a_look_says_why_a_place_is_not_read_and_only_then_that_the_database_is_silent() {
+    use Answer::{Away, Done};
+    let one: Numbers = [("one".to_owned(), 1)].into();
+    // How the database answers, and then the place.
+    for (answers, expected) in [
+        ([Done, Away], "here: away"),
+        ([Away, Away], "here: away"),
+        ([Away, Done], SILENT),
+    ] {
+        let toy = Toy {
+            wanted: [(2, [("here".to_owned(), one.clone())].into())].into(),
+            answers: RefCell::new(answers.into_iter().rev().collect()),
+            ..Toy::default()
+        };
+        let declared = toy.declared(2);
+        let mut following = Following::new(&toy, &toy, LAPTOP);
+        let things = following.look(&declared).now_or_never();
+        let things = things.expect("a look ends");
+        let own = things.iter().find(|thing| thing.key.thing.is_none());
+        let Some(Stage::Failing(_, why)) = own.map(|own| &own.stage) else {
+            panic!("{things:?}");
+        };
+        assert_eq!(why, expected);
+    }
 }

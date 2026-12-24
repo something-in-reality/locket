@@ -138,8 +138,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         let read = self.journal.sync(false).await;
         let read = read.is_ok() && !self.journal.is_away();
         let mut things = Vec::new();
-        let mut unknown = (!read).then(|| SILENT.to_owned());
-        let mut refused = None;
+        let (mut unknown, mut refused) = (None, None);
         let pass = Pass::of::<M>(declared);
         match self.controller.wanted(declared).await {
             Err(Error::Retry(why)) => drop(unknown.get_or_insert(why)),
@@ -156,6 +155,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 }
             }
         }
+        // What a place says goes before that the database says nothing.
+        let unknown = unknown.or_else(|| (!read).then(|| SILENT.to_owned()));
         let own = match (refused, unknown) {
             (Some(why), _) => Some(self.own(pass.serial, |change| Stage::Refused(change, why))),
             (None, Some(why)) => Some(self.own(pass.serial, |change| Stage::Failing(change, why))),
