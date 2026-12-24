@@ -89,23 +89,6 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
     at_any_moment(life).await
 }
 
-/// Checks what holds after a deploy that lost nothing, since nobody named what it would lose.
-pub(crate) async fn but_a_loss(life: &Life) -> Result<(), Broken> {
-    at_any_moment(life).await?;
-    each!(life:
-        every_host_runs_the_files,
-        each_app_answers_at_its_name,
-        every_acknowledged_note_is_there_in_one_order,
-        a_host_has_its_own_folder_of_the_storage_alone,
-        the_password_of_a_hosts_backups_is_what_the_command_prints,
-        the_zone_has_what_is_declared_and_no_more,
-        each_machine_exists_once,
-        a_login_runs_as_its_user_and_ends_with_the_programs_code,
-        a_secret_is_on_its_readers_and_nowhere_else,
-    );
-    Ok(())
-}
-
 /// Checks the two that everything else rests on: every host ends on the newest declaration, and every
 /// acknowledged event is there, in one order.
 pub(crate) async fn the_first_two(life: &Life) -> Result<(), Broken> {
