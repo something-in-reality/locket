@@ -184,7 +184,7 @@ pub(crate) async fn relay(
 
 /// Publishes the status of `inner`, and the envelope of the declaration that it runs where its host
 /// is the database's: at each change, and every [`STATUS`], as the database may since be restored
-/// from before them.
+/// from before them. A change while a status waits for the database takes that one's place.
 pub(crate) async fn publish(inner: Weak<Inner>, database: Database) {
     let statuses = Topic::<Status, _>::from(database.clone());
     let declared = Topic::<Envelope, _>::from(database);
@@ -210,7 +210,15 @@ pub(crate) async fn publish(inner: Weak<Inner>, database: Database) {
             return;
         };
         if published.as_ref() != Some(&status) || due <= Instant::now() {
-            let wait = match publish(&status, envelope).await {
+            let made = tokio::select! {
+                biased;
+                Some(()) = changes.next() => {
+                    published = None;
+                    continue;
+                }
+                made = publish(&status, envelope) => made,
+            };
+            let wait = match made {
                 Ok(_) => {
                     published = Some(status);
                     waits = WAITS.build();
@@ -260,4 +268,92 @@ fn updates<T: Send + Sync + 'static>(watched: watch::Receiver<T>) -> BoxStream<'
         Some(((), watched))
     });
     updates.boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt as _;
+    use futures::future::BoxFuture;
+    use parking_lot::Mutex;
+    use schema::Event as _;
+    use schema::database::{Append, Next, Page, Position};
+    use schema::kernel::State;
+    use schema::test::{CLOUD, LOCKET, root};
+
+    use super::*;
+    use crate::{Native, fixture};
+
+    /// A database that answers while its state is [`State::Running`], and keeps each status.
+    struct Storage {
+        state: watch::Sender<State>,
+        statuses: Arc<Mutex<Vec<Status>>>,
+    }
+
+    impl Native for Storage {
+        fn handle(
+            &self,
+            _: Caller,
+            _: &Interface,
+            function: &str,
+            message: Message,
+        ) -> BoxFuture<'static, Result<Message>> {
+            let answer = || {
+                if *self.state.borrow() != State::Running {
+                    return Err(Error::Retry("the log is closed".to_owned()));
+                }
+                if function == Next::FUNCTION {
+                    return Ok(schema::encode(&Page {
+                        events: Vec::new(),
+                        next: Position::ZERO,
+                        last: true,
+                    }));
+                }
+                let append: Append = schema::decode(&message.value)?;
+                if append.topic == Status::TOPIC.as_str() {
+                    let values = append.puts.iter().filter_map(|put| put.value.as_ref());
+                    let statuses = values.map(|value| schema::decode(value));
+                    let mut kept = self.statuses.lock();
+                    kept.extend(statuses.collect::<std::result::Result<Vec<_>, _>>()?);
+                }
+                Ok(schema::encode(&Position::ZERO.next()))
+            };
+            futures::future::ready(answer().map(Message::from)).boxed()
+        }
+
+        fn state(&self) -> watch::Receiver<State> {
+            self.state.subscribe()
+        }
+
+        fn close(&self) -> BoxFuture<'static, ()> {
+            futures::future::ready(()).boxed()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_status_that_waits_for_the_database_is_replaced_by_the_newer_one() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let state = watch::Sender::new(State::Restarting("another process has the log".to_owned()));
+        let statuses = Arc::default();
+        let storage = Storage {
+            state: state.clone(),
+            statuses: Arc::clone(&statuses),
+        };
+        let network = net::Network::new(0);
+        let builder = fixture::host(&network, directory.path(), CLOUD);
+        let kernel = builder.native(native::DATABASE, |_| storage).start().await;
+        let kernel = kernel.expect("the kernel starts");
+        let declaration = Declaration::default();
+        kernel
+            .declare(Envelope::seal(&declaration, &root(0).child(&LOCKET)))
+            .expect("the declaration applies");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(statuses.lock().len(), 0);
+
+        state.send_replace(State::Running);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let statuses = statuses.lock();
+        let said = |status: &Status| status.components[&native::DATABASE].state.clone();
+        let said: Vec<_> = statuses.iter().map(said).collect();
+        assert_eq!(said, [State::Running]);
+    }
 }
