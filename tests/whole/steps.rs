@@ -407,8 +407,8 @@ impl Step {
                 }
             }
             Step::Providers(work) => world.providers(!work),
-            Step::Replay(host) => world.replay(host),
-            Step::Forge(host) => world.forge(host),
+            Step::Replay(host) => world.replay(host).await,
+            Step::Forge(host) => world.forge(host).await,
         }
         Ok(())
     }

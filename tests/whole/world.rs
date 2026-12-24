@@ -23,12 +23,12 @@ use object_store::memory::InMemory;
 use object_store::path::Path as Location;
 use object_store::{ObjectMeta, ObjectStore as _, ObjectStoreExt as _};
 use schema::certificate::Certificate;
-use schema::database::{Hash, Pages, Start};
-use schema::declaration::{Component, Declaration, Envelope, Signed};
-use schema::kernel::{State, Status};
+use schema::database::{Hash, Next, Page, Pages, Read, Start};
+use schema::declaration::{Declaration, Envelope, Signed};
+use schema::kernel::{Declare, State, Status};
 use schema::nix::StorePath;
 use schema::resource::{Resource, Stage};
-use schema::{Event, Name};
+use schema::{Event, Name, TopicName};
 use seal::{Recipients, Sealed, recipient};
 use serde_json::{Value, json};
 use simulation::acme::{Directory, First};
@@ -39,7 +39,8 @@ use tokio::time::Instant;
 use tokio_rustls::rustls;
 
 use crate::command::{Command, Ran};
-use crate::files::{App, CLOUD, Files, HOSTS, Host, LAPTOP, Port, SPARE, VM, ZONE};
+use crate::files::{App, CLOUD, Files, HOSTS, Host, LAPTOP, Port, SPARE, USER, VM, ZONE};
+use crate::life::LONG;
 use crate::mistakes::Mistake;
 use crate::nix::{self, Evaluated};
 use crate::notes::Shown;
@@ -639,20 +640,24 @@ impl World {
 
     /// Returns what `tell` says of each event of `E`'s topic, with its time since the world began.
     async fn read<E: Event>(&self, tell: impl Fn(E) -> String) -> Vec<(Duration, String)> {
-        let host = name(CLOUD);
-        let kernel = self.hosts.kernel(&host).expect("the database is on");
-        let declaration = kernel
-            .declaration()
-            .expect("the database's host has a declaration");
-        let has = |component: &Component| component.topics.contains_key(&E::TOPIC);
-        let mut components = declaration.runs(&host);
-        let reader = components.find(|(_, component)| has(component));
-        let (reader, _) = reader.expect("a component has each topic of locket's own");
-        let database = kernel.database(reader);
-        let mut pages = Pages::new(database, E::TOPIC, None, Start::All);
-        // The database blocks its thread, which over iroh only a task that may move to another can.
-        let held = tokio::spawn(async move { pages.held().await });
-        let held = held.await.expect("a task").expect("the database answers");
+        let has_user = |host: &&str| {
+            let host = name(host);
+            let declaration = self
+                .hosts
+                .kernel(&host)
+                .and_then(|kernel| kernel.declaration());
+            let users = declaration.and_then(|it| Some(it.hosts.get(&host)?.users.clone()));
+            users.is_some_and(|users| users.iter().any(|user| user.as_str() == USER))
+        };
+        let from = [CLOUD, LAPTOP, VM].into_iter().find(has_user);
+        let user = User {
+            command: self.command.clone(),
+            host: from.expect("a host that is on has the user"),
+        };
+        let mut pages = Pages::new(user, E::TOPIC, None, Start::All);
+        let held = tokio::time::timeout(LONG, pages.held()).await;
+        let held = held.expect("the database is on");
+        let held = held.expect("the database answers");
         let told = held.into_iter().filter_map(|record| {
             let since = Duration::from_millis(record.time).saturating_sub(EPOCH);
             Some((since, tell(schema::decode(&record.value?).ok()?)))
@@ -898,7 +903,7 @@ impl World {
     }
 
     /// Declares again what the laptop runs, as a release does whose declarations no other reads.
-    pub(crate) fn deploy_unreadable(&self) {
+    pub(crate) async fn deploy_unreadable(&self) {
         let kernel = self.hosts.kernel(&name(LAPTOP)).expect("the laptop is on");
         let mut same = (*kernel.declaration().expect("a declaration")).clone();
         same.serial += 1;
@@ -910,7 +915,7 @@ impl World {
         };
         let key = schema::test::root(self.seed).child(&name(nix::NAME));
         let envelope = envelope.sign(None, &key);
-        let taken = kernel.declare(Signed { envelope, body });
+        let taken = self.hand(LAPTOP, Signed { envelope, body }).await;
         taken.expect("the host takes it");
     }
 
@@ -1057,16 +1062,17 @@ impl World {
     }
 
     /// Hands `host` the oldest declaration again, as signed as it was.
-    pub(crate) fn replay(&self, host: &str) {
+    pub(crate) async fn replay(&self, host: &str) {
         let oldest = self.declarations.borrow().values().next().cloned();
         if let Some(oldest) = oldest {
-            self.hand(host, &oldest, self.seed);
+            let key = schema::test::root(self.seed).child(&name(nix::NAME));
+            drop(self.hand(host, Envelope::seal(&oldest, &key)).await);
         }
     }
 
     /// Hands `host` a declaration newer than any, which gives a-stranger an account on each host, and
     /// which the key of another locket of the same name has signed.
-    pub(crate) fn forge(&self, host: &str) {
+    pub(crate) async fn forge(&self, host: &str) {
         let newest = self.declarations.borrow().values().last().cloned();
         if let Some(mut forged) = newest {
             forged.serial += 1;
@@ -1074,22 +1080,53 @@ impl World {
                 host.users
                     .insert("a-stranger".parse().expect("a user's name"));
             }
-            self.hand(host, &forged, !self.seed);
+            let key = schema::test::root(!self.seed).child(&name(nix::NAME));
+            drop(self.hand(host, Envelope::seal(&forged, &key)).await);
         }
     }
 
-    /// Hands `host` `declaration`, signed with the key that `seed` derives.
-    fn hand(&self, host: &str, declaration: &Declaration, seed: u64) {
-        let key = schema::test::root(seed).child(&name(nix::NAME));
-        if let Some(kernel) = self.hosts.kernel(&name(host)) {
-            drop(kernel.declare(Envelope::seal(declaration, &key)));
-        }
+    /// Hands `host` `signed`, as the owner there.
+    async fn hand(&self, host: &str, signed: Signed) -> schema::Result<()> {
+        let declarations = vec![signed];
+        let request = Declare { declarations };
+        let answered = self.command.ask(USER, host, None, &request);
+        answered.await.map(drop)
     }
 
     /// Returns the key by which the network knows `host`.
     fn id(&self, host: &str) -> EndpointId {
         let locket = schema::test::root(self.seed).child(&name(nix::NAME));
         EndpointId::from(locket.child(&name(host)).id())
+    }
+}
+
+/// The database as the owner's programs on `host` read it.
+#[derive(Clone)]
+struct User {
+    command: Command,
+    host: &'static str,
+}
+
+impl Read for User {
+    async fn next(
+        &self,
+        topic: &TopicName,
+        key: Option<&str>,
+        start: Start,
+    ) -> schema::Result<Page> {
+        let request = Next {
+            topic: topic.to_string(),
+            key: key.map(str::to_owned),
+            start,
+        };
+        loop {
+            match self.command.ask(USER, self.host, None, &request).await {
+                Err(error) if error.is_transient() => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                answered => return answered,
+            }
+        }
     }
 }
 

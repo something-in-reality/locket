@@ -70,7 +70,7 @@ mod tests {
         let kernel = crate::fixture::host(&network, directory.path(), VM).start();
         let kernel = kernel.await.expect("the kernel starts");
         let locket = root(0).child(&LOCKET);
-        let declared = kernel.declare(Envelope::seal(&declaration, &locket));
+        let declared = (kernel.inner).declare(vec![Envelope::seal(&declaration, &locket)]);
         declared.expect("the declaration applies");
         let sent = async |id: EndpointId, user: &str| {
             let request = Request {

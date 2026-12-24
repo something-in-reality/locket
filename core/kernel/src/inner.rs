@@ -776,8 +776,8 @@ mod tests {
         let mut declaration = Declaration::default();
         let calls = declaration.components.get_mut(&native::KERNEL);
         calls.expect("the kernel is declared").world.imports = vec![EXPORT];
-        kernel
-            .declare(Envelope::seal(&declaration, &root(0).child(&LOCKET)))
+        (kernel.inner)
+            .declare(vec![Envelope::seal(&declaration, &root(0).child(&LOCKET))])
             .expect("the declaration applies");
         becomes(&kernel, State::Running).await;
 

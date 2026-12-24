@@ -182,7 +182,7 @@ fn another_release_of_locket_is_deployed_by_itself() {
 #[test]
 fn a_release_that_cannot_read_the_declaration_takes_the_lockets_key() {
     before(async |life| {
-        life.world.deploy_unreadable();
+        life.world.deploy_unreadable().await;
         life.pass(Duration::from_secs(60)).await;
         life.world.edit(next).await;
         let refused = life.world.command.deploy(VM).await;

@@ -9,9 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use identity::{Credential, Host};
-use schema::Request;
-use schema::declaration::{Declaration, Signed};
-use schema::{Interface, Name, Result, UserName};
+use schema::declaration::Declaration;
+use schema::{Interface, Name, UserName};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
@@ -43,16 +42,15 @@ mod web;
 mod wire;
 
 pub use component::{Component, DIRECTORY, WASM};
-pub use database::{Database, WAITS};
+pub use database::WAITS;
 pub use native::{Handle, Native};
 pub use net::{Body, Message, body_of, items_of};
 pub use state::State;
-pub use web::{HttpRequest, HttpResponse};
 
 use clock::{Clock, SystemWall};
+use database::Database;
 use inner::{Identity, Inner};
 use state::Network;
-use wire::Sender;
 
 /// An error that prevents a kernel from starting, or a component from loading.
 #[derive(Debug, thiserror::Error)]
@@ -103,13 +101,6 @@ impl Kernel {
         Builder::new(Identity(credential), endpoint, directories)
     }
 
-    /// Hands the kernel `signed`, which it stores and runs if it is newer than the one it stores,
-    /// and the locket's key signed it, or a host that has the user who deployed it in the one it
-    /// runs.
-    pub fn declare(&self, signed: Signed) -> Result<()> {
-        self.inner.declare(vec![signed]).map(drop)
-    }
-
     /// Has the kernel run the components of the host's system as it is now: a new version of one starts
     /// beside the old, and takes over once it runs.
     pub fn reload(&self) -> io::Result<()> {
@@ -119,41 +110,6 @@ impl Kernel {
     /// Returns the declaration the kernel applies, or `None` before it has one.
     pub fn declaration(&self) -> Option<Arc<Declaration>> {
         self.inner.declaration()
-    }
-
-    /// Returns the native component `name`, if one of type `N` is registered under it
-    /// ([`Builder::native`]).
-    pub fn native<N: Native>(&self, name: &Name) -> Option<&N> {
-        let native: &dyn std::any::Any = &**self.inner.natives.get(name)?;
-        native.downcast_ref()
-    }
-
-    /// Returns the database as the component `component` of this kernel reaches it.
-    pub fn database(&self, component: &Name) -> Database {
-        Database::new(&self.inner, component)
-    }
-
-    /// Returns the time of the kernel's wall clock, which each native component reads
-    /// ([`Handle::now`]).
-    pub fn now(&self) -> std::time::SystemTime {
-        std::time::UNIX_EPOCH + HostWallClock::now(&self.inner.clock)
-    }
-
-    /// Sends `request` as the component `sender` of this kernel to `target`, on this kernel if
-    /// `host` is `None`, otherwise on the kernel of `host`.
-    pub async fn request<R: Request>(
-        &self,
-        sender: &Name,
-        host: Option<&Name>,
-        target: &Name,
-        request: impl Into<Message<R>>,
-    ) -> Result<Message<R::Response>> {
-        let sender = Sender::Component(sender.clone());
-        let head = (self.inner).head(sender, target.clone(), R::INTERFACE, R::FUNCTION);
-        let request = request.into().map(|value| schema::encode(&value));
-        let host = host.unwrap_or(self.inner.identity.host());
-        let response = self.inner.send(head, host, request).await?;
-        Ok(response.try_map(|value| schema::decode(&value))?)
     }
 
     /// Answers the call `incoming` that a program makes as `user`: the caller of this function
@@ -281,7 +237,7 @@ impl Builder {
 
     /// Starts the kernel, which runs the components of the host's system once it has a declaration that
     /// lists the host.
-    pub async fn start(self) -> std::result::Result<Kernel, Error> {
+    pub async fn start(self) -> Result<Kernel, Error> {
         engine::create().map_err(Error::Engine)?;
         let inner = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);

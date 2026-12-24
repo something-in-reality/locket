@@ -21,7 +21,7 @@ use net::local::{Duplex, Incoming};
 use schema::key::Open;
 use schema::programs::Input;
 use schema::wire::Call;
-use schema::{Name, Request as _, UserName};
+use schema::{Name, Request, UserName};
 use simulation::Hosts;
 use tokio::io::AsyncWrite;
 use zeroize::Zeroizing;
@@ -188,17 +188,29 @@ impl Command {
         let request = Open {
             sealed: self.file(path),
         };
+        self.ask(user, from, Some(to), &request).await
+    }
+
+    /// Makes `request` as a program that `user` runs on `from`: of the kernel of `to`, or of the host that
+    /// the declaration gives.
+    pub(crate) async fn ask<R: Request>(
+        &self,
+        user: &str,
+        from: &str,
+        to: Option<&str>,
+        request: &R,
+    ) -> schema::Result<R::Response> {
         let machine = self.machine(user, from, Terminal::default());
-        let connection = machine.kernels.local().await.expect("the host is on");
-        let to = to.parse().expect("a host's name");
+        let connection = machine.kernels.local().await;
+        let connection = connection.map_err(|error| schema::Error::Retry(error.to_string()))?;
         let answer = net::local::call(
             connection,
             Message::from(Call {
                 component: None,
-                host: Some(to),
-                interface: Open::INTERFACE,
-                function: Open::FUNCTION.to_owned(),
-                values: schema::encode(&request),
+                host: to.map(|host| host.parse().expect("a host's name")),
+                interface: R::INTERFACE,
+                function: R::FUNCTION.to_owned(),
+                values: schema::encode(request),
             }),
         );
         Ok(schema::decode(&answer.await?.value)?)

@@ -23,7 +23,7 @@ pub const WAITS: ExponentialBuilder = ExponentialBuilder::new()
 
 /// The database as a component of a kernel reaches it: the component writes what is appended.
 #[derive(Clone)]
-pub struct Database {
+pub(crate) struct Database {
     kernel: Weak<Inner>,
     component: Name,
 }

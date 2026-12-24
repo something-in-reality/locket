@@ -24,10 +24,10 @@ use crate::refused::Refused;
 use crate::state::State;
 
 /// A `wasi:http` request as the kernel forwards it.
-pub type HttpRequest = http::Request<WasiBody>;
+pub(crate) type HttpRequest = http::Request<WasiBody>;
 
 /// A `wasi:http` response as the kernel returns it.
-pub type HttpResponse = http::Response<WasiBody>;
+pub(crate) type HttpResponse = http::Response<WasiBody>;
 
 mod exported {
     wasmtime::component::bindgen!({

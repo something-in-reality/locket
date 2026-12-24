@@ -1,7 +1,6 @@
 //! Native components: code of the program that runs the kernel, which the declaration places on hosts like any
 //! other component.
 
-use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -22,7 +21,7 @@ use crate::signer::Tokens;
 
 /// A native component: code that the kernel runs in its own process, which handles the requests
 /// sent to it.
-pub trait Native: Any + Send + Sync {
+pub trait Native: Send + Sync + 'static {
     /// Returns why `from`, whom the declaration lets call `interface`, may not do so on this host, if
     /// it may not. It is asked as a call arrives, and at each new declaration while the call is open,
     /// which ends the call once `from` may not.

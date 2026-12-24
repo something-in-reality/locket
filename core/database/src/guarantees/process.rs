@@ -3,24 +3,33 @@
 
 use std::assert_matches;
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, SystemTime};
 
 use identity::{Credential, EndpointId, Names};
-use kernel::{Directories, Kernel, Native as _};
+use kernel::{Directories, Kernel, Message};
+use net::local::Incoming;
 use schema::database::Append;
-use schema::declaration::{Declaration, Envelope, Storage};
-use schema::kernel::State;
+use schema::declaration::{Declaration, Envelope, Signed, Storage};
+use schema::kernel::{Declare, State};
 use schema::test::{LOCKET, root};
-use schema::{Name, Retention, Transient as _, native};
+use schema::wire::Call;
+use schema::{Name, Request as _, Retention, Transient as _, UserName, native};
 use tokio::time::{Instant, sleep, timeout};
 
 use super::*;
-use crate::Database;
+use crate::{Database, Shared};
+
+/// Returns the user of the database's host.
+fn owner() -> UserName {
+    "user".parse().expect("a user's name")
+}
 
 /// A kernel with the database, which reaches the storage of a [`Place`].
 struct Process {
     kernel: Kernel,
+    shared: Arc<Shared>,
     /// The directories of its host.
     _directory: TempDir,
 }
@@ -36,9 +45,16 @@ fn declaration(place: &Place, serial: u64, host: Name) -> Declaration {
         },
         ..Declaration::default()
     };
+    let users = &mut declaration.hosts.get_mut(&host).expect("a host").users;
+    users.insert(owner());
     let database = declaration.components.get_mut(&native::DATABASE);
     database.expect("a component").hosts = vec![host];
     declaration
+}
+
+/// Returns `declaration`, signed with the locket's key.
+fn sealed(declaration: &Declaration) -> Signed {
+    Envelope::seal(declaration, &root(0).child(&LOCKET))
 }
 
 impl Process {
@@ -69,31 +85,54 @@ impl Process {
             let storage = storages.find(|storage| storage.to_string() == address);
             Ok(storage.expect("a storage of the test").clone())
         };
-        let new = move |kernel| Database::reaching(kernel, reach);
+        let made = Arc::new(OnceLock::new());
+        let new = {
+            let made = Arc::clone(&made);
+            move |kernel| {
+                let database = Database::reaching(kernel, reach);
+                drop(made.set(Arc::clone(&database.shared)));
+                database
+            }
+        };
+        let stored = directories.state.join("kernel");
+        fs::create_dir_all(&stored).expect("a directory");
+        fs::write(
+            stored.join("declarations"),
+            schema::encode(&vec![sealed(declaration)]),
+        )
+        .expect("the first declaration is written");
         let kernel = Kernel::host(credential, endpoint, directories).native(native::DATABASE, new);
         let kernel = kernel.start().await.expect("the kernel starts");
-        let process = Process {
+        Process {
             kernel,
+            shared: Arc::clone(made.get().expect("the kernel makes the database")),
             _directory: directory,
+        }
+    }
+
+    /// Hands the kernel `declaration`, as a user of its host.
+    async fn declare(&self, declaration: &Declaration) {
+        let (program, incoming) = Incoming::in_memory();
+        let request = Declare {
+            declarations: vec![sealed(declaration)],
         };
-        process.declare(declaration);
-        process
-    }
-
-    fn declare(&self, declaration: &Declaration) {
-        let declared = Envelope::seal(declaration, &root(0).child(&LOCKET));
-        self.kernel
-            .declare(declared)
-            .expect("the declaration applies");
-    }
-
-    fn database(&self) -> &Database {
-        let database = self.kernel.native::<Database>(&native::DATABASE);
-        database.expect("registered")
+        let call = Call {
+            component: None,
+            host: None,
+            interface: Declare::INTERFACE,
+            function: Declare::FUNCTION.to_owned(),
+            values: schema::encode(&request),
+        };
+        let (answered, handed) = tokio::join!(
+            self.kernel.answer(owner(), incoming),
+            net::local::call(program, Message::from(call)),
+        );
+        answered.expect("the call is made");
+        handed.expect("the declaration applies");
     }
 
     async fn reaches(&self, reached: impl Fn(&State) -> bool) -> State {
-        let mut state = self.database().state();
+        let mut state = self.shared.state.subscribe();
         let reached = state.wait_for(|state| reached(state));
         let reached = timeout(Duration::from_secs(3600), reached).await;
         let state = reached.expect("within an hour").expect("the kernel runs");
@@ -112,7 +151,7 @@ impl Process {
 
     /// Makes the append `id` of `puts` to [`NOTES`].
     async fn append_as(&self, id: database::Id, puts: Vec<Put>) -> Result<Position, Error> {
-        let shared = Arc::clone(&self.database().shared);
+        let shared = Arc::clone(&self.shared);
         let append = Append {
             id,
             topic: NOTES.to_string(),
@@ -124,7 +163,7 @@ impl Process {
 
     /// Returns each value of [`NOTES`].
     async fn values(&self) -> Vec<Vec<u8>> {
-        values(&self.database().shared.open().expect("open").store).await
+        values(&self.shared.open().expect("open").store).await
     }
 }
 
@@ -258,7 +297,7 @@ async fn another_storage_has_a_log_of_its_own_and_the_one_before_keeps_its() {
     // It is left also where it does not answer.
     one.faults.down.store(true, SeqCst);
     for (serial, place, before) in [(2, other, vec![]), (3, one, vec![vec![0]])] {
-        process.declare(&declaration(place, serial, CLOUD));
+        process.declare(&declaration(place, serial, CLOUD)).await;
         process.reaches(|state| *state != State::Running).await;
         one.faults.down.store(false, SeqCst);
         process.runs().await;
@@ -284,7 +323,7 @@ async fn an_idle_database_asks_little_of_its_storage_and_a_read_that_waits_nothi
     // The next one reads the events from the storage's tables.
     let process = Process::start(&place, CLOUD, &declared).await;
     process.runs().await;
-    let shared = &process.database().shared;
+    let shared = &process.shared;
     let reads = ["a", "b", "c"].map(|key| async move {
         let mut after = Start::All;
         loop {

@@ -16,14 +16,14 @@ use schema::{Caller, Error, Hostname, Interface, Name, Request, Result, native};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::database::WAITS;
+use crate::Message;
+use crate::database::{Database, WAITS};
 use crate::inner::Inner;
 use crate::instance::LONGEST;
 use crate::refused::Refused;
 use crate::signer;
 use crate::stored::Stored;
 use crate::wire::{Head, Sender};
-use crate::{Database, Message};
 
 /// The interval at which a host's kernel publishes its status while nothing changes. Each is a write to
 /// the locket's storage, and a deploy gives up on a host that says nothing for twice as long.
@@ -336,8 +336,8 @@ mod tests {
         let kernel = builder.native(native::DATABASE, |_| storage).start().await;
         let kernel = kernel.expect("the kernel starts");
         let declaration = Declaration::default();
-        kernel
-            .declare(Envelope::seal(&declaration, &root(0).child(&LOCKET)))
+        (kernel.inner)
+            .declare(vec![Envelope::seal(&declaration, &root(0).child(&LOCKET))])
             .expect("the declaration applies");
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(statuses.lock().len(), 0);
