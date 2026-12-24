@@ -87,7 +87,8 @@ in
   systemd.suppressedSystemUnits = [ "systemd-machine-id-commit.service" ];
 
   # What a tmpfs root needs of itself, none of it for the backup: users' and groups' ids, systemd's state, the
-  # journal, and what a program writes to /tmp, as nix writes each NAR it exports, which is not held in memory.
+  # journal, the leases of the machine's addresses, and what a program writes to /tmp, as nix writes each NAR it
+  # exports, which is not held in memory.
   locket.state = [
     "!/tmp"
     "!/var/lib/nixos"
@@ -96,6 +97,7 @@ in
     "!~/.cache"
   ]
   ++ lib.optional config.services.locket.enable "!/var/cache/${config.systemd.services.locket.serviceConfig.CacheDirectory}"
+  ++ lib.optional (config.systemd.services ? dhcpcd) "!/var/lib/dhcpcd"
   ++ lib.optional (config ? hjem) "!/var/lib/hjem";
 
   environment.persistence.${persist} =

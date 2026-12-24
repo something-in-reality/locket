@@ -471,6 +471,10 @@ in
               && lib.mutuallyExclusive got.excluded [
                 "/home/user/.mozilla"
                 "/var/lib/mail"
+              ]
+              && lib.all (lib.elem "/var/lib/dhcpcd") [
+                got.mounted
+                got.excluded
               ];
             inherit got;
           };
