@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use futures::future::{self, BoxFuture};
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, Stream, StreamExt as _, TryFutureExt as _, TryStreamExt as _};
-use kernel::{Body, Handle, Message, Native, body_of, items_of};
+use kernel::{Body, Called, Handle, Message, Native, body_of, items_of};
 use schema::kernel::{Exit, State};
 use schema::programs::{Command, Input, LOGIN, Login, Output, Run};
-use schema::{Caller, Error, Interface, Name, Request, Transient, declaration};
+use schema::{Caller, Error, Interface, Name, Request as _, Transient, declaration};
 use tokio::sync::watch;
 
 mod proc;
@@ -60,11 +60,6 @@ enum Refused {
     Component(Caller),
     #[error("`{0}` is not a component of this host")]
     Elsewhere(Caller),
-    #[error("`unsafe` does not handle `{function}` of `{interface}`")]
-    Unknown {
-        interface: Interface,
-        function: String,
-    },
     #[error("failed to start `{program}`")]
     Unstarted {
         program: String,
@@ -102,24 +97,15 @@ impl Unsafe {
         }
     }
 
-    fn answer(
-        &self,
-        caller: &Caller,
-        interface: &Interface,
-        function: &str,
-        message: Message,
-    ) -> schema::Result<Message> {
-        let Message { value, body } = message;
-        let body = if calls::<Run>(interface, function) {
-            let Run { command } = schema::decode(&value)?;
-            whole(self.start(command)?.run(body, future::ready(())))
-        } else if calls::<Login>(interface, function) {
-            self.login(caller, schema::decode(&value)?, items_of(body).boxed())?
+    fn answer(&self, called: Called) -> schema::Result<Message> {
+        let body = if let Some(Run { command }) = called.read()? {
+            let input = called.message.body;
+            whole(self.start(command)?.run(input, future::ready(())))
+        } else if let Some(login) = called.read()? {
+            let input = items_of(called.message.body).boxed();
+            self.login(&called.caller, login, input)?
         } else {
-            return Err(Error::from(Refused::Unknown {
-                interface: interface.clone(),
-                function: function.to_owned(),
-            }));
+            return Err(called.unhandled());
         };
         Ok(Message {
             value: schema::encode(&()),
@@ -200,14 +186,8 @@ impl Native for Unsafe {
         Ok(())
     }
 
-    fn handle(
-        &self,
-        from: Caller,
-        interface: &Interface,
-        function: &str,
-        message: Message,
-    ) -> BoxFuture<'static, schema::Result<Message>> {
-        future::ready(self.answer(&from, interface, function, message)).boxed()
+    fn handle(&self, called: Called) -> BoxFuture<'static, schema::Result<Message>> {
+        future::ready(self.answer(called)).boxed()
     }
 
     fn state(&self) -> watch::Receiver<State> {
@@ -226,10 +206,6 @@ fn local(host: &Name, caller: &Caller) -> Result<(), Refused> {
         Some(placement) if placement.host == *host => Ok(()),
         _ => Err(Refused::Elsewhere(caller.clone())),
     }
-}
-
-fn calls<R: Request>(interface: &Interface, function: &str) -> bool {
-    R::INTERFACE.serves(interface) && function == R::FUNCTION
 }
 
 /// Runs `command` to its end.

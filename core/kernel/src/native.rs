@@ -10,13 +10,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use futures::future::BoxFuture;
 use identity::{Id, Locket};
 use schema::declaration::Declaration;
-use schema::{Caller, Interface, Name};
+use schema::wire::Head;
+use schema::{Caller, Error, Interface, Name, Request};
 use tokio::sync::watch;
 use wasmtime_wasi::HostWallClock;
 
 use crate::Message;
 use crate::clock::Clock;
 use crate::inner::Identity;
+use crate::refused::Refused;
 use crate::signer::Tokens;
 
 /// A native component: code that the kernel runs in its own process, which handles the requests
@@ -29,20 +31,44 @@ pub trait Native: Send + Sync + 'static {
         Ok(())
     }
 
-    /// Handles `message`, the request `function` of `interface` that `from` sent, who is admitted.
-    fn handle(
-        &self,
-        from: Caller,
-        interface: &Interface,
-        function: &str,
-        message: Message,
-    ) -> BoxFuture<'static, schema::Result<Message>>;
+    /// Answers `called`, whose caller is admitted.
+    fn handle(&self, called: Called) -> BoxFuture<'static, schema::Result<Message>>;
 
     /// Returns a receiver of the component's state, as its host's status reports it.
     fn state(&self) -> watch::Receiver<schema::kernel::State>;
 
     /// Stops the component: nothing it serves is answered again.
     fn close(&self) -> BoxFuture<'static, ()>;
+}
+
+/// A call that a native component answers.
+#[derive(Debug)]
+pub struct Called {
+    pub caller: Caller,
+    /// The request, encoded, and the bytes that follow it.
+    pub message: Message,
+    pub(crate) request: Head,
+}
+
+impl Called {
+    /// Returns the request, if it is an `R`.
+    pub fn read<R: Request>(&self) -> schema::Result<Option<R>> {
+        read(&self.request, &self.message)
+    }
+
+    /// Returns the refusal of a call that the component has no function for.
+    #[must_use]
+    pub fn unhandled(self) -> Error {
+        Refused::unhandled(self.request).into()
+    }
+}
+
+/// Returns what `message` holds, if `request` is an `R`.
+pub(crate) fn read<R: Request>(request: &Head, message: &Message) -> schema::Result<Option<R>> {
+    if !R::INTERFACE.serves(&request.interface) || request.function != R::FUNCTION {
+        return Ok(None);
+    }
+    Ok(Some(schema::decode(&message.value)?))
 }
 
 pub(crate) type Natives = BTreeMap<Name, Arc<dyn Native>>;

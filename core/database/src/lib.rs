@@ -22,13 +22,13 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
-use kernel::{Handle, Message};
+use kernel::{Called, Handle, Message};
 use parking_lot::Mutex;
 use schema::database::{self, Append, File, Next, Page, Position, ReadFile, Start};
 use schema::declaration::{self, Declaration};
 use schema::identity::{Id, Locket};
 use schema::kernel::State;
-use schema::{Caller, Interface, Name, Report, Request, TopicName};
+use schema::{Caller, Name, Report, TopicName};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
@@ -155,16 +155,9 @@ impl Database {
 }
 
 impl kernel::Native for Database {
-    fn handle(
-        &self,
-        from: Caller,
-        interface: &Interface,
-        function: &str,
-        message: Message,
-    ) -> BoxFuture<'static, schema::Result<Message>> {
+    fn handle(&self, called: Called) -> BoxFuture<'static, schema::Result<Message>> {
         let shared = Arc::clone(&self.shared);
-        let (interface, function) = (interface.clone(), function.to_owned());
-        Box::pin(async move { shared.answer(from, interface, function, message).await })
+        Box::pin(async move { shared.answer(called).await })
     }
 
     fn state(&self) -> watch::Receiver<State> {
@@ -182,50 +175,33 @@ fn random() -> u64 {
     getrandom::u64().expect("the system has randomness")
 }
 
-/// Returns whether a call of `function` of `interface` is an `R`.
-fn is<R: Request>(interface: &Interface, function: &str) -> bool {
-    R::INTERFACE.serves(interface) && R::FUNCTION == function
-}
-
 impl Shared {
-    /// Answers `message`, the call by `by` of `function` of `interface`, which the kernel admitted.
-    async fn answer(
-        &self,
-        by: Caller,
-        interface: Interface,
-        function: String,
-        message: Message,
-    ) -> schema::Result<Message> {
-        if is::<Append>(&interface, &function) {
-            let append: Append = schema::decode(&message.value)?;
-            let topic = self.owned(&by, &append.topic)?;
-            let appended = self.append(by, topic, append).await?;
+    /// Answers `called`, which the kernel admitted.
+    async fn answer(&self, called: Called) -> schema::Result<Message> {
+        if let Some(append) = called.read::<Append>()? {
+            let topic = self.owned(&called.caller, &append.topic)?;
+            let appended = self.append(called.caller, topic, append).await?;
             Ok(Message::from(schema::encode(&appended)))
-        } else if is::<database::Store>(&interface, &function) {
-            let stored = self.store(message.body).await?;
+        } else if let Some(database::Store) = called.read()? {
+            let stored = self.store(called.message.body).await?;
             Ok(Message::from(schema::encode(&stored)))
-        } else if is::<Next>(&interface, &function) {
-            let Next { topic, key, start } = schema::decode(&message.value)?;
-            let topic = self.owned(&by, &topic)?;
+        } else if let Some(Next { topic, key, start }) = called.read()? {
+            let topic = self.owned(&called.caller, &topic)?;
             let page = self.next(&topic, key.as_deref(), start).await?;
             Ok(Message::from(schema::encode(&page)))
-        } else if is::<ReadFile>(&interface, &function) {
-            let ReadFile {
-                topic,
-                position,
-                start,
-            } = schema::decode(&message.value)?;
-            let topic = self.owned(&by, &topic)?;
+        } else if let Some(ReadFile {
+            topic,
+            position,
+            start,
+        }) = called.read()?
+        {
+            let topic = self.owned(&called.caller, &topic)?;
             Ok(Message {
                 value: schema::encode(&()),
                 body: self.file(&topic, position, start).await?,
             })
         } else {
-            Err(Error::Unhandled {
-                interface,
-                function,
-            }
-            .into())
+            Err(called.unhandled())
         }
     }
 

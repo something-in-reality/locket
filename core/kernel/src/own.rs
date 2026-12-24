@@ -12,7 +12,7 @@ use schema::database::Topic;
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Ping, Status};
 use schema::key::Open;
-use schema::{Caller, Error, Hostname, Interface, Name, Request, Result, native};
+use schema::{Error, Hostname, Name, Request, Result, native};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -20,6 +20,7 @@ use crate::Message;
 use crate::database::{Database, WAITS};
 use crate::inner::Inner;
 use crate::instance::LONGEST;
+use crate::native::{Called, read};
 use crate::refused::Refused;
 use crate::signer;
 use crate::stored::Stored;
@@ -36,17 +37,8 @@ const CALLS: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(5))
     .without_max_times();
 
-pub(crate) async fn handle(
-    inner: &Inner,
-    caller: &Caller,
-    request: &Head,
-    message: Message,
-) -> Result<Message> {
-    let of = |interface: Interface, function: &str| {
-        interface.serves(&request.interface) && request.function == function
-    };
-    if of(Declared::INTERFACE, Declared::FUNCTION) {
-        let Declared { after } = schema::decode(&message.value)?;
+pub(crate) async fn handle(inner: &Inner, called: Called) -> Result<Message> {
+    if let Some(Declared { after }) = called.read()? {
         let mut stored = inner.watch_stored();
         // A kernel that stores none has the empty digest.
         let another = |stored: &Stored| {
@@ -59,38 +51,30 @@ pub(crate) async fn handle(
         let current = waited.map_err(|_| Refused::Stopped)?.current();
         return Ok(Message::from(schema::encode(&current)));
     }
-    if of(Deploy::INTERFACE, Deploy::FUNCTION) {
-        let Deploy { envelope, body } = schema::decode(&message.value)?;
-        inner.deploy(caller, Signed { envelope, body })?;
+    if let Some(Deploy { envelope, body }) = called.read()? {
+        inner.deploy(&called.caller, Signed { envelope, body })?;
         return Ok(Message::from(schema::encode(&())));
     }
-    if of(Ping::INTERFACE, Ping::FUNCTION) {
+    if let Some(Ping) = called.read()? {
         return Ok(Message::from(schema::encode(&())));
     }
-    if of(Answered::INTERFACE, Answered::FUNCTION) {
+    if let Some(Answered) = called.read()? {
         inner.answered().await?;
         return Ok(Message::from(schema::encode(&())));
     }
-    if of(Open::INTERFACE, Open::FUNCTION) {
-        inner.user(caller)?;
-        let Open { sealed } = schema::decode(&message.value)?;
+    if let Some(Open { sealed }) = called.read()? {
+        inner.user(&called.caller)?;
         let opened = signer::open(&inner.identity, None, sealed).map_err(Refused::Sealed)?;
         return Ok(Message::from(schema::encode(&*opened)));
     }
-    handed(inner, request, &message)
+    declare(inner, called.request, &called.message)
 }
 
-/// Handles a [`Declare`], which a kernel with no declaration takes from anyone.
-pub(crate) fn handed(inner: &Inner, request: &Head, message: &Message) -> Result<Message> {
-    if !Declare::INTERFACE.serves(&request.interface) || request.function != Declare::FUNCTION {
-        return Err(Refused::Unhandled {
-            component: native::KERNEL,
-            interface: request.interface.clone(),
-            function: request.function.clone(),
-        }
-        .into());
-    }
-    let Declare { declarations } = schema::decode(&message.value)?;
+/// Answers a [`Declare`], the one call that a kernel with no declaration takes.
+pub(crate) fn declare(inner: &Inner, request: Head, message: &Message) -> Result<Message> {
+    let Some(Declare { declarations }) = read(&request, message)? else {
+        return Err(Refused::unhandled(request).into());
+    };
     let newer = inner.declare(declarations)?;
     Ok(Message::from(schema::encode(&newer)))
 }
@@ -283,25 +267,21 @@ mod tests {
     }
 
     impl Native for Storage {
-        fn handle(
-            &self,
-            _: Caller,
-            _: &Interface,
-            function: &str,
-            message: Message,
-        ) -> BoxFuture<'static, Result<Message>> {
+        fn handle(&self, called: Called) -> BoxFuture<'static, Result<Message>> {
             let answer = || {
                 if *self.state.borrow() != State::Running {
                     return Err(Error::Retry("the log is closed".to_owned()));
                 }
-                if function == Next::FUNCTION {
+                if called.read::<Next>()?.is_some() {
                     return Ok(schema::encode(&Page {
                         events: Vec::new(),
                         next: Position::ZERO,
                         last: true,
                     }));
                 }
-                let append: Append = schema::decode(&message.value)?;
+                let Some(append) = called.read::<Append>()? else {
+                    return Err(called.unhandled());
+                };
                 if append.topic == Status::TOPIC.as_str() {
                     let values = append.puts.iter().filter_map(|put| put.value.as_ref());
                     let statuses = values.map(|value| schema::decode(value));

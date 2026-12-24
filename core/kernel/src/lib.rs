@@ -43,7 +43,7 @@ mod wire;
 
 pub use component::{Component, DIRECTORY, WASM};
 pub use database::WAITS;
-pub use native::{Handle, Native};
+pub use native::{Called, Handle, Native};
 pub use net::{Body, Message, body_of, items_of};
 pub use state::State;
 

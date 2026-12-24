@@ -3,6 +3,7 @@
 use identity::EndpointId;
 use schema::declaration::{self, Envelope, Signer, Unopened};
 use schema::kernel::State;
+use schema::wire::Head;
 use schema::{Caller, Interface, Name, Transient};
 
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +70,15 @@ pub(crate) enum Refused {
 }
 
 impl Refused {
+    /// Returns the refusal of `request`, which its target has no function for.
+    pub(crate) fn unhandled(request: Head) -> Refused {
+        Refused::Unhandled {
+            component: request.target,
+            interface: request.interface,
+            function: request.function,
+        }
+    }
+
     pub(crate) fn overtaken(newest: &Envelope) -> Refused {
         Refused::Overtaken {
             serial: newest.serial,

@@ -27,7 +27,7 @@ use crate::clock::Clock;
 use crate::component::{Components, installed};
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::kept::Kept;
-use crate::native::{Handle, Native, Natives};
+use crate::native::{Called, Handle, Native, Natives};
 use crate::refused::Refused;
 use crate::routes::{self, Routes, Target};
 use crate::state::Network;
@@ -433,7 +433,7 @@ impl Inner {
         message: Raw,
     ) -> Result<Raw> {
         if self.declaration().is_none() && request.target == native::KERNEL {
-            return crate::own::handed(self, &request, &message);
+            return crate::own::declare(self, request, &message);
         }
         let caller = self.caller(peer, &request.sender)?;
         self.deliver(caller, request, message).await
@@ -531,11 +531,20 @@ impl Inner {
 
     async fn handle(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
         if request.target == native::KERNEL {
-            return crate::own::handle(self, &caller, &request, message).await;
+            let called = Called {
+                caller,
+                message,
+                request,
+            };
+            return crate::own::handle(self, called).await;
         }
         if let Some(native) = self.natives.get(&request.target) {
-            let (interface, function) = (&request.interface, &request.function);
-            return native.handle(caller, interface, function, message).await;
+            let called = Called {
+                caller,
+                message,
+                request,
+            };
+            return native.handle(called).await;
         }
         let jobs = self.jobs(&request.target, &request.interface)?;
         if request.interface == HTTP_HANDLER {

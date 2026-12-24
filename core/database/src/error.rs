@@ -3,7 +3,7 @@
 use std::io;
 
 use schema::database::Position;
-use schema::{Caller, Interface, TopicName, Transient};
+use schema::{Caller, TopicName, Transient};
 use slatedb::{CloseReason, ErrorKind};
 
 use crate::admit::Invalid;
@@ -82,12 +82,6 @@ pub(crate) enum Error {
     /// The storage is a folder, and the host's disk failed.
     #[error("failed to access the storage's folder")]
     Io(#[from] io::Error),
-    /// The request is none that the database answers.
-    #[error("`database` has no function `{function}` of `{interface}`")]
-    Unhandled {
-        interface: Interface,
-        function: String,
-    },
 }
 
 impl From<object_store::Error> for Error {
@@ -129,8 +123,7 @@ impl Transient for Error {
             | Error::Unstored(_)
             | Error::Unconditional
             | Error::Undecodable(_)
-            | Error::Unaddressed(_)
-            | Error::Unhandled { .. } => false,
+            | Error::Unaddressed(_) => false,
         }
     }
 }
