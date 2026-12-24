@@ -16,6 +16,8 @@ schema = { workspace = true, features = ["wasmtime"] }
 # The endpoint a kernel reaches the others on, a request's message and its pipes.
 net.workspace = true
 serde.workspace = true
+# A component's file.
+serde_json.workspace = true
 # The host's P-256 key, which signs its components' tokens.
 p256.workspace = true
 postcard.workspace = true

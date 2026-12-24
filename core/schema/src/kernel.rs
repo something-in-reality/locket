@@ -7,6 +7,7 @@ use std::net::IpAddr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
+use crate::nix::StorePath;
 use crate::{Event, Name, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/kernel/host.rs"));
@@ -56,7 +57,7 @@ pub struct Status {
     pub serial: Option<u64>,
     /// Tells the declaration from another of the same serial.
     pub digest: Option<Vec<u8>>,
-    pub components: BTreeMap<Name, State>,
+    pub components: BTreeMap<Name, Component>,
     /// The addresses of its interfaces, and those at which its relays observe it.
     pub addresses: BTreeSet<IpAddr>,
 }
@@ -70,20 +71,25 @@ impl Event for Status {
     }
 }
 
-/// Whether a component runs as declared.
+/// A component that a host runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
+pub struct Component {
+    /// Its file in the host's system, or `None` for a native one, which is the kernel's own.
+    pub version: Option<StorePath>,
+    pub state: State,
+}
+
+/// Whether a component runs as the host's system has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum State {
     Running,
     Loading,
-    /// Its WebAssembly is not on the host yet.
-    Missing {
-        file: String,
-    },
     /// It trapped or did not load, for this reason, and is tried again after a wait.
     Restarting(String),
-    /// The instance of an earlier declaration serves requests while the current one loads, or is
-    /// tried again for this reason.
+    /// The instance of the version before serves requests while this one loads, or is tried again for
+    /// this reason.
     Replacing(Option<String>),
 }
 
@@ -99,9 +105,12 @@ mod tests {
             Declare e5e0f45b0bfd7785
             Declared 5fccca861d485b3c
             Deploy 88f04ad78890e1d4
-            Status 64b5015e57fac56c
-            State 76d0410c255febbc
+            Status 11cea2ce532b3bc8
+            Component 09dc7073826f47d0
+            State baf483272bbada03
         "#]]
-        .assert_eq(&schemas!(Declare, Declared, Deploy, Status, State));
+        .assert_eq(&schemas!(
+            Declare, Declared, Deploy, Status, Component, State
+        ));
     }
 }

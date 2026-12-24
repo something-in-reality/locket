@@ -252,6 +252,7 @@ let
         path = toplevel.outPath;
         derivation = toplevel.drvPath;
       };
+      components = lib.mapAttrs (_: component: component.file.outPath) config.locket.components;
       boots =
         if config.nixpkgs.hostPlatform.isLinux then import ./boots.nix { inherit config lib; } else null;
       platform = config.nixpkgs.hostPlatform.system;
@@ -271,47 +272,27 @@ let
       };
     };
 
-  # The component `name` as the command reads it: the hosts in whose systems it is, and what they configure of it, with
-  # its package's store path and derivation on the platform of the builder, which builds it, or else on its first
-  # host's.
+  # What every host knows of the component `name`: the hosts in whose systems it is, and what they configure of it.
   component =
     name:
     let
       on = lib.filterAttrs (_: system: system.config.locket.components ? ${name}) systems;
-      configured = lib.mapAttrs (_: system: system.config.locket.components.${name}) on;
       said = lib.unique (
-        lib.mapAttrsToList (_: component: {
-          inherit (component)
-            hostnames
-            memory
-            settings
-            topics
-            zones
-            ;
-          world = component.interfaces;
-        }) configured
+        lib.mapAttrsToList (
+          _: system:
+          let
+            component = system.config.locket.components.${name};
+          in
+          {
+            inherit (component) hostnames topics zones;
+            world = component.interfaces;
+          }
+        ) on
       );
-      builds = host: hosts.${host}.platform == hosts.${locket.builder or ""}.platform or null;
-      built = lib.findFirst builds (lib.head (lib.attrNames on)) (lib.attrNames on);
-      inherit (configured.${built}) package;
     in
     lib.throwIf (lib.length said > 1)
       "`locket.components.${name}` differs from one host to another: `${lib.concatStringsSep "`, `" (lib.attrNames on)}`"
-      (
-        lib.head said
-        // {
-          hosts = lib.attrNames on;
-          package =
-            if package == null then
-              null
-            else
-              {
-                path = package.outPath;
-                derivation = package.drvPath;
-                inherit (hosts.${built}) platform;
-              };
-        }
-      );
+      (lib.head said // { hosts = lib.attrNames on; });
 
   components =
     let

@@ -75,6 +75,9 @@ pub(crate) enum Boot {
 pub(crate) struct Host {
     #[serde(flatten)]
     pub(crate) systems: Systems,
+    /// Whether the system that runs has another version of this component, which takes over once it
+    /// starts.
+    pub(crate) replaced: bool,
     /// Whether the host has rebooted since it began the trial.
     #[serde(skip_serializing_if = "Not::not")]
     pub(crate) rebooted: bool,
@@ -91,6 +94,7 @@ impl Host {
     pub(crate) fn of(system: &StorePath) -> Host {
         Host {
             systems: Systems::of(system),
+            replaced: false,
             rebooted: false,
             reverts: false,
             activation: None,
@@ -102,6 +106,9 @@ impl Host {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Act {
     Reach,
+    /// Waits until the version of this component that the system that runs has takes over, or that system is
+    /// reverted.
+    Await,
     Confirm,
     Stop,
     Reset(Vec<&'static str>),
@@ -137,7 +144,11 @@ pub(crate) fn steps(need: &Need, found: &Host) -> Vec<Act> {
     let (running, booting) = (runs == target, boots == target);
     let stop = || found.reverts.then_some(Act::Stop);
     // The timer is stopped once a host has answered, and a timer that has elapsed does not stop.
+    // A system commits itself: one whose own version of this component does not start is reverted.
     let commit = || {
+        if found.replaced {
+            return vec![Act::Await];
+        }
         let reached = [Act::Reach].into_iter().chain(stop());
         reached.chain([Act::Commit(target.clone())]).collect()
     };
@@ -249,6 +260,10 @@ mod tests {
             reverts: true,
             ..host(runs, boots, tries)
         };
+        let replaced = Host {
+            replaced: true,
+            ..armed("new", "old", Some("new"))
+        };
         let stuck = Host {
             revert: Some("timeout".to_owned()),
             ..host("new", "old", Some("new"))
@@ -273,6 +288,7 @@ mod tests {
                 host("new", "new", Some("new")),
                 vec![Act::Reach, commit.clone()],
             ),
+            (replaced, vec![Act::Await]),
             (stuck, vec![Act::GiveUp(why, Undo::Nothing)]),
             // By a reboot: before it, and after its boot is confirmed.
             (

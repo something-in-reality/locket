@@ -1,6 +1,6 @@
-//! The kernel: the only native program on a host. It runs the components that the newest
-//! declaration places on the host, and delivers each request of a caller to the component that
-//! answers it, here or on another host, if the declaration admits it.
+//! The kernel: the only native program on a host. It runs the components that the host's system
+//! has, and delivers each request of a caller to the component that answers it, here or on another
+//! host, if the newest declaration admits it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,6 +19,7 @@ use wasmtime_wasi::HostWallClock;
 mod bindings;
 mod clock;
 mod codec;
+mod component;
 mod database;
 mod engine;
 #[cfg(test)]
@@ -32,6 +33,7 @@ mod native;
 mod own;
 mod pipe;
 mod refused;
+mod routes;
 mod setting;
 mod signer;
 mod state;
@@ -40,6 +42,7 @@ mod user;
 mod web;
 mod wire;
 
+pub use component::{Component, DIRECTORY, WASM};
 pub use database::{Database, WAITS};
 pub use native::{Handle, Native};
 pub use net::{Body, Message, body_of, items_of};
@@ -51,20 +54,24 @@ use inner::{Identity, Inner};
 use state::Network;
 use wire::Sender;
 
-/// An error that prevents a kernel from starting.
+/// An error that prevents a kernel from starting, or a component from loading.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("failed to create the WebAssembly engine")]
     Engine(#[source] &'static (dyn std::error::Error + Send + Sync)),
     #[error("failed to create the kernel's state directory")]
     State(#[source] io::Error),
+    #[error("failed to read the components of the host's system")]
+    Installed(#[source] io::Error),
+    #[error("the component does not load: {0}")]
+    Component(String),
 }
 
 /// The directories where a kernel stores its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directories {
-    /// What a component that is `root` sees at `/`, and what store paths are relative to: `/` on a
-    /// host.
+    /// What a component that is `root` sees at `/`, below which the kernel finds the components of the
+    /// host's system: `/` on a host.
     pub root: PathBuf,
     /// Each component's `/state`, by component name. The kernel's own files are under `kernel`.
     pub state: PathBuf,
@@ -101,6 +108,12 @@ impl Kernel {
     /// runs.
     pub fn declare(&self, signed: Signed) -> Result<()> {
         self.inner.declare(vec![signed]).map(drop)
+    }
+
+    /// Has the kernel run the components of the host's system as it is now: a new version of one starts
+    /// beside the old, and takes over once it runs.
+    pub fn reload(&self) -> io::Result<()> {
+        self.inner.reload()
     }
 
     /// Returns the declaration the kernel applies, or `None` before it has one.
@@ -165,7 +178,7 @@ pub struct Builder {
     identity: Identity,
     endpoint: net::Endpoint,
     directories: Directories,
-    release: Option<PathBuf>,
+    format: u32,
     clock: Clock,
     seed: [u8; 32],
     network: Option<Box<Network>>,
@@ -179,7 +192,6 @@ impl fmt::Debug for Builder {
         f.debug_struct("Builder")
             .field("endpoint", &self.endpoint)
             .field("directories", &self.directories)
-            .field("release", &self.release)
             .finish_non_exhaustive()
     }
 }
@@ -190,7 +202,7 @@ impl Builder {
             identity,
             endpoint,
             directories,
-            release: None,
+            format: 0,
             clock: Clock::new(SystemWall),
             seed: system_seed(),
             network: None,
@@ -200,12 +212,9 @@ impl Builder {
         }
     }
 
-    /// Reads each component of the release from `directory`, as `<name>/component.wasm`.
-    pub fn release(self, directory: impl Into<PathBuf>) -> Builder {
-        Builder {
-            release: Some(directory.into()),
-            ..self
-        }
+    /// Has the kernel run the declarations of `format`, those that its own release makes.
+    pub fn format(self, format: u32) -> Builder {
+        Builder { format, ..self }
     }
 
     /// Reads the wall time from `wall` instead of the system's wall clock. The monotonic time is
@@ -226,8 +235,8 @@ impl Builder {
         }
     }
 
-    /// Has `network` define functions of `wasi:sockets`, for locket's own components, in place of
-    /// wasmtime-wasi's, which use the host's network. A component that calls a function which
+    /// Has `network` define functions of `wasi:sockets` in place of wasmtime-wasi's, which use the
+    /// host's network. A component that calls a function which
     /// `network` leaves out, of a resource that it defines, does not link.
     pub fn network(
         self,
@@ -270,7 +279,8 @@ impl Builder {
         self
     }
 
-    /// Starts the kernel, and runs what its stored declaration places on the host.
+    /// Starts the kernel, which runs the components of the host's system once it has a declaration that
+    /// lists the host.
     pub async fn start(self) -> std::result::Result<Kernel, Error> {
         engine::create().map_err(Error::Engine)?;
         let inner = Inner::start(self).await?;

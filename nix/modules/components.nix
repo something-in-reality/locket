@@ -1,14 +1,21 @@
 # `locket.components`: what a host runs under its kernel, a component by its name, as `systemd.services` has its
 # services. A flake's module sets it: that of an app (`lib.app`), or `component.nix` beside the world of each of
-# locket's own. What a component may do is what its world imports.
-{ lib, ... }:
+# locket's own. What a component may do is what its world imports. The host's system has each as a file,
+# /etc/locket/components/<name>.json, which the kernel reads as it starts and as it is reloaded.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
+  cfg = config.services.locket;
   inherit (lib) mkOption types;
   inherit (import ../options/types.nix lib) hostname size;
   interfaces = import ../world.nix lib;
 
   component =
-    { config, ... }:
+    { config, name, ... }:
     {
       options = {
         world = mkOption {
@@ -18,9 +25,10 @@ let
         };
 
         package = mkOption {
-          type = types.nullOr types.package;
-          default = null;
-          description = "The package whose `component.wasm` the component is; null for the component of its name in locket's release.";
+          type = types.path;
+          default = "${cfg.package.components}/${name}";
+          defaultText = lib.literalMD "the component of its name in locket's release";
+          description = "The package whose `component.wasm` the component is.";
         };
 
         hostnames = mkOption {
@@ -47,7 +55,25 @@ let
           type = types.attrsOf types.str;
           default = { };
           example."notes.note.v1" = "30 days";
-          description = "The component's own topics in the database, each with how long it keeps an event: `forever`, or a period such as `30 days`. The newest event of each key always stays, and `0s` keeps no other.";
+          description = "The topics that the component reads and writes in the database, each with how long it keeps an event: `forever`, or a period such as `30 days`. The newest event of each key always stays, and `0s` keeps no other. A topic is of one component, but one of locket's own, `locket.…`, of each that has it.";
+        };
+
+        # Its file, which a build of it checks by loading the component.
+        file = mkOption {
+          type = types.package;
+          internal = true;
+          readOnly = true;
+          default = pkgs.writeTextFile {
+            name = "${name}.json";
+            text = builtins.toJSON {
+              inherit (config) memory settings;
+              package = "${config.package}";
+              world = config.interfaces;
+            };
+            checkPhase = ''
+              ${lib.getExe' cfg.package "locketd"} check ${name} "$target"
+            '';
+          };
         };
 
         # What nix reads of the component's world.
@@ -75,5 +101,11 @@ in
     };
     default = { };
     description = "The components that the host runs, by name.";
+  };
+
+  config = lib.mkIf cfg.enable {
+    environment.etc = lib.mapAttrs' (
+      name: component: lib.nameValuePair "locket/components/${name}.json" { source = component.file; }
+    ) config.locket.components;
   };
 }

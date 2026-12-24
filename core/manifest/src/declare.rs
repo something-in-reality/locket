@@ -7,6 +7,7 @@ use schema::declaration::{self, Declaration, NAMESPACE, Secret};
 use schema::dns::{Kind, Record};
 use schema::interface::builder::STORE;
 use schema::interface::filesystem::PREOPENS;
+use schema::interface::http::CLIENT;
 use schema::proxy::{self, PROXY, Table};
 use schema::{Hostname, Name, native, setting};
 
@@ -22,13 +23,18 @@ pub struct Declared {
     pub unread: Vec<SecretFile>,
 }
 
-/// Checks that exactly one component answers each import that is not WASI's, which the kernel answers.
+/// Checks that exactly one component answers each import. WASI's are the kernel's to answer, but for the HTTP
+/// client, whose requests it hands to the component that exports it.
 fn answered(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Error> {
-    let imports = components.iter().flat_map(|(name, component)| {
-        let imports = component.instance.world.imports.iter();
+    let client = &CLIENT;
+    let mut imports = components.iter().flat_map(|(name, component)| {
+        let imports = component.world.imports.iter();
+        let imports = imports.filter_map(|import| match import.namespace() {
+            "wasi" => import.eq_ignore_version(client).then_some(client),
+            _ => Some(import),
+        });
         imports.map(move |import| (name, import))
     });
-    let mut imports = imports.filter(|(_, import)| import.namespace() != "wasi");
     match imports.find(|(_, import)| declaration::answering(components, import).is_none()) {
         Some((component, interface)) => Err(Error::Unanswered {
             component: component.clone(),
@@ -152,14 +158,20 @@ impl Manifest<'_> {
     }
 }
 
+/// Checks that each topic is of one component, or one of locket's own, kept as locket does.
 fn owned(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Error> {
+    let lockets = BTreeMap::from(declaration::retention());
     let mut defined = BTreeSet::new();
     for (name, component) in components {
-        for topic in component.topics.keys() {
+        for (topic, kept) in &component.topics {
             if topic.namespace() == NAMESPACE {
+                if lockets.get(topic) == Some(kept) {
+                    continue;
+                }
                 return Err(Error::Reserving {
                     component: name.clone(),
                     topic: topic.clone(),
+                    kept: *kept,
                 });
             }
             if !defined.insert(topic) {
@@ -263,32 +275,15 @@ fn declared(name: &Name, component: &Component) -> Result<declaration::Component
         hosts,
         hostnames,
         world,
-        memory,
-        settings,
         topics,
         zones: _,
-        package,
     } = component;
-    if let Some(setting) = settings.keys().find(|setting| setting::is_kernels(setting)) {
-        return Err(Error::Settled {
-            component: name.clone(),
-            setting: setting.clone(),
-        });
-    }
-    if package.is_some() && hosts.len() > 1 && world.imports(&PREOPENS) {
+    // Whichever host has a request answers it, and each has files of its own.
+    if !hostnames.is_empty() && hosts.len() > 1 && world.imports(&PREOPENS) {
         return Err(Error::Several(name.clone()));
     }
-    let source = match package {
-        Some(package) => declaration::Source::Store(package.into()),
-        None => declaration::Source::Release,
-    };
     Ok(declaration::Component {
-        instance: declaration::Instance {
-            source,
-            world: world.clone(),
-            settings: settings.clone(),
-            memory: Some(*memory),
-        },
+        world: world.clone(),
         hosts: hosts.clone(),
         hostnames: hostnames.clone(),
         sealed: BTreeMap::new(),

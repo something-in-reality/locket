@@ -21,7 +21,7 @@ mod secrets;
 pub use class::Class;
 pub use declare::Declared;
 pub use error::Error;
-pub use evaluated::{Component, Evaluation, Image, Package, Printed, System};
+pub use evaluated::{Component, Evaluation, Image, Printed, System, Versions};
 pub use files::Files;
 pub use host_file::HostFile;
 pub use locket::{Bucket, Host, Locket, Machine, Storage};

@@ -1,5 +1,5 @@
-//! Native components: code of the program that runs the kernel, declared like any other component,
-//! with `Source::Native`.
+//! Native components: code of the program that runs the kernel, which the declaration places on hosts like any
+//! other component.
 
 use std::any::Any;
 use std::collections::BTreeMap;

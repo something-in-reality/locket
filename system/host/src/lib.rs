@@ -15,17 +15,9 @@ use locket::schema::Name;
 pub use error::{Error, Result};
 pub use fetch::{Need, builder, fetch, realise};
 pub use resources::{
-    CURRENT, PROFILE, State, Step, Unit, Wanted, apps, begin, end, files, find, give_up, make,
+    CURRENT, PROFILE, State, Step, Unit, Wanted, begin, end, files, find, give_up, make,
     set_profile, systems, unless_refused,
 };
-
-/// Returns the name of the resource that is the build of `app`, on the builder and on each host of it.
-#[must_use]
-pub fn app(app: &Name) -> String {
-    format!("{APP}{app}")
-}
-
-const APP: &str = "app ";
 
 /// Returns the name of the builder's resource that is the system of `host`.
 #[must_use]

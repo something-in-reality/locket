@@ -20,15 +20,14 @@ const NOTES: &str = "notes";
 const INSIDE: &str = "inside.example.net";
 
 /// What an app tries, and what it is answered: a part of the answer, or of the error.
-const TRIES: [(&str, Result<&str, &str>); 13] = [
+const TRIES: [(&str, Result<&str, &str>); 11] = [
     ("directories", Ok("/state")),
     ("write//state/note", Ok("written")),
     ("write//state/../note", Err("NotPermitted")),
     ("write//state/../kernel/declarations", Err("NotPermitted")),
     ("write//etc/note", Err("no directory has the path")),
-    ("resolve/api.github.com", Err("PermanentResolverFailure")),
-    ("connect/192.0.2.1:443", Err("AccessDenied")),
-    ("bind/127.0.0.1:8080", Err("AccessDenied")),
+    // Its world has sockets, on the network of its host.
+    ("resolve/api.github.com", Ok("[")),
     ("fetch/https/api.github.com/", Ok("4")),
     ("fetch/http/api.github.com/", Err("HttpRequestDenied")),
     ("fetch/https/127.0.0.1/", Err("DestinationIpProhibited")),

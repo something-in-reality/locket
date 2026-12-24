@@ -74,7 +74,8 @@ person writes.
   function, checks the meaning and computes the declaration. Anything refused is refused before anything changes.
 - No permission and none of locket's own components is written there. A component is an option of the systems of the
   hosts that it runs on, `locket.components.<name>` (`nix/modules/components.nix`): its world, and its settings, memory
-  and topics. The `component.nix` beside the world of each of locket's own sets it, and the module of an app's flake.
+  and topics. The `component.nix` beside the world of each of locket's own sets it, and the module of an app's flake. It is
+  in the host's system as `/etc/locket/components/<name>.json`, whose build loads the component (`locketd check`).
 - A module tells locket what it needs through `locket.state`, `locket.serve` and `locket.records`. A hostname is served
   by exactly one thing.
 - A host's root starts empty. What outlives a restart, and is backed up, is each service's `StateDirectory` and
@@ -89,7 +90,8 @@ person writes.
   it, sealed to the host. So a deploy opens no secret.
 - An app is a flake over `lib.app`, which has its settings, a `world.wit` and a `src/lib.rs`: a component that exports `wasi:http/handler`, which any host of WASI serves. It is the flake input of its name, in the locket's
   directory or in a repository of its own. It runs on each host that the files list for it, and the first that answers
-  serves a request. One that has a folder of state, as its world imports `wasi:filesystem`, runs on one host.
+  serves a request. One that has hostnames and a folder of state, as its world imports `wasi:filesystem`, runs on one
+  host.
 
 ## The declaration
 
@@ -121,11 +123,13 @@ installs the system that the envelope names, whose kernel runs it: that is how o
 ## The kernel
 
 `locketd` is the one program on a host. It delivers a request from a caller to the component that answers it, here or
-on another host, and it runs exactly what the newest declaration places on its host.
+on another host, and it runs what the system of its host has, but nothing that the newest declaration places on other
+hosts alone. A switch has it read the system's components again, and its status names the version of each: the store path
+of its file.
 
-- `Declaration::admits` is the one question it asks, on both sides of a call, which lasts as long as the declaration
-  that the kernel runs admits it. Topics are the one other: a component has those that its `locket.components` declares
-  (`Declaration::owns`), and `locket.*` are locket's own.
+- `Routes::admits` is the one question it asks, on both sides of a call, which lasts as long as it is admitted: a
+  component of its own host has the world that its file says, and one of another host that of the declaration. Topics are
+  the one other: a component has those that its `locket.components` declares (`Declaration::owns`), `locket.*` among them.
 - A component is WebAssembly against WASI 0.3, one long-lived instance per host, in bounded memory. It is replaced once
   its replacement runs, and one that traps is started again after a wait. It keeps no memory that it could not fold
   from events again. An interface passes values and at most one stream each way, never a resource.
@@ -141,7 +145,7 @@ on another host, and it runs exactly what the newest declaration places on its h
 |---|---|
 | `wasi:clocks`, `random`, `cli`, whose environment has the component's settings, and `filesystem` for its own directory | the kernel |
 | `wasi:http/client` | `proxy`: any site over HTTPS, no local address |
-| `wasi:sockets` | the kernel, for locket's own components, of which only `proxy` imports it; for an app, nothing |
+| `wasi:sockets` | the kernel, on the network of its host. Of locket's own only `proxy` imports it. A diff names each component that begins to |
 | `locket:key/{derive, open, token}` | the kernel, for the component's own name |
 | `locket:kernel/{host, deploy}` | the kernel of its own host |
 | `locket:database/{read, write}` | `database` |
@@ -193,8 +197,8 @@ same way, and makes and publishes nothing.
 
 | Controller | Runs on | Makes |
 |---|---|---|
-| `builder` | the host that the files name | Builds, one at a time, signed with a key derived for it |
-| `nixos`, `nix-darwin` | each host | The host's system, its apps' files, its sealed files, its access to the bucket |
+| `builder` | the host that the files name | Systems, one at a time, signed with a key derived for it |
+| `nixos`, `nix-darwin` | each host | The host's system, its sealed files, its access to the bucket |
 | `cloudflare`, `github` | the builder's host | Records and zone settings; repositories |
 | `google-cloud` | the builder's host | Machines, and the locket's bucket |
 | `hypervisor` | the Mac that a guest names | Guests, as directories of the app Hypervisor |
@@ -215,7 +219,8 @@ same way, and makes and publishes nothing.
 - **A host copies a build** from the builder by nix's own protocol, over a call. The host's nix checks the signature. A
   host of another platform than the builder's builds its own system, from a derivation it copies the same way.
 - **A switch, and a boot into a new kernel, is kept once any other host answers.** Otherwise a timer switches back, or
-  boot counting falls back to the entry before. `locket-boot-check.service` alone decides whether a boot was good. A
+  boot counting falls back to the entry before. `locket-boot-check.service` alone decides whether a boot was good, and
+  counts from the start of `locketd`. Only the `nixos` that the new system has may keep it. A
   host remembers the system it kept, so a restart while the others are away needs nobody.
 - **A machine is an image, a credential, and joining.** The release has one image per platform. The controller writes
   the host's credential on it as it passes. The machine boots, joins, and gets its system as any change of it. One that

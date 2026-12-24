@@ -8,11 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Format as _, Root, Seed};
 
 use crate::declaration::{
-    Builder, Built, Component, Declaration, Forward, Host, Instance, Platform, Signed, Source,
-    Storage, Tls, World,
+    Builder, Built, Component, Declaration, Forward, Host, Platform, Signed, Storage, Tls, World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
-use crate::kernel::{State, Status};
+use crate::kernel::{self, State, Status};
 use crate::nix::{BASE32, Derivation, PublicKey, SIGNER, StorePath};
 use crate::{Caller, Hostname, Name, native};
 
@@ -46,8 +45,6 @@ pub const RELAYING: Forward = Forward {
 };
 
 pub const HOSTNAME: Hostname = Hostname::from_static("example.org");
-
-const MEMORY: u64 = 64 << 20;
 
 #[must_use]
 pub fn root(seed: u64) -> Seed<Root> {
@@ -119,14 +116,9 @@ impl Default for Declaration {
         let every: Vec<Name> = hosts.keys().cloned().collect();
         let mut components = BTreeMap::new();
         let site = Component {
-            instance: Instance {
-                source: Source::Store(built("site", Platform::Aarch64Linux)),
-                world: World {
-                    imports: vec![crate::interface::http::TYPES],
-                    exports: vec![HTTP_HANDLER],
-                },
-                settings: BTreeMap::new(),
-                memory: Some(MEMORY),
+            world: World {
+                imports: vec![crate::interface::http::TYPES],
+                exports: vec![HTTP_HANDLER],
             },
             hosts: vec![CLOUD],
             hostnames: vec![HOSTNAME],
@@ -163,6 +155,24 @@ pub fn user() -> Caller {
     }
 }
 
+/// Returns the version of `component` in the tests' systems.
+#[must_use]
+pub fn version(component: &Name) -> StorePath {
+    path(&format!("{component}.json"))
+}
+
+/// Returns the version of each component in the system of each host of `declaration`.
+#[must_use]
+pub fn versions(declaration: &Declaration) -> BTreeMap<Name, BTreeMap<Name, StorePath>> {
+    let versions = |host: &Name| {
+        let runs = declaration.runs(host).map(|(name, _)| name);
+        let runs = runs.filter(|name| !native::is(name));
+        runs.map(|name| (name.clone(), version(name))).collect()
+    };
+    let hosts = declaration.hosts.keys();
+    hosts.map(|host| (host.clone(), versions(host))).collect()
+}
+
 /// Returns the status of `host` that runs each of its components.
 #[must_use]
 pub fn status(declaration: &Declaration, host: &Name) -> Status {
@@ -172,7 +182,11 @@ pub fn status(declaration: &Declaration, host: &Name) -> Status {
         serial: Some(declaration.serial),
         digest: Some(Signed::draft(declaration, None, 0).envelope.digest),
         components: (declaration.runs(host))
-            .map(|(name, _)| (name.clone(), State::Running))
+            .map(|(name, _)| {
+                let version = (!native::is(name)).then(|| version(name));
+                let state = State::Running;
+                (name.clone(), kernel::Component { version, state })
+            })
             .collect(),
         addresses: BTreeSet::new(),
     }

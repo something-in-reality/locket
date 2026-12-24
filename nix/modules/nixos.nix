@@ -14,8 +14,8 @@
 # A counted boot (host.nix) is confirmed by the `nixos` component, which writes
 # /run/locket/confirmed once another host of the locket has answered it.
 # locket-boot-check.service, which boot-complete.target requires, waits for the file on a counted
-# boot not yet blessed; unconfirmed within the confirm timeout it fails, and the host reboots, so
-# systemd-boot falls back to the entry before. It exists only where systemd-boot counts boots.
+# boot not yet blessed; unconfirmed within the confirm timeout of the kernel's start it fails, and the
+# host reboots, so systemd-boot falls back to the entry before. It exists only where systemd-boot counts boots.
 # /run/locket is the service's runtime directory, kept until the next boot.
 #
 # Each transient unit that activates a system writes its output to /var/log/locket/<unit>.log, the
@@ -124,16 +124,19 @@ in
           wants = [ "network-online.target" ];
           after = [ "network-online.target" ];
           unitConfig.RequiresMountsFor = [ cfg.credential ];
-          # A switch that changes the unit restarts it in place.
+          # A switch that changes the unit restarts it in place, and one that changes a component's file alone
+          # reloads it.
           stopIfChanged = false;
+          reloadTriggers = lib.mapAttrsToList (_: component: component.file) config.locket.components;
           path = [ config.nix.package ];
           startLimitIntervalSec = 0;
           serviceConfig = {
             # The kernel tells systemd once it serves, so a start within an activation succeeds only
-            # where the kernel started.
-            Type = "notify";
+            # where the kernel started, and once it has read the components of a new system.
+            Type = "notify-reload";
             ExecStart = lib.concatStringsSep " " [
               (lib.getExe' cfg.package "locketd")
+              "run"
               "--credential %d/locket"
               "--state %S/locket"
               "--port ${toString cfg.port}"
@@ -236,6 +239,8 @@ in
         description = "locket's confirmation of a counted boot";
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];
+        # The confirm timeout begins once the kernel serves, or has failed to, so no slow boot uses it up.
+        after = [ "locket.service" ];
         restartIfChanged = false;
         unitConfig = {
           FailureAction = "reboot";

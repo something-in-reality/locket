@@ -1,7 +1,6 @@
 package locket:builder-component;
 
-/// Builds each app that the declaration names, and the system of each host of its own platform, and
-/// lets each host copy them. Its `run` follows its kernel's declarations through
+/// Builds the system of each host of its own platform, and lets each host copy its own. Its `run` follows its kernel's declarations through
 /// `locket:kernel/host`; realises each store path through `locket:programs/unsafe`, signs it with the
 /// key it derives through `locket:key`, and keeps it; and publishes on `locket.resource.v1`, through
 /// `locket:database`, each path that it keeps, or why it could not build it. A host copies from its

@@ -1,6 +1,6 @@
-//! `builder`: builds each app, and the system of each host of its own platform, and lets each host
-//! copy them from its store. A host of another platform copies its system's derivation, and builds
-//! it. A path has its link once it is there and signed: then a host that asks for it is answered.
+//! `builder`: builds the system of each host of its own platform, with the components in it, and lets
+//! each host copy its own from its store. A host of another platform copies its system's derivation, and
+//! builds it. A path has its link once it is there and signed: then a host that asks for it is answered.
 
 use std::collections::BTreeMap;
 
@@ -24,14 +24,6 @@ struct Builder;
 
 controller::export!(Builder);
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Wanted {
-    keeps: BTreeMap<String, Work>,
-    /// Whether that is all, or only what is named by the envelope of a declaration of another
-    /// release.
-    all: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Work {
     Build(System, PublicKey),
@@ -54,35 +46,26 @@ impl Work {
     }
 }
 
-impl Wanted {
-    /// Returns what `declared` wants. A host that only its envelope names, which another release
-    /// made, builds its own system.
-    fn of(declared: &Declared) -> Wanted {
-        let declaration = &declared.declaration;
-        let build = |system| Work::Build(system, declaration.builder.key.clone());
-        let systems = declared.envelope.systems.iter().map(|(host, system)| {
-            if declaration.builds_own(host) {
-                let derivation = system.derivation.clone();
-                (host::derivation(host), Work::Await(derivation))
-            } else {
-                (host::system(host), build(system.clone()))
-            }
-        });
-        let all = !declared.by_another_release();
-        let apps = declaration.components.iter().filter(|_| all);
-        let apps = apps.filter_map(|(name, component)| {
-            let built = System::from(component.built()?);
-            Some((host::app(name), build(built)))
-        });
-        let keeps = systems.chain(apps).collect();
-        Wanted { keeps, all }
-    }
+/// Returns what the builder keeps for `declared`, by the name of its resource. A host that only the
+/// envelope names, which another release made, builds its own system.
+fn wanted(declared: &Declared) -> BTreeMap<String, Work> {
+    let declaration = &declared.declaration;
+    let systems = declared.envelope.systems.iter().map(|(host, system)| {
+        if declaration.builds_own(host) {
+            let derivation = system.derivation.clone();
+            (host::derivation(host), Work::Await(derivation))
+        } else {
+            let build = Work::Build(system.clone(), declaration.builder.key.clone());
+            (host::system(host), build)
+        }
+    });
+    systems.collect()
 }
 
 impl Controller for Builder {
     const NAME: Name = BUILDER;
 
-    type Wanted = Wanted;
+    type Wanted = BTreeMap<String, Work>;
     type State = Kept;
     type Step = Step;
 
@@ -90,12 +73,12 @@ impl Controller for Builder {
         &self,
         declared: &Declared,
         _: &Facts,
-    ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
+    ) -> locket::schema::Result<BTreeMap<String, Self::Wanted>> {
         let host = &declared.declaration.builder.host;
-        Ok([(host.to_string(), Wanted::of(declared))].into())
+        Ok([(host.to_string(), wanted(declared))].into())
     }
 
-    async fn find(&self, _: &str, _: &Wanted) -> locket::schema::Result<Resources<Kept>> {
+    async fn find(&self, _: &str, _: &Self::Wanted) -> locket::schema::Result<Resources<Kept>> {
         let links = store::links(&BUILDER).await?.into_iter();
         let kept = links.map(|(name, path)| (name, Found::ours(Kept { path })));
         Ok(kept.collect())
@@ -103,15 +86,13 @@ impl Controller for Builder {
 
     /// Returns the derivations first, so that the hosts that wait for them build beside the
     /// builder.
-    fn plan(wanted: &Wanted, found: &Resources<Kept>) -> Vec<Change<Kept, Step>> {
+    fn plan(wanted: &Self::Wanted, found: &Resources<Kept>) -> Vec<Change<Kept, Step>> {
         let kept = |name: &str, path: &StorePath| {
             let state = found.get(name).map(|found| &found.state);
             state.is_some_and(|kept| kept.path == *path)
         };
-        let lacking = wanted
-            .keeps
-            .iter()
-            .filter(|(name, work)| !kept(name, work.path()));
+        let lacking = wanted.iter();
+        let lacking = lacking.filter(|(name, work)| !kept(name, work.path()));
         let (awaited, built): (Vec<_>, Vec<_>) =
             lacking.partition(|(_, work)| matches!(work, Work::Await(_)));
         let keeps = awaited.into_iter().chain(built).map(|(name, work)| {
@@ -122,9 +103,7 @@ impl Controller for Builder {
                 vec![Step::Keep(name.clone(), work.clone())],
             )
         });
-        let gone = found
-            .keys()
-            .filter(|name| wanted.all && !wanted.keeps.contains_key(*name));
+        let gone = found.keys().filter(|name| !wanted.contains_key(*name));
         let drops = gone.map(|name| Change::delete(name, vec![Step::Drop(name.clone())]));
         keeps.chain(drops).collect()
     }
@@ -216,38 +195,22 @@ fn contents(process: Process, written: StreamReader<u8>) -> Contents {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use controller::test::plans_once;
-    use locket::schema::declaration::{Declaration, Envelope};
-    use locket::schema::test::{LOCKET, path, root};
+    use locket::schema::test::path;
 
     use super::*;
 
-    /// Returns the apps that the builder drops, of `site` and one that is gone, where the newest
-    /// declaration is `serial`.
-    fn dropped(serial: u64) -> Vec<String> {
-        let newest = Declaration {
-            serial,
-            ..Declaration::default()
-        };
-        let declared = Declared {
-            envelope: Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope,
-            declaration: Arc::new(Declaration::default()),
-        };
-        let kept = |name: &str| (name.to_owned(), Found::ours(Kept { path: path("old") }));
-        let found: Resources<Kept> = ["app site", "app gone"].map(kept).into();
-        let wanted = Wanted::of(&declared);
+    #[test]
+    fn the_builder_copies_before_it_builds_and_drops_what_is_not_wanted() {
+        let kept = |name: &str| (name.to_owned(), Found::ours(Kept { path: path(name) }));
+        let found: Resources<Kept> = ["kept", "gone"].map(kept).into();
+        let awaited = |name: &str| (name.to_owned(), Work::Await(path(name)));
+        let wanted = BTreeMap::from(["kept", "new"].map(awaited));
         plans_once::<Builder>(&wanted, &found);
         let changes = Builder::plan(&wanted, &found).into_iter();
-        let dropped = changes.filter(|change| change.to.is_none());
-        dropped.map(|change| change.resource).collect()
-    }
-
-    #[test]
-    fn the_builder_drops_what_has_gone_and_no_app_where_it_cannot_read_the_newest() {
-        assert_eq!(dropped(1), ["app gone"]);
-        assert!(dropped(2).is_empty());
+        let changes = changes.map(|change| (change.resource, change.to.is_some()));
+        let planned = [("new".to_owned(), true), ("gone".to_owned(), false)];
+        assert_eq!(changes.collect::<Vec<_>>(), planned);
     }
 }
 

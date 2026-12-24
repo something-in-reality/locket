@@ -69,6 +69,7 @@ in
                 path = stored "system-${name}";
                 derivation = stored "system-${name}.drv";
               };
+              components = lib.mapAttrs (component: _: stored "${component}.json") host.components;
               boots =
                 if host.boots == null then
                   null
@@ -182,6 +183,45 @@ in
           in
           {
             holds = lib.attrNames got == [ "none.nix" ];
+            inherit got;
+          };
+        "a world has what its statements import and export, and any that names no interface is refused" =
+          let
+            world =
+              body: import ./world.nix lib (builtins.toFile "world.wit" "package a:b@1.0.0;\nworld c {${body}}");
+            read = world ''
+              /* import a:comment/of@1.0.0;
+              import a:several/lines@1.0.0; **/
+              // import a:comment/line@1.0.0;
+              import x:y/z@1.0.0; import own; // import a:comment/after@1.0.0;
+              @since(version = 1.0.0)
+              export
+                x:y/w@1.0.0;
+            '';
+            refused = [
+              "import wasi:x/{a, b};"
+              "import x: interface { f: func(); }"
+              "import f:func();"
+              "export run: async func();"
+              "include wasi:http/service@0.3.2 with { handler as other }"
+            ];
+            got = {
+              inherit read;
+              taken = lib.filter (body: evaluates (world body)) refused;
+            };
+          in
+          {
+            holds =
+              got == {
+                read = {
+                  imports = [
+                    "x:y/z@1.0.0"
+                    "a:b/own@1.0.0"
+                  ];
+                  exports = [ "x:y/w@1.0.0" ];
+                };
+                taken = [ ];
+              };
             inherit got;
           };
         "a chain's locket has the name of its file, and its own accounts" =
@@ -315,9 +355,12 @@ in
           };
         "an app is the component of its name that its flake sets, on the hosts and at the hostnames that the file has" =
           let
-            inherit (chain.lockets.home.components) notes;
-            got = notes // {
-              package = removeAttrs notes.package [ "derivation" ];
+            cloud = chain.nixosConfigurations."home/cloud";
+            notes = cloud.config.locket.components.notes;
+            got = chain.lockets.home.components.notes // {
+              inherit (notes) memory package settings;
+              inherit (builtins.fromJSON (builtins.unsafeDiscardStringContext notes.file.text)) world;
+              etc = cloud.config.environment.etc ? "locket/components/notes.json";
             };
           in
           {
@@ -333,11 +376,8 @@ in
                   exports = [ "wasi:http/handler@0.3.2" ];
                 };
                 zones = false;
-                package = {
-                  path =
-                    (self.lib.app { self = self.templates.app.path; } { }).packages.aarch64-linux.default.outPath;
-                  platform = "aarch64-linux";
-                };
+                package = (self.lib.app { self = self.templates.app.path; } { }).packages.aarch64-linux.default;
+                etc = true;
               };
             inherit got;
           };

@@ -160,17 +160,22 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             it["components"]["copy"] = it["components"]["notes"].clone();
         }),
         nix(
-            "`notes` defines `locket.note.v1`, and every topic of `locket` is",
+            "`notes` has the topic `locket.note.v1` kept `2592000s`, and locket has none that is",
             |it| {
                 it["components"]["notes"]["topics"]["locket.note.v1"] = json!("30 days");
             },
         ),
-        nix("`notes` sets `host`, which is reserved for locket", |it| {
-            it["components"]["notes"]["settings"]["host"] = json!("vm");
-        }),
         nix(
             "`notes` imports `locket:controller/look@3.0.0`, which no one component exports",
             |it| imports(it).push(json!(schema::interface::controller::LOOK)),
+        ),
+        nix(
+            "imports `wasi:http/client@0.3.2`, which no one component exports",
+            |it| {
+                let exports = &mut it["components"]["notes"]["world"]["exports"];
+                let exports = exports.as_array_mut().expect("interfaces");
+                exports.push(json!(schema::interface::http::CLIENT));
+            },
         ),
         // Secrets.
         nix(

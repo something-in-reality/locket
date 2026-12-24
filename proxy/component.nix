@@ -2,6 +2,7 @@
 {
   locket.components.proxy = {
     world = ./world.wit;
+    topics."locket.certificate.v1" = "30 days";
     memory = "256 MiB";
     settings = {
       # The ACME directory at which the proxy orders each certificate.

@@ -9,8 +9,8 @@
 //! - `nix build --out-link` links a root under the machine's roots;
 //! - nothing is substituted.
 //!
-//! Each path in a store is realised under each root of the machine: a system's bootspec and
-//! fstab, or an app's `component.wasm`.
+//! Each path in a store is realised under each root of the machine: a system's bootspec, fstab and
+//! components, each with its file and its package.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,7 +21,8 @@ use std::sync::Arc;
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use manifest::{Locket, Package, Printed, System};
+use kernel::{Component, DIRECTORY, WASM};
+use manifest::{Locket, Printed, System};
 use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::Platform;
@@ -46,9 +47,17 @@ const BASE32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 
 #[derive(Debug, Clone)]
 enum Content {
-    System,
-    App(PathBuf),
+    System(BTreeMap<Name, File>),
     Derivation,
+}
+
+/// The file of a component in a system.
+#[derive(Debug, Clone)]
+struct File {
+    path: StorePath,
+    component: Component,
+    /// The WebAssembly in its package.
+    wasm: PathBuf,
 }
 
 /// The files of the locket's directory, as nix evaluates them.
@@ -57,7 +66,11 @@ pub trait Files: Send + Sync {
 
     fn printed(&self) -> Result<Printed, String>;
 
-    fn component(&self, build: &StorePath) -> PathBuf;
+    /// Returns the component whose file is `file`, and the WebAssembly in its package.
+    fn component(&self, file: &StorePath) -> (Component, PathBuf);
+
+    /// Returns the file of each component in the image of `host`.
+    fn image(&self, host: &Name) -> BTreeMap<Name, StorePath>;
 }
 
 #[derive(Debug, Default)]
@@ -72,8 +85,8 @@ struct State {
     signers: BTreeMap<(Name, StorePath), BTreeSet<String>>,
     /// What each system boots, if it is not what the images do ([`boots`]).
     boots: BTreeMap<StorePath, Boots>,
-    /// The release of locket that each system runs, if it is not that of the images.
-    releases: BTreeMap<StorePath, PathBuf>,
+    /// The format of the release of locket that each system runs, if it is not that of the images.
+    formats: BTreeMap<StorePath, u32>,
     references: BTreeMap<StorePath, Vec<StorePath>>,
 }
 
@@ -112,25 +125,29 @@ impl Nix {
         self.files.locket()
     }
 
-    /// Records the derivation of `system`, whose output an evaluation or a build of it then knows.
-    pub fn instantiate(&self, system: &System) {
-        let System { path, derivation } = system;
-        instantiate(&mut self.state.lock(), path, derivation, Content::System);
+    fn register(&self, printed: &Printed) {
+        for evaluation in printed.hosts.values() {
+            let System { path, derivation } = evaluation.system.clone();
+            let system = self.system(evaluation.components.clone());
+            let mut state = self.state.lock();
+            state.contents.insert(path.clone(), system);
+            (state.contents).insert(derivation.clone(), Content::Derivation);
+            state.outputs.insert(derivation, path);
+        }
     }
 
-    fn register(&self, printed: &Printed) {
-        let mut state = self.state.lock();
-        for evaluation in printed.hosts.values() {
-            let System { path, derivation } = &evaluation.system;
-            instantiate(&mut state, path, derivation, Content::System);
-        }
-        for Package {
-            path, derivation, ..
-        } in packages(printed)
-        {
-            let app = Content::App(self.files.component(path));
-            instantiate(&mut state, path, derivation, app);
-        }
+    /// Returns a system that has `components`, each with its file.
+    fn system(&self, components: BTreeMap<Name, StorePath>) -> Content {
+        let components = components.into_iter().map(|(name, path)| {
+            let (component, wasm) = self.files.component(&path);
+            let file = File {
+                path,
+                component,
+                wasm,
+            };
+            (name, file)
+        });
+        Content::System(components.collect())
     }
 
     /// Sets `boots` as what the system `path` boots, so that a switch to it from a system that boots
@@ -139,14 +156,14 @@ impl Nix {
         self.state.lock().boots.insert(path.clone(), boots);
     }
 
-    /// Sets `release` as the release of locket that the system `path` runs
-    /// ([`Parts::release`](crate::Parts::release) if none is set).
-    pub fn bring(&self, path: &StorePath, release: PathBuf) {
-        self.state.lock().releases.insert(path.clone(), release);
+    /// Sets `format` as that of the release of locket that the system `path` runs
+    /// ([`Parts::format`](crate::Parts::format) if none is set).
+    pub fn bring(&self, path: &StorePath, format: u32) {
+        self.state.lock().formats.insert(path.clone(), format);
     }
 
-    pub(crate) fn brought(&self, path: &StorePath) -> Option<PathBuf> {
-        self.state.lock().releases.get(path).cloned()
+    pub(crate) fn format(&self, path: &StorePath) -> Option<u32> {
+        self.state.lock().formats.get(path).copied()
     }
 
     /// Makes each build of `derivation` fail and write nix's final lines.
@@ -232,8 +249,9 @@ impl Nix {
     /// the machine's store, which is realised once the host starts ([`Nix::root`]).
     pub(crate) fn booted(&self, host: &Name) -> StorePath {
         let system = path(&format!("system-{host}-0"));
+        let content = self.system(self.files.image(host));
         let mut state = self.state.lock();
-        state.contents.insert(system.clone(), Content::System);
+        state.contents.insert(system.clone(), content);
         let store = state.stores.entry(host.clone()).or_default();
         store.insert(system.clone());
         system
@@ -298,8 +316,7 @@ impl Nix {
             .hosts
             .values()
             .map(|evaluation| evaluation.system.derivation.clone());
-        let apps = packages(&printed).map(|package| package.derivation.clone());
-        self.add(machine, derivations.chain(apps).collect::<Vec<_>>())?;
+        self.add(machine, derivations.collect::<Vec<_>>())?;
         Ok(Output::ok(json.expect("what nix prints is JSON")))
     }
 
@@ -507,20 +524,6 @@ fn unprovided(flake: &str, attribute: &str) -> Output {
     Output::failed(&message, 1)
 }
 
-/// Returns the package of each app of `printed`.
-fn packages(printed: &Printed) -> impl Iterator<Item = &Package> {
-    let components = printed.components.values();
-    components.filter_map(|component| component.package.as_ref())
-}
-
-fn instantiate(state: &mut State, path: &StorePath, derivation: &StorePath, content: Content) {
-    state.contents.insert(path.clone(), content);
-    state
-        .contents
-        .insert(derivation.clone(), Content::Derivation);
-    state.outputs.insert(derivation.clone(), path.clone());
-}
-
 fn add(
     state: &mut State,
     machine: &Name,
@@ -541,22 +544,23 @@ fn add(
 }
 
 fn realise(state: &State, root: &Path, path: &StorePath) -> io::Result<()> {
-    let directory = root.join(path.as_str().trim_start_matches('/'));
+    let directory = below(root, path);
     match state.contents.get(path) {
-        Some(Content::System) => {
+        Some(Content::System(components)) => {
             let boots = state.boots.get(path).cloned().unwrap_or_else(boots);
             let bootspec = json!({ "org.nixos.bootspec.v1": {
                 "kernel": boots.kernel,
                 "initrd": boots.initrd,
                 "kernelParams": boots.kernel_params,
             } });
-            fs_err::create_dir_all(directory.join("etc"))?;
+            fs_err::create_dir_all(directory.join(DIRECTORY))?;
             fs_err::write(directory.join("boot.json"), bootspec.to_string())?;
-            fs_err::write(directory.join("etc/fstab"), boots.fstab)
-        }
-        Some(Content::App(wasm)) => {
-            fs_err::create_dir_all(&directory)?;
-            symlink(wasm, &directory.join(schema::declaration::WASM))
+            fs_err::write(directory.join("etc/fstab"), boots.fstab)?;
+            for (name, file) in components {
+                let link = directory.join(DIRECTORY).join(format!("{name}.json"));
+                symlink(&install(root, file)?, &link)?;
+            }
+            Ok(())
         }
         Some(Content::Derivation) => {
             if let Some(parent) = directory.parent() {
@@ -566,6 +570,22 @@ fn realise(state: &State, root: &Path, path: &StorePath) -> io::Result<()> {
         }
         None => Ok(()),
     }
+}
+
+/// Writes the component's `file` and its package below `root`, and returns where the file is.
+fn install(root: &Path, file: &File) -> io::Result<PathBuf> {
+    let package = file.component.package.strip_prefix("/");
+    let package = root.join(package.expect("a package's path is absolute"));
+    fs_err::create_dir_all(&package)?;
+    symlink(&file.wasm, &package.join(WASM))?;
+    let written = below(root, &file.path);
+    fs_err::write(&written, serde_json::to_vec(&file.component)?)?;
+    Ok(written)
+}
+
+/// Returns where `path` is on the machine whose files are in `root`.
+pub(crate) fn below(root: &Path, path: &StorePath) -> PathBuf {
+    root.join(path.as_str().trim_start_matches('/'))
 }
 
 pub(crate) fn symlink(target: &Path, link: &Path) -> io::Result<()> {

@@ -1,7 +1,7 @@
 //! What can be wrong in the files, and what to do about it.
 
 use schema::proxy::Conflict;
-use schema::{Hostname, Interface, Name, ParseError, TopicName};
+use schema::{Hostname, Interface, Name, ParseError, Retention, TopicName};
 
 use crate::SecretFile;
 
@@ -57,15 +57,17 @@ pub enum Error {
     Zoneless(Hostname, Name),
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
-    #[error("`{component}` defines `{topic}`, and every topic of `locket` is locket's own")]
-    Reserving { component: Name, topic: TopicName },
+    #[error("`{component}` has the topic `{topic}` kept `{kept}`, and locket has none that is")]
+    Reserving {
+        component: Name,
+        topic: TopicName,
+        kept: Retention,
+    },
     #[error("`{component}` imports `{interface}`, which no one component exports")]
     Unanswered {
         component: Name,
         interface: Interface,
     },
-    #[error("`{component}` sets `{setting}`, which is reserved for locket")]
-    Settled { component: Name, setting: String },
     #[error("sealed file `{0}` not found")]
     Unsealed(SecretFile),
     #[error(

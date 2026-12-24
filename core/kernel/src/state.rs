@@ -4,12 +4,12 @@
 use std::fmt;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::declaration::{Instance, Source};
+use schema::declaration::World;
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
 use schema::{Interface, Name};
@@ -21,7 +21,9 @@ use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-use crate::inner::Inner;
+use crate::component::Installed;
+use crate::inner::{Imported, Inner};
+use crate::setting::environment;
 use crate::signer::{self, Signer};
 use crate::{Output, engine, link, names, web};
 
@@ -54,8 +56,10 @@ impl State {
     pub(crate) fn new(
         inner: &Arc<Inner>,
         name: &Name,
-        instance: &Instance,
+        installed: &Installed,
     ) -> wasmtime::Result<State> {
+        let component = &installed.component;
+        let world = &component.world;
         let mut wasi = WasiCtx::builder();
         let lines = Lines {
             output: Arc::clone(&inner.output),
@@ -73,23 +77,22 @@ impl State {
         wasi.insecure_random_seed(u128::from_le_bytes(
             seed[..16].try_into().expect("16 bytes"),
         ));
-        if instance.world.is_root() {
+        if world.is_root() {
             wasi.preopened_dir(&inner.directories.root, "/", FsPerms::ReadWrite)
                 .context("failed to open the host's root")?;
         }
-        let own = instance.world.imports(&PREOPENS);
+        let own = world.imports(&PREOPENS);
         let state = own.then(|| inner.directories.state.join(name.as_str()));
         if let Some(directory) = &state {
             std::fs::create_dir_all(directory).context("failed to create the state directory")?;
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .context("failed to open the state directory")?;
         }
-        for (name, value) in
-            crate::setting::environment(&inner.identity, instance, state.as_deref())
-        {
+        let environment = environment(&inner.identity, installed, state.as_deref());
+        for (name, value) in environment {
             wasi.env(name, value);
         }
-        if networked(instance) {
+        if world.is_networked() {
             wasi.inherit_network();
             wasi.allow_tcp(true);
             wasi.allow_ip_name_lookup(true);
@@ -104,9 +107,7 @@ impl State {
             },
             signer: Signer::of(inner, name),
             memory: Memory {
-                limit: (instance.memory).map_or(usize::MAX, |memory| {
-                    usize::try_from(memory).unwrap_or(usize::MAX)
-                }),
+                limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
                 used: 0,
             },
         })
@@ -132,12 +133,13 @@ impl WasiHttpView for State {
     }
 }
 
-/// Returns the linker for the imports of `component`, each of which must be in its world, or one
-/// that a language's runtime adds to it ([`names::ambient`]).
+/// Returns the linker for the imports of `component`, each of which must be in its `world`, or one
+/// that a language's runtime adds to it ([`names::ambient`]), and is answered through `kernel`.
 pub(crate) fn linker(
-    inner: &Arc<Inner>,
+    kernel: &Weak<Inner>,
+    network: Option<&Network>,
     name: &Name,
-    declared: &Instance,
+    world: &World,
     component: &wasmtime::component::Component,
 ) -> wasmtime::Result<Linker<State>> {
     let engine = engine::engine();
@@ -150,9 +152,7 @@ pub(crate) fn linker(
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     signer::add_to_linker(&mut linker)?;
     web::add_to_linker(&mut linker)?;
-    if let Some(network) = &inner.network
-        && networked(declared)
-    {
+    if let Some(network) = network.filter(|_| world.is_networked()) {
         linker.allow_shadowing(true);
         for interface in [TYPES, IP_NAME_LOOKUP] {
             network(&mut linker, &interface)?;
@@ -165,23 +165,17 @@ pub(crate) fn linker(
             continue;
         }
         let import = (imported.parse::<Interface>().ok())
-            .filter(|import| names::ambient(import) || declared.world.imports.contains(import));
+            .filter(|import| names::ambient(import) || world.imports.contains(import));
         let Some(import) = import else {
             bail!("`{imported}` is not in its world");
         };
         if names::served(&import) {
             continue;
         }
-        let target = inner.imported(name, &import);
+        let target = Imported::new(kernel.clone(), name.clone(), import.clone());
         link::link(&mut linker, &import, item.ty, target)?;
     }
     Ok(linker)
-}
-
-/// Returns whether an instance may open sockets. An app's may not: `wasi:sockets` is linked for it,
-/// because WASI's own worlds import it, and opens nothing.
-fn networked(instance: &Instance) -> bool {
-    instance.source == Source::Release
 }
 
 /// Returns the randomness seed of a new instance, or the randomness of one append. No two of a kernel

@@ -1,6 +1,6 @@
 //! `nix-darwin`: switches a Mac to its declared system, as `darwin-rebuild switch` does, and places
-//! its files, a guest's credential among them, and its apps. Beside that it keeps the Mac's tokens
-//! fresh, and publishes its backups.
+//! its files, a guest's credential among them. Beside that it keeps the Mac's tokens fresh, and
+//! publishes its backups.
 
 mod backup;
 mod switch;
@@ -72,16 +72,15 @@ impl Controller for Darwin {
     ) -> locket::schema::Result<Resources<State<Systems>>> {
         job().await?;
         let own = [(SYSTEM, host::systems().await?)];
-        Ok(host::find(&NIX_DARWIN, wanted, own).await?)
+        Ok(host::find(wanted, own).await?)
     }
 
-    /// Returns the switch last, so that a system starts with its files and apps.
+    /// Returns the switch last, so that a system starts with its files.
     fn plan(
         wanted: &Wanted,
         found: &Resources<State<Systems>>,
     ) -> Vec<Change<State<Systems>, Step<Act>>> {
         let mut changes = host::files(wanted, found);
-        changes.extend(host::apps(wanted, found));
         let system = found.get(SYSTEM).map(|found| &found.state);
         let (Some(need), Some(State::Own(systems))) = (&wanted.system, system) else {
             return changes;
@@ -101,7 +100,7 @@ impl Controller for Darwin {
     }
 
     async fn make(&self, _: &str, step: &Step<Act>, _: &Permit) -> locket::schema::Result<()> {
-        match host::make(&NIX_DARWIN, step).await? {
+        match host::make(step).await? {
             None => {}
             Some(Act::Activate(need)) => activate(need).await?,
             Some(Act::End) => host::end().await?,

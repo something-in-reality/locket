@@ -80,7 +80,7 @@ pub struct System {
 
 /// Begins every message that is signed for an envelope, so that the signature is valid for no other
 /// message.
-const ENVELOPE: &[u8] = b"locket 2026-12-22 envelope";
+const ENVELOPE: &[u8] = b"locket 2026-12-25 envelope";
 
 impl From<&Built> for System {
     fn from(built: &Built) -> System {
@@ -470,25 +470,16 @@ pub fn credential(host: &Name) -> String {
     format!("credential {host}")
 }
 
-/// What each instance of a component is created from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Instance {
-    pub source: Source,
-    pub world: World,
-    /// Its environment.
-    pub settings: BTreeMap<String, String>,
-    /// The most memory of an instance, in bytes, or `None` for a native component.
-    pub memory: Option<u64>,
-}
-
+/// What every host knows of a component: where it runs, and what it may call and answers. The rest is of the
+/// systems of its hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Component {
-    pub instance: Instance,
+    pub world: World,
     pub hosts: Vec<Name>,
     pub hostnames: Vec<Hostname>,
     /// The secrets that it opens through `locket:key`, by name.
     pub sealed: BTreeMap<String, Item>,
-    /// Its own topics.
+    /// The topics that it reads and writes: its own, which no other has, and those of locket's.
     pub topics: BTreeMap<TopicName, Retention>,
 }
 
@@ -496,27 +487,6 @@ impl Component {
     pub fn runs_on(&self, host: &Name) -> bool {
         self.hosts.contains(host)
     }
-
-    /// Returns the build of the component, if it is an app.
-    pub fn built(&self) -> Option<&Built> {
-        match &self.instance.source {
-            Source::Store(built) => Some(built),
-            Source::Native | Source::Release => None,
-        }
-    }
-}
-
-/// The name of a component's file in its directory.
-pub const WASM: &str = "component.wasm";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Source {
-    /// Linked into the kernel ([`native`](crate::native)).
-    Native,
-    /// A part of the kernel's own release.
-    Release,
-    /// An app, in the host's store.
-    Store(Built),
 }
 
 /// The interfaces that a component imports and exports.
@@ -543,6 +513,12 @@ impl World {
     #[must_use]
     pub fn is_root(&self) -> bool {
         self.imports(&programs::UNSAFE)
+    }
+
+    /// Returns whether the component opens sockets on the network of its hosts.
+    #[must_use]
+    pub fn is_networked(&self) -> bool {
+        self.imports(&interface::sockets::TYPES)
     }
 }
 
@@ -641,41 +617,16 @@ impl Declaration {
         self.storage.audience.is_some() || *host == self.database
     }
 
-    /// Returns the host that serves a request for `component` from the host `from`.
-    pub fn host<'a>(&'a self, component: &Name, from: &'a Name) -> Option<&'a Name> {
-        let component = self.components.get(component)?;
-        let here = component.runs_on(from).then_some(from);
-        here.or(component.hosts.first())
-    }
-
     /// Returns each component that runs on `host`.
     pub fn runs(&self, host: &Name) -> impl Iterator<Item = (&Name, &Component)> {
         let components = self.components.iter();
         components.filter(move |(_, component)| component.runs_on(host))
     }
 
-    /// Returns what `host` needs in its store: its system and its apps.
-    pub fn holds(&self, host: &Name) -> impl Iterator<Item = &Built> {
-        let system = self.hosts.get(host).and_then(|host| host.system.as_ref());
-        let apps = self.runs(host);
-        let apps = apps.filter_map(|(_, component)| component.built());
-        system.into_iter().chain(apps)
-    }
-
     /// Returns whether `host` builds its own system, as it is not of the builder's platform.
     pub fn builds_own(&self, host: &Name) -> bool {
         let platform = |host| self.hosts.get(host).map(|host: &Host| host.platform);
         platform(host) != platform(&self.builder.host)
-    }
-
-    /// Returns each build of the declaration, once.
-    pub fn builds(&self) -> impl Iterator<Item = &Built> {
-        let systems = self.hosts.values().filter_map(|host| host.system.as_ref());
-        let apps = self.components.values().filter_map(Component::built);
-        let mut seen = BTreeSet::new();
-        systems
-            .chain(apps)
-            .filter(move |built| seen.insert(&built.path))
     }
 
     /// Returns the app that has the hostname `name`.
@@ -689,15 +640,10 @@ impl Declaration {
         app.map(|(name, _)| name)
     }
 
-    /// Returns each controller that `host` runs: each component of locket's that exports
-    /// `locket:controller/look`.
+    /// Returns each controller that `host` runs: each component that exports `locket:controller/look`.
     pub fn controllers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
-        let looks = |component: &Component| {
-            let world = &component.instance.world;
-            component.built().is_none() && world.exports(&interface::controller::LOOK)
-        };
         let runs = self.runs(host);
-        runs.filter(move |(_, component)| looks(component))
+        runs.filter(|(_, component)| component.world.exports(&interface::controller::LOOK))
             .map(|(name, _)| name)
     }
 
@@ -708,56 +654,14 @@ impl Declaration {
         retention().into_iter().chain(defined).collect()
     }
 
-    /// Checks a call by `caller` of `interface` of the component `target`.
-    pub fn admits(
-        &self,
-        caller: &Caller,
-        target: &Name,
-        interface: &Interface,
-    ) -> Result<(), Refused> {
-        match caller {
-            Caller::Holder if held(interface) => Ok(()),
-            Caller::Holder => Err(Refused::Unheld(interface.clone())),
-            Caller::Component(Placement { component, host }) => {
-                let placed = self.components.get(component);
-                let placed = placed.filter(|placed| placed.runs_on(host));
-                let placed = placed.ok_or(Refused::Unplaced)?;
-                if !placed.instance.world.imports(interface) {
-                    return Err(Refused::Unimported(interface.clone()));
-                }
-                self.exports(target, interface)
-            }
-            Caller::User { user, host } => {
-                self.has(host, user)?;
-                self.exports(target, interface)
-            }
-        }
-    }
-
-    fn exports(&self, target: &Name, interface: &Interface) -> Result<(), Refused> {
-        let exporter = self.components.get(target);
-        if exporter.is_some_and(|exporter| exporter.instance.world.exports(interface)) {
-            return Ok(());
-        }
-        Err(Refused::Unexported {
-            target: target.clone(),
-            interface: interface.clone(),
-        })
-    }
-
-    /// Returns whether `topic` is `caller`'s, which alone reads and writes it.
+    /// Returns whether `caller` reads and writes `topic`: a component does where it has it.
     #[must_use]
     pub fn owns(&self, caller: &Caller, topic: &TopicName) -> bool {
         let Caller::Component(Placement { component, .. }) = caller else {
             return true;
         };
-        self.components.get(component).is_some_and(|component| {
-            if topic.namespace() == NAMESPACE {
-                component.built().is_none()
-            } else {
-                component.topics.contains_key(topic)
-            }
-        })
+        let component = self.components.get(component);
+        component.is_some_and(|component| component.topics.contains_key(topic))
     }
 
     /// Returns `host`, if it has the user `user`.
@@ -897,18 +801,14 @@ pub enum Unexported {
     },
 }
 
-/// Returns each component of `components` that answers `interface`: one of locket's, or an app
-/// where none of locket's does.
+/// Returns each component of `components` that exports `interface`.
 pub fn exporters<'a>(
     components: impl IntoIterator<Item = (&'a Name, &'a Component)>,
     interface: &Interface,
 ) -> Vec<&'a Name> {
     let exporting = components.into_iter();
-    let exporting = exporting.filter(|(_, component)| component.instance.world.exports(interface));
-    let (apps, lockets): (Vec<_>, Vec<_>) =
-        exporting.partition(|(_, component)| matches!(component.instance.source, Source::Store(_)));
-    let answering = if lockets.is_empty() { apps } else { lockets };
-    answering.into_iter().map(|(name, _)| name).collect()
+    let exporting = exporting.filter(|(_, component)| component.world.exports(interface));
+    exporting.map(|(name, _)| name).collect()
 }
 
 /// Returns the one component of `components` that answers `interface`.
@@ -958,10 +858,10 @@ mod tests {
     use crate::certificate::Certificate;
     use crate::interface::http::HANDLER as HTTP_HANDLER;
     use crate::kernel::Status;
-    use crate::native::{DATABASE, KERNEL, UNSAFE};
+    use crate::native::KERNEL;
     use crate::resource::{Key, Resource, Stage};
-    use crate::test::names::{OTHER_USER, USER};
-    use crate::test::{CLOUD, LAPTOP, LOCKET, SITE, VM, built};
+    use crate::test::names::USER;
+    use crate::test::{CLOUD, LAPTOP, LOCKET, SITE, VM};
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -977,13 +877,9 @@ mod tests {
         let mut declaration = Declaration::default();
         let site = declaration.components[&SITE].clone();
         let proxy = Component {
-            instance: Instance {
-                source: Source::Release,
-                world: World {
-                    imports: vec![HTTP_HANDLER],
-                    exports: Vec::new(),
-                },
-                ..site.instance.clone()
+            world: World {
+                imports: vec![HTTP_HANDLER],
+                exports: Vec::new(),
             },
             hosts: vec![CLOUD, VM],
             hostnames: Vec::new(),
@@ -1127,7 +1023,7 @@ mod tests {
             cdcdcdcdcd"#]]
         .assert_eq(&hex(&crate::encode(&envelope)));
         expect![[r#"
-            6c6f636b657420323032362d31322d323220656e76656c6f7065ac020120efef
+            6c6f636b657420323032362d31322d323520656e76656c6f7065ac020120efef
             efefefefefefefefefefefefefefefefefefefefefefefefefefefefefef0105
             636c6f7564322f6e69782f73746f72652f30633078673166703466387767326e
             667a33646e70357a376a6439646478306d2d73797374656d362f6e69782f7374
@@ -1145,7 +1041,7 @@ mod tests {
             .components
             .get_mut(&SITE)
             .expect("the app `site`");
-        site.instance.world.exports.push(greeter.clone());
+        site.world.exports.push(greeter.clone());
         let components = &declaration.components;
         assert_matches!(exporter(components, &CLOUD, greeter), Ok(name) if *name == SITE);
         assert_matches!(
@@ -1163,128 +1059,22 @@ mod tests {
     }
 
     #[test]
-    fn a_component_calls_from_its_host_what_its_world_imports_of_what_exports_it() {
-        let read = &interface::database::READ;
-        let calls = |declaration: &Declaration, component: Name, host: Name, target: &Name| {
-            let caller = Caller::Component(Placement { component, host });
-            declaration.admits(&caller, target, read)
-        };
-        let lacks = Err(Refused::Unimported(read.clone()));
-        assert_eq!(calls(&with_proxy(), SITE, CLOUD, &DATABASE), lacks);
-        let mut declaration = with_proxy();
-        let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.world.imports.push(read.clone());
-        assert_eq!(calls(&declaration, SITE, CLOUD, &DATABASE), Ok(()));
-        let refused = calls(&declaration, SITE, CLOUD, &KERNEL);
-        assert_matches!(refused, Err(Refused::Unexported { target, .. }) if target == KERNEL);
-        let absent = Name::from_static("absent");
-        for (component, host) in [(SITE, LAPTOP), (absent, CLOUD)] {
-            let refused = calls(&declaration, component, host, &DATABASE);
-            assert_eq!(refused, Err(Refused::Unplaced));
-        }
-    }
-
-    #[test]
-    fn a_user_calls_what_is_exported_from_a_host_that_has_them() {
-        let declaration = Declaration::default();
-        let calls = |name: &str, host: Name, target: &Name| {
-            let caller = Caller::User {
-                user: name.parse().expect("a user"),
-                host,
-            };
-            declaration.admits(&caller, target, &interface::database::READ)
-        };
-        assert_eq!(calls(USER, LAPTOP, &DATABASE), Ok(()));
-        let refused = calls(USER, LAPTOP, &KERNEL);
-        assert_matches!(refused, Err(Refused::Unexported { .. }));
-        for (name, host) in [(OTHER_USER, LAPTOP), ("root", LAPTOP), (USER, CLOUD)] {
-            let refused = calls(name, host.clone(), &DATABASE);
-            assert_matches!(refused, Err(Refused::User { .. }), "{name}@{host}");
-        }
-    }
-
-    #[test]
-    fn a_topic_is_its_components_and_those_of_locket_are_lockets_components() {
+    fn a_component_reads_and_writes_the_topics_that_it_has() {
         let mut declaration = with_proxy();
         let notes = TopicName::from_static("site.notes.v1");
-        let orders = TopicName::from_static("shop.orders.v1");
         let site = declaration.components.get_mut(&SITE).expect("the app");
-        let topics = [notes.clone(), Status::TOPIC];
-        site.topics = topics.map(|topic| (topic, Retention::Forever)).into();
+        site.topics.insert(notes.clone(), Retention::Forever);
         let owns = |component: Name, topic: &TopicName| {
             let host = CLOUD;
             let caller = Caller::Component(Placement { component, host });
             declaration.owns(&caller, topic)
         };
         assert!(owns(SITE, &notes));
-        assert!(!owns(SITE, &orders));
         assert!(!owns(SITE, &Status::TOPIC));
-        for lockets in [PROXY, KERNEL] {
-            assert!(owns(lockets.clone(), &Status::TOPIC));
-            assert!(!owns(lockets, &notes));
-        }
+        assert!(!owns(PROXY, &notes));
+        assert!(owns(KERNEL, &Status::TOPIC));
         assert!(!owns(name("absent"), &Status::TOPIC));
         assert_eq!(declaration.topics().get(&notes), Some(&Retention::Forever));
-    }
-
-    #[test]
-    fn whoever_holds_the_lockets_key_logs_in_and_declares_and_calls_nothing_else() {
-        let declaration = with_proxy();
-        let admits = |target: Name, interface: Interface| {
-            let admitted = declaration.admits(&Caller::Holder, &target, &interface);
-            admitted.is_ok()
-        };
-        assert!(admits(UNSAFE, programs::LOGIN));
-        assert!(admits(KERNEL, interface::kernel::HOST));
-        for (target, interface) in [
-            (DATABASE, interface::database::READ),
-            (DATABASE, interface::database::WRITE),
-            (KERNEL, interface::kernel::DEPLOY),
-            (UNSAFE, programs::UNSAFE),
-            (KERNEL, interface::key::SEAL),
-            (SITE, HTTP_HANDLER),
-        ] {
-            assert!(!admits(target, interface.clone()), "{interface}");
-        }
-    }
-
-    #[test]
-    fn a_request_is_served_on_the_senders_host_first() {
-        let mut declaration = with_proxy();
-        let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.hosts = vec![LAPTOP, CLOUD];
-        let elsewhere = Name::from_static("elsewhere");
-        assert_eq!(declaration.host(&SITE, &LAPTOP), Some(&LAPTOP));
-        assert_eq!(declaration.host(&SITE, &VM), Some(&LAPTOP));
-        assert_eq!(declaration.host(&SITE, &elsewhere), Some(&LAPTOP));
-        let unplaced = Name::from_static("unplaced");
-        assert_eq!(declaration.host(&unplaced, &VM), None);
-    }
-
-    #[test]
-    fn each_build_is_listed_once() {
-        let mut declaration = with_proxy();
-        let site = declaration.components[&SITE].clone();
-        declaration
-            .components
-            .insert(Name::from_static("mirror"), site);
-        let builds: Vec<&Built> = declaration.builds().collect();
-        let linux = |name: &str| built(name, Platform::Aarch64Linux);
-        let expected = [
-            &linux("system-cloud-1"),
-            &built("system-laptop-1", Platform::Aarch64Darwin),
-            &linux("system-vm-1"),
-            &linux("site"),
-        ];
-        assert_eq!(builds, expected);
-    }
-
-    #[test]
-    fn a_host_holds_its_system_and_its_apps() {
-        let declaration = with_proxy();
-        let holds: Vec<&Built> = declaration.holds(&CLOUD).collect();
-        let linux = |name: &str| built(name, Platform::Aarch64Linux);
-        assert_eq!(holds, [&linux("system-cloud-1"), &linux("site")]);
     }
 
     fn kernel(host: &Name) -> Caller {
@@ -1510,14 +1300,12 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 52552df36f0252ff
+            Declaration 4a5b9e2dec34c13f
             Host 195a1537b52a4e90
             Platform 4ca45adfd164c8cd
             Ports 74f31a34ee88ce01
             Image eaea7755a2cabb1d
-            Component 91d58d244767e37a
-            Instance 8c0b801005bcf71a
-            Source 7b97a36c0cd0e7c5
+            Component 23f7727b002290ea
             World 8f906a1f47187c91
             Item 632e61cb593ae868
             Forward 536f9e577be55cad
@@ -1532,8 +1320,6 @@ mod tests {
             Ports,
             Image,
             Component,
-            Instance,
-            Source,
             World,
             Item,
             Forward,

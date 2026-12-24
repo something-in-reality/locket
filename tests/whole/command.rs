@@ -37,9 +37,6 @@ pub(crate) struct Command {
     pub(crate) key: PathBuf,
     /// The locket's directory.
     pub(crate) files: PathBuf,
-    /// The releases of locket that the files lock, one after another, each a directory in this one
-    /// by its number.
-    pub(crate) releases: PathBuf,
     pub(crate) evaluated: Evaluated,
 }
 
@@ -272,7 +269,7 @@ impl Command {
             }),
             proc: Arc::new(self.hosts.programs(&host, &root)),
             root,
-            format: Ok(schema::declaration::format(&self.hosts.release(&host))),
+            format: Ok(self.hosts.format(&host)),
             kernels: Arc::new(At {
                 hosts: Arc::clone(&self.hosts),
                 host,

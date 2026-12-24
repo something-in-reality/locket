@@ -24,7 +24,7 @@ use object_store::path::Path as Location;
 use object_store::{ObjectMeta, ObjectStore as _, ObjectStoreExt as _};
 use schema::certificate::Certificate;
 use schema::database::{Hash, Pages, Start};
-use schema::declaration::{Declaration, Envelope, Signed};
+use schema::declaration::{Component, Declaration, Envelope, Signed};
 use schema::kernel::{State, Status};
 use schema::nix::StorePath;
 use schema::resource::{Resource, Stage};
@@ -201,18 +201,6 @@ impl World {
         let root = || schema::test::root(seed);
         root().write_new(path.join("key")).expect("the key");
         let acme = Directory::new(First::Lasting, &root(), EPOCH);
-        let releases = path.join("releases");
-        let lay = |components: &Path, format: u32| {
-            let release = releases.join(format.to_string());
-            simulation::release(components, &release).expect("the release is built");
-            let guests = nix::workspace("target/guests");
-            simulation::release(&guests, &release).expect("the guests are built");
-            std::fs::write(release.join("format"), format.to_string()).expect("written");
-            release
-        };
-        let components = nix::workspace("target/components");
-        let release = lay(before.unwrap_or(&components), 0);
-        lay(&components, nix::NEXT);
         let net = Arc::new(simulation::Net::default());
         net.place(PHONE, BTreeSet::from([PHONES]));
         let network = net::Network::new(seed);
@@ -227,7 +215,9 @@ impl World {
             secret: None,
             ..files
         };
-        let files = Evaluated::new(files, roots);
+        let components = nix::workspace("target/components");
+        let first = before.map_or(components, Path::to_owned);
+        let files = Evaluated::new(files, roots, first);
         let began = Instant::now();
         let hosts = Hosts::new(simulation::Parts {
             directory: path.clone(),
@@ -237,7 +227,7 @@ impl World {
                 Over::Memory => Arc::new(network.clone()),
                 Over::Iroh => Arc::new(Loopback::default()),
             },
-            release,
+            format: 0,
             seed,
             clock: Paused::new(EPOCH),
             nix: simulation::Nix::new(written.clone(), Arc::new(files.clone())),
@@ -255,7 +245,6 @@ impl World {
             hosts: Arc::clone(&hosts),
             key: path.join("key"),
             files: written,
-            releases,
             evaluated: files.clone(),
         };
         let world = World {
@@ -297,11 +286,14 @@ impl World {
         let mut files = self.files();
         edit(&mut files);
         self.seal(files.secret.clone()).await;
-        for (system, revision) in nix::systems(&files) {
-            self.hosts.nix().boot(&system, nix::boots(revision));
-            if let release @ 1.. = revision / nix::RELEASED {
-                let release = self.command.releases.join(release.to_string());
-                self.hosts.nix().bring(&system, release);
+        for (host, Host { revision, .. }) in &files.hosts {
+            let (system, derivation) = nix::system(&files, host);
+            self.hosts.nix().boot(&system, nix::boots(*revision));
+            if let format @ 1.. = revision / nix::RELEASED {
+                self.hosts.nix().bring(&system, format);
+            }
+            if self.broken.borrow().contains(&(host.clone(), *revision)) {
+                self.hosts.nix().fail(&derivation);
             }
         }
         *self.files.files() = files;
@@ -566,10 +558,7 @@ impl World {
             }
             for path in self.hosts.nix().store(&host) {
                 let name = short(&path);
-                if ["system-", "app-"]
-                    .iter()
-                    .any(|kind| name.starts_with(kind))
-                {
+                if name.starts_with("system-") {
                     says(format!("has {name}"));
                 }
             }
@@ -605,7 +594,7 @@ impl World {
         let mut events = events.await;
         let statuses = self.read(|status: Status| {
             let runs = |state: &State| *state == State::Running;
-            let not = status.components.iter().filter(|(_, state)| !runs(state));
+            let not = status.components.iter().filter(|(_, it)| !runs(&it.state));
             let not: Vec<&str> = not.map(|(name, _)| name.as_str()).collect();
             let serial = status.serial.unwrap_or_default();
             format!(
@@ -632,9 +621,16 @@ impl World {
 
     /// Returns what `tell` says of each event of `E`'s topic, with its time since the world began.
     async fn read<E: Event>(&self, tell: impl Fn(E) -> String) -> Vec<(Duration, String)> {
-        let kernel = self.hosts.kernel(&name(CLOUD)).expect("the database is on");
-        // A component that reads the database, as each controller does.
-        let database = kernel.database(&name("nixos"));
+        let host = name(CLOUD);
+        let kernel = self.hosts.kernel(&host).expect("the database is on");
+        let declaration = kernel
+            .declaration()
+            .expect("the database's host has a declaration");
+        let has = |component: &Component| component.topics.contains_key(&E::TOPIC);
+        let mut components = declaration.runs(&host);
+        let reader = components.find(|(_, component)| has(component));
+        let (reader, _) = reader.expect("a component has each topic of locket's own");
+        let database = kernel.database(reader);
         let mut pages = Pages::new(database, E::TOPIC, None, Start::All);
         // The database blocks its thread, which over iroh only a task that may move to another can.
         let held = tokio::spawn(async move { pages.held().await });
@@ -980,10 +976,9 @@ impl World {
         }
     }
 
-    /// Makes the build of `host`'s configuration at `revision` fail from now on.
+    /// Makes the build of `host`'s configuration at `revision`, which the files get next, fail.
     pub(crate) fn break_build(&self, host: &str, revision: u32) {
         self.broken.borrow_mut().insert((host.to_owned(), revision));
-        self.hosts.nix().fail(&nix::system(host, revision).1);
     }
 
     pub(crate) fn broken(&self) -> BTreeSet<(String, u32)> {
@@ -1093,8 +1088,9 @@ fn said(declaration: &Declaration) -> Files {
         (name.to_string(), host)
     });
     let apps = declaration.components.iter().filter_map(|(name, app)| {
+        let on = declaration.hosts.get(app.hosts.first()?)?;
         let app = App {
-            revision: nix::revision(&app.built()?.path)?,
+            revision: nix::revision_of(name.as_str(), &on.system.as_ref()?.path)?,
             hosts: app.hosts.iter().map(ToString::to_string).collect(),
         };
         Some((name.to_string(), app))

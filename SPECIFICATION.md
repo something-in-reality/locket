@@ -35,11 +35,16 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 **Apps**
 
-- An app has a name that nothing of locket's has, and runs on each host that it lists: on one, if it has a folder of
-  state. A request goes to one host that answers, and is sent once.
+- An app has a name that nothing of locket's has, and runs on each host that it lists: on one, if it has hostnames and a
+  folder of state. A request goes to one host that answers, and is sent once.
+- An app is in the system of each of its hosts, and a new version of it is a new system: one that goes back takes the
+  version before with it. A switch in which only components change restarts no service.
+- A host does not run a component that the declaration places on other hosts alone, though its system still has it.
+- A component whose file does not load, or whose world is not what it imports and exports, fails the build of the system.
 - Each interface that a component imports is exported by exactly one other, or is WASI's.
 - An app is built against the interfaces of the release, whatever its `deps/` has of them.
-- A topic belongs to the one component that declares it, with one retention, and `locket.*` to locket.
+- A topic belongs to the one component that declares it, with one retention. Those of `locket.*` have the retention that
+  locket gives them, for whichever component declares them.
 - The newest event of a key stays. An older one stays as long as the retention says after the one that replaced it.
 - An app has the memory, the settings and the topics that its flake gives it, or the host's modules do, and none of them is
   a setting that the kernel gives.
@@ -69,6 +74,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - What a provider refuses for want of a right is asked for again every five minutes, without another deploy.
 - A diff says which hosts restart, for their new system or another machine type, and why, or that one may where its `nixos`
   does not answer. The host that a person deploys from restarts only if they name it in the same way.
+- A host commits to a system once the system's own `nixos` runs. Where that does not start, the host goes back.
 - A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought
   it down. The log says so.
 - A diff of files that are deployed already names each host that does not run them, and what it waits for or what failed.

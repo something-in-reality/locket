@@ -15,6 +15,8 @@ system:
         nixpkgs.hostPlatform = system;
         system.stateVersion = lib.trivial.release;
         services.locket.enable = true;
+        # The locket's builder is a host too, whose first system nothing else builds. It runs there alone.
+        locket.components.builder.world = ../system/builder/world.wit;
       }
     )
   ];

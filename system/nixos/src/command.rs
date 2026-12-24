@@ -2,11 +2,11 @@
 //! transient unit of `systemd-run` as `nixos-rebuild` does it, so an activation survives the kernel
 //! that it restarts, and what it writes is in its file in [`LOGS`].
 
-use host::PROFILE;
 use host::log::LOGS;
 use host::store::READLINK;
+use host::{CURRENT, PROFILE};
 use locket::Command;
-use locket::schema::nix::StorePath;
+use locket::schema::nix::{NIXOS, StorePath};
 
 use crate::boots::{BOOTSPEC, FSTAB};
 use crate::switch::{ACTIVATION, CHECK, ConfirmTimeout, REVERT, ROLLBACK, SWITCH, TIMER};
@@ -47,6 +47,12 @@ pub(crate) fn show() -> Command {
 /// boot, or nothing once the check has ended.
 pub(crate) fn checking() -> Command {
     Command::new(SYSTEMCTL, ["show", "--property=Job", "--value", CHECK])
+}
+
+/// Returns the command that prints the path of this component's file in the system that the host runs.
+pub(crate) fn installed() -> Command {
+    let file = format!("{CURRENT}/etc/locket/components/{NIXOS}.json");
+    Command::new(READLINK, ["-f".to_owned(), file])
 }
 
 pub(crate) fn log(unit: &str) -> String {

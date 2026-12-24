@@ -25,6 +25,8 @@ nix.workspace = true
 tracing.workspace = true
 # Its arguments, and its diagnostics on standard error.
 clap.workspace = true
+# A component's file, which it checks.
+serde_json.workspace = true
 tracing-subscriber.workspace = true
 # Its readiness, told to systemd.
 sd-notify.workspace = true

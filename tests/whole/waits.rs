@@ -41,13 +41,15 @@ async fn answers(life: &Life, limit: Duration) -> Result<(), Broken> {
     })
 }
 
-/// The bounds are the waits as they are, rounded up, with the twenty seconds that an activation takes. Of
-/// the first deploy's, twenty more are for the database, whose host the deploy makes.
+/// The bounds are the waits as they are, rounded up, with the twenty seconds that the simulation gives the
+/// activation of a system, an app's new code among them, where a NixOS host takes two to nine. The first
+/// deploy takes three in a row: the provider starts once the builder's host has switched, makes the
+/// database's host, and that one switches.
 #[test]
 fn a_deploy_waits_no_longer_than_it_must() {
     live(Files::default(), async |life| {
         life.watch();
-        deploys(life, Duration::from_secs(50)).await?;
+        deploys(life, Duration::from_secs(70)).await?;
         answers(life, Duration::from_secs(10)).await?;
         life.pass(Duration::from_secs(300)).await;
         life.tell("the vm's configuration changes");
@@ -60,7 +62,7 @@ fn a_deploy_waits_no_longer_than_it_must() {
             notes.revision = 2;
         };
         life.world.edit(changed).await;
-        deploys(life, Duration::from_secs(3)).await
+        deploys(life, Duration::from_secs(23)).await
     });
 }
 

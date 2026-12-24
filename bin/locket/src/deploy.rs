@@ -23,7 +23,7 @@ use crate::diff::{Next, Plan, failures};
 use crate::files::Within;
 use crate::line::{Line, elapsed};
 use crate::locketd::Locketd;
-use crate::story::{Event, Events, Phase, Says, Story};
+use crate::story::{Event, Events, Goal, Phase, Says, Story};
 use crate::{Exit, Machine, Refusal};
 
 /// How long the declaration waits until the builder has the derivations.
@@ -56,6 +56,7 @@ pub(crate) async fn deploy(
     let Plan {
         before,
         next,
+        versions,
         mut losses,
         ..
     } = plan;
@@ -81,7 +82,12 @@ pub(crate) async fn deploy(
     // The builder that did not answer in time has it once it does.
     let mut copying = pin!(copied(machine, &declaration));
     let exit = {
-        let mut following = pin!(follow(&locketd, &envelope, &declaration, &mut out));
+        let goal = Goal {
+            envelope: &envelope,
+            declaration: &declaration,
+            versions: &versions,
+        };
+        let mut following = pin!(follow(&locketd, goal, &mut out));
         loop {
             tokio::select! {
                 exit = &mut following => break exit?,
@@ -135,8 +141,8 @@ async fn hand(locketd: &Locketd, draft: Signed) -> Result<Envelope> {
 /// Each copy goes on from what the one before it added.
 async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
     let (locketd, nix) = (machine.locketd(), machine.nix());
-    let derivations = declaration.builds();
-    let derivations = derivations.map(|built| built.derivation.path.to_string());
+    let systems = declaration.systems().into_values();
+    let derivations = systems.map(|system| system.derivation.to_string());
     let derivations: BTreeSet<String> = derivations.collect();
     let copy = || async {
         // What the builder's nix asks for is in the answer to the call that carries this one's store.
@@ -164,17 +170,16 @@ fn passes(error: &anyhow::Error) -> bool {
     matches!(error.downcast_ref::<Error>(), Some(Error::Retry(_)))
 }
 
-async fn follow(
-    locketd: &Locketd,
-    envelope: &Envelope,
-    declaration: &Declaration,
-    out: &mut (dyn Write + Send),
-) -> Result<Exit> {
+async fn follow(locketd: &Locketd, goal: Goal<'_>, out: &mut (dyn Write + Send)) -> Result<Exit> {
+    let Goal {
+        envelope,
+        declaration,
+        ..
+    } = goal;
     let topics = [Status::TOPIC, Resource::TOPIC];
     let mut events = Events::new(locketd, &topics, Start::Newest);
     let mut following = Following {
-        envelope,
-        declaration,
+        goal,
         story: Story::default(),
         deployed: BTreeSet::new(),
     };
@@ -220,7 +225,7 @@ async fn follow(
             }
             () = tokio::time::sleep_until(advanced + patience) => {
                 let failing = failing.values().flatten().filter(|_| following.story.statuses.is_empty());
-                for line in following.story.lags(envelope, declaration).iter().chain(failing) {
+                for line in following.story.lags(goal).iter().chain(failing) {
                     writeln!(out, "{line}")?;
                 }
                 let minutes = patience.as_secs() / 60;
@@ -264,8 +269,7 @@ async fn overtaken(locketd: &Locketd, envelope: &Envelope) -> Envelope {
 }
 
 struct Following<'a> {
-    envelope: &'a Envelope,
-    declaration: &'a Declaration,
+    goal: Goal<'a>,
     story: Story,
     /// The hosts of which the person was told that they run it.
     deployed: BTreeSet<Name>,
@@ -278,22 +282,27 @@ impl Following<'_> {
     fn done(&self) -> usize {
         let statuses = self.story.statuses.values();
         let statuses =
-            statuses.filter(|status| status.digest.as_ref() == Some(&self.envelope.digest));
-        let states = statuses.flat_map(|status| status.components.values());
-        let running = states.filter(|state| **state == State::Running).count();
+            statuses.filter(|status| status.digest.as_ref() == Some(&self.goal.envelope.digest));
+        let states = statuses.flat_map(|status| self.goal.states(status));
+        let running = states.filter(|(_, state)| *state == Some(&State::Running));
         let steps = self.resources().map(|resource| match &resource.stage {
             Stage::Making(_) => 1,
             Stage::Settled => 2,
             Stage::Failing(..) | Stage::Refused(..) => 0,
         });
-        running + steps.sum::<usize>()
+        running.count() + steps.sum::<usize>()
     }
 
     /// Returns how long the deploy may get no further. What another host makes may wait for the
     /// builder, so it counts once the builder is done.
     fn patience(&self) -> Duration {
-        let builder = &self.declaration.builder.host;
-        let built = self.story.stage(self.envelope, builder, &BUILDER) == Some(&Stage::Settled);
+        let Goal {
+            envelope,
+            declaration,
+            ..
+        } = self.goal;
+        let builder = &declaration.builder.host;
+        let built = self.story.stage(envelope, builder, &BUILDER) == Some(&Stage::Settled);
         let mut makes = self.resources();
         let makes = makes.any(|resource| {
             matches!(resource.stage, Stage::Making(_)) && (built || resource.key.host == *builder)
@@ -303,15 +312,15 @@ impl Following<'_> {
 
     fn resources(&self) -> impl Iterator<Item = &Resource> {
         let resources = self.story.resources.values();
-        resources.filter(|resource| resource.serial >= self.envelope.serial)
+        resources.filter(|resource| resource.serial >= self.goal.envelope.serial)
     }
 
     /// Returns what `event` tells of this deploy, but not that something is over.
     fn tell(&mut self, event: &Event) -> Vec<Line> {
         let current = match &event.says {
-            Says::Runs(status) => status.digest.as_ref() == Some(&self.envelope.digest),
+            Says::Runs(status) => status.digest.as_ref() == Some(&self.goal.envelope.digest),
             Says::Makes(resource) => {
-                resource.serial >= self.envelope.serial && resource.stage != Stage::Settled
+                resource.serial >= self.goal.envelope.serial && resource.stage != Stage::Settled
             }
             _ => false,
         };
@@ -323,7 +332,7 @@ impl Following<'_> {
     /// Returns a line for each host that now runs the declaration, and, once no host moves any
     /// more, how the deploy ended.
     fn moved(&mut self) -> (Vec<Line>, Option<Exit>) {
-        let phases = self.story.phases(self.envelope, self.declaration);
+        let phases = self.story.phases(self.goal);
         let mut lines = Vec::new();
         for (host, _) in phases.iter().filter(|(_, phase)| *phase == Phase::Runs) {
             if self.deployed.insert(host.clone()) {
@@ -354,7 +363,7 @@ impl Following<'_> {
 #[cfg(test)]
 mod tests {
     use schema::resource::{Change, Key};
-    use schema::test::{VM, status};
+    use schema::test::{VM, status, versions};
 
     use super::*;
 
@@ -362,9 +371,13 @@ mod tests {
     fn a_deploy_gets_further_by_each_step_once_however_often_it_fails() {
         let declaration = Declaration::default();
         let envelope = Signed::draft(&declaration, None, 0).envelope;
+        let versions = versions(&declaration);
         let mut following = Following {
-            envelope: &envelope,
-            declaration: &declaration,
+            goal: Goal {
+                envelope: &envelope,
+                declaration: &declaration,
+                versions: &versions,
+            },
             story: Story::default(),
             deployed: BTreeSet::new(),
         };

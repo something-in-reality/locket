@@ -13,6 +13,7 @@ use futures::future::join_all;
 use futures::stream::{self, Stream, StreamExt as _};
 use identity::{Root, Seed};
 use kernel::{Message, WAITS};
+use manifest::Versions;
 use schema::backup::Backup;
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope};
@@ -28,7 +29,7 @@ use crate::files::{self, Within};
 use crate::line::{Line, Mark, time};
 use crate::locketd::Locketd;
 use crate::loss::{Loss, Losses};
-use crate::story::{Events, Story, described, failing, subject};
+use crate::story::{Events, Goal, Story, described, failing, subject};
 use crate::{Exit, Machine, Refusal, key};
 
 /// How long the controllers and the database are waited for.
@@ -56,6 +57,7 @@ pub(crate) async fn diff(machine: &Machine, within: Within<'_>) -> Result<Exit> 
 pub(crate) struct Plan {
     pub(crate) before: Envelope,
     pub(crate) next: Next,
+    pub(crate) versions: Versions,
     refused: bool,
     lines: Vec<Line>,
     pub(crate) losses: Losses,
@@ -79,6 +81,7 @@ impl Plan {
         let running = newest.read().ok();
         let before = newest.envelope;
         let locket = &evaluated.files.locket.name;
+        let versions = evaluated.versions();
         if let Some(own) = running.as_ref().map(|running| &running.locket)
             && own != locket
         {
@@ -123,6 +126,7 @@ impl Plan {
             return Ok(Plan {
                 before,
                 next: next(declaration),
+                versions,
                 refused: false,
                 lines,
                 losses,
@@ -159,6 +163,10 @@ impl Plan {
         if moves {
             let made;
             (made, losses) = shown(&makes, unsaid, here.as_ref());
+            // Another release has another version of each.
+            if before.format == evaluated.format() {
+                lines.extend(replaced(&story, &versions));
+            }
             lines.extend(made);
             lines.extend(leaves(&running, &declaration));
             notes.extend(again.map(Line::note));
@@ -166,7 +174,11 @@ impl Plan {
             let text = format!("nothing changes since deploy {}", running.serial);
             notes.push(Line::note(text));
             if !story.statuses.is_empty() {
-                notes.extend(story.lags(&before, &running));
+                notes.extend(story.lags(Goal {
+                    envelope: &before,
+                    declaration: &running,
+                    versions: &versions,
+                }));
             }
         }
         lines.extend(notes);
@@ -176,6 +188,7 @@ impl Plan {
                 true => next(declaration),
                 false => Next::Nothing(running),
             },
+            versions,
             refused: moves && makes.values().any(refuses),
             lines,
             losses,
@@ -190,6 +203,27 @@ impl fmt::Display for Plan {
             .try_for_each(|line| writeln!(f, "{line}"))?;
         self.losses.fmt(f)
     }
+}
+
+/// Returns a line for each component of which a host gets another version, as the hosts say what they run.
+fn replaced(story: &Story, versions: &Versions) -> Vec<Line> {
+    let hosts = versions.iter().filter_map(|(host, versions)| {
+        let runs = &story.statuses.get(host)?.components;
+        let replaced = versions.iter().filter(move |(name, version)| {
+            let runs = runs.get(*name).and_then(|it| it.version.as_ref());
+            runs.is_some_and(|runs| runs != *version)
+        });
+        Some(replaced.map(move |(name, _)| (name, host)))
+    });
+    let mut replaced = BTreeMap::<&Name, Vec<&str>>::new();
+    for (name, host) in hosts.flatten() {
+        replaced.entry(name).or_default().push(host.as_str());
+    }
+    let lines = replaced.into_iter().map(|(name, hosts)| {
+        let text = format!("component {name}: another version on {}", hosts.join(", "));
+        Line::change(Mark::Change, text)
+    });
+    lines.collect()
 }
 
 /// Returns the key of zeros, with which a change that takes the locket's key is shown without it.

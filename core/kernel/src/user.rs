@@ -7,7 +7,8 @@ use schema::wire::Call;
 use schema::{Result, UserName};
 
 use crate::inner::{Inner, sender_on};
-use crate::refused;
+use crate::refused::Refused;
+use crate::routes;
 use crate::wire::Sender;
 
 impl Inner {
@@ -21,24 +22,25 @@ impl Inner {
         let Message { value: call, body } = message;
         let sender = Sender::User(user);
         let caller = sender_on(self.identity.host(), &sender);
-        let declaration = self.declared()?;
-        let target = match &call.component {
+        let routes = self.routes()?;
+        let (target, host) = match &call.component {
             Some(target) => {
-                refused::admit(Some(&declaration), &caller, target, &call.interface)?;
-                target
+                let host = call.host.as_ref().or(routes.host(target));
+                let host = host.ok_or_else(|| Refused::Unplaced(target.clone()))?;
+                routes::admit(Some(&routes), &caller, (target, host), &call.interface)?;
+                (target, host)
             }
-            None => Inner::answering(&declaration, &caller, &call.interface)?,
-        };
-        let host = match call.host {
-            Some(host) => host,
-            None => self.placed(&declaration, target)?,
+            None => {
+                let (target, host) = Inner::answering(&routes, &caller, &call.interface)?;
+                (target, call.host.as_ref().unwrap_or(host))
+            }
         };
         let head = self.head(sender, target.clone(), call.interface, &call.function);
         let message = Message {
             value: call.values,
             body,
         };
-        self.send(head, &host, message).await
+        self.send(head, host, message).await
     }
 }
 

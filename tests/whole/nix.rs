@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
+use kernel::{Component, WASM};
+use schema::Name;
 use schema::nix::{Boots, StorePath};
 use serde_json::{Value, json};
 
@@ -40,15 +42,18 @@ struct State {
     evaluations: AtomicUsize,
     /// The roots, as PEM, that the proxy trusts for the internet.
     roots: String,
+    /// The components of the release of locket in the machines' images.
+    first: PathBuf,
 }
 
 impl Evaluated {
-    pub(crate) fn new(files: Files, roots: String) -> Evaluated {
+    pub(crate) fn new(files: Files, roots: String, first: PathBuf) -> Evaluated {
         Evaluated(Arc::new(State {
             files: Mutex::new(files),
             mistake: Mutex::new(None),
             evaluations: AtomicUsize::new(0),
             roots,
+            first,
         }))
     }
 
@@ -74,18 +79,20 @@ pub(crate) fn workspace(path: &str) -> PathBuf {
         .join(path)
 }
 
-/// Returns what nix calls the system of `host` at `revision`: its path and its derivation.
-pub(crate) fn system(host: &str, revision: u32) -> (StorePath, StorePath) {
-    package(&format!("system-{host}-{revision}"))
+/// Returns what nix calls the system of `host` in `files`: its path and its derivation. Its name says the
+/// revision of the host's configuration, and that of each app on it: `system-cloud-2+notes-1`.
+pub(crate) fn system(files: &Files, host: &str) -> (StorePath, StorePath) {
+    let mut name = format!("system-{host}-{}", files.hosts[host].revision);
+    for (app, declared) in files.apps_on(host) {
+        name.push_str(&format!("+{app}-{}", declared.revision));
+    }
+    (path(&name), path(&format!("{name}.drv")))
 }
 
-/// Returns what nix calls the app `app` at `revision`: its path and its derivation.
-pub(crate) fn app(app: &str, revision: u32) -> (StorePath, StorePath) {
-    package(&format!("app-{app}-{revision}"))
-}
-
-fn package(name: &str) -> (StorePath, StorePath) {
-    (path(name), path(&format!("{name}.drv")))
+/// Returns the file of the component `name`: an app at its `revision`, or one of the release of locket whose format
+/// that is.
+fn file(name: &str, revision: u32) -> StorePath {
+    path(&format!("{name}-{revision}.json"))
 }
 
 fn path(name: &str) -> StorePath {
@@ -107,12 +114,9 @@ static FIXTURE: LazyLock<Value> = LazyLock::new(|| {
 
 /// Returns the components of locket's own on the hosts of `files`: each runs where it does in the fixture, whose hosts
 /// have the names of the first three here. The provider `paper` is one as those of accounts are.
-fn own(files: &Files, roots: &str) -> serde_json::Map<String, Value> {
+fn own(files: &Files) -> serde_json::Map<String, Value> {
     let mut own = FIXTURE["components"].as_object().expect("a map").clone();
-    let settings = &mut own["proxy"]["settings"];
-    settings["directory"] = json!(simulation::acme::url("directory"));
-    settings["roots"] = json!(roots);
-    own.insert("paper".to_owned(), own["github"].clone());
+    own.insert(PAPER.to_owned(), own["github"].clone());
     for component in own.values_mut() {
         let runs = component["hosts"].as_array().expect("hosts").clone();
         let like = |host: &str| Value::from(if host == SPARE { CLOUD } else { host });
@@ -122,40 +126,50 @@ fn own(files: &Files, roots: &str) -> serde_json::Map<String, Value> {
     own
 }
 
-/// Returns the component of the app `name`: that of the template, or a guest with the settings that make it the app at
-/// its revision.
-fn component(name: &str, app: &App) -> Value {
-    let (settings, topics, world) = match name {
-        GREETER => {
-            let world = json!({ "imports": [], "exports": ["wasi:http/handler@0.3.2"] });
-            (json!({ "greeting": "hello" }), json!({}), world)
-        }
-        _ => {
-            let topic = App::topic(name);
-            let settings = json!({ "release": app.revision.to_string(), "topic": topic });
-            (
-                settings,
-                json!({ topic: "forever" }),
-                world(name, app.revision),
-            )
-        }
-    };
-    let (path, derivation) = self::app(name, app.revision);
+/// Returns what every host knows of the app `name`.
+fn app(name: &str, app: &App) -> Value {
     let hosts: BTreeSet<&String> = app.hosts.iter().collect();
+    let topics = match name {
+        GREETER => json!({}),
+        _ => json!({ App::topic(name): "forever" }),
+    };
     json!({
         "hosts": hosts,
         "hostnames": [App::hostname(name)],
-        "world": world,
-        "memory": 64 << 20,
-        "settings": settings,
+        "world": world(name, app.revision),
         "topics": topics,
         "zones": false,
-        "package": { "path": path, "derivation": derivation, "platform": platform(VM) },
     })
+}
+
+/// Returns the settings of the component `name`, whose file is of `revision`: those that make a guest the app `name`
+/// at its revision, and for the proxy the internet of the simulation, with its `roots`.
+fn settings(name: &str, revision: u32, roots: &str) -> Value {
+    match name {
+        "proxy" => json!({
+            "directory": simulation::acme::url("directory"),
+            "relay-access": "7841",
+            "roots": roots,
+        }),
+        "nixos" => json!({ "confirm-timeout": "600" }),
+        GREETER => json!({ "greeting": "hello" }),
+        name if is_own(name) => json!({}),
+        name => json!({ "release": revision.to_string(), "topic": App::topic(name) }),
+    }
+}
+
+/// The provider that the tests bring.
+const PAPER: &str = "paper";
+
+fn is_own(name: &str) -> bool {
+    name == PAPER || FIXTURE["components"].get(name).is_some()
 }
 
 /// Returns the world of the app `app` at `revision`: its guest's, less what it does not say.
 fn world(app: &str, revision: u32) -> Value {
+    if app == GREETER {
+        return json!({ "imports": [], "exports": ["wasi:http/handler@0.3.2"] });
+    }
     let world = workspace(&format!("tests/guests/{}/wit/world.wit", guest(app)));
     let world = std::fs::read_to_string(world).expect("the guest's world");
     let mut unsaid = (1..).zip(UNSAID);
@@ -170,10 +184,21 @@ fn world(app: &str, revision: u32) -> Value {
     json!({ "imports": interfaces("import "), "exports": interfaces("export ") })
 }
 
-/// Returns the revision of the system or the app at `path`: 0 for an image's system.
+/// Returns the revision of the host's configuration in the system at `path`: 0 for an image's.
 pub(crate) fn revision(path: &StorePath) -> Option<u32> {
-    let name = path.as_str().split_once('-')?.1;
-    name.rsplit_once('-')?.1.parse().ok()
+    let system = path.name().split('+').next()?;
+    revised(system).map(|(_, revision)| revision)
+}
+
+/// Returns the revision of `app` in the system at `path`, if it has it.
+pub(crate) fn revision_of(app: &str, path: &StorePath) -> Option<u32> {
+    let mut apps = path.name().split('+').skip(1).filter_map(revised);
+    apps.find_map(|(name, revision)| (name == app).then_some(revision))
+}
+
+fn revised(name: &str) -> Option<(&str, u32)> {
+    let (name, revision) = name.rsplit_once('-')?;
+    Some((name, revision.parse().ok()?))
 }
 
 /// The revisions of a host's configuration that are of one release of locket.
@@ -292,8 +317,11 @@ fn locket(files: &Files) -> Value {
 /// The providers that have what [`Files`] says in other words than those of their accounts.
 pub(crate) const OWN: [&str; 3] = ["cloudflare", "google-cloud", "hypervisor"];
 
-/// Returns what `nix eval` prints of `files`, whose proxy trusts `roots`.
-fn printed(files: &Files, roots: &str) -> Value {
+/// Returns what `nix eval` prints of `files`.
+fn printed(files: &Files) -> Value {
+    let mut components = own(files);
+    let apps = files.apps.iter();
+    components.extend(apps.map(|(name, declared)| (name.clone(), app(name, declared))));
     let hosts = files.hosts.iter().map(|(name, host)| {
         let records = (files.records.iter())
             .filter(|_| name == CLOUD)
@@ -315,9 +343,20 @@ fn printed(files: &Files, roots: &str) -> Value {
             let relaying = json!({ "443": schema::test::RELAYING });
             serve.insert(files.relay.clone(), relaying);
         }
-        let (path, derivation) = system(name, host.revision);
+        let runs = |component: &Value| {
+            let hosts = component["hosts"].as_array().expect("hosts");
+            hosts.iter().any(|host| host == name)
+        };
+        let runs = components.iter().filter(|(_, component)| runs(component));
+        let runs = runs.map(|(component, _)| {
+            let app = files.apps.get(component).map(|app| app.revision);
+            let revision = app.unwrap_or(host.revision / RELEASED);
+            (component.clone(), json!(file(component, revision)))
+        });
+        let (path, derivation) = system(files, name);
         let evaluated = json!({
             "system": { "path": path, "derivation": derivation },
+            "components": runs.collect::<serde_json::Map<_, _>>(),
             "boots": (name != LAPTOP).then(|| boots(host.revision)),
             "platform": platform(name),
             "records": records.collect::<serde_json::Map<_, _>>(),
@@ -327,9 +366,6 @@ fn printed(files: &Files, roots: &str) -> Value {
         });
         (name.clone(), evaluated)
     });
-    let mut components = own(files, roots);
-    let apps = files.apps.iter();
-    components.extend(apps.map(|(name, app)| (name.clone(), component(name, app))));
     let locket = locket(files);
     let providers = locket["accounts"].as_object().into_iter().flatten();
     let tokens = providers.map(|(provider, _)| {
@@ -341,12 +377,13 @@ fn printed(files: &Files, roots: &str) -> Value {
     let sealed: Vec<Value> = tokens.values().cloned().chain(secret).collect();
     let images = simulation::published().into_iter();
     let images = images.map(|(platform, image)| (platform.to_string(), json!(image)));
+    let hosts: serde_json::Map<_, _> = hosts.collect();
     json!({
         "format": release(files),
         "locket": locket,
         "tokens": tokens,
         "sealed": sealed,
-        "hosts": hosts.collect::<serde_json::Map<_, _>>(),
+        "hosts": hosts,
         "components": components,
         "images": images.collect::<serde_json::Map<_, _>>(),
     })
@@ -363,27 +400,47 @@ impl simulation::Files for Evaluated {
 
     fn printed(&self) -> Result<manifest::Printed, String> {
         self.0.evaluations.fetch_add(1, Ordering::Relaxed);
-        let mut printed = printed(&self.files(), &self.0.roots);
+        let mut printed = printed(&self.files());
         if let Some(mistake) = *self.mistake() {
             (mistake.nix)(&mut printed);
         }
         Ok(read(printed))
     }
 
-    fn component(&self, built: &StorePath) -> PathBuf {
-        let (_, name) = built.as_str().split_once("-app-").expect("an app");
-        let (app, _) = name.rsplit_once('-').expect("an app and its revision");
-        let built = match app {
-            GREETER => "app".to_owned(),
-            app => format!("guest_{}", guest(app)),
+    fn component(&self, file: &StorePath) -> (Component, PathBuf) {
+        let of = file.name().strip_suffix(".json").and_then(revised);
+        let (name, revision) = of.expect("a component's file");
+        let world = match name {
+            PAPER => FIXTURE["components"]["github"]["world"].clone(),
+            name if is_own(name) => FIXTURE["components"][name]["world"].clone(),
+            app => world(app, revision),
         };
-        workspace(&format!("target/wasm32-wasip3/release/{built}.wasm"))
+        let component = Component {
+            package: PathBuf::from(path(&format!("{name}-{revision}")).as_str()),
+            memory: if is_own(name) { 256 << 20 } else { 64 << 20 },
+            settings: read(settings(name, revision, &self.0.roots)),
+            world: read(world),
+        };
+        let built = |name| workspace("target/wasm32-wasip3/release").join(name);
+        let wasm = match (name, revision) {
+            (GREETER, _) => built("app.wasm".to_owned()),
+            (PAPER, _) => workspace("target/guests/paper").join(WASM),
+            (app, _) if !is_own(app) => built(format!("guest_{}.wasm", guest(app))),
+            (name, 0) => self.0.first.join(name).join(WASM),
+            (name, _) => workspace("target/components").join(name).join(WASM),
+        };
+        (component, wasm)
     }
-}
 
-/// The revision of the system of every host in `files`, by its path.
-pub(crate) fn systems(files: &Files) -> BTreeMap<StorePath, u32> {
-    let systems = files.hosts.iter();
-    let systems = systems.map(|(name, host)| (system(name, host.revision).0, host.revision));
-    systems.collect()
+    fn image(&self, host: &Name) -> BTreeMap<Name, StorePath> {
+        let components: &[&str] = match host.as_str() {
+            LAPTOP => &["nix-darwin", "proxy"],
+            _ => &["builder", "nixos", "proxy"],
+        };
+        let components = components.iter().map(|name| {
+            let component = name.parse().expect("a component's name");
+            (component, file(name, 0))
+        });
+        components.collect()
+    }
 }

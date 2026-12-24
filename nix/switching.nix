@@ -1,6 +1,6 @@
 # The tests of switching on a machine that boots, `nix build .#switching`: nixpkgs' test driver runs
 # the host of switching/locket.nix in QEMU, from the disk that modules/image.nix writes, with UEFI,
-# systemd-boot, systemd, `locketd` and the release's components as every host has them. Its first files
+# systemd-boot, systemd, `locketd` and its components as every host has them. Its first files
 # are those of `locket key credential`, and a user of it deploys each of `systems`, without the locket's
 # key but where a host joins.
 #
@@ -16,7 +16,9 @@
 # - It reaches no network.
 # - Its command's `nix` evaluates nothing: it answers with what the driver evaluated of the flake,
 #   whose derivations the driver writes to the machine's store, as an evaluation does.
-# - A counted boot waits `confirmTimeout` for its confirmation, not the release's ten minutes.
+#
+# Nothing here depends on the machine's speed. Where a system is to be given up, the test ends its time: it starts the
+# service of the rollback's timer, or kills the check of the boot.
 #
 # It is a package and no check, so neither the gate nor `nix flake check` runs it: QEMU needs
 # hardware virtualization, and the machine's systems and its disk an aarch64-linux builder. A Mac
@@ -29,10 +31,6 @@ let
 
   # The file of the machine that has what its command's nix prints.
   evaluation = "/etc/printed.json";
-
-  # The longest that a counted boot waits for its confirmation, in seconds: longer than the machine
-  # takes to start `nixos`.
-  confirmTimeout = 60;
 
   outputs = self.lib.outputs { self = ./switching; };
   inherit (outputs.nixosConfigurations) machine;
@@ -63,8 +61,6 @@ let
         ))
       ];
 
-      systemd.services.locket-boot-check.serviceConfig.TimeoutStartSec = lib.mkForce confirmTimeout;
-
       systemd.services.beside = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
@@ -85,19 +81,40 @@ let
       ];
     }).config;
 
+  # Changes a unit, and `locketd`'s own, so the activation restarts it.
+  next = {
+    systemd.services.beside.environment.SYSTEM = "next";
+    systemd.services.locket.environment.SYSTEM = "next";
+  };
+
   # The configurations of the systems the machine is declared, by name.
   systems = lib.mapAttrs (_: system) {
-    # Changes a unit, and `locketd`'s own, so the activation restarts it.
-    next = {
-      systemd.services.beside.environment.SYSTEM = "next";
-      systemd.services.locket.environment.SYSTEM = "next";
+    inherit next;
+    # Differs from `next` in its `nixos` alone.
+    successor = {
+      imports = [ next ];
+      locket.components.nixos.settings.system = "successor";
+    };
+    # The same, but there is no memory in which its `nixos` starts.
+    silent = {
+      imports = [ next ];
+      locket.components.nixos.memory = lib.mkForce "64 KiB";
     };
     # Changes the unit again.
     later.systemd.services.beside.environment.SYSTEM = "later";
-    # Has a unit that does not start, so its activation fails.
+    # Its `locketd` ends at once.
+    gone =
+      { pkgs, ... }:
+      {
+        imports = [ next ];
+        systemd.services.locket.serviceConfig.ExecStart = lib.mkForce (lib.getExe' pkgs.coreutils "false");
+      };
+    # Has another `nixos`, and a unit that does not start, so its activation fails.
     broken =
       { pkgs, ... }:
       {
+        imports = [ next ];
+        locket.components.nixos.settings.system = "broken";
         systemd.services.broken = {
           wantedBy = [ "multi-user.target" ];
           serviceConfig = {
@@ -130,6 +147,7 @@ let
           derivation = toplevel.drvPath;
         };
         boots = import ./boots.nix { inherit config lib; };
+        components = lib.mapAttrs (_: component: component.file.outPath) config.locket.components;
       };
       of =
         others:
@@ -192,7 +210,6 @@ in
               import time
 
               DISK = "${disk.system.build.image}/${disk.image.filePath}"
-              CONFIRM = ${toString confirmTimeout}
               SYSTEMS = json.loads('${builtins.unsafeDiscardStringContext (builtins.toJSON declared)}')
               PRINTED = json.loads('${builtins.toJSON files}')
               DERIVATIONS = json.loads('${builtins.toJSON derivations}')
@@ -215,7 +232,7 @@ in
                   boot that fell back, `nixos` sets it."""
                   t.assertEqual(machine.succeed("readlink -f /run/current-system").strip(), SYSTEMS[name])
                   profile = "readlink -f /nix/var/nix/profiles/system"
-                  machine.wait_until_succeeds(f"test $({profile}) = {SYSTEMS[name]}", timeout=dt.timedelta(minutes=1))
+                  machine.wait_until_succeeds(f"test $({profile}) = {SYSTEMS[name]}")
 
 
               def entries(name: str) -> list[str]:
@@ -292,7 +309,7 @@ in
               def unanswered(name: str) -> None:
                   """Deploys the system `name`, which the machine runs, in a locket where nobody answers it."""
                   begin(name, "unanswered")
-                  machine.wait_until_succeeds("grep 'Deployed machine' /root/deploy", timeout=dt.timedelta(minutes=2))
+                  machine.wait_until_succeeds("grep 'Deployed machine' /root/deploy")
 
 
               def starts() -> None:
@@ -302,9 +319,9 @@ in
                   machine.wait_for_unit("locket.service")
 
 
-              def reboots(within: int) -> None:
-                  """Waits until the machine has rebooted by itself, within so many seconds, and serves."""
-                  machine.wait_for_shutdown(dt.timedelta(seconds=within))
+              def reboots() -> None:
+                  """Waits until the machine has rebooted by itself, and serves."""
+                  machine.wait_for_shutdown(dt.timedelta(minutes=15))
                   starts()
 
 
@@ -318,7 +335,6 @@ in
                       now = float(machine.succeed("cut -d ' ' -f 1 /proc/uptime")) - int(started) / 1e6
                       silent = set(re.findall(r"^note: (\S+ on \S+) cannot say yet .*: no answer$", printed, re.MULTILINE))
                       print(f"{now:.0f} s after the kernel's start, no answer of: {', '.join(sorted(silent)) or 'none'}")
-                      t.assertLess(now, 180, printed)
 
 
               def assessment() -> str:
@@ -328,14 +344,38 @@ in
 
               def stays(name: str) -> None:
                   """Checks that the machine, which has just started, runs the system `name`, and marks the
-                  entry it booted good before the check of the boot would give it up."""
+                  entry it booted good. A machine whose check of the boot gives it up goes off instead."""
                   runs(name)
                   with machine.nested("waiting until the boot is marked good"):
-                      deadline = time.monotonic() + CONFIRM / 2
                       while assessment() not in ["good", "clean"]:
-                          t.assertLess(time.monotonic(), deadline, "the boot is not marked good")
                           time.sleep(1)
                   t.assertIn("", entries(name))
+
+
+              def elapses() -> None:
+                  """Has the host revert as it does once the time for the trial is over: the activation has ended, and the
+                  timer that starts the way back is gone."""
+                  machine.wait_until_fails("systemctl is-active locket-switch.service")
+                  machine.succeed("systemctl start locket-rollback.service && systemctl stop locket-rollback.timer")
+
+
+              def given_up() -> None:
+                  """Waits until the machine has given up the system that it tried."""
+                  machine.wait_until_fails("grep '\"ended\":null' /var/lib/locket/nixos/trial")
+
+
+              def kernel() -> str:
+                  """Returns what tells a start of `locketd`, and of a service beside it, from another."""
+                  return machine.succeed("systemctl show --property=InvocationID locket beside")
+
+
+              def activation() -> float:
+                  """Returns how many seconds the last activation took, by what systemd logged of its unit."""
+                  logged = machine.succeed("journalctl --unit=locket-switch _PID=1 --output=json").splitlines()
+                  entries = [json.loads(entry) for entry in logged]
+                  last = [entry for entry in entries if entry["INVOCATION_ID"] == entries[-1]["INVOCATION_ID"]]
+                  times = [int(entry["__MONOTONIC_TIMESTAMP"]) for entry in last]
+                  return (max(times) - min(times)) / 1e6
 
 
               machine.start()
@@ -355,26 +395,61 @@ in
               machine.fail("test -e /var/lib/locket-restore/new")
 
               with subtest("a system is switched to in place, and `locketd` starts again"):
-                  before = machine.succeed("systemctl show --property=MainPID locket")
+                  before = kernel()
                   ended, printed = deploy("next")
                   t.assertEqual(ended, 0, printed)
                   runs("next")
                   t.assertEqual(entries("next"), ["+1"])
-                  t.assertNotEqual(machine.succeed("systemctl show --property=MainPID locket"), before)
+                  t.assertNotEqual(kernel(), before)
                   stored()
 
-              with subtest("a system whose activation fails is reverted"):
+              with subtest("a system in which components alone change restarts nothing, and its own `nixos` keeps it"):
+                  before, began = kernel(), time.monotonic()
+                  ended, printed = deploy("successor")
+                  t.assertEqual(ended, 0, printed)
+                  print(f"the deploy took {time.monotonic() - began:.1f} s, and its activation {activation():.1f} s")
+                  runs("successor")
+                  t.assertEqual(kernel(), before)
+
+              with subtest("a system whose own `nixos` does not start is reverted"):
+                  begin("silent", "alone")
+                  machine.wait_until_succeeds("grep '`nixos` on machine is started again' /root/deploy")
+                  t.assertEqual(machine.succeed("readlink -f /run/current-system").strip(), SYSTEMS["silent"])
+                  profile = machine.succeed("readlink -f /nix/var/nix/profiles/system").strip()
+                  t.assertEqual(profile, SYSTEMS["successor"])
+                  machine.succeed("systemctl is-active locket-rollback.timer")
+                  elapses()
+                  given_up()
+                  runs("successor")
+                  t.assertEqual(kernel(), before)
+
+              with subtest("a system whose `locketd` does not start is reverted, and the one before goes on"):
+                  begin("gone", "alone")
+                  machine.wait_until_succeeds("systemctl is-failed locket-switch.service")
+                  t.assertEqual(machine.succeed("readlink -f /run/current-system").strip(), SYSTEMS["gone"])
+                  machine.fail("pgrep -x locketd")
+                  elapses()
+                  machine.wait_for_unit("locket.service")
+                  given_up()
+                  runs("successor")
+
+              with subtest("a system whose activation fails is reverted, and its components with it"):
+                  before = kernel()
                   ended, printed = deploy("broken")
                   t.assertEqual(ended, 1, printed)
-                  runs("next")
+                  runs("successor")
+                  # The deploy ends once the host runs the version of each component that the system has.
+                  ended, printed = deploy("successor")
+                  t.assertEqual(ended, 0, printed)
+                  t.assertEqual(kernel(), before)
                   machine.fail("systemctl is-active locket-rollback.timer")
                   machine.fail("systemctl cat broken.service")
 
               with subtest("a host restarts into a system it switched to in place, though nobody answers"):
-                  unanswered("next")
+                  unanswered("successor")
                   machine.shutdown()
                   starts()
-                  stays("next")
+                  stays("successor")
 
               with subtest("a host reboots by itself out of a system in which nobody answers"):
                   # It falls back to a system that it has switched to in place, whose entry it never booted.
@@ -389,21 +464,22 @@ in
                   t.assertEqual(ended, 1, printed)
                   t.assertIn("machine restarts: its kernel parameters change", printed)
                   begin("rebooted", "unanswered", restarts=True)
-                  reboots(300)
+                  reboots()
                   runs("rebooted")
                   machine.succeed("grep locket.system=rebooted /proc/cmdline")
                   t.assertEqual((assessment(), entries("rebooted")), ("dirty", ["+0-1"]))
 
-                  reboots(CONFIRM + 60)
+                  machine.succeed("systemctl kill --signal=KILL locket-boot-check.service")
+                  reboots()
                   stays("later")
                   t.assertEqual(entries("rebooted"), ["+0-1"])
-                  machine.wait_until_fails("grep '\"ended\":null' /var/lib/locket/nixos/trial", timeout=dt.timedelta(minutes=1))
+                  given_up()
                   trial = json.loads(machine.succeed("cat /var/lib/locket/nixos/trial"))
                   t.assertEqual((trial["system"], trial["ended"] is None), (SYSTEMS["rebooted"], False), trial)
 
               with subtest("a host tries the system again in a newer deploy, and keeps it once answered"):
                   begin("rebooted", "alone", restarts=True)
-                  reboots(300)
+                  reboots()
                   stays("rebooted")
                   ended, printed = deploy("rebooted")
                   t.assertEqual(ended, 0, printed)

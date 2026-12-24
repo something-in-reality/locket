@@ -261,7 +261,10 @@
       locket = pkgs.symlinkJoin {
         pname = "locket";
         inherit version;
-        passthru = { inherit format; };
+        passthru = {
+          inherit format;
+          components = release;
+        };
         paths = [
           cli
           locketd

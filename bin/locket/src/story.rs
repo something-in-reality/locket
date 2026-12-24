@@ -7,15 +7,16 @@ use anstream::adapter::strip_str;
 use anyhow::Result;
 use bytesize::ByteSize;
 use futures::future::{FutureExt as _, select_all};
+use manifest::Versions;
 use schema::backup::Backup;
 use schema::certificate::Certificate;
 use schema::database::{Pages, Position, Record, Start};
 use schema::declaration::{Declaration, Envelope};
-use schema::kernel::{State, Status};
-use schema::nix::{BUILDER, SYSTEM};
+use schema::kernel::{Component, State, Status};
+use schema::nix::{BUILDER, SYSTEM, StorePath};
 use schema::resource::{self, Change, Resource, Stage};
 use schema::service::Failure;
-use schema::{Error, Event as _, Name, TopicName};
+use schema::{Error, Event as _, Name, TopicName, native};
 use serde_json::Value;
 
 use crate::line::Line;
@@ -155,6 +156,38 @@ pub(crate) struct Story {
     pub(crate) backups: BTreeMap<Name, u64>,
 }
 
+/// What a deploy brings the hosts to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Goal<'a> {
+    pub(crate) envelope: &'a Envelope,
+    pub(crate) declaration: &'a Declaration,
+    pub(crate) versions: &'a Versions,
+}
+
+impl Goal<'_> {
+    /// Returns each component that `host` runs, with its version, as [`Component::version`].
+    fn components(&self, host: &Name) -> impl Iterator<Item = (&Name, Option<&StorePath>)> {
+        let natives = self.declaration.runs(host).map(|(name, _)| name);
+        let natives = natives.filter(|name| native::is(name));
+        let versions = self.versions.get(host).into_iter().flatten();
+        let versions = versions.map(|(name, version)| (name, Some(version)));
+        natives.map(|name| (name, None)).chain(versions)
+    }
+
+    /// Returns the state of each component of the deploy that `status` says its host runs, or `None` for one
+    /// that is not there yet.
+    pub(crate) fn states<'a>(
+        &'a self,
+        status: &'a Status,
+    ) -> impl Iterator<Item = (&'a Name, Option<&'a State>)> {
+        self.components(&status.host).map(move |(name, version)| {
+            let runs = status.components.get(name);
+            let runs = runs.filter(|it| it.version.as_ref() == version);
+            (name, runs.map(|it| &it.state))
+        })
+    }
+}
+
 /// How far a host is with a deploy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -257,20 +290,16 @@ impl Story {
         }
     }
 
-    /// Returns how far each host is with the deploy of `declaration`, which `envelope` is of.
-    pub(crate) fn phases(
-        &self,
-        envelope: &Envelope,
-        declaration: &Declaration,
-    ) -> Vec<(Name, Phase)> {
-        let hosts = declaration.hosts.keys();
-        let phases = hosts.map(|host| (host.clone(), self.phase(envelope, declaration, host)));
+    /// Returns how far each host is with the deploy `goal`.
+    pub(crate) fn phases(&self, goal: Goal<'_>) -> Vec<(Name, Phase)> {
+        let hosts = goal.declaration.hosts.keys();
+        let phases = hosts.map(|host| (host.clone(), self.phase(goal, host)));
         phases.collect()
     }
 
     /// Returns a line for each host that does not run the deploy.
-    pub(crate) fn lags(&self, envelope: &Envelope, declaration: &Declaration) -> Vec<Line> {
-        let phases = self.phases(envelope, declaration).into_iter();
+    pub(crate) fn lags(&self, goal: Goal<'_>) -> Vec<Line> {
+        let phases = self.phases(goal).into_iter();
         let lags = phases.filter_map(|(host, phase)| match phase {
             Phase::Runs => None,
             Phase::Moves(why) | Phase::Failed(why) => {
@@ -312,7 +341,12 @@ impl Story {
         made.min().map(|(_, made)| made)
     }
 
-    fn phase(&self, envelope: &Envelope, declaration: &Declaration, host: &Name) -> Phase {
+    fn phase(&self, goal: Goal<'_>, host: &Name) -> Phase {
+        let Goal {
+            envelope,
+            declaration,
+            ..
+        } = goal;
         let refused = |host| {
             let mut controllers = declaration.controllers(host);
             controllers.find_map(|controller| match self.stage(envelope, host, controller)? {
@@ -342,13 +376,9 @@ impl Story {
                 None => "it has no declaration".to_owned(),
             });
         }
-        for (name, _) in declaration.runs(host) {
-            match status.components.get(name) {
-                Some(State::Running) => {}
-                Some(State::Restarting(ended) | State::Replacing(Some(ended))) => {
-                    return Phase::Failed(format!("`{name}` does not start: {ended}"));
-                }
-                _ => return Phase::Moves(format!("`{name}` is loading")),
+        for (name, state) in goal.states(status) {
+            if let Some(State::Restarting(ended) | State::Replacing(Some(ended))) = state {
+                return Phase::Failed(format!("`{name}` does not start: {ended}"));
             }
         }
         for controller in declaration.controllers(host) {
@@ -359,7 +389,11 @@ impl Story {
             };
             return Phase::Moves(self.making(envelope, host).unwrap_or(why));
         }
-        Phase::Runs
+        let mut states = goal.states(status);
+        match states.find(|(_, state)| *state != Some(&State::Running)) {
+            Some((name, _)) => Phase::Moves(format!("`{name}` is loading")),
+            None => Phase::Runs,
+        }
     }
 }
 
@@ -370,10 +404,11 @@ fn runs(before: Option<&Status>, status: &Status) -> Vec<Told> {
     {
         told.push(over("Running", format!("{serial} on {}", status.host)));
     }
-    for (component, state) in &status.components {
-        let known = before.and_then(|before| before.components.get(component));
+    for (name, Component { state, .. }) in &status.components {
+        let known = before.and_then(|before| before.components.get(name));
+        let known = known.map(|known| &known.state);
         if known != Some(state) {
-            told.extend(runs_as(&status.host, component, known, state));
+            told.extend(runs_as(&status.host, name, known, state));
         }
     }
     told
@@ -392,7 +427,7 @@ fn runs_as(host: &Name, component: &Name, before: Option<&State>, state: &State)
             );
             failed.then(|| Line::status("Recovered", on).into())
         }
-        State::Loading | State::Missing { .. } | State::Replacing(None) => None,
+        State::Loading | State::Replacing(None) => None,
     }
 }
 

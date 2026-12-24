@@ -1,26 +1,41 @@
-# The interfaces that the world of the file `path`, a component's `world.wit`, imports and exports. Each is on a line
-# of its own, by its full name or, where it is of the file's own package, by its name in it. A world that it includes
-# is one of the packages of core/locket/wit/deps.
+# The interfaces that the world of the file `path`, a component's `world.wit`, imports and exports. Each is named in
+# full or, where it is of the file's own package, by its name in it; any other item is refused. A world that it
+# includes is one of the packages of core/locket/wit/deps.
 lib: path:
 let
-  # What stands between `keyword` and `;` on each line of `text` that begins with it.
+  # The text without its comments.
+  bare =
+    text:
+    lib.concatStrings (
+      lib.filter lib.isString (builtins.split "//[^\n]*|/[*]([^*]|[*]+[^*/])*[*]+/" text)
+    );
+
+  # What each statement of `text` that begins with `keyword` names. A statement ends with `;`, or with the brace of
+  # what it opens.
   said =
     keyword: text:
     let
-      begins = line: builtins.match "[[:space:]]*${keyword}[[:space:]].*" line != null;
+      parts = builtins.split "([;{}])" text;
+      ends = lib.imap0 (at: part: {
+        inherit part;
+        end = lib.elemAt (parts ++ [ [ "" ] ]) (at + 1);
+      }) parts;
+      begins =
+        it:
+        lib.isString it.part && builtins.match "(.*[[:space:])])?${keyword}[[:space:]].*" it.part != null;
       name =
-        line:
+        it:
         let
-          matched = builtins.match "[[:space:]]*${keyword}[[:space:]]+([^;[:space:]]+);.*" line;
+          matched = builtins.match "(.*[[:space:])])?${keyword}[[:space:]]+([a-zA-Z0-9:/@.%+-]+)[[:space:]]*" it.part;
         in
-        if matched == null then
-          throw "`${toString path}`: `${lib.trim line}` is not `${keyword} <interface>;`"
+        if matched == null || it.end != [ ";" ] then
+          throw "`${toString path}`: `${lib.trim it.part}${lib.head it.end}` is not `${keyword} <interface>;`"
         else
-          lib.head matched;
+          lib.last matched;
     in
-    map name (lib.filter begins (lib.splitString "\n" text));
+    map name (lib.filter begins ends);
 
-  # What the world of the file `text`, whose lines are `body`, imports and exports.
+  # What the world of the file `text`, whose statements are `body`, imports and exports.
   read =
     text: body:
     let
@@ -46,11 +61,11 @@ let
     name:
     let
       parts = builtins.match "[^:]+:([^/]+)/([^@]+)@.*" name;
-      text = builtins.readFile (../core/locket/wit/deps + "/${lib.head parts}.wit");
+      text = bare (builtins.readFile (../core/locket/wit/deps + "/${lib.head parts}.wit"));
       after = lib.last (lib.splitString "\nworld ${lib.last parts} {" text);
     in
     read text (lib.head (lib.splitString "\n}" after));
 
-  text = builtins.readFile path;
+  text = bare (builtins.readFile path);
 in
 read text text

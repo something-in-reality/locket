@@ -3,9 +3,9 @@ use std::fmt::{self, Debug};
 
 use anyhow::Result;
 use identity::{Root, Seed};
-use manifest::{Files, Manifest, Printed, SecretFile};
+use manifest::{Files, Manifest, Printed, SecretFile, Versions};
 use schema::Name;
-use schema::declaration::{Component, Declaration, Host, Instance, Source};
+use schema::declaration::{Component, Declaration, Host, World};
 use schema::nix::{NIX_DARWIN, NIXOS};
 
 use crate::files::{self, Within};
@@ -35,6 +35,10 @@ impl Evaluated {
         self.printed.format
     }
 
+    pub(crate) fn versions(&self) -> Versions {
+        self.printed.versions()
+    }
+
     /// Returns the declaration that the files make after `before`, and the sealed files that no locket
     /// reads.
     pub(crate) fn declare(
@@ -48,9 +52,10 @@ impl Evaluated {
 }
 
 /// Returns each way in which `to` differs from `from`, a line each; first each component that
-/// becomes `root` on its hosts, or no longer is.
+/// becomes `root` on its hosts, or opens sockets there, or no longer does.
 pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
-    let mut lines = roots(from, to);
+    let mut lines = reaching("root", World::is_root, (from, to));
+    lines.extend(reaching("sockets", World::is_networked, (from, to)));
     let hosts = (&from.hosts, &to.hosts);
     lines.extend(compared("host", hosts, host));
     let components = (&from.components, &to.components);
@@ -101,7 +106,7 @@ pub(crate) fn unlike(from: &Declaration, to: &Declaration) -> Option<&'static st
     let said = |it: &Declaration| {
         let hosts = it.hosts.iter().map(|(name, host)| (name, &host.users));
         let components = it.components.iter();
-        let apps = components.filter(|(_, component)| component.built().is_some());
+        let apps = components.filter(|(_, component)| !component.hostnames.is_empty());
         let apps = apps.map(|(name, app)| (name, &app.hosts, &app.hostnames));
         let placed = [NIXOS, NIX_DARWIN].into_iter().filter_map(|name| {
             let sealed = it.components.get(&name)?.sealed.iter();
@@ -140,14 +145,18 @@ fn shown(value: impl Debug) -> String {
     format!("{value:?}")
 }
 
-/// A component that is `root` can do anything that its hosts can.
-fn roots(from: &Declaration, to: &Declaration) -> Vec<Line> {
+/// Returns a line for each component whose world `reaches` out of it, to `what`, and did not, or no longer does.
+fn reaching(
+    what: &str,
+    reaches: fn(&World) -> bool,
+    (from, to): (&Declaration, &Declaration),
+) -> Vec<Line> {
     let [old, new] = [from, to].map(|declaration| -> BTreeSet<&Name> {
         let components = declaration.components.iter();
-        let roots = components.filter(|(_, component)| component.instance.world.is_root());
-        roots.map(|(name, _)| name).collect()
+        let reaching = components.filter(|(_, component)| reaches(&component.world));
+        reaching.map(|(name, _)| name).collect()
     });
-    let line = |mark, name| Line::change(mark, format!("component {name}: root"));
+    let line = |mark, name| Line::change(mark, format!("component {name}: {what}"));
     let gained = new.difference(&old).map(|name| line(Mark::New, name));
     let lost = old.difference(&new).map(|name| line(Mark::Remove, name));
     gained.chain(lost).collect()
@@ -196,29 +205,12 @@ fn host(from: &Host, to: &Host) -> Vec<String> {
 }
 
 fn component(from: &Component, to: &Component) -> Vec<String> {
-    let mut how = Vec::new();
-    let (old, new) = (&from.instance, &to.instance);
-    if old.source != new.source {
-        how.push(match &new.source {
-            Source::Store(built) => format!("build {}", built.path.name()),
-            Source::Release => "the release's".to_owned(),
-            Source::Native => "the kernel's".to_owned(),
-        });
-    }
-    how.extend(listed("host", &from.hosts, &to.hosts));
+    let mut how = listed("host", &from.hosts, &to.hosts);
     how.extend(listed("hostname", &from.hostnames, &to.hostnames));
     how.extend(entries("topic", &from.topics, &to.topics));
     how.extend(entries("secret", &from.sealed, &to.sealed));
-    let settings = |instance: &Instance| {
-        let settings = instance.settings.iter();
-        settings
-            .map(|(name, value)| format!("{name} = {value}"))
-            .collect::<Vec<_>>()
-    };
-    how.extend(listed("setting", &settings(old), &settings(new)));
-    if old.memory != new.memory {
-        how.push("memory".to_owned());
-    }
+    how.extend(listed("import", &from.world.imports, &to.world.imports));
+    how.extend(listed("export", &from.world.exports, &to.world.exports));
     how
 }
 
@@ -251,7 +243,7 @@ fn entries<K: Ord + fmt::Display, V: PartialEq>(
 #[cfg(test)]
 mod tests {
     use schema::Retention;
-    use schema::interface::programs;
+    use schema::interface::{programs, sockets};
     use schema::test::{LAPTOP, SITE, VM};
 
     use super::*;
@@ -288,12 +280,17 @@ mod tests {
         next.builder.host = LAPTOP;
         let site = next.components.get_mut(&SITE).expect("site");
         site.topics.clear();
-        site.instance.world.imports.push(programs::UNSAFE);
+        site.world
+            .imports
+            .extend([programs::UNSAFE, sockets::TYPES]);
         let expected = [
             "+ component site: root",
+            "+ component site: sockets",
             "~ host laptop",
             "~ host vm: its image's system",
             "~ component site: -topic notes.note.v1",
+            "~ component site: +import locket:programs/unsafe@3.0.0",
+            "~ component site: +import wasi:sockets/types@0.3.2",
             "+ cloudflare example.org",
             "~ builder: laptop",
         ];

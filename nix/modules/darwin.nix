@@ -41,6 +41,7 @@ let
   kernel = lib.escapeShellArgs [
     launcher
     (lib.getExe' cfg.package "locketd")
+    "run"
     "--credential"
     cfg.credential
     "--state"
@@ -69,6 +70,13 @@ in
     (lib.mkIf cfg.enable {
       system.activationScripts.preActivation.text = ''
         install -d -m 0700 "${support}" "${cfg.stateDirectory}" "${output}"
+      '';
+
+      # The kernel runs the components of the new system, as its launcher passes on no signal but SIGTERM.
+      system.activationScripts.postActivation.text = ''
+        if ! /usr/bin/diff -r /etc/locket/components /run/current-system/etc/locket/components &> /dev/null; then
+          /usr/bin/pkill -HUP -x locketd || true
+        fi
       '';
 
       launchd.daemons.locket = {

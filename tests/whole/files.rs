@@ -127,6 +127,12 @@ impl Files {
         self.hosts.get_mut(name).expect("the files have the host")
     }
 
+    /// Returns each app on `host`, by name.
+    pub(crate) fn apps_on(&self, host: &str) -> impl Iterator<Item = (&String, &App)> {
+        let apps = self.apps.iter();
+        apps.filter(move |(_, app)| app.hosts.iter().any(|on| on == host))
+    }
+
     /// Returns the folders of buckets that `host` is to reach: that of its backups, if the storage is a bucket.
     pub(crate) fn folders_of(&self, host: &str) -> Vec<String> {
         let bucket = self.storage.strip_prefix("gs://").into_iter();

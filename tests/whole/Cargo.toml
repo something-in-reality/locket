@@ -37,6 +37,7 @@ net.workspace = true
 iroh.workspace = true
 schema = { workspace = true, features = ["test-utils"] }
 simulation.workspace = true
+kernel.workspace = true
 # The locket's storage in memory, and what goes wrong with it.
 object_store.workspace = true
 database = { workspace = true, features = ["test-utils"] }

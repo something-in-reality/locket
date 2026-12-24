@@ -12,7 +12,7 @@ use simulation::providers::github::{Access, OWNER, StandIn};
 use tokio::time::Instant;
 
 use crate::command::Ran;
-use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
+use crate::files::{App, CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
 use crate::guarantees::{Broken, once_mended};
 use crate::life::{LONG, Life};
 use crate::nix::{self, PASSWORD};
@@ -446,10 +446,25 @@ async fn archived(life: &Life) -> Result<(), Broken> {
     deploys(life, 0).await.map(drop)
 }
 
-/// The vm keeps a system only once another host has answered it, and does not try it again.
+/// The vm keeps a system only once another host has answered it, and does not try it again. An app of the vm's comes
+/// and goes back with it.
 async fn cut_off(life: &Life) -> Result<(), Broken> {
-    for another in [false, true] {
+    const VISITS: &str = "visits";
+    let visits = |revision| {
+        let hosts = vec![VM.to_owned()];
+        move |files: &mut Files| {
+            drop(
+                files
+                    .apps
+                    .insert(VISITS.to_owned(), App { revision, hosts }),
+            )
+        }
+    };
+    life.world.edit(visits(1)).await;
+    deploys(life, 0).await?;
+    for (kept, another) in (1..).zip([false, true]) {
         let guarantee = "a_host_keeps_a_system_only_once_another_host_has_answered";
+        life.world.edit(visits(kept + 1)).await;
         let (before, after) = revise(life, VM, another).await;
         alone(life, VM, true);
         life.deploy(VM, Duration::ZERO).await;
@@ -461,9 +476,18 @@ async fn cut_off(life: &Life) -> Result<(), Broken> {
         let again = comes_to(life, VM, after, LONG).await;
         must(!again, guarantee, ("it tries again", after))?;
         life.settle().await;
+        let went_back = async || {
+            let shown = life.world.notes(VISITS).await?;
+            (shown.revision == kept).then_some(())
+        };
+        let went_back = life.until(SOON, went_back).await.is_some();
+        must(went_back, "an_app_goes_back_with_its_hosts_system", kept)?;
         deploys(life, 0).await?;
     }
-    Ok(())
+    life.world
+        .edit(|files| drop(files.apps.remove(VISITS)))
+        .await;
+    deploys(life, 0).await.map(drop)
 }
 
 /// A deploy waits for no host that is off, and says which. The host catches up by itself, but for what
@@ -611,7 +635,9 @@ async fn often(life: &Life) -> Result<(), Broken> {
         };
         let mut diff = None;
         let says = async || {
-            let (runs, _) = nix::system(VM, runs(life, VM)?);
+            let mut found = life.world.files();
+            found.host(VM).revision = runs(life, VM)?;
+            let (runs, _) = nix::system(&found, VM);
             let line = format!("{begins}nixos {VM}: system, runs {runs} -> ");
             let shown = diff.insert(life.world.command.diff(LAPTOP).await);
             shown.out.contains(&line).then_some(())

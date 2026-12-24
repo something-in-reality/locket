@@ -14,7 +14,7 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Root, SecretKey, Seed};
-use kernel::{Directories, Kernel};
+use kernel::{DIRECTORY, Directories, Kernel};
 use parking_lot::Mutex;
 use rustls::pki_types::ServerName;
 use schema::declaration::{Declaration, Platform};
@@ -30,13 +30,13 @@ use crate::hypervisor::Hypervisor;
 use crate::internet::{Connection, Internet, Net, Reach};
 use crate::logins::Logins;
 use crate::machine::Machine;
-use crate::nix::Nix;
+use crate::nix::{Nix, below, symlink};
 use crate::programs::Programs;
 use crate::providers::Providers;
 use crate::tasks::Tasks;
 use crate::{acme, client};
 
-/// The directories every host's image contains, which the release's components read and write.
+/// The directories every host's image contains, which the system's components read and write.
 const IMAGE: [&str; 6] = [
     "nix/store",
     "nix/var/nix/gcroots",
@@ -93,7 +93,7 @@ pub struct Hosts {
     root: Seed<Root>,
     locket: Name,
     endpoints: Arc<dyn Endpoints>,
-    release: PathBuf,
+    format: u32,
     seed: u64,
     clock: Paused,
     nix: Nix,
@@ -140,9 +140,9 @@ pub struct Parts {
     pub root: Seed<Root>,
     pub locket: Name,
     pub endpoints: Arc<dyn Endpoints>,
-    /// The release of locket in the machines' images, and in each system that is not given another
-    /// ([`Nix::bring`]), laid out by [`release`](crate::release()).
-    pub release: PathBuf,
+    /// The format of the release of locket in the machines' images, and in each system that is not
+    /// given another ([`Nix::bring`]).
+    pub format: u32,
     pub seed: u64,
     pub clock: Paused,
     pub nix: Nix,
@@ -156,7 +156,7 @@ impl std::fmt::Debug for Parts {
         f.debug_struct("Parts")
             .field("directory", &self.directory)
             .field("locket", &self.locket)
-            .field("release", &self.release)
+            .field("format", &self.format)
             .field("seed", &self.seed)
             .finish_non_exhaustive()
     }
@@ -172,7 +172,7 @@ impl Hosts {
             root: parts.root,
             locket: parts.locket,
             endpoints: parts.endpoints,
-            release: parts.release,
+            format: parts.format,
             seed: parts.seed,
             clock: parts.clock,
             nix: parts.nix,
@@ -232,12 +232,24 @@ impl Hosts {
         &self.tasks
     }
 
-    /// Returns the release of locket in the system that the machine of `host` runs, from which its
-    /// kernel loads its components.
+    /// Returns the format of the release of locket in the system that the machine of `host` runs.
     #[must_use]
-    pub fn release(&self, host: &Name) -> PathBuf {
-        let brought = self.nix.brought(&self.machine(host).state().current);
-        brought.unwrap_or_else(|| self.release.clone())
+    pub fn format(&self, host: &Name) -> u32 {
+        self.format_of(&self.machine(host).state().current)
+    }
+
+    pub(crate) fn format_of(&self, system: &StorePath) -> u32 {
+        self.nix.format(system).unwrap_or(self.format)
+    }
+
+    /// Links the components of the system that the machine of `host` runs, as its activation does.
+    fn activate(&self, host: &Name) -> io::Result<()> {
+        let root = self.directories(host).root;
+        let current = below(&root, &self.machine(host).state().current);
+        let link = root.join(DIRECTORY);
+        fs_err::create_dir_all(link.parent().expect("it is below the root"))?;
+        drop(std::fs::remove_file(&link));
+        symlink(&current.join(DIRECTORY), &link)
     }
 
     /// Returns the directories of `host`, which exist once it has started.
@@ -475,6 +487,7 @@ impl Hosts {
         let boot_id = format!("{}\n", self.machine(host).state().boot_id);
         fs_err::write(directories.root.join(BOOT_ID), boot_id)?;
         self.nix.root(host, directories.root.clone())?;
+        self.activate(host)?;
         let programs = self.programs(host, &directories.root);
         let (lines, writer) = (Arc::clone(&self.lines), host.clone());
         let output = move |component: &Name, line: &str| {
@@ -496,7 +509,7 @@ impl Hosts {
                 Unsafe::with(kernel, programs, system)
             })
             .output(output)
-            .release(self.release(host))
+            .format(self.format(host))
             .clock(self.clock)
             .seed(self.seed)
             .network(self.network(host.as_str()))
@@ -573,14 +586,22 @@ impl Hosts {
         Ok(())
     }
 
-    pub(crate) fn restarted(&self, host: &Name) {
+    /// Has the kernel of `host` read the components of the system that the machine runs now, in a task
+    /// of the simulation, as a switch does. The kernel of `another` release starts instead.
+    pub(crate) fn switched(&self, host: &Name, another: bool) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
             self.tasks.spawn(async move {
-                match hosts.stop(&host).await {
-                    true => hosts.start(&host).await,
-                    false => Ok(()),
+                let Some(kernel) = hosts.kernel(&host) else {
+                    return Ok(());
+                };
+                if another {
+                    drop(kernel);
+                    hosts.stop(&host).await;
+                    return hosts.start(&host).await;
                 }
+                hosts.activate(&host)?;
+                Ok(kernel.reload()?)
             });
         }
     }

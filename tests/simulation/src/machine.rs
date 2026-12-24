@@ -453,6 +453,13 @@ impl Machine {
                 "{}\n{}\n",
                 inner.state.current, inner.state.profile
             )),
+            ("readlink", ["-f", file]) => {
+                let file = file.replace(CURRENT, inner.state.current.as_str());
+                let root = fs_err::canonicalize(root)?;
+                let leads = fs_err::canonicalize(root.join(file.trim_start_matches('/')))?;
+                let leads = leads.strip_prefix(&root).unwrap_or(&leads);
+                Output::ok(format!("/{}\n", leads.display()))
+            }
             ("readlink", ["-m", files @ ..]) => Output::ok(
                 files
                     .iter()
@@ -719,10 +726,9 @@ async fn switching(machine: Weak<Mutex<Inner>>, log: Option<PathBuf>) {
 
 fn switched(inner: &mut Inner, system: StorePath) {
     let before = std::mem::replace(&mut inner.state.current, system);
-    if let Some(hosts) = inner.hosts.upgrade()
-        && hosts.nix().brought(&before) != hosts.nix().brought(&inner.state.current)
-    {
-        hosts.restarted(&inner.host);
+    if let Some(hosts) = inner.hosts.upgrade() {
+        let another = hosts.format_of(&before) != hosts.format_of(&inner.state.current);
+        hosts.switched(&inner.host, another);
     }
 }
 

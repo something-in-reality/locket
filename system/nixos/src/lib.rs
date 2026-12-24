@@ -1,5 +1,5 @@
-//! `nixos`: switches a NixOS host to its declared system, confirms its boot, and places its files
-//! and apps. Beside that it keeps the host's tokens fresh, and publishes the failures of its units.
+//! `nixos`: switches a NixOS host to its declared system, confirms its boot, and places its files.
+//! Beside that it keeps the host's tokens fresh, and publishes the failures of its units.
 
 mod boots;
 mod command;
@@ -18,7 +18,7 @@ use host::storage::refreshing;
 use host::{CURRENT, Error, Need, Result};
 use host::{State, Step, Unit, Wanted};
 use locket::schema::nix::{Boots, NIXOS, STORE, SYSTEM, StorePath, Systems};
-use locket::schema::setting::HOST;
+use locket::schema::setting::{HOST, VERSION};
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Declared, Process, setting, sleep};
 
@@ -96,19 +96,18 @@ impl Controller for Nixos {
             (SYSTEM, Own::System { host, boots }),
             (BOOT, Own::Boot(boot)),
         ];
-        Ok(host::find(&NIXOS, wanted, own).await?)
+        Ok(host::find(wanted, own).await?)
     }
 
-    /// Returns the files, the confirmation of the boot, the apps, and then the switch, so that a
-    /// system starts with what it needs. What continues a trial comes before the apps, as its timer
-    /// runs. While a boot awaits another host's answer its system does too, and no other is tried.
+    /// Returns the files, the confirmation of the boot, and then the switch, so that a system starts
+    /// with what it needs. While a boot awaits another host's answer its system does too, and no other
+    /// is tried.
     fn plan(wanted: &Wanted, found: &Resources<State<Own>>) -> Vec<Change<State<Own>, Step<Act>>> {
         let own = |name: &str| match &found.get(name)?.state {
             State::Own(own) => Some(own),
             _ => None,
         };
         let mut changes = host::files(wanted, found);
-        let apps = host::apps(wanted, found);
         let confirm = match own(BOOT) {
             Some(Own::Boot(Boot::Tried)) => vec![Act::Reach, Act::Confirm],
             Some(Own::Boot(Boot::Kept)) => vec![Act::Confirm],
@@ -123,7 +122,6 @@ impl Controller for Nixos {
             ));
         }
         let (Some(need), Some(Own::System { host, boots })) = (&wanted.system, own(SYSTEM)) else {
-            changes.extend(apps);
             return changes;
         };
         let acts = switch::steps(need, host);
@@ -142,19 +140,15 @@ impl Controller for Nixos {
         });
         let switch =
             (!steps.is_empty()).then(|| Change::to(SYSTEM, to, steps).restarting(restarts));
-        if begins {
-            changes.extend(apps);
-            let switch = switch.map(|switch| host::unless_refused(switch, need, &host.systems));
-            changes.extend(switch);
-        } else {
-            changes.extend(switch);
-            changes.extend(apps);
-        }
+        changes.extend(switch.map(|switch| match begins {
+            true => host::unless_refused(switch, need, &host.systems),
+            false => switch,
+        }));
         changes
     }
 
     async fn make(&self, _: &str, step: &Step<Act>, _: &Permit) -> locket::schema::Result<()> {
-        let Some(act) = host::make(&NIXOS, step).await? else {
+        let Some(act) = host::make(step).await? else {
             return Ok(());
         };
         Ok(self.act(act).await?)
@@ -171,6 +165,12 @@ impl Nixos {
                     Either::Left((answered, _)) => Ok(answered?),
                     Either::Right(_) => Err(transient("no other host of the locket answers")),
                 }
+            }
+            Act::Await => {
+                while settled().await?.replaced {
+                    sleep(POLL).await;
+                }
+                Ok(())
             }
             Act::Confirm => Ok(locket::filesystem::write(RUN, CONFIRMED, &[]).await?),
             Act::Stop => {
@@ -319,7 +319,10 @@ async fn settled() -> Result<Host> {
     };
     let systems = host::systems().await?;
     let tried = locket::filesystem::read(RUN, TRIED).await?.is_some();
+    let installed = Process::output(command::installed()).await?;
+    let version: StorePath = setting(VERSION)?;
     Ok(Host {
+        replaced: installed.trim_ascii() != version.as_str().as_bytes(),
         rebooted: systems.tries.is_some() && !tried,
         systems,
         reverts: timer == Unit::Active,

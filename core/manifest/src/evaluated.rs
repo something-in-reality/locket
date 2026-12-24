@@ -29,6 +29,19 @@ pub struct Printed {
     pub images: BTreeMap<Platform, Image>,
 }
 
+/// The version of each component in the system of each host.
+pub type Versions = BTreeMap<Name, BTreeMap<Name, StorePath>>;
+
+impl Printed {
+    #[must_use]
+    pub fn versions(&self) -> Versions {
+        let hosts = self.hosts.iter();
+        let versions =
+            hosts.map(|(host, evaluation)| (host.clone(), evaluation.components.clone()));
+        versions.collect()
+    }
+}
+
 /// The published image of a platform, as the locket's release locks it.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +61,7 @@ impl From<&Image> for declaration::Image {
     }
 }
 
-/// A component as the systems of its hosts configure it, `locket.components.<component>`.
+/// What every host knows of a component, as the systems of its hosts configure it.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,38 +70,10 @@ pub struct Component {
     pub hosts: Vec<Name>,
     pub hostnames: Vec<Hostname>,
     pub world: World,
-    /// In bytes.
-    pub memory: u64,
-    pub settings: BTreeMap<String, String>,
     #[serde_as(as = "BTreeMap<_, DisplayFromStr>")]
     pub topics: BTreeMap<TopicName, Retention>,
     /// Whether the accounts of the component, a provider, are the zones of the locket's DNS records.
     pub zones: bool,
-    /// `None` for a component of locket's release.
-    pub package: Option<Package>,
-}
-
-/// An app's package, whose output has its `component.wasm`.
-#[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Package {
-    pub path: StorePath,
-    pub derivation: StorePath,
-    #[serde_as(as = "DisplayFromStr")]
-    pub platform: Platform,
-}
-
-impl From<&Package> for Built {
-    fn from(package: &Package) -> Built {
-        Built {
-            path: package.path.clone(),
-            derivation: Derivation {
-                path: package.derivation.clone(),
-                platform: package.platform,
-            },
-        }
-    }
 }
 
 /// A host as its configuration evaluates.
@@ -97,6 +82,8 @@ impl From<&Package> for Built {
 #[serde(deny_unknown_fields)]
 pub struct Evaluation {
     pub system: System,
+    /// The file of each component, `/etc/locket/components/<component>.json`.
+    pub components: BTreeMap<Name, StorePath>,
     /// `None` for a Mac.
     pub boots: Option<Boots>,
     #[serde_as(as = "DisplayFromStr")]

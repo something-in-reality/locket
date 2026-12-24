@@ -1,16 +1,14 @@
-//! The host's files, its apps, and the record of a switch, which `nixos` and `nix-darwin` make
+//! The host's files, and the record of a switch, which `nixos` and `nix-darwin` make
 //! alike. A switch can restart the component that makes it, or the host, while the database is
 //! away, so the host says itself what it tries: the file `TRIAL` is there from before a switch
 //! until the host has committed to the system. A system that it gave up stays named there, with the
 //! reason.
 
-use std::collections::BTreeMap;
-
 use controller::{Change, Found, Resources};
 use locket::filesystem::directory;
 use locket::schema::Name;
 use locket::schema::declaration::System;
-use locket::schema::nix::{Boots, Kept, Refusal, StorePath, Systems};
+use locket::schema::nix::{Boots, Refusal, StorePath, Systems};
 use locket::{Command, Declared, Process};
 use serde::{Deserialize, Serialize};
 use wasip3::filesystem::types::ErrorCode;
@@ -18,7 +16,7 @@ use wasip3::filesystem::types::ErrorCode;
 use crate::error::failed;
 use crate::files::{self, Content, Files, Placed};
 use crate::store::{self, READLINK};
-use crate::{APP, Error, Need, Result, app, derivation, fetch, system};
+use crate::{Error, Need, Result, derivation, fetch, system};
 
 const STATE: &str = "/state";
 
@@ -39,9 +37,6 @@ pub struct Wanted {
     pub system: Option<Need>,
     /// What the system boots, where the declaration says it.
     pub boots: Option<Boots>,
-    /// Each app of the host, by the name of its resource. `None` where another release made the newest
-    /// declaration, of which only the envelope is read: the host keeps the apps that it has.
-    apps: Option<BTreeMap<String, Need>>,
     files: Files,
 }
 
@@ -50,7 +45,6 @@ pub struct Wanted {
 #[serde(untagged)]
 pub enum State<S> {
     Own(S),
-    App(Kept),
     File(Placed),
 }
 
@@ -59,8 +53,6 @@ pub enum State<S> {
 pub enum Step<A> {
     Own(A),
     Fetch(Need),
-    Keep(String, StorePath),
-    Drop(String),
     Write(String, Content),
     Remove(String),
 }
@@ -79,35 +71,26 @@ impl Wanted {
         let own = declaration.builds_own(host);
         let built = if own { derivation(host) } else { system(host) };
         let named = declared.envelope.systems.get(host);
-        let apps = declaration.runs(host).filter_map(|(name, component)| {
-            let system = System::from(component.built()?);
-            Some((app(name), need(system, app(name), false)))
-        });
         let readable = !declared.by_another_release();
         let boots = declaration.hosts.get(host).filter(|_| readable);
         Ok(Wanted {
             system: named.map(|system| need(system.clone(), built, own)),
             boots: boots.and_then(|declared| declared.boots.clone()),
-            apps: readable.then(|| apps.collect()),
             files: files::wanted(declared, controller, host).await?,
         })
     }
 }
 
-/// Returns the files and the apps of the host on which `controller` runs, and each resource of `own`.
+/// Returns the files of the host, and each resource of `own`.
 pub async fn find<S>(
-    controller: &Name,
     wanted: &Wanted,
     own: impl IntoIterator<Item = (&'static str, S)>,
 ) -> Result<Resources<State<S>>> {
     let own = own.into_iter();
     let own = own.map(|(name, state)| (name.to_owned(), State::Own(state)));
-    let apps = store::links(controller).await?.into_iter();
-    let apps = apps.filter(|(name, _)| name.starts_with(APP));
-    let apps = apps.map(|(name, path)| (name, State::App(Kept { path })));
     let files = files::find(&wanted.files).await?.into_iter();
     let files = files.map(|(name, placed)| (name, State::File(placed)));
-    let resources = own.chain(apps).chain(files);
+    let resources = own.chain(files);
     Ok(resources
         .map(|(name, state)| (name, Found::ours(state)))
         .collect())
@@ -118,38 +101,11 @@ pub fn files<S, A>(wanted: &Wanted, found: &Resources<State<S>>) -> Vec<Change<S
     files::plan(&wanted.files, found)
 }
 
-/// Returns the changes to the apps of a host.
-pub fn apps<S, A>(wanted: &Wanted, found: &Resources<State<S>>) -> Vec<Change<State<S>, Step<A>>> {
-    let Some(apps) = &wanted.apps else {
-        return Vec::new();
-    };
-    let kept = |name: &str, path: &StorePath| {
-        let state = found.get(name).map(|found| &found.state);
-        matches!(state, Some(State::App(kept)) if kept.path == *path)
-    };
-    let lacking = apps.iter().filter_map(|(name, need)| {
-        let path = &need.system.path;
-        let steps = vec![
-            Step::Fetch(need.clone()),
-            Step::Keep(name.clone(), path.clone()),
-        ];
-        let change = Change::to(name, State::App(Kept { path: path.clone() }), steps);
-        (!kept(name, path)).then_some(change)
-    });
-    let gone = found
-        .keys()
-        .filter(|name| name.starts_with(APP) && !apps.contains_key(*name));
-    let gone = gone.map(|name| Change::delete(name, vec![Step::Drop(name.clone())]));
-    lacking.chain(gone).collect()
-}
-
-/// Makes `step` on the host on which `controller` runs, or returns the platform's own step.
-pub async fn make<'a, A>(controller: &Name, step: &'a Step<A>) -> Result<Option<&'a A>> {
+/// Makes `step` on the host, or returns the platform's own step.
+pub async fn make<A>(step: &Step<A>) -> Result<Option<&A>> {
     match step {
         Step::Own(own) => return Ok(Some(own)),
         Step::Fetch(need) => fetch(need).await?,
-        Step::Keep(name, path) => store::link(controller, name, path).await?,
-        Step::Drop(name) => store::unlink(controller, name).await?,
         Step::Write(path, content) => files::place(path, content).await?,
         Step::Remove(path) => files::remove(path).await?,
     }
@@ -284,47 +240,5 @@ impl Unit {
         };
         let lines = crate::log::last(log).await?;
         Ok(Some(if lines.is_empty() { result } else { lines }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use locket::schema::declaration::{Declaration, Envelope};
-    use locket::schema::test::{CLOUD, LOCKET, path, root};
-
-    use super::*;
-
-    /// Returns each app of which something is planned, and whether it is dropped, on a host with an
-    /// old build of `site` and one of an app that is gone, where the newest declaration is `serial`.
-    fn planned(serial: u64) -> Vec<(String, bool)> {
-        let newest = Declaration {
-            serial,
-            ..Declaration::default()
-        };
-        let declared = Declared {
-            envelope: Envelope::seal(&newest, &root(0).child(&LOCKET)).envelope,
-            declaration: Arc::new(Declaration::default()),
-        };
-        let (controller, host) = (Name::from_static("no-controller"), CLOUD);
-        let wanted = Wanted::of(&declared, &controller, &host);
-        let wanted = futures::executor::block_on(wanted).expect("no file is opened");
-        let old = |name: &str| {
-            let state = State::App(Kept { path: path("old") });
-            (name.to_owned(), Found::ours(state))
-        };
-        let found: Resources<State<()>> = ["app site", "app gone"].map(old).into();
-        let changes = apps::<(), ()>(&wanted, &found).into_iter();
-        changes
-            .map(|change| (change.resource, change.to.is_none()))
-            .collect()
-    }
-
-    #[test]
-    fn a_host_keeps_its_newest_apps_alone_and_all_of_them_where_it_cannot_read_the_newest() {
-        let (site, gone) = ("app site".to_owned(), "app gone".to_owned());
-        assert_eq!(planned(1), [(site, false), (gone, true)]);
-        assert_eq!(planned(2), []);
     }
 }

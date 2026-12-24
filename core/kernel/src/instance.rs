@@ -9,29 +9,24 @@
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::io;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
-use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::future::FusedFuture as _;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
 use parking_lot::Mutex;
-use schema::database::Hash;
-use schema::declaration::{self, Source, WASM};
 use schema::interface::cli::RUN;
 use schema::interface::http::{CLIENT, HANDLER};
 use schema::kernel;
 use schema::{Error, Interface, Name, Result};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
-use wasmtime::component::{Accessor, Func, Instance, InstancePre, Val};
+use wasmtime::component::{Accessor, Func, Instance, Val};
 use wasmtime::{AsContextMut, format_err};
 use wasmtime_wasi_http::Error as HttpError;
 use wasmtime_wasi_http::WasiHttpView;
@@ -40,11 +35,12 @@ use wasmtime_wasi_http::p3::Request as HttpRequestResource;
 use wasmtime_wasi_http::p3::bindings::Service;
 
 use crate::Message;
+use crate::component::{Components, Installed, Loaded};
 use crate::inner::Inner;
 use crate::refused::Refused;
 use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
-use crate::{engine, link, state};
+use crate::{engine, link};
 
 /// The longest wait between two instances. After one that ran longer than this, [`WAITS`] starts
 /// over.
@@ -57,39 +53,34 @@ pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
 
 const STOPPED: &str = "kernel stopped";
 
-pub(crate) const NATIVE: &str = "native component not loaded";
-
-/// The time between two looks for a component's file while it is on its way to the host.
-const LOOKS: Duration = Duration::from_secs(1);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
     Start(Name),
     /// Beside its serving instance, in place of any that is loading.
     Replace(Name),
-    /// Drops the loading instance, as the serving one is again as declared.
+    /// Drops the loading instance, as the serving one is again the one installed.
     Cancel(Name),
     Stop(Name),
 }
 
 /// Returns the changes that make a kernel that runs `running`, each a serving instance and the one
-/// loading beside it, run `declared`. The stops come first.
+/// loading beside it, run `installed`. The stops come first.
 pub(crate) fn changes(
-    declared: &BTreeMap<&Name, &declaration::Instance>,
-    running: &BTreeMap<&Name, (&declaration::Instance, Option<&declaration::Instance>)>,
+    installed: &Components,
+    running: &BTreeMap<&Name, (&Installed, Option<&Installed>)>,
 ) -> Vec<Change> {
     let stops = running
         .keys()
-        .filter(|name| !declared.contains_key(*name))
+        .filter(|name| !installed.contains_key(**name))
         .map(|name| Change::Stop((*name).clone()));
-    let rest = declared.iter().filter_map(|(name, instance)| {
-        let name = (*name).clone();
+    let rest = installed.iter().filter_map(|(name, installed)| {
+        let name = name.clone();
         match running.get(&name) {
             None => Some(Change::Start(name)),
-            Some((serving, loading)) if serving == instance => {
+            Some((serving, loading)) if *serving == installed => {
                 loading.map(|_| Change::Cancel(name))
             }
-            Some((_, Some(loading))) if loading == instance => None,
+            Some((_, Some(loading))) if *loading == installed => None,
             Some(_) => Some(Change::Replace(name)),
         }
     });
@@ -197,16 +188,16 @@ impl Jobs {
     }
 }
 
-/// A component as declared once, and its task, which is aborted once the slot is dropped.
+/// One version of a component, and its task, which is aborted once the slot is dropped.
 pub(crate) struct Slot {
-    instance: declaration::Instance,
+    installed: Installed,
     jobs: Jobs,
     shown: Shown,
     _task: AbortOnDropHandle<()>,
 }
 
 impl Slot {
-    pub(crate) fn start(inner: &Arc<Inner>, name: &Name, instance: declaration::Instance) -> Slot {
+    pub(crate) fn start(inner: &Arc<Inner>, name: &Name, installed: Installed) -> Slot {
         let (jobs, received) = mpsc::channel(QUEUED);
         let shown = Shown {
             state: Arc::new(Mutex::new(kernel::State::Loading)),
@@ -215,12 +206,12 @@ impl Slot {
         let task = Task {
             inner: Arc::downgrade(inner),
             name: name.clone(),
-            instance: instance.clone(),
+            installed: installed.clone(),
             shown: shown.clone(),
             jobs: received,
         };
         Slot {
-            instance,
+            installed,
             jobs: Jobs {
                 name: name.clone(),
                 jobs,
@@ -260,9 +251,9 @@ impl Placed {
         }
     }
 
-    pub(crate) fn instances(&self) -> (&declaration::Instance, Option<&declaration::Instance>) {
-        let next = self.next.as_ref().map(|next| &next.instance);
-        (&self.serving.instance, next)
+    pub(crate) fn versions(&self) -> (&Installed, Option<&Installed>) {
+        let next = self.next.as_ref().map(|next| &next.installed);
+        (&self.serving.installed, next)
     }
 
     pub(crate) fn replace(&mut self, slot: Slot) {
@@ -285,7 +276,7 @@ impl Placed {
     /// Returns the jobs of the serving slot, which answers every request until the next slot's
     /// instance runs. One for an interface that only the next slot exports is refused for now.
     pub(crate) fn jobs(&self, interface: &Interface) -> std::result::Result<Jobs, Refused> {
-        let exports = |slot: &Slot| slot.instance.world.exports(interface);
+        let exports = |slot: &Slot| slot.installed.component.world.exports(interface);
         match &self.next {
             Some(next) if exports(next) && !exports(&self.serving) => Err(Refused::Unready {
                 component: self.serving.jobs.name.clone(),
@@ -329,15 +320,10 @@ pub(crate) struct Exports {
     client: Option<Arc<web::Exported>>,
 }
 
-struct Loaded {
-    pre: InstancePre<State>,
-    component: Arc<wasmtime::component::Component>,
-}
-
 struct Task {
     inner: Weak<Inner>,
     name: Name,
-    instance: declaration::Instance,
+    installed: Installed,
     shown: Shown,
     jobs: mpsc::Receiver<Job>,
 }
@@ -350,12 +336,9 @@ impl Task {
         loop {
             let loaded = match self.load().await {
                 Ok(loaded) => loaded,
-                Err(state) => {
-                    let wait = match state {
-                        kernel::State::Missing { .. } => LOOKS,
-                        _ => waits.next().expect("the waits are without end"),
-                    };
-                    self.ended("loading failed", state);
+                Err(failed) => {
+                    self.ended("loading failed", failed);
+                    let wait = waits.next().expect("the waits are without end");
                     self.refusing(tokio::time::sleep(wait)).await;
                     continue;
                 }
@@ -368,7 +351,7 @@ impl Task {
                     Ok(Err(ended)) => ended,
                     Err(panic) => format!("trapped: {}", panicked(&*panic)),
                 };
-                self.ended("instance ended", kernel::State::Restarting(ended));
+                self.ended("instance ended", ended);
                 if started.elapsed() > LONGEST {
                     waits = WAITS.build();
                 }
@@ -378,13 +361,11 @@ impl Task {
         }
     }
 
-    fn ended(&self, what: &str, state: kernel::State) {
-        if let kernel::State::Restarting(ended) = &state
-            && let Some(inner) = self.inner.upgrade()
-        {
+    fn ended(&self, what: &str, ended: String) {
+        if let Some(inner) = self.inner.upgrade() {
             (inner.output)(&self.name, &format!("{what}: {ended}"));
         }
-        self.shown.set(state);
+        self.shown.set(kernel::State::Restarting(ended));
     }
 
     /// Runs `future`, and drops each job that arrives meanwhile, which makes it fail with
@@ -400,43 +381,17 @@ impl Task {
         }
     }
 
-    /// Returns the component linked, or its state if it does not load.
-    fn load(&self) -> impl Future<Output = std::result::Result<Loaded, kernel::State>> + use<> {
-        let inner = self.inner.clone();
-        let (name, instance) = (self.name.clone(), self.instance.clone());
-        let file = match inner.upgrade() {
-            Some(inner) => file(&inner, &name, &instance.source),
-            None => Err(STOPPED.to_owned()),
-        };
-        let failed = kernel::State::Restarting;
-        async move {
-            let file = file.map_err(failed)?;
-            let wasm = match crate::blocking(|| std::fs::read(&file)) {
-                Ok(wasm) => Bytes::from(wasm),
-                Err(error) => {
-                    let file = file.display().to_string();
-                    return Err(match error.kind() {
-                        io::ErrorKind::NotFound => kernel::State::Missing { file },
-                        _ => failed(format!("failed to read `{file}`: {}", report(error))),
-                    });
-                }
-            };
-            let component = engine::compile(Hash::of(&wasm), wasm)
-                .await
-                .map_err(|error| failed(because("compile", error)))?;
-            let inner = inner.upgrade().ok_or_else(|| failed(STOPPED.to_owned()))?;
-            let linker = state::linker(&inner, &name, &instance, &component)
-                .map_err(|error| failed(because("link", error)))?;
-            let pre = linker
-                .instantiate_pre(&component)
-                .map_err(|error| failed(because("link", error)))?;
-            Ok(Loaded { pre, component })
-        }
+    /// Returns the component linked, or why it does not load.
+    async fn load(&self) -> std::result::Result<Loaded, String> {
+        let inner = self.inner.upgrade().ok_or(STOPPED)?;
+        let (root, network) = (&inner.directories.root, inner.network.as_deref());
+        let component = &self.installed.component;
+        component.load(&self.inner, network, root, &self.name).await
     }
 
     async fn run(&mut self, loaded: &Loaded) -> std::result::Result<(), String> {
         let inner = self.inner.upgrade().ok_or(STOPPED)?;
-        let state = State::new(&inner, &self.name, &self.instance)
+        let state = State::new(&inner, &self.name, &self.installed)
             .map_err(|error| because("create state", error))?;
         let mut store = engine::store(state, inner.ordered);
         drop(inner);
@@ -462,7 +417,10 @@ impl Task {
 }
 
 /// Returns why an instance ended or did not load: `what` failed with `error`.
-fn because(what: &str, error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> String {
+pub(crate) fn because(
+    what: &str,
+    error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> String {
     format!("failed to {what}: {}", report(error))
 }
 
@@ -472,22 +430,6 @@ fn panicked(panic: &(dyn Any + Send)) -> String {
     match message {
         Some(message) => format!("panicked: {message}"),
         None => "panicked".to_owned(),
-    }
-}
-
-/// Returns `<release>/<name>/component.wasm`, or `component.wasm` in a store path under the
-/// kernel's root.
-fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<PathBuf, String> {
-    match source {
-        Source::Native => Err(NATIVE.to_owned()),
-        Source::Release => {
-            let release = inner.release.as_ref().ok_or("kernel has no release")?;
-            Ok(release.join(name.as_str()).join(WASM))
-        }
-        Source::Store(built) => {
-            let path = built.path.as_str().trim_start_matches('/');
-            Ok(inner.directories.root.join(path).join(WASM))
-        }
     }
 }
 

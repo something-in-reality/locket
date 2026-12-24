@@ -1,7 +1,7 @@
 //! Why a kernel does not deliver or answer a request, and the admission of one.
 
 use identity::EndpointId;
-use schema::declaration::{self, Declaration, Envelope, Signer, Unopened, held};
+use schema::declaration::{self, Envelope, Signer, Unopened};
 use schema::kernel::State;
 use schema::{Caller, Interface, Name, Transient};
 
@@ -37,8 +37,9 @@ pub(crate) enum Refused {
     Unnamed,
     #[error("`{component}` does not run on `{host}`")]
     Elsewhere { component: Name, host: Name },
-    #[error("`{0}` does not run here")]
-    Absent(Name),
+    /// The declaration places it on the host, whose system does not have it yet.
+    #[error("`{0}` is not in the host's system yet")]
+    Uninstalled(Name),
     #[error("`{component}` is not running: {}", why(.state))]
     Unready { component: Name, state: State },
     #[error("`{0}` is busy")]
@@ -83,8 +84,8 @@ fn by(signer: Option<&Signer>) -> String {
 }
 
 impl Transient for Refused {
-    /// Returns whether the refusal passes once a host is reached, a declaration arrives or an
-    /// instance runs. Every other is the declaration's, which only a new deploy changes, or the
+    /// Returns whether the refusal passes once a host is reached or switched, a declaration arrives
+    /// or an instance runs. Every other is the declaration's, which only a new deploy changes, or the
     /// request's own.
     fn is_transient(&self) -> bool {
         match self {
@@ -92,6 +93,7 @@ impl Transient for Refused {
             Refused::Stopped
             | Refused::Undeclared
             | Refused::Stranger(_)
+            | Refused::Uninstalled(_)
             | Refused::Unready { .. }
             | Refused::Busy(_) => true,
             _ => false,
@@ -103,44 +105,7 @@ fn why(state: &State) -> String {
     match state {
         State::Running => String::from("its instance ended"),
         State::Loading => String::from("loading"),
-        State::Missing { file } => format!("`{file}` is not on the host"),
         State::Restarting(ended) | State::Replacing(Some(ended)) => ended.clone(),
         State::Replacing(None) => String::from("replacing"),
-    }
-}
-
-/// Admits a call by `declaration`. What the holder of the locket's key may call needs none.
-pub(crate) fn admit(
-    declaration: Option<&Declaration>,
-    caller: &Caller,
-    target: &Name,
-    interface: &Interface,
-) -> Result<(), Refused> {
-    if *caller == Caller::Holder && held(interface) {
-        return Ok(());
-    }
-    let declaration = declaration.ok_or(Refused::Undeclared)?;
-    let admitted = declaration.admits(caller, target, interface);
-    admitted.map_err(|refused| Refused::Denied {
-        caller: caller.clone(),
-        refused,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-
-    use schema::interface::{database, programs};
-    use schema::native::{DATABASE, UNSAFE};
-
-    use super::*;
-
-    #[test]
-    fn the_lockets_key_logs_in_to_a_host_with_no_declaration_and_calls_nothing_else() {
-        let login = admit(None, &Caller::Holder, &UNSAFE, &programs::LOGIN);
-        assert_matches!(login, Ok(()));
-        let read = admit(None, &Caller::Holder, &DATABASE, &database::READ);
-        assert_matches!(read, Err(Refused::Undeclared));
     }
 }

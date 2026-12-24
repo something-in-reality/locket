@@ -400,11 +400,11 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
                 .into_iter()
                 .any(begins);
             let switches = |files: &Files| {
-                files.hosts.get(host).is_some_and(|declared| {
-                    let (path, _) = nix::system(host, declared.revision);
+                files.hosts.contains_key(host) && {
+                    let (path, _) = nix::system(files, host);
                     let to = made.rsplit(" -> ").next().unwrap_or_default();
                     begins("system, ") && path.to_string().starts_with(to.trim_end_matches('…'))
-                })
+                }
             };
             let system = format!("nixos {host}: system, ");
             let shows = shown.iter().any(|shown| shown.starts_with(&system));

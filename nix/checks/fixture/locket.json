@@ -5,10 +5,9 @@
       "hosts": [
         "vm"
       ],
-      "memory": 67108864,
-      "package": null,
-      "settings": {},
-      "topics": {},
+      "topics": {
+        "locket.resource.v1": "forever"
+      },
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
@@ -32,10 +31,10 @@
       "hosts": [
         "vm"
       ],
-      "memory": 67108864,
-      "package": null,
-      "settings": {},
-      "topics": {},
+      "topics": {
+        "locket.resource.v1": "forever",
+        "locket.status.v1": "0s"
+      },
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
@@ -56,10 +55,9 @@
       "hosts": [
         "vm"
       ],
-      "memory": 67108864,
-      "package": null,
-      "settings": {},
-      "topics": {},
+      "topics": {
+        "locket.resource.v1": "forever"
+      },
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
@@ -80,10 +78,9 @@
       "hosts": [
         "vm"
       ],
-      "memory": 268435456,
-      "package": null,
-      "settings": {},
-      "topics": {},
+      "topics": {
+        "locket.resource.v1": "forever"
+      },
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
@@ -107,10 +104,9 @@
       "hosts": [
         "laptop"
       ],
-      "memory": 268435456,
-      "package": null,
-      "settings": {},
-      "topics": {},
+      "topics": {
+        "locket.resource.v1": "forever"
+      },
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
@@ -134,10 +130,11 @@
       "hosts": [
         "laptop"
       ],
-      "memory": 67108864,
-      "package": null,
-      "settings": {},
-      "topics": {},
+      "topics": {
+        "locket.backup.v1": "30 days",
+        "locket.failure.v1": "30 days",
+        "locket.resource.v1": "forever"
+      },
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
@@ -162,12 +159,11 @@
         "cloud",
         "vm"
       ],
-      "memory": 67108864,
-      "package": null,
-      "settings": {
-        "confirm-timeout": "600"
+      "topics": {
+        "locket.backup.v1": "30 days",
+        "locket.failure.v1": "30 days",
+        "locket.resource.v1": "forever"
       },
-      "topics": {},
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
@@ -193,14 +189,9 @@
         "laptop",
         "vm"
       ],
-      "memory": 268435456,
-      "package": null,
-      "settings": {
-        "directory": "https://acme-v02.api.letsencrypt.org/directory",
-        "relay-access": "7841",
-        "roots": ""
+      "topics": {
+        "locket.certificate.v1": "30 days"
       },
-      "topics": {},
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
@@ -240,6 +231,10 @@
           "loglevel=4",
           "lsm=landlock,yama,bpf"
         ]
+      },
+      "components": {
+        "nixos": "/nix/store/1nhlrjrrx9m1vj00nb4sl3px1q5nwwrl-nixos.json",
+        "proxy": "/nix/store/0fanba3f2md1svmfawf56kvqjbz5y5b1-proxy.json"
       },
       "firewall": {
         "tcp": [
@@ -300,6 +295,11 @@
     },
     "laptop": {
       "boots": null,
+      "components": {
+        "hypervisor": "/nix/store/00ngbsb2zypvciimqi3fix0pc7qbhbm6-hypervisor.json",
+        "nix-darwin": "/nix/store/14pfp1z7wqd8x8lw5qvpcm6r4r0q4hdl-nix-darwin.json",
+        "proxy": "/nix/store/0fanba3f2md1svmfawf56kvqjbz5y5b1-proxy.json"
+      },
       "firewall": {
         "tcp": [],
         "udp": []
@@ -332,6 +332,14 @@
           "loglevel=4",
           "lsm=landlock,yama,bpf"
         ]
+      },
+      "components": {
+        "builder": "/nix/store/1rvnry0mc6d9b03cps8rs908vkhsvjqr-builder.json",
+        "cloudflare": "/nix/store/0lqqj22zbych7hamyizkc6yj8sq70pq0-cloudflare.json",
+        "github": "/nix/store/1g4rxmgxrc9r6hpymvgfrwplc66gl1dx-github.json",
+        "google-cloud": "/nix/store/1yrwskqy0s7mjnsmyqdbsil70g1imirf-google-cloud.json",
+        "nixos": "/nix/store/1nhlrjrrx9m1vj00nb4sl3px1q5nwwrl-nixos.json",
+        "proxy": "/nix/store/0fanba3f2md1svmfawf56kvqjbz5y5b1-proxy.json"
       },
       "firewall": {
         "tcp": [],
