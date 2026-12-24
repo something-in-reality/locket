@@ -31,6 +31,17 @@ def as_user(command: str) -> str:
     return machine.succeed(f"su - user -c {quoted(command)} < /dev/null")
 
 
+def state(unit: str) -> tuple[str, str]:
+    shown = machine.get_unit_info(unit)
+    return shown["ActiveState"], shown["Result"]
+
+
+def recovers(unit: str) -> None:
+    """Waits until the log says that `unit`, which has failed, runs again."""
+    newest = f"locket log | grep -F '`{unit}` on machine' | tail -1 | grep Recovered"
+    machine.wait_until_succeeds(newest, timeout=dt.timedelta(minutes=5))
+
+
 def backs_up() -> None:
     machine.succeed("systemctl start locket-backup.service")
 
@@ -96,6 +107,7 @@ for made in ["/tmp/first", "/root/key"]:
 installs()
 machine.fail("test -e /var/lib/locket-restore/new")
 machine.succeed("journalctl --boot --unit locket-restore | grep 'No backup of this host in file:///srv/locket'")
+recovers("locket-restore.service")
 
 with subtest("a host backs up what it keeps, and nothing that opens its secrets"):
     as_user(r"""
@@ -236,15 +248,17 @@ with subtest("a host that was there before its storage keeps what it has, and wa
     starts()
     machine.wait_for_unit("multi-user.target", timeout=dt.timedelta(minutes=5))
     keeps(newer)
-    # A backup right after the boot waits for the password, which comes with the credential.
+    # A backup right after the boot fails without the password, which comes with the credential, and starts again.
     machine.fail("test -e /run/secrets/storage/password")
-    machine.succeed("systemctl start --no-block locket-backup.service")
-    machine.wait_until_succeeds("journalctl --boot --unit locket-backup | grep 'This host waits for'")
+    machine.succeed("systemd-run --unit asked --property Type=exec --remain-after-exit systemctl start locket-backup.service")
+    machine.wait_until_succeeds("test $(systemctl show --property=NRestarts --value locket-backup) -gt 0")
+    t.assertEqual(state("asked"), ("active", "success"))
     machine.copy_from_host(str(machine.out_dir / "first"), "/root/first")
     machine.succeed("install -D /root/first/locket.cred /boot/loader/credentials/locket.cred")
     machine.wait_for_unit("locket.service")
-    backs_up()
-    machine.fail("journalctl --boot --unit locket-backup | grep Failed")
+    machine.wait_until_succeeds("systemctl show --property=SubState asked | grep exited", timeout=dt.timedelta(minutes=5))
+    t.assertEqual(state("asked"), ("active", "success"))
+    recovers("locket-backup.service")
     keeps(newer)
     t.assertIn("notes/since", machine.succeed("locket-backup ls latest"))
     machine.succeed("systemctl start locket-backup-check.service")
@@ -253,3 +267,25 @@ with subtest("the first backup of a host makes its repository"):
     machine.succeed(f"rm -rf {BACKUP}")
     backs_up()
     t.assertIn("notes/since", machine.succeed("locket-backup ls latest"))
+
+with subtest("a backup whose storage stays away fails"):
+    machine.succeed("systemctl stop locket.service && mv /run/secrets/storage /run/secrets/away")
+    # The ten starts, without the time between them.
+    machine.succeed(r"""
+        mkdir -p /run/systemd/system/locket-backup.service.d
+        printf '[Service]\nRestartSec=1s\n' > /run/systemd/system/locket-backup.service.d/soon.conf
+        systemctl daemon-reload && systemctl reset-failed locket-backup.service
+    """)
+    machine.fail("systemctl start locket-backup.service")
+    t.assertEqual(state("locket-backup"), ("failed", "start-limit-hit"))
+
+with subtest("a new host begins empty once a person deletes the file"):
+    machine.shutdown()
+    starts_new()
+    machine.wait_until_succeeds("journalctl --boot --unit locket-restore | grep 'This host waits for'")
+    t.assertEqual(state("diary")[0], "inactive")
+    machine.succeed("rm /var/lib/locket-restore/new")
+    machine.wait_for_unit("diary.service", timeout=dt.timedelta(minutes=2))
+    machine.wait_for_unit("multi-user.target", timeout=dt.timedelta(minutes=5))
+    t.assertEqual(machine.succeed("cat /run/diary-found"), "")
+    machine.fail("test -e /run/nologin")

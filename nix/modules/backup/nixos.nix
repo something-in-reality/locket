@@ -36,6 +36,16 @@ let
     && !isEarly service
   ) config.systemd.services;
 
+  # A service that fails starts again: after a start of the host, the storage answers once the component of the
+  # host's system has written its files. Whoever asked for the service, and each that requires it, waits meanwhile.
+  # By 2 a program says that the backup is damaged, which no other start mends.
+  again = {
+    Restart = "on-failure";
+    RestartMode = "direct";
+    RestartSec = "30s";
+    RestartPreventExitStatus = 2;
+  };
+
   run = description: program: {
     inherit description;
     wants = [ "network-online.target" ];
@@ -45,7 +55,10 @@ let
     ];
     requires = [ "locket-restore.service" ];
     restartIfChanged = false;
-    serviceConfig = {
+    # It fails for good after ten starts, before the timer's next.
+    startLimitBurst = 10;
+    startLimitIntervalSec = 50 * 60;
+    serviceConfig = again // {
       Type = "oneshot";
       ExecStart = lib.getExe program;
       CacheDirectory = baseNameOf programs.cache;
@@ -108,7 +121,6 @@ in
       locket-backup-check = run "check of the host's backup" programs.check;
       locket-restore = {
         description = "restore of a new host from its backup";
-        unitConfig.ConditionPathExists = programs.new;
         wantedBy = [ "multi-user.target" ];
         requiredBy = map (name: "${name}.service") (lib.attrNames stateful);
         # hjem's links replace what the backup has at their paths.
@@ -120,9 +132,12 @@ in
           ]
         );
         restartIfChanged = false;
-        serviceConfig = {
+        startLimitIntervalSec = 0;
+        serviceConfig = again // {
           Type = "oneshot";
           RemainAfterExit = true;
+          # Unlike a condition of the unit, it is asked again at each start after a failure.
+          ExecCondition = "${lib.getExe' pkgs.coreutils "test"} -e ${programs.new}";
           ExecStart = lib.getExe programs.restore;
           StateDirectory = "locket-restore";
           RuntimeDirectory = "locket-restore";

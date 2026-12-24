@@ -109,6 +109,7 @@ daily, 4 weekly and 6 monthly.
 - A NixOS host that is new, or lost its disk, restores itself before its services start. If you install the machine
   yourself, create the empty file `/persist/var/lib/locket-restore/new` before it first starts. On a Mac, restore each
   folder.
+- A backup that fails starts again: on NixOS ten times, half a minute apart, and on a Mac with the next hour.
 - If you give `storage` another address, the log and its files move there. Each host begins its backups anew, and the
   older ones stay where they are.
 
