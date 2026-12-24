@@ -1,22 +1,27 @@
 //! What the database guarantees of the log and the files, through [`Open`] and [`Database`], on
 //! every storage alike: a bucket in memory and a folder.
 //!
-//! With `STORAGE=gs://<bucket>`, the tests of this file run on that bucket instead, each in a folder
-//! `test-<number>/` of its own, and delete what they wrote:
+//! With `STORAGE=gs://<bucket>`, the tests of `guarantees::storage` run on that bucket instead, each in a
+//! folder `test-<number>/` of its own, and delete what they wrote:
 //!
 //! ```console
-//! $ STORAGE=gs://<bucket> cargo test -p database -- guarantees::storage
+//! $ export STORAGE=gs://<bucket> GOOGLE_APPLICATION_CREDENTIALS=<file>
+//! $ cargo test -p database -- guarantees::storage
+//! $ cargo test -p database -- --ignored --nocapture so_long
+//! $ cargo test -p database -- --ignored --nocapture a_bucket_is_left_empty
 //! ```
 //!
-//! With `a_gigabyte --ignored --nocapture` in place of `guarantees::storage`, it says how long a file of
-//! that size takes. The tests reach the bucket as Google's own programs do, by `gcloud auth
-//! application-default login` or the account's key that `GOOGLE_APPLICATION_CREDENTIALS` names.
+//! The second times an append, the opening and a file of a gigabyte. The last deletes what a test that was
+//! ended left. The file is of the type `external_account`: it says which file has a token of a locket's, and
+//! for which audience, so the tests come to the bucket as the database does, by an exchange at Google.
 
 mod model;
 mod process;
 mod storage;
 
+use std::fs;
 use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -28,15 +33,47 @@ use schema::TopicName;
 use schema::database::{Hash, Position, Put, Record, Start};
 use schema::identity::{Id, Locket};
 use schema::test::{CLOUD, LOCKET, root, user};
+use serde::Deserialize;
 use tempfile::TempDir;
 
 use crate::error::Error;
 use crate::faults::{Faults, Faulty};
 use crate::files::Contents;
 use crate::store::{Appended, Head, Owner, Store};
-use crate::{Open, Storage};
+use crate::{Identity, Open, Storage};
 
 const NOTES: TopicName = TopicName::from_static("test.notes.v1");
+
+/// How many requests a test makes at once.
+const AT_ONCE: usize = 32;
+
+/// Returns who the tests are to Google, as the file says that `GOOGLE_APPLICATION_CREDENTIALS` names.
+pub(crate) fn identity() -> Option<Identity> {
+    #[derive(Deserialize)]
+    struct Credential {
+        audience: String,
+        credential_source: Source,
+    }
+    #[derive(Deserialize)]
+    struct Source {
+        file: PathBuf,
+    }
+    let path = std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS")?;
+    let credential = fs::read(path).expect("the credential's file");
+    let credential = serde_json::from_slice(&credential);
+    let Credential {
+        audience,
+        credential_source: Source { file },
+    } = credential.expect("a credential of the type `external_account`");
+    let token = move || {
+        let token = fs::read_to_string(&file);
+        token.map_err(|error| schema::Error::Retry(error.to_string()))
+    };
+    Some(Identity {
+        audience,
+        token: Arc::new(token),
+    })
+}
 
 /// A storage of a test's own, and the directory of the database's host.
 struct Place {
@@ -65,7 +102,7 @@ impl Place {
 
     /// Returns the storage at `address`, with faults.
     fn at(address: &str, folder: Option<TempDir>) -> Place {
-        let mut storage = Storage::open(address, None).expect("the storage's address");
+        let mut storage = Storage::open(address, identity()).expect("the storage's address");
         let faults = Arc::new(Faults::default());
         storage.objects = Arc::new(Faulty {
             objects: storage.objects,
@@ -111,15 +148,16 @@ impl Place {
 
     /// Deletes every object of the storage.
     async fn clear(&self) {
-        let every = Location::default();
-        for object in self.storage.list(&every).await.expect("listed") {
-            self.storage.objects.delete(&object).await.expect("deleted");
-        }
+        let every = self.storage.list(&Location::default()).await;
+        let every = futures::stream::iter(every.expect("listed"));
+        let delete = async |object| self.storage.objects.delete(&object).await.expect("deleted");
+        every.for_each_concurrent(AT_ONCE, delete).await;
     }
 }
 
 /// Runs `test` on each storage, and deletes what it wrote, also where it fails.
 async fn on_each(test: impl AsyncFn(&Place)) {
+    drop(tracing_subscriber::fmt().with_test_writer().try_init());
     for place in Place::all() {
         eprintln!("on `{}`", place.storage);
         let tested = AssertUnwindSafe(test(&place)).catch_unwind().await;

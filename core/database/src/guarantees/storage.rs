@@ -1,9 +1,12 @@
 //! What the log and the files guarantee.
 
+use std::assert_matches;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
-use std::{assert_matches, fs};
+use std::time::Instant;
 
+use object_store::{PutMode, UpdateVersion};
 use schema::Retention;
 
 use super::*;
@@ -401,11 +404,15 @@ async fn a_file_that_is_not_whole_is_refused_and_leaves_nothing() {
     on_each(async |place| {
         let open = place.open(1000).await;
         let cut = || schema::Error::Retry("the writer ended".to_owned());
-        let part = futures::stream::iter([Ok(Bytes::from_static(b"part")), Err(cut())]);
-        assert_matches!(
-            open.files.stage(part.boxed()).await,
-            Err(Error::Incomplete(_))
-        );
+        // One that fits into a request, and one of which a part is written.
+        for mebibytes in [1, 11] {
+            let part = (0..mebibytes).map(|_| Ok(Bytes::from_static(&[7; 1 << 20])));
+            let part = futures::stream::iter(part.chain([Err(cut())]));
+            assert_matches!(
+                open.files.stage(part.boxed()).await,
+                Err(Error::Incomplete(_))
+            );
+        }
         let left = open.files.stage(contents("left")).await.expect("staged");
         drop(left);
         // The next process deletes what this one staged.
@@ -435,15 +442,94 @@ async fn a_file_that_is_not_whole_is_refused_and_leaves_nothing() {
     .await;
 }
 
-/// `STORAGE=gs://<bucket> cargo test -p database -- --ignored --nocapture a_gigabyte` says how long a
-/// bucket takes.
+#[tokio::test]
+async fn a_name_is_taken_once_and_replaced_as_it_was_read() {
+    on_each(async |place| {
+        let objects = &place.storage.objects;
+        let at = Location::from("name");
+        let put = async |bytes: &'static str, mode: PutMode| {
+            objects.put_opts(&at, bytes.into(), mode.into()).await
+        };
+        // Each write is made twice, as one is whose answer is lost.
+        put("first", PutMode::Create).await.expect("taken");
+        assert_matches!(
+            put("first", PutMode::Create).await,
+            Err(object_store::Error::AlreadyExists { .. })
+        );
+        if !place.storage.is_conditional() {
+            return;
+        }
+        let read = objects.get(&at).await.expect("read").meta;
+        let version = PutMode::Update(UpdateVersion {
+            e_tag: read.e_tag,
+            version: read.version,
+        });
+        put("second", version.clone()).await.expect("replaced");
+        assert_matches!(
+            put("second", version).await,
+            Err(object_store::Error::Precondition { .. })
+        );
+        let read = place.storage.read(&at).await.expect("read");
+        assert_eq!(read, Some("second".into()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_listing_has_every_object() {
+    on_each(async |place| {
+        // A bucket lists 1,000 at a time.
+        let names = (0..1100).map(|number| Location::from(format!("many/{number}")));
+        let names = BTreeSet::from_iter(names);
+        let put = async |at| {
+            let put = place.storage.objects.put(at, "".into()).await;
+            put.expect("put");
+        };
+        let puts = futures::stream::iter(&names);
+        puts.for_each_concurrent(AT_ONCE, put).await;
+        let listed = place.storage.list(&Location::from("many")).await;
+        assert_eq!(BTreeSet::from_iter(listed.expect("listed")), names);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "it times the storage"]
+async fn an_append_and_an_opening_take_so_long() {
+    on_each(async |place| {
+        let opened = async |time| {
+            let began = Instant::now();
+            let open = place.open(time).await;
+            eprintln!("opened after {:?}", began.elapsed());
+            open
+        };
+        let open = opened(1000).await;
+        let mut times = Vec::new();
+        for value in 0..50 {
+            let began = Instant::now();
+            assert_matches!(append(&open.store, &[note("a", [value])]).await, Ok(Ok(_)));
+            times.push(began.elapsed());
+        }
+        times.sort();
+        eprintln!("appended after {:?}, at most {:?}", times[25], times[49]);
+        // One that finds the log as a power cut leaves it, and one that finds it closed.
+        drop(open);
+        let open = opened(2000).await;
+        let began = Instant::now();
+        open.store.close().await;
+        eprintln!("closed after {:?}", began.elapsed());
+        drop(opened(3000).await);
+    })
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "it writes a gigabyte"]
-async fn a_gigabyte_is_written_named_and_read() {
+async fn a_gigabyte_takes_so_long() {
     on_each(async |place| {
         let open = place.open(1000).await;
         let mebibytes = (0..1024).map(|_| Ok(Bytes::from_static(&[7; 1 << 20])));
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         let staged = open.files.stage(futures::stream::iter(mebibytes).boxed());
         let staged = staged.await.expect("staged");
         eprintln!("written after {:?}", began.elapsed());

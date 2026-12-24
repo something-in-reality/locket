@@ -338,6 +338,39 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+    use crate::guarantees::identity;
+
+    /// Deletes what tests that were ended left in the bucket, and says what else is in it.
+    #[tokio::test]
+    #[ignore = "it asks the bucket that `STORAGE` names"]
+    async fn a_bucket_is_left_empty() {
+        let address = std::env::var("STORAGE").expect("the bucket's address");
+        let storage = Storage::open(&address, identity()).expect("the storage's address");
+        let every = Location::default();
+        let left = storage.list(&every).await.expect("listed");
+        let tests = left.iter().filter(|at| at.as_ref().starts_with("test-"));
+        let tests = Vec::from_iter(tests);
+        eprintln!("{} objects, {} of tests", left.len(), tests.len());
+        for at in tests {
+            storage.objects.delete(at).await.expect("deleted");
+        }
+        assert_eq!(storage.list(&every).await.expect("listed"), []);
+
+        // A file of which only parts came is in no listing of objects.
+        let Some(identity) = identity() else { return };
+        let access = Exchange::new(identity).get_credential().await;
+        let bucket = address.trim_start_matches("gs://");
+        let uploads = format!("https://storage.googleapis.com/{bucket}?uploads");
+        let uploads = reqwest::Client::new().get(uploads);
+        let uploads = uploads.bearer_auth(&access.expect("access").bearer);
+        let uploads = uploads
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        let uploads = uploads.expect("answered").text().await.expect("listed");
+        assert!(uploads.contains("<ListMultipartUploadsResult"), "{uploads}");
+        assert!(!uploads.contains("<Upload>"), "{uploads}");
+    }
 
     #[test]
     fn a_folder_syncs_what_is_written_to_it() {
