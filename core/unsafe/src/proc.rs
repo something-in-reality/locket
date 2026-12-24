@@ -465,6 +465,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_program_ends_once_it_exits_though_what_it_left_running_reads_its_input() {
+        let leaves = script("exec 3<&0; cat <&3 & echo left");
+        let process = SystemProc.spawn(leaves).expect("it starts");
+        let (_input, read) = futures::channel::mpsc::unbounded();
+        // The `cat` holds both outputs open until its input ends.
+        let output: Vec<_> = process.output(read.boxed()).collect().await;
+        assert_eq!(output, [Ok("left\n".into())]);
+    }
+
+    #[tokio::test]
     async fn a_program_whose_input_is_cut_short_is_ended_before_it_reads_an_end() {
         let cut = Error::Retry("lost".to_owned());
         let directory = tempfile::tempdir().expect("a directory");

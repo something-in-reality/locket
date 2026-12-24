@@ -77,7 +77,8 @@ const SH: &str = "/bin/sh";
 /// ```
 ///
 /// Neither holds the other's output open, so nix sees the answers end where they are cut short, and
-/// the other store the end of what nix asks.
+/// the other store the end of what nix asks. The first holds standard error open until its
+/// input ends, as it does once nix has exited.
 const COPY: &str = "exec 3<&0 4>&1 </dev/null >/dev/null; exec nix \"$@\" --from \
     'ssh://localhost?remote-program=/bin/sh%20-c%20(cat%3C%263)4%3E%26-%26exec%3E%264%3Bcat'";
 
