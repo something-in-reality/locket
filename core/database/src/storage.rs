@@ -55,13 +55,13 @@ const SILENT: &str = "5 minutes";
 /// How long the storage has to answer when it is asked why it takes no event.
 const PROBE: Duration = Duration::from_secs(4);
 
-/// Returns a token that says who the database is, for the bucket's vendor.
+/// Returns a token that says who the database is, for the bucket's provider.
 pub type Token = Arc<dyn Fn() -> schema::Result<String> + Send + Sync>;
 
-/// Who the database is to the vendor of its bucket.
+/// Who the database is to the provider of its bucket.
 #[derive(Clone)]
 pub struct Identity {
-    /// The audience of the token that the vendor exchanges.
+    /// The audience of the token that the provider exchanges.
     pub audience: String,
     pub token: Token,
 }

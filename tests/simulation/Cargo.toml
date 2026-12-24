@@ -36,7 +36,7 @@ tokio-rustls.workspace = true
 aws-lc-rs.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
 base64.workspace = true
-# A request's query and path, as the vendors' stand-ins read them.
+# A request's query and path, as the providers' stand-ins read them.
 url.workspace = true
 percent-encoding.workspace = true
 # Cloud Storage's XML API.
@@ -47,7 +47,7 @@ serde.workspace = true
 serde_json.workspace = true
 # `proxy`'s `component.toml`, as the simulation releases it.
 toml.workspace = true
-# The vendors' failures and the hosts' skews, drawn from the seed.
+# The providers' failures and the hosts' skews, drawn from the seed.
 rand.workspace = true
 # The clock the kernels read, and the types of `wasi:sockets`, whose functions the network in memory
 # defines.

@@ -11,8 +11,8 @@ use futures::{FutureExt as _, StreamExt as _, stream};
 use locket::Declared;
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Envelope};
+use locket::schema::resource::{At, Key, Resource, SILENT, Stage};
 use locket::schema::test::{LAPTOP, LOCKET, root};
-use locket::schema::thing::{At, Key, SILENT, Stage, Thing};
 use locket::schema::{Error, Name, Result};
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
@@ -20,9 +20,9 @@ use serde::Serialize;
 
 use crate::journal::World;
 use crate::run::{Following, LOOK, follow};
-use crate::{Change, Controller, Found, Permit, Things, Whose};
+use crate::{Change, Controller, Found, Permit, Resources, Whose};
 
-/// A thing of the account: a number, which is reserved before it has a value.
+/// A resource of the account: a number, which is reserved before it has a value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Number {
     value: Option<u8>,
@@ -32,7 +32,7 @@ type Numbers = BTreeMap<String, u8>;
 
 type Places<T> = BTreeMap<String, BTreeMap<String, T>>;
 
-/// The place whose things carry no mark.
+/// The place whose resources carry no mark.
 const UNMARKED: &str = "there";
 
 /// The number that cannot be made again.
@@ -73,7 +73,7 @@ struct Toy {
 #[derive(Debug, Clone, PartialEq)]
 struct Written {
     key: Key,
-    thing: Option<Thing>,
+    resource: Option<Resource>,
     cause: Option<u64>,
 }
 
@@ -103,11 +103,11 @@ impl Toy {
         }
     }
 
-    fn newest(&self) -> BTreeMap<Key, Thing> {
+    fn newest(&self) -> BTreeMap<Key, Resource> {
         let mut newest = BTreeMap::new();
         for written in self.log.borrow().iter() {
-            match &written.thing {
-                Some(thing) => drop(newest.insert(written.key.clone(), thing.clone())),
+            match &written.resource {
+                Some(resource) => drop(newest.insert(written.key.clone(), resource.clone())),
                 None => drop(newest.remove(&written.key)),
             }
         }
@@ -119,7 +119,7 @@ impl Toy {
         let losing = losing.map(|name| Key {
             host: LAPTOP,
             controller: Toy::NAME,
-            thing: Some(At {
+            resource: Some(At {
                 place: "here".to_owned(),
                 name: (*name).to_owned(),
             }),
@@ -162,21 +162,21 @@ impl Toy {
 }
 
 impl World for Toy {
-    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Thing)>> {
+    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Resource)>> {
         assert_eq!(
             (&controller.host, &controller.controller),
             (&LAPTOP, &Toy::NAME)
         );
         let read = || {
             let newest = self.newest().into_iter();
-            Ok(newest.map(|(key, thing)| {
+            Ok(newest.map(|(key, resource)| {
                 let place = self
                     .log
                     .borrow()
                     .iter()
                     .rposition(|written| written.key == key);
                 let place = place.expect("an event") as u64 + 1;
-                (Position::from(place), thing)
+                (Position::from(place), resource)
             }))
         };
         Ok(self.ask(read).await?.collect())
@@ -185,12 +185,12 @@ impl World for Toy {
     async fn append(
         &self,
         key: &Key,
-        thing: Option<&Thing>,
+        resource: Option<&Resource>,
         cause: Option<Position>,
     ) -> Result<Position> {
         let written = Written {
             key: key.clone(),
-            thing: thing.cloned(),
+            resource: resource.cloned(),
             cause: cause.map(u64::from),
         };
         let append = || {
@@ -224,7 +224,12 @@ impl Controller for Toy {
     }
 
     /// Finds each number, with what the account alone knows of it as its output.
-    async fn find(&self, place: &str, _: &Numbers, _: &BTreeSet<String>) -> Result<Things<Number>> {
+    async fn find(
+        &self,
+        place: &str,
+        _: &Numbers,
+        _: &BTreeSet<String>,
+    ) -> Result<Resources<Number>> {
         let read = || {
             let account = self.account.borrow();
             let there = account.get(place).into_iter().flatten();
@@ -237,7 +242,7 @@ impl Controller for Toy {
         self.ask(read).await
     }
 
-    fn plan(wanted: &Numbers, found: &Things<Number>) -> Vec<Change<Step>> {
+    fn plan(wanted: &Numbers, found: &Resources<Number>) -> Vec<Change<Step>> {
         let set = wanted.iter().filter_map(|(name, value)| {
             let set = Step::Set(name.clone(), *value);
             let steps = match found.get(name) {
@@ -313,7 +318,7 @@ fn wanted() -> impl Strategy<Value = Places<u8>> {
     btree_map(place(), btree_map(name(), 0..=REFUSED, 0..4), 0..=2)
 }
 
-/// An account in any state, with things that are not the locket's.
+/// An account in any state, with resources that are not the locket's.
 fn account() -> impl Strategy<Value = Places<Found<Number>>> {
     let number = (prop::option::of(0..REFUSED), prop::bool::weighted(0.7));
     let number = number.prop_map(|(value, ours)| {
@@ -368,7 +373,7 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
         let nothing = BTreeMap::new();
         let found = account.get(place).unwrap_or(&nothing);
         for (name, value) in numbers {
-            let found = &found.get(name).expect("a wanted thing exists");
+            let found = &found.get(name).expect("a wanted resource exists");
             if found.whose != Whose::Theirs && *value != REFUSED {
                 prop_assert_eq!(found.state.value, Some(*value));
             }
@@ -379,38 +384,42 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
         }
     }
     let newest = toy.newest();
-    for (key, thing) in &newest {
-        let Some(at) = &key.thing else {
-            let refused = newest.values().any(|thing| {
-                thing.key.thing.is_some() && matches!(thing.stage, Stage::Refused(..))
+    for (key, resource) in &newest {
+        let Some(at) = &key.resource else {
+            let refused = newest.values().any(|resource| {
+                resource.key.resource.is_some() && matches!(resource.stage, Stage::Refused(..))
             });
-            prop_assert_eq!(matches!(thing.stage, Stage::Refused(..)), refused);
-            prop_assert!(refused || thing.stage == Stage::Settled, "{:?}", thing);
-            prop_assert_eq!(thing.serial, serial);
+            prop_assert_eq!(matches!(resource.stage, Stage::Refused(..)), refused);
+            prop_assert!(
+                refused || resource.stage == Stage::Settled,
+                "{:?}",
+                resource
+            );
+            prop_assert_eq!(resource.serial, serial);
             continue;
         };
         let found = account
             .get(&at.place)
             .and_then(|numbers| numbers.get(&at.name));
-        if let Stage::Left(remains) = &thing.stage {
+        if let Stage::Left(remains) = &resource.stage {
             prop_assert_eq!(remains.as_deref(), Toy::remains(&at.name));
             prop_assert!(!wanted.contains_key(&at.place), "{} is looked after", key);
             continue;
         }
         prop_assert!(wanted.contains_key(&at.place), "{} is not left", key);
         let found = found.map(|found| serde_json::to_string(&found.state).expect("JSON"));
-        prop_assert_eq!(&thing.found, &found, "{}", key);
+        prop_assert_eq!(&resource.found, &found, "{}", key);
         let address = found.map(|_| format!("{}/{}", at.place, at.name));
-        prop_assert_eq!(thing.outputs.get("address"), address.as_ref(), "{}", key);
-        let left = matches!(thing.stage, Stage::Settled | Stage::Refused(..));
-        prop_assert!(left, "{:?} is left to make", thing);
+        prop_assert_eq!(resource.outputs.get("address"), address.as_ref(), "{}", key);
+        let left = matches!(resource.stage, Stage::Settled | Stage::Refused(..));
+        prop_assert!(left, "{:?} is left to make", resource);
     }
-    let things = wanted
+    let resources = wanted
         .keys()
         .filter_map(|place| Some((place, account.get(place)?)));
-    for (place, numbers) in things {
+    for (place, numbers) in resources {
         for name in numbers.keys() {
-            let logged = newest.keys().filter_map(|key| key.thing.as_ref());
+            let logged = newest.keys().filter_map(|key| key.resource.as_ref());
             let mut logged = logged.filter(|at| at.place == *place && at.name == *name);
             prop_assert!(logged.next().is_some(), "{} is not in the log", name);
         }
@@ -440,7 +449,7 @@ proptest! {
             toy.run(serial);
             prop_assert_eq!(toy.writes.get(), writes);
             let log = toy.log.borrow();
-            let more = log[events..].iter().filter(|written| written.key.thing.is_some());
+            let more = log[events..].iter().filter(|written| written.key.resource.is_some());
             prop_assert_eq!(more.count(), 0, "{:?}", &log[events..]);
         }
     }
@@ -457,15 +466,15 @@ proptest! {
         };
         toy.run(2);
         let log = toy.log.borrow();
-        prop_assert_eq!(&log[0].key.thing, &None);
+        prop_assert_eq!(&log[0].key.resource, &None);
         for (place, written) in log.iter().enumerate().skip(1) {
             let cause = written.cause.map(|cause| usize::try_from(cause).expect("small") - 1);
             let cause = cause.expect("a cause");
             prop_assert!(cause < place);
             let before = log[1..place].iter().rposition(|before| before.key == written.key);
             let making = before.map(|before| before + 1).filter(|before| {
-                let thing = log[*before].thing.as_ref();
-                thing.is_some_and(|thing| matches!(thing.stage, Stage::Making(_)))
+                let resource = log[*before].resource.as_ref();
+                resource.is_some_and(|resource| matches!(resource.stage, Stage::Making(_)))
             });
             prop_assert_eq!(cause, making.unwrap_or(0), "{:?}", written);
         }
@@ -473,7 +482,7 @@ proptest! {
 }
 
 #[test]
-fn a_change_that_is_refused_is_made_once_until_the_thing_is_found_otherwise() {
+fn a_change_that_is_refused_is_made_once_until_the_resource_is_found_otherwise() {
     let wanted: Numbers = [("one".to_owned(), REFUSED)].into();
     let toy = Toy {
         wanted: [(2, [("here".to_owned(), wanted)].into())].into(),
@@ -504,7 +513,8 @@ fn a_place_that_is_taken_out_is_left_as_it_is_and_nothing_is_made_twice_once_it_
         };
         let stages = || {
             let newest = toy.newest().into_iter();
-            let stages = newest.filter_map(|(key, thing)| Some((key.thing?.name, thing.stage)));
+            let stages =
+                newest.filter_map(|(key, resource)| Some((key.resource?.name, resource.stage)));
             stages.collect::<Vec<_>>()
         };
         let all = |[one, two]: [Stage; 2]| vec![("one".to_owned(), one), ("two".to_owned(), two)];
@@ -550,10 +560,10 @@ fn what_cannot_be_made_again_goes_only_with_a_declaration_that_names_it() {
         toy.run(serial);
         assert_eq!(left(&toy), [KEPT]);
         let newest = toy.newest().into_iter();
-        let mut things = newest.filter(|(key, _)| key.thing.is_some());
-        let (_, thing) = things.next().expect("it is told");
-        let Stage::Refused(_, why) = thing.stage else {
-            panic!("{thing:?}");
+        let mut resources = newest.filter(|(key, _)| key.resource.is_some());
+        let (_, resource) = resources.next().expect("it is told");
+        let Stage::Refused(_, why) = resource.stage else {
+            panic!("{resource:?}");
         };
         assert!(why.ends_with("nobody named that in the deploy"), "{why}");
     }
@@ -578,11 +588,13 @@ fn a_look_says_why_a_place_is_not_read_and_only_then_that_the_database_is_silent
         };
         let declared = toy.declared(2);
         let mut following = Following::new(&toy, &toy, LAPTOP);
-        let things = following.look(&declared).now_or_never();
-        let things = things.expect("a look ends");
-        let own = things.iter().find(|thing| thing.key.thing.is_none());
+        let resources = following.look(&declared).now_or_never();
+        let resources = resources.expect("a look ends");
+        let own = resources
+            .iter()
+            .find(|resource| resource.key.resource.is_none());
         let Some(Stage::Failing(_, why)) = own.map(|own| &own.stage) else {
-            panic!("{things:?}");
+            panic!("{resources:?}");
         };
         assert_eq!(why, expected);
     }

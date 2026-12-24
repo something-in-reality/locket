@@ -587,7 +587,7 @@ async fn the_password_of_a_hosts_backups_is_what_the_command_prints(
     })
 }
 
-/// A vendor's token is its controller's, a machine's credential is its maker's, a certificate's key is
+/// A provider's token is its controller's, a machine's credential is its maker's, a certificate's key is
 /// the proxy's and that of the host which serves the name, and a user's secret is each of their hosts'.
 async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String> {
     let files = life.world.files();
@@ -687,7 +687,7 @@ async fn each_machine_exists_once(life: &Life) -> Result<(), String> {
 
 async fn the_internet_reaches_the_proxys_machine_alone(life: &Life) -> Result<(), String> {
     let machines = life.world.made().machines.into_iter();
-    let rules = machines.filter(|thing| thing.starts_with("firewalls "));
+    let rules = machines.filter(|resource| resource.starts_with("firewalls "));
     let others: Vec<String> = rules.filter(|rule| !rule.ends_with(CLOUD)).collect();
     holds(others.is_empty(), || {
         format!("the cloud's networks have the rules {others:?}")

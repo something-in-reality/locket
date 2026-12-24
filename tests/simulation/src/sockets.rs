@@ -126,7 +126,7 @@ impl Reach {
     fn resolve(&self, name: &str) -> Result<Vec<IpAddress>, LookupError> {
         let resolved = match name.parse::<IpAddr>() {
             Ok(address) => vec![address],
-            Err(_) => (self.vendors.resolve(name)).map_err(|_| LookupError::NameUnresolvable)?,
+            Err(_) => (self.providers.resolve(name)).map_err(|_| LookupError::NameUnresolvable)?,
         };
         let addresses = resolved.iter().map(|address| address.to_canonical().into());
         Ok(addresses.collect())
@@ -378,7 +378,7 @@ mod tests {
     use wasmtime_wasi::{WasiCtx, WasiCtxView};
 
     use super::*;
-    use crate::Vendors;
+    use crate::Providers;
     use crate::acme::{Directory, First};
 
     struct Table(WasiCtx, ResourceTable);
@@ -404,7 +404,7 @@ mod tests {
         let reach = Reach {
             net: Arc::default(),
             place: "a".to_owned(),
-            vendors: Arc::new(Vendors::new(0, directory)),
+            providers: Arc::new(Providers::new(0, directory)),
         };
         reach.link(&mut linker, &TYPES).expect("the network links");
         let component = format!(

@@ -16,7 +16,7 @@ let
   # Whether the component `provider` runs on each host of `class`.
   runs =
     provider: class:
-    lib.elem class (lib.importTOML (../infrastructure + "/${provider}/component.toml")).runs;
+    lib.elem class (lib.importTOML (../providers + "/${provider}/component.toml")).runs;
 
   # The module `<kind>.nix` of each provider that is one `of`, a function of the inputs of locket's flake.
   needs =

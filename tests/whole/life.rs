@@ -114,7 +114,7 @@ impl Life {
     }
 
     /// Tells what has been reached since `since`, in order, each with the time from then on: what was
-    /// seen of the hosts and vendors, and what they told the database.
+    /// seen of the hosts and providers, and what they told the database.
     pub(crate) async fn tell_since(&self, since: Instant) {
         let since = since - self.world.began;
         let mut lines = self.world.events().await;

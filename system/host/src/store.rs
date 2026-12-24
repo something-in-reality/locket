@@ -1,6 +1,6 @@
 //! The host's nix store: the paths that it lacks, copies from another store over a call,
 //! signatures, and the links in [`ROOTS`] that keep a controller's paths from nix's garbage
-//! collector, each named as its thing.
+//! collector, each named as its resource.
 
 use std::collections::BTreeMap;
 

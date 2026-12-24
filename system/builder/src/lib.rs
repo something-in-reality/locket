@@ -1,13 +1,13 @@
 //! `builder`: builds each app, and the system of each host of its own platform, and lets each host
 //! copy them from its store. A host of another platform copies its system's derivation, and builds
-//! it. A path has its link once it is there and signed, so what a host reads of a thing on
-//! `locket.thing.v1` is that the path is ready to copy, or why it was refused.
+//! it. A path has its link once it is there and signed, so what a host reads of a resource on
+//! `locket.resource.v1` is that the path is ready to copy, or why it was refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bindings::exports::locket::builder::derivations;
 use bindings::exports::locket::builder::store::{self as served, Contents};
-use controller::{Change, Controller, Found, Permit, Things};
+use controller::{Change, Controller, Found, Permit, Resources};
 use host::log;
 use host::store;
 use locket::key::derive::{Kind, derive};
@@ -102,7 +102,7 @@ impl Controller for Builder {
         _: &str,
         _: &Wanted,
         _: &BTreeSet<String>,
-    ) -> locket::schema::Result<Things<Kept>> {
+    ) -> locket::schema::Result<Resources<Kept>> {
         let links = store::links(&BUILDER).await?.into_iter();
         let kept = links.map(|(name, path)| (name, Found::ours(Kept { path })));
         Ok(kept.collect())
@@ -110,7 +110,7 @@ impl Controller for Builder {
 
     /// Returns the derivations first, so that the hosts that wait for them build beside the
     /// builder.
-    fn plan(wanted: &Wanted, found: &Things<Kept>) -> Vec<Change<Step>> {
+    fn plan(wanted: &Wanted, found: &Resources<Kept>) -> Vec<Change<Step>> {
         let kept = |name: &str, path: &StorePath| {
             let state = found.get(name).map(|found| &found.state);
             state.is_some_and(|kept| kept.path == *path)
@@ -224,10 +224,10 @@ mod tests {
             declaration: Arc::new(Declaration::default()),
         };
         let kept = |name: &str| (name.to_owned(), Found::ours(Kept { path: path("old") }));
-        let found: Things<Kept> = ["app site", "app gone"].map(kept).into();
+        let found: Resources<Kept> = ["app site", "app gone"].map(kept).into();
         let changes = Builder::plan(&Wanted::of(&declared), &found).into_iter();
         let dropped = changes.filter(|change| change.to.is_none());
-        dropped.map(|change| change.thing).collect()
+        dropped.map(|change| change.resource).collect()
     }
 
     #[test]

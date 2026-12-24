@@ -18,8 +18,8 @@ use schema::database::Start;
 use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
 use schema::nix::{NIXOS, SYSTEM};
+use schema::resource::{At, Change, Key, Look, Resource, SILENT, Stage};
 use schema::setting::TOKEN;
-use schema::thing::{At, Change, Key, Look, SILENT, Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::{sleep, timeout};
 
@@ -203,21 +203,21 @@ fn controllers(running: &Declaration, to: &Declaration) -> Vec<Key> {
         controllers.map(move |controller| Key {
             host: host.clone(),
             controller: controller.clone(),
-            thing: None,
+            resource: None,
         })
     });
     controllers.collect()
 }
 
 /// Asks the controller `own` what it would do with `to`.
-async fn ask(locketd: &Locketd, own: &Key, to: &Declaration) -> Result<Vec<Thing>, Error> {
+async fn ask(locketd: &Locketd, own: &Key, to: &Declaration) -> Result<Vec<Resource>, Error> {
     let look = Look {
         declaration: schema::encode(to),
     };
     let asked = locketd.ask(Some(&own.controller), Some(&own.host), Message::from(look));
     let events = asked.await?.value;
-    let things = events.iter().map(|event| schema::decode(event));
-    Ok(things.collect::<Result<_, _>>()?)
+    let resources = events.iter().map(|event| schema::decode(event));
+    Ok(resources.collect::<Result<_, _>>()?)
 }
 
 /// Asks each controller that runs, and that `to` keeps, what it would do with `to`. One that does
@@ -229,9 +229,11 @@ async fn looked(
 ) -> BTreeMap<Key, Stage> {
     let looks = controllers(running, to).into_iter().map(async |own| {
         let why = match timeout(PATIENCE, ask(locketd, &own, to)).await {
-            Ok(Ok(things)) => {
-                let things = things.into_iter();
-                return things.map(|thing| (thing.key, thing.stage)).collect();
+            Ok(Ok(resources)) => {
+                let resources = resources.into_iter();
+                return resources
+                    .map(|resource| (resource.key, resource.stage))
+                    .collect();
             }
             Ok(Err(error)) => error.to_string(),
             Err(_) => "no answer".to_owned(),
@@ -242,14 +244,14 @@ async fn looked(
 }
 
 /// Asks each controller of `declaration`, which runs, again and again. Yields at each answer the
-/// controller's own key, and a line for each thing that it refuses or fails to make.
+/// controller's own key, and a line for each resource that it refuses or fails to make.
 pub(crate) fn failures<'a>(
     locketd: &'a Locketd,
     declaration: &'a Declaration,
 ) -> impl Stream<Item = (Key, Vec<Line>)> + 'a {
-    let fails = |thing: &Thing| match &thing.stage {
-        stage @ Stage::Refused(..) => planned((&thing.key, stage)),
-        Stage::Failing(_, why) if why != SILENT => Some(failing(&thing.key, why)),
+    let fails = |resource: &Resource| match &resource.stage {
+        stage @ Stage::Refused(..) => planned((&resource.key, stage)),
+        Stage::Failing(_, why) if why != SILENT => Some(failing(&resource.key, why)),
         _ => None,
     };
     let controllers = controllers(declaration, declaration).into_iter();
@@ -257,8 +259,8 @@ pub(crate) fn failures<'a>(
         let answers = stream::unfold((own, WAITS.build()), move |(own, mut waits)| async move {
             loop {
                 sleep(waits.next()?).await;
-                if let Ok(things) = ask(locketd, &own, declaration).await {
-                    let lines = things.iter().filter_map(fails);
+                if let Ok(resources) = ask(locketd, &own, declaration).await {
+                    let lines = resources.iter().filter_map(fails);
                     return Some(((own.clone(), lines.collect()), (own, waits)));
                 }
             }
@@ -284,14 +286,14 @@ fn unsaid(
         let own = Key {
             host: name.clone(),
             controller: NIXOS,
-            thing: None,
+            resource: None,
         };
         let system = At {
             place: name.to_string(),
             name: SYSTEM.to_owned(),
         };
         let system = Key {
-            thing: Some(system),
+            resource: Some(system),
             ..own.clone()
         };
         let why = match looked.get(&own) {
@@ -345,11 +347,11 @@ fn shown(
     (shown, Losses::new(losses))
 }
 
-/// Returns the host that restarts for a change of the thing `key`: the one whose machine it is, or
+/// Returns the host that restarts for a change of the resource `key`: the one whose machine it is, or
 /// else its controller's own.
 fn restarted(key: &Key) -> &str {
-    let thing = key.thing.as_ref();
-    let machine = thing.and_then(|thing| thing.name.strip_prefix("machine "));
+    let resource = key.resource.as_ref();
+    let machine = resource.and_then(|resource| resource.name.strip_prefix("machine "));
     machine.unwrap_or(key.host.as_str())
 }
 
@@ -360,7 +362,7 @@ async fn told(locketd: &Locketd, database: &Name) -> Result<Story, Line> {
         "this lacks what was refused before, which hosts lag and which have no new backup, as the database on \
          {database} does not answer"
     );
-    let topics = [Status::TOPIC, Thing::TOPIC, Backup::TOPIC];
+    let topics = [Status::TOPIC, Resource::TOPIC, Backup::TOPIC];
     let mut events = Events::new(locketd, &topics, Start::Newest);
     let held = match timeout(PATIENCE, events.held()).await {
         Ok(Ok(held)) => held,
@@ -381,20 +383,20 @@ fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> 
         return Some("nobody has deployed these files yet".to_owned());
     }
     let serial = running.serial;
-    let mut things = story.things.values().filter(|it| it.serial == serial);
-    let refused = things.find(|thing| refuses(&thing.stage));
-    let refused = refused.map(|thing| &thing.key).or_else(|| {
+    let mut resources = story.resources.values().filter(|it| it.serial == serial);
+    let refused = resources.find(|resource| refuses(&resource.stage));
+    let refused = refused.map(|resource| &resource.key).or_else(|| {
         let mut makes = makes.iter();
         makes.find_map(|(key, stage)| refuses(stage).then_some(key))
     });
     let refused = refused.map(|key| format!("`{key}` was refused"));
     let changed = makes.iter().filter(|(_, stage)| stage.change().is_some());
     let mut controllers = changed.map(|(key, _)| Key {
-        thing: None,
+        resource: None,
         ..key.clone()
     });
     let drifted = controllers.find(|controller| {
-        let own = story.things.get(controller);
+        let own = story.resources.get(controller);
         own.is_some_and(|own| own.serial == serial && own.stage == Stage::Settled)
     });
     let drifted = drifted.map(|controller| format!("`{controller}` finds otherwise now"));
@@ -431,7 +433,7 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
             "{subject} cannot say yet all that it would do: {why}"
         ))),
         Stage::Refused(change, why) => {
-            let subject = match key.thing {
+            let subject = match key.resource {
                 Some(_) => described(key, change),
                 None => subject,
             };
@@ -441,7 +443,7 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
     }
 }
 
-/// Returns a line for each thing that `to` leaves as it is, as it no longer has its account: first those
+/// Returns a line for each resource that `to` leaves as it is, as it no longer has its account: first those
 /// of which something goes on. Then one for each provider whose token `to` no longer has.
 fn leaves(from: &Declaration, to: &Declaration, makes: &BTreeMap<Key, Stage>) -> Vec<Line> {
     let leaves = makes.iter().filter_map(|(key, stage)| match stage {
@@ -469,7 +471,7 @@ fn leaves(from: &Declaration, to: &Declaration, makes: &BTreeMap<Key, Stage>) ->
     leaves.chain(tokens).collect()
 }
 
-/// Returns the line of what a controller does to the thing `key`.
+/// Returns the line of what a controller does to the resource `key`.
 pub(crate) fn changed(key: &Key, change: &Change) -> Line {
     let mark = match (&change.from, &change.to) {
         (None, _) => Mark::New,
@@ -483,8 +485,8 @@ pub(crate) fn changed(key: &Key, change: &Change) -> Line {
 mod tests {
     use schema::declaration::{Item, Storage};
     use schema::nix::NIXOS;
+    use schema::resource::{At, Whose};
     use schema::test::{self, CLOUD, SITE, VM};
-    use schema::thing::{At, Whose};
 
     use super::*;
 
@@ -540,17 +542,17 @@ mod tests {
         let own = Key {
             host: VM,
             controller: NIXOS,
-            thing: None,
+            resource: None,
         };
         let system = Key {
-            thing: Some(At {
+            resource: Some(At {
                 place: "vm".to_owned(),
                 name: "system".to_owned(),
             }),
             ..own.clone()
         };
         let again = |logged: Stage, looked: Stage| {
-            let logged = Thing {
+            let logged = Resource {
                 key: own.clone(),
                 serial: running.serial,
                 found: None,
@@ -559,7 +561,7 @@ mod tests {
                 stage: logged,
             };
             let story = Story {
-                things: [(own.clone(), logged)].into(),
+                resources: [(own.clone(), logged)].into(),
                 ..Story::default()
             };
             again(&running, &[(system.clone(), looked)].into(), &story)

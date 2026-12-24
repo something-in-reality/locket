@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 
 use crate::database::{Hash, Put};
 use crate::interface::programs;
-use crate::thing::Key;
+use crate::resource::Key;
 use crate::{
     Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, TopicName,
     UserName, interface, nix,
@@ -242,7 +242,7 @@ pub struct Declaration {
     /// with its settings as JSON, which only that provider reads.
     pub resources: BTreeMap<Name, BTreeMap<String, BTreeMap<String, String>>>,
     pub components: BTreeMap<Name, Component>,
-    /// Each thing that whoever deployed it named as lost. A controller changes no other in a way
+    /// Each resource that whoever deployed it named as lost. A controller changes no other in a way
     /// that loses what cannot be made again.
     pub losing: BTreeSet<Key>,
 }
@@ -861,7 +861,7 @@ fn own() -> [Own; 7] {
         Own::hosted::<crate::kernel::Status>(Retention::Compact),
         Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
         Own::keyed::<crate::service::Failure>(Retention::Period(PERIOD)),
-        Own::hosted::<crate::thing::Thing>(Retention::Forever),
+        Own::hosted::<crate::resource::Resource>(Retention::Forever),
         Own::keyless::<crate::outage::Outage>(Retention::Period(PERIOD)),
         Own::hosted::<crate::backup::Backup>(Retention::Period(PERIOD)),
     ]
@@ -968,9 +968,9 @@ mod tests {
     use crate::interface::http::HANDLER as HTTP_HANDLER;
     use crate::kernel::Status;
     use crate::native::{DATABASE, KERNEL, UNSAFE};
+    use crate::resource::{Key, Resource, Stage, Whose};
     use crate::test::names::{OTHER_USER, USER};
     use crate::test::{CLOUD, LAPTOP, LOCKET, SITE, VM, built};
-    use crate::thing::{Key, Stage, Thing, Whose};
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -1318,9 +1318,9 @@ mod tests {
         let controller = |host: &Name| Key {
             host: host.clone(),
             controller: nix::BUILDER,
-            thing: None,
+            resource: None,
         };
-        let made = |host: &Name| Thing {
+        let made = |host: &Name| Resource {
             key: controller(host),
             serial: declaration.serial,
             found: None,
@@ -1336,8 +1336,8 @@ mod tests {
                         Put::set(&crate::test::status(&declaration, &key)),
                     ),
                     (Status::TOPIC, Put::delete::<Status>(&key)),
-                    (Thing::TOPIC, Put::set(&made(&key))),
-                    (Thing::TOPIC, Put::delete::<Thing>(&controller(&key))),
+                    (Resource::TOPIC, Put::set(&made(&key))),
+                    (Resource::TOPIC, Put::delete::<Resource>(&controller(&key))),
                 ];
                 for (topic, put) in &puts {
                     let taken = takes(&kernel(&host), topic, put);
@@ -1373,7 +1373,7 @@ mod tests {
     fn a_key_that_does_not_parse_as_its_events_is_written_by_no_host() {
         for (topic, key) in [
             (Status::TOPIC, "not a name"),
-            (Thing::TOPIC, "cloud"),
+            (Resource::TOPIC, "cloud"),
             (Certificate::TOPIC, "Not a hostname"),
             (Envelope::TOPIC, "cloud"),
             (Envelope::TOPIC, ""),
@@ -1521,7 +1521,7 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 6eaba0f96243233c
+            Declaration a69698127f77ec27
             Host 195a1537b52a4e90
             Platform 4ca45adfd164c8cd
             Ports 74f31a34ee88ce01

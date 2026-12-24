@@ -1,4 +1,4 @@
-//! [`World`]: one locket, its machines, its vendors and its network, and everything that a test
+//! [`World`]: one locket, its machines, its providers and its network, and everything that a test
 //! does to them or sees of them. All that is locket's own about it stays inside.
 
 use std::cell::RefCell;
@@ -23,12 +23,12 @@ use schema::database::{Hash, Pages, Start};
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{State, Status};
 use schema::nix::StorePath;
-use schema::thing::{Stage, Thing};
+use schema::resource::{Resource, Stage};
 use schema::{Event, Name};
 use serde_json::{Value, json};
 use simulation::acme::{Directory, First};
-use simulation::vendors::{Failing, Vendor as _};
-use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused, Storages, Vendors};
+use simulation::providers::{Failing, Provider as _};
+use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused, Providers, Storages};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 use tokio_rustls::rustls;
@@ -151,7 +151,7 @@ pub(crate) enum Answer {
 
 impl World {
     /// Creates the world of `seed`, in which `files` are written, and the machines that a person
-    /// installs run them and reach each other `over` a network. No machine of a vendor exists yet.
+    /// installs run them and reach each other `over` a network. No machine of a provider exists yet.
     /// The machines' images have the release of locket whose components `before` is, if it is
     /// given.
     pub(crate) async fn new(seed: u64, files: Files, over: Over, before: Option<&Path>) -> World {
@@ -180,8 +180,8 @@ impl World {
         net.place(PHONE, BTreeSet::from([PHONES]));
         let network = net::Network::new(seed);
         let bucket = InMemory::new();
-        let vendors = Arc::new(Vendors::new(seed, acme));
-        let (storage, faults) = storages(&files.storage, bucket.clone(), Arc::clone(&vendors));
+        let providers = Arc::new(Providers::new(seed, acme));
+        let (storage, faults) = storages(&files.storage, bucket.clone(), Arc::clone(&providers));
         let secret = files.secret.clone();
         let files = Files {
             secret: None,
@@ -203,15 +203,15 @@ impl World {
             skew: Duration::ZERO,
             nix: simulation::Nix::new(written.clone(), Arc::new(files.clone())),
             storage,
-            vendors,
+            providers,
             net,
         });
         let other = format!("locket {}", root().child(&name("other")).id().to_z32());
         for (kind, hostname, content, marked) in BY_HAND {
             let mark = marked.then_some(other.as_str());
-            (hosts.vendors().cloudflare.lock()).add(kind, hostname, content, mark);
+            (hosts.providers().cloudflare.lock()).add(kind, hostname, content, mark);
         }
-        (hosts.vendors().github.lock().owner()).add(REPOSITORY, false);
+        (hosts.providers().github.lock().owner()).add(REPOSITORY, false);
         let command = Command {
             hosts: Arc::clone(&hosts),
             key: path.join("key"),
@@ -269,22 +269,22 @@ impl World {
         self.tokens().await;
     }
 
-    /// Seals the token of each vendor with an account in the files, where it has none yet, and removes the
+    /// Seals the token of each provider with an account in the files, where it has none yet, and removes the
     /// folder of any other.
     async fn tokens(&self) {
-        let tokens = self.hosts.vendors().tokens(&self.hosts.nix().locket());
+        let tokens = self.hosts.providers().tokens(&self.hosts.nix().locket());
         let folders = std::fs::read_dir(self.command.files.join("accounts"));
         for folder in folders.into_iter().flatten().flatten() {
             let name = folder.file_name();
             if !tokens
                 .iter()
-                .any(|(vendor, _)| *vendor.to_string() == *name)
+                .any(|(provider, _)| *provider.to_string() == *name)
             {
                 std::fs::remove_dir_all(folder.path()).expect("the folder is removed");
             }
         }
-        for (vendor, token) in tokens {
-            let path = format!("accounts/{vendor}/token.secret");
+        for (provider, token) in tokens {
+            let path = format!("accounts/{provider}/token.secret");
             if !self.command.files.join(&path).exists() {
                 let sealed = self.command.seal(LAPTOP, &path, &token).await;
                 assert_eq!(sealed.code, 0, "a token is sealed: {sealed:?}");
@@ -466,7 +466,7 @@ impl World {
         };
         let credential: Value = serde_json::from_str(&credential).unwrap_or_default();
         let audience = credential["audience"].as_str().unwrap_or_default();
-        let google = self.hosts.vendors().google_cloud.lock();
+        let google = self.hosts.providers().google_cloud.lock();
         google.folders_of(audience, &token, self.hosts.clock().now())
     }
 
@@ -478,9 +478,9 @@ impl World {
     /// machine is there: no stand-in has a disk of it.
     pub(crate) async fn begin_with(&self, held: &Value) {
         let read = |what: &str| held["google-cloud"][what].clone();
-        let vendors = self.stand_ins();
+        let providers = self.stand_ins();
         {
-            let mut google = vendors.google_cloud.lock();
+            let mut google = providers.google_cloud.lock();
             google.compute = from(read("compute"));
             google.buckets = from(read("buckets"));
             google.pools = from(read("pools"));
@@ -496,7 +496,7 @@ impl World {
             }
         }
         let records: Vec<Value> = from(held["cloudflare"].clone());
-        vendors.cloudflare.lock().records.extend(records);
+        providers.cloudflare.lock().records.extend(records);
         let guests: BTreeMap<String, String> = from(held["hypervisor"].clone());
         for (guest, config) in &guests {
             (self.hypervisor().write(guest, Some(config))).expect("the guest is there");
@@ -515,8 +515,8 @@ impl World {
     /// Returns what those hold, in the form in which [`World::begin_with`] reads it, with
     /// the names of the objects of each bucket.
     pub(crate) fn held(&self) -> Value {
-        let vendors = self.stand_ins();
-        let google = vendors.google_cloud.lock();
+        let stand_ins = self.stand_ins();
+        let google = stand_ins.google_cloud.lock();
         let providers = google.providers.iter();
         let providers = providers.map(|((pool, provider), value)| json!([pool, provider, value]));
         json!({
@@ -527,37 +527,39 @@ impl World {
                 "providers": providers.collect::<Vec<_>>(),
                 "objects": google.objects.keys().collect::<Vec<_>>(),
             },
-            "cloudflare": vendors.cloudflare.lock().records,
+            "cloudflare": stand_ins.cloudflare.lock().records,
             "hypervisor": self.hypervisor().guests(),
         })
     }
 
-    pub(crate) fn stand_ins(&self) -> &Vendors {
-        self.hosts.vendors()
+    pub(crate) fn stand_ins(&self) -> &Providers {
+        self.hosts.providers()
     }
 
-    /// Returns everything made so far, outside the hosts and on them: each thing in the vendors'
+    /// Returns everything made so far, outside the hosts and on them: each resource in the providers'
     /// accounts, and the number of writes to them, builds, activations and certificates.
     pub(crate) fn made(&self) -> Made {
-        let vendors = self.stand_ins();
-        let writes = vendors.all().into_iter();
-        let writes = writes.map(|(_, vendor)| vendor.lock().writes().len()).sum();
+        let providers = self.stand_ins();
+        let writes = providers.all().into_iter();
+        let writes = writes
+            .map(|(_, provider)| provider.lock().writes().len())
+            .sum();
         let activations = self.hosts.activations().into_iter();
         Made {
-            records: vendors.cloudflare.lock().things(),
-            machines: vendors.google_cloud.lock().things(),
-            repositories: vendors.github.lock().things(),
+            records: providers.cloudflare.lock().resources(),
+            machines: providers.google_cloud.lock().resources(),
+            repositories: providers.github.lock().resources(),
             guests: (self.hypervisor().guests().into_keys())
                 .filter(|guest| guest != MADE.0)
                 .collect(),
             writes,
             builds: self.hosts.nix().builds().len(),
             activations: activations.map(|(_, activated)| activated.len()).sum(),
-            certificates: vendors.acme.issued().len(),
+            certificates: providers.acme.issued().len(),
         }
     }
 
-    /// Returns what has been reached: a line for each thing that a host has done, or a vendor has.
+    /// Returns what has been reached: a line for each thing that a host has done, or a provider has.
     pub(crate) fn reached(&self) -> BTreeSet<String> {
         self.look();
         let mut reached = BTreeSet::new();
@@ -631,17 +633,17 @@ impl World {
             )
         });
         events.extend(statuses.await);
-        let things = self.read(|thing: Thing| {
-            let does = match &thing.stage {
-                Stage::Settled => format!("settled for {}", thing.serial),
+        let resources = self.read(|resource: Resource| {
+            let does = match &resource.stage {
+                Stage::Settled => format!("settled for {}", resource.serial),
                 Stage::Making(_) => "being made".to_owned(),
                 Stage::Failing(_, why) => format!("failing: {why}"),
                 Stage::Refused(_, why) => format!("refused: {why}"),
                 Stage::Left(_) => "left".to_owned(),
             };
-            format!("{} is {does}", thing.key)
+            format!("{} is {does}", resource.key)
         });
-        events.extend(things.await);
+        events.extend(resources.await);
         let certificates =
             self.read(|certificate: Certificate| format!("{} has a certificate", certificate.name));
         events.extend(certificates.await);
@@ -751,14 +753,14 @@ impl World {
 
     /// Connects to `port` of `hostname` from the internet.
     pub(crate) fn connect(&self, hostname: &str, port: u16) -> io::Result<Connection> {
-        let address = self.hosts.vendors().resolve(hostname)?;
+        let address = self.hosts.providers().resolve(hostname)?;
         let address = address.first().expect("a name resolves to an address");
         self.hosts.connect(PHONE, (*address, port).into())
     }
 
     /// Returns what a client on the internet needs to trust the certificates of the world now.
     pub(crate) fn trusts(&self) -> rustls::ClientConfig {
-        let ca = self.hosts.vendors().acme.ca();
+        let ca = self.hosts.providers().acme.ca();
         let trusted = simulation::client::Trusted::new(&ca, EPOCH + self.began.elapsed());
         let mut client = simulation::acme::client(Arc::new(trusted), b"");
         client.alpn_protocols.clear();
@@ -782,14 +784,14 @@ impl World {
 
     /// Makes `hostname` resolve to `addresses`, as whoever has its zone can.
     pub(crate) fn resolves(&self, hostname: &str, addresses: impl IntoIterator<Item = IpAddr>) {
-        let mut dns = self.hosts.vendors().dns.lock();
+        let mut dns = self.hosts.providers().dns.lock();
         let addresses = addresses.into_iter().collect();
         dns.names.insert(hostname.to_owned(), addresses);
     }
 
     /// Returns the addresses at which the site `hostname` was asked for something, in order.
     pub(crate) fn asked(&self, hostname: &str) -> Vec<IpAddr> {
-        let dns = self.hosts.vendors().dns.lock();
+        let dns = self.hosts.providers().dns.lock();
         let asked = dns.sent.iter().filter(|(name, _)| name == hostname);
         asked.map(|(_, address)| address.ip()).collect()
     }
@@ -993,9 +995,9 @@ impl World {
         self.network.rate(rate);
     }
 
-    /// Makes the vendors refuse some requests, lose some answers and take their time, or, if not
+    /// Makes the providers refuse some requests, lose some answers and take their time, or, if not
     /// `failing`, work.
-    pub(crate) fn vendors(&self, failing: bool) {
+    pub(crate) fn providers(&self, failing: bool) {
         let failing = match failing {
             true => Failing {
                 lost: 10,
@@ -1003,8 +1005,8 @@ impl World {
             },
             false => Failing::default(),
         };
-        for (_, vendor) in self.stand_ins().all() {
-            vendor.lock().fail(failing);
+        for (_, provider) in self.stand_ins().all() {
+            provider.lock().fail(failing);
         }
     }
 
@@ -1096,7 +1098,7 @@ pub(crate) struct Made {
 impl Made {
     pub(crate) fn instances(&self) -> Vec<String> {
         let instances = self.machines.iter();
-        let named = instances.filter_map(|thing| thing.strip_prefix("instances "));
+        let named = instances.filter_map(|resource| resource.strip_prefix("instances "));
         let hosts = named.filter_map(|name| name.strip_prefix(nix::NAME)?.strip_prefix('-'));
         hosts.map(str::to_owned).collect()
     }
@@ -1194,12 +1196,12 @@ pub(crate) fn record(kind: &str, name: &str, content: &str) -> String {
 
 /// Returns the storages of the locket, that at the address `first` with `objects` and every other empty, and
 /// what goes wrong with the first. A bucket is reached once Google admits the database to its folder of the log.
-fn storages(first: &str, objects: InMemory, vendors: Arc<Vendors>) -> (Storages, Arc<Faults>) {
+fn storages(first: &str, objects: InMemory, providers: Arc<Providers>) -> (Storages, Arc<Faults>) {
     let (storage, faults) = Faulty::bucket(first, objects);
     let made = Mutex::new(BTreeMap::from([(first.to_owned(), storage)]));
     let storages = move |address: &str| {
         let admits = |bucket| {
-            let google = vendors.google_cloud.lock();
+            let google = providers.google_cloud.lock();
             google.admits_to(bucket, "log/", "database", CLOUD)
         };
         if !address.strip_prefix("gs://").is_none_or(admits) {

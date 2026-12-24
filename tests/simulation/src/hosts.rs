@@ -33,8 +33,8 @@ use crate::internet::{Connection, Internet, Net, Reach};
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
+use crate::providers::Providers;
 use crate::tasks::Tasks;
-use crate::vendors::Vendors;
 use crate::{acme, client};
 
 /// The directories every host's image contains, which the release's components read and write.
@@ -150,7 +150,7 @@ pub struct Parts {
     pub skew: Duration,
     pub nix: Nix,
     pub storage: Storages,
-    pub vendors: Arc<Vendors>,
+    pub providers: Arc<Providers>,
     pub net: Arc<Net>,
 }
 
@@ -198,7 +198,7 @@ impl Hosts {
             nix: parts.nix,
             storage: parts.storage,
             internet: Internet {
-                vendors: parts.vendors,
+                providers: parts.providers,
                 hosts: me.clone(),
                 net: parts.net,
             },
@@ -233,10 +233,10 @@ impl Hosts {
         &self.internet.net
     }
 
-    /// Returns the vendors and the ACME directory.
+    /// Returns the providers and the ACME directory.
     #[must_use]
-    pub fn vendors(&self) -> &Vendors {
-        &self.internet.vendors
+    pub fn providers(&self) -> &Providers {
+        &self.internet.providers
     }
 
     /// Returns the nix that every host and the command run.
@@ -387,8 +387,8 @@ impl Hosts {
     #[must_use]
     pub fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
-        let vendors = self.vendors().all().into_iter();
-        let mut listed = vendors.filter_map(|(_, vendor)| vendor.lock().address(&instance));
+        let providers = self.providers().all().into_iter();
+        let mut listed = providers.filter_map(|(_, provider)| provider.lock().address(&instance));
         let address = listed.next().unwrap_or_else(|| {
             let id = EndpointId::from(self.credential(host).seed().id());
             let [a, b, c, ..] = *id.as_bytes();
@@ -405,17 +405,17 @@ impl Hosts {
         let reach = Reach {
             net: Arc::clone(&self.internet.net),
             place: place.to_owned(),
-            vendors: Arc::clone(&self.internet.vendors),
+            providers: Arc::clone(&self.internet.providers),
         };
         move |linker, interface| reach.link(linker, interface)
     }
 
     /// Connects the client on the internet at `place` ([`Net::place`]) to `address`.
     pub fn connect(&self, place: &str, address: SocketAddr) -> io::Result<Connection> {
-        let vendors = self.vendors().all();
-        if vendors
+        let providers = self.providers().all();
+        if providers
             .iter()
-            .any(|(_, vendor)| !vendor.lock().reaches(address))
+            .any(|(_, provider)| !provider.lock().reaches(address))
         {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -434,12 +434,12 @@ impl Hosts {
         let uri = request.uri();
         let name = uri.host().unwrap_or_default().to_owned();
         let port = uri.port_u16().unwrap_or(443);
-        let addresses = self.vendors().resolve(&name)?.into_iter();
+        let addresses = self.providers().resolve(&name)?.into_iter();
         let mut connected =
             addresses.map(|address| self.connect(place, SocketAddr::new(address, port)));
         let refused = || Err(io::ErrorKind::ConnectionRefused.into());
         let connection = connected.find(Result::is_ok).unwrap_or_else(refused)?;
-        let trusted = client::Trusted::new(&self.vendors().acme.ca(), self.clock.now());
+        let trusted = client::Trusted::new(&self.providers().acme.ca(), self.clock.now());
         let connector = TlsConnector::from(Arc::new(acme::client(Arc::new(trusted), b"http/1.1")));
         let server = ServerName::try_from(name).map_err(io::Error::other)?;
         let stream = connector.connect(server, connection.io).await?;
@@ -593,7 +593,7 @@ impl Hosts {
         }
     }
 
-    /// Turns the machine of `host` on, or off, in a task of the simulation, as the vendor does that
+    /// Turns the machine of `host` on, or off, in a task of the simulation, as the provider does that
     /// runs it.
     pub(crate) fn powered(&self, host: &Name, on: bool) {
         if let Some(hosts) = self.me.upgrade() {
@@ -610,7 +610,7 @@ impl Hosts {
         }
     }
 
-    /// Deletes the machine of `host` in a task of the simulation, as the vendor does that ran it.
+    /// Deletes the machine of `host` in a task of the simulation, as the provider does that ran it.
     pub(crate) fn discarded(&self, host: &Name) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();

@@ -1,4 +1,4 @@
-//! [`Step`]: a thing that an owner does or that goes wrong. A step can be taken in any state of a
+//! [`Step`]: something that an owner does or that goes wrong. A step can be taken in any state of a
 //! life, and does nothing where it has no meaning, so a run that fails still means something with
 //! any of its steps taken out.
 
@@ -53,7 +53,7 @@ pub(crate) enum Step {
     /// The next configuration of a host does not build.
     BreakBuild(&'static str),
     Activations(&'static str, bool),
-    Vendors(bool),
+    Providers(bool),
     /// Somebody hands a host the oldest declaration again.
     Replay(&'static str),
     /// Somebody hands a host a declaration that they signed with a key of their own.
@@ -123,8 +123,8 @@ impl fmt::Display for Step {
             Step::BreakBuild(host) => write!(f, "the next configuration of {host} does not build"),
             Step::Activations(host, true) => write!(f, "activations on {host} work"),
             Step::Activations(host, false) => write!(f, "activations on {host} fail"),
-            Step::Vendors(true) => write!(f, "the vendors work"),
-            Step::Vendors(false) => write!(f, "the vendors fail now and then"),
+            Step::Providers(true) => write!(f, "the providers work"),
+            Step::Providers(false) => write!(f, "the providers fail now and then"),
             Step::Replay(host) => write!(f, "{host} is handed the oldest declaration again"),
             Step::Forge(host) => write!(f, "{host} is handed a declaration signed by another key"),
         }
@@ -270,8 +270,8 @@ const FAULTS: [Kind; 20] = [
     |random| Step::Activations(host(random), true),
     |random| Step::Replay(host(random)),
     |random| Step::Forge(host(random)),
-    |_| Step::Vendors(false),
-    |_| Step::Vendors(true),
+    |_| Step::Providers(false),
+    |_| Step::Providers(true),
 ];
 
 /// What the owner edits in each half of a day: what comes in the first goes in the second.
@@ -410,7 +410,7 @@ impl Step {
                     world.break_activation(host, !work);
                 }
             }
-            Step::Vendors(work) => world.vendors(!work),
+            Step::Providers(work) => world.providers(!work),
             Step::Replay(host) => world.replay(host),
             Step::Forge(host) => world.forge(host),
         }
@@ -471,7 +471,7 @@ impl Edit {
 /// configurations build.
 pub(crate) async fn mend(life: &Life) {
     let world = &life.world;
-    world.vendors(false);
+    world.providers(false);
     world.weather(0, Duration::ZERO);
     for a in HOSTS {
         for b in HOSTS {

@@ -1,4 +1,4 @@
-//! The files of [`DIRECTORY`], each a thing `file <path>`: a sealed file, opened, and the
+//! The files of [`DIRECTORY`], each a resource `file <path>`: a sealed file, opened, and the
 //! host's access to the locket's [`storage`]. What is published of one is whether it is
 //! current, never its contents.
 
@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use controller::{Change, Things};
+use controller::{Change, Resources};
 use locket::filesystem::write;
 use locket::schema::{Name, Report};
 use locket::{Declared, key};
@@ -17,7 +17,7 @@ use wasip3::filesystem::types::{
 };
 
 use crate::error::failed;
-use crate::things::{State, Step};
+use crate::resources::{State, Step};
 use crate::{Error, Result, storage};
 
 /// The directory of the host's secrets, as `nix/module.nix` has it.
@@ -105,7 +105,7 @@ pub(crate) async fn find(wanted: &Files) -> Result<BTreeMap<String, Placed>> {
     Ok(placed.collect())
 }
 
-pub(crate) fn plan<S, A>(wanted: &Files, found: &Things<State<S>>) -> Vec<Change<Step<A>>> {
+pub(crate) fn plan<S, A>(wanted: &Files, found: &Resources<State<S>>) -> Vec<Change<Step<A>>> {
     let current = |name: &str| {
         let state = found.get(name).map(|found| &found.state);
         matches!(state, Some(State::File(Placed { current: true })))

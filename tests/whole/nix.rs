@@ -207,7 +207,7 @@ fn locket(files: &Files) -> Value {
         let app = json!({ "hosts": app.hosts, "hostnames": [App::hostname(name)] });
         (name.clone(), app)
     });
-    let number = simulation::vendors::google_cloud::NUMBER;
+    let number = simulation::providers::google_cloud::NUMBER;
     let pool = "locket-example";
     let pools = format!("projects/{number}/locations/global/workloadIdentityPools");
     let bucket = files.storage.starts_with("gs://").then(|| {

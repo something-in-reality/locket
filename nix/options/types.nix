@@ -19,16 +19,16 @@ rec {
   # A path below `modules/`.
   entry = word "[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*" "path of a module below `modules/`, or of a folder of modules";
 
-  # The module of each provider that declares options of `kind`, `infrastructure/<provider>/<kind>.nix`,
+  # The module of each provider that declares options of `kind`, `providers/<provider>/<kind>.nix`,
   # by provider.
   providers =
     kind:
     let
-      module = provider: ../../infrastructure + "/${provider}/${kind}.nix";
+      module = provider: ../../providers + "/${provider}/${kind}.nix";
       declares = provider: _: builtins.pathExists (module provider);
     in
     lib.mapAttrs (provider: _: module provider) (
-      lib.filterAttrs declares (builtins.readDir ../../infrastructure)
+      lib.filterAttrs declares (builtins.readDir ../../providers)
     );
 
   # A folder whose `default.nix` is `{ <account> = { … }; }`, each account with the options of `module`.

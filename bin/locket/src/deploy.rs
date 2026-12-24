@@ -16,7 +16,7 @@ use schema::database::Start;
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Deploy, State, Status};
 use schema::nix::{Add, BUILDER};
-use schema::thing::{Stage, Thing};
+use schema::resource::{Resource, Stage};
 use schema::{Error, Event as _, Name};
 use tokio::time::Instant;
 
@@ -171,7 +171,7 @@ async fn follow(
     declaration: &Declaration,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    let topics = [Status::TOPIC, Thing::TOPIC];
+    let topics = [Status::TOPIC, Resource::TOPIC];
     let mut events = Events::new(locketd, &topics, Start::Newest);
     let mut following = Following {
         envelope,
@@ -282,7 +282,7 @@ impl Following<'_> {
             statuses.filter(|status| status.digest.as_ref() == Some(&self.envelope.digest));
         let states = statuses.flat_map(|status| status.components.values());
         let running = states.filter(|state| **state == State::Running).count();
-        let steps = self.things().map(|thing| match &thing.stage {
+        let steps = self.resources().map(|resource| match &resource.stage {
             Stage::Making(_) => 1,
             Stage::Settled | Stage::Left(_) => 2,
             Stage::Failing(..) | Stage::Refused(..) => 0,
@@ -295,24 +295,24 @@ impl Following<'_> {
     fn patience(&self) -> Duration {
         let builder = &self.declaration.builder.host;
         let built = self.story.stage(self.envelope, builder, &BUILDER) == Some(&Stage::Settled);
-        let mut makes = self.things();
-        let makes = makes.any(|thing| {
-            matches!(thing.stage, Stage::Making(_)) && (built || thing.key.host == *builder)
+        let mut makes = self.resources();
+        let makes = makes.any(|resource| {
+            matches!(resource.stage, Stage::Making(_)) && (built || resource.key.host == *builder)
         });
         if makes { LONG } else { QUIET }
     }
 
-    fn things(&self) -> impl Iterator<Item = &Thing> {
-        let things = self.story.things.values();
-        things.filter(|thing| thing.serial >= self.envelope.serial)
+    fn resources(&self) -> impl Iterator<Item = &Resource> {
+        let resources = self.story.resources.values();
+        resources.filter(|resource| resource.serial >= self.envelope.serial)
     }
 
     /// Returns what `event` tells of this deploy, but not that something is over.
     fn tell(&mut self, event: &Event) -> Vec<Line> {
         let current = match &event.says {
             Says::Runs(status) => status.digest.as_ref() == Some(&self.envelope.digest),
-            Says::Makes(thing) => {
-                thing.serial >= self.envelope.serial && thing.stage != Stage::Settled
+            Says::Makes(resource) => {
+                resource.serial >= self.envelope.serial && resource.stage != Stage::Settled
             }
             _ => false,
         };
@@ -356,8 +356,8 @@ impl Following<'_> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use schema::resource::{Change, Key, Whose};
     use schema::test::{VM, status};
-    use schema::thing::{Change, Key, Whose};
 
     use super::*;
 
@@ -382,11 +382,11 @@ mod tests {
             (following.done(), following.patience())
         };
         let builds = |stage| {
-            Says::Makes(Thing {
+            Says::Makes(Resource {
                 key: Key {
                     host: VM,
                     controller: BUILDER,
-                    thing: None,
+                    resource: None,
                 },
                 serial: envelope.serial,
                 found: None,

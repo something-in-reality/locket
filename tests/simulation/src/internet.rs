@@ -1,6 +1,6 @@
 //! The network a simulation's kernels reach through `wasi:sockets` ([`Net`], as each place sees it,
 //! [`Reach`]), DNS ([`Dns`]), and
-//! the internet's services: the vendors' APIs and the ACME directory, served over TLS and
+//! the internet's services: the providers' APIs and the ACME directory, served over TLS and
 //! HTTP/1.1 at [`SERVICES`] ([`Internet`]).
 //!
 //! [`Net`] is in memory. Each machine of the simulation is a place on it with its own addresses
@@ -29,8 +29,8 @@ use tokio_rustls::TlsAcceptor;
 use crate::acme::ACME;
 use crate::hosts::Hosts;
 use crate::image;
+use crate::providers::{Failures, Providers};
 use crate::tasks::Tasks;
-use crate::vendors::{Failures, Vendors};
 
 /// The address that a name served by a stand-in resolves to if no other is configured.
 pub const SERVICES: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
@@ -182,12 +182,12 @@ impl Net {
 pub(crate) struct Reach {
     pub(crate) net: Arc<Net>,
     pub(crate) place: String,
-    pub(crate) vendors: Arc<Vendors>,
+    pub(crate) providers: Arc<Providers>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Internet {
-    pub(crate) vendors: Arc<Vendors>,
+    pub(crate) providers: Arc<Providers>,
     pub(crate) hosts: Weak<Hosts>,
     pub(crate) net: Arc<Net>,
 }
@@ -198,7 +198,7 @@ impl Internet {
         let unspecified = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
         let listener = self.net.listen(INTERNET, SocketAddr::new(unspecified, 443));
         let mut listener = listener.expect("the internet's port is free");
-        let tls = Arc::new(self.vendors.acme.server(&self.vendors.names()));
+        let tls = Arc::new(self.providers.acme.server(&self.providers.names()));
         tasks.spawn(async move {
             while let Some(connection) = listener.accepted.recv().await {
                 if let Some(hosts) = self.hosts.upgrade() {
@@ -219,7 +219,7 @@ impl Internet {
         };
         let name = stream.get_ref().1.server_name().unwrap_or_default();
         let sent = (name.to_owned(), connection.local);
-        self.vendors.dns.lock().sent.push(sent);
+        self.providers.dns.lock().sent.push(sent);
         let service = hyper::service::service_fn(move |request| {
             let internet = self.clone();
             async move { Ok::<_, Infallible>(internet.respond(request).await) }
@@ -255,16 +255,16 @@ impl Internet {
         let hosts = self.hosts.upgrade()?;
         let host = request.uri().host()?;
         if host == ACME {
-            let acme = Arc::clone(&self.vendors.acme);
+            let acme = Arc::clone(&self.providers.acme);
             return Some(acme.answer(request, self, hosts.tasks()));
         }
         if image::RELEASES.contains(&host) {
             return Some(image::answer(request));
         }
-        let mut vendor = self.vendors.at(host)?.lock();
-        let before = vendor.machines();
-        let answer = vendor.answer(request, hosts.clock().now());
-        let after = vendor.machines();
+        let mut provider = self.providers.at(host)?.lock();
+        let before = provider.machines();
+        let answer = provider.answer(request, hosts.clock().now());
+        let after = provider.machines();
         let prefix = format!("{}-", hosts.locket());
         let machines: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for machine in machines {
@@ -276,7 +276,7 @@ impl Internet {
                 (Some(ran), Some(runs)) if ran != runs => hosts.powered(&host, *runs),
                 (Some(_), None) => hosts.discarded(&host),
                 (None, Some(_)) => {
-                    if let Some(disk) = vendor.disk(machine) {
+                    if let Some(disk) = provider.disk(machine) {
                         let esp = Cursor::new(image::esp(disk));
                         hosts.joined(&host, image::credential(esp));
                     }
@@ -284,11 +284,11 @@ impl Internet {
                 _ => {}
             }
         }
-        Some(delivered(answer, request, vendor.failures_mut()))
+        Some(delivered(answer, request, provider.failures_mut()))
     }
 }
 
-/// Returns `answer`, a vendor's answer to `request`, as the client receives it.
+/// Returns `answer`, a provider's answer to `request`, as the client receives it.
 fn delivered(
     answer: http::Response<Bytes>,
     request: &http::Request<Bytes>,

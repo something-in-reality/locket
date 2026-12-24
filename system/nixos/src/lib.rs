@@ -12,7 +12,7 @@ use std::future::pending;
 use std::pin::pin;
 use std::time::Duration;
 
-use controller::{Change, Controller, Permit, Things};
+use controller::{Change, Controller, Permit, Resources};
 use futures::future::{Either, select};
 use host::storage::refreshing;
 use host::{CURRENT, Error, Need, Result};
@@ -85,7 +85,7 @@ impl Controller for Nixos {
         _: &str,
         wanted: &Wanted,
         _: &BTreeSet<String>,
-    ) -> locket::schema::Result<Things<State<Own>>> {
+    ) -> locket::schema::Result<Resources<State<Own>>> {
         let host = settled().await?;
         let boot = boot(&host.systems).await?;
         let boots = Box::new(boots(CURRENT).await?);
@@ -107,7 +107,7 @@ impl Controller for Nixos {
     /// Returns the files, the confirmation of the boot, the apps, and then the switch, so that a
     /// system starts with what it needs. What continues a trial comes before the apps, as its timer
     /// runs. While a boot awaits another host's answer its system does too, and no other is tried.
-    fn plan(wanted: &Wanted, found: &Things<State<Own>>) -> Vec<Change<Step<Act>>> {
+    fn plan(wanted: &Wanted, found: &Resources<State<Own>>) -> Vec<Change<Step<Act>>> {
         let own = |name: &str| match &found.get(name)?.state {
             State::Own(own) => Some(own),
             _ => None,

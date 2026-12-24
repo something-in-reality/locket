@@ -512,7 +512,7 @@ impl Directory {
             (order.name.clone(), format!("{}.{thumbprint}", order.token))
         };
         let expected = digest(&SHA256, authorization.as_bytes());
-        let addresses = internet.vendors.resolve(&name).unwrap_or_default();
+        let addresses = internet.providers.resolve(&name).unwrap_or_default();
         let deadline = tokio::time::Instant::now() + VALIDATING;
         let mut valid = false;
         while !valid && !addresses.is_empty() && tokio::time::Instant::now() < deadline {

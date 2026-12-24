@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use simulation::vendors::google_cloud::StandIn;
-use simulation::vendors::{Failing, Vendor as _};
+use simulation::providers::google_cloud::StandIn;
+use simulation::providers::{Failing, Provider as _};
 
 use crate::command::Ran;
 use crate::days::live;

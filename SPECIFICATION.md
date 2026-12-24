@@ -14,7 +14,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The builder, the database, the proxy and each app are on hosts that the files declare.
 - `root` is nobody's user.
 - The database stays on its host, and a machine where it was made, because moving either would delete a disk.
-- A machine is made by a vendor that locket has, for a platform with a published image; a guest, by a Mac that runs the
+- A machine is made by a provider that locket has, for a platform with a published image; a guest, by a Mac that runs the
   hypervisor.
 - A machine is in an account that the files name.
 - The storage is a folder of the database's host, or a bucket that exactly one account makes. A bucket needs the relay,
@@ -71,8 +71,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   that cannot read the declaration of the one before, which take the locket's key. Without it the deploy says why, and
   changes nothing.
 - What an account no longer has is deleted there. An account that the files no longer have is left as it is, with all that
-  was made in it: `diff` and the log name each thing that stays, first what still costs or answers.
-- Each component of locket's runs where its `component.toml` says. A provider asks nothing of a vendor that the files have
+  was made in it: `diff` and the log name each resource that stays, first what still costs or answers.
+- Each component of locket's runs where its `component.toml` says. A provider asks nothing where the files have
   no account of.
 
 ## The log (`core/database`, whose `guarantees` check what no day can)

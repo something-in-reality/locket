@@ -2,7 +2,7 @@ package locket:nixos-component;
 
 /// Switches a NixOS host to the declaration. Its `run` follows its kernel's declarations through
 /// `locket:kernel/host`, and publishes what it finds of the host, and what it changes, on
-/// `locket.thing.v1` through `locket:database`. It opens the host's sealed files through `locket:key`
+/// `locket.resource.v1` through `locket:database`. It opens the host's sealed files through `locket:key`
 /// and writes them to `/run/secrets`, where it keeps the token files fresh. It copies with nix from
 /// the builder's `locket:builder/store` what the builder has published that it keeps, or builds the
 /// host's own system where the builder is of another platform. It reads each system's layout from the

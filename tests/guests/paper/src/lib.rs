@@ -1,9 +1,9 @@
-//! `paper`: a provider of a vendor that is made up, which keeps sheets of text on desks. A place is a
+//! `paper`: a provider that is made up, which keeps sheets of text on desks. A place is a
 //! desk, and a sheet has a field for the locket's mark.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use controller::{Change, Controller, Found, Permit, Things};
+use controller::{Change, Controller, Found, Permit, Resources};
 use http::Method;
 use locket::Declared;
 use locket::schema::{Error, Name, Result};
@@ -43,7 +43,7 @@ impl Controller for Paper {
         provider::wanted(declared, &Paper::NAME)
     }
 
-    async fn find(&self, desk: &str, _: &Desk, _: &BTreeSet<String>) -> Result<Things<String>> {
+    async fn find(&self, desk: &str, _: &Desk, _: &BTreeSet<String>) -> Result<Resources<String>> {
         let (client, url) = (client().await?, url(API, &[desk], &[]));
         let sheets: Option<BTreeMap<String, Sheet>> = client.find(url.as_str()).await?;
         let sheets = sheets.ok_or_else(|| Error::Reject(format!("there is no desk `{desk}`")))?;
@@ -58,15 +58,19 @@ impl Controller for Paper {
         Ok(found.collect())
     }
 
-    fn plan(desk: &Desk, found: &Things<String>) -> Vec<Change<Step>> {
-        let written = desk.iter().filter_map(|(thing, text)| {
-            let same = found.get(thing).is_some_and(|found| found.state == *text);
-            let write = Step::Write(thing.clone(), text.clone());
-            (!same).then(|| Change::to(thing, text, vec![write]))
+    fn plan(desk: &Desk, found: &Resources<String>) -> Vec<Change<Step>> {
+        let written = desk.iter().filter_map(|(resource, text)| {
+            let same = found
+                .get(resource)
+                .is_some_and(|found| found.state == *text);
+            let write = Step::Write(resource.clone(), text.clone());
+            (!same).then(|| Change::to(resource, text, vec![write]))
         });
-        let burnt = found.keys().filter(|thing| !desk.contains_key(*thing));
-        let burnt = burnt.map(|thing| {
-            let change = Change::delete(thing, vec![Step::Burn(thing.clone())]);
+        let burnt = found
+            .keys()
+            .filter(|resource| !desk.contains_key(*resource));
+        let burnt = burnt.map(|resource| {
+            let change = Change::delete(resource, vec![Step::Burn(resource.clone())]);
             change.losing("what is written on it")
         });
         written.chain(burnt).collect()
@@ -77,7 +81,7 @@ impl Controller for Paper {
     }
 
     async fn make(&self, desk: &str, step: &Step, permit: &Permit) -> Result<()> {
-        let at = |thing: &str| url(API, &[desk, thing.trim_start_matches("sheet ")], &[]);
+        let at = |resource: &str| url(API, &[desk, resource.trim_start_matches("sheet ")], &[]);
         let client = client().await?;
         match step {
             Step::Write(name, text) => {

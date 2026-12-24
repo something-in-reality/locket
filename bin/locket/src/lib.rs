@@ -69,8 +69,8 @@ pub enum Verb {
         /// is open on this host when it restarts
         #[arg(short, long)]
         yes: bool,
-        /// Lose what cannot be made again of THING, as `locket diff` names it
-        #[arg(long, value_name = "THING")]
+        /// Lose what cannot be made again of RESOURCE, as `locket diff` names it
+        #[arg(long, value_name = "RESOURCE")]
         losing: Vec<String>,
     },
     /// Show everything that happened, and why

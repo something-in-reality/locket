@@ -1,4 +1,4 @@
-//! The vendor of `paper`, which has one desk.
+//! The stand-in of `paper`, which has one desk.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use bytes::Bytes;
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use crate::vendors::{Failures, Vendor, answer, bearer, body};
+use crate::providers::{Failures, Provider, answer, bearer, body};
 
 const TOKEN: &str = "paper-token";
 
@@ -29,7 +29,7 @@ impl Default for StandIn {
     }
 }
 
-impl Vendor for StandIn {
+impl Provider for StandIn {
     fn names(&self) -> &'static [&'static str] {
         &["api.paper.example"]
     }
@@ -50,7 +50,7 @@ impl Vendor for StandIn {
         &self.requests
     }
 
-    fn things(&self) -> Vec<String> {
+    fn resources(&self) -> Vec<String> {
         let sheets = self.desks.values().flat_map(BTreeMap::keys);
         sheets.map(|name| format!("sheet {name}")).collect()
     }

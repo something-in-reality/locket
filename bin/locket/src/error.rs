@@ -76,15 +76,17 @@ impl Refusal {
                      lockets list has none: seal its value again with `locket seal {path}`"
                 ));
             }
-            Refusal::Unnamed(things) => {
-                let options: Vec<String> = things.iter().map(|it| loss::option(it)).collect();
-                let it = if things.len() == 1 { "it" } else { "them" };
+            Refusal::Unnamed(resources) => {
+                let options: Vec<String> = resources.iter().map(|it| loss::option(it)).collect();
+                let it = if resources.len() == 1 { "it" } else { "them" };
                 return Some(format!("pass `{}` to lose {it}", options.join(" ")));
             }
-            Refusal::Unlost(_, things) if things.is_empty() => {
+            Refusal::Unlost(_, resources) if resources.is_empty() => {
                 "deploy without `--losing`: nothing is lost that cannot be made again"
             }
-            Refusal::Unlost(_, things) => return Some(format!("it loses {}", listed(things))),
+            Refusal::Unlost(_, resources) => {
+                return Some(format!("it loses {}", listed(resources)));
+            }
             Refusal::Elsewhere(_, locket) => {
                 return Some(format!("run the command on a host of `{locket}`"));
             }
@@ -95,9 +97,9 @@ impl Refusal {
     }
 }
 
-fn listed(things: &[String]) -> String {
-    let things: Vec<String> = things.iter().map(|it| format!("`{it}`")).collect();
-    things.join(", ")
+fn listed(resources: &[String]) -> String {
+    let resources: Vec<String> = resources.iter().map(|it| format!("`{it}`")).collect();
+    resources.join(", ")
 }
 
 #[must_use]

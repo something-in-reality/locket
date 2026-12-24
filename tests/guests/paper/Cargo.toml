@@ -1,4 +1,4 @@
-# The provider of a vendor that is made up. This folder is all that locket has of it.
+# A provider that is made up. This folder is all that locket has of it.
 [package]
 name = "paper"
 edition.workspace = true

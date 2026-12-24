@@ -2,7 +2,7 @@
 //! DNS record, a repository.
 //!
 //! A [`Controller`] says what is wanted, finds what there is, and plans the difference. [`run`],
-//! the same for every controller, makes it, and says of each thing on [`locket.thing.v1`][thing]
+//! the same for every controller, makes it, and says of each resource on [`locket.resource.v1`][resource]
 //! what it found and does. It plans every step from what it just found, so whatever stops it, the
 //! next pass completes: a step may be made twice. [`look`] finds and plans as [`run`] does, and
 //! makes nothing.
@@ -14,7 +14,7 @@
 //!
 //! use locket::Declared;
 //! use locket::schema::{Name, Result};
-//! use controller::{Change, Found, Controller, Permit, Things};
+//! use controller::{Change, Found, Controller, Permit, Resources};
 //!
 //! /// Makes each directory of the host that the declaration names.
 //! struct Directories;
@@ -35,12 +35,12 @@
 //!         _: &str,
 //!         wanted: &Vec<String>,
 //!         _: &BTreeSet<String>,
-//!     ) -> Result<Things<()>> {
+//!     ) -> Result<Resources<()>> {
 //!         let there = wanted.iter().filter(|path| std::path::Path::new(path).is_dir());
 //!         Ok(there.map(|path| (path.clone(), Found::unmarked(()))).collect())
 //!     }
 //!
-//!     fn plan(wanted: &Vec<String>, found: &Things<()>) -> Vec<Change<String>> {
+//!     fn plan(wanted: &Vec<String>, found: &Resources<()>) -> Vec<Change<String>> {
 //!         let missing = wanted.iter().filter(|path| !found.contains_key(*path));
 //!         missing.map(|path| Change::to(path, &(), vec![path.clone()])).collect()
 //!     }
@@ -53,7 +53,7 @@
 //! controller::export!(Directories);
 //! ```
 //!
-//! [thing]: locket::schema::thing::Thing
+//! [resource]: locket::schema::resource::Resource
 
 #[doc(hidden)]
 pub mod exported;
@@ -73,11 +73,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use json::{changed, like};
-pub use locket::schema::thing::Whose;
+pub use locket::schema::resource::Whose;
 pub use run::{LOOK, look, run};
 
-/// What makes one kind of thing, or a few that are read together. It works in *places*, such as
-/// each zone of a vendor, or the host it runs on, and finds things there by name.
+/// What makes one kind of resource, or a few that are read together. It works in *places*, such as
+/// each zone of a provider, or the host it runs on, and finds resources there by name.
 #[expect(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
@@ -89,11 +89,11 @@ pub trait Controller {
     /// change before it is made. It is false of what the database's own host may need.
     const WAITS: bool = true;
 
-    /// Whether what it makes lies outside its own host, as an account of a vendor's or a guest
+    /// Whether what it makes lies outside its own host, as an account of a provider's or a guest
     /// does. Nothing of that changes before a deploy, which shows it.
     const OUTSIDE: bool = true;
 
-    /// Whether a thing that nothing marks is the locket's from when a declaration first wants it.
+    /// Whether a resource that nothing marks is the locket's from when a declaration first wants it.
     /// Where this is false, it is the locket's only if the controller made it, as its newest event
     /// says.
     const ADOPTS: bool = true;
@@ -102,7 +102,7 @@ pub trait Controller {
     /// place that the declaration no longer has, everything is left as it is.
     type Wanted;
 
-    /// What there is to know of a thing that exists. It is published as JSON, so it holds no
+    /// What there is to know of a resource that exists. It is published as JSON, so it holds no
     /// secret.
     type State: Serialize;
 
@@ -113,7 +113,7 @@ pub trait Controller {
     /// yet, such as a machine's address.
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>>;
 
-    /// Returns each thing in `place` that the locket made or that `wanted` names, and any other
+    /// Returns each resource in `place` that the locket made or that `wanted` names, and any other
     /// whose name it could come to need. `known` has the names of those that are the locket's as
     /// their newest events say, for a place that marks nothing. `reject` says that the place
     /// refuses to be read.
@@ -122,13 +122,13 @@ pub trait Controller {
         place: &str,
         wanted: &Self::Wanted,
         known: &BTreeSet<String>,
-    ) -> Result<Things<Self::State>>;
+    ) -> Result<Resources<Self::State>>;
 
     /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
-    /// look at whose a thing is: no change of someone else's is made.
-    fn plan(wanted: &Self::Wanted, found: &Things<Self::State>) -> Vec<Change<Self::Step>>;
+    /// look at whose a resource is: no change of someone else's is made.
+    fn plan(wanted: &Self::Wanted, found: &Resources<Self::State>) -> Vec<Change<Self::Step>>;
 
-    /// Returns what goes on of the thing `name` that is left, such as `keeps running, and costs`, or
+    /// Returns what goes on of the resource `name` that is left, such as `keeps running, and costs`, or
     /// `None` where it only stays.
     fn remains(_name: &str) -> Option<&'static str> {
         None
@@ -141,21 +141,21 @@ pub trait Controller {
         std::future::pending().await
     }
 
-    /// Does what the component does beside its things, for as long as it runs. The default is
+    /// Does what the component does beside its resources, for as long as it runs. The default is
     /// nothing.
     async fn beside(&self) -> Infallible {
         std::future::pending().await
     }
 
     /// Makes one step of a planned change, which `reject` refuses until a newer declaration, or
-    /// until the thing is found otherwise.
+    /// until the resource is found otherwise.
     async fn make(&self, place: &str, step: &Self::Step, permit: &Permit) -> Result<()>;
 }
 
-/// The things found in a place, by name.
-pub type Things<T> = BTreeMap<String, Found<T>>;
+/// The resources found in a place, by name.
+pub type Resources<T> = BTreeMap<String, Found<T>>;
 
-/// A thing that exists.
+/// A resource that exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found<T> {
     pub state: T,
@@ -167,17 +167,17 @@ pub struct Found<T> {
 }
 
 impl<T> Found<T> {
-    /// Returns a thing that the locket made, or may change as it is, as a setting of an account.
+    /// Returns a resource that the locket made, or may change as it is, as a setting of an account.
     pub fn ours(state: T) -> Found<T> {
         Found::whose(state, Whose::Ours)
     }
 
-    /// Returns a thing that is marked as someone else's, or lacks the mark of the locket's.
+    /// Returns a resource that is marked as someone else's, or lacks the mark of the locket's.
     pub fn theirs(state: T) -> Found<T> {
         Found::whose(state, Whose::Theirs)
     }
 
-    /// Returns a thing of a kind that carries no mark.
+    /// Returns a resource of a kind that carries no mark.
     pub fn unmarked(state: T) -> Found<T> {
         Found::whose(state, Whose::Unmarked)
     }
@@ -191,7 +191,7 @@ impl<T> Found<T> {
         }
     }
 
-    /// Returns the thing with `value` as its output `name`, which others read in its event.
+    /// Returns the resource with `value` as its output `name`, which others read in its event.
     #[must_use]
     pub fn output(mut self, name: impl Into<String>, value: impl Into<String>) -> Found<T> {
         self.outputs.insert(name.into(), value.into());
@@ -199,16 +199,16 @@ impl<T> Found<T> {
     }
 }
 
-/// A change of one thing, and the steps that make it, in order.
+/// A change of one resource, and the steps that make it, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change<S> {
-    pub thing: String,
-    /// `None` where the thing is deleted.
+    pub resource: String,
+    /// `None` where the resource is deleted.
     pub to: Option<Value>,
     /// What is deleted with it and cannot be made again, which a person reads before they agree to
     /// the change.
     pub loses: Option<String>,
-    /// Why a host restarts for it, which a person reads too: the one that a thing `machine <host>` is
+    /// Why a host restarts for it, which a person reads too: the one that a resource `machine <host>` is
     /// the machine of, or else the controller's own.
     pub restarts: Option<String>,
     /// Or why the change cannot be made.
@@ -216,11 +216,11 @@ pub struct Change<S> {
 }
 
 impl<S> Change<S> {
-    /// Returns the change of `thing`, whether it exists or not, to `to`, which must serialize to
+    /// Returns the change of `resource`, whether it exists or not, to `to`, which must serialize to
     /// JSON.
-    pub fn to(thing: impl Into<String>, to: &impl Serialize, steps: Vec<S>) -> Change<S> {
+    pub fn to(resource: impl Into<String>, to: &impl Serialize, steps: Vec<S>) -> Change<S> {
         Change {
-            thing: thing.into(),
+            resource: resource.into(),
             to: Some(serde_json::to_value(to).expect("what is wanted serializes to JSON")),
             loses: None,
             restarts: None,
@@ -228,10 +228,10 @@ impl<S> Change<S> {
         }
     }
 
-    /// Returns the deletion of `thing`.
-    pub fn delete(thing: impl Into<String>, steps: Vec<S>) -> Change<S> {
+    /// Returns the deletion of `resource`.
+    pub fn delete(resource: impl Into<String>, steps: Vec<S>) -> Change<S> {
         Change {
-            thing: thing.into(),
+            resource: resource.into(),
             to: None,
             loses: None,
             restarts: None,
@@ -240,10 +240,10 @@ impl<S> Change<S> {
     }
 
     /// Returns the change with each of its steps as `step` returns it, as where a controller's plan
-    /// is put together from those of several kinds of things.
+    /// is put together from those of several kinds of resources.
     pub fn map<T>(self, step: impl FnMut(S) -> T) -> Change<T> {
         Change {
-            thing: self.thing,
+            resource: self.resource,
             to: self.to,
             loses: self.loses,
             restarts: self.restarts,
@@ -253,7 +253,7 @@ impl<S> Change<S> {
         }
     }
 
-    /// Returns the change as one that deletes `what` with the thing, such as `everything on its
+    /// Returns the change as one that deletes `what` with the resource, such as `everything on its
     /// disk`.
     #[must_use]
     pub fn losing(self, what: impl Into<String>) -> Change<S> {
@@ -290,12 +290,12 @@ pub struct Permit(());
 const THEIRS: &str = "it exists, and is not this locket's";
 
 /// Returns the plan of `M` that turns `found` into `wanted`, without a change of someone else's
-/// thing: a deletion is left out, and any other change refused. An unmarked thing is the locket's
+/// resource: a deletion is left out, and any other change refused. An unmarked resource is the locket's
 /// if `known` says that its name was before, or if it is wanted and `M`
 /// [adopts](Controller::ADOPTS), and `found` says so afterwards.
 fn plan<M: Controller>(
     wanted: &M::Wanted,
-    found: &mut Things<M::State>,
+    found: &mut Resources<M::State>,
     known: &BTreeSet<String>,
 ) -> Vec<Change<M::Step>> {
     let mut changes = M::plan(wanted, found);
@@ -303,12 +303,12 @@ fn plan<M: Controller>(
         .iter_mut()
         .filter(|(_, found)| found.whose == Whose::Unmarked);
     for (name, found) in unmarked {
-        let deleted = |change: &Change<_>| change.thing == *name && change.to.is_none();
+        let deleted = |change: &Change<_>| change.resource == *name && change.to.is_none();
         if known.contains(name) || M::ADOPTS && !changes.iter().any(deleted) {
             found.whose = Whose::Ours;
         }
     }
-    let whose = |change: &Change<_>| found.get(&change.thing).map(|found| found.whose);
+    let whose = |change: &Change<_>| found.get(&change.resource).map(|found| found.whose);
     changes.retain(|change| match whose(change) {
         Some(Whose::Theirs | Whose::Unmarked) => change.to.is_some(),
         Some(Whose::Ours) | None => true,

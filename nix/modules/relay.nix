@@ -8,7 +8,7 @@
 # asks `proxy` on the host's loopback whether a client may connect (`relay-access`, the proxy's
 # setting), which admits the locket's endpoint and each host's of the newest declaration. QUIC
 # address discovery listens on a UDP port of every address, which the proxy's firewall admits, and
-# so its vendor's.
+# so its provider's.
 #
 # The relay runs as root with no capability, so it reads the files the kernel writes, root's alone.
 { self }:

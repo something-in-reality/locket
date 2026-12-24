@@ -225,7 +225,7 @@ mod tests {
                 path: path("new"),
                 derivation: path("new.drv"),
             },
-            thing: "system guest".to_owned(),
+            resource: "system guest".to_owned(),
             own: false,
             builder: Declaration::default().builder,
             serial: 1,

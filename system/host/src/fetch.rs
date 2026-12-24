@@ -4,7 +4,7 @@ use std::time::Duration;
 use futures::future::{Either, select};
 use locket::schema::declaration::{Builder, System};
 use locket::schema::nix::{BUILDER, Kept, PublicKey, StorePath};
-use locket::schema::thing::{At, Key, Stage, Thing};
+use locket::schema::resource::{At, Key, Resource, Stage};
 use locket::schema::{Name, Transient as _};
 use locket::{Topic, sleep};
 use wasip3::wit_stream;
@@ -44,9 +44,9 @@ const READ: usize = 64 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Need {
     pub system: System,
-    /// The builder's thing that is the build, or its derivation where the host builds it itself
+    /// The builder's resource that is the build, or its derivation where the host builds it itself
     /// (`own`).
-    pub thing: String,
+    pub resource: String,
     pub own: bool,
     pub builder: Builder,
     pub serial: u64,
@@ -102,20 +102,20 @@ pub async fn realise(system: &System) -> Result<()> {
 }
 
 async fn kept(need: &Need, path: &StorePath) -> Result<()> {
-    let key = build(&need.builder.host, &need.thing);
-    let mut things = Topic::<Thing>::new().follow_key(&key).await?;
+    let key = build(&need.builder.host, &need.resource);
+    let mut resources = Topic::<Resource>::new().follow_key(&key).await?;
     loop {
-        let newest = things.table().get(&key.to_string());
-        if let Some(thing) = newest.and_then(|event| event.value.as_ref()) {
-            let found = thing.found.as_deref().map(serde_json::from_str::<Kept>);
+        let newest = resources.table().get(&key.to_string());
+        if let Some(resource) = newest.and_then(|event| event.value.as_ref()) {
+            let found = resource.found.as_deref().map(serde_json::from_str::<Kept>);
             if matches!(found, Some(Ok(kept)) if kept.path == *path) {
                 return Ok(());
             }
-            if matches!(thing.stage, Stage::Refused(..)) && thing.serial >= need.serial {
+            if matches!(resource.stage, Stage::Refused(..)) && resource.serial >= need.serial {
                 return Err(Error::Unbuilt(path.clone()));
             }
         }
-        things.changed().await?;
+        resources.changed().await?;
     }
 }
 
@@ -123,7 +123,7 @@ fn build(host: &Name, name: &str) -> Key {
     Key {
         host: host.clone(),
         controller: BUILDER,
-        thing: Some(At {
+        resource: Some(At {
             place: host.to_string(),
             name: name.to_owned(),
         }),

@@ -1,12 +1,12 @@
 //! What a deploy loses that cannot be made again, such as a machine's disk, or what is open on the
-//! host that a person works on when it restarts. None of it is lost until a person names the thing:
+//! host that a person works on when it restarts. None of it is lost until a person names the resource:
 //! at the prompt, or with `--losing`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anyhow::Result;
-use schema::thing::Key;
+use schema::resource::Key;
 
 use crate::line::Line;
 use crate::story::{short, subject};
@@ -34,7 +34,7 @@ impl Losses {
         }
     }
 
-    /// Returns the words that name the thing `key` among those that are lost.
+    /// Returns the words that name the resource `key` among those that are lost.
     fn words(&self, key: &Key) -> String {
         let same = self.changes.keys().filter(|it| short(it) == short(key));
         match same.count() {
@@ -43,7 +43,7 @@ impl Losses {
         }
     }
 
-    /// Names each thing whose words are among `losing`, of which each must be lost.
+    /// Names each resource whose words are among `losing`, of which each must be lost.
     pub(crate) fn name(&mut self, losing: &[String]) -> Result<(), Refusal> {
         for named in losing {
             let mut keys = self.changes.keys();
@@ -57,7 +57,7 @@ impl Losses {
         Ok(())
     }
 
-    /// Has the person at the terminal type the words of each thing that is not named yet.
+    /// Has the person at the terminal type the words of each resource that is not named yet.
     pub(crate) async fn ask(&mut self, machine: &Machine) -> Result<()> {
         for (key, Loss { what, .. }) in &self.changes {
             if self.named.contains(key) {
@@ -74,7 +74,7 @@ impl Losses {
         Ok(())
     }
 
-    /// Returns the key of each thing that is lost, if all are named.
+    /// Returns the key of each resource that is lost, if all are named.
     pub(crate) fn agreed(self) -> Result<BTreeSet<Key>, Refusal> {
         let unnamed = self.changes.keys().filter(|key| !self.named.contains(key));
         let unnamed: Vec<String> = unnamed.map(|key| self.words(key)).collect();
@@ -99,7 +99,7 @@ impl fmt::Display for Losses {
     }
 }
 
-/// Returns the option that names a thing by its `words`.
+/// Returns the option that names a resource by its `words`.
 pub(crate) fn option(words: &str) -> String {
     format!("--losing \"{words}\"")
 }

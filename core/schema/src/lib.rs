@@ -45,10 +45,10 @@ pub mod outage;
 pub mod programs;
 pub mod proxy;
 mod report;
+pub mod resource;
 pub mod service;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
-pub mod thing;
 mod topic;
 mod user;
 pub mod wire;
@@ -143,7 +143,7 @@ pub mod setting {
     pub const LOCKET_ID: &str = "locket-id";
     /// The path on the host of the component's `/state`.
     pub const STATE: &str = "state";
-    /// The token of a vendor's accounts: an item of the component that makes them.
+    /// The token of a provider's accounts: an item of the component that makes them.
     pub const TOKEN: &str = "token";
 
     pub fn is_kernels(name: &str) -> bool {
@@ -343,12 +343,12 @@ mod tests {
         #[test]
         fn each_event_decodes_from_its_encoding_as_itself(
             envelope in any::<Envelope>(),
-            thing in any::<thing::Thing>(),
+            resource in any::<resource::Resource>(),
             status in any::<kernel::Status>(),
             certificate in any::<certificate::Certificate>(),
         ) {
             round_trips(&envelope)?;
-            round_trips(&thing)?;
+            round_trips(&resource)?;
             round_trips(&status)?;
             round_trips(&certificate)?;
         }

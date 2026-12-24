@@ -11,8 +11,8 @@ use schema::database::{Position, Start};
 use schema::declaration::Envelope;
 use schema::kernel::Status;
 use schema::outage::Outage;
+use schema::resource::Resource;
 use schema::service::Failure;
-use schema::thing::Thing;
 use schema::{Event as _, Name, TopicName};
 
 use crate::deploy::SILENT;
@@ -24,7 +24,7 @@ use crate::{Exit, Machine};
 const TOPICS: [TopicName; 7] = [
     Envelope::TOPIC,
     Status::TOPIC,
-    Thing::TOPIC,
+    Resource::TOPIC,
     Certificate::TOPIC,
     Failure::TOPIC,
     Outage::TOPIC,

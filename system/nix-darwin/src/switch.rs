@@ -98,7 +98,7 @@ mod tests {
                 path: path("new"),
                 derivation: path("new.drv"),
             },
-            thing: "derivation laptop".to_owned(),
+            resource: "derivation laptop".to_owned(),
             own: true,
             builder: Declaration::default().builder,
             serial: 1,

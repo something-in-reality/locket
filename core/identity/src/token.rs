@@ -1,4 +1,4 @@
-//! What a vendor verifies of a component: its host's P-256 key as a JWK, and the OIDC ID tokens
+//! What a provider verifies of a component: its host's P-256 key as a JWK, and the OIDC ID tokens
 //! that the key signs.
 
 use base64::Engine as _;

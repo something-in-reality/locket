@@ -1,10 +1,10 @@
-//! What a provider is: its folder, and nothing elsewhere. `tests/guests/paper` is one, of a vendor
+//! What a provider is: its folder, and nothing elsewhere. `tests/guests/paper` is one
 //! that is made up.
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use simulation::vendors::Vendor as _;
+use simulation::providers::Provider as _;
 
 use crate::days::live;
 use crate::files::{Files, LAPTOP};
@@ -23,17 +23,17 @@ async fn lay(life: &Life, desk: &str, sheets: Value) {
     life.world.edit(edit).await;
 }
 
-/// Returns the text of each sheet on the vendor's desk.
+/// Returns the text of each sheet on the provider's desk.
 fn sheets(life: &Life) -> Value {
-    let vendor = life.world.stand_ins().paper.lock();
-    let sheets = vendor.desks["desk"].iter();
+    let provider = life.world.stand_ins().paper.lock();
+    let sheets = provider.desks["desk"].iter();
     let sheets = sheets.map(|(name, sheet)| (name.clone(), sheet["text"].clone()));
     Value::Object(sheets.collect())
 }
 
 fn write(life: &Life, name: &str, sheet: Value) {
-    let mut vendor = life.world.stand_ins().paper.lock();
-    let desk = vendor.desks.get_mut("desk").expect("the vendor's desk");
+    let mut provider = life.world.stand_ins().paper.lock();
+    let desk = provider.desks.get_mut("desk").expect("the provider's desk");
     desk.insert(name.to_owned(), sheet);
 }
 
@@ -58,8 +58,8 @@ fn a_provider_is_its_folder() {
         must(sheets(life) == both, GUARANTEE, sheets(life))?;
 
         let mark = {
-            let vendor = life.world.stand_ins().paper.lock();
-            vendor.desks["desk"]["one"]["owner"].clone()
+            let provider = life.world.stand_ins().paper.lock();
+            provider.desks["desk"]["one"]["owner"].clone()
         };
         write(
             life,
@@ -97,7 +97,7 @@ fn a_provider_is_its_folder() {
         let more = life.world.stand_ins().paper.lock().requests().len() - asked;
         must(
             more == 0,
-            "a_vendor_without_an_account_is_asked_nothing",
+            "a_provider_without_an_account_is_asked_nothing",
             more,
         )?;
         must(sheets(life) == one, GUARANTEE, sheets(life))

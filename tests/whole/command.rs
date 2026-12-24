@@ -54,7 +54,7 @@ pub(crate) struct Ran {
 }
 
 impl Command {
-    /// Deploys the files from `host` at a terminal, where each thing that is lost is named, and the changes are
+    /// Deploys the files from `host` at a terminal, where each resource that is lost is named, and the changes are
     /// agreed to.
     pub(crate) async fn deploy(&self, host: &str) -> Ran {
         let agrees = |prompt: &str| prompt.split('`').nth(1).unwrap_or("y").to_owned();

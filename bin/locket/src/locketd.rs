@@ -173,7 +173,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_read_that_waits_for_the_database_says_why() {
         let locketd = Locketd::new(Arc::new(Stopped));
-        let topic = TopicName::from_static("locket.thing.v1");
+        let topic = TopicName::from_static("locket.resource.v1");
         let read = locketd.next(&topic, None, Start::All);
         let read = tokio::time::timeout(Duration::from_secs(60), read).await;
         assert!(read.is_err(), "it waits: {read:?}");

@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::pin::pin;
 use std::time::Duration;
 
-use controller::{Change, Controller, Permit, Things};
+use controller::{Change, Controller, Permit, Resources};
 use futures::future::select;
 use host::storage::refreshing;
 use host::{Error, Need, Result};
@@ -66,7 +66,7 @@ impl Controller for Darwin {
         _: &str,
         wanted: &Wanted,
         _: &BTreeSet<String>,
-    ) -> locket::schema::Result<Things<State<Systems>>> {
+    ) -> locket::schema::Result<Resources<State<Systems>>> {
         job().await?;
         let own = [(SYSTEM, host::systems().await?)];
         Ok(host::find(&NIX_DARWIN, wanted, own).await?)
@@ -81,7 +81,7 @@ impl Controller for Darwin {
     }
 
     /// Returns the switch last, so that a system starts with its files and apps.
-    fn plan(wanted: &Wanted, found: &Things<State<Systems>>) -> Vec<Change<Step<Act>>> {
+    fn plan(wanted: &Wanted, found: &Resources<State<Systems>>) -> Vec<Change<Step<Act>>> {
         let mut changes = host::files(wanted, found);
         changes.extend(host::apps(wanted, found));
         let system = found.get(SYSTEM).map(|found| &found.state);

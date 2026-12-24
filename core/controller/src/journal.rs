@@ -6,19 +6,19 @@ use std::time::Duration;
 
 use futures::future::{Either, select};
 use locket::schema::database::{self, Database as _, Position, Put};
-use locket::schema::thing::{At, Key, Stage, Thing, Whose};
+use locket::schema::resource::{At, Key, Resource, Stage, Whose};
 use locket::schema::{Error, Event as _, Result};
 use locket::{Database, Topic, sleep};
 
 /// What a controller needs of the world besides the declarations: its events, and time.
 pub(crate) trait World {
-    /// Returns the newest event of `controller` and of each of its things.
-    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Thing)>>;
+    /// Returns the newest event of `controller` and of each of its resources.
+    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Resource)>>;
 
     async fn append(
         &self,
         key: &Key,
-        thing: Option<&Thing>,
+        resource: Option<&Resource>,
         cause: Option<Position>,
     ) -> Result<Position>;
 
@@ -33,12 +33,13 @@ pub(crate) trait World {
 pub(crate) struct Locket;
 
 impl World for Locket {
-    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Thing)>> {
-        let followed = Topic::<Thing>::new().follow().await?;
+    async fn read(&self, controller: &Key) -> Result<Vec<(Position, Resource)>> {
+        let followed = Topic::<Resource>::new().follow().await?;
         let events = followed.table().iter();
         let events = events.filter_map(|(_, event)| Some((event.position, event.value.clone()?)));
-        let own = |(_, thing): &(Position, Thing)| {
-            (&thing.key.host, &thing.key.controller) == (&controller.host, &controller.controller)
+        let own = |(_, resource): &(Position, Resource)| {
+            (&resource.key.host, &resource.key.controller)
+                == (&controller.host, &controller.controller)
         };
         Ok(events.filter(own).collect())
     }
@@ -46,17 +47,17 @@ impl World for Locket {
     async fn append(
         &self,
         key: &Key,
-        thing: Option<&Thing>,
+        resource: Option<&Resource>,
         cause: Option<Position>,
     ) -> Result<Position> {
-        let put = thing.map_or_else(|| Put::delete::<Thing>(key), Put::set);
-        let appended = Database.append(&Thing::TOPIC, vec![put], cause).await?;
+        let put = resource.map_or_else(|| Put::delete::<Resource>(key), Put::set);
+        let appended = Database.append(&Resource::TOPIC, vec![put], cause).await?;
         appended.map_err(|conflict| database::Error::Conflict(conflict).into())
     }
 
     async fn replaced(&self, key: &Key, sent: Option<Position>) {
         let replaced = async {
-            let mut followed = Topic::<Thing>::new().follow_key(key).await?;
+            let mut followed = Topic::<Resource>::new().follow_key(key).await?;
             let newest = followed.table().get(&key.to_string());
             if newest.map(|event| event.position) == sent {
                 followed.changed().await?;
@@ -86,18 +87,18 @@ pub(crate) enum Cause {
 #[derive(Debug)]
 struct Unsent {
     key: Key,
-    thing: Option<Thing>,
+    resource: Option<Resource>,
     cause: Option<Cause>,
 }
 
-/// The newest event of a controller and of each of its things. Each is kept as soon as it is
+/// The newest event of a controller and of each of its resources. Each is kept as soon as it is
 /// recorded, and sent in that order. One whose answer was lost is sent again, and so is one that
 /// the database is found to lack, as where it was restored from an older copy.
 #[derive(Debug)]
 pub(crate) struct Journal<'w, W> {
     world: &'w W,
     controller: Key,
-    newest: BTreeMap<Key, Thing>,
+    newest: BTreeMap<Key, Resource>,
     /// Where the database has the newest event of each key.
     sent: BTreeMap<Key, Position>,
     unsent: VecDeque<Unsent>,
@@ -130,7 +131,7 @@ impl<'w, W: World> Journal<'w, W> {
 
     pub(crate) fn key(&self, place: &str, name: &str) -> Key {
         Key {
-            thing: Some(At {
+            resource: Some(At {
                 place: place.to_owned(),
                 name: name.to_owned(),
             }),
@@ -138,40 +139,40 @@ impl<'w, W: World> Journal<'w, W> {
         }
     }
 
-    pub(crate) fn newest(&self, key: &Key) -> Option<&Thing> {
+    pub(crate) fn newest(&self, key: &Key) -> Option<&Resource> {
         self.newest.get(key)
     }
 
-    pub(crate) fn things(&self) -> impl Iterator<Item = (&At, &Thing)> {
-        let things = self.newest.iter();
-        things.filter_map(|(key, thing)| Some((key.thing.as_ref()?, thing)))
+    pub(crate) fn resources(&self) -> impl Iterator<Item = (&At, &Resource)> {
+        let resources = self.newest.iter();
+        resources.filter_map(|(key, resource)| Some((key.resource.as_ref()?, resource)))
     }
 
-    pub(crate) fn at(&self, place: &str) -> impl Iterator<Item = (&str, &Thing)> {
-        let things = self.things().filter(move |(at, _)| at.place == place);
-        things.map(|(at, thing)| (at.name.as_str(), thing))
+    pub(crate) fn at(&self, place: &str) -> impl Iterator<Item = (&str, &Resource)> {
+        let resources = self.resources().filter(move |(at, _)| at.place == place);
+        resources.map(|(at, resource)| (at.name.as_str(), resource))
     }
 
-    /// Records `thing` as the newest event of its key, unless the newest already says so. Its cause
+    /// Records `resource` as the newest event of its key, unless the newest already says so. Its cause
     /// is the change that the newest event says is being made, or else `cause`.
-    pub(crate) fn record(&mut self, thing: Thing, cause: Option<&Cause>) {
-        let key = thing.key.clone();
+    pub(crate) fn record(&mut self, resource: Resource, cause: Option<&Cause>) {
+        let key = resource.key.clone();
         let newest = self.newest.get(&key);
-        let settled = |newest: &&Thing| {
-            let as_new = Thing {
-                serial: thing.serial,
+        let settled = |newest: &&Resource| {
+            let as_new = Resource {
+                serial: resource.serial,
                 ..(*newest).clone()
             };
-            key.thing.is_some() && thing.stage == Stage::Settled && as_new == thing
+            key.resource.is_some() && resource.stage == Stage::Settled && as_new == resource
         };
-        if newest.is_some_and(|newest| *newest == thing) || newest.filter(settled).is_some() {
+        if newest.is_some_and(|newest| *newest == resource) || newest.filter(settled).is_some() {
             return;
         }
         let cause = self.cause(&key, cause);
-        self.newest.insert(key.clone(), thing.clone());
+        self.newest.insert(key.clone(), resource.clone());
         self.unsent.push_back(Unsent {
             key,
-            thing: Some(thing),
+            resource: Some(resource),
             cause,
         });
     }
@@ -181,7 +182,7 @@ impl<'w, W: World> Journal<'w, W> {
         if self.newest.remove(key).is_some() {
             self.unsent.push_back(Unsent {
                 key: key.clone(),
-                thing: None,
+                resource: None,
                 cause,
             });
         }
@@ -245,8 +246,8 @@ impl<'w, W: World> Journal<'w, W> {
                 Cause::Own(key) => self.sent.get(key).copied(),
                 Cause::Event(position) => Some(*position),
             });
-            let thing = event.thing.as_ref();
-            match self.world.append(&event.key, thing, cause).await {
+            let resource = event.resource.as_ref();
+            match self.world.append(&event.key, resource, cause).await {
                 Ok(position) => drop(self.sent.insert(event.key.clone(), position)),
                 Err(error @ Error::Retry(_)) => return Err(error),
                 Err(Error::Reject(reason)) => {
@@ -260,36 +261,38 @@ impl<'w, W: World> Journal<'w, W> {
 
     /// Takes `held`, all that the database holds, and has what it lacks, or has otherwise, sent
     /// again: before what is not sent, but for the controller's own event, which is last, so that
-    /// nobody reads that it is settled before the things that it speaks of. A thing that nothing
+    /// nobody reads that it is settled before the resources that it speaks of. A resource that nothing
     /// marks is the locket's where `held` says so.
-    fn compare(&mut self, held: Vec<(Position, Thing)>) {
-        let ours = held.iter().filter(|(_, thing)| thing.whose == Whose::Ours);
-        let ours: BTreeSet<&Key> = ours.map(|(_, thing)| &thing.key).collect();
+    fn compare(&mut self, held: Vec<(Position, Resource)>) {
+        let ours = held
+            .iter()
+            .filter(|(_, resource)| resource.whose == Whose::Ours);
+        let ours: BTreeSet<&Key> = ours.map(|(_, resource)| &resource.key).collect();
         let unsent = self.unsent.iter_mut();
-        let unsent = unsent.filter_map(|event| event.thing.as_mut());
-        for thing in unsent.chain(self.newest.values_mut()) {
-            if thing.whose == Whose::Unmarked && ours.contains(&thing.key) {
-                thing.whose = Whose::Ours;
+        let unsent = unsent.filter_map(|event| event.resource.as_mut());
+        for resource in unsent.chain(self.newest.values_mut()) {
+            if resource.whose == Whose::Unmarked && ours.contains(&resource.key) {
+                resource.whose = Whose::Ours;
             }
         }
         let unsent = self.unsent.iter().map(|event| event.key.clone());
         let unsent: BTreeSet<Key> = unsent.collect();
         let positions = held.iter();
         self.sent = positions
-            .map(|(position, thing)| (thing.key.clone(), *position))
+            .map(|(position, resource)| (resource.key.clone(), *position))
             .collect();
         let held = held
             .into_iter()
-            .map(|(_, thing)| (thing.key.clone(), thing));
-        let mut held: BTreeMap<Key, Thing> = held.collect();
+            .map(|(_, resource)| (resource.key.clone(), resource));
+        let mut held: BTreeMap<Key, Resource> = held.collect();
         held.retain(|key, _| !unsent.contains(key));
-        for (key, thing) in self.newest.iter().rev() {
-            if unsent.contains(key) || held.get(key) == Some(thing) {
+        for (key, resource) in self.newest.iter().rev() {
+            if unsent.contains(key) || held.get(key) == Some(resource) {
                 continue;
             }
             let again = Unsent {
                 key: key.clone(),
-                thing: Some(thing.clone()),
+                resource: Some(resource.clone()),
                 cause: None,
             };
             if *key == self.controller {
@@ -298,8 +301,8 @@ impl<'w, W: World> Journal<'w, W> {
                 self.unsent.push_front(again);
             }
         }
-        for (key, thing) in held {
-            self.newest.entry(key).or_insert(thing);
+        for (key, resource) in held {
+            self.newest.entry(key).or_insert(resource);
         }
     }
 }

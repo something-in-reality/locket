@@ -181,7 +181,7 @@ pub struct Kept {
     pub path: StorePath,
 }
 
-/// The name of the thing that is a host's system.
+/// The name of the resource that is a host's system.
 pub const SYSTEM: &str = "system";
 
 /// What `nixos` or `nix-darwin` found of its host's system.

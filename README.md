@@ -113,7 +113,7 @@ daily, 4 weekly and 6 monthly.
   older ones stay where they are.
 
 **If every machine is gone,** you need the 24 words, the names of the locket and of a host, the address of its `storage`,
-and a login at the vendor that has the bucket: the words open what is in it, and not the account. On any computer with
+and a login at the provider that has the bucket: the words open what is in it, and not the account. On any computer with
 `nix`, type the words, and have the host's password printed:
 
 ```console

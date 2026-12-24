@@ -15,8 +15,8 @@ use schema::declaration::{Declaration, Envelope};
 use schema::kernel::{State, Status};
 use schema::nix::{BUILDER, SYSTEM};
 use schema::outage::Outage;
+use schema::resource::{self, Change, Resource, Stage};
 use schema::service::Failure;
-use schema::thing::{self, Change, Stage, Thing};
 use schema::{Error, Event as _, Name, TopicName};
 use serde_json::Value;
 
@@ -38,8 +38,8 @@ pub(crate) struct Event {
 pub(crate) enum Says {
     Declared(Envelope),
     Runs(Status),
-    Makes(Thing),
-    Gone(thing::Key),
+    Makes(Resource),
+    Gone(resource::Key),
     Certified(Certificate),
     Failed(Failure),
     Stopped(Outage),
@@ -52,12 +52,12 @@ impl Event {
         let says = match (&record.value, &record.key) {
             (Some(value), _) if *topic == Envelope::TOPIC => Says::Declared(read(value)?),
             (Some(value), _) if *topic == Status::TOPIC => Says::Runs(read(value)?),
-            (Some(value), _) if *topic == Thing::TOPIC => Says::Makes(read(value)?),
+            (Some(value), _) if *topic == Resource::TOPIC => Says::Makes(read(value)?),
             (Some(value), _) if *topic == Certificate::TOPIC => Says::Certified(read(value)?),
             (Some(value), _) if *topic == Failure::TOPIC => Says::Failed(read(value)?),
             (Some(value), _) if *topic == Outage::TOPIC => Says::Stopped(read(value)?),
             (Some(value), _) if *topic == Backup::TOPIC => Says::BackedUp(read(value)?),
-            (None, Some(key)) if *topic == Thing::TOPIC => Says::Gone(key.parse().ok()?),
+            (None, Some(key)) if *topic == Resource::TOPIC => Says::Gone(key.parse().ok()?),
             _ => return None,
         };
         Some(Event {
@@ -74,8 +74,8 @@ impl Event {
         let there = self.host.as_ref() == Some(host);
         match &self.says {
             Says::Declared(_) | Says::Stopped(_) => true,
-            Says::Makes(Thing { key, .. }) | Says::Gone(key) => {
-                let place = key.thing.as_ref().map(|at| at.place.as_str());
+            Says::Makes(Resource { key, .. }) | Says::Gone(key) => {
+                let place = key.resource.as_ref().map(|at| at.place.as_str());
                 there || place == Some(host.as_str())
             }
             Says::Runs(_) | Says::Certified(_) | Says::Failed(_) | Says::BackedUp(_) => there,
@@ -161,7 +161,7 @@ impl Events {
 #[derive(Debug, Default)]
 pub(crate) struct Story {
     pub(crate) statuses: BTreeMap<Name, Status>,
-    pub(crate) things: BTreeMap<thing::Key, Thing>,
+    pub(crate) resources: BTreeMap<resource::Key, Resource>,
     /// When the newest backup of each host was made.
     pub(crate) backups: BTreeMap<Name, u64>,
 }
@@ -209,12 +209,14 @@ impl Story {
                 let before = self.statuses.insert(status.host.clone(), status.clone());
                 runs(before.as_ref(), status)
             }
-            Says::Makes(thing) => {
-                let before = self.things.insert(thing.key.clone(), thing.clone());
-                makes(before.as_ref(), thing).into_iter().collect()
+            Says::Makes(resource) => {
+                let before = self
+                    .resources
+                    .insert(resource.key.clone(), resource.clone());
+                makes(before.as_ref(), resource).into_iter().collect()
             }
             Says::Gone(key) => {
-                let stage = self.things.remove(key).map(|before| before.stage);
+                let stage = self.resources.remove(key).map(|before| before.stage);
                 let made = stage.as_ref().and_then(|stage| match stage {
                     // What it became is the locket's no more.
                     Stage::Making(change) if change.from.is_some() => Some(change),
@@ -304,27 +306,27 @@ impl Story {
         host: &Name,
         controller: &Name,
     ) -> Option<&Stage> {
-        let own = thing::Key {
+        let own = resource::Key {
             host: host.clone(),
             controller: controller.clone(),
-            thing: None,
+            resource: None,
         };
-        let newest = self.things.get(&own);
+        let newest = self.resources.get(&own);
         let newest = newest.filter(|newest| newest.serial >= envelope.serial);
         newest.map(|newest| &newest.stage)
     }
 
     /// Returns what is being made on `host` for the deploy, first its system, and why that fails if it does.
     fn making(&self, envelope: &Envelope, host: &Name) -> Option<String> {
-        let things = self.things.values();
-        let things = things.filter(|it| it.key.host == *host && it.serial >= envelope.serial);
-        let made = things.filter_map(|Thing { key, stage, .. }| {
+        let resources = self.resources.values();
+        let resources = resources.filter(|it| it.key.host == *host && it.serial >= envelope.serial);
+        let made = resources.filter_map(|Resource { key, stage, .. }| {
             let made = match stage {
                 Stage::Making(change) => described(key, change),
                 Stage::Failing(change, why) => format!("{}: {why}", described(key, change)),
                 Stage::Settled | Stage::Refused(..) | Stage::Left(_) => return None,
             };
-            Some((key.thing.as_ref()?.name != SYSTEM, made))
+            Some((key.resource.as_ref()?.name != SYSTEM, made))
         });
         made.min().map(|(_, made)| made)
     }
@@ -415,41 +417,41 @@ fn runs_as(host: &Name, component: &Name, before: Option<&State>, state: &State)
     }
 }
 
-fn makes(before: Option<&Thing>, thing: &Thing) -> Option<Told> {
-    let known = before.is_some_and(|before| before.stage == thing.stage);
-    if known || thing.key.thing.is_none() {
+fn makes(before: Option<&Resource>, resource: &Resource) -> Option<Told> {
+    let known = before.is_some_and(|before| before.stage == resource.stage);
+    if known || resource.key.resource.is_none() {
         return None;
     }
-    let subject = subject(&thing.key);
-    match &thing.stage {
+    let subject = subject(&resource.key);
+    match &resource.stage {
         Stage::Making(change) => {
-            let text = described(&thing.key, change);
-            Some(Line::status(verbs(&thing.key, change).0, text).into())
+            let text = described(&resource.key, change);
+            Some(Line::status(verbs(&resource.key, change).0, text).into())
         }
         Stage::Settled => {
-            // A newer deploy took a change back that leaves the thing as it was.
-            let before = before.filter(|before| before.found != thing.found)?;
+            // A newer deploy took a change back that leaves the resource as it was.
+            let before = before.filter(|before| before.found != resource.found)?;
             match &before.stage {
                 Stage::Making(change) | Stage::Failing(change, _) => {
-                    Some(over(verbs(&thing.key, change).1, subject))
+                    Some(over(verbs(&resource.key, change).1, subject))
                 }
                 // Its refusal has said what became of it.
                 Stage::Refused(..) | Stage::Settled | Stage::Left(_) => None,
             }
         }
-        Stage::Failing(_, why) => Some(failing(&thing.key, why).into()),
+        Stage::Failing(_, why) => Some(failing(&resource.key, why).into()),
         Stage::Refused(_, reason) => Some(Line::error(format!("{subject}: {reason}")).into()),
-        Stage::Left(remains) => Some(Line::status("Left", left(&thing.key, remains)).into()),
+        Stage::Left(remains) => Some(Line::status("Left", left(&resource.key, remains)).into()),
     }
 }
 
-pub(crate) fn failing(key: &thing::Key, why: &str) -> Line {
+pub(crate) fn failing(key: &resource::Key, why: &str) -> Line {
     Line::warning(format!("{}: {why}; trying again", subject(key)))
 }
 
 /// The verb as a change begins, and once it is over.
-fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
-    let own = key.thing.as_ref().is_some_and(|at| at.name == SYSTEM);
+fn verbs(key: &resource::Key, change: &Change) -> (&'static str, &'static str) {
+    let own = key.resource.as_ref().is_some_and(|at| at.name == SYSTEM);
     match (&change.from, &change.to) {
         (_, Some(_)) if key.controller == BUILDER => ("Building", "Built"),
         (_, Some(_)) if own => ("Switching", "Switched"),
@@ -459,36 +461,36 @@ fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
     }
 }
 
-/// Returns the name that a person gives the thing `key`, where no other thing beside it has the same.
-pub(crate) fn short(key: &thing::Key) -> String {
-    match &key.thing {
+/// Returns the name that a person gives the resource `key`, where no other resource beside it has the same.
+pub(crate) fn short(key: &resource::Key) -> String {
+    match &key.resource {
         Some(at) if at.name == SYSTEM => format!("{SYSTEM} {}", at.place),
         Some(at) => at.name.clone(),
         None => subject(key),
     }
 }
 
-pub(crate) fn subject(key: &thing::Key) -> String {
-    match &key.thing {
+pub(crate) fn subject(key: &resource::Key) -> String {
+    match &key.resource {
         Some(at) => format!("{} {}: {}", key.controller, at.place, at.name),
         None => format!("{} on {}", key.controller, key.host),
     }
 }
 
-/// Returns what a line tells of the thing `key` that is left, of which `remains` goes on.
-pub(crate) fn left(key: &thing::Key, remains: &Option<String>) -> String {
+/// Returns what a line tells of the resource `key` that is left, of which `remains` goes on.
+pub(crate) fn left(key: &resource::Key, remains: &Option<String>) -> String {
     match remains {
         Some(remains) => format!("{}, which {remains}", subject(key)),
         None => format!("{} as it is", subject(key)),
     }
 }
 
-/// The most characters of what a thing becomes.
+/// The most characters of what a resource becomes.
 const SHORT: usize = 100;
 
-/// Returns `change` as a line tells it: the thing, each field that it gets or that changes, what the host
+/// Returns `change` as a line tells it: the resource, each field that it gets or that changes, what the host
 /// runs first, and what is lost with it.
-pub(crate) fn described(key: &thing::Key, change: &Change) -> String {
+pub(crate) fn described(key: &resource::Key, change: &Change) -> String {
     let read =
         |text: &String| serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()));
     let becomes = match (change.from.as_ref().map(read), change.to.as_ref().map(read)) {
@@ -538,7 +540,7 @@ mod tests {
 
     use schema::Name;
     use schema::database::Position;
-    use schema::thing::{At, Change, Key, Stage, Thing, Whose};
+    use schema::resource::{At, Change, Key, Resource, Stage, Whose};
 
     use super::{Event, Says, Story};
 
@@ -548,7 +550,7 @@ mod tests {
         let key = Key {
             host: schema::test::VM,
             controller: Name::from_static("cloudflare"),
-            thing: Some(At {
+            resource: Some(At {
                 place: "example.org".to_owned(),
                 name: "record www.example.org A".to_owned(),
             }),
@@ -557,7 +559,7 @@ mod tests {
         let told = stages.into_iter().flat_map(|stage| {
             let says = match stage {
                 None => Says::Gone(key.clone()),
-                Some((found, stage)) => Says::Makes(Thing {
+                Some((found, stage)) => Says::Makes(Resource {
                     key: key.clone(),
                     serial: 1,
                     found: found.map(str::to_owned),
@@ -592,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thing_tells_each_change_as_it_begins_fails_and_ends_and_nothing_twice() {
+    fn a_resource_tells_each_change_as_it_begins_fails_and_ends_and_nothing_twice() {
         let created = Change {
             to: Some(r#"{"content":"192.0.2.1","proxied":true}"#.to_owned()),
             ..Change::default()
@@ -634,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thing_that_a_change_makes_somebody_elses_is_told_as_changed() {
+    fn a_resource_that_a_change_makes_somebody_elses_is_told_as_changed() {
         let change = Change {
             from: Some(r#"{"owner":"this locket"}"#.to_owned()),
             to: Some(r#"{"owner":"nobody"}"#.to_owned()),
@@ -653,11 +655,11 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_a_thing_that_exists_tells_what_differs() {
+    fn a_change_of_a_resource_that_exists_tells_what_differs() {
         let key = Key {
             host: schema::test::VM,
             controller: Name::from_static("google-cloud"),
-            thing: Some(At {
+            resource: Some(At {
                 place: "acme".to_owned(),
                 name: "machine web".to_owned(),
             }),

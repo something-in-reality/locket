@@ -6,7 +6,7 @@ interface look {
     use locket:kernel/types@3.0.0.{error};
 
     /// Returns what the controller would do if `declaration`, a declaration's body, were deployed:
-    /// each thing that it finds or would make, as the encoding of an event of `locket.thing.v1`
+    /// each resource that it finds or would make, as the encoding of an event of `locket.resource.v1`
     /// with the declaration's serial. The event is `settled` where nothing changes, `making` with
     /// the change, or `refused`. The controller's own event is among them where something is not
     /// known, `failing`, or where a place refuses to be read, `refused`, and says why. It makes and
@@ -15,7 +15,7 @@ interface look {
 }
 
 /// What the world of every controller includes: it follows its kernel's declarations, and publishes what it
-/// finds and makes on `locket.thing.v1`.
+/// finds and makes on `locket.resource.v1`.
 world controller {
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;

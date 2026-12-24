@@ -146,7 +146,7 @@ mod tests {
         let long = format!("{longest}0");
         for name in [
             "locket.status.v1",
-            "locket.thing.v0",
+            "locket.resource.v0",
             "verify.proof-request.v10",
             longest.as_str(),
         ] {

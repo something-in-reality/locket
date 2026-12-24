@@ -7,8 +7,8 @@ use std::time::Duration;
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use serde_json::{Map, json};
-use simulation::vendors::Vendor as _;
-use simulation::vendors::github::OWNER;
+use simulation::providers::Provider as _;
+use simulation::providers::github::OWNER;
 use tokio::time::Instant;
 
 use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
@@ -235,7 +235,7 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     };
     life.world.edit(remove).await;
     let diff = command.diff(LAPTOP).await;
-    let named = |thing: &str| diff.out.contains(&format!("--losing \"{thing}\""));
+    let named = |resource: &str| diff.out.contains(&format!("--losing \"{resource}\""));
     let options = diff.out.matches("--losing \"").count();
     let all_named = options == 2 && named("machine spare") && named("repository docs");
     must(all_named && diff.code == 1, guarantee, &diff)?;
@@ -288,8 +288,8 @@ fn github(files: &mut Files, repositories: Option<&[&str]>) {
 async fn taken_out(life: &Life) -> Result<(), Broken> {
     let guarantee = "an_account_that_is_taken_out_is_left_as_it_is";
     let command = &life.world.command;
-    let vendor = || life.world.stand_ins().github.lock();
-    let written = vendor().writes().len();
+    let provider = || life.world.stand_ins().github.lock();
+    let written = provider().writes().len();
     life.world.edit(|files| github(files, None)).await;
     let site = format!("github {}: repository site as it is", OWNER);
     let diff = command.diff(LAPTOP).await;
@@ -305,19 +305,19 @@ async fn taken_out(life: &Life) -> Result<(), Broken> {
     must(ran.code == 0 && ran.out.contains(&line), guarantee, ran)?;
     let log = command.log(LAPTOP).await;
     must(log.out.contains(&line), guarantee, log)?;
-    let asked = vendor().requests().len();
+    let asked = provider().requests().len();
     life.pass(LOOKS).await;
-    let more = vendor().requests().len() - asked;
+    let more = provider().requests().len() - asked;
     must(
         more == 0,
-        "a_vendor_without_an_account_is_asked_nothing",
+        "a_provider_without_an_account_is_asked_nothing",
         more,
     )?;
     life.world
         .edit(|files| github(files, Some(&["site"])))
         .await;
     deploys(life, 0).await?;
-    let more = vendor().writes().len() - written;
+    let more = provider().writes().len() - written;
     must(more == 0, guarantee, more)
 }
 
@@ -325,12 +325,12 @@ async fn taken_out(life: &Life) -> Result<(), Broken> {
 /// its owner are made. It is the locket's again once the files have the name that it has.
 async fn renamed(life: &Life) -> Result<(), Broken> {
     let guarantee = "a_repository_that_was_renamed_is_not_made_again";
-    let vendor = || life.world.stand_ins().github.lock();
+    let provider = || life.world.stand_ins().github.lock();
     let has = |names: &[&str]| {
         let names = names.iter().map(|name| format!("repository {name}"));
         life.world.made().repositories == names.collect::<Vec<_>>()
     };
-    vendor().owner().rename("site", "page");
+    provider().owner().rename("site", "page");
     let both = |files: &mut Files| github(files, Some(&["docs", "site"]));
     life.world.edit(both).await;
     let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
@@ -347,7 +347,7 @@ async fn renamed(life: &Life) -> Result<(), Broken> {
         must(has(&[REPOSITORY, name]), guarantee, life.world.made())
     };
     named("page").await?;
-    vendor().owner().rename("page", "site");
+    provider().owner().rename("page", "site");
     named("site").await
 }
 

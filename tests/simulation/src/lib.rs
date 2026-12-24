@@ -4,14 +4,14 @@
 //! The kernels, the components and the database are the locket's own. Every other part of a
 //! simulation is a typed stand-in whose state a caller sets and reads: nix ([`Nix`]), which
 //! evaluates the locket's directory to the [`Files`] it is given; each host's machine
-//! ([`Machine`]); the vendors' APIs ([`vendors`]); the ACME directory ([`acme`]); DNS ([`Dns`]);
+//! ([`Machine`]); the providers' APIs ([`providers`]); the ACME directory ([`acme`]); DNS ([`Dns`]);
 //! and the network that serves `wasi:sockets` ([`Net`]), on which each host has its addresses and
 //! its own loopback, and the internet's services answer at [`SERVICES`] over TLS from the ACME
 //! directory's CA. A name resolves as the records that the locket's providers wrote give it.
 //!
 //! A simulation runs on tokio's clock ([`Paused`]). On the runtime of [`run()`], whose clock is
 //! paused and whose randomness is drawn from a seed, it is a function of its [`Parts`]: each key
-//! derives from [`Parts::root`], and the vendors' failures and each component's randomness from
+//! derives from [`Parts::root`], and the providers' failures and each component's randomness from
 //! [`Parts::seed`].
 
 pub mod acme;
@@ -26,12 +26,12 @@ mod logins;
 pub mod machine;
 mod nix;
 mod programs;
+pub mod providers;
 mod release;
 mod runtime;
 mod serve;
 mod sockets;
 mod tasks;
-pub mod vendors;
 
 pub use clock::Paused;
 pub use error::{Error, Result};
@@ -42,7 +42,7 @@ pub use internet::{Connection, Dns, Listener, Net, SERVICES};
 pub use machine::Machine;
 pub use nix::{Files, Nix, boots};
 pub use programs::Programs;
+pub use providers::Providers;
 pub use release::{components, release};
 pub use runtime::run;
 pub use tasks::Tasks;
-pub use vendors::Vendors;

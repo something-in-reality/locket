@@ -1,0 +1,10 @@
+package locket:github-component;
+
+/// Makes what the file of each GitHub owner configures. Its `run` follows its kernel's declarations,
+/// opens the owners' token through `locket:key`, calls GitHub's API through `wasi:http/client`, and
+/// publishes what it finds and makes on `locket.resource.v1`.
+world github {
+    include locket:controller/controller@3.0.0;
+    import wasi:http/client@0.3.2;
+    import locket:key/open@3.0.0;
+}

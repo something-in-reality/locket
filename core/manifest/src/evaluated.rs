@@ -19,7 +19,7 @@ pub struct Printed {
     /// The format of the declarations that the release of locket which the files lock makes.
     pub format: u32,
     pub locket: Locket,
-    /// The file of the token of each vendor whose accounts the locket has.
+    /// The file of the token of each provider whose accounts the locket has.
     pub tokens: BTreeMap<Name, SecretFile>,
     /// Each file that a locket of the directory reads.
     pub sealed: BTreeSet<SecretFile>,
