@@ -57,8 +57,10 @@ pub(crate) enum Refused {
     Foreign(Caller),
     #[error("overtaken by declaration {serial}{}", by(.signer.as_ref()))]
     Overtaken { serial: u64, signer: Option<Signer> },
-    #[error("failed to open `{0}`")]
-    File(String, #[source] identity::Error),
+    #[error("failed to open the sealed file")]
+    File(#[source] identity::Error),
+    #[error("failed to open the files' key")]
+    FilesKey(#[source] identity::Error),
     #[error("failed to open item `{item}`")]
     Sealed {
         item: String,

@@ -99,11 +99,8 @@ pub enum Verb {
     Seal {
         /// Path of the secret, ending in .secret
         path: SecretFile,
-        /// Encrypt the secret at OLD again as PATH, then remove OLD
-        #[arg(long, value_name = "OLD")]
-        from: Option<PathBuf>,
         /// Encrypt a new random password
-        #[arg(long, conflicts_with = "from")]
+        #[arg(long)]
         random: bool,
         #[command(flatten)]
         of: Of,
@@ -195,18 +192,8 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             host,
             program,
         } => login::run(machine, within(of.locket), &host, program, recover).await,
-        Verb::Seal {
-            path,
-            from,
-            random,
-            of,
-        } => {
-            let value = match from {
-                Some(old) => files::Value::At(old),
-                None if random => files::Value::Random,
-                None => files::Value::Typed,
-            };
-            files::seal(machine, within(of.locket), &path, value).await
+        Verb::Seal { path, random, of } => {
+            files::seal(machine, within(of.locket), &path, random).await
         }
         Verb::Read { path, of } => files::print(machine, within(of.locket), &path).await,
         Verb::Key { action } => match action {

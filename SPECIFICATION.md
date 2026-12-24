@@ -72,7 +72,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
   the component, so a machine that is made again has the keys that it had.
 - A host stores one credential, from which it derives what its components need. No key is generated on a host.
 - What is sealed for a component opens for that one on that host, as the item that it was sealed as, and for nobody else.
-- Every host has the key of its locket's files. A sealed file opens at its own path alone, for its own locket.
+- Every host has the key of its locket's files. A sealed file opens for its own locket alone, wherever it is.
 
 ## Not kept yet
 

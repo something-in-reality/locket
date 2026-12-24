@@ -33,16 +33,14 @@ interface derive {
 interface seal {
     use locket:kernel/types@3.0.0.{error};
 
-    /// Returns `value` sealed as the file `path` of the locket's directory: the bytes of the file. The
-    /// same value sealed for the same path gives the same bytes.
-    seal: async func(path: string, value: list<u8>) -> result<list<u8>, error>;
+    /// Returns the bytes of a file that holds `value`: the same for the same value.
+    seal: async func(value: list<u8>) -> result<list<u8>, error>;
 
-    /// Returns what `sealed` holds, the file at `path`, to a user of the kernel's own host. Whoever may
-    /// deploy can already read every secret, by deploying a module that prints it, so this grants
-    /// nothing new.
+    /// Returns what the file `sealed` holds, to a user of the kernel's own host. Whoever may deploy can
+    /// already read every secret, by deploying a module that prints it, so this grants nothing new.
     ///
-    /// `reject` if it does not open as the file at `path`, and for any other caller.
-    open: async func(path: string, sealed: list<u8>) -> result<list<u8>, error>;
+    /// `reject` if it does not open with the key of this locket's files, and for any other caller.
+    open: async func(sealed: list<u8>) -> result<list<u8>, error>;
 }
 
 /// The items the declaration gives the component on this host.

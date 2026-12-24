@@ -132,7 +132,6 @@ impl Command {
         path: &str,
     ) -> schema::Result<Vec<u8>> {
         let request = Open {
-            path: path.to_owned(),
             sealed: std::fs::read(self.files.join(path)).expect("a sealed file"),
         };
         let machine = self.machine(user, from, Terminal::default());

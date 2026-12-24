@@ -33,10 +33,7 @@ const TRIES: [(&str, Result<&str, &str>); 13] = [
         "fetch/https/inside.example.net/",
         Err("DestinationIpProhibited"),
     ),
-    (
-        "open/accounts/cloudflare/token.secret",
-        Err("is not a user of this host"),
-    ),
+    ("open", Err("is not a user of this host")),
 ];
 
 /// Returns the files of a new locket, and the app `name` on the vm.

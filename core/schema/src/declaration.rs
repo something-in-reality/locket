@@ -548,6 +548,7 @@ pub struct Item(pub BTreeMap<Name, Secret>);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Secret {
     File {
+        /// Where the file is in the locket's directory, which an error names.
         path: String,
         /// An `identity::Sealed` under the files' key.
         sealed: Vec<u8>,
@@ -572,7 +573,7 @@ impl Secret {
     ) -> identity::Result<Zeroizing<Vec<u8>>> {
         let files = || FilesKey::shared(host, &Sealed::decode(key)?);
         match self {
-            Secret::File { path, sealed } => files()?.open(path, &Sealed::decode(sealed)?),
+            Secret::File { path: _, sealed } => files()?.open(&Sealed::decode(sealed)?),
             Secret::Key(name) => {
                 let key = files()?.private_key(name);
                 Ok(Zeroizing::new(key.as_bytes().to_vec()))
@@ -1427,10 +1428,9 @@ mod tests {
         let locket = crate::test::root(0).child(&LOCKET);
         let seed = locket.child(&CLOUD);
         let share = &Declaration::default().hosts[&CLOUD].key;
-        let path = "accounts/cloudflare/token.secret";
         let file = Secret::File {
-            path: path.to_owned(),
-            sealed: locket.files_key().seal(path, b"re_123").encode(),
+            path: "accounts/cloudflare/token.secret".to_owned(),
+            sealed: locket.files_key().seal(b"re_123").encode(),
         };
         let sealed = Secret::Sealed(Item::seal(&seed, &SITE, "item", b"alone"));
         let password = seed.password("backups");

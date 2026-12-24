@@ -711,7 +711,7 @@ async fn the_lockets_key_opens_every_host_and_writes_what_it_starts_with(
     holds(!written.err.contains("differ"), || format!("{written:?}"))
 }
 
-/// A copy of the file at another path does not open.
+/// The file opens at another path too.
 async fn a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log(
     life: &Life,
 ) -> Result<(), String> {
@@ -724,9 +724,9 @@ async fn a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log(
     std::fs::copy(from, &to).expect("a copy");
     let copy = command.read(USER, LAPTOP, COPY).await;
     std::fs::remove_file(to).expect("the copy is there");
-    let helps = format!("run `locket seal {COPY} --from <OLD>`");
-    let refused = copy.code == 1 && copy.out.is_empty() && copy.err.contains(&helps);
-    holds(refused, || format!("a copy of the secret opens: {copy:?}"))?;
+    holds((copy.code, &copy.out) == (0, &secret), || {
+        format!("a copy of the secret does not open: {copy:?}")
+    })?;
     for (from, declared) in &files.hosts {
         for user in [USER, OTHER_USER] {
             let listed = declared.users.contains(user);

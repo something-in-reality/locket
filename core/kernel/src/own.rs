@@ -67,16 +67,16 @@ pub(crate) async fn handle(
         return Ok(Message::from(schema::encode(&())));
     }
     if of(Seal::INTERFACE, Seal::FUNCTION) {
-        let Seal { path, value } = schema::decode(&message.value)?;
-        let sealed = inner.files_key()?.seal(&path, &value);
+        let Seal { value } = schema::decode(&message.value)?;
+        let sealed = inner.files_key()?.seal(&value);
         return Ok(Message::from(schema::encode(&sealed.encode())));
     }
     if of(Open::INTERFACE, Open::FUNCTION) {
         inner.user(caller)?;
-        let Open { path, sealed } = schema::decode(&message.value)?;
+        let Open { sealed } = schema::decode(&message.value)?;
         let key = inner.files_key()?;
-        let opened = Sealed::decode(&sealed).and_then(|sealed| key.open(&path, &sealed));
-        let opened = opened.map_err(|error| Refused::File(path, error))?;
+        let opened = Sealed::decode(&sealed).and_then(|sealed| key.open(&sealed));
+        let opened = opened.map_err(Refused::File)?;
         return Ok(Message::from(schema::encode(&*opened)));
     }
     handed(inner, request, &message)

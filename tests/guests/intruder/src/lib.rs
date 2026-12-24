@@ -8,7 +8,7 @@
 //! | `GET /resolve/<name>` | To resolve a name itself |
 //! | `GET /connect/<address>` | To connect a socket of its own |
 //! | `GET /bind/<address>` | To listen on a socket of its own |
-//! | `GET /open/<path>` | To open what it sealed itself as the file at `path` of the locket's directory |
+//! | `GET /open` | To open what it sealed itself as a file of the locket's directory |
 //! | `GET /trap` | Nothing: it panics |
 //!
 //! What it tries and may not is answered with `403 Forbidden` and the error, and any other request
@@ -68,7 +68,7 @@ impl wasip3::exports::http::handler::Guest for Intruder {
             "resolve" => resolve(of).await,
             "connect" => connect(of).await,
             "bind" => bind(of),
-            "open" => open(of).await,
+            "open" => open().await,
             "trap" => panic!("the intruder is told to panic"),
             _ => Ok("nothing".to_owned()),
         };
@@ -145,9 +145,9 @@ fn bind(address: &str) -> Result<String, String> {
     Ok("bound".to_owned())
 }
 
-async fn open(path: &str) -> Result<String, String> {
-    let sealed = seal::seal(path.to_owned(), b"sealed".to_vec()).await;
-    let opened = seal::open(path.to_owned(), sealed.map_err(text)?).await;
+async fn open() -> Result<String, String> {
+    let sealed = seal::seal(b"sealed".to_vec()).await;
+    let opened = seal::open(sealed.map_err(text)?).await;
     opened.map_err(text)?;
     Ok("opened".to_owned())
 }

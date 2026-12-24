@@ -287,7 +287,7 @@ impl Inner {
         let declared = declared.ok_or(Refused::Undeclared)?;
         let key = Sealed::decode(&declared.key);
         let key = key.and_then(|key| FilesKey::shared(self.identity.seed(), &key));
-        Ok(key.map_err(|error| Refused::File("the files' key".to_owned(), error))?)
+        Ok(key.map_err(Refused::FilesKey)?)
     }
 
     fn apply(&self, stored: Stored) {

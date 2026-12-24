@@ -306,7 +306,7 @@ impl World {
                 let key = schema::test::root(self.seed)
                     .child(&name(other))
                     .files_key();
-                let sealed = key.seal(file, b"value").encode();
+                let sealed = key.seal(b"value").encode();
                 std::fs::write(self.command.files.join(file), sealed).expect("it was sealed");
             }
         }

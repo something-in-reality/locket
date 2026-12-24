@@ -31,15 +31,15 @@ impl Seed<Locket> {
 }
 
 impl FilesKey {
-    /// Returns `value` sealed as the file at `path` in the locket's directory.
+    /// Returns `value` sealed as a file of the locket's directory. Equal values make equal files.
     #[must_use]
-    pub fn seal(&self, path: &str, value: &[u8]) -> Sealed {
-        Sealed::seal(&self.0, &[path.as_bytes()], value)
+    pub fn seal(&self, value: &[u8]) -> Sealed {
+        Sealed::seal(&self.0, &[], value)
     }
 
-    /// Returns the value of the file at `path` in the locket's directory.
-    pub fn open(&self, path: &str, sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
-        sealed.open(&self.0, &[path.as_bytes()])
+    /// Returns the value of a file of the locket's directory.
+    pub fn open(&self, sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
+        sealed.open(&self.0, &[])
     }
 
     /// Returns the P-256 key of `name`, as PKCS #8 in PEM: the same on every host.

@@ -72,9 +72,8 @@ impl Refusal {
             }
             Refusal::Unopened(path, _, schema::Error::Reject(_)) => {
                 return Some(format!(
-                    "a sealed file opens only at the path and for the locket it was sealed for, so a \
-                     module that two lockets list has none: if it was moved, move it back and run \
-                     `locket seal {path} --from <OLD>`"
+                    "a sealed file opens for the locket it was sealed for alone, so a module that two \
+                     lockets list has none: seal its value again with `locket seal {path}`"
                 ));
             }
             Refusal::Unnamed(things) => {
