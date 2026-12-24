@@ -40,7 +40,6 @@ fn write(life: &Life, name: &str, sheet: Value) {
 #[test]
 fn a_provider_is_its_folder() {
     live(Files::default(), async |life| {
-        life.world.deploy_first();
         deploys(life, 0).await?;
         let command = &life.world.command;
         write(
@@ -89,7 +88,7 @@ fn a_provider_is_its_folder() {
         let out = |files: &mut Files| drop(files.accounts.remove("paper"));
         life.world.edit(out).await;
         let diff = command.diff(LAPTOP).await;
-        let shown = diff.out.contains("sheet one, which gathers dust");
+        let shown = diff.out.contains("sheet one as it is");
         must(diff.code == 0 && shown, GUARANTEE, diff)?;
         deploys(life, 0).await?;
         let asked = life.world.stand_ins().paper.lock().requests().len();

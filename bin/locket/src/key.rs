@@ -1,5 +1,6 @@
 //! The locket's key, and what it makes: a host's credential, and the password of its backups.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -50,7 +51,8 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 }
 
 /// Writes what `host` needs to start with nobody to ask: its credential, and the files' declaration
-/// signed with the locket's key.
+/// signed with the locket's key. That has no resources of a provider, which wait for a deploy that shows
+/// them.
 pub(crate) async fn credential(
     machine: &Machine,
     within: Within<'_>,
@@ -66,6 +68,10 @@ pub(crate) async fn credential(
     let declared = evaluated.declare(Some(&root), None);
     let (declaration, _) = declared.map_err(Refusal::Manifest)?;
     files::check(machine, &declaration).await?;
+    let declaration = Declaration {
+        resources: BTreeMap::new(),
+        ..declaration
+    };
     let Signed { envelope, body } = Signed::draft(&declaration, None, evaluated.format());
     let envelope = envelope.sign(None, &root.child(&locket.name));
     let signed = Signed { envelope, body };

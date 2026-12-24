@@ -42,13 +42,12 @@ async fn answers(life: &Life, limit: Duration) -> Result<(), Broken> {
 }
 
 /// The bounds are the waits as they are, rounded up, with the twenty seconds that an activation takes. Of
-/// the first deploy's, twenty more are for the database, whose host the deploy makes, and ten for the
-/// controllers that act without it.
+/// the first deploy's, twenty more are for the database, whose host the deploy makes.
 #[test]
 fn a_deploy_waits_no_longer_than_it_must() {
     live(Files::default(), async |life| {
         life.watch();
-        deploys(life, Duration::from_secs(60)).await?;
+        deploys(life, Duration::from_secs(50)).await?;
         answers(life, Duration::from_secs(10)).await?;
         life.pass(Duration::from_secs(300)).await;
         life.tell("the vm's configuration changes");

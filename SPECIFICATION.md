@@ -59,6 +59,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 **The declaration**
 
 - Each deploy has a serial one above the last.
+- A host's first files name nothing that is made outside the hosts. That comes with the first deploy, whose diff shows it.
 - What cannot be made again, such as a machine's disk, a repository or the locket's bucket, goes only with a deploy that
   names it: at the prompt, or with `--losing`. So does the access of an organization's member. A controller refuses to lose
   anything else.
@@ -78,7 +79,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A deploy that removes a host ends every call that the host has open on another, such as a shell, and one that no longer
   lists a user on a host ends that user's logins to it, as soon as the host they are on runs the declaration.
 - What an account no longer has is deleted there. An account that the files no longer have is left as it is, with all that
-  was made in it: `diff` and the log name each resource that stays, first what still costs or answers.
+  was made in it: `diff` names each resource that stays, with a warning for a machine, which goes on to cost.
 - Each component of locket's runs where its `component.toml` says. A provider asks nothing where the files have
   no account of.
 
@@ -87,6 +88,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - An event whose append was answered stays through a power cut and through any failure of the storage.
 - An append is stored once, also where its answer is lost and its writer sends it again. After a week such an append is
   refused.
+- The hosts write of a deploy each on its own, so `locket log` says of each change which deploy it results from.
 - While the storage does not answer, no event is taken, and the command says so with the storage's address.
 - While a deploy hears nothing of the database, it asks the controllers themselves, and says what each refuses or fails to
   make, such as the storage: as soon as it answers, within two minutes of a change, and as the deploy gives up, with why

@@ -11,15 +11,15 @@ use futures::{FutureExt as _, StreamExt as _, stream};
 use locket::Declared;
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Envelope};
-use locket::schema::resource::{At, Key, Resource, SILENT, Stage};
+use locket::schema::resource::{self, At, Key, Resource, Stage};
 use locket::schema::test::{LAPTOP, LOCKET, root};
 use locket::schema::{Error, Name, Result};
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 use serde::Serialize;
 
-use crate::journal::World;
-use crate::run::{Following, LOOK, follow};
+use crate::events::{Events, World};
+use crate::run::{Following, LOOK, follow, own};
 use crate::{Change, Controller, Found, Permit, Resources};
 
 /// A resource of the account: a number, which is reserved before it has a value.
@@ -34,9 +34,6 @@ type Places<T> = BTreeMap<String, BTreeMap<String, T>>;
 
 /// The number that cannot be made again.
 const KEPT: &str = "kept";
-
-/// What goes on of the number `one` that is left.
-const COUNTS: &str = "keeps counting";
 
 /// What the account refuses.
 const REFUSED: u8 = 9;
@@ -63,6 +60,8 @@ struct Toy {
     log: RefCell<Vec<Written>>,
     answers: RefCell<Vec<Answer>>,
     writes: Cell<usize>,
+    /// What the account is found to hold at each later look.
+    drifts: RefCell<Vec<Places<Found<Number>>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -190,10 +189,15 @@ impl World for Toy {
         std::future::pending().await
     }
 
-    /// Ends every wait at once but the one for the next look.
+    /// Ends every wait at once but the one for a next look, which comes with the next drift.
     async fn sleep(&self, time: Duration) {
-        if time >= LOOK {
-            std::future::pending().await
+        if time < LOOK {
+            return;
+        }
+        let drift = self.drifts.borrow_mut().pop();
+        match drift {
+            Some(drift) => drop(self.account.replace(drift)),
+            None => std::future::pending().await,
         }
     }
 }
@@ -241,10 +245,6 @@ impl Controller for Toy {
             }
         });
         set.chain(deleted).collect()
-    }
-
-    fn remains(name: &str) -> Option<&'static str> {
-        (name == "one").then_some(COUNTS)
     }
 
     async fn make(&self, place: &str, step: &Step, _: &Permit) -> Result<()> {
@@ -357,12 +357,7 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
         let found = account
             .get(&at.place)
             .and_then(|numbers| numbers.get(&at.name));
-        if let Stage::Left(remains) = &resource.stage {
-            prop_assert_eq!(remains.as_deref(), Toy::remains(&at.name));
-            prop_assert!(!wanted.contains_key(&at.place), "{} is looked after", key);
-            continue;
-        }
-        prop_assert!(wanted.contains_key(&at.place), "{} is not left", key);
+        prop_assert!(wanted.contains_key(&at.place), "{} is nobody's", key);
         let found = found.map(|found| serde_json::to_string(&found.state).expect("JSON"));
         prop_assert_eq!(&resource.found, &found, "{}", key);
         let left = matches!(resource.stage, Stage::Settled | Stage::Refused(..));
@@ -400,6 +395,10 @@ proptest! {
             toy.converge(serial);
             check(&toy, serial, &before)?;
             let (writes, events) = (toy.writes.get(), toy.log.borrow().len());
+            // What was refused is made once more by a controller that starts again.
+            if toy.wanted[&serial].values().flatten().any(|(_, value)| *value == REFUSED) {
+                continue;
+            }
             toy.run(serial);
             prop_assert_eq!(toy.writes.get(), writes);
             let log = toy.log.borrow();
@@ -409,7 +408,7 @@ proptest! {
     }
 
     #[test]
-    fn a_change_is_published_before_it_is_made_and_its_end_names_it(
+    fn the_log_has_the_beginning_of_a_change_before_its_end_which_names_it(
         wanted in wanted(),
         account in account(),
     ) {
@@ -438,49 +437,50 @@ proptest! {
 #[test]
 fn a_change_that_is_refused_is_made_once_until_the_resource_is_found_otherwise() {
     let wanted: Numbers = [("one".to_owned(), REFUSED)].into();
-    let toy = Toy {
-        wanted: [(2, [("here".to_owned(), wanted)].into())].into(),
-        ..Toy::default()
+    let writes = |drifts: Vec<Places<Found<Number>>>| {
+        let toy = Toy {
+            wanted: [(2, [("here".to_owned(), wanted.clone())].into())].into(),
+            drifts: RefCell::new(drifts),
+            ..Toy::default()
+        };
+        toy.run(2);
+        toy.writes.get()
     };
-    toy.run(2);
-    toy.run(2);
-    assert_eq!(toy.writes.get(), 2, "it is reserved, and refused");
-    toy.account.borrow_mut().clear();
-    toy.run(2);
-    assert_eq!(toy.writes.get(), 4);
+    let reserved = [("one".to_owned(), Found::ours(Number { value: None }))];
+    let same = Places::from([("here".to_owned(), reserved.into())]);
+    assert_eq!(writes(vec![]), 2, "it is reserved, and refused");
+    assert_eq!(writes(vec![same]), 2);
+    assert_eq!(writes(vec![Places::new()]), 4);
 }
 
 #[test]
-fn a_place_that_is_taken_out_is_left_as_it_is_and_nothing_is_made_twice_once_it_is_back() {
+fn a_place_that_is_taken_out_stays_as_it_is_and_nothing_is_made_twice_once_it_is_back() {
     let both: Numbers = [("one".to_owned(), 1), ("two".to_owned(), 2)].into();
     let one: Numbers = [("one".to_owned(), 1)].into();
-    let out = Places::new;
     let with = |numbers: &Numbers| Places::from([("here".to_owned(), numbers.clone())]);
     let toy = Toy {
-        wanted: [with(&both), out(), with(&both), out(), with(&one)]
-            .into_iter()
-            .zip(2..)
-            .map(|(wanted, serial)| (serial, wanted))
-            .collect(),
+        wanted: [
+            (2, with(&both)),
+            (3, Places::new()),
+            (4, with(&both)),
+            (5, Places::new()),
+            (6, with(&one)),
+        ]
+        .into(),
         ..Toy::default()
     };
-    let stages = || {
+    let logged = || {
         let newest = toy.newest().into_iter();
-        let stages =
+        let logged =
             newest.filter_map(|(key, resource)| Some((key.resource?.name, resource.stage)));
-        stages.collect::<Vec<_>>()
+        logged.collect::<Vec<_>>()
     };
-    let all = |[one, two]: [Stage; 2]| vec![("one".to_owned(), one), ("two".to_owned(), two)];
+    let settled = ["one", "two"].map(|name| (name.to_owned(), Stage::Settled));
     toy.run(2);
     let (account, writes) = (toy.account.borrow().clone(), toy.writes.get());
-    let left = [Stage::Left(Some(COUNTS.to_owned())), Stage::Left(None)];
-    for (serial, stages_after) in [
-        (3, left.clone()),
-        (4, [Stage::Settled, Stage::Settled]),
-        (5, left),
-    ] {
+    for (serial, expected) in [(3, &[][..]), (4, &settled), (5, &[])] {
         toy.run(serial);
-        assert_eq!(stages(), all(stages_after), "{serial}");
+        assert_eq!(logged(), expected, "{serial}");
         assert_eq!(*toy.account.borrow(), account, "{serial}");
         assert_eq!(toy.writes.get(), writes, "{serial}");
     }
@@ -522,30 +522,50 @@ fn what_cannot_be_made_again_goes_only_with_a_declaration_that_names_it() {
 }
 
 #[test]
-fn a_look_says_why_a_place_is_not_read_and_only_then_that_the_database_is_silent() {
-    use Answer::{Away, Done};
+fn a_look_says_why_a_place_is_not_read() {
     let one: Numbers = [("one".to_owned(), 1)].into();
-    // How the database answers, and then the place.
-    for (answers, expected) in [
-        ([Done, Away], "here: away"),
-        ([Away, Away], "here: away"),
-        ([Away, Done], SILENT),
-    ] {
-        let toy = Toy {
-            wanted: [(2, [("here".to_owned(), one.clone())].into())].into(),
-            answers: RefCell::new(answers.into_iter().rev().collect()),
-            ..Toy::default()
+    let toy = Toy {
+        wanted: [(2, [("here".to_owned(), one)].into())].into(),
+        answers: RefCell::new(vec![Answer::Away]),
+        ..Toy::default()
+    };
+    let events = Events::new(own::<Toy>(LAPTOP));
+    let declared = toy.declared(2);
+    let following = Following::new(&toy, &toy, &events);
+    let resources = following.look(&declared).now_or_never();
+    let resources = resources.expect("a look ends");
+    let [
+        Resource {
+            stage: Stage::Failing(_, why),
+            ..
+        },
+    ] = &resources[..]
+    else {
+        panic!("{resources:?}");
+    };
+    assert_eq!(why, "here: away");
+}
+
+#[test]
+fn a_change_that_the_log_missed_is_sent_and_a_refusal_that_is_over_is_not() {
+    let (toy, events) = (Toy::default(), Events::new(own::<Toy>(LAPTOP)));
+    let change = resource::Change::default;
+    let refused = Stage::Refused(change(), "no".to_owned());
+    for stage in [Stage::Making(change()), refused, Stage::Settled] {
+        let own = Resource {
+            key: own::<Toy>(LAPTOP),
+            serial: 2,
+            found: None,
+            ours: true,
+            stage,
         };
-        let declared = toy.declared(2);
-        let mut following = Following::new(&toy, &toy, LAPTOP);
-        let resources = following.look(&declared).now_or_never();
-        let resources = resources.expect("a look ends");
-        let own = resources
-            .iter()
-            .find(|resource| resource.key.resource.is_none());
-        let Some(Stage::Failing(_, why)) = own.map(|own| &own.stage) else {
-            panic!("{resources:?}");
-        };
-        assert_eq!(why, expected);
+        events.record(own, None);
     }
+    assert!(events.send(&toy).now_or_never().is_none());
+    let log = toy.log.borrow();
+    let stages = log
+        .iter()
+        .filter_map(|written| Some(written.resource.as_ref()?.stage.clone()));
+    let expected = [Stage::Making(change()), Stage::Settled];
+    assert_eq!(stages.collect::<Vec<_>>(), expected);
 }

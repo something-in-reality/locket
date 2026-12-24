@@ -64,10 +64,6 @@ enum Own {
 impl Controller for Nixos {
     const NAME: Name = NIXOS;
 
-    // The database may run on this host, or be what a switch repairs.
-    const WAITS: bool = false;
-    const OUTSIDE: bool = false;
-
     type Wanted = Wanted;
     type State = State<Own>;
     type Step = Step<Act>;

@@ -53,9 +53,6 @@ const PHONES: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// The format of the release before this one.
-const BEFORE: u32 = 1;
-
 /// The machines that a person installs.
 const INSTALLED: [&str; 2] = [LAPTOP, VM];
 
@@ -117,8 +114,6 @@ pub(crate) struct World {
     pub(crate) seed: u64,
     pub(crate) command: Command,
     files: Evaluated,
-    /// Whether the machines' images have the release of locket before this one.
-    before: bool,
     broken: RefCell<BTreeSet<(String, u32)>>,
     /// The files that each machine was last installed with.
     first: RefCell<BTreeMap<String, Files>>,
@@ -194,8 +189,8 @@ impl World {
             release
         };
         let components = nix::workspace("target/components");
-        let [release, _] = [0, nix::NEXT].map(|format| lay(&components, format));
-        let release = before.map_or(release, |before| lay(before, BEFORE));
+        let release = lay(before.unwrap_or(&components), 0);
+        lay(&components, nix::NEXT);
         let net = Arc::new(simulation::Net::default());
         net.place(PHONE, BTreeSet::from([PHONES]));
         let network = net::Network::new(seed);
@@ -244,7 +239,6 @@ impl World {
             seed,
             command,
             files,
-            before: before.is_some(),
             broken: RefCell::default(),
             declarations: RefCell::default(),
             first: RefCell::default(),
@@ -603,7 +597,6 @@ impl World {
                 Stage::Making(_) => "being made".to_owned(),
                 Stage::Failing(_, why) => format!("failing: {why}"),
                 Stage::Refused(_, why) => format!("refused: {why}"),
-                Stage::Left(_) => "left".to_owned(),
             };
             format!("{} is {does}", resource.key)
         });
@@ -852,47 +845,21 @@ impl World {
             let made = self.hypervisor().write(MADE.0, Some(MADE.1));
             made.expect("the owner makes a guest");
         }
+        // They name nothing outside the hosts.
         let written = Files {
             secret: None,
+            records: BTreeMap::new(),
+            large: false,
+            accounts: BTreeMap::new(),
             ..self.files()
         };
         self.first.borrow_mut().insert(host.to_owned(), written);
         let (first, _) = self.first_files(host).await;
         let state = self.hosts.directories(&name(host)).state.join("kernel");
         std::fs::create_dir_all(&state).expect("a directory");
-        let stored = std::fs::read(first.join("declarations")).expect("the first declaration");
-        let stored: Vec<Signed> = schema::decode(&stored).expect("the first declaration");
-        let first = stored[0].read().expect("the first declaration");
-        let stored = schema::encode(&vec![self.signed(first)]);
-        std::fs::write(state.join("declarations"), stored).expect("it is written");
+        let written = first.join("declarations");
+        std::fs::copy(written, state.join("declarations")).expect("it is copied");
         self.start(host).await;
-    }
-
-    /// Returns `declaration`, signed with the locket's key, in the format of the release in the
-    /// machines' images.
-    fn signed(&self, declaration: Declaration) -> Signed {
-        let format = if self.before { BEFORE } else { 0 };
-        self.sealed(Signed::draft(&declaration, None, format))
-    }
-
-    fn sealed(&self, Signed { envelope, body }: Signed) -> Signed {
-        let key = schema::test::root(self.seed).child(&name(nix::NAME));
-        let envelope = envelope.sign(None, &key);
-        Signed { envelope, body }
-    }
-
-    /// Deploys the first files, as the command of the release in the machines' images does.
-    pub(crate) fn deploy_first(&self) {
-        let kernel = self.hosts.kernel(&name(LAPTOP)).expect("the laptop is on");
-        let mut first = (*kernel.declaration().expect("the first declaration")).clone();
-        let derivations = first.builds().map(|built| built.derivation.path.clone());
-        let derivations: Vec<StorePath> = derivations.collect();
-        let given = self.hosts.nix().add(&name(VM), derivations);
-        given.expect("the builder has what it builds");
-        first.serial += 1;
-        kernel
-            .declare(self.signed(first))
-            .expect("the host takes it");
     }
 
     /// Declares again what the laptop runs, as a release does whose declarations no other reads.
@@ -900,10 +867,15 @@ impl World {
         let kernel = self.hosts.kernel(&name(LAPTOP)).expect("the laptop is on");
         let mut same = (*kernel.declaration().expect("a declaration")).clone();
         same.serial += 1;
-        let mut signed = Signed::draft(&same, None, u32::MAX);
-        signed.body.push(0);
-        signed.envelope.digest = Hash::of(&signed.body).0.to_vec();
-        let taken = kernel.declare(self.sealed(signed));
+        let Signed { envelope, mut body } = Signed::draft(&same, None, u32::MAX);
+        body.push(0);
+        let envelope = Envelope {
+            digest: Hash::of(&body).0.to_vec(),
+            ..envelope
+        };
+        let key = schema::test::root(self.seed).child(&name(nix::NAME));
+        let envelope = envelope.sign(None, &key);
+        let taken = kernel.declare(Signed { envelope, body });
         taken.expect("the host takes it");
     }
 

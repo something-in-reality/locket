@@ -76,7 +76,6 @@ fn a_locket_keeps_to_the_bucket_that_it_made() {
     live(Files::default(), async |life| {
         let guarantee = "a_locket_keeps_to_the_bucket_that_it_made";
         let google = &life.world.stand_ins().google_cloud;
-        life.world.deploy_first();
         deploys(life, 0).await?;
         let made = google.lock().buckets[BUCKET].clone();
         let right = made["location"] == "US-CENTRAL1" && made["storageClass"] == "STANDARD";
@@ -167,7 +166,6 @@ fn a_locket_takes_no_pool_of_somebody_elses() {
         let pool = json!({ "description": "by hand", "state": "ACTIVE", "name": pool(NUMBER) });
         let google = &life.world.stand_ins().google_cloud;
         google.lock().pools.insert(POOL.to_owned(), pool);
-        life.world.deploy_first();
         let guarantee = "a_locket_takes_no_pool_of_somebody_elses";
         let why = ["pool locket-example", "it exists, and is not this locket's"];
         let says = |out: &str| {
@@ -195,13 +193,11 @@ fn a_locket_takes_no_pool_of_somebody_elses() {
 }
 
 #[test]
-#[ignore = "waits for controllers that send no refusal that is gone, once the database answers again"]
 fn a_wrong_number_of_the_project_is_said_and_admits_nobody() {
     live(Files::default(), async |life| {
         let guarantee = "a_wrong_number_of_the_project_is_said_and_admits_nobody";
         let google = &life.world.stand_ins().google_cloud;
         google.lock().number = NUMBER + 1;
-        life.world.deploy_first();
         let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
         let why = format!(
             "the number of the project `{PROJECT}` is {}, not {NUMBER}: set `accounts.google-cloud",
@@ -235,7 +231,6 @@ fn a_refused_token_is_asked_for_again() {
         let google = &life.world.stand_ins().google_cloud;
         let another = "another".to_owned();
         let account = std::mem::replace(&mut google.lock().account.client_email, another);
-        life.world.deploy_first();
         let ended = life.deploy(LAPTOP, SOON).await;
         must(ended.is_none(), guarantee, &ended)?;
         google.lock().account.client_email = account;
@@ -259,7 +254,6 @@ fn a_deploy_says_what_keeps_the_log_from_its_storage() {
             life.world.stand_ins().google_cloud.lock().fail(failing);
         };
         refuses(100);
-        life.world.deploy_first();
         let ended = life.deploy(LAPTOP, SOON).await;
         must(ended.is_none(), guarantee, &ended)?;
         refuses(0);
@@ -284,7 +278,6 @@ fn a_command_goes_on_where_the_log_is_an_older_one() {
             let edit = |files: &mut Files| files.host(VM).revision += 1;
             life.world.edit(edit).await;
         };
-        life.world.deploy_first();
         deploys(life, 0).await?;
         life.pass(LONG).await;
         life.back_up();
@@ -340,7 +333,6 @@ fn a_log_goes_on_where_it_is_copied_to() {
         let guarantee = "a_log_goes_on_where_it_is_copied_to";
         let google = &life.world.stand_ins().google_cloud;
         let (bucket, folder) = (format!("gs://{BUCKET}"), "file:///srv/locket");
-        life.world.deploy_first();
         deploys(life, 0).await?;
         let admitted = || {
             let google = google.lock();
@@ -364,7 +356,6 @@ fn a_log_goes_on_where_it_is_copied_to() {
 fn the_database_moves_while_its_host_is_off() {
     live(Files::default(), async |life| {
         let guarantee = "the_database_moves_while_its_host_is_off";
-        life.world.deploy_first();
         deploys(life, 0).await?;
         let last = noted(life).await;
         life.world.stop(CLOUD).await;
@@ -383,7 +374,6 @@ fn the_log_has_each_backup_and_a_diff_names_a_host_without_a_new_one() {
     live(Files::default(), async |life| {
         let guarantee = "the_log_has_each_backup";
         let world = &life.world;
-        world.deploy_first();
         deploys(life, 0).await?;
         life.pass(HOURLY).await;
         let log = world.command.log(LAPTOP).await.out;

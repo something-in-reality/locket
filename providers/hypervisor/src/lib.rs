@@ -37,9 +37,6 @@ controller::export!(Hypervisor);
 impl Controller for Hypervisor {
     const NAME: Name = Name::from_static(HYPERVISOR);
 
-    /// A guest may be the database's host.
-    const WAITS: bool = false;
-
     type Wanted = BTreeMap<String, Wanted>;
     type State = Guest;
     type Step = Step;

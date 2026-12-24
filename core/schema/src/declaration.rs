@@ -678,12 +678,6 @@ impl Declaration {
             .filter(move |built| seen.insert(&built.path))
     }
 
-    /// Returns whether the declaration is the locket's first, which nobody has deployed.
-    #[must_use]
-    pub fn undeployed(&self) -> bool {
-        self.serial == 1
-    }
-
     /// Returns the app that has the hostname `name`.
     #[must_use]
     pub fn app(&self, name: &str) -> Option<&Name> {

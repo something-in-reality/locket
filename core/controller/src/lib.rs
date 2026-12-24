@@ -4,8 +4,8 @@
 //! A [`Controller`] says what is wanted, finds what there is, and plans the difference. [`run`],
 //! the same for every controller, makes it, and says of each resource on [`locket.resource.v1`][resource]
 //! what it found and does. It plans every step from what it just found, so whatever stops it, the
-//! next pass completes: a step may be made twice. [`look`] finds and plans as [`run`] does, and
-//! makes nothing.
+//! next pass completes: a step may be made twice. It waits for no database, and decides nothing by its
+//! events. [`look`] finds and plans as [`run`] does, and makes nothing.
 //!
 //! # Examples
 //!
@@ -54,9 +54,9 @@
 //!
 //! [resource]: locket::schema::resource::Resource
 
+mod events;
 #[doc(hidden)]
 pub mod exported;
-mod journal;
 mod json;
 mod run;
 #[cfg(test)]
@@ -83,14 +83,6 @@ pub use run::{LOOK, look, run};
 pub trait Controller {
     const NAME: Name;
 
-    /// Whether nothing is made until the database has said what was refused before, and stores each
-    /// change before it is made. It is false of what the database's own host may need.
-    const WAITS: bool = true;
-
-    /// Whether what it makes lies outside its own host, as an account of a provider's or a guest
-    /// does. Nothing of that changes before a deploy, which shows it.
-    const OUTSIDE: bool = true;
-
     /// What is wanted in a place. What the locket made there, as its mark says, and this no longer has
     /// is deleted. In a place that the declaration no longer has, everything is left as it is.
     type Wanted;
@@ -113,12 +105,6 @@ pub trait Controller {
     /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
     /// look at whose a resource is: no change of someone else's is made.
     fn plan(wanted: &Self::Wanted, found: &Resources<Self::State>) -> Vec<Change<Self::Step>>;
-
-    /// Returns what goes on of the resource `name` that is left, such as `keeps running, and costs`, or
-    /// `None` where it only stays.
-    fn remains(_name: &str) -> Option<&'static str> {
-        None
-    }
 
     /// Waits until an event that [`wanted`](Controller::wanted) or [`find`](Controller::find) read
     /// is no longer the newest, and returns the newer one's place, the cause of what is then made.

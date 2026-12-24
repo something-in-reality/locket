@@ -93,9 +93,6 @@ pub struct Resource {
     pub stage: Stage,
 }
 
-/// Why a controller, asked what it would do, does not know all of it, where nothing else fails.
-pub const SILENT: &str = "the database does not answer, and only it says what was made before";
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum Stage {
@@ -104,9 +101,6 @@ pub enum Stage {
     Failing(Change, String),
     /// The same change is not made again for this serial.
     Refused(Change, String),
-    /// The declaration no longer has its place, so the resource is left as it is. What goes on of it,
-    /// if anything does, such as `keeps running, and costs`.
-    Left(Option<String>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -137,7 +131,7 @@ impl Stage {
     #[must_use]
     pub fn change(&self) -> Option<&Change> {
         match self {
-            Stage::Settled | Stage::Left(_) => None,
+            Stage::Settled => None,
             Stage::Making(change) | Stage::Failing(change, _) | Stage::Refused(change, _) => {
                 Some(change)
             }
@@ -178,7 +172,6 @@ impl fmt::Display for Resource {
             Stage::Failing(change, reason) | Stage::Refused(change, reason) => {
                 write!(f, " {change}: {reason}")
             }
-            Stage::Left(_) => f.write_str(" is left as it is"),
         }
     }
 }
@@ -193,7 +186,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Resource 9a8fd620ca60df21
+            Resource a6123f5d2a31f21e
         "#]]
         .assert_eq(&schemas!(Resource));
     }

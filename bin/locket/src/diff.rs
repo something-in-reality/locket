@@ -18,7 +18,7 @@ use schema::database::Start;
 use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
 use schema::nix::{NIXOS, SYSTEM};
-use schema::resource::{At, Change, Key, Look, Resource, SILENT, Stage};
+use schema::resource::{At, Change, Key, Look, Resource, Stage};
 use schema::setting::TOKEN;
 use schema::{Error, Event as _, Name};
 use tokio::time::{sleep, timeout};
@@ -28,11 +28,10 @@ use crate::files::{self, Within};
 use crate::line::{Line, Mark, time};
 use crate::locketd::Locketd;
 use crate::loss::{Loss, Losses};
-use crate::story::{Events, Story, described, failing, left, subject};
+use crate::story::{Events, Story, described, failing, subject};
 use crate::{Exit, Machine, Refusal, key};
 
-/// How long the controllers and the database are waited for; a controller waits ten seconds for the
-/// database.
+/// How long the controllers and the database are waited for.
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// The longest wait between two asks of a controller while the database is silent.
@@ -159,7 +158,7 @@ impl Plan {
             let made;
             (made, losses) = shown(&makes, unsaid, here.as_ref());
             lines.extend(made);
-            lines.extend(leaves(&running, &declaration, &makes));
+            lines.extend(leaves(&running, &declaration));
             notes.extend(again.map(Line::note));
         } else {
             let text = format!("nothing changes since deploy {}", running.serial);
@@ -254,7 +253,7 @@ pub(crate) fn failures<'a>(
 ) -> impl Stream<Item = (Key, Vec<Line>)> + 'a {
     let fails = |resource: &Resource| match &resource.stage {
         stage @ Stage::Refused(..) => planned((&resource.key, stage)),
-        Stage::Failing(_, why) if why != SILENT => Some(failing(&resource.key, why)),
+        Stage::Failing(_, why) => Some(failing(&resource.key, why)),
         _ => None,
     };
     let waits = WAITS.with_max_delay(ASKS);
@@ -380,12 +379,9 @@ async fn told(locketd: &Locketd, database: &Name) -> Result<Story, Line> {
     Ok(story)
 }
 
-/// Returns why the same files are worth deploying again: nobody deployed them, something was
-/// refused, or a controller now finds otherwise what it had settled.
+/// Returns why the same files are worth deploying again: something was refused, or a controller now finds
+/// otherwise what it had settled.
 fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> Option<String> {
-    if running.undeployed() {
-        return Some("nobody has deployed these files yet".to_owned());
-    }
     let serial = running.serial;
     let mut resources = story.resources.values().filter(|it| it.serial == serial);
     let refused = resources.find(|resource| refuses(&resource.stage));
@@ -432,7 +428,7 @@ fn refuses(stage: &Stage) -> bool {
 fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
     let subject = subject(key);
     match stage {
-        Stage::Settled | Stage::Left(_) => None,
+        Stage::Settled => None,
         Stage::Failing(_, why) => Some(Line::note(format!(
             "{subject} cannot say yet all that it would do: {why}"
         ))),
@@ -447,20 +443,23 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
     }
 }
 
-/// Returns a line for each resource that `to` leaves as it is, as it no longer has its account: first those
-/// of which something goes on. Then one for each provider whose token `to` no longer has.
-fn leaves(from: &Declaration, to: &Declaration, makes: &BTreeMap<Key, Stage>) -> Vec<Line> {
-    let leaves = makes.iter().filter_map(|(key, stage)| match stage {
-        Stage::Left(remains) => Some((remains.is_none(), key, remains)),
-        _ => None,
+/// Returns a line for each resource that `to` leaves as it is, as it no longer has its account. Then one
+/// for each provider whose token `to` no longer has.
+fn leaves(from: &Declaration, to: &Declaration) -> Vec<Line> {
+    let accounts = from.resources.iter().flat_map(|(provider, accounts)| {
+        let kept = to.resources.get(provider);
+        let kept = move |account: &String| kept.is_some_and(|kept| kept.contains_key(account));
+        let left = accounts.iter().filter(move |(account, _)| !kept(account));
+        left.map(move |(account, resources)| (provider, account, resources))
     });
-    let leaves: BTreeSet<_> = leaves.collect();
-    let leaves = leaves.into_iter().map(|(quiet, key, remains)| {
-        let text = format!("this leaves {}", left(key, remains));
-        match quiet {
-            true => Line::note(text),
-            false => Line::warning(text),
-        }
+    let leaves = accounts.flat_map(|(provider, account, resources)| {
+        resources.keys().map(move |name| {
+            let text = format!("this leaves {provider} {account}: {name}");
+            match name.starts_with("machine ") {
+                true => Line::warning(format!("{text}, which keeps running, and may cost")),
+                false => Line::note(format!("{text} as it is")),
+            }
+        })
     });
     let [had, has] = [from, to].map(|it| -> BTreeSet<&Name> {
         let components = it.components.iter();
@@ -495,7 +494,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_a_deploy_leaves_begins_with_what_goes_on() {
+    fn a_deploy_leaves_what_is_in_an_account_that_it_no_longer_has() {
         let mut without = Declaration::default();
         let provider = without.components[&SITE].clone();
         let name = Name::from_static("google-cloud");
@@ -503,23 +502,20 @@ mod tests {
         let mut with = without.clone();
         let provider = with.components.get_mut(&name).expect("the provider");
         provider.sealed.insert(TOKEN.to_owned(), Item::default());
-        let key = |name: &str| format!("vm/google-cloud/acme/{name}").parse::<Key>();
-        let costs = Some("keeps running, and costs".to_owned());
-        let makes = [
-            (key("bucket web").expect("a key"), Stage::Left(None)),
-            (key("machine web").expect("a key"), Stage::Left(costs)),
-        ];
+        let made = ["bucket web", "machine web"].map(|name| (name.to_owned(), String::new()));
+        let account = ("acme".to_owned(), made.into());
+        with.resources.insert(name, [account].into());
         let lines = |to: &Declaration| {
-            let lines = leaves(&with, to, &makes.clone().into()).into_iter();
+            let lines = leaves(&with, to).into_iter();
             lines.map(|line| line.text().to_owned()).collect::<Vec<_>>()
         };
+        assert_eq!(lines(&with), Vec::<String>::new());
         let left = [
-            "this leaves google-cloud acme: machine web, which keeps running, and costs",
             "this leaves google-cloud acme: bucket web as it is",
+            "this leaves google-cloud acme: machine web, which keeps running, and may cost",
+            "the token of `google-cloud` stays valid until it is revoked there",
         ];
-        let token = "the token of `google-cloud` stays valid until it is revoked there";
-        assert_eq!(lines(&with), left);
-        assert_eq!(lines(&without), [&left[..], &[token]].concat());
+        assert_eq!(lines(&without), left);
     }
 
     #[test]

@@ -34,21 +34,14 @@
 //!   newest alone.
 //! - A changed secret is placed without another start of `nixos`.
 //! - A name whose records come late is ordered once it resolves.
-//! - An app whose proxy starts while the database does not open has no site until it opens: its
-//!   certificate is in the database alone.
 //! - A host that is removed and added again, whose provider in the pool Google keeps meanwhile.
 //! - An organization's settings on GitHub.
 //! - What remains of a machine whose instance is gone is deleted.
 //! - Certificates and tokens over weeks.
 //!
-//! Two waits of a first deploy, and of each deploy while the database's host is off, are longer than
-//! they must be, and `waits` allows them:
-//!
-//! - A controller that acts without the database gives it ten seconds at each declaration. Once is
-//!   enough, until the database has answered again.
-//! - What waits for a host that is away asks again after a time that doubles: a controller with
-//!   events to send, a reader of a topic. The kernel hears first that the host is back, and could
-//!   wake them.
+//! One wait of a first deploy, and of each deploy while the database's host is off, is longer than it must
+//! be, and `waits` allows it: what waits for a host that is away, as a reader of a topic, asks again after a
+//! time that doubles. The kernel hears first that the host is back, and could wake it.
 //!
 //! What the builder has to build reaches it from the command alone, so a deploy that ends while the
 //! builder is away needs another. The command could leave the derivations with its own machine, whose

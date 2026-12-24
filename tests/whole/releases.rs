@@ -1,11 +1,11 @@
 //! One release of locket installs the next: the hosts run the one before, and the files lock this
 //! one.
 //!
-//! The hosts begin with the components of the release before, whose directory `LOCKET_BEFORE` is,
-//! and with a declaration of another format. Without it, two releases have the same components, and
-//! differ in their format alone. What runs the components is this release's kernel in both, so the
-//! gate sets it only where the two releases have the same `Declaration`. A declaration that nothing
-//! here reads stands in for that of a release with another one.
+//! The hosts begin with the components of the release before, whose directory `LOCKET_BEFORE` is.
+//! Without it, two releases have the same components, and differ in their format alone. What runs the
+//! components is this release's kernel in both, so the gate sets it only where the two releases have the
+//! same `Declaration`. A declaration that nothing here reads stands in for that of a release with another
+//! one.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -28,8 +28,8 @@ fn before_with(files: &Files, story: impl AsyncFn(&Life) -> Result<(), Broken> +
     let before = std::env::var_os("LOCKET_BEFORE").map(PathBuf::from);
     with_each_seed(|seed| {
         let story = async |life: &Life| {
-            life.tell("the first files are deployed by the release before");
-            life.world.deploy_first();
+            life.tell("the files are deployed by the release before");
+            deploys(life, 0).await?;
             the_first_two(life).await?;
             story(life).await
         };

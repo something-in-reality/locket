@@ -16,7 +16,7 @@ use crate::guarantees::{Broken, once_mended};
 use crate::life::{LONG, Life};
 use crate::nix::{self, PASSWORD};
 use crate::ports;
-use crate::world::REPOSITORY;
+use crate::world::{Answer, REPOSITORY};
 
 pub(crate) type Story = (&'static str, for<'a> fn(&'a Life) -> Told<'a>);
 
@@ -322,8 +322,8 @@ async fn members(life: &Life) -> Result<(), Broken> {
     must(alone, guarantee, left)
 }
 
-/// The account on GitHub is taken out, which loses nothing: what was made there stays, and is named
-/// once. The account is put back, and nothing is made twice.
+/// The account on GitHub is taken out, which loses nothing: what was made there stays, and is named. The
+/// account is put back, and nothing is made twice.
 async fn taken_out(life: &Life) -> Result<(), Broken> {
     let guarantee = "an_account_that_is_taken_out_is_left_as_it_is";
     let command = &life.world.command;
@@ -340,10 +340,7 @@ async fn taken_out(life: &Life) -> Result<(), Broken> {
         &diff,
     )?;
     let ran = command.deploy_losing(LAPTOP, &[]).await;
-    let line = format!("Left {site}");
-    must(ran.code == 0 && ran.out.contains(&line), guarantee, ran)?;
-    let log = command.log(LAPTOP).await;
-    must(log.out.contains(&line), guarantee, log)?;
+    must(ran.code == 0, guarantee, ran)?;
     let asked = provider().requests().len();
     life.pass(LOOKS).await;
     let more = provider().requests().len() - asked;
@@ -731,13 +728,20 @@ async fn blank(life: &Life) -> Result<(), Broken> {
     Ok(())
 }
 
-/// The proxy serves without the database what it served, and orders no name again whose certificate
-/// may be there.
+/// The proxies of the database's host and of an app's start without the database, and serve what they
+/// served. They order no name again whose certificate may be there.
 async fn unopened(life: &Life) -> Result<(), Broken> {
     let mail = !life.world.files().ports.is_empty();
     let made = || life.world.made().certificates;
     let before = made();
     life.world.unopened(true).await;
+    life.world.restart(VM).await;
+    let site = async || match life.world.get("notes", "/grown").await {
+        Answer::Ok(_) => Some(()),
+        Answer::Refused(..) | Answer::None(_) => None,
+    };
+    let site = life.until(SOON, site).await;
+    must(site.is_some(), "an_app_is_served_without_the_database", "")?;
     if mail {
         ports::leads(life, ports::SMTP, SOON).await?;
     }

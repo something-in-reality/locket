@@ -45,10 +45,6 @@ impl Darwin {
 impl Controller for Darwin {
     const NAME: Name = NIX_DARWIN;
 
-    // The database may run on a guest of this Mac, or be what a switch repairs.
-    const WAITS: bool = false;
-    const OUTSIDE: bool = false;
-
     type Wanted = Wanted;
     type State = State<Systems>;
     type Step = Step<Act>;

@@ -290,8 +290,9 @@ pub(crate) fn shown(out: &str) -> BTreeSet<String> {
 }
 
 /// Returns what the log says that the controllers made since the newest deploy, of which a diff had
-/// `shown` some. The log says once that a change begins, so one of those that began before is made
-/// if it is over since.
+/// `shown` some. The hosts write of a deploy each on its own, so it begins at the first line that names
+/// it. The log says once that a change begins, so one of those that began before is made if it is over
+/// since.
 pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<String> {
     const BEGINS: [&str; 5] = [
         "Building ",
@@ -309,8 +310,20 @@ pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<Stri
     }
     let log = life.world.command.log(LAPTOP).await.out;
     let lines: Vec<&str> = log.lines().collect();
-    let newest = lines.iter().rposition(|line| line.contains(" Deploying "));
-    let (before, since) = lines.split_at(newest.unwrap_or(0));
+    let mut newest = lines.iter().rev();
+    let newest = newest.find_map(|line| line.split_once(" Deploying "));
+    let newest = newest.and_then(|(_, said)| said.split(' ').next());
+    let names = |line: &&str| {
+        let newest = newest.unwrap_or_default();
+        let named = [" Deploying", " Running", "(after deploy"];
+        let mut named = named.iter().map(|named| format!("{named} {newest}"));
+        named.any(|named| {
+            let rest = line.split_once(&named).map(|(_, rest)| rest);
+            rest.is_some_and(|rest| rest.starts_with([' ', ')']))
+        })
+    };
+    let begins = lines.iter().position(names);
+    let (before, since) = lines.split_at(begins.unwrap_or(0));
     let mut made: BTreeSet<String> = since.iter().filter_map(|line| says(line, BEGINS)).collect();
     for ended in since.iter().filter_map(|line| says(line, ENDS)) {
         let is = |begun: &String| *begun == ended || begun.starts_with(&format!("{ended}, "));

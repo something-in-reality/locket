@@ -119,10 +119,6 @@ impl Controller for Cloudflare {
         deleted.chain(changed).collect()
     }
 
-    fn remains(name: &str) -> Option<&'static str> {
-        name.starts_with("record ").then_some("still resolves")
-    }
-
     async fn make(&self, zone: &str, step: &Write, permit: &Permit) -> Result<()> {
         let zone = self.zones.borrow().get(zone).cloned();
         let zone = zone.ok_or_else(|| Error::Retry("the zone is not found yet".to_owned()))?;

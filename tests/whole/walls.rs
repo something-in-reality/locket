@@ -123,7 +123,6 @@ fn a_file_whose_transfer_is_cut_off_comes_whole() {
 fn a_new_app_answers_at_its_name_while_one_of_its_hosts_does() {
     live(Files::default(), async |life| {
         let guarantee = "a_new_app_answers_at_its_name";
-        life.world.deploy_first();
         let made = life.world.command.new_app(LAPTOP, GREETER).await;
         must(made.code == 0, guarantee, made)?;
         let placed = with(GREETER, &[LAPTOP, VM]);

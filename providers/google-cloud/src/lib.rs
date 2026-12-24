@@ -86,9 +86,6 @@ enum Step {
 impl Controller for GoogleCloud {
     const NAME: Name = Name::from_static("google-cloud");
 
-    /// A machine may be the database's host.
-    const WAITS: bool = false;
-
     type Wanted = Wanted;
     type State = State;
     type Step = Step;
@@ -113,14 +110,6 @@ impl Controller for GoogleCloud {
         machines
             .chain(storage.map(|change| change.map(Step::Storage)))
             .collect()
-    }
-
-    fn remains(name: &str) -> Option<&'static str> {
-        match name.split_once(' ')?.0 {
-            "machine" => Some("keeps running, and costs"),
-            "bucket" => Some("keeps its objects, and costs"),
-            _ => None,
-        }
     }
 
     async fn make(&self, project: &str, step: &Step, permit: &Permit) -> Result<()> {

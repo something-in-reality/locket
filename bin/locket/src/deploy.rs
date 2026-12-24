@@ -283,7 +283,7 @@ impl Following<'_> {
         let running = states.filter(|state| **state == State::Running).count();
         let steps = self.resources().map(|resource| match &resource.stage {
             Stage::Making(_) => 1,
-            Stage::Settled | Stage::Left(_) => 2,
+            Stage::Settled => 2,
             Stage::Failing(..) | Stage::Refused(..) => 0,
         });
         running + steps.sum::<usize>()

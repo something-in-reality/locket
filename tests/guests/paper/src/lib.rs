@@ -76,10 +76,6 @@ impl Controller for Paper {
         written.chain(burnt).collect()
     }
 
-    fn remains(_: &str) -> Option<&'static str> {
-        Some("gathers dust")
-    }
-
     async fn make(&self, desk: &str, step: &Step, permit: &Permit) -> Result<()> {
         let at = |resource: &str| url(API, &[desk, resource.trim_start_matches("sheet ")], &[]);
         let client = client().await?;

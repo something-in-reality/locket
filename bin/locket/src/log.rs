@@ -17,7 +17,7 @@ use schema::{Event as _, Name, TopicName};
 use crate::deploy::SILENT;
 use crate::line::{Line, dimmed, time};
 use crate::locketd::Locketd;
-use crate::story::{Event, Events, Story};
+use crate::story::{Event, Events, Says, Story};
 use crate::{Exit, Machine};
 
 const TOPICS: [TopicName; 6] = [
@@ -86,7 +86,8 @@ async fn following<T>(
 #[derive(Default)]
 struct Log {
     story: Story,
-    /// The first line that each event told, without its verb, by which a later one names its cause.
+    /// What a later event calls each one that it results from: the first line that it told, without its
+    /// verb, or the deploy that a controller begins to make.
     told: BTreeMap<Position, String>,
 }
 
@@ -94,10 +95,16 @@ impl Log {
     fn tell(&mut self, event: &Event) -> String {
         let time = dimmed(time(event.time));
         let lines = self.story.tell(event);
-        if let Some(first) = lines.first() {
-            let text = first.line.text().lines().next().unwrap_or_default();
-            self.told.insert(event.position, text.to_owned());
-        }
+        let told = match &event.says {
+            Says::Makes(Resource { key, serial, .. }) if key.resource.is_none() => {
+                Some(format!("deploy {serial}"))
+            }
+            _ => lines.first().map(|first| {
+                let text = first.line.text().lines().next();
+                text.unwrap_or_default().to_owned()
+            }),
+        };
+        self.told.extend(told.map(|told| (event.position, told)));
         let cause = event.cause.and_then(|cause| self.told.get(&cause));
         let cause = cause.map_or(String::new(), |cause| {
             format!(" {}", dimmed(format!("(after {cause})")))

@@ -305,7 +305,7 @@ impl Story {
             let made = match stage {
                 Stage::Making(change) => described(key, change),
                 Stage::Failing(change, why) => format!("{}: {why}", described(key, change)),
-                Stage::Settled | Stage::Refused(..) | Stage::Left(_) => return None,
+                Stage::Settled | Stage::Refused(..) => return None,
             };
             Some((key.resource.as_ref()?.name != SYSTEM, made))
         });
@@ -415,12 +415,11 @@ fn makes(before: Option<&Resource>, resource: &Resource) -> Option<Told> {
                     Some(over(verbs(&resource.key, change).1, subject))
                 }
                 // Its refusal has said what became of it.
-                Stage::Refused(..) | Stage::Settled | Stage::Left(_) => None,
+                Stage::Refused(..) | Stage::Settled => None,
             }
         }
         Stage::Failing(_, why) => Some(failing(&resource.key, why).into()),
         Stage::Refused(_, reason) => Some(Line::error(format!("{subject}: {reason}")).into()),
-        Stage::Left(remains) => Some(Line::status("Left", left(&resource.key, remains)).into()),
     }
 }
 
@@ -453,14 +452,6 @@ pub(crate) fn subject(key: &resource::Key) -> String {
     match &key.resource {
         Some(at) => format!("{} {}: {}", key.controller, at.place, at.name),
         None => format!("{} on {}", key.controller, key.host),
-    }
-}
-
-/// Returns what a line tells of the resource `key` that is left, of which `remains` goes on.
-pub(crate) fn left(key: &resource::Key, remains: &Option<String>) -> String {
-    match remains {
-        Some(remains) => format!("{}, which {remains}", subject(key)),
-        None => format!("{} as it is", subject(key)),
     }
 }
 

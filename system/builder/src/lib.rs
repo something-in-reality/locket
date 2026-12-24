@@ -81,10 +81,6 @@ impl Wanted {
 impl Controller for Builder {
     const NAME: Name = BUILDER;
 
-    // What it builds may be what repairs the database's host.
-    const WAITS: bool = false;
-    const OUTSIDE: bool = false;
-
     type Wanted = Wanted;
     type State = Kept;
     type Step = Step;
