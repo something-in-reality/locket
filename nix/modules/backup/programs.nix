@@ -1,0 +1,137 @@
+# The programs of a host's backup, which read what they save from /etc/locket (default.nix).
+{
+  config,
+  lib,
+  pkgs,
+}:
+let
+  inherit (config.locket) storage;
+  state = config.services.locket.stateDirectory;
+
+  runs = config.services.locket.enable && storage != null;
+  # The storage's folder on the host, or null for a bucket.
+  folder = if lib.hasPrefix "file://" storage then lib.removePrefix "file://" storage else null;
+
+  cache = "/var/cache/locket-backup";
+  # The file that a new disk has (../image.nix).
+  new = "/var/lib/locket-restore/new";
+
+  # rustic's profile, to whose path rustic adds `.toml`, and what is saved, a folder on each line.
+  profile = "/etc/locket/backup";
+  folders = "/etc/locket/backup.folders";
+
+  script =
+    name: runtimeInputs: text:
+    pkgs.writeShellApplication { inherit name runtimeInputs text; };
+
+  # rustic with the host's repository.
+  locket-backup = script "locket-backup" [ pkgs.rustic ] ''
+    if [ "$(id -u)" != 0 ]; then
+      echo "locket-backup: only root reads the backup's password" >&2
+      exit 1
+    fi
+    exec rustic --use-profile ${profile} "$@"
+  '';
+
+  # Puts back a folder, or a file, as the newest snapshot has it. A file that the snapshot does not have
+  # stays.
+  locket-restore = script "locket-restore" [ locket-backup pkgs.coreutils ] ''
+    if [ $# = 0 ] || [ $# -gt 2 ]; then
+      echo "usage: locket-restore <folder> [<snapshot>], one of 'locket-backup snapshots'" >&2
+      exit 2
+    fi
+    folder=$(realpath --no-symlinks "$1")
+    exec locket-backup restore "''${2:-latest}:$folder" "$folder"
+  '';
+
+  # Saves the host, and writes what that did for the component of the host's system, which publishes it.
+  save = script "locket-backup-save" [ locket-backup pkgs.jq ] ''
+    folders=()
+    while read -r folder; do
+      if [ -e "$folder" ]; then folders+=("$folder"); fi
+    done < ${folders}
+    # 3: the snapshot is made, without a file that was gone before it was read.
+    saved=$(locket-backup backup --json "''${folders[@]}") || [ $? = 3 ]
+    locket-backup forget
+    size=$(locket-backup repoinfo --json --only-files)
+    jq --null-input --argjson saved "$saved" --argjson size "$size" '{
+      time: (now * 1000 | floor),
+      files: $saved.summary.total_files_processed,
+      bytes: $saved.summary.total_bytes_processed,
+      added: $saved.summary.data_added_packed,
+      size: ([$size.files.repo[].size] | add)
+    }' > ${cache}/last.json.new
+    mv ${cache}/last.json.new ${cache}/last.json
+  '';
+
+  # Deletes what no snapshot has any more, and reads a twelfth of the rest.
+  check = script "locket-backup-check" [ locket-backup ] ''
+    locket-backup prune
+    locket-backup check --read-data --read-data-subset=8%
+  '';
+
+  # Restores the folders of a host that has the file `new`, which it then deletes. It fails where the storage
+  # answers and they cannot be restored: then no service starts that needs one. The storage answers once the
+  # component of the host's system has written its files; one with no repository gets it here, with no snapshot.
+  restore = script "locket-restore-host" [ locket-backup pkgs.jq pkgs.systemd ] ''
+    cd "$RUNTIME_DIRECTORY"
+
+    answered() {
+      local said=
+      until locket-backup snapshots --json > found 2> why; do
+        if [ ! -e ${new} ]; then exit 0; fi
+        if locket-backup init > /dev/null 2>&1; then continue; fi
+        if [ -z "$said" ]; then
+          said=1
+          cat why
+          echo "This host waits for ${storage}, which may have a backup of it. Until that answers, no service"
+          echo "starts that has a state, and nobody but root logs in. To start without the backup: rm ${new}"
+        fi
+        sleep 10
+      done
+    }
+
+    restored() {
+      echo "restoring $1"
+      for _ in 1 2 3; do
+        if locket-backup restore "''${@:2}" "latest:$1" "$1" < /dev/null; then return; fi
+        answered
+      done
+      echo "The backup of $1 cannot be restored. To start without the rest: rm ${new}, and restart the host"
+      exit 1
+    }
+
+    answered
+    if [ "$(jq length found)" != 0 ]; then
+      locket-backup ls latest > tree
+      while read -r folder; do
+        if [ "$folder" != ${lib.escapeShellArg state} ] &&
+          grep --fixed-strings --line-regexp --quiet -- "''${folder#/}" tree; then
+          restored "$folder"
+        fi
+      done < ${folders}
+      # The components of the apps run already, each with an empty folder.
+      systemctl stop locket
+      while read -r folder; do
+        restored "/$folder" --delete
+      done < <(grep --extended-regexp --line-regexp -- '${lib.removePrefix "/" state}/[^/]+' tree)
+      systemctl start --no-block locket
+    fi
+    rm --force ${new}
+  '';
+in
+{
+  inherit
+    cache
+    check
+    folder
+    folders
+    locket-backup
+    locket-restore
+    new
+    profile
+    restore
+    runs
+    save
+    ;
+}

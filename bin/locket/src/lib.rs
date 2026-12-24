@@ -163,12 +163,12 @@ pub enum KeyAction {
         #[command(flatten)]
         of: Of,
     },
-    /// Print the password of a host's backups
+    /// Print the password of a host's backups, which needs no files
     Secret {
+        /// The locket
+        locket: Name,
         /// The host
         host: Name,
-        #[command(flatten)]
-        of: Of,
     },
 }
 
@@ -200,7 +200,7 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             KeyAction::Credential { host, to, of } => {
                 key::credential(machine, within(of.locket), &host, &to).await
             }
-            KeyAction::Secret { host, of } => key::secret(machine, within(of.locket), &host).await,
+            KeyAction::Secret { locket, host } => key::secret(machine, &locket, &host),
         },
         Verb::New { app: None, name } => new::locket(machine, directory, name).await,
         Verb::New {

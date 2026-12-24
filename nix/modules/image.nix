@@ -58,6 +58,10 @@ in
 {
   imports = [ "${modulesPath}/image/repart.nix" ];
 
+  # No host's own system has this parameter, so a host boots into that rather than switches to it: its restore
+  # (backup/nixos.nix) may take longer than a switch.
+  boot.kernelParams = [ "locket.image" ];
+
   # systemd-repart's CopyFiles= follows a source that is a symlink, so a store path that is
   # a symlink would land as a copy of its target and fail its registered NAR hash. Each
   # such path's CopyFiles= becomes a MakeSymlinks= of the same link.
@@ -114,6 +118,8 @@ in
           "/nix/var/nix".source = state;
           # The machine id's file, empty until systemd writes the id on first boot.
           "/etc/machine-id".source = pkgs.emptyFile;
+          # A new disk's host is restored from its backup (backup/nixos.nix).
+          "/var/lib/locket-restore/new".source = pkgs.emptyFile;
         };
         repartConfig = config.systemd.repart.partitions."20-persist" // {
           Minimize = "guess";

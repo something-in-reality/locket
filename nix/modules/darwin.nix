@@ -50,7 +50,10 @@ let
   ];
 in
 {
-  imports = [ (import ./common.nix { inherit self; }) ];
+  imports = [
+    (import ./common.nix { inherit self; })
+    (import ./backup/darwin.nix { inherit self; })
+  ];
 
   config = lib.mkMerge [
     # Where a Mac keeps the kernel's state, and its credential.

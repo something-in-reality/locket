@@ -105,6 +105,7 @@ in
   imports = [
     (import ./common.nix { inherit self; })
     (import ./relay.nix { inherit self; })
+    ./backup/nixos.nix
   ];
 
   config = lib.mkMerge [

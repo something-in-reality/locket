@@ -182,6 +182,12 @@ let
               inherit (locket) name;
               inherit (host) users;
               relay = locket.relay or null;
+              # A folder is the database's host's alone.
+              storage =
+                if lib.hasPrefix "file://" (locket.storage or "") && name != locket.database then
+                  null
+                else
+                  locket.storage or null;
             };
             users.users = lib.genAttrs host.users (
               user:

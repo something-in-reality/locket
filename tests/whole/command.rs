@@ -143,7 +143,8 @@ impl Command {
 
     /// Prints the password of the backups of `host`.
     pub(crate) async fn password(&self, host: &str) -> Ran {
-        self.run(USER, LAPTOP, &["key", "secret", host], "").await
+        self.run(USER, LAPTOP, &["key", "secret", NAME, host], "")
+            .await
     }
 
     /// Writes what `host` needs to start with nobody to ask to `directory`, at the laptop.

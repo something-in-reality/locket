@@ -51,7 +51,7 @@ in
       );
       default = null;
       example = "file:///srv/locket";
-      description = "The URL of what keeps the locket's events and its hosts' backups: a bucket, such as `gs://<bucket>`, which the one account that says where makes, or a folder of the database's host, `file:///<folder>`.";
+      description = "The URL of what keeps the locket's events and its hosts' backups: a bucket, such as `gs://<bucket>`, which the one account that says where makes, or a folder of the database's host, `file:///<folder>`, whose folder is an absolute path. With a bucket, what is deleted or overwritten by mistake can be had back for 30 days. With a folder, the events, their files and the backups are on one disk, and are lost with it, and no other host has a backup.";
     };
 
     relay = mkOption {

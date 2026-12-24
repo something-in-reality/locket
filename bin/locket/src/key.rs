@@ -120,11 +120,8 @@ async fn running(machine: &Machine) -> Option<Declaration> {
     declared.last()?.read().ok()
 }
 
-pub(crate) async fn secret(machine: &Machine, within: Within<'_>, host: &Name) -> Result<Exit> {
-    let directory = within.find(machine)?;
-    let locket = machine.nix().locket(&directory).await;
-    let locket = read(machine)?.child(&locket.map_err(Refusal::Nix)?.name);
-    let secret = locket.child(host).password(BACKUP);
+pub(crate) fn secret(machine: &Machine, locket: &Name, host: &Name) -> Result<Exit> {
+    let secret = read(machine)?.child(locket).child(host).password(BACKUP);
     let mut out = machine.terminal.out();
     writeln!(out, "{}", *secret)?;
     out.flush()?;

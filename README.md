@@ -60,3 +60,43 @@ $ nix run github:something-in-reality/locket -- new home
 This writes a flake, `locket.nix` and a first module, and creates the key. Keep a copy of the key somewhere else:
 nothing can replace it. `locket.nix` shows how to add a host. A whole locket, with every word you can write, is
 `nix/checks/chain/chain/home.nix`, and `nix build github:something-in-reality/locket#options` is the reference.
+
+## Backups, and beginning again
+
+Each host saves the folders that your modules name in `locket.state`, and those of its services, to the locket's
+`storage` each hour. They are encrypted with a password made from the locket's key. It keeps 48 hourly backups, 14
+daily, 4 weekly and 6 monthly.
+
+- `sudo locket-restore <folder>` puts back a folder as the newest backup has it, and a second word names an older one.
+- `sudo locket-backup snapshots` lists them. `locket-backup` is [rustic](https://rustic.cli.rs) for this host's
+  backups, and takes all that rustic takes.
+- A NixOS host that is new, or lost its disk, restores itself before its services start. If you install the machine
+  yourself, create the empty file `/persist/var/lib/locket-restore/new` before it first starts. On a Mac, restore each
+  folder.
+- If you give `storage` another address, the log and its files move there. Each host begins its backups anew, and the
+  older ones stay where they are.
+
+**If every machine is gone,** you need the 24 words, the names of the locket and of a host, the address of its `storage`,
+and a login at the vendor that has the bucket: the words open what is in it, and not the account. On any computer with
+`nix`, type the words, and have the host's password printed:
+
+```console
+$ nix run github:something-in-reality/locket -- key import
+$ nix run github:something-in-reality/locket -- key secret home laptop > password
+```
+
+Log in, and rustic lists and restores without a locket. The restored files are the ones that a deploy begins from:
+
+```console
+$ nix run nixpkgs#google-cloud-sdk -- auth application-default login
+$ cat > backup.toml
+[repository]
+repository = "opendal:gcs"
+password-file = "password"
+options = { bucket = "home-example", root = "/backup/laptop/" }
+$ nix run nixpkgs#rustic -- -P ./backup snapshots
+$ nix run nixpkgs#rustic -- -P ./backup restore latest:/home/user/code ./code
+```
+
+For a `storage` that is a folder, `repository = "<folder>/backup/<host>"` stands in place of the bucket's `options`.
+Delete `password` afterwards.

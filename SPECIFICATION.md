@@ -85,7 +85,11 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 - A folder outlives a restart if a module names it in `locket.state`, or if it is a service's `StateDirectory`.
 - What a module leaves out of the backup is in none, and a folder that is both for it and left out of it is refused.
-- The folder of the locket's key is in no backup, also where a folder above it is kept.
+- The folder of the locket's key, the host's credential and an opened sealed file are in no backup, also where a folder
+  above one is kept.
+- A NixOS host with a new disk has what the last backup of its name has before a service that keeps a state starts. If the
+  backup is there and cannot be restored, none of them starts.
+- On a disk that is not new, nothing is restored but by a person's command.
 
 ## Keys (`core/identity`)
 
