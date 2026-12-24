@@ -212,17 +212,24 @@ with subtest("a host that was there before its storage keeps what it has, and wa
         machine.succeed("systemctl is-active diary.service")
         machine.succeed("test ! -e /run/nologin")
 
-    switch = "timeout 120 %s/bin/switch-to-configuration test"
+    def switches(system: str) -> None:
+        machine.succeed(f"timeout 120 {system}/bin/switch-to-configuration test")
+        t.assertEqual(machine.execute("systemctl is-active locket.service")[1].strip(), "inactive")
+
     # The kernel's component would switch the host back to the declared system, and write the password by which
-    # the storage answers.
-    machine.succeed("systemctl mask --runtime --now locket.service && rm -rf /run/secrets/storage")
-    machine.succeed(switch % BEFORE)
+    # the storage answers. The kernel starts again with the next boot, which empties /run.
+    machine.succeed(r"""
+        mkdir -p /run/systemd/system/locket.service.d
+        printf '[Unit]\nConditionPathExists=/none\n' > /run/systemd/system/locket.service.d/off.conf
+        systemctl daemon-reload && systemctl stop locket.service && rm -rf /run/secrets/storage
+    """)
+    switches(BEFORE)
     machine.fail("systemctl cat locket-restore.service")
     machine.succeed("rm -rf /var/lib/locket-restore")
     as_user("cd notes && chmod 0600 one && echo newer > one && echo newer > since && rm empty")
     machine.succeed("echo second > /var/lib/diary/second")
     newer = {folder: holds(folder) for folder in kept}
-    machine.succeed(switch % THIS)
+    switches(THIS)
     machine.succeed("systemctl cat locket-restore.service")
     keeps(newer)
     machine.shutdown()
