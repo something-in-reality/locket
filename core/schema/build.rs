@@ -7,6 +7,7 @@
 
 #![expect(clippy::panic, reason = "a build script fails the build by panicking")]
 
+use std::env;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -70,9 +71,10 @@ const TYPES: requests::Types<'static> = requests::Types {
 };
 
 fn main() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folder = |name| PathBuf::from(env::var_os(name).expect("cargo sets it"));
+    let manifest = folder("CARGO_MANIFEST_DIR");
     let root = manifest.join("../locket/wit");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets `OUT_DIR`"));
+    let out = folder("OUT_DIR");
     println!("cargo::rerun-if-changed={}", root.display());
     let mut resolve = Resolve::default();
     resolve

@@ -2,13 +2,14 @@
 //! the providers and the tests' guests.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::PathBuf;
 use std::{env, fs, io};
 
 fn main() -> io::Result<()> {
+    let folder = |name| PathBuf::from(env::var_os(name).expect("cargo sets it"));
     let mut folders = Vec::new();
     for root in ["../../infrastructure", "../guests"] {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root);
+        let root = folder("CARGO_MANIFEST_DIR").join(root);
         println!("cargo::rerun-if-changed={}", root.display());
         for folder in fs::read_dir(root)? {
             folders.push(folder?.path());
@@ -26,6 +27,6 @@ fn main() -> io::Result<()> {
             writeln!(vendors, "    {name} = {provider:?},").expect("written");
         }
     }
-    let to = Path::new(&env::var("OUT_DIR").expect("cargo sets it")).join("vendors.rs");
+    let to = folder("OUT_DIR").join("vendors.rs");
     fs::write(to, format!("{modules}\nvendors! {{\n{vendors}}}\n"))
 }

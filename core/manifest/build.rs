@@ -4,17 +4,19 @@
 
 #![expect(clippy::panic, reason = "a build script fails the build by panicking")]
 
+use std::env;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use wit_parser::Resolve;
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../locket/wit");
+    let folder = |name| PathBuf::from(env::var_os(name).expect("cargo sets it"));
+    let root = folder("CARGO_MANIFEST_DIR").join("../locket/wit");
     let root = root
         .canonicalize()
         .unwrap_or_else(|error| panic!("`{}` is not found: {error}", root.display()));
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets `OUT_DIR`"));
+    let out = folder("OUT_DIR");
     println!("cargo::rerun-if-changed={}", root.display());
     let mut resolve = Resolve::default();
     let (_, sources) = resolve
