@@ -37,7 +37,7 @@ use kernel::{Handle, Message, blocking};
 use parking_lot::Mutex;
 use schema::database::{Append, Hash, Next, Page, Position, Put, ReadFile, Start};
 use schema::declaration::Declaration;
-use schema::kernel::{Ended, State};
+use schema::kernel::State;
 use schema::outage::Outage;
 use schema::{Caller, Event as _, Interface, Placement, Report, Request, TopicName, native};
 use slatedb::CloseReason;
@@ -384,7 +384,7 @@ impl Shared {
     /// [`Error::Closed`] otherwise.
     fn closed(&self) -> Error {
         match &*self.state.borrow() {
-            State::Restarting(Ended::State(report)) => Error::Stopped(report.clone()),
+            State::Restarting(report) => Error::Stopped(report.clone()),
             _ => Error::Closed,
         }
     }
@@ -400,7 +400,7 @@ impl Shared {
             });
             first
         });
-        let state = State::Restarting(Ended::State(why.clone()));
+        let state = State::Restarting(why.clone());
         let told = |before: &mut State| std::mem::replace(before, state.clone()) != state;
         if self.state.send_if_modified(told) {
             tracing::warn!("no event is taken until this is over: {why}");

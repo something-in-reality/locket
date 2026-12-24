@@ -15,7 +15,7 @@ use identity::{Credential, EndpointId, FilesKey, Format as _, Host, Id, Locket, 
 use parking_lot::Mutex;
 use schema::declaration::{self, Component, Declaration, Signed, Signer, Source, format};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
-use schema::kernel::{Declared, Ended, State, Status};
+use schema::kernel::{Declared, State, Status};
 use schema::native;
 use schema::{Caller, Interface, Name, Placement, Request as _, Result, UserName};
 use tokio::sync::{Notify, watch};
@@ -324,7 +324,7 @@ impl Inner {
             (Some(placed), ..) => placed.state(),
             (None, Some(native), _) => native.state().borrow().clone(),
             (None, None, _) if *name == native::KERNEL => State::Running,
-            (None, None, Source::Native) => State::Restarting(Ended::Native),
+            (None, None, Source::Native) => State::Restarting(instance::NATIVE.to_owned()),
             (None, None, Source::Release | Source::Store(_)) => State::Loading,
         }
     }

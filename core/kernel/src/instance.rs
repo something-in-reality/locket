@@ -27,7 +27,7 @@ use schema::database::Hash;
 use schema::declaration::{self, Source, WASM};
 use schema::interface::cli::RUN;
 use schema::interface::http::{CLIENT, HANDLER};
-use schema::kernel::{self, Ended};
+use schema::kernel;
 use schema::{Error, Interface, Name, Result};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
@@ -54,6 +54,10 @@ pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(LONGEST)
     .without_max_times();
+
+const STOPPED: &str = "kernel stopped";
+
+pub(crate) const NATIVE: &str = "native component not loaded";
 
 /// The time between two looks for a component's file while it is on its way to the host.
 const LOOKS: Duration = Duration::from_secs(1);
@@ -235,7 +239,7 @@ impl Slot {
         self.shown.state.lock().clone()
     }
 
-    fn ended(&self) -> Option<Ended> {
+    fn ended(&self) -> Option<String> {
         match self.state() {
             kernel::State::Restarting(ended) => Some(ended),
             _ => None,
@@ -362,7 +366,7 @@ impl Task {
                 let ended = match ran {
                     Ok(Ok(())) => return,
                     Ok(Err(ended)) => ended,
-                    Err(panic) => Ended::Trap(panicked(&*panic)),
+                    Err(panic) => format!("trapped: {}", panicked(&*panic)),
                 };
                 self.ended("instance ended", kernel::State::Restarting(ended));
                 if started.elapsed() > LONGEST {
@@ -402,7 +406,7 @@ impl Task {
         let (name, instance) = (self.name.clone(), self.instance.clone());
         let file = match inner.upgrade() {
             Some(inner) => file(&inner, &name, &instance.source),
-            None => Err(Ended::Stopped),
+            None => Err(STOPPED.to_owned()),
         };
         let failed = kernel::State::Restarting;
         async move {
@@ -413,30 +417,27 @@ impl Task {
                     let file = file.display().to_string();
                     return Err(match error.kind() {
                         io::ErrorKind::NotFound => kernel::State::Missing { file },
-                        _ => failed(Ended::Read {
-                            file,
-                            report: report(error),
-                        }),
+                        _ => failed(format!("failed to read `{file}`: {}", report(error))),
                     });
                 }
             };
             let component = engine::compile(Hash::of(&wasm), wasm)
                 .await
-                .map_err(|error| failed(Ended::Compile(report(error))))?;
-            let inner = inner.upgrade().ok_or_else(|| failed(Ended::Stopped))?;
+                .map_err(|error| failed(because("compile", error)))?;
+            let inner = inner.upgrade().ok_or_else(|| failed(STOPPED.to_owned()))?;
             let linker = state::linker(&inner, &name, &instance, &component)
-                .map_err(|error| failed(Ended::Link(report(error))))?;
+                .map_err(|error| failed(because("link", error)))?;
             let pre = linker
                 .instantiate_pre(&component)
-                .map_err(|error| failed(Ended::Link(report(error))))?;
+                .map_err(|error| failed(because("link", error)))?;
             Ok(Loaded { pre, component })
         }
     }
 
-    async fn run(&mut self, loaded: &Loaded) -> std::result::Result<(), Ended> {
-        let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
+    async fn run(&mut self, loaded: &Loaded) -> std::result::Result<(), String> {
+        let inner = self.inner.upgrade().ok_or(STOPPED)?;
         let state = State::new(&inner, &self.name, &self.instance)
-            .map_err(|error| Ended::State(report(error)))?;
+            .map_err(|error| because("create state", error))?;
         let mut store = engine::store(state, inner.ordered);
         drop(inner);
         store.limiter(|state| &mut state.memory);
@@ -444,10 +445,10 @@ impl Task {
             .pre
             .instantiate_async(&mut store)
             .await
-            .map_err(|error| Ended::Instantiate(report(error)))?;
+            .map_err(|error| because("instantiate", error))?;
         let exports = exports(&loaded.component, instance, &mut store)
-            .map_err(|error| Ended::Exports(report(error)))?;
-        let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
+            .map_err(|error| because("resolve exports", error))?;
+        let inner = self.inner.upgrade().ok_or(STOPPED)?;
         inner.loaded(&self.name, &self.shown);
         drop(inner);
         let jobs = &mut self.jobs;
@@ -456,8 +457,13 @@ impl Task {
             .await;
         served
             .and_then(|served| served)
-            .map_err(|error| Ended::Trap(report(error)))
+            .map_err(|error| format!("trapped: {}", report(error)))
     }
+}
+
+/// Returns why an instance ended or did not load: `what` failed with `error`.
+fn because(what: &str, error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> String {
+    format!("failed to {what}: {}", report(error))
 }
 
 fn panicked(panic: &(dyn Any + Send)) -> String {
@@ -471,11 +477,11 @@ fn panicked(panic: &(dyn Any + Send)) -> String {
 
 /// Returns `<release>/<name>/component.wasm`, or `component.wasm` in a store path under the
 /// kernel's root.
-fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<PathBuf, Ended> {
+fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<PathBuf, String> {
     match source {
-        Source::Native => Err(Ended::Native),
+        Source::Native => Err(NATIVE.to_owned()),
         Source::Release => {
-            let release = inner.release.as_ref().ok_or(Ended::Unreleased)?;
+            let release = inner.release.as_ref().ok_or("kernel has no release")?;
             Ok(release.join(name.as_str()).join(WASM))
         }
         Source::Store(built) => {

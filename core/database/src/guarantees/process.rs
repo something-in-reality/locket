@@ -10,7 +10,7 @@ use std::time::Duration;
 use identity::{Credential, EndpointId, Names};
 use kernel::{Directories, Kernel, Native as _};
 use schema::declaration::{Declaration, Envelope, Storage};
-use schema::kernel::{Ended, State};
+use schema::kernel::State;
 use schema::outage::Outage;
 use schema::test::{LOCKET, VM, root};
 use schema::{Event as _, Name, Retention, native};
@@ -113,7 +113,8 @@ impl Process {
 
     /// Waits until the database says that another has the log, by what `whose` says.
     async fn gives_way(&self, whose: &str) {
-        let gives_way = |state: &State| matches!(state, State::Restarting(Ended::State(why)) if why.contains(whose));
+        let gives_way =
+            |state: &State| matches!(state, State::Restarting(why) if why.contains(whose));
         self.reaches(gives_way).await;
     }
 
@@ -216,7 +217,7 @@ async fn an_append_waits_for_a_storage_that_is_away_and_a_log_opens_once_it_is_b
     place.faults.down.store(true, SeqCst);
     let process = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
     let state = process.reaches(|state| *state != State::Loading).await;
-    let State::Restarting(Ended::State(report)) = &state else {
+    let State::Restarting(report) = &state else {
         panic!("{state:?}");
     };
     assert_eq!(report, AWAY);

@@ -104,7 +104,7 @@ fn why(state: &State) -> String {
         State::Running => String::from("its instance ended"),
         State::Loading => String::from("loading"),
         State::Missing { file } => format!("`{file}` is not on the host"),
-        State::Restarting(ended) | State::Replacing(Some(ended)) => ended.to_string(),
+        State::Restarting(ended) | State::Replacing(Some(ended)) => ended.clone(),
         State::Replacing(None) => String::from("replacing"),
     }
 }

@@ -80,37 +80,11 @@ pub enum State {
     Missing {
         file: String,
     },
-    /// It trapped or did not load, and is tried again after a wait.
-    Restarting(Ended),
+    /// It trapped or did not load, for this reason, and is tried again after a wait.
+    Restarting(String),
     /// The instance of an earlier declaration serves requests while the current one loads, or is
-    /// tried again.
-    Replacing(Option<Ended>),
-}
-
-/// Why an instance of a component ended or did not load.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub enum Ended {
-    #[error("kernel stopped")]
-    Stopped,
-    #[error("native component not loaded")]
-    Native,
-    #[error("kernel has no release")]
-    Unreleased,
-    #[error("failed to read `{file}`: {report}")]
-    Read { file: String, report: String },
-    #[error("failed to compile: {0}")]
-    Compile(String),
-    #[error("failed to link: {0}")]
-    Link(String),
-    #[error("failed to create state: {0}")]
-    State(String),
-    #[error("failed to instantiate: {0}")]
-    Instantiate(String),
-    #[error("failed to resolve exports: {0}")]
-    Exports(String),
-    #[error("trapped: {0}")]
-    Trap(String),
+    /// tried again for this reason.
+    Replacing(Option<String>),
 }
 
 #[cfg(test)]
@@ -125,8 +99,8 @@ mod tests {
             Declare e5e0f45b0bfd7785
             Declared 5fccca861d485b3c
             Deploy 88f04ad78890e1d4
-            Status b4b4d57085e416e6
-            State 56b8b13f1cf2003e
+            Status 64b5015e57fac56c
+            State 76d0410c255febbc
         "#]]
         .assert_eq(&schemas!(Declare, Declared, Deploy, Status, State));
     }
