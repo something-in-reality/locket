@@ -25,6 +25,7 @@ mod engine;
 mod fixture;
 mod inner;
 mod instance;
+mod kept;
 mod link;
 mod names;
 mod native;

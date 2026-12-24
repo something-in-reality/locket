@@ -15,15 +15,17 @@ use futures::{Stream, StreamExt as _};
 use identity::{Credential, EndpointId, FilesKey, Format as _, Host, Id, Locket, Sealed, Seed};
 use net::Body;
 use parking_lot::Mutex;
+use schema::database::Next;
 use schema::declaration::{self, Component, Declaration, Signed, Signer, Source, format};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{Ping, State, Status};
 use schema::native;
-use schema::{Caller, Error, Interface, Name, Placement, Request as _, Result};
+use schema::{Caller, Error, Interface, Name, Placement, Request as _, Result, TopicName};
 use tokio::sync::{Notify, watch};
 
 use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
+use crate::kept::Kept;
 use crate::native::{Handle, Native, Natives};
 use crate::refused::{self, Refused};
 use crate::state::Network;
@@ -84,6 +86,8 @@ pub(crate) struct Inner {
     /// The number of instances the kernel has created, which sets each one's randomness apart.
     pub(crate) instances: AtomicU64,
     pub(crate) directories: Directories,
+    /// What the host's components read of the database.
+    kept: Kept,
     pub(crate) natives: Natives,
     /// The declaration that the kernel runs and admits requests by.
     applied: watch::Sender<Option<Arc<Declaration>>>,
@@ -123,9 +127,9 @@ impl Inner {
             ordered,
             natives,
         } = builder;
-        let state = &directories.state;
-        std::fs::create_dir_all(state.join(native::KERNEL.as_str()))
-            .map_err(crate::Error::State)?;
+        let own = directories.state.join(native::KERNEL.as_str());
+        std::fs::create_dir_all(&own).map_err(crate::Error::State)?;
+        let kept = Kept::new(own.join("read"));
         let applied = watch::Sender::new(None);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let natives = natives.into_iter().map(|(name, new)| {
@@ -143,6 +147,7 @@ impl Inner {
                 clock,
                 seed,
                 instances: AtomicU64::new(0),
+                kept,
                 directories,
                 applied,
                 stored: watch::Sender::new(Stored::default()),
@@ -679,8 +684,24 @@ impl Imported {
             inner.placed(&declaration, target)?
         };
         let sender = Sender::Component(self.sender.clone());
-        let head = inner.head(sender, target.clone(), self.interface.clone(), function);
-        inner.send(head, &host, message).await
+        let head = || {
+            inner.head(
+                sender.clone(),
+                target.clone(),
+                self.interface.clone(),
+                function,
+            )
+        };
+        if !Next::INTERFACE.serves(&self.interface) || function != Next::FUNCTION {
+            return inner.send(head(), &host, message).await;
+        }
+        let next: Next = schema::decode(&message.value)?;
+        let topic: TopicName = next.topic.parse()?;
+        if !declaration.owns(&caller, &topic) {
+            return inner.send(head(), &host, message).await;
+        }
+        let ask = || inner.send(head(), &host, Raw::from(message.value.clone()));
+        inner.kept.next(next, ask).await
     }
 }
 
@@ -698,7 +719,7 @@ fn named(declaration: &Declaration, component: &Name, message: &Raw) -> Result<N
 }
 
 /// Writes `bytes` to `path` whole or not at all, readable only by its owner.
-fn save(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn save(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
 

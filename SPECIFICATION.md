@@ -100,6 +100,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - An event names a file only if that is stored. A file that no event names is deleted a week after it was stored.
 - A host's own events are in its memory until they are stored. What is still true is told again after a restart. The history of
   an outage is lost with it.
+- Each host keeps the newest events that its components read. Where the database does not answer, a component gets those,
+  also after a restart, and each component only what is its own to read. `locket log` reads the database alone.
+- The proxy orders a certificate only once the database itself has answered that it has none which lasts.
 - A host that restarts for its new system while the database does not answer tells only the end of that switch.
 - A command that reads the log reads it from the beginning where another log takes its place.
 - Each locket of a storage has a log and files of its own there.

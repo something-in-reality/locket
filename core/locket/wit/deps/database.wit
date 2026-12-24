@@ -98,7 +98,11 @@ interface read {
     /// reader that reads each page from the `next` of the one before misses no event and sees none
     /// twice.
     ///
-    /// `retry` where the database does not answer. `reject` where `after` is a position that the
+    /// Where the database does not answer, `newest` returns the newest events that this host has read,
+    /// which may be old. The pages after that one bring what is new, once the database answers. Pages
+    /// from `all` are always the database's own.
+    ///
+    /// `retry` where the database does not answer, and this host has read nothing. `reject` where `after` is a position that the
     /// database never gave, as after it is restored from an older copy: the reader starts again.
     next: async func(topic: string, key: option<string>, start: start) -> result<page, error>;
 

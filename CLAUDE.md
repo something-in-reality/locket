@@ -163,6 +163,8 @@ opened it last has it. If anything fails, it closes the log, waits, and opens it
   start, from each key's newest, or after a position, where it waits up to a minute. `file` streams a file, checked
   against its hash, from any byte on, so a transfer that breaks goes on where it stopped. A table is a fold over pages,
   by one type everywhere.
+- A kernel keeps the newest events that its host's components read, on its disk, and answers `newest` with them where the
+  database does not answer. So no component keeps a copy, and none waits for the database to act on what it knew.
 - Positions are 1, 2, 3 and so on. A reader after a position that the log has not reached is refused, and starts anew.
 - A host's clock is right, as NTP keeps it. Nothing here corrects one.
 - A host writes only its own keys of `locket.*`. The newest event of a key stays, and a topic says how long

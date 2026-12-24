@@ -10,10 +10,10 @@ use std::time::{Duration, SystemTime};
 
 use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
 use instant_acme::Account;
-use locket::Topic;
 use locket::schema::certificate::Certificate;
-use locket::schema::database::Position;
-use locket::schema::{Error, Hostname, Report, proxy};
+use locket::schema::database::{Pages, Position, Start};
+use locket::schema::{self, Error, Event as _, Hostname, Report, proxy};
+use locket::{Database, Topic};
 use tokio::sync::{OnceCell, watch};
 use wasip3::sockets::ip_name_lookup::resolve_addresses;
 
@@ -78,7 +78,7 @@ impl Orders {
     }
 }
 
-/// Keeps the certificate of `name`: orders it once it is due, and shares it through `issued` until the
+/// Keeps the certificate of `name`: orders it once it is due and the database has no newer one, and shares it through `issued` until the
 /// topic has it. A chain that is due as it is issued counts as a failure, so that the name is not ordered
 /// again at once.
 async fn keep(
@@ -96,14 +96,23 @@ async fn keep(
             continue;
         }
         let ordered = async {
-            let chain = order(&name, &key).await?;
+            let held = held(&name)
+                .await
+                .filter(|(chain, _)| certificates::renewal(Some(chain), &key) > SystemTime::now());
+            let (chain, held) = match held {
+                Some((chain, position)) => (chain, Some(position)),
+                None => (order(&name, &key).await?, None),
+            };
             let renewal = chain.renewal();
             let certificate = Certificate {
                 name: name.clone(),
                 chain: chain.pem.clone(),
             };
             issued.send_modify(|issued| drop(issued.insert(name.clone(), chain)));
-            let stored = store(&certificate).await;
+            let stored = match held {
+                Some(position) => position,
+                None => store(&certificate).await,
+            };
             drop(known.wait_for(|known| known.position >= stored).await);
             issued.send_modify(|issued| drop(issued.remove(&name)));
             if renewal > SystemTime::now() {
@@ -159,6 +168,24 @@ async fn order(name: &Hostname, key: &Key) -> Result<Chain, Unordered> {
     let account = ACCOUNT.get_or_try_init(account).await?;
     let pem = acme::order(account, name, key).await?;
     Chain::parse(&pem).ok_or(Unordered::Unparsed)
+}
+
+/// Returns the newest chain of `name` that the database itself has, and its position, once it answers.
+async fn held(name: &Hostname) -> Option<(Chain, Position)> {
+    let read = async || {
+        let key = Some(name.to_string());
+        let mut pages = Pages::new(Database, Certificate::TOPIC, key, Start::All);
+        pages.held().await
+    };
+    let read = read.retry(STORES).sleep(locket::sleep);
+    let read = read.notify(|error, wait| {
+        let error = Report::new(error);
+        eprintln!("failed to read the certificate of `{name}`: {error}; again in {wait:?}");
+    });
+    let events = read.await.expect("the waits between attempts never end");
+    let newest = events.into_iter().next_back()?;
+    let certificate: Certificate = schema::decode(&newest.value?).ok()?;
+    Some((Chain::parse(&certificate.chain)?, newest.position))
 }
 
 /// Stores `certificate` on its topic, again until the database has it, and returns its position.
