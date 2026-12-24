@@ -4,14 +4,17 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::days::live;
-use crate::files::{App, Files, INTRUDER, LAPTOP, SMUGGLER, UNSAID, VM};
+use crate::files::{App, CLOUD, Files, INTRUDER, LAPTOP, SMUGGLER, UNSAID, VM};
 use crate::guarantees::Broken;
 use crate::life::{LONG, Life};
-use crate::stories::deploys;
+use crate::stories::{deploys, must};
 use crate::world::Answer;
 
 /// A site on the internet, which answers.
 const SITE: &str = "api.github.com";
+
+/// The app that keeps notes, each with a file.
+const NOTES: &str = "notes";
 
 /// A name on the internet that resolves to addresses inside.
 const INSIDE: &str = "inside.example.net";
@@ -83,6 +86,36 @@ async fn answers(life: &Life, app: &str, limit: Duration) -> Result<(), Broken> 
         guarantee: "each_app_answers_at_its_name",
         why: format!("`{app}` does not in {limit:?}: {last:?}"),
     })
+}
+
+#[test]
+fn a_file_whose_transfer_is_cut_off_comes_whole() {
+    live(with(NOTES), async |life| {
+        let guarantee = "a_file_whose_transfer_is_cut_off_comes_whole";
+        deploys(life, 0).await?;
+        answers(life, NOTES, LONG).await?;
+        // Its file has 1.6 MB, and takes four seconds.
+        let kept = life.write(NOTES, "long".repeat(1000)).await;
+        must(kept, guarantee, "the note is not kept")?;
+        life.world.rate(Some(400_000));
+        let cut = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            life.world.split(VM, CLOUD);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            life.world.heal(VM, CLOUD);
+        };
+        // The request that has the app read the file crosses the same line, so it ends here.
+        let (answer, ()) = futures::join!(life.world.get(NOTES, "/files"), cut);
+        must(!matches!(answer, Answer::Ok(_)), guarantee, answer)?;
+        life.world.rate(None);
+        let read = || {
+            life.world
+                .log()
+                .contains(&format!("{NOTES}@{VM}: read each file"))
+        };
+        let read = life.until(LONG, async || read().then_some(())).await;
+        must(read.is_some(), guarantee, life.world.log())
+    });
 }
 
 #[test]

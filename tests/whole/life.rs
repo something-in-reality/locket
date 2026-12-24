@@ -338,7 +338,11 @@ impl Life {
     /// Writes a note to `app`. Returns whether the app acknowledged it.
     pub(crate) async fn note(&self, app: &str) -> bool {
         let number = self.notes.replace(self.notes.get() + 1);
-        let note = format!("note-{number}");
+        self.write(app, format!("note-{number}")).await
+    }
+
+    /// Writes `note` to `app`. Returns whether the app acknowledged it.
+    pub(crate) async fn write(&self, app: &str, note: String) -> bool {
         self.book(app, |book| book.tried.insert(note.clone()));
         let position = self.world.note(app, &note).await;
         if let Some(position) = position {

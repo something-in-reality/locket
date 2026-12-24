@@ -924,6 +924,11 @@ impl World {
             .delay(Duration::ZERO..delay.max(Duration::from_millis(1)));
     }
 
+    /// Lets `rate` bytes of each stream between hosts arrive in a second, or all at once.
+    pub(crate) fn rate(&self, rate: Option<u32>) {
+        self.network.rate(rate);
+    }
+
     /// Makes the vendors refuse some requests, lose some answers and take their time, or, if not
     /// `failing`, work.
     pub(crate) fn vendors(&self, failing: bool) {

@@ -10,7 +10,8 @@
 //! | `GET /grown` | Whether it gets as much memory again as an app has |
 //!
 //! A request that the database does not answer, or refuses, is answered with
-//! `503 Service Unavailable` and why. The app writes a line for each note that it keeps.
+//! `503 Service Unavailable` and why. The app writes a line for each note that it keeps, and once
+//! it has read each file.
 
 use bytes::Bytes;
 use http::{Method, StatusCode};
@@ -109,6 +110,9 @@ async fn show(whole: bool) -> locket::Result<String> {
             }
         }
         shown.push_str(&format!("{} {note}\n", u64::from(position)));
+    }
+    if whole {
+        eprintln!("read each file");
     }
     Ok(shown)
 }

@@ -24,7 +24,7 @@ use crate::{Endpoint, Error, Message, Pipe, Result};
 /// Endpoints connected in memory, within one process. Clones refer to the same network.
 ///
 /// A message arrives after a delay, unless it is dropped. What an endpoint refuses, cuts and limits
-/// is as on iroh. It does not model bandwidth, reordering within a stream, connections, or their
+/// is as on iroh. It does not model congestion, reordering within a stream, connections, or their
 /// bound per member.
 #[derive(Clone)]
 pub struct Network(Arc<Mutex<Links>>);
@@ -43,6 +43,8 @@ struct Links {
     /// The probability that a message is dropped.
     loss: f64,
     delay: Range<Duration>,
+    /// The bytes of each stream that arrive in a second, or `None` for all at once.
+    rate: Option<u32>,
 }
 
 impl fmt::Debug for Network {
@@ -95,6 +97,7 @@ impl Network {
             cuts: BTreeMap::new(),
             loss: 0.0,
             delay: Duration::ZERO..Duration::ZERO,
+            rate: None,
         };
         Network(Arc::new(Mutex::new(links)))
     }
@@ -149,6 +152,11 @@ impl Network {
     /// Delays each message, but not its streams, by a duration drawn from `delay`.
     pub fn delay(&self, delay: Range<Duration>) {
         self.0.lock().delay = delay;
+    }
+
+    /// Delivers `rate` bytes of each stream in a second from now on, or all at once.
+    pub fn rate(&self, rate: Option<u32>) {
+        self.0.lock().rate = rate;
     }
 
     fn partitioned(&self, a: EndpointId, b: EndpointId) -> bool {
@@ -215,8 +223,8 @@ impl Network {
 }
 
 /// Returns `message` with each of its streams changed to end once `cut` is cancelled, to yield its
-/// chunks as the frames they cross iroh as, and to end at its first error.
-fn carry(message: Message, cut: &CancellationToken) -> Message {
+/// chunks as the frames they cross iroh as, `rate` bytes in a second, and to end at its first error.
+fn carry(message: Message, cut: &CancellationToken, rate: Option<u32>) -> Message {
     let streams = message.streams.into_iter().map(|pipe| {
         let framed = pipe.flat_map(|chunk| match chunk {
             Ok(chunk) => futures::stream::iter(pieces(chunk).map(Ok)).left_stream(),
@@ -224,14 +232,22 @@ fn carry(message: Message, cut: &CancellationToken) -> Message {
         });
         let pipe: Pipe = Box::pin(futures::stream::unfold(
             Some((framed, cut.clone())),
-            |state| async move {
+            move |state| async move {
                 let (mut pipe, cut) = state?;
                 if cut.is_cancelled() {
                     return Some((Err(partitioned()), None));
                 }
+                let next = async {
+                    let chunk = pipe.next().await;
+                    if let (Some(rate), Some(Ok(bytes))) = (rate, &chunk) {
+                        let seconds = bytes.len() as f64 / f64::from(rate);
+                        tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
+                    }
+                    chunk
+                };
                 tokio::select! {
                     biased;
-                    chunk = pipe.next() => chunk.map(|chunk| {
+                    chunk = next => chunk.map(|chunk| {
                         let rest = chunk.is_ok().then_some((pipe, cut));
                         (chunk, rest)
                     }),
@@ -301,7 +317,8 @@ impl Port {
         }
         let (network, from) = (&self.network, self.id);
         let (arrived, cut) = network.reach(from, peer).await?;
-        let message = carry(fits(message)?, &cut);
+        let rate = network.0.lock().rate;
+        let message = carry(fits(message)?, &cut, rate);
         let (answer, answered) = oneshot::channel();
         let incoming = Incoming {
             peer: from,
@@ -313,7 +330,7 @@ impl Port {
         tokio::spawn(async move { drop(arrived.send(incoming).await) });
         let answer = network.answer(from, peer, cut.clone(), answered).await?;
         let answer = fits(answer)?;
-        Ok(carry(answer, &cut))
+        Ok(carry(answer, &cut, rate))
     }
 }
 
