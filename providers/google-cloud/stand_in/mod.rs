@@ -95,8 +95,8 @@ pub struct StandIn {
     pub pools: BTreeMap<String, Value>,
     /// Each provider of a pool, by the pool's id and the provider's id.
     pub providers: BTreeMap<(String, String), Value>,
-    /// The access tokens of the service account.
-    pub(crate) tokens: BTreeSet<String>,
+    /// When each access token of the service account expires, in seconds since the Unix epoch.
+    pub tokens: BTreeMap<String, u64>,
     /// Each Compute Engine operation, by its name: its link, and the polls for which it is still
     /// `RUNNING`.
     pub(crate) operations: BTreeMap<String, (String, u32)>,
@@ -118,7 +118,7 @@ impl Default for StandIn {
             uploads: BTreeMap::new(),
             pools: BTreeMap::new(),
             providers: BTreeMap::new(),
-            tokens: BTreeSet::new(),
+            tokens: BTreeMap::new(),
             operations: BTreeMap::new(),
             failures: Failures::default(),
         }
@@ -187,7 +187,8 @@ impl Provider for StandIn {
                 .uri()
                 .query()
                 .is_some_and(|query| query.contains("upload_id="));
-        let authorized = bearer(request).is_some_and(|token| self.tokens.contains(token));
+        let expires = bearer(request).and_then(|token| self.tokens.get(token));
+        let authorized = expires.is_some_and(|expires| now.as_secs() < *expires);
         if host != "oauth2.googleapis.com" && !session && !authorized {
             return storage::unauthenticated();
         }

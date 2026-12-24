@@ -75,12 +75,24 @@ fn a_locket_keeps_to_the_bucket_that_it_made() {
         let right = made["location"] == "US-CENTRAL1" && made["storageClass"] == "STANDARD";
         must(right, guarantee, &made)?;
 
-        // What somebody sets by hand is set back.
-        google.lock().buckets.get_mut(BUCKET).expect("it is made")["storageClass"] =
-            json!("NEARLINE");
-        life.pass(LOOKS).await;
-        let now = google.lock().buckets[BUCKET].clone();
-        must(now == made, guarantee, &now)?;
+        // What somebody sets by hand is set back: with the access token that there is, or with one more where
+        // Google no longer takes that.
+        for revoked in [false, true] {
+            let tokens = {
+                let mut google = google.lock();
+                let bucket = google.buckets.get_mut(BUCKET).expect("it is made");
+                bucket["storageClass"] = json!("NEARLINE");
+                if revoked {
+                    google.tokens.values_mut().for_each(|expires| *expires = 0);
+                }
+                google.tokens.len()
+            };
+            life.pass(LOOKS).await;
+            let google = google.lock();
+            let fetched = google.tokens.len() - tokens;
+            let set_back = google.buckets[BUCKET] == made && fetched == usize::from(revoked);
+            must(set_back, guarantee, (fetched, &google.buckets))?;
+        }
 
         // A bucket with the name of the new one is another locket's, or another project's.
         let object = ("theirs".to_owned(), "backup/cloud/config".to_owned());

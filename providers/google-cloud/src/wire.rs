@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 
 /// A service account's key, in the JSON that Google writes.
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Key {
     pub(crate) client_email: String,
     pub(crate) private_key: String,

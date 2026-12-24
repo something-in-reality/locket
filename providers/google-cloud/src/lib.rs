@@ -5,7 +5,9 @@
 //! is the locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a
 //! description.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use controller::{Change, Controller, Permit, Resources};
 use locket::schema::declaration::Declaration;
@@ -13,6 +15,7 @@ use locket::schema::{Name, Result};
 use locket::{Declared, setting};
 use serde::Serialize;
 
+use crate::auth::Access;
 use crate::client::Client;
 use crate::machine::{Listed, Locket, Making};
 
@@ -25,9 +28,25 @@ mod settings;
 mod storage;
 mod wire;
 
-controller::export!(GoogleCloud);
+controller::export!(GoogleCloud::default());
 
-struct GoogleCloud;
+#[derive(Default)]
+struct GoogleCloud {
+    /// The access token in use, which every look and every step shares.
+    access: Rc<RefCell<Option<Access>>>,
+}
+
+impl GoogleCloud {
+    /// Returns the client of `project`, with the service account's key as the newest declaration has it.
+    async fn client(&self, project: &str) -> Result<Client> {
+        let key = auth::key(&provider::token().await?)?;
+        Ok(Client::new(
+            project.to_owned(),
+            key,
+            Rc::clone(&self.access),
+        ))
+    }
+}
 
 #[derive(Debug, Default)]
 struct Wanted {
@@ -83,7 +102,7 @@ impl Controller for GoogleCloud {
         wanted: &Wanted,
         _: &BTreeSet<String>,
     ) -> Result<Resources<State>> {
-        let (client, locket) = (client(project).await?, locket()?);
+        let (client, locket) = (self.client(project).await?, locket()?);
         let listed = Listed::read(&client).await?;
         let mut resources = machine::found(&listed, &locket, wanted.machines.keys());
         let storage = wanted.storage.as_ref();
@@ -109,7 +128,7 @@ impl Controller for GoogleCloud {
     }
 
     async fn make(&self, project: &str, step: &Step, permit: &Permit) -> Result<()> {
-        let (client, locket) = (client(project).await?, locket()?);
+        let (client, locket) = (self.client(project).await?, locket()?);
         let making = Making {
             client: &client,
             locket: &locket,
@@ -147,11 +166,6 @@ fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
         }
     }
     Ok(wanted)
-}
-
-async fn client(project: &str) -> Result<Client> {
-    let key = auth::key(&provider::token().await?)?;
-    Ok(Client::new(project.to_owned(), key))
 }
 
 fn locket() -> Result<Locket> {

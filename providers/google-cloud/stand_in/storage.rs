@@ -173,7 +173,7 @@ impl StandIn {
             return ungranted("invalid_grant", description);
         }
         let access = format!("ya29.{}", self.tokens.len());
-        self.tokens.insert(access.clone());
+        self.tokens.insert(access.clone(), now + LIFETIME);
         answer(
             StatusCode::OK,
             &json!({ "access_token": access, "expires_in": LIFETIME, "token_type": "Bearer" }),

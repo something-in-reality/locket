@@ -14,7 +14,7 @@ use locket::schema::Transient as _;
 use provider::http::Answer;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
-use crate::auth;
+use crate::auth::{self, Access};
 use crate::error::{Error, Result};
 use crate::wire::{self, Items, Key, Longrunning, Operation, Page, Token};
 
@@ -107,8 +107,8 @@ impl Running for Longrunning {
 pub(crate) struct Client {
     project: String,
     key: Key,
-    /// The access token while it may be used, with the client that sends it.
-    api: RefCell<Option<(auth::Access, Rc<provider::http::Client>)>>,
+    /// The access token in use, which the clients share.
+    access: Rc<RefCell<Option<Access>>>,
 }
 
 impl fmt::Debug for Client {
@@ -120,11 +120,11 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    pub(crate) fn new(project: String, key: Key) -> Client {
+    pub(crate) fn new(project: String, key: Key, access: Rc<RefCell<Option<Access>>>) -> Client {
         Client {
             project,
             key,
-            api: RefCell::default(),
+            access,
         }
     }
 
@@ -145,12 +145,12 @@ impl Client {
     }
 
     /// Returns the client that sends the access token, which another replaces shortly before it expires.
-    async fn api(&self) -> Result<Rc<provider::http::Client>> {
+    async fn api(&self) -> Result<provider::http::Client> {
         let now = u64::try_from(wasip3::clocks::system_clock::now().seconds).unwrap_or(0);
-        if let Some((access, api)) = self.api.borrow().as_ref()
-            && access.may_be_used(now)
-        {
-            return Ok(Rc::clone(api));
+        let held = |access: &Access| access.api(&self.key, now);
+        let held = self.access.borrow().as_ref().and_then(held);
+        if let Some(api) = held {
+            return Ok(api);
         }
         let assertion = auth::assertion(&self.key, now)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -162,17 +162,33 @@ impl Client {
             .header(header::CONTENT_TYPE, form_type);
         let token: Token =
             (exchange.call(Method::POST, &self.key.token_uri, Bytes::from(form))).await?;
-        let access = auth::Access::new(&token, now);
-        let api = Rc::new(provider::http::Client::new(
-            token.access_token,
-            wire::reason,
-        ));
-        *self.api.borrow_mut() = Some((access, Rc::clone(&api)));
+        let access = Access::new(self.key.clone(), token, now);
+        let api = access.api.clone();
+        *self.access.borrow_mut() = Some(access);
         Ok(api)
     }
 
+    /// Makes `request` with the access token, and once more with a new one where Google refuses that, as
+    /// one that was revoked.
+    async fn ask<T>(
+        &self,
+        request: impl AsyncFn(provider::http::Client) -> Result<T, provider::Error>,
+    ) -> Result<T> {
+        match request(self.api().await?).await {
+            Err(provider::Error::Status {
+                status: StatusCode::UNAUTHORIZED,
+                ..
+            }) => {
+                self.access.take();
+                Ok(request(self.api().await?).await?)
+            }
+            answer => Ok(answer?),
+        }
+    }
+
     async fn call<T: DeserializeOwned>(&self, method: Method, url: &str, body: Bytes) -> Result<T> {
-        Ok(self.api().await?.call(method, url, body).await?)
+        self.ask(async |api| api.call(method.clone(), url, body.clone()).await)
+            .await
     }
 
     pub(crate) async fn write(
@@ -187,11 +203,11 @@ impl Client {
     }
 
     pub(crate) async fn find<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>> {
-        Ok(self.api().await?.find(url).await?)
+        self.ask(async |api| api.find(url).await).await
     }
 
     pub(crate) async fn remove(&self, _: &Permit, url: &str) -> Result<()> {
-        Ok(self.api().await?.remove(url).await?)
+        self.ask(async |api| api.remove(url).await).await
     }
 
     pub(crate) async fn operate<O: Running>(
@@ -206,14 +222,17 @@ impl Client {
 
     /// Deletes the Compute Engine object at `url`, if it exists, and waits for the operation.
     pub(crate) async fn delete(&self, _: &Permit, url: &str) -> Result<()> {
-        let answer = (self.api().await?)
-            .send(Method::DELETE, url, Bytes::new())
-            .await?;
-        if answer.status == StatusCode::NOT_FOUND {
-            return Ok(());
+        let delete = async |api: provider::http::Client| {
+            let answer = api.send(Method::DELETE, url, Bytes::new()).await?;
+            match answer.status {
+                StatusCode::NOT_FOUND => Ok(None),
+                _ => Ok(Some(answer.success(wire::reason)?.json()?)),
+            }
+        };
+        match self.ask(delete).await? {
+            Some(operation) => self.finish::<Operation>(operation).await,
+            None => Ok(()),
         }
-        self.finish::<Operation>(answer.success(wire::reason)?.json()?)
-            .await
     }
 
     /// Waits for `operation` to finish.
@@ -280,10 +299,13 @@ impl Client {
                 uri: url.to_string(),
                 source: source.into(),
             })?;
-        let api = (*self.api().await?).clone();
-        let api = api.header(HeaderName::from_static("x-upload-content-type"), media_type);
-        let answer =
-            (api.send(Method::POST, url.as_str(), Bytes::new()).await?).success(wire::reason)?;
+        let begin = async |api: provider::http::Client| {
+            let name = HeaderName::from_static("x-upload-content-type");
+            let api = api.header(name, media_type.clone());
+            let answer = api.send(Method::POST, url.as_str(), Bytes::new()).await?;
+            answer.success(wire::reason)
+        };
+        let answer = self.ask(begin).await?;
         let location = answer.headers.get(header::LOCATION).ok_or(None);
         let session = location
             .and_then(|location| Uri::try_from(location.as_bytes()).map_err(Some))
