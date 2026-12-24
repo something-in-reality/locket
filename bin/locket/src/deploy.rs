@@ -225,8 +225,8 @@ async fn follow(
                     writeln!(out, "{line}")?;
                 }
                 let minutes = patience.as_secs() / 60;
-                let text = format!("nothing got further for {minutes} minutes; the hosts go on");
-                writeln!(out, "{}", Line::note(text))?;
+                let text = format!("the hosts go on; nothing got further for {minutes} minutes");
+                writeln!(out, "{}", Line::note(locketd.unanswered(text)))?;
                 return Ok(Exit::Unfinished);
             }
         };
