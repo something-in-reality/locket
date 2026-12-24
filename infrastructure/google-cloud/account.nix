@@ -6,16 +6,16 @@ let
 in
 {
   options = {
-    number = mkOption {
-      type = types.ints.positive;
-      example = 123456789012;
-      description = "The project's number, by which Google names it to each host: `gcloud projects describe <project>` prints it.";
-    };
-
     buckets = mkOption {
       type = types.nullOr (
         types.submodule {
           options = {
+            number = mkOption {
+              type = types.ints.positive;
+              example = 123456789012;
+              description = "The project's number, by which Google names it to each host: `gcloud projects describe <project>` prints it.";
+            };
+
             location = mkOption {
               type = types.str;
               example = "us-central1";
@@ -43,13 +43,13 @@ in
       gs =
         locket:
         let
-          inherit (config) number;
+          inherit (config.buckets) number;
           pool = lib.substring 0 32 "locket-${locket}";
         in
         {
           audience = "//iam.googleapis.com/projects/${toString number}/locations/global/workloadIdentityPools/${pool}/providers/host-";
           settings = config.buckets // {
-            inherit number pool;
+            inherit pool;
           };
         };
     };
