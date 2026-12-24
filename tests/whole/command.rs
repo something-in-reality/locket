@@ -53,14 +53,15 @@ pub(crate) struct Ran {
 }
 
 impl Command {
-    /// Deploys the files from `host`, and once more with the options that the command says name what is lost.
+    /// Deploys the files from `host` at a terminal, where each thing that is lost is named, and the changes are
+    /// agreed to.
     pub(crate) async fn deploy(&self, host: &str) -> Ran {
-        let ran = self.deploy_losing(host, &[]).await;
-        let Some(options) = ran.err.split('`').find(|it| it.starts_with("--losing ")) else {
-            return ran;
+        let agrees = |prompt: &str| prompt.split('`').nth(1).unwrap_or("y").to_owned();
+        let terminal = Terminal {
+            answer: Some(Arc::new(agrees)),
+            ..Terminal::default()
         };
-        let keys = options.split('"').skip(1).step_by(2);
-        self.deploy_losing(host, &keys.collect::<Vec<_>>()).await
+        self.typed(USER, host, &["deploy"], terminal).await
     }
 
     /// Deploys the files from `host` without asking, and names each of `losing`.
@@ -78,9 +79,9 @@ impl Command {
     /// Deploys the files from `host` at a terminal, where `answer` is typed to what the command asks.
     /// Returns whether it ended as it should, and what it printed.
     pub(crate) async fn deploy_answered(&self, host: &str, answer: &str) -> (bool, String) {
-        let shown = Written::default();
+        let (shown, answer) = (Written::default(), answer.to_owned());
         let terminal = Terminal {
-            answer: Some(answer.to_owned()),
+            answer: Some(Arc::new(move |_| answer.clone())),
             out: shown.clone(),
             err: shown,
             ..Terminal::default()
@@ -280,12 +281,15 @@ impl Kernels for At {
     }
 }
 
-/// Where the command reads and writes: a terminal at which a person types `answer` to whatever is asked, or
-/// pipes where there is none.
+/// What a person types to a prompt.
+type Answer = dyn Fn(&str) -> String + Send + Sync;
+
+/// Where the command reads and writes: a terminal at which a person types what `answer` says to each prompt,
+/// or pipes where there is none.
 #[derive(Clone, Default)]
 struct Terminal {
     input: Bytes,
-    answer: Option<String>,
+    answer: Option<Arc<Answer>>,
     out: Written,
     err: Written,
 }
@@ -303,8 +307,9 @@ impl cli::Terminal for Terminal {
         let Some(answer) = &self.answer else {
             return Ok(None);
         };
+        let answer = answer(prompt);
         writeln!(self.err.clone(), "{prompt}{answer}")?;
-        Ok(Some(Zeroizing::new(answer.clone())))
+        Ok(Some(Zeroizing::new(answer)))
     }
 
     fn input(&self) -> io::Result<Zeroizing<Vec<u8>>> {

@@ -356,9 +356,7 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
     };
     let booted: BTreeMap<_, _> = boots().collect();
     let ended = life.deploy(from, LONG).await;
-    let lines = diff.out.split_inclusive('\n');
-    let plan: String = lines.filter(|line| !line.starts_with("help: ")).collect();
-    let right = |ended: &Ran| ended.code == 0 && ended.out.starts_with(&plan);
+    let right = |ended: &Ran| ended.code == 0 && ended.out.starts_with(&diff.out);
     holds(ended.as_ref().is_some_and(right), || {
         format!("the deploy ends with {ended:?} after {diff:?}")
     })?;
