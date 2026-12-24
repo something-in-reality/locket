@@ -67,6 +67,7 @@ step_wasm() {
   # shellcheck disable=SC2046
   nix/cg build --release --target wasm32-wasip3 --locked \
     $(bash nix/scripts/component.sh packages $(components)) || return
+  rm -rf target/components
   for crate in $(components); do
     bash nix/scripts/component.sh layout target/wasm32-wasip3/release "${crate##*/}" \
       "$crate" "target/components/${crate##*/}" || return

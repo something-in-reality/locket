@@ -10,6 +10,7 @@ for manifest in "$here"/*/Cargo.toml; do
 done
 cd "$here/../.."
 nix/cg build --target wasm32-wasip3 --release "${packages[@]}" "$@"
+rm -rf target/guests
 for guest in tests/guests/*/component.toml; do
   guest=$(dirname "$guest")
   name=$(basename "$guest")
