@@ -16,6 +16,8 @@ crate-type = ["cdylib", "rlib"]
 locket.workspace = true
 host.workspace = true
 controller.workspace = true
+# The backup and the tokens are kept beside the controller.
+futures.workspace = true
 
 [dev-dependencies]
 # The canonical locket as values, `locket::schema::test`.

@@ -19,6 +19,9 @@ use crate::world::{Over, World};
 /// How long a deploy, and everything that follows from it, may take.
 pub(crate) const LONG: Duration = Duration::from_secs(60 * 60);
 
+/// The time in which each host makes a backup and tells of it.
+pub(crate) const HOURLY: Duration = Duration::from_secs(62 * 60);
+
 /// How often [`Life::watch`] looks.
 const LOOKS: Duration = Duration::from_millis(50);
 

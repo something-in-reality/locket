@@ -30,6 +30,7 @@ macro_rules! schemas {
     }};
 }
 
+pub mod backup;
 pub mod certificate;
 pub mod database;
 pub mod declaration;

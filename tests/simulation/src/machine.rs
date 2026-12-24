@@ -17,6 +17,9 @@
 //! program rejects arguments it does not recognize, and `systemd-run` refuses a transient unit
 //! whose name is loaded, as systemd does: the rollback's timer while it is armed, and the
 //! activation while it runs, or after it failed until its failure is reset.
+//!
+//! The job of its backup writes what `locket-backup-save` does, to the journal on NixOS and to its file on
+//! a Mac.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -26,6 +29,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use schema::Name;
+use schema::backup::{self, Backup};
 use schema::nix::StorePath;
 use schema::service::{MESSAGE, STARTED};
 use tokio_util::task::AbortOnDropHandle;
@@ -104,6 +108,14 @@ const OPTIONS: [&str; 7] = [
 
 const JOB: &str = "system/org.nixos.locket-activate";
 
+const BACKUP: &str = "system/org.nixos.locket-backup";
+
+/// The weekly check of the backup, which runs in no simulation.
+const CHECK_OF_BACKUP: &str = "system/org.nixos.locket-backup-check";
+
+/// The last line that a failing backup writes.
+const UNSAVED: &str = "error: the storage does not answer";
+
 /// How long launchd takes to start nix-darwin's activation job.
 const STARTS: Duration = Duration::from_secs(1);
 
@@ -146,6 +158,7 @@ enum Said {
     Started,
     /// Its start was skipped, as a condition of it is not met.
     Skipped,
+    Wrote(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +189,10 @@ struct Inner {
     root: PathBuf,
     /// Whether an activation fails and writes [`FAILURE`].
     failing: bool,
+    /// Whether a backup fails and writes [`UNSAVED`].
+    unsaved: bool,
+    /// How often a Mac has run the job of its backup since it booted, and how that last exited.
+    backups: (u32, u8),
     timer: Option<AbortOnDropHandle<()>>,
     entries: BTreeMap<u32, (StorePath, Mark)>,
     /// The generation of the current boot's entry if that is counted, that is, was not marked good
@@ -239,6 +256,8 @@ impl Machine {
             activating: system,
             root,
             failing: false,
+            unsaved: false,
+            backups: (0, 0),
             timer: None,
             counted: None,
             check: None,
@@ -317,6 +336,45 @@ impl Machine {
     /// Makes each activation from now on succeed, as before [`Machine::fail`].
     pub fn succeed(&self) {
         self.inner.lock().failing = false;
+    }
+
+    /// Makes each backup from now on fail, or, if not `failing`, succeed.
+    pub fn break_backup(&self, failing: bool) {
+        self.inner.lock().unsaved = failing;
+    }
+
+    /// Runs the job of the host's backup.
+    pub(crate) fn back_up(&self) -> Result<()> {
+        let mut inner = self.inner.lock();
+        let time = inner.clock.now().as_millis();
+        let written = match inner.unsaved {
+            true => UNSAVED.to_owned(),
+            false => serde_json::json!(Backup {
+                host: self.host.clone(),
+                time: u64::try_from(time).expect("the time fits in 64 bits"),
+                files: 1234,
+                bytes: 5 << 30,
+                added: 12 << 20,
+                size: 40 << 30,
+            })
+            .to_string(),
+        };
+        if !inner.nixos {
+            inner.backups = (inner.backups.0 + 1, u8::from(inner.unsaved));
+            let log = inner.root.join(LOGS).join(format!("{}.log", backup::JOB));
+            return Ok(write(&log, &written)?);
+        }
+        let said = match inner.unsaved {
+            true => vec![Said::Failed("exit-code".to_owned(), written)],
+            false => vec![Said::Wrote(written), Said::Started],
+        };
+        let unit = format!("{}.service", backup::JOB);
+        let said = said.into_iter().map(|said| Entry {
+            unit: unit.clone(),
+            said,
+        });
+        inner.journal.extend(said);
+        Ok(())
     }
 
     /// Stops the host's kernel, boots the machine (`Machine::restart`), and starts the kernel
@@ -465,6 +523,19 @@ impl Machine {
                     "{JOB} = {{\n\tstate = {state}\n\tlast exit code = {exited}\n}}\n"
                 ))
             }
+            ("launchctl", ["print", job @ (BACKUP | CHECK_OF_BACKUP)]) => {
+                let (runs, exited) = match *job {
+                    BACKUP => inner.backups,
+                    _ => (0, 0),
+                };
+                let exited = match runs {
+                    0 => "(never exited)".to_owned(),
+                    _ => exited.to_string(),
+                };
+                Output::ok(format!(
+                    "{job} = {{\n\tstate = not running\n\n\truns = {runs}\n\tlast exit code = {exited}\n}}\n"
+                ))
+            }
             (program, words) => {
                 let error = format!("error: not modelled: {program} {}", words.join(" "));
                 Output::failed(&error, 127)
@@ -577,6 +648,18 @@ fn journal(entries: &[Entry], words: &[&str]) -> Output {
             _ => String::new(),
         });
     }
+    if let Some(unit) = value("_SYSTEMD_UNIT=") {
+        let written = entries.iter().rev().filter(|entry| entry.unit == unit);
+        let mut written = written.filter_map(|entry| match &entry.said {
+            Said::Failed(_, lines) | Said::Wrote(lines) => Some(lines),
+            Said::Started | Said::Skipped => None,
+        });
+        return Output::ok(
+            written
+                .next()
+                .map_or(String::new(), |line| format!("{line}\n")),
+        );
+    }
     let place = |name, after| value(name).map(|at| at.parse().map(|at: usize| at + after));
     let from = match place("--cursor=", 0).or(place("--after-cursor=", 1)) {
         Some(Ok(at)) => at,
@@ -588,6 +671,7 @@ fn journal(entries: &[Entry], words: &[&str]) -> Output {
         let id = match entry.said {
             Said::Failed(..) => MESSAGE,
             Said::Started | Said::Skipped => STARTED,
+            Said::Wrote(_) => return false,
         };
         words.contains(&format!("MESSAGE_ID={id}").as_str())
             && unit.is_none_or(|unit| unit == entry.unit)
@@ -596,7 +680,7 @@ fn journal(entries: &[Entry], words: &[&str]) -> Output {
         let (result, run) = match &entry.said {
             Said::Failed(result, _) => (Some(result), at.to_string()),
             Said::Started => (None, at.to_string()),
-            Said::Skipped => (None, String::new()),
+            Said::Skipped | Said::Wrote(_) => (None, String::new()),
         };
         let record = serde_json::json!({
             "__CURSOR": at.to_string(),
@@ -624,7 +708,7 @@ async fn switching(machine: Weak<Mutex<Inner>>, log: Option<PathBuf>) {
     let mut inner = inner.lock();
     if inner.failing {
         inner.activation = Activation::Failed;
-        let _ = log.as_deref().map(written);
+        let _ = log.as_deref().map(|log| write(log, FAILURE));
     } else {
         let system = inner.activating.clone();
         inner.activation = Activation::Inactive;
@@ -658,7 +742,7 @@ async fn activate(machine: Weak<Mutex<Inner>>) {
     };
     let mut inner = inner.lock();
     let status = if inner.failing {
-        let _ = written(&inner.root.join(LOGS).join(OUTPUT));
+        let _ = write(&inner.root.join(LOGS).join(OUTPUT), FAILURE);
         1
     } else {
         let profile = inner.state.profile.clone();
@@ -702,6 +786,7 @@ fn booted(inner: &mut Inner) -> io::Result<()> {
     inner.timer = None;
     inner.activation = Activation::Inactive;
     (inner.job, inner.run) = (Job::Ended(None), None);
+    inner.backups = (0, 0);
     removed(&inner.root.join(CONFIRMED))?;
     inner.state.boots += 1;
     inner.state.boot_id = boot_id(inner.state.boots);
@@ -765,9 +850,9 @@ fn output(option: &str) -> [Option<&str>; 2] {
     })
 }
 
-fn written(log: &Path) -> io::Result<()> {
+fn write(log: &Path, line: &str) -> io::Result<()> {
     if let Some(directory) = log.parent() {
         fs_err::create_dir_all(directory)?;
     }
-    fs_err::write(log, format!("{FAILURE}\n"))
+    fs_err::write(log, format!("{line}\n"))
 }

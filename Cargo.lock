@@ -668,6 +668,7 @@ dependencies = [
  "atomic-write-file",
  "backon",
  "bytes",
+ "bytesize",
  "clap",
  "clap_complete",
  "futures",
@@ -3485,6 +3486,7 @@ name = "nix-darwin"
 version = "0.0.0"
 dependencies = [
  "controller",
+ "futures",
  "host",
  "locket",
 ]

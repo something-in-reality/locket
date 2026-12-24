@@ -5,12 +5,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write as _;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use futures::future::join_all;
 use identity::{Root, Seed};
 use kernel::Message;
+use schema::backup::Backup;
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
@@ -22,7 +23,7 @@ use tokio::time::timeout;
 
 use crate::change::{Evaluated, changes, unlike};
 use crate::files::{self, Within};
-use crate::line::{Line, Mark};
+use crate::line::{Line, Mark, time};
 use crate::locketd::Locketd;
 use crate::loss::{Loss, Losses};
 use crate::story::{Events, Story, described, left, subject};
@@ -31,6 +32,10 @@ use crate::{Exit, Machine, Refusal, key};
 /// How long the controllers and the database are waited for; a controller waits ten seconds for the
 /// database.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The age of a backup from which a diff tells of it. A host makes one each hour in which it is on, and a
+/// laptop is not at night.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(crate) async fn diff(machine: &Machine, within: Within<'_>) -> Result<Exit> {
     let plan = Plan::read(machine, within).await?;
@@ -132,6 +137,7 @@ impl Plan {
             notes.push(silent);
             Story::default()
         });
+        notes.extend(unsaved(&running, &story, machine.now));
         let unsaid = unsaid(&before, &declaration, &looked);
         let (unknown, makes): (BTreeMap<_, _>, BTreeMap<_, _>) = looked
             .into_iter()
@@ -318,10 +324,10 @@ fn restarted(key: &Key) -> &str {
 /// does not answer.
 async fn told(locketd: &Locketd, database: &Name) -> Result<Story, Line> {
     let text = format!(
-        "this lacks what was refused before and which hosts lag, as the database on {database} does not \
-         answer"
+        "this lacks what was refused before, which hosts lag and which have no new backup, as the database on \
+         {database} does not answer"
     );
-    let topics = [Status::TOPIC, Thing::TOPIC];
+    let topics = [Status::TOPIC, Thing::TOPIC, Backup::TOPIC];
     let mut events = Events::new(locketd, &topics, Start::Newest);
     let held = match timeout(PATIENCE, events.held()).await {
         Ok(Ok(held)) => held,
@@ -368,6 +374,23 @@ fn behind(envelope: &Envelope, running: &Declaration, story: &Story) -> Vec<Name
     let runs = |host: &Name| story.statuses.get(host).and_then(|it| it.digest.as_ref()) == digest;
     let hosts = running.hosts.keys().filter(|host| !runs(host));
     hosts.cloned().collect()
+}
+
+/// Returns a note for each host whose newest backup was made over [`DAY`] before `now`, or that has none.
+fn unsaved(running: &Declaration, story: &Story, now: SystemTime) -> Vec<Line> {
+    if story.statuses.is_empty() {
+        return Vec::new();
+    }
+    let hosts = running.hosts.keys().filter(|host| running.backs_up(host));
+    let notes = hosts.filter_map(|host| {
+        let Some(made) = story.backups.get(host).copied() else {
+            return Some(format!("no backup of {host} is known"));
+        };
+        let age = now.duration_since(UNIX_EPOCH + Duration::from_millis(made));
+        let old = age.is_ok_and(|age| age > DAY);
+        old.then(|| format!("the newest backup of {host} is of {}", time(made)))
+    });
+    notes.map(Line::note).collect()
 }
 
 fn refuses(stage: &Stage) -> bool {
@@ -426,9 +449,9 @@ pub(crate) fn changed(key: &Key, change: &Change) -> Line {
 
 #[cfg(test)]
 mod tests {
-    use schema::declaration::Item;
+    use schema::declaration::{Item, Storage};
     use schema::nix::NIXOS;
-    use schema::test::{SITE, VM};
+    use schema::test::{self, CLOUD, SITE, VM};
     use schema::thing::{At, Whose};
 
     use super::*;
@@ -505,5 +528,35 @@ mod tests {
         assert_eq!(again(Stage::Settled, makes()), drifted);
         let refused = again(refused(), Stage::Settled);
         assert_eq!(refused, because("`vm/nixos` was refused"));
+    }
+
+    #[test]
+    fn a_host_without_a_new_backup_is_named_unless_another_host_has_the_storage() {
+        let mut running = Declaration::default();
+        let now = SystemTime::UNIX_EPOCH + 3 * DAY;
+        let mut story = Story::default();
+        let shown = |running: &Declaration, story: &Story| {
+            let notes = unsaved(running, story, now);
+            let named = |note: Line| {
+                note.text()
+                    .split_inclusive(" is ")
+                    .next()
+                    .map(str::to_owned)
+            };
+            notes.into_iter().filter_map(named).collect::<Vec<_>>()
+        };
+        assert!(shown(&running, &story).is_empty(), "the database is silent");
+        let statuses = running.hosts.keys();
+        let statuses = statuses.map(|host| (host.clone(), test::status(&running, host)));
+        story.statuses = statuses.collect();
+        let days = |days: u32| u64::try_from((days * DAY).as_millis()).expect("it fits");
+        story.backups = [(CLOUD, days(1)), (VM, days(2))].into();
+        let [cloud, laptop] = ["the newest backup of cloud is ", "no backup of laptop is "];
+        assert_eq!(shown(&running, &story), [cloud], "a folder of cloud");
+        running.storage = Storage {
+            address: "gs://example".to_owned(),
+            audience: Some("//iam.example.org/host-".to_owned()),
+        };
+        assert_eq!(shown(&running, &story), [cloud, laptop]);
     }
 }

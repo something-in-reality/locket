@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::Result;
+use bytesize::ByteSize;
 use futures::future::{FutureExt as _, select_all};
+use schema::backup::Backup;
 use schema::certificate::Certificate;
 use schema::database::{Pages, Position, Record, Start};
 use schema::declaration::Envelope;
@@ -40,6 +42,7 @@ pub(crate) enum Says {
     Certified(Certificate),
     Failed(Failure),
     Stopped(Outage),
+    BackedUp(Backup),
 }
 
 impl Event {
@@ -52,6 +55,7 @@ impl Event {
             (Some(value), _) if *topic == Certificate::TOPIC => Says::Certified(read(value)?),
             (Some(value), _) if *topic == Failure::TOPIC => Says::Failed(read(value)?),
             (Some(value), _) if *topic == Outage::TOPIC => Says::Stopped(read(value)?),
+            (Some(value), _) if *topic == Backup::TOPIC => Says::BackedUp(read(value)?),
             (None, Some(key)) if *topic == Thing::TOPIC => Says::Gone(key.parse().ok()?),
             _ => return None,
         };
@@ -73,7 +77,7 @@ impl Event {
                 let place = key.thing.as_ref().map(|at| at.place.as_str());
                 there || place == Some(host.as_str())
             }
-            Says::Runs(_) | Says::Certified(_) | Says::Failed(_) => there,
+            Says::Runs(_) | Says::Certified(_) | Says::Failed(_) | Says::BackedUp(_) => there,
         }
     }
 }
@@ -157,6 +161,8 @@ impl Events {
 pub(crate) struct Story {
     pub(crate) statuses: BTreeMap<Name, Status>,
     pub(crate) things: BTreeMap<thing::Key, Thing>,
+    /// When the newest backup of each host was made.
+    pub(crate) backups: BTreeMap<Name, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +221,16 @@ impl Story {
                 vec![
                     Line::warning(format!("the database took no event for {lasted}: {why}")).into(),
                 ]
+            }
+            Says::BackedUp(backup) => {
+                self.backups.insert(backup.host.clone(), backup.time);
+                let [bytes, added, size] =
+                    [backup.bytes, backup.added, backup.size].map(ByteSize::b);
+                let text = format!(
+                    "{}, {} files with {bytes}: {added} are new, and the repository has {size}",
+                    backup.host, backup.files
+                );
+                vec![Line::status("Backed up", text).into()]
             }
             Says::Failed(failure) if failure.recovered() => {
                 let text = format!("`{}` on {}", failure.unit, failure.host);

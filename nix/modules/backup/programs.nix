@@ -6,6 +6,7 @@
 }:
 let
   inherit (config.locket) storage;
+  host = config.networking.hostName;
   state = config.services.locket.stateDirectory;
 
   runs = config.services.locket.enable && storage != null;
@@ -44,7 +45,8 @@ let
     exec locket-backup restore "''${2:-latest}:$folder" "$folder"
   '';
 
-  # Saves the host, and writes what that did for the component of the host's system, which publishes it.
+  # Saves the host. Its last line is the backup as JSON, which the component of the host's system reads from
+  # the output that the host keeps, and publishes as `locket.backup.v1`.
   save = script "locket-backup-save" [ locket-backup pkgs.jq ] ''
     folders=()
     while read -r folder; do
@@ -54,14 +56,14 @@ let
     saved=$(locket-backup backup --json "''${folders[@]}") || [ $? = 3 ]
     locket-backup forget
     size=$(locket-backup repoinfo --json --only-files)
-    jq --null-input --argjson saved "$saved" --argjson size "$size" '{
+    jq --compact-output --null-input --arg host ${host} --argjson saved "$saved" --argjson size "$size" '{
+      $host,
       time: (now * 1000 | floor),
       files: $saved.summary.total_files_processed,
       bytes: $saved.summary.total_bytes_processed,
       added: $saved.summary.data_added_packed,
       size: ([$size.files.repo[].size] | add)
-    }' > ${cache}/last.json.new
-    mv ${cache}/last.json.new ${cache}/last.json
+    }'
   '';
 
   # Deletes what no snapshot has any more, and reads a twelfth of the rest.

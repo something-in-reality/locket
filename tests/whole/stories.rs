@@ -384,7 +384,7 @@ async fn away(life: &Life) -> Result<(), Broken> {
         let diff = life.world.command.diff(from).await;
         let soon = asked.elapsed() < Duration::from_secs(30);
         must(soon && diff.code == 0, "a_diff_waits_for_no_host", &diff)?;
-        let lacks = "warning: this lacks what was refused before and which hosts lag";
+        let lacks = "warning: this lacks what was refused before, which hosts lag and which have no new backup";
         let says = diff.out.contains(lacks) == (host == CLOUD);
         must(says, "a_diff_says_what_it_lacks", &diff)?;
         let ended = life.deploy(from, LONG).await;

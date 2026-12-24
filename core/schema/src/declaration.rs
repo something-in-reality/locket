@@ -632,6 +632,13 @@ impl Declaration {
         Some(format!("{audience}{host}"))
     }
 
+    /// Returns whether `host` has a backup in the storage: a folder has that of its own host alone, which is
+    /// the database's.
+    #[must_use]
+    pub fn backs_up(&self, host: &Name) -> bool {
+        self.storage.audience.is_some() || *host == self.database
+    }
+
     /// Returns the host that serves a request for `component` from the host `from`.
     pub fn host<'a>(&'a self, component: &Name, from: &'a Name) -> Option<&'a Name> {
         let component = self.components.get(component)?;
@@ -846,7 +853,7 @@ impl Own {
     }
 }
 
-fn own() -> [Own; 6] {
+fn own() -> [Own; 7] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
         Own::hosted::<crate::kernel::Status>(Retention::Compact),
@@ -854,11 +861,12 @@ fn own() -> [Own; 6] {
         Own::keyed::<crate::service::Failure>(Retention::Period(PERIOD)),
         Own::hosted::<crate::thing::Thing>(Retention::Forever),
         Own::keyless::<crate::outage::Outage>(Retention::Period(PERIOD)),
+        Own::hosted::<crate::backup::Backup>(Retention::Period(PERIOD)),
     ]
 }
 
 /// Returns each of locket's own topics.
-pub fn retention() -> [(TopicName, Retention); 6] {
+pub fn retention() -> [(TopicName, Retention); 7] {
     own().map(|own| (own.topic, own.retention))
 }
 

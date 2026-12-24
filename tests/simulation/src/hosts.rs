@@ -119,6 +119,19 @@ impl std::fmt::Debug for Hosts {
     }
 }
 
+/// Makes the backup of each host that is on, every hour.
+async fn backing_up(hosts: Weak<Hosts>) -> Result<()> {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        let Some(hosts) = hosts.upgrade() else {
+            return Ok(());
+        };
+        for (host, _) in hosts.running() {
+            hosts.machine(&host).back_up()?;
+        }
+    }
+}
+
 /// Returns the storage at an address, where the database keeps its log and its files.
 pub type Storages = Arc<dyn Fn(&str) -> Storage + Send + Sync>;
 
@@ -198,6 +211,7 @@ impl Hosts {
             me: me.clone(),
         });
         hosts.internet.clone().serve(&hosts.tasks);
+        hosts.tasks.spawn(backing_up(Arc::downgrade(&hosts)));
         hosts
     }
 

@@ -5,8 +5,7 @@ use std::io::Write as _;
 use std::pin::pin;
 
 use anyhow::Result;
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
+use schema::backup::Backup;
 use schema::certificate::Certificate;
 use schema::database::{Position, Start};
 use schema::declaration::Envelope;
@@ -17,18 +16,19 @@ use schema::thing::Thing;
 use schema::{Event as _, Name, TopicName};
 
 use crate::deploy::SILENT;
-use crate::line::{Line, dimmed};
+use crate::line::{Line, dimmed, time};
 use crate::locketd::Locketd;
 use crate::story::{Event, Events, Story};
 use crate::{Exit, Machine};
 
-const TOPICS: [TopicName; 6] = [
+const TOPICS: [TopicName; 7] = [
     Envelope::TOPIC,
     Status::TOPIC,
     Thing::TOPIC,
     Certificate::TOPIC,
     Failure::TOPIC,
     Outage::TOPIC,
+    Backup::TOPIC,
 ];
 
 pub(crate) async fn log(machine: &Machine, host: Option<&Name>, follow: bool) -> Result<Exit> {
@@ -94,12 +94,7 @@ struct Log {
 
 impl Log {
     fn tell(&mut self, event: &Event) -> String {
-        let time = i64::try_from(event.time).ok();
-        let time = time.and_then(|time| Timestamp::from_millisecond(time).ok());
-        let time = time
-            .unwrap_or_default()
-            .to_zoned_datetime(TimeZone::system());
-        let time = dimmed(time.strftime("%b %d %H:%M:%S"));
+        let time = dimmed(time(event.time));
         let lines = self.story.tell(event);
         if let Some(first) = lines.first() {
             self.told

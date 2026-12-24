@@ -2,6 +2,8 @@ use std::fmt;
 use std::time::Duration;
 
 use anstyle::{AnsiColor, Style};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 /// The width that a status verb is right-aligned to, as in cargo.
 const VERB: usize = 12;
@@ -103,6 +105,16 @@ impl fmt::Display for Line {
             }
         }
     }
+}
+
+/// Returns the time `millis` milliseconds after the Unix epoch, as this machine's clock on the wall says it.
+pub(crate) fn time(millis: u64) -> String {
+    let time = i64::try_from(millis).ok();
+    let time = time.and_then(|millis| Timestamp::from_millisecond(millis).ok());
+    let time = time
+        .unwrap_or_default()
+        .to_zoned_datetime(TimeZone::system());
+    time.strftime("%b %d %H:%M:%S").to_string()
 }
 
 #[must_use]

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::UNIX_EPOCH;
 
 use bytes::Bytes;
 use clap::Parser as _;
@@ -243,6 +244,7 @@ impl Command {
                 user: user.parse().expect("a user's name"),
             }),
             terminal: Arc::new(terminal),
+            now: UNIX_EPOCH + self.hosts.clock().now(),
         }
     }
 }

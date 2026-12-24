@@ -963,6 +963,11 @@ impl World {
         }
     }
 
+    /// Makes each backup of `host` fail, or, if not `failing`, succeed.
+    pub(crate) fn break_backup(&self, host: &str, failing: bool) {
+        self.hosts.machine(&name(host)).break_backup(failing);
+    }
+
     /// Fails `unit` of `host` once.
     pub(crate) fn fail_unit(&self, host: &str, unit: &str) {
         let machine = self.hosts.machine(&name(host));

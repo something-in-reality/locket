@@ -1,14 +1,17 @@
 //! `nix-darwin`: switches a Mac to its declared system, as `darwin-rebuild switch` does, and places
 //! its files, a guest's credential among them, and its apps. Beside that it keeps the Mac's tokens
-//! fresh.
+//! fresh, and publishes its backups.
 
+mod backup;
 mod switch;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::pin::pin;
 use std::time::Duration;
 
 use controller::{Change, Controller, Permit, Things};
+use futures::future::select;
 use host::storage::refreshing;
 use host::{Error, Need, Result};
 use host::{State, Step, Unit, Wanted};
@@ -70,7 +73,11 @@ impl Controller for Darwin {
     }
 
     async fn beside(&self) -> Infallible {
-        refreshing(&self.host).await
+        let tokens = pin!(refreshing(&self.host));
+        select(tokens, pin!(backup::publishing(&self.host)))
+            .await
+            .factor_first()
+            .0
     }
 
     /// Returns the switch last, so that a system starts with its files and apps.

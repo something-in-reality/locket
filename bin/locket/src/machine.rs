@@ -3,6 +3,7 @@ use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
@@ -50,6 +51,8 @@ pub struct Machine {
     pub release: Result<Release, Unset>,
     pub kernels: Arc<dyn Kernels>,
     pub terminal: Arc<dyn Terminal>,
+    /// When the command began.
+    pub now: SystemTime,
 }
 
 pub type Writer = Pin<Box<dyn AsyncWrite + Send>>;
@@ -104,6 +107,7 @@ impl Machine {
             release: release(),
             kernels: Arc::new(Live),
             terminal: Arc::new(Stdio),
+            now: SystemTime::now(),
         }
     }
 

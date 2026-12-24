@@ -10,7 +10,7 @@ use simulation::vendors::google_cloud::StandIn;
 use crate::days::live;
 use crate::files::{CLOUD, Files, LAPTOP, VM};
 use crate::guarantees::{Broken, in_the_end, the_first_two};
-use crate::life::{LONG, Life};
+use crate::life::{HOURLY, LONG, Life};
 use crate::nix::BUCKET;
 use crate::stories::{deploys, must};
 
@@ -242,5 +242,62 @@ fn a_log_that_leaves_its_bucket_is_whole() {
         name(life, "another").await;
         deploys(life, 0).await?;
         in_the_end(life).await
+    });
+}
+
+#[test]
+fn the_log_has_each_backup_and_a_diff_names_a_host_without_a_new_one() {
+    live(Files::default(), async |life| {
+        let guarantee = "the_log_has_each_backup";
+        let world = &life.world;
+        world.deploy_first();
+        deploys(life, 0).await?;
+        life.pass(HOURLY).await;
+        let log = world.command.log(LAPTOP).await.out;
+        let made = [LAPTOP, VM, CLOUD].map(|host| {
+            format!(
+                "Backed up {host}, 1234 files with 5.0 GiB: 12.0 MiB are new, and the repository has 40.0 GiB"
+            )
+        });
+        must(made.iter().all(|made| log.contains(made)), guarantee, log)?;
+
+        for host in [LAPTOP, VM] {
+            world.break_backup(host, true);
+        }
+        life.pass(HOURLY).await;
+        let log = world.command.log(LAPTOP).await.out;
+        let failed = [
+            "error: `locket-backup` on laptop failed: exit code 1",
+            "error: `locket-backup.service` on vm failed: exit-code",
+        ];
+        must(
+            failed.iter().all(|failed| log.contains(failed)),
+            guarantee,
+            log,
+        )?;
+        let old = async || {
+            let diff = world.command.diff(LAPTOP).await.out;
+            [LAPTOP, VM, CLOUD]
+                .map(|host| diff.contains(&format!("the newest backup of {host} is of ")))
+        };
+        must(old().await == [false; 3], guarantee, old().await)?;
+        life.pass(24 * HOURLY).await;
+        must(old().await == [true, true, false], guarantee, old().await)?;
+
+        for host in [LAPTOP, VM] {
+            world.break_backup(host, false);
+        }
+        life.pass(HOURLY).await;
+        let log = world.command.log(LAPTOP).await.out;
+        let again = [
+            "Recovered `locket-backup` on laptop",
+            "Recovered `locket-backup.service` on vm",
+        ];
+        must(
+            again.iter().all(|again| log.contains(again)),
+            guarantee,
+            log,
+        )?;
+        must(old().await == [false; 3], guarantee, old().await)
     });
 }

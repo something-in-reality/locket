@@ -37,20 +37,19 @@ pub(crate) fn next(need: &Need, systems: &Systems) -> Option<Act> {
 /// Returns the state of the job that `launchctl print` describes. It is active from when it has a
 /// process, which is before launchd says that it is running.
 pub(crate) fn job(printed: &str) -> Unit {
-    let property = |name: &str| {
-        printed
-            .lines()
-            .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(" = "))
-    };
-    if property("pid").is_some() {
+    if property(printed, "pid").is_some() {
         return Unit::Active;
     }
-    let exited = property("last exit code");
-    let status = exited.and_then(|code| code.split(':').next()?.trim().parse::<i32>().ok());
-    match (exited, status) {
-        (Some(code), Some(status)) if status != 0 => Unit::Failed(format!("exit code {code}")),
-        _ => Unit::Inactive,
+    match property(printed, "last exit code") {
+        None | Some("0" | "(never exited)") => Unit::Inactive,
+        Some(code) => Unit::Failed(format!("exit code {code}")),
     }
+}
+
+/// Returns the property `name` of the job that `launchctl print` describes.
+pub(crate) fn property<'a>(printed: &'a str, name: &str) -> Option<&'a str> {
+    let mut lines = printed.lines();
+    lines.find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(" = "))
 }
 
 #[cfg(test)]
@@ -59,6 +58,38 @@ mod tests {
     use locket::schema::test::path;
 
     use super::*;
+
+    #[test]
+    fn a_job_has_failed_once_it_runs_no_more_and_did_not_exit_with_0() {
+        let printed = |runs: u32, pid: &str, code: &str| {
+            let state = if pid.is_empty() {
+                "not running"
+            } else {
+                "running"
+            };
+            let job = format!(
+                "system/org.nixos.locket-backup = {{\n\tactive count = 0\n\tstate = {state}\n\n\t\
+                 program = /bin/sh\n\truns = {runs}\n{pid}\tlast exit code = {code}\n}}\n"
+            );
+            (super::job(&job), property(&job, "runs").map(str::to_owned))
+        };
+        let failed = |code: &str| Unit::Failed(format!("exit code {code}"));
+        for (runs, pid, code, expected) in [
+            (0, "", "(never exited)", Unit::Inactive),
+            (1, "\tpid = 75022\n", "(never exited)", Unit::Active),
+            (13, "\tpid = 75022\n", "1", Unit::Active),
+            (13, "", "0", Unit::Inactive),
+            (13, "", "1", failed("1")),
+            (13, "", "78: EX_CONFIG", failed("78: EX_CONFIG")),
+            (13, "", "-15", failed("-15")),
+        ] {
+            assert_eq!(
+                printed(runs, pid, code),
+                (expected, Some(runs.to_string())),
+                "{code}"
+            );
+        }
+    }
 
     #[test]
     fn a_trial_that_restarted_the_component_ends_as_the_mac_says() {

@@ -1,13 +1,14 @@
-//! The failures of the host's units, which systemd writes to the journal with the message id
-//! [`MESSAGE`], as the events of `locket.failure.v1`. Each event carries the cursor of its record,
-//! so the component reads on after the newest that its host has published, and at first from the
-//! boot.
+//! What the journal says of the host's units: their failures, which systemd writes with the message id
+//! [`MESSAGE`], as the events of `locket.failure.v1`, and the host's newest backup. Each failure carries the
+//! cursor of its record, so the component reads on after the newest that its host has published, and at
+//! first from the boot.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
 use host::Result;
+use locket::schema::backup::JOB;
 use locket::schema::database::Position;
 use locket::schema::nix::tail;
 use locket::schema::programs::LOGIN;
@@ -45,8 +46,8 @@ struct Failed {
     times: u32,
 }
 
-/// Publishes the failures of the host's units for as long as the component runs. A round that fails
-/// published nothing past what it did, so the next reads the rest again.
+/// Publishes the failures of the host's units, and its backups, for as long as the component runs. A round
+/// that fails published nothing past what it did, so the next reads the rest again.
 pub(crate) async fn publishing() -> Infallible {
     loop {
         if let Err(error) = publish().await {
@@ -54,6 +55,9 @@ pub(crate) async fn publishing() -> Infallible {
                 "failed to read the failures of units: {}",
                 Report::new(&error)
             );
+        }
+        if let Err(error) = backed_up().await {
+            eprintln!("failed to publish the backup: {}", Report::new(&error));
         }
         sleep(PERIOD).await;
     }
@@ -104,6 +108,13 @@ async fn publish() -> Result<()> {
         topic.set(&recovered).await?;
     }
     Ok(())
+}
+
+async fn backed_up() -> Result<()> {
+    let unit = format!("_SYSTEMD_UNIT={JOB}.service");
+    let newest = ["--quiet", "--output=cat", "--lines=1", &unit];
+    let written = Process::output(Command::new(JOURNALCTL, newest)).await?;
+    host::backup::publish(&String::from_utf8_lossy(&written)).await
 }
 
 /// Returns the command that prints the record of each unit that failed after `cursor`, or since the

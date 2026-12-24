@@ -40,6 +40,8 @@ clap.workspace = true
 clap_complete.workspace = true
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true
+# The sizes that `log` prints.
+bytesize.workspace = true
 futures.workspace = true
 # The times `log` prints, in the machine's time zone.
 jiff.workspace = true

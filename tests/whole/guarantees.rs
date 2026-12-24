@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::command::Ran;
 use crate::files::{App, CLOUD, Files, LAPTOP, OTHER_USER, RELAY, SPARE, USER, VM};
-use crate::life::{LONG, Life};
+use crate::life::{HOURLY, LONG, Life};
 use crate::mistakes::mistakes;
 use crate::nix::{self, PASSWORD, PLACED, SECRET};
 use crate::ports;
@@ -705,14 +705,21 @@ async fn a_secret_is_on_its_readers_and_nowhere_else(life: &Life) -> Result<(), 
     Ok(())
 }
 
+/// A diff names a new host until its first backup, which is made within the hour.
 async fn a_diff_of_what_is_deployed_shows_nothing(life: &Life) -> Result<(), String> {
-    let diff = diffs(life, LAPTOP).await?;
     let serial = life.world.seen(LAPTOP).and_then(|seen| seen.serial());
-    let nothing = format!(
-        "note: nothing changes since deploy {}\n",
-        serial.unwrap_or(0)
-    );
-    holds(diff.out == nothing, || format!("{diff:?}"))
+    let nothing = format!("note: nothing changes since deploy {}", serial.unwrap_or(0));
+    let unsaved = |line: &&str| line.starts_with("note: no backup of ");
+    let mut diff = diffs(life, LAPTOP).await?;
+    if diff.out.lines().any(|line| unsaved(&line)) {
+        let others = diff.out.lines().filter(|line| !unsaved(line));
+        holds(others.eq([nothing.as_str()]), || format!("{diff:?}"))?;
+        life.pass(HOURLY).await;
+        diff = diffs(life, LAPTOP).await?;
+    }
+    holds(diff.out.lines().eq([nothing.as_str()]), || {
+        format!("{diff:?}")
+    })
 }
 
 async fn the_lockets_key_opens_every_host_and_writes_what_it_starts_with(

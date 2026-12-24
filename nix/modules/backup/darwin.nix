@@ -1,6 +1,7 @@
 # The backup of a Mac: the launchd daemons `locket-backup`, each hour, and `locket-backup-check`, each week,
-# whose output is in /var/log/locket. The launcher runs them, whose permission for the whole disk (TCC) they
-# then have, as the kernel does (../darwin.nix). A new Mac is restored by `locket-restore <folder>`.
+# each of which writes the output of its last run to /var/log/locket. The launcher runs them, whose
+# permission for the whole disk (TCC) they then have, as the kernel does (../darwin.nix). A new Mac is
+# restored by `locket-restore <folder>`.
 { self }:
 {
   config,
@@ -13,18 +14,16 @@ let
   launcher = lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.launcher;
 
   daemon = name: program: interval: {
-    command = lib.escapeShellArgs [
-      launcher
-      (lib.getExe program)
-    ];
+    script = ''
+      exec > /var/log/locket/${name}.log 2>&1
+      exec ${launcher} ${lib.getExe program}
+    '';
     serviceConfig = {
       RunAtLoad = false;
       ProcessType = "Background";
       LowPriorityIO = true;
       Umask = 63;
       StartCalendarInterval = [ interval ];
-      StandardOutPath = "/var/log/locket/${name}.log";
-      StandardErrorPath = "/var/log/locket/${name}.log";
     };
   };
 in

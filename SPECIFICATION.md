@@ -94,6 +94,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A NixOS host with a new disk has what the last backup of its name has before a service that keeps a state starts. If the
   backup is there and cannot be restored, none of them starts.
 - On a disk that is not new, nothing is restored but by a person's command.
+- Each backup of a host is in the log with its size, and so is each that fails. A diff names a host whose newest backup is
+  more than a day old, or that has none, unless the storage is a folder of another host.
 
 ## Keys (`core/identity`)
 
