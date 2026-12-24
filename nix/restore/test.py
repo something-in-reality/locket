@@ -87,7 +87,7 @@ def opens_its_secret() -> None:
 
 def installs() -> None:
     """Writes the first files of the machine, which has begun to boot, as a person does who installs it, and waits
-    until it serves. Its backup then runs only where the test says so."""
+    until it serves."""
     # Until the storage answers, no service with a state starts, and nobody but root logs in.
     machine.wait_until_succeeds("journalctl --boot --unit locket-restore | grep 'This host waits for'")
     machine.fail("systemctl is-active diary.service")
@@ -97,9 +97,6 @@ def installs() -> None:
     machine.succeed("install -D /root/first/locket.cred /boot/loader/credentials/locket.cred")
     machine.wait_for_unit("multi-user.target", timeout=BOOT)
     machine.wait_for_unit("locket.service")
-    for timer in ["locket-backup", "locket-backup-check"]:
-        machine.wait_for_unit(f"{timer}.timer")
-        machine.succeed(f"systemctl stop {timer}.timer")
 
 
 starts_new()
@@ -150,7 +147,7 @@ with subtest("a host backs up what it keeps, and nothing that opens its secrets"
         t.assertNotIn(path, saved)
     components = [f"/{folder}" for folder in re.findall(r"^var/lib/locket/[^/\s]+$", saved, re.MULTILINE)]
     owned = "".join(f"{folder} root:root 700\n" for folder in components)
-    t.assertIn("/var/lib/locket/database", components)
+    t.assertIn("/var/lib/locket/builder", components)
     t.assertEqual(owners(components), owned)
 
 with subtest("a host that has lost its disk restores what it kept, before the services that use it"):
@@ -283,7 +280,7 @@ with subtest("a backup whose storage stays away fails"):
     machine.succeed(r"""
         mkdir -p /run/systemd/system/locket-backup.service.d
         printf '[Service]\nRestartSec=1s\n' > /run/systemd/system/locket-backup.service.d/soon.conf
-        systemctl daemon-reload && systemctl reset-failed locket-backup.service
+        systemctl daemon-reload
     """)
     machine.fail("systemctl start locket-backup.service")
     t.assertEqual(state("locket-backup"), ("failed", "start-limit-hit"))

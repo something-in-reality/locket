@@ -9,6 +9,7 @@
 # - It reaches no network.
 # - Its command's `nix` evaluates nothing: it answers with what the driver evaluated of the flake, or the locket's
 #   file alone where that is asked.
+# - No timer starts its backup and the check of it: the test does.
 #
 # It is a package and no check, as `.#switching`, for the same reason.
 { self, inputs, ... }:
@@ -62,6 +63,9 @@ let
         boot.loader.systemd-boot.bootCounting.enable = lib.mkForce false;
         # The system profile, which an image has, names the system that runs.
         systemd.tmpfiles.settings.profile."/nix/var/nix/profiles/system".L.argument = "/run/current-system";
+        systemd.timers = lib.genAttrs [ "locket-backup" "locket-backup-check" ] (_: {
+          wantedBy = lib.mkForce [ ];
+        });
         # A disk is one filesystem, and has no partition that grows.
         boot.initrd.systemd.repart.enable = lib.mkForce false;
 
