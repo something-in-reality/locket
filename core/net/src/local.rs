@@ -1,5 +1,7 @@
-//! The calls that the programs of a host make to its kernel, over a Unix socket: one a connection.
-//! Whoever accepts the connection knows from the operating system which user the program runs as.
+//! Calls from the programs of a host to its kernel, over a Unix socket.
+//!
+//! Each call has a connection of its own. Whoever accepts it knows from the operating system which
+//! user the program runs as.
 
 use std::io;
 use std::os::fd::AsFd as _;
@@ -16,8 +18,9 @@ use crate::{Message, Result, call};
 /// The socket at which a host's kernel answers.
 pub const SOCKET: &str = "/var/run/locket.sock";
 
-/// Makes `request` over `connection`. It ends once the returned future or the answer's body is
-/// dropped.
+/// Makes `request` over `connection`, and returns its answer.
+///
+/// The call ends once the returned future or the answer's body is dropped.
 pub async fn call(connection: impl Duplex, request: Message<Call>) -> Result<Message> {
     call::ask(connection, request).await
 }
@@ -25,7 +28,10 @@ pub async fn call(connection: impl Duplex, request: Message<Call>) -> Result<Mes
 impl TryFrom<UnixStream> for Incoming {
     type Error = io::Error;
 
-    /// Watches the socket by a descriptor of its own, whose readiness no reader waits for.
+    /// Returns the call that arrives on `connection`.
+    ///
+    /// Notices that the program has gone by a second descriptor of the socket, whose readiness no
+    /// reader waits for.
     fn try_from(connection: UnixStream) -> io::Result<Incoming> {
         let watched = net::UnixStream::from(connection.as_fd().try_clone_to_owned()?);
         let watched = UnixStream::from_std(watched)?;
@@ -45,8 +51,13 @@ impl TryFrom<UnixStream> for Incoming {
     }
 }
 
-/// Answers the call `incoming`, or returns why there is none. Drops `answer`, and the
-/// answer's body, once the program has gone.
+/// Answers the call `incoming` with what `answer` returns.
+///
+/// Drops `answer`, and the answer's body, once the program has gone.
+///
+/// # Errors
+///
+/// Returns an error if the connection ends before the request's value has arrived.
 pub async fn answer<F>(incoming: Incoming, answer: impl FnOnce(Message<Call>) -> F) -> Result<()>
 where
     F: Future<Output = schema::Result<Message>>,

@@ -6,7 +6,9 @@ use futures::{Stream, StreamExt as _};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// Chunks of bytes, each as it was sent, until the end or the error that the sender ended with.
+/// Chunks of bytes, each as it was sent.
+///
+/// It ends with an error if the sender ended it with one, or if the call was cut short.
 pub type Body = BoxStream<'static, schema::Result<Bytes>>;
 
 /// Returns the body that has each of `items` as a chunk.
@@ -30,6 +32,7 @@ pub struct Message<T = Vec<u8>> {
 }
 
 impl<T> Message<T> {
+    /// Returns the message with `f` applied to its value.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Message<U> {
         Message {
             value: f(self.value),
@@ -37,6 +40,7 @@ impl<T> Message<T> {
         }
     }
 
+    /// Returns the message with `f` applied to its value, or the error of `f`.
     pub fn try_map<U, E>(self, f: impl FnOnce(T) -> Result<U, E>) -> Result<Message<U>, E> {
         Ok(Message {
             value: f(self.value)?,
@@ -45,8 +49,8 @@ impl<T> Message<T> {
     }
 }
 
-/// A value that no bytes follow.
 impl<T> From<T> for Message<T> {
+    /// Returns a message of `value` with an empty body.
     fn from(value: T) -> Message<T> {
         Message {
             value,

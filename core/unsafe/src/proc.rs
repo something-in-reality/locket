@@ -95,8 +95,10 @@ pub(crate) struct Running {
 }
 
 impl Process {
-    /// Writes `input` to the program, which may stop reading it. One that is ended before it ends
-    /// by itself is given `hang_up` first, and reads no end of its input.
+    /// Writes `input` to the program, which may stop reading it.
+    ///
+    /// The program is ended if `input` is cut short, or if what this returns is dropped. Its input
+    /// stays open until `hang_up` is done, so only a program that outlives that reads an end.
     pub(crate) fn run(
         self,
         input: BoxStream<'static, schema::Result<Bytes>>,
@@ -166,7 +168,7 @@ async fn run(
         cut = cut => Some(cut),
         () = told.closed() => None,
     };
-    // The input stays open until the program has ended: it would take what it has read for whole.
+    // The program would take what it has read for whole if its input ended before it is hung up.
     tokio::select! {
         _ = &mut status => {}
         () = hang_up => {}

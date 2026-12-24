@@ -2,11 +2,13 @@ use std::io;
 
 use schema::Transient;
 
+/// The result of a call.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Why a call has no answer.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The endpoint was not bound.
     #[error("failed to bind the endpoint")]
     Bind(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The other host does not admit this one.
@@ -18,6 +20,7 @@ pub enum Error {
     /// The call was made, and may have been handled.
     #[error("connection lost")]
     Lost(#[source] io::Error),
+    /// The request or the answer has a value or a chunk that is longer than a frame may be.
     #[error("more than {} MiB in one value", crate::frame::LONGEST >> 20)]
     TooLarge,
     /// The error that the other side answered.

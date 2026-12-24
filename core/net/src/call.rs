@@ -71,8 +71,13 @@ impl Incoming {
     }
 }
 
-/// Answers the call `incoming`, or returns why there is none. Drops `answer`, and the answer's
-/// body, once the caller has gone.
+/// Answers the call `incoming` with what `answer` returns.
+///
+/// Drops `answer`, and the answer's body, once the caller has gone.
+///
+/// # Errors
+///
+/// Returns an error if the connection ends before the request's value has arrived.
 pub(crate) async fn answer<T, F>(
     incoming: Incoming,
     answer: impl FnOnce(Message<T>) -> F,

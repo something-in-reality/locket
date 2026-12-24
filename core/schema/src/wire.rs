@@ -12,8 +12,12 @@
 //! 3. An empty frame, after which comes no chunk.
 //! 4. The [`Ended`]: whether the body is whole, or the error that cut it short.
 //!
-//! The caller keeps its way of the stream open until it is done with the answer, so where that way
-//! ends, and where the stream ends before the [`Ended`], the other side has gone.
+//! The caller keeps its way of the stream open until it is done with the answer. A way that ends
+//! before its [`Ended`] was cut short.
+//!
+//! A caller that is done with a call lets go of the stream: it stops the answer's way over QUIC, and
+//! closes the connection to a socket. The other side sees that also where it has not read the
+//! request, and ends what answers it.
 //!
 //! The value of a request of `wasi:http/handler` is its method, URI and headers, as `http-serde`
 //! encodes them, and its body is the request's; the same holds for the answer's status and headers.

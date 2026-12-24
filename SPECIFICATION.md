@@ -102,10 +102,10 @@ What is wrong in the files is refused with its reason, and nothing changes.
   changes nothing.
 - A deploy that removes a host ends every call that the host has open on another, such as a shell, and one that no longer
   lists a user on a host ends that user's logins to it, as soon as the host they are on runs the declaration.
-- A connection that a host's own software resets does not look closed to a client whose TLS the proxy ends, on whichever
-  host the software is.
-- A program that `locket run` gives an input reads its end only where the input is whole. One whose input is cut short, or
-  whose user is gone, is hung up first, and the command says that the input was cut short.
+- A client whose TLS the proxy ends sees that a connection was cut where the service resets it, whichever host the service
+  is on.
+- `locket run` hangs up a program whose user has gone, or whose input is cut short, before the program can read an end of it.
+  Where the input was cut short, the command says so and fails.
 - What an account no longer has is deleted there. An account that the files no longer have is left as it is, with all that
   was made in it: `diff` names each resource that stays, with a warning for a machine, which goes on to cost.
 - Each component runs on the hosts in whose systems it is (`locket.components`). A provider asks nothing where the files have
@@ -211,5 +211,7 @@ The tree says who somebody is. The declaration says whether they are admitted, a
 
 ## Not kept yet
 
+- **A reset arrives as a reset.** On a port whose TLS the proxy does not end, a client sees a connection that the service
+  resets as one that it closed, because WASI has no way to reset one.
 - **A certificate's key is only on the hosts that need it.** A host that no longer serves a hostname keeps its key and chain.
   They may go only once the host has switched, because the service of the system before restarts when they change.
