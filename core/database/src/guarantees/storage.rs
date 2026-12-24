@@ -443,6 +443,23 @@ async fn a_file_that_is_not_whole_is_refused_and_leaves_nothing() {
 }
 
 #[tokio::test]
+async fn a_file_that_comes_again_and_again_is_kept() {
+    on_each(async |place| {
+        let open = place.open(1000).await;
+        for _ in 0..20 {
+            let staged = open.files.stage(contents("again")).await.expect("staged");
+            open.files.keep(staged).await.expect("kept");
+        }
+        // A bucket takes about one write a second to one name.
+        let written = place.faults.asked.lock()["copy files"];
+        assert_eq!(written, 1);
+        let files = place.storage.list(&Location::from("files")).await;
+        assert_eq!(files.expect("listed").len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_name_is_taken_once_and_replaced_as_it_was_read() {
     on_each(async |place| {
         let objects = &place.storage.objects;

@@ -124,7 +124,13 @@ impl Files {
     pub(crate) async fn keep(&self, staged: Staged) -> Result<File, Error> {
         let mut unnamed = self.unnamed.lock().await;
         let named = location(&staged.file.hash);
-        self.storage.objects.rename(&staged.at, &named).await?;
+        let objects = &self.storage.objects;
+        // A file that is there stays: a bucket takes about one write a second to one name.
+        match objects.head(&named).await {
+            Ok(_) => objects.delete(&staged.at).await?,
+            Err(object_store::Error::NotFound { .. }) => objects.rename(&staged.at, &named).await?,
+            Err(error) => return Err(error.into()),
+        }
         unnamed.remove(&staged.file.hash);
         Ok(staged.file)
     }
