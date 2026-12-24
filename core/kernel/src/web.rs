@@ -5,12 +5,11 @@
 use std::future::Future;
 use std::sync::Weak;
 
-use bytes::Bytes;
 use futures::StreamExt as _;
-use futures::stream::BoxStream;
 use http::header::HOST;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty, StreamBody};
+use net::Body;
 use schema::Name;
 use schema::interface::http::HANDLER;
 use serde::{Deserialize, Serialize};
@@ -61,7 +60,7 @@ type Sent = Box<
         > + Send,
 >;
 
-/// The value of a request's message, whose stream is the body.
+/// The value of a request's message, whose body is the request's.
 #[derive(Serialize, Deserialize)]
 struct RequestHead {
     #[serde(with = "http_serde::method")]
@@ -72,7 +71,7 @@ struct RequestHead {
     headers: HeaderMap,
 }
 
-/// The value of a response's message, whose stream is the body.
+/// The value of a response's message, whose body is the response's.
 #[derive(Serialize, Deserialize)]
 struct ResponseHead {
     #[serde(with = "http_serde::status_code")]
@@ -90,13 +89,13 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
     };
     Message {
         value: schema::encode(&head),
-        streams: vec![pipe(body)],
+        body: chunks(body),
     }
 }
 
 pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpResponse> {
     let head: ResponseHead = schema::decode(&message.value)?;
-    let mut response = http::Response::new(body(message.streams));
+    let mut response = http::Response::new(body(message.body));
     *response.status_mut() = head.status;
     *response.headers_mut() = head.headers;
     Ok(response)
@@ -113,7 +112,7 @@ pub(crate) async fn serve(
     };
     Ok(Message {
         value: schema::encode(&head),
-        streams: vec![pipe(body)],
+        body: chunks(body),
     })
 }
 
@@ -128,23 +127,20 @@ fn request_of(message: Message<Vec<u8>>) -> schema::Result<HttpRequest> {
         let inserted = head.headers.try_insert(HOST, host);
         inserted.map_err(|error| schema::Error::Reject(error.to_string()))?;
     }
-    let mut request = http::Request::new(body(message.streams));
+    let mut request = http::Request::new(body(message.body));
     *request.method_mut() = head.method;
     *request.uri_mut() = head.uri;
     *request.headers_mut() = head.headers;
     Ok(request)
 }
 
-fn pipe(body: WasiBody) -> BoxStream<'static, schema::Result<Bytes>> {
+fn chunks(body: WasiBody) -> Body {
     let chunks = body.into_data_stream();
     Box::pin(chunks.map(|chunk| chunk.map_err(|error| schema::Error::Retry(error.to_string()))))
 }
 
-fn body(streams: Vec<BoxStream<'static, schema::Result<Bytes>>>) -> WasiBody {
-    let Some(pipe) = streams.into_iter().next() else {
-        return empty();
-    };
-    let frames = pipe.map(|chunk| {
+fn body(chunks: Body) -> WasiBody {
+    let frames = chunks.map(|chunk| {
         chunk
             .map(http_body::Frame::data)
             .map_err(|error| Error::InternalError(Some(error.to_string())))

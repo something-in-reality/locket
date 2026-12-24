@@ -7,6 +7,7 @@
 //! | [`world`] | The world they are deployed in, and what goes wrong in it |
 //! | [`guarantees`] | What must hold at any moment, and what must hold in the end, a function each |
 //! | [`days`] | Random days: [`steps`] in an order drawn from a seed, and what must hold after them |
+//! | [`logins`] | What a login passes on, and what ends one |
 //! | [`mistakes`] | What an owner can get wrong in the files, and what the command says to it |
 //! | [`stories`] | What may happen while nothing else is wrong, a part of each day |
 //! | [`releases`] | One release of locket installs the next |
@@ -62,6 +63,7 @@ mod days;
 mod files;
 mod guarantees;
 mod life;
+mod logins;
 mod mistakes;
 mod nix;
 mod notes;

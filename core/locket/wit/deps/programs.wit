@@ -1,10 +1,29 @@
 package locket:programs@3.0.0;
 
+/// What a program that runs on another's behalf says.
+interface types {
+    use locket:kernel/types@3.0.0.{exit};
+
+    /// What a program writes, as it writes it, and then how it ended. A stream of these that ends
+    /// with no `ended` was cut short.
+    variant output {
+        /// Bytes of its standard output.
+        stdout(list<u8>),
+
+        /// Bytes of its standard error.
+        stderr(list<u8>),
+
+        /// It has ended, and has written all of the above.
+        ended(exit),
+    }
+}
+
 /// Any program of the host, run as `root`. A component that imports this can do whatever its host
 /// can, so it has the host's whole disk at `/` too, and no other component has either. Native, on
 /// every host, and answered to the components of that host alone.
 interface unsafe {
-    use locket:kernel/types@3.0.0.{error, exit};
+    use locket:kernel/types@3.0.0.{error};
+    use types.{output};
 
     /// A program to run, and how.
     record command {
@@ -21,10 +40,9 @@ interface unsafe {
         directory: option<string>,
     }
 
-    /// Runs `command` once, with `input`: its output, its errors and how it ended. Dropping how it
-    /// ended kills it.
-    run: async func(command: command, input: stream<u8>)
-        -> result<tuple<stream<u8>, stream<u8>, future<result<exit, error>>>, error>;
+    /// Runs `command` once, with `input`, and returns what it writes and how it ended. Dropping
+    /// that kills it.
+    run: async func(command: command, input: stream<u8>) -> result<stream<output>, error>;
 }
 
 /// Getting into a machine: a program runs in a session of the user's own, with their shell, home and
@@ -34,7 +52,8 @@ interface unsafe {
 /// `user`, and is refused where the host does not list them. The locket's own key logs in as `root`,
 /// for recovery, whatever declaration the host has and if it has none.
 interface login {
-    use locket:kernel/types@3.0.0.{error, exit};
+    use locket:kernel/types@3.0.0.{error};
+    use types.{output};
 
     /// How large a terminal is, in characters.
     record size {
@@ -49,12 +68,21 @@ interface login {
         size: size,
     }
 
-    /// Runs `program` as the user who calls, with `input`: its output, its errors and how it ended.
-    /// The user's own shell runs `program`, or is itself what runs where it is empty.
+    /// What the user does at their end.
+    variant input {
+        /// Bytes typed, or read of the standard input.
+        bytes(list<u8>),
+
+        /// The screen has another size.
+        resize(size),
+    }
+
+    /// Runs `program` as the user who calls, with `input`, and returns what it writes and how it
+    /// ended. The user's own shell runs `program`, or is itself what runs where it is empty.
     ///
-    /// On a `screen`, which takes each of `sizes`, its errors are part of its output. Dropping the
-    /// output hangs up, as closing a terminal does: a program that has left the terminal, such as
-    /// tmux, runs on.
-    login: async func(program: list<string>, screen: option<screen>, input: stream<u8>, sizes: stream<size>)
-        -> result<tuple<stream<u8>, stream<u8>, future<result<exit, error>>>, error>;
+    /// On a `screen`, its errors are part of its output. Dropping the output hangs up, as closing a
+    /// terminal does: a program that has left the terminal, such as tmux, runs on. The login also
+    /// ends once a declaration no longer lists the user on the host.
+    login: async func(program: list<string>, screen: option<screen>, input: stream<input>)
+        -> result<stream<output>, error>;
 }

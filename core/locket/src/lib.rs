@@ -16,13 +16,13 @@ use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
 
-use wit_bindgen::{FutureReader, StreamReader, StreamResult};
+use wit_bindgen::{StreamReader, StreamWriter};
 
 pub use schema;
 use schema::Transient;
-use schema::kernel::Exit;
 use schema::nix::{Exited, LINES, tail};
 pub use schema::programs::Command;
+use schema::programs::Output;
 
 #[expect(
     missing_docs,
@@ -48,6 +48,7 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "locket:kernel/types@3.0.0/error": ::schema::Error,
             "locket:kernel/types@3.0.0/exit": ::schema::kernel::Exit,
+            "locket:programs/types@3.0.0/output": ::schema::programs::Output,
             "locket:programs/unsafe@3.0.0/command": ::schema::programs::Command,
         },
         generate_all,
@@ -141,14 +142,14 @@ where
     value.map(parse).transpose()
 }
 
-/// The bytes of each read of standard error, and the most of a line.
+/// The most of a line of standard error.
 const LINE: usize = 64 * 1024;
 
-/// A program that runs on the host, as `root`.
+/// A program that runs on the host, as `root`, until this is dropped.
 pub struct Process {
     program: String,
-    stderr: StreamReader<u8>,
-    status: FutureReader<schema::Result<Exit>>,
+    output: StreamReader<Output>,
+    stdout: StreamWriter<u8>,
     cause: fn(&str) -> Option<String>,
 }
 
@@ -162,7 +163,7 @@ impl fmt::Debug for Process {
 
 impl Process {
     /// Starts `command`, with its standard input closed if `stdin` is `None`, and returns it and
-    /// its standard output.
+    /// its standard output, which is written while the program is [waited](Process::wait) for.
     pub async fn start(
         command: Command,
         stdin: Option<StreamReader<u8>>,
@@ -173,14 +174,15 @@ impl Process {
             stdin
         });
         let program = command.program.clone();
-        let (stdout, stderr, status) = programs::run(command, stdin).await?;
+        let output = programs::run(command, stdin).await?;
+        let (stdout, printed) = wit_stream::new();
         let process = Process {
             program,
-            stderr,
-            status,
+            output,
+            stdout,
             cause: |line| Some(line.to_owned()),
         };
-        Ok((process, stdout))
+        Ok((process, printed))
     }
 
     /// Returns the program, whose failure is told by what `cause` returns of each line of its
@@ -203,36 +205,48 @@ impl Process {
         Ok(stdout)
     }
 
-    /// Waits for the program to exit, and returns the last lines of the cause if it fails.
+    /// Waits for the program to exit, and returns the last lines of the cause if it fails. It is
+    /// ended where nobody reads its standard output any more.
     pub async fn wait(self) -> Result<()> {
         let Process {
             program,
-            mut stderr,
-            status,
+            mut output,
+            mut stdout,
             cause,
         } = self;
         let mut causes = VecDeque::with_capacity(LINES);
-        let mut read = Vec::new();
-        loop {
-            let (result, chunk) = stderr.read(Vec::with_capacity(LINE)).await;
-            read.extend(chunk);
-            let ended = matches!(result, StreamResult::Dropped | StreamResult::Cancelled);
-            let line = read.iter().rposition(|byte| *byte == b'\n');
-            let lines = match line {
-                Some(end) if !ended => end + 1,
-                None if !ended && read.len() < LINE => 0,
-                _ => read.len(),
-            };
-            let lines: Vec<u8> = read.drain(..lines).collect();
+        let mut keep = |lines: Vec<u8>| {
             for cause in String::from_utf8_lossy(&lines).lines().filter_map(cause) {
                 causes.truncate(LINES - 1);
                 causes.push_front(cause);
             }
-            if ended {
-                break;
+        };
+        let mut read = Vec::new();
+        let status = loop {
+            match output.next().await {
+                Some(Output::Stdout(bytes)) => {
+                    if !stdout.write_all(bytes).await.is_empty() {
+                        return Err(Error::Unread);
+                    }
+                }
+                Some(Output::Stderr(bytes)) => {
+                    read.extend(bytes);
+                    let line = read.iter().rposition(|byte| *byte == b'\n');
+                    let lines = match line {
+                        Some(end) => end + 1,
+                        None if read.len() < LINE => 0,
+                        None => read.len(),
+                    };
+                    keep(read.drain(..lines).collect());
+                }
+                Some(Output::Ended(status)) => break status,
+                None => {
+                    let cut = format!("`{program}` was cut off before it ended");
+                    return Err(schema::Error::Retry(cut).into());
+                }
             }
-        }
-        let status = status.await?;
+        };
+        keep(read);
         if status.success() {
             return Ok(());
         }

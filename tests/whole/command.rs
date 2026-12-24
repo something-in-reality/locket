@@ -11,14 +11,17 @@ use std::time::UNIX_EPOCH;
 
 use bytes::Bytes;
 use clap::Parser as _;
-use cli::{Arguments, Attached, Connection, Exit, Kernels, Machine, Refusal, Release};
+use cli::{Arguments, Attached, Exit, Kernels, Machine, Refusal, Release};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use identity::{RelayUrl, SecretKey};
 use manifest::HostFile;
 use net::Message;
+use net::local::Duplex;
 use schema::key::Open;
-use schema::{Name, UserName};
+use schema::programs::Input;
+use schema::wire::Call;
+use schema::{Name, Request as _, UserName};
 use simulation::Hosts;
 use tokio::io::AsyncWrite;
 use zeroize::Zeroizing;
@@ -116,6 +119,15 @@ impl Command {
         self.run(user, from, &words.collect::<Vec<_>>(), "").await
     }
 
+    /// Runs `cat` on `to` as `user` of `from`, at a terminal that is closed once this is dropped.
+    pub(crate) async fn stay(&self, user: &str, from: &str, to: &str) -> Ran {
+        let terminal = Terminal {
+            open: true,
+            ..Terminal::default()
+        };
+        self.typed(user, from, &["run", to, "cat"], terminal).await
+    }
+
     pub(crate) async fn log(&self, host: &str) -> Ran {
         self.run(USER, host, &["log"], "").await
     }
@@ -160,8 +172,17 @@ impl Command {
         let machine = self.machine(user, from, Terminal::default());
         let connection = machine.kernels.local().await.expect("the host is on");
         let to = to.parse().expect("a host's name");
-        let answer = net::local::request(connection, None, Some(&to), Message::from(request));
-        Ok(answer.await?.value)
+        let answer = net::local::call(
+            connection,
+            Message::from(Call {
+                component: None,
+                host: Some(to),
+                interface: Open::INTERFACE,
+                function: Open::FUNCTION.to_owned(),
+                values: schema::encode(&request),
+            }),
+        );
+        Ok(schema::decode(&answer.await?.value)?)
     }
 
     /// Prints the password of the backups of `host`.
@@ -179,7 +200,8 @@ impl Command {
 
     /// Runs `locket` with `arguments` at `host`, as `user`, with `input` as its standard input and no
     /// terminal.
-    async fn run(&self, user: &str, host: &str, arguments: &[&str], input: &str) -> Ran {
+    /// Runs `locket` with `arguments` at `host`, as `user`, with `input` and then its end.
+    pub(crate) async fn run(&self, user: &str, host: &str, arguments: &[&str], input: &str) -> Ran {
         let terminal = Terminal {
             input: Bytes::copy_from_slice(input.as_bytes()),
             ..Terminal::default()
@@ -268,12 +290,12 @@ struct At {
 }
 
 impl Kernels for At {
-    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>> {
+    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Duplex>>> {
         let connection = self.hosts.kernel(&self.host).map(|kernel| {
             let (program, socket) = tokio::io::duplex(SOCKET);
             let user = self.user.clone();
             tokio::spawn(async move { kernel.answer(user, socket).await });
-            Box::new(program) as Box<dyn Connection>
+            Box::new(program) as Box<dyn Duplex>
         });
         let connection = connection.ok_or_else(|| io::ErrorKind::NotFound.into());
         std::future::ready(connection).boxed()
@@ -301,6 +323,8 @@ type Answer = dyn Fn(&str) -> String + Send + Sync;
 #[derive(Clone, Default)]
 struct Terminal {
     input: Bytes,
+    /// Whether more may be typed after `input`, until the terminal is closed.
+    open: bool,
     answer: Option<Arc<Answer>>,
     out: Written,
     err: Written,
@@ -335,8 +359,13 @@ impl cli::Terminal for Terminal {
     fn attach(&self) -> io::Result<Attached> {
         Ok(Attached {
             screen: None,
-            sizes: stream::empty().boxed(),
-            input: stream::iter([Ok(self.input.clone())]).boxed(),
+            input: {
+                let input = stream::iter([Ok(Input::Bytes(self.input.to_vec()))]);
+                match self.open {
+                    true => input.chain(stream::pending()).boxed(),
+                    false => input.boxed(),
+                }
+            },
             output: Box::pin(self.out.clone()),
             errors: Box::pin(self.err.clone()),
         })

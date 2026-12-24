@@ -74,6 +74,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - Any host with a user can deploy everything but a new host, a new builder, a guest on another Mac and a release of locket
   that cannot read the declaration of the one before, which take the locket's key. Without it the deploy says why, and
   changes nothing.
+- A deploy that removes a host ends every call that the host has open on another, such as a shell, and one that no longer
+  lists a user on a host ends that user's logins to it, as soon as the host they are on runs the declaration.
 - What an account no longer has is deleted there. An account that the files no longer have is left as it is, with all that
   was made in it: `diff` and the log name each resource that stays, first what still costs or answers.
 - Each component of locket's runs where its `component.toml` says. A provider asks nothing where the files have

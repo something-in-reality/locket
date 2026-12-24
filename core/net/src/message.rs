@@ -1,45 +1,56 @@
-//! [`Message`] and its streams.
-
 use std::fmt;
 
 use bytes::Bytes;
-use futures::stream::BoxStream;
+use futures::stream::{self, BoxStream};
+use futures::{Stream, StreamExt as _};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-/// The bytes of a stream that a message carries, in order. It ends cleanly if it yields no more
-/// items, and otherwise with the last error it yields.
-pub type Pipe = BoxStream<'static, schema::Result<Bytes>>;
+/// Chunks of bytes, each as it was sent, until the end or the error that the sender ended with.
+pub type Body = BoxStream<'static, schema::Result<Bytes>>;
 
-/// A message between two endpoints: a value, and the bytes of each stream it carries, in the order
-/// the value refers to them. An error from a stream's writer reaches its reader unchanged, and a
-/// transport failure becomes a [`schema::Error`].
+/// Returns the body that has each of `items` as a chunk.
+pub fn body_of<T: Serialize>(
+    items: impl Stream<Item = schema::Result<T>> + Send + 'static,
+) -> Body {
+    items.map(|item| Ok(schema::encode(&item?).into())).boxed()
+}
+
+/// Returns the items of `body`, which has each as a chunk.
+pub fn items_of<T: DeserializeOwned>(
+    body: Body,
+) -> impl Stream<Item = schema::Result<T>> + Send + 'static {
+    body.map(|chunk| Ok(schema::decode(&chunk?)?))
+}
+
+/// A value, and the bytes that follow it.
 pub struct Message<T = Vec<u8>> {
     pub value: T,
-    pub streams: Vec<Pipe>,
+    pub body: Body,
 }
 
 impl<T> Message<T> {
-    /// Returns the message with `f` of its value, and the same streams.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Message<U> {
         Message {
             value: f(self.value),
-            streams: self.streams,
+            body: self.body,
         }
     }
 
-    /// Returns the message with `f` of its value, and the same streams, or the error `f` returns.
     pub fn try_map<U, E>(self, f: impl FnOnce(T) -> Result<U, E>) -> Result<Message<U>, E> {
         Ok(Message {
             value: f(self.value)?,
-            streams: self.streams,
+            body: self.body,
         })
     }
 }
 
+/// A value that no bytes follow.
 impl<T> From<T> for Message<T> {
     fn from(value: T) -> Message<T> {
         Message {
             value,
-            streams: Vec::new(),
+            body: stream::empty().boxed(),
         }
     }
 }
@@ -48,7 +59,6 @@ impl<T: fmt::Debug> fmt::Debug for Message<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Message")
             .field("value", &self.value)
-            .field("streams", &self.streams.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }

@@ -3001,6 +3001,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "iroh-util"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "889d5cc9da2eaac9f63657237c491db17d1fe9fffdc7c0f2f0e04c49d5d45053"
+dependencies = [
+ "derive_more",
+ "iroh",
+ "n0-error",
+ "n0-future",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "is_executable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3681,18 +3695,21 @@ name = "net"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "expect-test",
  "futures",
+ "hex",
  "identity",
  "iroh",
+ "iroh-util",
  "parking_lot 0.12.5",
- "postcard",
+ "proptest",
  "rand 0.10.4",
  "schema",
  "serde",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "yamux",
+ "tracing",
 ]
 
 [[package]]
@@ -3848,12 +3865,6 @@ dependencies = [
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "nohash-hasher"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
 name = "nom"
@@ -6358,7 +6369,6 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
- "futures-io",
  "futures-sink",
  "futures-util",
  "hashbrown 0.15.5",
@@ -7384,6 +7394,7 @@ dependencies = [
  "futures",
  "http",
  "identity",
+ "iroh",
  "manifest",
  "net",
  "object_store",
@@ -8138,21 +8149,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7d8a75eaf6557bb84a65ace8609883db44a29951042ada9b393151532e41fcb"
 dependencies = [
  "xml-rs",
-]
-
-[[package]]
-name = "yamux"
-version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f4e661d6ba6f09a768e31c6f3d88f9fac596ad5d376515d598a37b62d220b34"
-dependencies = [
- "futures",
- "log",
- "nohash-hasher",
- "parking_lot 0.12.5",
- "pin-project",
- "static_assertions",
- "web-time",
 ]
 
 [[package]]

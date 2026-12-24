@@ -6,15 +6,15 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
-use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _};
 use identity::{RelayUrl, SecretKey};
 use manifest::HostFile;
+use net::local::Duplex;
 use rustix::termios::{self, OptionalActions, Termios};
-use schema::programs::{Screen, Size};
-use tokio::io::{AsyncRead, AsyncWrite};
+use schema::programs::{Input, Screen, Size};
+use tokio::io::AsyncWrite;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::io::ReaderStream;
 use unsafe_::{Proc, SystemProc};
@@ -27,7 +27,7 @@ use crate::{Refusal, Release};
 /// How the command reaches kernels: this machine's own, and, to recover a host, that host's.
 pub trait Kernels: Send + Sync {
     /// Connects to the machine's own kernel, as the user who runs the command.
-    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>>;
+    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Duplex>>>;
 
     /// Binds an endpoint with the key `key`, on the locket's relay if it has one.
     fn endpoint(
@@ -36,10 +36,6 @@ pub trait Kernels: Send + Sync {
         relay: Option<RelayUrl>,
     ) -> BoxFuture<'_, net::Result<net::Endpoint>>;
 }
-
-pub trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
-
-impl<C: AsyncRead + AsyncWrite + Send + Unpin> Connection for C {}
 
 #[derive(Clone)]
 pub struct Machine {
@@ -60,8 +56,8 @@ pub type Writer = Pin<Box<dyn AsyncWrite + Send>>;
 pub struct Attached {
     /// `None` unless both standard input and output are a terminal.
     pub screen: Option<Screen>,
-    pub sizes: BoxStream<'static, Size>,
-    pub input: BoxStream<'static, schema::Result<Bytes>>,
+    /// What is typed, or read of standard input, and each size that the terminal takes from now on.
+    pub input: BoxStream<'static, schema::Result<Input>>,
     pub output: Writer,
     pub errors: Writer,
 }
@@ -180,10 +176,10 @@ fn release() -> Result<Release, Unset> {
 struct Live;
 
 impl Kernels for Live {
-    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>> {
+    fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Duplex>>> {
         async {
             let socket = tokio::net::UnixStream::connect(net::local::SOCKET).await?;
-            Ok(Box::new(socket) as Box<dyn Connection>)
+            Ok(Box::new(socket) as Box<dyn Duplex>)
         }
         .boxed()
     }
@@ -193,7 +189,7 @@ impl Kernels for Live {
         key: SecretKey,
         relay: Option<RelayUrl>,
     ) -> BoxFuture<'_, net::Result<net::Endpoint>> {
-        net::Endpoint::builder(key).relay(relay).bind().boxed()
+        net::Endpoint::bind(key, relay, None).boxed()
     }
 }
 
@@ -248,16 +244,17 @@ impl Terminal for Stdio {
                 changes.recv().await?;
                 Some((size().ok(), changes))
             });
-            sizes.filter_map(std::future::ready).boxed()
+            let sizes = sizes.filter_map(std::future::ready);
+            sizes.map(|size| Ok(Input::Resize(size))).boxed()
         } else {
             stream::empty().boxed()
         };
-        let input = ReaderStream::new(tokio::io::stdin());
-        let input = input.map_err(|error| schema::Error::Reject(error.to_string()));
+        let typed = ReaderStream::new(tokio::io::stdin());
+        let typed = typed.map_ok(|bytes| Input::Bytes(bytes.into()));
+        let typed = typed.map_err(|error| schema::Error::Reject(error.to_string()));
         Ok(Attached {
             screen: screen.transpose()?,
-            sizes,
-            input: input.boxed(),
+            input: stream::select(typed, sizes).boxed(),
             output: Box::pin(tokio::io::stdout()),
             errors: Box::pin(tokio::io::stderr()),
         })

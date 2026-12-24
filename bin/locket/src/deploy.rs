@@ -10,7 +10,6 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use backon::Retryable as _;
 use futures::StreamExt as _;
-use futures::stream;
 use kernel::{Message, WAITS};
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope, Signed};
@@ -146,12 +145,12 @@ async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
             value: Add {
                 derivations: derivations.iter().cloned().collect(),
             },
-            streams: vec![nix.serve(asked.boxed())?],
+            body: nix.serve(asked.boxed())?,
         };
         let answer = locketd
             .ask(None, Some(&declaration.builder.host), request)
             .await?;
-        let mut asking = stream::iter(answer.streams).flatten();
+        let mut asking = answer.body;
         while let Some(chunk) = asking.next().await {
             // The store may stop once it has answered, before the builder's nix has.
             drop(futures::SinkExt::send(&mut asks, Ok(chunk?)).await);

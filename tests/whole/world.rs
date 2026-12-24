@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,9 @@ use database::faults::{Faults, Faulty};
 use futures::future::{BoxFuture, FutureExt as _};
 use futures::stream::TryStreamExt as _;
 use identity::{EndpointId, Format as _, SecretKey};
+use iroh::EndpointAddr;
+use iroh::address_lookup::memory::MemoryLookup;
+use iroh::endpoint::presets;
 use object_store::memory::InMemory;
 use object_store::path::Path as Location;
 use object_store::{ObjectMeta, ObjectStore as _, ObjectStoreExt as _};
@@ -79,9 +82,9 @@ pub(crate) enum Over {
     Iroh,
 }
 
-/// The endpoints of [`Over::Iroh`].
+/// The endpoints of [`Over::Iroh`], and where each is found.
 #[derive(Debug, Default)]
-struct Loopback(net::Loopback);
+struct Loopback(MemoryLookup);
 
 impl Endpoints for Loopback {
     fn bind(
@@ -89,8 +92,23 @@ impl Endpoints for Loopback {
         key: SecretKey,
         addresses: BTreeSet<IpAddr>,
     ) -> BoxFuture<'_, net::Result<net::Endpoint>> {
-        let endpoint = net::Endpoint::builder(key).loopback(&self.0);
-        endpoint.addresses(addresses).bind().boxed()
+        async move {
+            let builder = iroh::Endpoint::builder(presets::Minimal).secret_key(key);
+            let builder = builder.clear_ip_transports().address_lookup(self.0.clone());
+            let builder = builder
+                .bind_addr((Ipv4Addr::LOCALHOST, 0))
+                .expect("an address");
+            let builder = (addresses.iter())
+                .fold(builder, |it, ip| it.external_addr(SocketAddr::new(*ip, 1)));
+            let bound = builder.bind().await;
+            let endpoint = bound.map_err(|error| net::Error::Bind(error.into()))?;
+            let port = endpoint.bound_sockets()[0].port();
+            let here = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            self.0
+                .set_endpoint_info(EndpointAddr::new(endpoint.id()).with_ip_addr(here));
+            Ok(net::Endpoint::iroh(endpoint))
+        }
+        .boxed()
     }
 }
 
@@ -938,6 +956,11 @@ impl World {
 
     fn database(&self) -> PathBuf {
         self.hosts.directories(&name(CLOUD)).state.join("database")
+    }
+
+    /// Returns how many programs of logins run, on every host.
+    pub(crate) fn logins(&self) -> usize {
+        self.hosts.logins()
     }
 
     pub(crate) fn split(&self, a: &str, b: &str) {

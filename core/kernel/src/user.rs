@@ -1,40 +1,24 @@
 //! The calls that the programs of the host's users make: the kernel makes each as the user, for
 //! whom it vouches by its host's key as it does for a component.
 
-use std::sync::Arc;
-
 use net::Message;
+use net::local::Duplex;
 use schema::wire::Call;
-use schema::{Error, Result, UserName};
-use tokio::io::{AsyncRead, AsyncWrite};
+use schema::{Result, UserName};
 
 use crate::inner::{Inner, sender_on};
 use crate::refused;
-use crate::wire::{Sender, encoded};
+use crate::wire::Sender;
 
 impl Inner {
-    pub(crate) async fn answer<C>(&self, user: UserName, connection: C) -> net::Result<()>
-    where
-        C: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    {
-        let line = Arc::clone(self.lines.lock().entry(user.clone()).or_default());
-        let answer = async |message: Message| {
-            let call = message.try_map(|value| schema::decode::<Call>(&value));
-            encoded(match call {
-                Ok(call) => self.call(user, call).await,
-                Err(error) => Err(Error::from(error)),
-            })
-        };
-        line.answer(connection, answer).await
+    pub(crate) async fn answer(&self, user: UserName, connection: impl Duplex) -> net::Result<()> {
+        net::local::answer(connection, |call| self.call(user, call)).await
     }
 
     /// Makes the call in `message` as `user`. This kernel and that of the component's host both
     /// check that the declaration gives the host the user.
     async fn call(&self, user: UserName, message: Message<Call>) -> Result<Message> {
-        let Message {
-            value: call,
-            streams,
-        } = message;
+        let Message { value: call, body } = message;
         let sender = Sender::User(user);
         let caller = sender_on(self.identity.host(), &sender);
         let declaration = self.declared()?;
@@ -52,7 +36,7 @@ impl Inner {
         let head = self.head(sender, target.clone(), call.interface, &call.function);
         let message = Message {
             value: call.values,
-            streams,
+            body,
         };
         self.send(head, &host, message).await
     }
@@ -68,8 +52,8 @@ mod tests {
     use schema::declaration::Envelope;
     use schema::kernel::Declared;
     use schema::test::{CLOUD, LAPTOP, LOCKET, VM, root};
-    use schema::wire::{Answer, Request};
-    use schema::{Request as _, native};
+    use schema::wire::Request;
+    use schema::{Error, Request as _, native};
 
     use super::*;
     use crate::wire::Head;
@@ -99,26 +83,22 @@ mod tests {
             };
             let endpoint = network.endpoint(id, BTreeSet::new());
             let peer = EndpointId::from(locket.child(&VM).id());
-            let answer = endpoint.call(peer, Message::from(schema::encode(&request)));
-            let answer = answer
-                .await
-                .map(|answer| schema::decode::<Answer>(&answer.value));
-            answer.map(|answer| answer.expect("an answer's postcard").map(drop))
+            endpoint.call(peer, Message::from(request)).await.map(drop)
         };
         let stranger = EndpointId::from(root(1).child(&LOCKET).child(&LAPTOP).id());
-        assert_matches!(
-            sent(stranger, "user").await,
-            Err(net::Error::Refused { .. })
-        );
+        assert_matches!(sent(stranger, "user").await, Err(net::Error::Refused));
         let of = |host| EndpointId::from(locket.child(&host).id());
         let [laptop, cloud] = [LAPTOP, CLOUD].map(of);
-        assert_matches!(sent(laptop, "user").await, Ok(Ok(())));
+        assert_matches!(sent(laptop, "user").await, Ok(()));
         for (id, user, refused) in [
             (laptop, "other-user", "`laptop` has no user `other-user`"),
             (cloud, "user", "`cloud` has no user `user`"),
         ] {
             let answer = sent(id, user).await;
-            assert_matches!(answer, Ok(Err(Error::Reject(why))) if why.contains(refused));
+            let Err(net::Error::Answered(Error::Reject(why))) = answer else {
+                panic!("a refusal, not {answer:?}");
+            };
+            assert!(why.contains(refused), "{why}");
         }
     }
 }

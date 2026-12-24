@@ -32,7 +32,9 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thr
 cli.workspace = true
 identity.workspace = true
 manifest.workspace = true
-net = { workspace = true, features = ["test-utils"] }
+net.workspace = true
+# Endpoints on loopback.
+iroh.workspace = true
 schema = { workspace = true, features = ["test-utils"] }
 simulation.workspace = true
 # The locket's storage in memory, and what goes wrong with it.

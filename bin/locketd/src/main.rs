@@ -12,6 +12,8 @@ use identity::{Credential, Host};
 use kernel::{Directories, Kernel};
 use schema::{Report, native};
 use tokio::signal::unix::{SignalKind, signal};
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::prelude::*;
 use unsafe_::Unsafe;
 
 mod socket;
@@ -63,9 +65,14 @@ enum Failure {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_writer(io::stderr)
+    // `iroh_util` says at `info` that a connection is used, once for each call.
+    let shown = Targets::new()
+        .with_default(tracing::Level::INFO)
+        .with_target("iroh_util", tracing::Level::WARN);
+    let written = tracing_subscriber::fmt::layer().with_writer(io::stderr);
+    tracing_subscriber::registry()
+        .with(written)
+        .with(shown)
         .init();
     match run(Arguments::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -86,12 +93,9 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
             path: arguments.credential.clone(),
             source,
         })?;
-    let endpoint = net::Endpoint::builder(credential.seed().endpoint_key())
-        .relay(credential.relay().cloned())
-        .port(arguments.port)
-        .bind()
-        .await
-        .map_err(Failure::Endpoint)?;
+    let key = credential.seed().endpoint_key();
+    let endpoint = net::Endpoint::bind(key, credential.relay().cloned(), arguments.port).await;
+    let endpoint = endpoint.map_err(Failure::Endpoint)?;
     let directories = Directories {
         root: "/".into(),
         state: arguments.state,

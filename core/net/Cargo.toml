@@ -1,6 +1,6 @@
 [package]
 name = "net"
-description = "Hosts joined: an iroh endpoint, a message with its streams, a protocol's streams"
+description = "A call from one host to another, or from a program to its host: a stream of bytes each way"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,32 +9,31 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# Endpoints on loopback that find each other in process.
-test-utils = []
-
 [dependencies]
 parking_lot.workspace = true
 # An endpoint's key and id, and the locket's relay.
 identity.workspace = true
-# The error a stream ends with, and the shapes of a message's head and a stream's end.
+# The format of a call, and the error that one ends with.
 schema.workspace = true
 iroh.workspace = true
+# One connection to each host.
+iroh-util.workspace = true
 bytes.workspace = true
 futures.workspace = true
-# The error of a frame that is no postcard.
-postcard.workspace = true
-# The values a protocol frames on a stream.
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
-# The drops and the delays of the network in memory.
+# What the network in memory does to a call.
 rand.workspace = true
-# Every frame, and the partitions of the network in memory.
-tokio-util = { workspace = true, features = ["codec", "compat", "rt"] }
-# The streams of a connection between a program and its host's kernel.
-yamux.workspace = true
+# The frames of a call.
+tokio-util = { workspace = true, features = ["codec", "rt"] }
+tracing.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
+expect-test.workspace = true
+hex.workspace = true
+# The canonical locket's keys.
+schema = { workspace = true, features = ["test-utils"] }
 # The paused clock of the tests of the network in memory.
-tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

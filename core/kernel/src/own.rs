@@ -6,11 +6,12 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
+use futures::stream::BoxStream;
 use futures::{Stream, StreamExt as _, stream};
 use identity::{Format as _, Sealed};
 use schema::database::Topic;
 use schema::declaration::{Declaration, Envelope, Signed};
-use schema::kernel::{Answered, Declare, Declared, Deploy, Status};
+use schema::kernel::{Answered, Declare, Declared, Deploy, Ping, Status};
 use schema::key::{Open, Seal};
 use schema::{Caller, Error, Hostname, Interface, Name, Request, Result, native};
 use tokio::sync::watch;
@@ -61,6 +62,9 @@ pub(crate) async fn handle(
     if of(Deploy::INTERFACE, Deploy::FUNCTION) {
         let Deploy { envelope, body } = schema::decode(&message.value)?;
         inner.deploy(caller, Signed { envelope, body })?;
+        return Ok(Message::from(schema::encode(&())));
+    }
+    if of(Ping::INTERFACE, Ping::FUNCTION) {
         return Ok(Message::from(schema::encode(&())));
     }
     if of(Answered::INTERFACE, Answered::FUNCTION) {
@@ -244,13 +248,16 @@ fn changes(inner: &Inner) -> impl Stream<Item = ()> + use<> {
         changed.notified().await;
         Some(((), changed))
     });
-    let addresses = inner.endpoint.watch_addresses().map(drop);
-    let natives = inner.natives.values().map(|native| {
-        let changed = stream::unfold(native.state(), async |mut state| {
-            state.changed().await.ok()?;
-            Some(((), state))
-        });
-        changed.boxed()
+    let addresses = updates(inner.endpoint.addresses());
+    let natives = inner.natives.values().map(|native| updates(native.state()));
+    stream::select_all(natives.chain([changed.boxed(), addresses]))
+}
+
+/// Returns a stream of the times at which `watched` changes.
+fn updates<T: Send + Sync + 'static>(watched: watch::Receiver<T>) -> BoxStream<'static, ()> {
+    let updates = stream::unfold(watched, async |mut watched| {
+        watched.changed().await.ok()?;
+        Some(((), watched))
     });
-    stream::select_all(natives.chain([changed.boxed(), addresses.boxed()]))
+    updates.boxed()
 }

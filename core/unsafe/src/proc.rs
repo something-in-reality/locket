@@ -14,7 +14,7 @@ use futures::stream::BoxStream;
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
 use schema::kernel::Exit;
 use schema::nix::{LINES, tail};
-use schema::programs::{Command, Size};
+use schema::programs::{Command, Input, Size};
 use schema::{Error, Transient};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio_util::io::ReaderStream;
@@ -45,10 +45,8 @@ impl<P: Proc + ?Sized> Proc for Arc<P> {
 pub struct Screen {
     /// Its size as the program starts.
     pub size: Size,
-    /// Each size it takes from then on.
-    pub sizes: BoxStream<'static, Size>,
-    /// What is typed on it. The terminal stays once this ends.
-    pub input: BoxStream<'static, schema::Result<Bytes>>,
+    /// What is typed on it, and each size it takes from then on. The terminal stays once this ends.
+    pub input: BoxStream<'static, schema::Result<Input>>,
 }
 
 impl fmt::Debug for Screen {
@@ -290,7 +288,7 @@ impl Proc for SystemProc {
             }
         });
         Ok(Shown {
-            output: shown(read, ended, typed(write, screen)),
+            output: shown(read, ended, typed(write, screen.input)),
             status: Box::pin(async move { status.await.map_err(io::Error::other)? }),
         })
     }
@@ -300,14 +298,15 @@ fn sized(size: Size) -> pty_process::Size {
     pty_process::Size::new(size.rows, size.columns)
 }
 
-async fn typed(mut pty: pty_process::OwnedWritePty, screen: Screen) {
-    let (mut sizes, mut input) = (screen.sizes.fuse(), screen.input.fuse());
-    loop {
-        // A terminal that is closed fails both, and its output has ended.
-        tokio::select! {
-            Some(size) = sizes.next() => drop(pty.resize(sized(size))),
-            Some(Ok(chunk)) = input.next() => drop(pty.write_all(&chunk).await),
-            else => return,
+async fn typed(
+    mut pty: pty_process::OwnedWritePty,
+    mut input: BoxStream<'static, schema::Result<Input>>,
+) {
+    while let Some(Ok(input)) = input.next().await {
+        // A terminal that is closed fails either, and its output has ended.
+        match input {
+            Input::Bytes(bytes) => drop(pty.write_all(&bytes).await),
+            Input::Resize(size) => drop(pty.resize(sized(size))),
         }
     }
 }
@@ -356,13 +355,12 @@ fn exit(status: std::process::ExitStatus) -> io::Result<Exit> {
 mod tests {
     use super::*;
 
-    fn screen(input: BoxStream<'static, schema::Result<Bytes>>) -> Screen {
+    fn screen(input: BoxStream<'static, schema::Result<Input>>) -> Screen {
         Screen {
             size: Size {
                 columns: 40,
                 rows: 10,
             },
-            sizes: stream::pending().boxed(),
             input,
         }
     }
@@ -373,10 +371,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_program_on_a_screen_has_its_size_what_is_typed_and_its_own_exit() {
-        let typed = stream::iter([Ok(Bytes::from_static(b"word\n"))]).chain(stream::pending());
-        let mut screen = screen(typed.boxed());
-        let (resize, sizes) = futures::channel::mpsc::unbounded();
-        screen.sizes = sizes.boxed();
+        let (does, input) = futures::channel::mpsc::unbounded();
+        let does = |input| {
+            does.unbounded_send(Ok(input))
+                .expect("the terminal is open")
+        };
+        does(Input::Bytes(b"word\n".to_vec()));
+        let screen = screen(input.boxed());
         let told = "stty size; read -r word; echo \"<$word>\"; \
                     until [ \"$(stty size)\" = '20 80' ]; do sleep 0.01; done; exit 7";
         let shown = SystemProc.show(script(told), screen).expect("it starts");
@@ -391,7 +392,7 @@ mod tests {
             columns: 80,
             rows: 20,
         };
-        resize.unbounded_send(larger).expect("the terminal is open");
+        does(Input::Resize(larger));
         assert_eq!(output.next().await, None);
         assert_eq!(shown.status.await.ok(), Some(Exit::Exited(7)));
     }
@@ -422,6 +423,8 @@ mod tests {
                 bytes.len(),
                 Some(cut),
             ),
+            ("cat >&2; echo done", vec![Ok(bytes.clone())], 5, None),
+            ("cat; echo done", Vec::new(), 5, None),
             ("echo no >&2; exit 1", Vec::new(), 0, Some(failed)),
         ];
         for (program, input, length, ended) in table {

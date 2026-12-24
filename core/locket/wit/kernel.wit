@@ -1,6 +1,9 @@
 package locket:kernel@3.0.0;
 
 /// The types every interface that one component exports to another shares, and how a program ended.
+///
+/// A function carries at most one stream each way, a `stream<u8>`, a `contents` or a stream of the
+/// `output` of `locket:programs/types`, beside its other values.
 interface types {
     /// Why a request has no response.
     variant error {
@@ -91,6 +94,9 @@ interface host {
     /// Returns the declaration the kernel runs, then a newer one whose format it does not read, if
     /// any. With `after`, the digest of a declaration, returns once the newest is another.
     declared: async func(after: option<list<u8>>) -> result<list<signed>, error>;
+
+    /// Returns at once, as a kernel that is reached does.
+    ping: async func() -> result<_, error>;
 
     /// Returns once another host that the declaration lists has answered this kernel, which asks
     /// each of them until one does, or at once where the declaration lists no other. So this host

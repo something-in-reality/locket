@@ -50,9 +50,6 @@ pub(crate) enum Error {
     /// The event names a file that was never stored, or that was deleted as no event named it.
     #[error("no file `{0}` is stored; store it again")]
     Unstored(schema::database::Id),
-    /// The request to store a file has no stream.
-    #[error("the file has no bytes")]
-    Streamless,
     /// The bytes of a file ended with an error.
     #[error("the file's bytes ended early")]
     Incomplete(#[source] schema::Error),
@@ -157,7 +154,6 @@ impl Transient for Error {
             | Error::Fileless { .. }
             | Error::Past { .. }
             | Error::Unstored(_)
-            | Error::Streamless
             | Error::Lost { .. }
             | Error::Foreigner { .. }
             | Error::Unreadable { .. }

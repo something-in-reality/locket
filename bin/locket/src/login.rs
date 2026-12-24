@@ -1,14 +1,14 @@
 //! `locket run`: a shell or a program on a host, as the user, or as `root` with the locket's key.
 
 use std::io::Write as _;
+use std::pin::pin;
 
-use anyhow::{Context as _, Result, anyhow};
-use bytes::Bytes;
-use futures::stream::BoxStream;
+use anyhow::{Result, anyhow};
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
-use kernel::Message;
-use schema::programs::Login;
-use schema::wire::{Answer, Head, Request, Sender};
+use kernel::{Body, Message, body_of, items_of};
+use schema::kernel::Exit as Ended;
+use schema::programs::{Input, Login, Output};
+use schema::wire::{Head, Request, Sender};
 use schema::{Name, Request as _, native};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
@@ -27,7 +27,6 @@ pub(crate) async fn run(
 ) -> Result<Exit> {
     let Attached {
         screen,
-        sizes,
         input,
         mut output,
         mut errors,
@@ -35,12 +34,10 @@ pub(crate) async fn run(
     let on_screen = screen.is_some();
     let (answered, begun) = oneshot::channel::<()>();
     // Nothing is read of the terminal before it passes on each key.
-    let begun = begun.map(|_| stream::empty::<schema::Result<Bytes>>());
-    let input = begun.flatten_stream().chain(input);
-    let sizes = sizes.map(|size| Ok(Bytes::from(schema::encode(&size))));
+    let begun = begun.map(|_| stream::empty::<schema::Result<Input>>());
     let request = Message::<Login> {
         value: Login { program, screen },
-        streams: vec![input.boxed(), sizes.boxed()],
+        body: body_of(begun.flatten_stream().chain(input)),
     };
     let unanswered = || format!("failed to log in to `{host}`");
     let (answer, recovering) = if recover {
@@ -52,22 +49,38 @@ pub(crate) async fn run(
     let answer = answer.map_err(|error| anyhow!(error).context(unanswered()))?;
     let raw = on_screen.then(|| machine.terminal.raw()).transpose()?;
     let _ = answered.send(());
-    let streams = <[_; 3]>::try_from(answer.streams);
-    let streams = streams.map_err(|_| anyhow!("a login without its streams"));
-    let [written, erred, mut ended] = streams.with_context(unanswered)?;
-    tokio::join!(copy(written, &mut output), copy(erred, &mut errors));
-    let ended = ended.next().await.context("a login without its end");
+    let ended = shown(answer.body, &mut output, &mut errors).await;
     drop(raw);
     if let Some(endpoint) = recovering {
         endpoint.close().await;
     }
-    let ended = ended?.map_err(|error| anyhow!(error).context(format!("lost `{host}`")))?;
-    Ok(Exit::Program(schema::decode(&ended)?))
+    let ended = ended.map_err(|error| anyhow!(error).context(format!("lost `{host}`")))?;
+    Ok(Exit::Program(ended))
+}
+
+/// SIGPIPE, which ends a program that writes where nobody reads any more.
+const PIPE: Ended = Ended::Signaled(13);
+
+/// Writes what a program writes as it arrives, and returns how the program ended. Where nobody reads
+/// that any more, the login ends as the program would.
+async fn shown(body: Body, output: &mut Writer, errors: &mut Writer) -> schema::Result<Ended> {
+    let mut items = pin!(items_of::<Output>(body));
+    while let Some(item) = items.try_next().await? {
+        let (to, bytes) = match item {
+            Output::Stdout(bytes) => (&mut *output, bytes),
+            Output::Stderr(bytes) => (&mut *errors, bytes),
+            Output::Ended(ended) => return Ok(ended),
+        };
+        if to.write_all(&bytes).await.is_err() || to.flush().await.is_err() {
+            return Ok(PIPE);
+        }
+    }
+    Err(schema::Error::Retry("a login without its end".to_owned()))
 }
 
 type Answered = schema::Result<Message<<Login as schema::Request>::Response>>;
 
-/// Sends `request` to `host` with the locket's key; the answer's streams need the endpoint.
+/// Sends `request` to `host` with the locket's key; the answer's body needs the endpoint.
 async fn recovery(
     machine: &Machine,
     within: Within<'_>,
@@ -100,24 +113,14 @@ async fn recovery(
         interface: Login::INTERFACE,
         function: Login::FUNCTION.to_owned(),
     };
-    let request = request.map(|run| {
-        let values = schema::encode(&run);
-        schema::encode(&Request { head, values })
+    let request = request.map(|run| Request {
+        head,
+        values: schema::encode(&run),
     });
     let answered = async {
         let answer = endpoint.call(seed.child(host).id().into(), request).await?;
-        let answer = answer.try_map(|value| schema::decode::<Answer>(&value)?)?;
         Ok(answer.try_map(|values| schema::decode(&values))?)
     };
     let answer = answered.await;
     Ok((answer, endpoint))
-}
-
-/// Writes each chunk as it arrives, until `from` ends or `to` is closed.
-async fn copy(mut from: BoxStream<'static, schema::Result<Bytes>>, to: &mut Writer) {
-    while let Ok(Some(chunk)) = from.try_next().await {
-        if to.write_all(&chunk).await.is_err() || to.flush().await.is_err() {
-            return;
-        }
-    }
 }

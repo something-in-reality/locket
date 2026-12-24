@@ -1,11 +1,13 @@
 //! The calls that run a program on a host ([`Run`], as `root`) and get a user into one ([`Login`]).
 //!
-//! A [`Run`] carries one stream, the program's input. A [`Login`] carries two: what is typed, and
-//! each [`Size`] that its screen takes after the first. The answer to either carries three: the
-//! output, the errors, and how the program ended, an [`Exit`](crate::kernel::Exit).
+//! The body of a [`Run`] is the program's input, and each chunk of that of a [`Login`] an
+//! [`Input`]. Each chunk of the answer to either is an [`Output`], the last one
+//! [`Output::Ended`].
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+
+use crate::kernel::Exit;
 
 include!(concat!(env!("OUT_DIR"), "/programs/unsafe.rs"));
 include!(concat!(env!("OUT_DIR"), "/programs/login.rs"));
@@ -52,6 +54,33 @@ pub struct Screen {
     pub size: Size,
 }
 
+/// What a program writes, and then how it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(
+    feature = "wasmtime",
+    derive(
+        wasmtime::component::ComponentType,
+        wasmtime::component::Lift,
+        wasmtime::component::Lower
+    ),
+    component(variant)
+)]
+pub enum Output {
+    #[cfg_attr(feature = "wasmtime", component(name = "stdout"))]
+    Stdout(Vec<u8>),
+    #[cfg_attr(feature = "wasmtime", component(name = "stderr"))]
+    Stderr(Vec<u8>),
+    #[cfg_attr(feature = "wasmtime", component(name = "ended"))]
+    Ended(Exit),
+}
+
+/// What a user does at their end of a login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub enum Input {
+    Bytes(Vec<u8>),
+    Resize(Size),
+}
+
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
@@ -66,7 +95,9 @@ mod tests {
             Command 7d26d46546384730
             Screen bbee6fc4f7f893d0
             Size 2cafa71f25e90410
+            Output 9ff2edbf36eb01c0
+            Input 70ed317a4556a929
         "#]]
-        .assert_eq(&schemas!(Run, Login, Command, Screen, Size));
+        .assert_eq(&schemas!(Run, Login, Command, Screen, Size, Output, Input));
     }
 }

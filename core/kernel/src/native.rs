@@ -23,8 +23,14 @@ use crate::signer::Tokens;
 /// A native component: code that the kernel runs in its own process, which handles the requests
 /// sent to it.
 pub trait Native: Any + Send + Sync {
-    /// Handles `message`, the request `function` of `interface` that `from` sent and the kernel
-    /// admitted.
+    /// Returns why `from`, whom the declaration lets call `interface`, may not do so on this host, if
+    /// it may not. It is asked as a call arrives, and at each new declaration while the call is open,
+    /// which ends the call once `from` may not.
+    fn admits(&self, _from: &Caller, _interface: &Interface) -> schema::Result<()> {
+        Ok(())
+    }
+
+    /// Handles `message`, the request `function` of `interface` that `from` sent, who is admitted.
     fn handle(
         &self,
         from: Caller,

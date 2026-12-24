@@ -9,20 +9,22 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use futures::StreamExt as _;
-use futures::stream::FuturesUnordered;
+use bytes::Bytes;
+use futures::stream::{self, FuturesUnordered};
+use futures::{Stream, StreamExt as _};
 use identity::{Credential, EndpointId, FilesKey, Format as _, Host, Id, Locket, Sealed, Seed};
+use net::Body;
 use parking_lot::Mutex;
 use schema::declaration::{self, Component, Declaration, Signed, Signer, Source, format};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
-use schema::kernel::{Declared, State, Status};
+use schema::kernel::{Ping, State, Status};
 use schema::native;
-use schema::{Caller, Interface, Name, Placement, Request as _, Result, UserName};
+use schema::{Caller, Error, Interface, Name, Placement, Request as _, Result};
 use tokio::sync::{Notify, watch};
 
 use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
-use crate::native::{Handle, Natives};
+use crate::native::{Handle, Native, Natives};
 use crate::refused::{self, Refused};
 use crate::state::Network;
 use crate::stored::Stored;
@@ -83,7 +85,6 @@ pub(crate) struct Inner {
     pub(crate) instances: AtomicU64,
     pub(crate) directories: Directories,
     pub(crate) natives: Natives,
-    pub(crate) lines: Mutex<BTreeMap<UserName, Arc<net::local::Line>>>,
     /// The declaration that the kernel runs and admits requests by.
     applied: watch::Sender<Option<Arc<Declaration>>>,
     stored: watch::Sender<Stored>,
@@ -136,7 +137,6 @@ impl Inner {
             Inner {
                 me: me.clone(),
                 natives: natives.collect(),
-                lines: Mutex::default(),
                 identity,
                 endpoint,
                 release,
@@ -155,7 +155,6 @@ impl Inner {
                 stopped: AtomicBool::new(false),
             }
         });
-        inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
         let format = inner.release.as_deref().map_or(0, format);
         match Stored::kept(inner.read_stored(), &inner.identity.locket(), format) {
             Ok(stored) => inner.apply(stored),
@@ -315,7 +314,7 @@ impl Inner {
             serial: declaration.as_ref().map(|declaration| declaration.serial),
             digest: (self.stored.borrow().envelope()).map(|envelope| envelope.digest.clone()),
             components: components.collect(),
-            addresses: self.endpoint.addresses(),
+            addresses: self.endpoint.addresses().borrow().clone(),
         }
     }
 
@@ -465,12 +464,7 @@ impl Inner {
             let hosts = declaration.hosts.iter();
             let others = hosts.filter(|(name, _)| self.identity.host() != *name);
             let mut asked: FuturesUnordered<_> = others
-                .map(|(_, host)| {
-                    let kernel = Sender::Component(native::KERNEL);
-                    let (interface, function) = (Declared::INTERFACE, Declared::FUNCTION);
-                    let head = self.head(kernel, native::KERNEL, interface, function);
-                    wire::answers(&self.endpoint, host.id.into(), head)
-                })
+                .map(|(_, host)| self.reaches(host.id.into()))
                 .collect();
             if asked.is_empty() {
                 return Ok(());
@@ -484,13 +478,40 @@ impl Inner {
         }
     }
 
+    /// Returns whether the kernel `peer` answers this one.
+    async fn reaches(&self, peer: EndpointId) -> bool {
+        let kernel = Sender::Component(native::KERNEL);
+        let head = self.head(kernel, native::KERNEL, Ping::INTERFACE, Ping::FUNCTION);
+        wire::answers(&self.endpoint, peer, head).await
+    }
+
+    /// Has the target of `request` handle it for as long as the declaration, and the target if it is
+    /// native, admit it: the call, and the body of its answer, end once a new one does not.
     async fn deliver(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(Refused::Stopped.into());
         }
-        let declaration = self.declaration();
-        let (target, interface) = (&request.target, &request.interface);
-        refused::admit(declaration.as_deref(), &caller, target, interface)?;
+        let (target, interface) = (request.target.clone(), request.interface.clone());
+        let mut refused = Box::pin(refusal(
+            self.watch_declaration(),
+            self.natives.get(&target).cloned(),
+            caller.clone(),
+            target,
+            interface,
+        ));
+        let answer = tokio::select! {
+            biased;
+            refused = &mut refused => return Err(refused),
+            answered = self.handle(caller, request, message) => answered?,
+        };
+        let refused = stream::once(refused).map(Err);
+        Ok(Message {
+            value: answer.value,
+            body: until(answer.body, refused.boxed()).boxed(),
+        })
+    }
+
+    async fn handle(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
         if request.target == native::KERNEL {
             return crate::own::handle(self, &caller, &request, message).await;
         }
@@ -571,7 +592,7 @@ impl Inner {
         let hosts = hosts.iter();
         let hosts = hosts.filter_map(|name| Some((name, declaration.hosts.get(name)?.id)));
         let mut asked: FuturesUnordered<_> = hosts
-            .map(async |(name, id)| self.endpoint.answers(id.into()).await.then_some(name))
+            .map(async |(name, id)| self.reaches(id.into()).await.then_some(name))
             .collect();
         while let Some(answered) = asked.next().await {
             if let Some(name) = answered {
@@ -594,6 +615,41 @@ impl Inner {
         let response = self.send(head, &host, web::message_of(request)).await?;
         web::response_of(response)
     }
+}
+
+/// Returns why `caller` may not call `interface` of `target`, which is `native` if that is one, once a
+/// declaration of `declared` or the native component does not admit it.
+async fn refusal(
+    mut declared: watch::Receiver<Option<Arc<Declaration>>>,
+    native: Option<Arc<dyn Native>>,
+    caller: Caller,
+    target: Name,
+    interface: Interface,
+) -> Error {
+    loop {
+        let declaration = declared.borrow_and_update().clone();
+        if let Err(refused) = refused::admit(declaration.as_deref(), &caller, &target, &interface) {
+            return refused.into();
+        }
+        if let Some(Err(refused)) = native.as_ref().map(|it| it.admits(&caller, &interface)) {
+            return refused;
+        }
+        if declared.changed().await.is_err() {
+            return Refused::Stopped.into();
+        }
+    }
+}
+
+/// Returns `body` until `refused` has an item, which is then the last.
+fn until(body: Body, refused: Body) -> impl Stream<Item = Result<Bytes>> {
+    stream::unfold(Some((body, refused)), async |streams| {
+        let (mut body, mut refused) = streams?;
+        tokio::select! {
+            biased;
+            Some(refused) = refused.next() => Some((refused, None)),
+            chunk = body.next() => Some((chunk?, Some((body, refused)))),
+        }
+    })
 }
 
 /// The target of an import of a component of this kernel, chosen each time a request is sent.

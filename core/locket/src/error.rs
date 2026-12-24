@@ -31,7 +31,7 @@ pub enum Error {
     Exited(#[from] Exited),
     #[error("the body's writer was dropped unfinished")]
     Unfinished,
-    #[error("the body's reader stopped reading")]
+    #[error("the reader stopped reading")]
     Unread,
 }
 

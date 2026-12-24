@@ -31,7 +31,7 @@ mod release;
 mod story;
 
 pub use crate::error::{Refusal, report};
-pub use crate::machine::{Attached, Connection, Kernels, Machine, Terminal, Unset, Writer};
+pub use crate::machine::{Attached, Kernels, Machine, Terminal, Unset, Writer};
 pub use crate::nix::locked;
 pub use crate::release::Release;
 

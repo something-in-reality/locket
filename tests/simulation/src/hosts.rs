@@ -105,6 +105,8 @@ pub struct Hosts {
     applied: Mutex<BTreeMap<Name, Vec<Applied>>>,
     lines: Arc<Mutex<Vec<Line>>>,
     tasks: Tasks,
+    /// Shared with each program that a login runs.
+    logins: Arc<()>,
     me: Weak<Hosts>,
 }
 
@@ -186,6 +188,7 @@ impl Hosts {
             applied: Mutex::default(),
             lines: Arc::default(),
             tasks: Tasks::default(),
+            logins: Arc::default(),
             me: me.clone(),
         });
         hosts.internet.clone().serve(&hosts.tasks);
@@ -331,6 +334,17 @@ impl Hosts {
     #[must_use]
     pub fn lines(&self) -> Vec<Line> {
         self.lines.lock().clone()
+    }
+
+    /// Returns how many programs of logins run, on every host.
+    #[must_use]
+    pub fn logins(&self) -> usize {
+        Arc::strong_count(&self.logins) - 1
+    }
+
+    /// Counts a login until what this returns is dropped.
+    pub(crate) fn log_in(&self) -> Arc<()> {
+        Arc::clone(&self.logins)
     }
 
     /// Returns the running kernels, by host.

@@ -12,7 +12,6 @@ use identity::{Credential, Host};
 use schema::Request;
 use schema::declaration::{Declaration, Signed};
 use schema::{Interface, Name, Result, UserName};
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
@@ -42,7 +41,7 @@ mod wire;
 
 pub use database::{Database, WAITS};
 pub use native::{Handle, Native};
-pub use net::Message;
+pub use net::{Body, Message, body_of, items_of};
 pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
 
@@ -144,11 +143,12 @@ impl Kernel {
     }
 
     /// Answers the call that a program makes on `connection` as `user`: the caller of this function
-    /// has made sure that the program runs as them. Returns once the program closes the connection.
-    pub async fn answer<C>(&self, user: UserName, connection: C) -> net::Result<()>
-    where
-        C: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    {
+    /// has made sure that the program runs as them. Returns once the call is over, or why none came.
+    pub async fn answer(
+        &self,
+        user: UserName,
+        connection: impl net::local::Duplex,
+    ) -> net::Result<()> {
         self.inner.answer(user, connection).await
     }
 
@@ -278,9 +278,9 @@ impl Builder {
         engine::create().map_err(Error::Engine)?;
         let inner = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
+        inner.endpoint.serve(wire::Calls(weak.clone()));
         let database = Database::new(&inner, &schema::native::KERNEL);
         let tasks = [
-            tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::hand(weak.clone(), inner.watch_stored())),
             tokio::spawn(own::relay(
                 inner.endpoint.clone(),

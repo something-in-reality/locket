@@ -1,18 +1,29 @@
 //! The messages that two kernels exchange, and that a program of a host exchanges with its kernel.
 //!
-//! Every QUIC stream between two kernels is a sequence of frames: a length in four bytes,
-//! big-endian, then that many bytes, at most 64 MiB. A message is one bidirectional stream on
-//! [`ALPN`] with one frame, a [`MessageHead`]. Each stream that the message carries is a
-//! unidirectional stream: a frame of its [`StreamName`], its chunks, one frame each and none empty,
-//! an empty frame, and a frame of its [`End`]. The value of a request is a [`Request`], and that of
-//! its answer an [`Answer`]. A request of `wasi:http/handler` has its method, URI and headers as
-//! its values, as `http-serde` encodes them, and its body as its one stream.
+//! A call is one two-way stream of bytes. Between two kernels it is a bidirectional stream of QUIC,
+//! on a connection of the protocol [`ALPN`], and its value is a [`Request`]. Between a program and
+//! its kernel it is a connection to a Unix socket, and its value a [`Call`]. The request goes one
+//! way and the answer the other, both in one format: a sequence of frames, each a length in four
+//! bytes, big-endian, then that many bytes, at most 64 MiB.
 //!
-//! A program reaches its kernel through a Unix socket. A connection is multiplexed by yamux, whose
-//! streams carry the same frames, and carries one message, a [`Call`], and its [`Answer`].
+//! 1. The value: a [`Request`] or a [`Call`], or the [`Answer`] to one.
+//! 2. Any number of chunks, the body, none of them empty. A function that takes or returns typed
+//!    items has one in each chunk.
+//! 3. An empty frame, after which comes no chunk.
+//! 4. The [`Ended`]: whether the body is whole, or the error that cut it short.
 //!
-//! A change to any of these shapes takes a new [`ALPN`]. During a deploy a kernel of the old
-//! version does not accept it, and the request is retried until both run the new one.
+//! The caller keeps its way of the stream open until it is done with the answer, so where that way
+//! ends, and where the stream ends before the [`Ended`], the other side has gone.
+//!
+//! The value of a request of `wasi:http/handler` is its method, URI and headers, as `http-serde`
+//! encodes them, and its body is the request's; the same holds for the answer's status and headers.
+//!
+//! A later version of any of these shapes takes the next [`ALPN`]. For one release, `Router` serves
+//! the new protocol beside the old one, each with its own handler, and a kernel calls another by
+//! the newest protocol that both speak: it offers both as it connects, in its order of preference
+//! (`ConnectOptions::with_additional_alpns`), and the connection says which was chosen. The release
+//! after that drops the old one. The command of the next release calls the `locketd` of this one, so
+//! the socket has a later version too: a second socket beside the first, at a path of its own.
 
 use std::fmt;
 use std::str::FromStr;
@@ -23,26 +34,11 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::{Error, Interface, Name, ParseError, UserName};
 
-/// The ALPN of messages between kernels.
-pub const ALPN: &[u8] = b"locket/kernel/7";
+/// The ALPN of calls between kernels.
+pub const ALPN: &[u8] = b"locket/kernel/8";
 
-/// The head of a message, or of its answer: its value, and how many streams it carries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct MessageHead {
-    pub value: Vec<u8>,
-    pub streams: u32,
-}
-
-/// The first frame of a stream that a message carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct StreamName {
-    /// The id of the message's QUIC stream.
-    pub message: u64,
-    pub index: u32,
-}
-
-/// How a stream ended: cleanly, or with the writer's error.
-pub type End = Result<(), Error>;
+/// How a body ended: whole, or with its sender's error.
+pub type Ended = Result<(), Error>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Head {
@@ -135,22 +131,12 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            MessageHead 29339071de8d5f12
-            StreamName c70942a794cdc8ad
-            End 248459019bc76d0f
+            Ended 248459019bc76d0f
             Head a7b011d8b04cb042
             Request cc3f92aa0449365f
             Call faaf4fd5f401049a
             Answer abf9e5ecd34c1a43
         "#]]
-        .assert_eq(&schemas!(
-            MessageHead,
-            StreamName,
-            End,
-            Head,
-            Request,
-            Call,
-            Answer
-        ));
+        .assert_eq(&schemas!(Ended, Head, Request, Call, Answer));
     }
 }

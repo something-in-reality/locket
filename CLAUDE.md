@@ -104,7 +104,7 @@ installs the system that the envelope names, whose kernel runs it: that is how o
 
 - The release that the files lock makes the declaration: a command of another one runs `nix run .#locket` in its
   place. `nix flake update locket` is deployed by itself, as a host switches while it runs the declaration before.
-- What crosses a release keeps its layout: the envelope, `locket/kernel/7` between kernels, the interfaces of
+- What crosses a release keeps its layout: the envelope, `locket/kernel/8` between kernels, the interfaces of
   `core/locket/wit` that a kernel serves, what is on the hosts' disks, and the events. The body need not: where the
   command cannot read what runs, it says so and compares nothing.
 
@@ -124,11 +124,12 @@ installs the system that the envelope names, whose kernel runs it: that is how o
 `locketd` is the one program on a host. It delivers a request from a caller to the component that answers it, here or
 on another host, and it runs exactly what the newest declaration places on its host.
 
-- `Declaration::admits` is the one question it asks, on both sides of a call. Topics are the one other: a component
-  has those its `component.toml` declares (`Declaration::owns`), and `locket.*` are locket's own.
+- `Declaration::admits` is the one question it asks, on both sides of a call, which lasts as long as the declaration
+  that the kernel runs admits it. Topics are the one other: a component has those its `component.toml` declares
+  (`Declaration::owns`), and `locket.*` are locket's own.
 - A component is WebAssembly against WASI 0.3, one long-lived instance per host, in bounded memory. It is replaced once
   its replacement runs, and one that traps is started again after a wait. It keeps no memory that it could not fold
-  from events again. An interface passes values and byte streams, never a resource.
+  from events again. An interface passes values and at most one stream each way, never a resource.
 - Three components are native, because they answer before there is a declaration or would lose their guarantee
   otherwise: the kernel, `database` and `unsafe`.
 - A program of the host calls through `/var/run/locket.sock`. The operating system says which user runs it, so no user
@@ -148,9 +149,9 @@ on another host, and it runs exactly what the newest declaration places on its h
 | `locket:programs/unsafe` | `unsafe` on its own host: any program, as root, with the host's disk at `/` |
 | any other interface | the component that exports it |
 
-`locket:programs/login` is how a person gets in. `unsafe` opens a terminal and runs the host's own login on it, so what
-is left running outlives the terminal. The locket's key logs in as root, on a host with any declaration or none, and
-that and handing over a declaration are all it can do.
+`locket:programs/login` is how a person gets in, for as long as the host lists them. `unsafe` opens a terminal and runs
+the host's own login on it, so what is left running outlives the terminal. The locket's key logs in as root, on a host
+with any declaration or none, and that and handing over a declaration are all it can do.
 
 ## The database
 

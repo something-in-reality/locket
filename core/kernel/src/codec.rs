@@ -1,18 +1,16 @@
 //! A component's typed values as a [`Message`], and back.
 //!
 //! Each type is encoded as serde encodes its Rust counterpart in postcard: a record as a struct, a
-//! `variant`, `enum` or `result` as an enum, `flags` as the integer of its bits. A value that is a
-//! stream ([`Kind`]) is no bytes: the message carries it beside its value, in the order of the
-//! layout.
+//! `variant`, `enum` or `result` as an enum, `flags` as the integer of its bits. The one value that
+//! is a stream ([`Kind`]), if any, is no bytes: it is the message's body.
 
 use std::borrow::Borrow;
 use std::iter;
 
-use bytes::Bytes;
-use futures::stream::BoxStream;
+use net::Body;
 use serde::{Deserialize, Serialize};
 use wasmtime::component::Val;
-use wasmtime::component::types::{FutureType, Tuple, Type};
+use wasmtime::component::types::{StreamType, Tuple, Type};
 use wasmtime::error::Context as _;
 use wasmtime::{AsContextMut, Result, bail, ensure, format_err};
 
@@ -34,7 +32,7 @@ pub(crate) fn decode(
     let mut decoder = Decoder {
         store,
         bytes: &message.value,
-        streams: message.streams.into_iter(),
+        body: Some(message.body),
     };
     let values = decoder.all(types)?;
     let past = decoder.bytes.len();
@@ -42,10 +40,41 @@ pub(crate) fn decode(
     Ok(values)
 }
 
+/// Checks that a message carries every value of each of `types`, of which at most one is a stream.
+pub(crate) fn carried(types: impl IntoIterator<Item = Type>) -> Result<()> {
+    let types: Vec<Type> = types.into_iter().collect();
+    are_sized(types.iter().cloned())?;
+    ensure!(
+        types.iter().map(streams).sum::<usize>() <= 1,
+        "more than one stream one way is not carried"
+    );
+    Ok(())
+}
+
+/// Returns how many streams a value of `ty` has. A list that has one may have any number.
+fn streams(ty: &Type) -> usize {
+    match ty {
+        ty if kind(ty).is_some() => 1,
+        Type::List(list) => 2 * streams(&list.ty()),
+        Type::Tuple(tuple) => tuple.types().map(|ty| streams(&ty)).sum(),
+        Type::Record(record) => record.fields().map(|field| streams(&field.ty)).sum(),
+        Type::Variant(variant) => {
+            let cases = variant.cases().filter_map(|case| case.ty);
+            cases.map(|ty| streams(&ty)).sum()
+        }
+        Type::Option(option) => streams(&option.ty()),
+        Type::Result(result) => {
+            let types = result.ok().into_iter().chain(result.err());
+            types.map(|ty| streams(&ty)).sum()
+        }
+        _ => 0,
+    }
+}
+
 /// Checks that a message carries every value of each of `types`, and returns whether the values of
 /// one of them are each encoded in at least one byte. A list whose elements are not is refused, as
 /// its length would bound nothing.
-pub(crate) fn carried(types: impl IntoIterator<Item = Type>) -> Result<bool> {
+fn are_sized(types: impl IntoIterator<Item = Type>) -> Result<bool> {
     let mut types = types.into_iter();
     types.try_fold(false, |any, ty| Ok(is_sized(&ty)? || any))
 }
@@ -58,9 +87,11 @@ fn is_sized(ty: &Type) -> Result<bool> {
         Type::Own(_) | Type::Borrow(_) => bail!("a resource is not carried"),
         Type::ErrorContext => bail!("an `error-context` is not carried"),
         Type::Future(_) => {
-            bail!("a future other than the end of a stream or a program is not carried")
+            bail!("a future other than the end of a stream is not carried")
         }
-        Type::Stream(_) => bail!("a stream of other than `u8` is not carried"),
+        Type::Stream(_) => {
+            bail!("a stream of other than `u8` or a program's output is not carried")
+        }
         Type::Map(_) | Type::FixedLengthList(_) => {
             bail!("a map or a list of a fixed length is not carried")
         }
@@ -77,11 +108,15 @@ fn is_sized(ty: &Type) -> Result<bool> {
             );
             Ok(true)
         }
-        Type::Tuple(tuple) => carried(tuple.types()),
-        Type::Record(record) => carried(record.fields().map(|field| field.ty)),
-        Type::Variant(variant) => carried(variant.cases().filter_map(|case| case.ty)).and(Ok(true)),
+        Type::Tuple(tuple) => are_sized(tuple.types()),
+        Type::Record(record) => are_sized(record.fields().map(|field| field.ty)),
+        Type::Variant(variant) => {
+            are_sized(variant.cases().filter_map(|case| case.ty)).and(Ok(true))
+        }
         Type::Option(option) => is_sized(&option.ty()).and(Ok(true)),
-        Type::Result(result) => carried(result.ok().into_iter().chain(result.err())).and(Ok(true)),
+        Type::Result(result) => {
+            are_sized(result.ok().into_iter().chain(result.err())).and(Ok(true))
+        }
         _ => Ok(true),
     }
 }
@@ -100,8 +135,8 @@ pub(crate) fn is_error(ty: &Type) -> bool {
 fn kind(ty: &Type) -> Option<Kind> {
     match ty {
         Type::Stream(stream) if stream.ty() == Some(Type::U8) => Some(Kind::Bytes),
+        Type::Stream(stream) if is_output(stream) => Some(Kind::Output),
         Type::Tuple(tuple) if is_ended(tuple) => Some(Kind::Contents),
-        Type::Future(future) if is_exit(future) => Some(Kind::Exit),
         _ => None,
     }
 }
@@ -121,18 +156,25 @@ fn is_ended(tuple: &Tuple) -> bool {
         && end.err().as_ref().is_some_and(is_error)
 }
 
-/// Returns whether `future` is how a program ended, `future<result<exit, error>>`, whose `exit` is
-/// `variant { exited(u8), signaled(u8) }`.
-fn is_exit(future: &FutureType) -> bool {
-    let Some(Type::Result(end)) = future.ty() else {
+/// Returns whether `stream` is one of `locket:programs/types.output`, `variant { stdout(list<u8>),
+/// stderr(list<u8>), ended(exit) }`, whose `exit` is `variant { exited(u8), signaled(u8) }`.
+fn is_output(stream: &StreamType) -> bool {
+    let Some(Type::Variant(output)) = stream.ty() else {
         return false;
     };
-    let Some(Type::Variant(exit)) = end.ok() else {
+    let cases: Vec<_> = output.cases().map(|case| (case.name, case.ty)).collect();
+    let [
+        ("stdout", Some(Type::List(stdout))),
+        ("stderr", Some(Type::List(stderr))),
+        ("ended", Some(Type::Variant(exit))),
+    ] = cases.as_slice()
+    else {
         return false;
     };
     let exits = ["exited", "signaled"].map(|case| (case, Some(Type::U8)));
-    exit.cases().map(|case| (case.name, case.ty)).eq(exits)
-        && end.err().as_ref().is_some_and(is_error)
+    stdout.ty() == Type::U8
+        && stderr.ty() == Type::U8
+        && exit.cases().map(|case| (case.name, case.ty)).eq(exits)
 }
 
 struct Encoder<S> {
@@ -163,8 +205,7 @@ impl<S: AsContextMut> Encoder<S> {
 
     fn value(&mut self, value: &Val, ty: &Type) -> Result<()> {
         if let Some(kind) = kind(ty) {
-            let stream = pipe::out_of(&mut self.store, kind, value)?;
-            self.message.streams.push(stream);
+            self.message.body = pipe::out_of(&mut self.store, kind, value)?;
             return Ok(());
         }
         match (ty, value) {
@@ -230,7 +271,7 @@ fn mismatch() -> wasmtime::Error {
 struct Decoder<'a, S> {
     store: S,
     bytes: &'a [u8],
-    streams: std::vec::IntoIter<BoxStream<'static, schema::Result<Bytes>>>,
+    body: Option<Body>,
 }
 
 impl<'a, S: AsContextMut> Decoder<'a, S> {
@@ -268,8 +309,8 @@ impl<'a, S: AsContextMut> Decoder<'a, S> {
 
     fn value(&mut self, ty: &Type) -> Result<Val> {
         if let Some(kind) = kind(ty) {
-            let stream = self.streams.next().context("a stream lacks its bytes")?;
-            return pipe::into(&mut self.store, stream, kind);
+            let body = self.body.take().context("a second stream")?;
+            return pipe::into(&mut self.store, body, kind);
         }
         Ok(match ty {
             Type::Bool => Val::Bool(self.take()?),

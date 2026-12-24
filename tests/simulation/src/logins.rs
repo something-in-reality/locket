@@ -12,7 +12,7 @@ use bytes::Bytes;
 use futures::{StreamExt as _, stream};
 use schema::Name;
 use schema::kernel::Exit;
-use schema::programs::{Command, Size};
+use schema::programs::{Command, Input, Size};
 use tokio::io::{AsyncWriteExt as _, copy};
 use tokio::sync::{mpsc, oneshot};
 use unsafe_::{Process, Screen, Shown, System};
@@ -86,13 +86,22 @@ impl Login {
         let (mut error, stderr) = tokio::io::duplex(1 << 16);
         let (exited, ran) = oneshot::channel();
         let machine = hosts.machine(machine);
+        let open = hosts.log_in();
         hosts.tasks().spawn(async move {
+            let _open = open;
             let status = match self.program.split_once(' ') {
                 None if self.program == "whoami" => {
                     let user = format!("{}\n", self.user);
                     output.write_all(user.as_bytes()).await.map(|()| 0)
                 }
                 None if self.program == "cat" => copy(&mut input, &mut output).await.map(|_| 0),
+                Some(("cat;", after)) => {
+                    let written = after.strip_prefix("echo ").expect("an echo").to_owned() + "\n";
+                    let copied = copy(&mut input, &mut output).await;
+                    copied
+                        .and(output.write_all(written.as_bytes()).await)
+                        .map(|()| 0)
+                }
                 Some(("exit", status)) => Ok(status.parse().expect("a status")),
                 _ => {
                     let unknown = format!("{}: not found\n", self.program);
@@ -118,12 +127,10 @@ impl Login {
         let (shown, output) = mpsc::unbounded_channel();
         let (exited, ran) = oneshot::channel();
         let prompt = format!("{}@{machine}", self.user);
+        let open = hosts.log_in();
         hosts.tasks().spawn(async move {
-            let Screen {
-                size,
-                mut sizes,
-                mut input,
-            } = screen;
+            let _open = open;
+            let Screen { size, mut input } = screen;
             let sized =
                 |Size { columns, rows }| Bytes::from(format!("{prompt} {columns}x{rows}$ "));
             let mut next = Some(sized(size));
@@ -132,16 +139,19 @@ impl Login {
                     break;
                 }
                 next = tokio::select! {
-                    Some(size) = sizes.next() => Some(sized(size)),
-                    Some(Ok(typed)) = input.next() => {
-                        let status = std::str::from_utf8(&typed).ok();
-                        let status = status.and_then(|line| line.strip_prefix("exit "));
-                        if let Some(status) = status.and_then(|status| status.trim().parse().ok()) {
-                            exited.send(Exit::Exited(status)).ok();
-                            return Ok(());
+                    Some(Ok(input)) = input.next() => match input {
+                        Input::Resize(size) => Some(sized(size)),
+                        Input::Bytes(typed) => {
+                            let status = std::str::from_utf8(&typed).ok();
+                            let status = status.and_then(|line| line.strip_prefix("exit "));
+                            let status = status.and_then(|status| status.trim().parse().ok());
+                            if let Some(status) = status {
+                                exited.send(Exit::Exited(status)).ok();
+                                return Ok(());
+                            }
+                            Some(typed.into())
                         }
-                        Some(typed)
-                    }
+                    },
                     () = shown.closed() => None,
                 };
             }

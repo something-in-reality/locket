@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use schema::database::{Next, Page, Read, Start};
 use schema::declaration::Signed;
 use schema::kernel::Declared;
+use schema::wire::Call;
 use schema::{Error, Name, Request, Result, TopicName};
 
 use crate::machine::Kernels;
@@ -66,7 +67,15 @@ impl Locketd {
         let connection = connection.map_err(|error| {
             Error::Retry(format!("this machine's `locketd` does not answer: {error}"))
         })?;
-        net::local::request(connection, component, host, request).await
+        let request = request.map(|request| Call {
+            component: component.cloned(),
+            host: host.cloned(),
+            interface: R::INTERFACE,
+            function: R::FUNCTION.to_owned(),
+            values: schema::encode(&request),
+        });
+        let answer = net::local::call(connection, request).await?;
+        Ok(answer.try_map(|value| schema::decode(&value))?)
     }
 
     /// Returns the declaration that this machine runs, then a newer one of another release, if any;
@@ -103,14 +112,14 @@ mod tests {
     use futures::FutureExt as _;
     use futures::future::BoxFuture;
     use identity::{RelayUrl, SecretKey};
+    use net::local::Duplex;
 
     use super::*;
-    use crate::machine::Connection;
 
     struct Stopped;
 
     impl Kernels for Stopped {
-        fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>> {
+        fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Duplex>>> {
             async { Err(io::ErrorKind::ConnectionRefused.into()) }.boxed()
         }
 

@@ -337,8 +337,7 @@ impl Shared {
             let appended = self.append(by, &topic, puts, cause).await?;
             Ok(Message::from(schema::encode(&appended)))
         } else if is::<database::Store>(&interface, &function) {
-            let contents = message.streams.into_iter().next();
-            let stored = self.store(contents.ok_or(Error::Streamless)?).await?;
+            let stored = self.store(message.body).await?;
             Ok(Message::from(schema::encode(&stored)))
         } else if is::<Next>(&interface, &function) {
             let Next { topic, key, start } = schema::decode(&message.value)?;
@@ -354,7 +353,7 @@ impl Shared {
             let topic = self.owned(&by, &topic)?;
             Ok(Message {
                 value: schema::encode(&()),
-                streams: vec![self.file(&topic, position, start).await?],
+                body: self.file(&topic, position, start).await?,
             })
         } else {
             Err(Error::Unhandled {

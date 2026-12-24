@@ -13,13 +13,12 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bytes::Bytes;
 use futures::future::{self, BoxFuture};
 use futures::stream::{self, BoxStream};
-use futures::{FutureExt as _, StreamExt as _};
-use kernel::{Handle, Message, Native};
+use futures::{FutureExt as _, Stream, StreamExt as _, TryStreamExt as _};
+use kernel::{Body, Handle, Message, Native, body_of, items_of};
 use schema::kernel::{Exit, State};
-use schema::programs::{Command, LOGIN, Login, Run, Size};
+use schema::programs::{Command, Input, LOGIN, Login, Output, Run};
 use schema::{Caller, Error, Interface, Name, Request, Transient, declaration};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
@@ -32,8 +31,6 @@ pub use system::System;
 
 /// The user that the locket's own key logs in as.
 const ROOT: &str = "root";
-
-type Stream = BoxStream<'static, schema::Result<Bytes>>;
 
 /// The native component `unsafe` of a host.
 pub struct Unsafe {
@@ -68,8 +65,6 @@ enum Refused {
         interface: Interface,
         function: String,
     },
-    #[error("expected a call with {expected} streams, found {found}")]
-    Streams { expected: usize, found: usize },
     #[error("failed to start `{program}`")]
     Unstarted {
         program: String,
@@ -114,15 +109,12 @@ impl Unsafe {
         function: &str,
         message: Message,
     ) -> schema::Result<Message> {
-        let streams = if calls::<Run>(interface, function) {
-            let run = message.try_map(|value| schema::decode::<Run>(&value))?;
-            let [input] = streams(run.streams)?;
-            local(self.kernel.host(), caller)?;
-            self.run(run.value.command, input)?
+        let Message { value, body } = message;
+        let body = if calls::<Run>(interface, function) {
+            let Run { command } = schema::decode(&value)?;
+            self.run(command, body)?
         } else if calls::<Login>(interface, function) {
-            let login = message.try_map(|value| schema::decode::<Login>(&value))?;
-            let [input, sizes] = streams(login.streams)?;
-            self.login(caller, login.value, input, sizes)?
+            self.login(caller, schema::decode(&value)?, items_of(body).boxed())?
         } else {
             return Err(Error::from(Refused::Unknown {
                 interface: interface.clone(),
@@ -131,33 +123,30 @@ impl Unsafe {
         };
         Ok(Message {
             value: schema::encode(&()),
-            streams: streams.into(),
+            body,
         })
     }
 
-    /// Starts `command`, which reads `input`, and returns its output, its errors and how it ends.
-    fn run(&self, command: Command, input: Stream) -> Result<[Stream; 3], Refused> {
+    /// Starts `command`, which reads `input`, and returns what it writes and how it ends. Dropping
+    /// that ends it.
+    fn run(&self, command: Command, input: Body) -> Result<Body, Refused> {
         let program = command.program.clone();
         let process = self.proc.spawn(command);
         let process = process.map_err(|source| Refused::Unstarted { program, source })?;
         let feeding = AbortOnDropHandle::new(tokio::spawn(proc::fed(input, process.stdin)));
+        let stdout = proc::chunks(process.stdout).map_ok(|bytes| Output::Stdout(bytes.into()));
+        let stderr = proc::chunks(process.stderr).map_ok(|bytes| Output::Stderr(bytes.into()));
         let status = process.status.inspect(move |_| drop(feeding));
-        Ok([
-            proc::chunks(process.stdout),
-            proc::chunks(process.stderr),
-            ended(status.boxed()),
-        ])
+        Ok(whole(stream::select(stdout, stderr), status))
     }
 
-    /// Starts the host's own login for `caller`, and returns its output, its errors and how it
-    /// ends.
+    /// Starts the host's own login for `caller`, and returns what it writes and how it ends.
     fn login(
         &self,
         caller: &Caller,
         login: Login,
-        input: Stream,
-        sizes: Stream,
-    ) -> Result<[Stream; 3], Refused> {
+        input: BoxStream<'static, schema::Result<Input>>,
+    ) -> Result<Body, Refused> {
         let user = self.user(caller)?;
         let Login { program, screen } = login;
         let kind = screen.as_ref().map(|screen| screen.kind.as_str());
@@ -166,18 +155,23 @@ impl Unsafe {
         let command = (self.system).login(&unit, &user, &program.join(" "), kind);
         tracing::info!("`{caller}` logs in as `{user}`");
         let Some(screen) = screen else {
-            return self.run(command, input);
+            let bytes = input.try_filter_map(|input| {
+                future::ready(Ok(match input {
+                    Input::Bytes(bytes) => Some(bytes.into()),
+                    Input::Resize(_) => None,
+                }))
+            });
+            return self.run(command, bytes.boxed());
         };
         let program = command.program.clone();
-        let sizes = sizes.filter_map(async |size| schema::decode::<Size>(&size.ok()?).ok());
         let screen = Screen {
             size: screen.size,
-            sizes: sizes.boxed(),
             input,
         };
         let shown = self.proc.show(command, screen);
         let shown = shown.map_err(|source| Refused::Unstarted { program, source })?;
-        Ok([shown.output, stream::empty().boxed(), ended(shown.status)])
+        let output = shown.output.map_ok(|bytes| Output::Stdout(bytes.into()));
+        Ok(whole(output, shown.status))
     }
 
     /// Returns the user of this host that `caller` is.
@@ -196,6 +190,15 @@ impl Unsafe {
 }
 
 impl Native for Unsafe {
+    fn admits(&self, from: &Caller, interface: &Interface) -> schema::Result<()> {
+        if Login::INTERFACE.serves(interface) {
+            self.user(from)?;
+        } else {
+            local(self.kernel.host(), from)?;
+        }
+        Ok(())
+    }
+
     fn handle(
         &self,
         from: Caller,
@@ -228,20 +231,16 @@ fn calls<R: Request>(interface: &Interface, function: &str) -> bool {
     R::INTERFACE.serves(interface) && function == R::FUNCTION
 }
 
-fn streams<const N: usize>(streams: Vec<Stream>) -> Result<[Stream; N], Refused> {
-    <[Stream; N]>::try_from(streams).map_err(|streams| Refused::Streams {
-        expected: N,
-        found: streams.len(),
-    })
-}
-
-/// Returns one chunk, once the program has ended. Dropping it before then ends the program.
-fn ended(status: BoxFuture<'static, io::Result<Exit>>) -> Stream {
+/// Returns the body of `output`, and then of how the program ended.
+fn whole(
+    output: impl Stream<Item = schema::Result<Output>> + Send + 'static,
+    status: impl Future<Output = io::Result<Exit>> + Send + 'static,
+) -> Body {
     let ended = status.map(|exit| match exit {
-        Ok(exit) => Ok(Bytes::from(schema::encode(&exit))),
+        Ok(exit) => Ok(Output::Ended(exit)),
         Err(error) => Err(Error::Retry(error.to_string())),
     });
-    stream::once(ended).boxed()
+    body_of(output.chain(stream::once(ended)))
 }
 
 #[cfg(test)]
