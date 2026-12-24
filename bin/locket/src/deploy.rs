@@ -416,7 +416,13 @@ impl Following<'_> {
             {
                 Phase::Failed("it has never started".to_owned())
             } else {
-                Phase::Moves("it has not said what it runs".to_owned())
+                Phase::Moves(match self.story.statuses.is_empty() {
+                    true => "nothing is known of it, as the database does not answer".to_owned(),
+                    false => {
+                        "it was never heard of, as it is off or has no credential of this locket"
+                            .to_owned()
+                    }
+                })
             };
         };
         if status.digest.as_ref() != Some(&self.envelope.digest) {
