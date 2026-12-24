@@ -2,10 +2,11 @@
 # the host of switching/locket.nix in QEMU, from the disk that modules/image.nix writes, with UEFI,
 # systemd-boot, systemd, `locketd` and the release's components as every host has them. Its first files
 # are those of `locket key credential`, and a user of it deploys each of `systems`, without the locket's
-# key but where a host joins.
+# key but where a host joins, or where the other release made the declaration before.
 #
 # The disk has the release of locket `before`, whose command makes the first files. The command of this one
-# deploys the systems, each of which is this one's, so the first of them is an upgrade.
+# deploys the systems, each of which is this one's, so the first of them is an upgrade. The command of `before`
+# then deploys the first system again, which is the way back.
 #
 # A host keeps a system once another host of the locket has answered it. The locket has the machine
 # alone, which is then answered at once, or the host `other` too, which does not exist, so that nobody
@@ -31,7 +32,7 @@ let
   linux = "aarch64-linux";
 
   # The release of locket before this one.
-  before = builtins.getFlake "github:something-in-reality/locket/070fa90b93280867bfdef9b99983e3c5e96c3d38";
+  before = builtins.getFlake "github:something-in-reality/locket/320df31684b39afc7de461f814fc81440df9c65b";
 
   # The file of the machine that has what its command's nix prints.
   evaluation = "/etc/printed.json";
@@ -40,8 +41,15 @@ let
   # takes to start `nixos`.
   confirmTimeout = 60;
 
+  # What the release of locket `flake` makes of the locket of this test.
+  outputs =
+    flake:
+    flake.lib.outputs {
+      self = if flake.outPath == before.outPath then ./switching/before else ./switching;
+    };
+
   # The machine by the release of locket `flake`.
-  machine = flake: (flake.lib.outputs { self = ./switching; }).nixosConfigurations.machine;
+  machine = flake: (outputs flake).nixosConfigurations.machine;
 
   # The command of the release `flake`, whose nix evaluates nothing.
   command =
@@ -132,7 +140,7 @@ let
   printed =
     flake: config:
     let
-      evaluated = (flake.lib.outputs { self = ./switching; }).locket;
+      evaluated = (outputs flake).locket;
       inherit (config.system.build) toplevel;
       host =
         evaluated.hosts.machine
@@ -217,6 +225,10 @@ in
               FILES = "/persist/switching"
               KEY = f"LOCKET_KEY_FILE={FILES}/key"
 
+              # The command of each release, whether it says that the machine may restart, and why it needs the key.
+              BEFORE = ("${lib.getExe (command before pkgs)}", False, "host `machine` is new")
+              THIS = ("${lib.getExe (command self pkgs)}", True, "so this one makes the hosts' keys again")
+
               # A disk larger than the image, as a provider's is, so the machine grows `persist`.
               os.environ["NIX_DISK_IMAGE"] = os.path.abspath("machine.qcow2")
               subprocess.run(
@@ -290,6 +302,27 @@ in
                   return machine.execute(f"{deploying(name, 'alone', locket, restarts)} 2>&1")
 
 
+              def installs(name: str, locket: str, restarts: bool, why: str) -> None:
+                  """Deploys the system `name` with the program `locket`, which is of another release than the
+                  machine runs and cannot read its declaration. Without the key it says `why` and changes
+                  nothing."""
+                  had = "readlink -f /run/current-system; sha256sum /var/lib/locket/kernel/declarations"
+                  before = machine.succeed(had)
+                  ended, printed = deploy(name, locket, restarts)
+                  print(printed)
+                  t.assertEqual(ended, 1, printed)
+                  t.assertIn(f"{why}, which takes the locket's key", printed)
+                  t.assertEqual(machine.succeed(had), before)
+
+                  ended, printed = deploy(name, f"{KEY} {locket}", restarts)
+                  print(printed)
+                  t.assertEqual(ended, 0, printed)
+                  # The `nixos` of the release before does not say what it runs.
+                  t.assertEqual("machine may restart: " in printed, restarts, printed)
+                  runs(name)
+                  machine.fail("systemctl is-active locket-rollback.timer")
+
+
               def begin(name: str, hosts: str, restarts: bool = False) -> None:
                   """Begins a deploy of the system `name` in a locket of `hosts`. It does not end: the
                   machine reboots, or `other` never answers."""
@@ -350,14 +383,13 @@ in
                   ended, printed = deploy("first")
                   t.assertEqual(ended, 0, printed)
                   before = machine.succeed("systemctl show --property=MainPID locket")
-                  ended, printed = deploy("next", "${lib.getExe (command self pkgs)}", restarts=True)
-                  print(printed)
-                  t.assertEqual(ended, 0, printed)
-                  t.assertIn("machine may restart: ", printed)
-                  runs("next")
+                  installs("next", *THIS)
                   t.assertEqual(entries("next"), ["+1"])
-                  machine.fail("systemctl is-active locket-rollback.timer")
                   t.assertNotEqual(machine.succeed("systemctl show --property=MainPID locket"), before)
+
+              with subtest("the release before is deployed again, and this one after it"):
+                  installs("first", *BEFORE)
+                  installs("next", *THIS)
 
               with subtest("a system whose activation fails is reverted"):
                   ended, printed = deploy("broken")
