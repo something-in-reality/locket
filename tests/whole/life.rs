@@ -390,14 +390,18 @@ impl Life {
         format!("{}\n{wrote}\n{}\n{}", self.told(), logged.out, logged.err)
     }
 
-    /// Takes the disk of every host but the guests' at once. A person installs their own machines again.
+    /// Takes the disk of every host at once. A person installs their own machines again, the guests go with
+    /// their Mac's disk, and `spare` in the cloud starts from its image.
     pub(crate) async fn begin_again(&self) {
-        let hosts = [SPARE, LAPTOP, VM, CLOUD];
-        for host in hosts {
+        let abroad = self.world.files().abroad && self.world.runs(SPARE);
+        for host in [SPARE, LAPTOP, VM, CLOUD] {
             self.world.stop(host).await;
         }
         for host in [LAPTOP, VM, CLOUD] {
             self.lose(host).await;
+        }
+        if abroad {
+            self.blank(SPARE).await;
         }
     }
 }
