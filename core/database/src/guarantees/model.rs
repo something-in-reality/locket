@@ -1,18 +1,18 @@
 //! A model of the store: the events it keeps as appends and retention make them, against which
-//! proptest-state-machine checks [`Store`] over sequences of both, with the store closed and opened
-//! again between them. At each step, what a power cut leaves of the directory opens too, and holds
-//! the same events.
+//! proptest-state-machine checks [`Store`] over sequences of both, with the store opened again between
+//! them, whether it was closed or not.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
+use object_store::memory::InMemory;
 use proptest::prelude::*;
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state_machine};
 use schema::database::{Conflict, Expected, Position, Put, Start};
 use schema::test::user;
 use schema::{Retention, TopicName};
+use tokio::runtime::Runtime;
 
-use crate::disk::cut;
+use super::Place;
 use crate::store::{Appended, Store};
 
 /// A compacted topic of the model.
@@ -41,12 +41,11 @@ struct Event {
     time: u64,
 }
 
-/// The store as the model has it: each event it keeps and each it ever had, by position, the last
+/// The store as the model has it: each event it keeps by position, the last
 /// position, the clock, and what the last append answered.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Model {
     kept: BTreeMap<Position, Event>,
-    appended: BTreeMap<Position, Event>,
     last: Position,
     time: u64,
     answer: Option<Appended>,
@@ -63,9 +62,9 @@ enum Transition {
     },
     /// Applies the topics' retention once `elapsed` milliseconds pass.
     Retain { elapsed: u64 },
-    /// Closes the store and opens it again once `elapsed` milliseconds pass, then applies the
+    /// Opens the store again once `elapsed` milliseconds pass, closed before or not, then applies the
     /// topics' retention, as the database does.
-    Reopen { elapsed: u64 },
+    Reopen { elapsed: u64, closes: bool },
 }
 
 impl Model {
@@ -86,8 +85,7 @@ impl Model {
     /// Adds `event` at the next position.
     fn add(&mut self, event: Event) {
         self.last = self.last.next();
-        self.kept.insert(self.last, event.clone());
-        self.appended.insert(self.last, event);
+        self.kept.insert(self.last, event);
     }
 
     /// Appends `puts` to `topic` at the model's time, unless a condition does not hold.
@@ -147,7 +145,14 @@ impl ReferenceStateMachine for Model {
     type Transition = Transition;
 
     fn init_state() -> BoxedStrategy<Model> {
-        Just(Model::default()).boxed()
+        let model = Model {
+            kept: BTreeMap::new(),
+            // Its first opening gives one.
+            last: Position::from(1),
+            time: 0,
+            answer: None,
+        };
+        Just(model).boxed()
     }
 
     fn transitions(state: &Model) -> BoxedStrategy<Transition> {
@@ -181,7 +186,8 @@ impl ReferenceStateMachine for Model {
             puts,
         });
         let retain = (0..90_000_u64).prop_map(|elapsed| Transition::Retain { elapsed });
-        let reopen = (0..90_000_u64).prop_map(|elapsed| Transition::Reopen { elapsed });
+        let reopen = (0..90_000_u64, any::<bool>());
+        let reopen = reopen.prop_map(|(elapsed, closes)| Transition::Reopen { elapsed, closes });
         prop_oneof![3 => append, 1 => retain, 1 => reopen].boxed()
     }
 
@@ -200,9 +206,9 @@ impl ReferenceStateMachine for Model {
                 state.time += elapsed;
                 state.retain();
             }
-            Transition::Reopen { elapsed } => {
+            Transition::Reopen { elapsed, .. } => {
                 state.time += elapsed;
-                state.last = state.last.max(Position::from(state.time));
+                state.last = state.last.next().max(Position::from(state.time));
                 state.retain();
             }
         }
@@ -210,101 +216,128 @@ impl ReferenceStateMachine for Model {
     }
 }
 
-/// A store in a directory of its own.
+/// A store in a storage of its own: a folder, or a bucket in memory.
 struct Tested {
+    runtime: Runtime,
     store: Store,
-    directory: tempfile::TempDir,
+    place: Place,
 }
 
-/// The store, tested against [`Model`].
-struct Modelled;
+/// The store, tested against [`Model`] in a folder or in memory.
+struct Modelled<const FOLDER: bool>;
 
-/// Returns each event that `store` holds, by position.
-fn events(store: &Store) -> BTreeMap<Position, Event> {
+/// Returns the events of `topic` in `store` from `start`, by position.
+async fn events(store: &Store, topic: &TopicName, mut start: Start) -> BTreeMap<Position, Event> {
     let mut events = BTreeMap::new();
-    for topic in [COMPACTED, PERIOD] {
-        let mut start = Start::All;
-        loop {
-            let page = store.page(&topic, None, start).expect("a page");
-            events.extend(page.events.into_iter().map(|record| {
-                let event = Event {
-                    topic: topic.clone(),
-                    key: record.key,
-                    value: record.value,
-                    time: record.time,
-                };
-                (record.position, event)
-            }));
-            if page.last {
-                break;
-            }
-            start = Start::After(page.next);
+    loop {
+        let page = store.page(topic, None, start).await.expect("a page");
+        events.extend(page.events.into_iter().map(|record| {
+            let event = Event {
+                topic: topic.clone(),
+                key: record.key,
+                value: record.value,
+                time: record.time,
+            };
+            (record.position, event)
+        }));
+        if page.last {
+            return events;
         }
+        start = Start::After(page.next);
     }
-    events
 }
 
-/// Asserts that the store in `directory` opens with every event `model` keeps, and with none it
-/// never had: a deleted event may be there until the file is written again.
-fn assert_opens(directory: &Path, model: &Model) {
-    let store = Store::open(directory, model.time).expect("the store opens");
-    let events = events(&store);
-    let had = |(position, event)| model.appended.get(position) == Some(event);
-    assert!(events.iter().all(had), "{events:?}");
-    let has = |(position, _): (&Position, _)| events.contains_key(position);
-    assert!(model.kept.iter().all(has), "{events:?}");
+/// Asserts that `store` holds what `model` keeps.
+async fn assert_holds(store: &Store, model: &Model) {
+    let (mut every, mut newest) = (BTreeMap::new(), BTreeMap::new());
+    for topic in [COMPACTED, PERIOD] {
+        every.extend(events(store, &topic, Start::All).await);
+        newest.extend(events(store, &topic, Start::Newest).await);
+    }
+    assert_eq!(every, model.kept);
+    every.retain(|position, event| event.value.is_some() && model.is_newest(*position, event));
+    assert_eq!(newest, every);
 }
 
-impl StateMachineTest for Modelled {
+fn topics() -> BTreeMap<TopicName, Retention> {
+    BTreeMap::from([COMPACTED, PERIOD].map(|topic| (topic.clone(), retention(&topic))))
+}
+
+impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
     type SystemUnderTest = Tested;
     type Reference = Model;
 
     fn init_test(_: &Model) -> Tested {
-        cut::record();
-        let directory = tempfile::tempdir().expect("a directory");
-        let store = Store::open(directory.path(), 0).expect("the store opens");
-        Tested { store, directory }
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_all().build().expect("a runtime");
+        let place = match FOLDER {
+            true => Place::folder(),
+            false => Place::memory(InMemory::new()),
+        };
+        let store = runtime.block_on(async {
+            let store = Store::open(&place.storage, 0).await?;
+            store.begin(0).await.map(|()| store)
+        });
+        let store = store.expect("the store opens");
+        Tested {
+            runtime,
+            store,
+            place,
+        }
     }
 
-    fn apply(tested: Tested, model: &Model, transition: Transition) -> Tested {
-        let by = user();
+    fn apply(mut tested: Tested, model: &Model, transition: Transition) -> Tested {
         let Tested {
-            mut store,
-            directory,
-        } = tested;
-        match transition {
-            Transition::Append { topic, puts, .. } => {
-                let answer = store.append(by, model.time, &topic, puts, None);
-                assert_eq!(Some(answer.expect("appended")), model.answer);
+            runtime,
+            store,
+            place,
+        } = &mut tested;
+        let by = user();
+        runtime.block_on(async {
+            match transition {
+                Transition::Append { topic, puts, .. } => {
+                    let answer = store.append(&by, model.time, &topic, &puts, None).await;
+                    assert_eq!(Some(answer.expect("appended")), model.answer);
+                }
+                Transition::Retain { .. } => {
+                    let retained = store.retain(&by, model.time, &topics()).await;
+                    retained.expect("retained");
+                }
+                Transition::Reopen { closes, .. } => {
+                    if closes {
+                        store.close().await;
+                    }
+                    let opened = Store::open(&place.storage, 0).await;
+                    *store = opened.expect("the store opens again");
+                    store.begin(model.time).await.expect("it goes on");
+                    let retained = store.retain(&by, model.time, &topics()).await;
+                    retained.expect("retained");
+                }
             }
-            Transition::Retain { .. } => {
-                let retained = store.retain(&by, model.time, retention);
-                retained.expect("retained");
-            }
-            Transition::Reopen { .. } => {
-                drop(store);
-                store = Store::open(directory.path(), model.time).expect("the store opens again");
-                let retained = store.retain(&by, model.time, retention);
-                retained.expect("retained");
-            }
-        }
-        Tested { store, directory }
+        });
+        tested
     }
 
     fn check_invariants(tested: &Tested, model: &Model) {
         assert_eq!(*tested.store.stored().borrow(), model.last);
-        assert_eq!(events(&tested.store), model.kept);
-        let left = tempfile::tempdir().expect("a directory");
-        cut::power(tested.directory.path(), left.path());
-        assert_opens(left.path(), model);
+        tested.runtime.block_on(assert_holds(&tested.store, model));
     }
 }
 
 prop_state_machine! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
+    #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
-    fn the_store_keeps_the_events_its_model_keeps_across_reopening_and_power_cuts(
-        sequential 1..20 => Modelled
+    fn the_store_in_a_bucket_keeps_the_events_its_model_keeps(
+        sequential 1..20 => Modelled<false>
+    );
+}
+
+prop_state_machine! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+
+    #[test]
+    fn the_store_in_a_folder_keeps_the_events_its_model_keeps(
+        sequential 1..20 => Modelled<true>
     );
 }

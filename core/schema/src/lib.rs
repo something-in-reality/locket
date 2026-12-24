@@ -40,6 +40,7 @@ pub mod kernel;
 pub mod key;
 pub mod native;
 pub mod nix;
+pub mod outage;
 pub mod programs;
 pub mod proxy;
 mod report;

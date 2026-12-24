@@ -1,125 +1,168 @@
-//! The events: one file, which holds each batch as it was appended, and an index of it in memory.
+//! The events, in SlateDB: sorted keys whose every byte is an object of the locket's storage.
 //!
-//! The file `events` is a sequence of frames. The first is its [`Head`], and each one after is a
-//! [`Batch`]: the postcard of the value and the first bytes of its BLAKE3 hash, encoded so that no
-//! byte of them is 0 (COBS), then a 0. So a frame is read from any 0 on, and one cut short or
-//! damaged is told from a whole one.
+//! | Key | Value |
+//! |---|---|
+//! | `l` | the last position given |
+//! | `o`, a position that an opening went on from | the last position before that opening |
+//! | `e`, topic, 0, position | the event, a [`Record`] |
+//! | `n`, topic, 0, whether it has a key, key | the position of its newest event, and whether that has a value |
+//! | `h`, hash, position | nothing: the event names the file |
 //!
-//! An append writes one frame at the file's end and returns once the disk holds it, so a power cut
-//! tears at most the last frame, which no append had acknowledged. A deleted event is deleted from
-//! the index alone. Once more of the file is of deleted events than of kept ones, or its end is not
-//! a frame that the disk holds, it is written again: to `events.new`, which then takes the name
-//! `events`. So `events` only ever grows or is replaced whole, and a copy of it taken at any time,
-//! by reading it from start to end, is a file that opens with every event appended before the copy
-//! began.
+//! An append, and what the retention deletes of a topic, is one batch: all of it is in the storage
+//! once the batch returns, or none of it is. Batches are written one at a time, and no page is read
+//! meanwhile, so nobody reads an event that a power cut then takes back.
 //!
-//! The room for a frame is reserved before it is written, so a full disk refuses an append and
-//! leaves the file as it is: the next one needs room for its own frame alone.
+//! One process has the log: another that opens it shuts the first out at its next write, which
+//! SlateDB calls fencing. Which one may is what the log's [`Head`] says.
 //!
-//! A process that ends after a sync fails leaves a last frame that is read, though the disk may not
-//! hold it ([`disk`]). So a file is opened by writing its last frame again, with the same bytes, and
-//! syncing it. Where a full disk refuses that, the file is read, and is written again before the
-//! next append.
+//! A log may be made from a [`copy`](Store::copy) of itself after it went on without it, and its
+//! readers then have positions that the copy never gave. So each time it is opened, its positions go
+//! on from the time in milliseconds, which is past every position given before, and a read from a
+//! position that was given elsewhere is refused.
 //!
-//! A copy may be opened after the database that it is of went on without it, whose readers then have
-//! positions that the copy never gave. So each time a file is opened, its positions go on from the
-//! time in milliseconds, which is past every position given before, and a read from a position that
-//! was given elsewhere is refused.
+//! An event has the time that its host's clock says, which may be before that of the event before it.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{self, BufRead as _, BufReader, BufWriter, Write as _};
-use std::ops::Bound;
-use std::os::unix::fs::FileExt as _;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use kernel::blocking;
-use parking_lot::{Mutex, RwLock};
+use bytes::Bytes;
+use object_store::ObjectStoreExt as _;
+use object_store::path::Path as Location;
 use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Record, Start};
-use schema::{Caller, Retention, TopicName};
+use schema::{Caller, Report, Retention, TopicName};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use slatedb::config::{
+    CompactionWorkerOptions, CompactorOptions, GarbageCollectorDirectoryOptions,
+    GarbageCollectorOptions, ScanOptions, Settings,
+};
+use slatedb::db_cache::moka::{MokaCache, MokaCacheOptions};
+use slatedb::{CloseReason, Db, DbReadOps, WriteBatch};
+use tokio::sync::{RwLock, watch};
+use tokio_util::sync::CancellationToken;
 
-use crate::disk;
-use crate::error::{Error, Unreadable};
-use crate::files::Files;
+use crate::error::Error;
+use crate::storage::{LOG, Storage};
 
-/// The format of the file this version writes and reads.
-const FORMAT: u32 = 1;
+mod copy;
+mod head;
 
-/// The number of bytes of a frame's hash that it holds.
-const CHECK: usize = 8;
+pub(crate) use copy::{copied, read};
+pub(crate) use head::{Head, Owner};
+
+/// How much of the log is kept in memory.
+pub(crate) const HELD: u64 = 128 << 20;
+
+/// How long the storage has to answer while the log is closed.
+const CLOSING: Duration = Duration::from_secs(10);
 
 /// The most events a page holds.
 const PAGE: usize = 256;
 
 /// The bytes of values at which a page ends.
-const PAGE_BYTES: u64 = 1 << 20;
-
-/// The bytes of deleted events that the file holds at most before it is written again.
-const SPARE: u64 = 1 << 20;
+const PAGE_BYTES: usize = 1 << 20;
 
 /// What an append answers: the position of its first event, or the conflict of the first put whose
 /// condition does not hold.
 pub(crate) type Appended = Result<Position, Conflict>;
 
-/// The first frame of the file: its format, and the position and time of the last event of the
-/// database when the file was written, which the file may not hold.
-///
-/// Its numbers are of a fixed size, so that a file written again is no longer up to any event than
-/// the file it replaces. A copy that takes as many bytes as the file had when it began then holds
-/// every event of then, whichever of the two it reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Head {
-    format: u32,
-    #[serde(with = "postcard::fixint::le")]
-    last: u64,
-    #[serde(with = "postcard::fixint::le")]
-    time: u64,
-}
-
-impl Head {
-    /// Returns the head of a file whose events end at `last`, at `time`.
-    fn new(last: Position, time: u64) -> Head {
-        Head {
-            format: FORMAT,
-            last: last.into(),
-            time,
-        }
+/// Returns how SlateDB keeps a log that gets a few hundred events a day and fits in memory. Each of
+/// its own defaults is for a busy one, and an idle one would ask its storage 10,000 times an hour.
+fn settings(storage: &Storage) -> Settings {
+    // A bucket is asked for what to delete once an hour. What is a day old is no longer read or
+    // written by a process that stalled, which matters most on a folder: it cannot refuse the late
+    // write of one.
+    let day = Some(GarbageCollectorDirectoryOptions {
+        interval: Some(Duration::from_secs(60 * 60)),
+        min_age: Duration::from_secs(24 * 60 * 60),
+        dry_run: false,
+    });
+    Settings {
+        // An append is alone, so it is written at once and waits for no other.
+        flush_interval: None,
+        // How long another host that opened the log goes unnoticed where nothing is written.
+        manifest_poll_interval: Duration::from_secs(60),
+        // The tables are few, so whether to merge them is asked every ten minutes.
+        compactor_options: Some(CompactorOptions {
+            poll_interval: Duration::from_secs(10 * 60),
+            worker: Some(CompactionWorkerOptions {
+                compactions_poll_interval: Duration::from_secs(10 * 60),
+                ..CompactionWorkerOptions::default()
+            }),
+            ..CompactorOptions::default()
+        }),
+        garbage_collector_options: Some(GarbageCollectorOptions {
+            manifest_options: day,
+            wal_options: day,
+            compacted_options: day,
+            compactions_options: day,
+            // SlateDB warns that a fence deleted too early loses data, and there is one an opening.
+            wal_fence_options: None,
+            // Only for clones, of which there are none.
+            detach_options: None,
+            boundary_files_enabled: storage.is_conditional(),
+            ..GarbageCollectorOptions::default()
+        }),
+        // A request that fails is made again until it is answered: an append waits out an outage,
+        // where a bound would close the log.
+        object_store_max_retries: None,
+        ..Settings::default()
     }
 }
 
-/// The events of one append, or those of them still kept when the file was written.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Batch {
-    topic: TopicName,
-    by: Caller,
-    /// In milliseconds since the Unix epoch.
-    time: u64,
-    cause: Option<Position>,
-    events: Vec<Event>,
+/// Returns what is kept in memory: all of a log for years, as each copy reads all of it, and a
+/// bucket elsewhere takes money for each byte.
+fn cache() -> MokaCacheOptions {
+    MokaCacheOptions {
+        max_capacity: HELD,
+        ..MokaCacheOptions::default()
+    }
 }
 
-/// One event of a batch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Event {
-    position: Position,
-    key: Option<String>,
-    value: Option<Vec<u8>>,
-    file: Option<File>,
+/// Returns how the log is scanned: by the mebibyte, where a request for each block of 4 KiB is
+/// SlateDB's own way, and into the cache.
+fn scanned() -> ScanOptions {
+    ScanOptions {
+        read_ahead_bytes: PAGE_BYTES,
+        cache_blocks: true,
+        ..ScanOptions::default()
+    }
 }
 
-/// The events of the database, in its directory.
+/// The folders that SlateDB writes to in a log's.
+const FOLDERS: [&str; 4] = ["compacted", "compactions", "manifest", "wal"];
+
+/// Returns the folder of the log `number`.
+fn folder(number: u64) -> Location {
+    Location::from_iter([LOG.to_owned(), number.to_string()])
+}
+
+/// Deletes each log of `storage` but `number`: what an unfinished restore left, and what a finished
+/// one replaced.
+pub(crate) async fn clean(storage: &Storage, number: u64) -> Result<(), Error> {
+    let logs = storage
+        .objects
+        .list_with_delimiter(Some(&Location::from(LOG)))
+        .await?;
+    let others = logs.common_prefixes.into_iter();
+    for other in others.filter(|other| *other != folder(number)) {
+        for object in storage.list(&other).await? {
+            storage.objects.delete(&object).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The events of the database.
 pub(crate) struct Store {
-    directory: PathBuf,
-    state: RwLock<State>,
-    /// Whether a write failed midway, after which the file may end with part of a frame, or not be
-    /// the one named `events`. Locked while a write is made.
-    failed: Mutex<bool>,
-    /// The position of the last event, published after each write.
+    db: Db,
+    /// The last position given: locked while a batch is written, and shared by the pages read
+    /// between two.
+    last: RwLock<u64>,
+    /// The same, published after each batch.
     stored: watch::Sender<Position>,
+    /// Told once the log is closed, whatever became of a batch that the storage did not answer.
+    ended: CancellationToken,
 }
 
 impl std::fmt::Debug for Store {
@@ -130,172 +173,120 @@ impl std::fmt::Debug for Store {
     }
 }
 
-/// The file, and the index of the events kept.
-struct State {
-    file: Arc<fs::File>,
-    /// The end of the last whole frame, where the next one is written.
-    end: u64,
-    last: Position,
-    time: u64,
-    /// The last position in the file when it was opened, and the one its positions went on from: none
-    /// between them is of this database.
-    opened: (Position, Position),
-    /// The frames that hold a kept event, by where they begin.
-    frames: BTreeMap<u64, Frame>,
-    topics: BTreeMap<TopicName, Topic>,
-    /// The number of kept events that name each file.
-    files: BTreeMap<Hash, usize>,
+type Pair = (Bytes, Bytes);
+
+/// The keys that a batch sets, or removes.
+type Batch = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+
+fn under(kind: u8, topic: &TopicName) -> Vec<u8> {
+    [&[kind], topic.to_string().as_bytes(), &[0]].concat()
 }
 
-/// A frame of the file: its bytes, and the number of its events that are kept.
-#[derive(Debug, Clone, Copy)]
-struct Frame {
-    bytes: u64,
-    kept: usize,
+fn event(topic: &TopicName, position: u64) -> Vec<u8> {
+    [&under(b'e', topic)[..], &position.to_be_bytes()].concat()
 }
 
-/// The kept events of a topic, and the newest of each key.
-#[derive(Default)]
-struct Topic {
-    events: BTreeMap<Position, Kept>,
-    newest: BTreeMap<Option<Arc<str>>, Position>,
+fn newest(topic: &TopicName, key: Option<&str>) -> Vec<u8> {
+    let mut at = under(b'n', topic);
+    at.push(key.is_some().into());
+    at.extend_from_slice(key.unwrap_or_default().as_bytes());
+    at
 }
 
-/// What the index says of an event: enough to choose it, and the frame that holds it.
-struct Kept {
-    key: Option<Arc<str>>,
-    /// The bytes of its value, or `None` for a removal.
-    value: Option<u64>,
-    file: Option<File>,
-    time: u64,
-    frame: u64,
+fn named(hash: &Hash, position: u64) -> Vec<u8> {
+    [b"h", &hash.0[..], &position.to_be_bytes()].concat()
 }
 
-impl Topic {
-    /// Returns the position of the newest event of `key`, if that event has a value.
-    fn valued(&self, key: Option<&str>) -> Option<Position> {
-        let newest = self.newest.get(&key.map(Arc::from))?;
-        self.events[newest].value.is_some().then_some(*newest)
-    }
-
-    /// Returns whether the event `kept`, at `position`, is the newest of its key.
-    fn is_newest(&self, position: Position, kept: &Kept) -> bool {
-        self.newest.get(&kept.key) == Some(&position)
-    }
+fn opening(begun: u64) -> Vec<u8> {
+    [b"o", &begun.to_be_bytes()[..]].concat()
 }
 
-impl State {
-    /// Returns the state of `file`, whose head `head` ends at `end`.
-    fn new(file: fs::File, head: Head, end: u64) -> State {
-        State {
-            file: Arc::new(file),
-            end,
-            last: head.last.into(),
-            time: head.time,
-            opened: (head.last.into(), head.last.into()),
-            frames: BTreeMap::new(),
-            topics: BTreeMap::new(),
-            files: BTreeMap::new(),
-        }
-    }
+/// Returns the first key after all that begin with `prefix`, whose last byte is less than 255.
+fn past(mut prefix: Vec<u8>) -> Vec<u8> {
+    *prefix.last_mut().expect("a prefix") += 1;
+    prefix
+}
 
-    /// Adds the events of `batch`, whose frame of `bytes` bytes begins at the end.
-    fn add(&mut self, batch: &Batch, bytes: u64) {
-        let topic = self.topics.entry(batch.topic.clone()).or_default();
-        for event in &batch.events {
-            let key: Option<Arc<str>> = event.key.as_deref().map(Arc::from);
-            topic.newest.insert(key.clone(), event.position);
-            if let Some(file) = event.file {
-                *self.files.entry(file.hash).or_default() += 1;
-            }
-            let kept = Kept {
-                key,
-                value: event.value.as_ref().map(|value| size(value)),
-                file: event.file,
-                time: batch.time,
-                frame: self.end,
-            };
-            topic.events.insert(event.position, kept);
-            self.last = self.last.max(event.position);
-        }
-        let kept = batch.events.len();
-        self.frames.insert(self.end, Frame { bytes, kept });
-        self.time = self.time.max(batch.time);
-        self.end += bytes;
-    }
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    schema::decode(bytes).map_err(Error::Undecodable)
+}
 
-    /// Deletes the event of `topic` at `position` from the index.
-    fn delete(&mut self, topic: &TopicName, position: Position) {
-        let held = (self.topics.get_mut(topic)).expect("the topic of a kept event");
-        let kept = held.events.remove(&position).expect("a kept event");
-        if held.is_newest(position, &kept) {
-            held.newest.remove(&kept.key);
-        }
-        if let Some(file) = kept.file {
-            let named = self.files.get_mut(&file.hash).expect("a named file");
-            *named -= 1;
-            if *named == 0 {
-                self.files.remove(&file.hash);
-            }
-        }
-        let frame = self.frames.get_mut(&kept.frame).expect("an event's frame");
-        frame.kept -= 1;
-        if frame.kept == 0 {
-            self.frames.remove(&kept.frame);
-        }
+/// Adds to `batch` the event `record` of `topic`, as the newest of its key.
+fn add(batch: &mut Batch, topic: &TopicName, record: &Record) {
+    let position = u64::from(record.position);
+    let newest_event = (position, record.value.is_some());
+    batch.insert(
+        newest(topic, record.key.as_deref()),
+        Some(schema::encode(&newest_event)),
+    );
+    if let Some(file) = &record.file {
+        batch.insert(named(&file.hash, position), Some(Vec::new()));
     }
+    batch.insert(event(topic, position), Some(schema::encode(record)));
+}
 
-    /// Returns whether the event of `topic` at `position` is kept.
-    fn keeps(&self, topic: &TopicName, position: Position) -> bool {
-        let topic = self.topics.get(topic);
-        topic.is_some_and(|topic| topic.events.contains_key(&position))
+/// Returns the pairs of `log` from `from` to before `to`: up to `count`, and until `bytes` of values.
+async fn scan(
+    log: &(impl DbReadOps + Sync),
+    from: Vec<u8>,
+    to: Vec<u8>,
+    count: usize,
+    bytes: usize,
+) -> Result<Vec<Pair>, Error> {
+    let mut found = log.scan_with_options(from..to, &scanned()).await?;
+    let (mut pairs, mut held) = (Vec::new(), 0);
+    while pairs.len() < count
+        && held < bytes
+        && let Some(pair) = found.next().await?
+    {
+        held += pair.value.len();
+        pairs.push((pair.key, pair.value));
     }
+    Ok(pairs)
+}
 
-    /// Returns whether the file holds more of deleted events than of kept ones.
-    fn is_spent(&self) -> bool {
-        let kept: u64 = self.frames.values().map(|frame| frame.bytes).sum();
-        self.end - kept > kept.max(SPARE)
-    }
+/// Returns the last position given in `log`, or 0 if it gave none.
+async fn last(log: &(impl DbReadOps + Sync)) -> Result<u64, Error> {
+    let last = log.get(b"l").await?;
+    let last: Option<u64> = last.map(|last| decode(&last)).transpose()?;
+    Ok(last.unwrap_or_default())
 }
 
 impl Store {
-    /// Opens the store in `directory` at `time`, and makes an empty one if there is none. What it
-    /// holds then is on the disk, and not only what an instance that ended had written.
+    /// Opens the log `number` of `storage`, and makes an empty one, whose last position is 0, if there
+    /// is none. Whoever has it open is shut out. [`Store::begin`] comes before the first event.
     ///
     /// # Errors
     ///
-    /// Returns [`Unreadable`] if the file is in another format or damaged before its last frame, or
-    /// is absent while the directory holds the files of events, and the disk's error.
-    pub(crate) fn open(directory: &Path, time: u64) -> Result<Store, Error> {
-        let path = directory.join("events");
-        let mut state = match fs::OpenOptions::new().read(true).write(true).open(&path) {
-            Ok(file) => read(file)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if Files::exist(directory) {
-                    return Err(Unreadable::Missing.into());
-                }
-                let head = Head::new(Position::ZERO, 0);
-                let state = write(directory, head, std::iter::empty())?;
-                name(directory)?;
-                state
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let mut failed = state.file.metadata()?.len() != state.end;
-        if let Some((at, last)) = state.frames.last_key_value() {
-            let (frame, _) = encoded(&state.file, *at, last.bytes)?;
-            failed |= disk::write(&state.file, *at, &frame).is_err();
-        }
-        disk::sync(&state.file)?;
-        let begun = state.last.max(Position::from(time));
-        state.opened = (state.last, begun);
-        state.last = begun;
+    /// Returns the errors of SlateDB, which waits for a storage that does not answer.
+    pub(crate) async fn open(storage: &Storage, number: u64) -> Result<Store, Error> {
+        storage.make(&folder(number), &FOLDERS)?;
+        let db = Db::builder(folder(number), Arc::clone(&storage.objects))
+            .with_settings(settings(storage))
+            .with_system_clock(storage.clock.clone())
+            .with_db_cache(Arc::new(MokaCache::new_with_opts(cache())), 0)
+            .build()
+            .await?;
+        let last = last(&db).await?;
         Ok(Store {
-            directory: directory.to_owned(),
-            stored: watch::Sender::new(state.last),
-            state: RwLock::new(state),
-            failed: Mutex::new(failed),
+            db,
+            last: RwLock::new(last),
+            stored: watch::Sender::new(last.into()),
+            ended: CancellationToken::new(),
         })
+    }
+
+    /// Has the positions go on from `time`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of SlateDB, after which the log is closed.
+    pub(crate) async fn begin(&self, time: u64) -> Result<(), Error> {
+        let mut last = self.last.write().await;
+        // The position after the last may be of an append that was never answered, and stays its.
+        let begun = time.max(*last + 1);
+        let batch = Batch::from([(opening(begun), Some(schema::encode(&*last)))]);
+        self.commit(&mut last, batch, begun).await
     }
 
     /// Returns a receiver of the position of the last event, or the one that positions go on from.
@@ -303,659 +294,331 @@ impl Store {
         self.stored.subscribe()
     }
 
+    /// Returns why the log is closed, once it is: another process opened it, or SlateDB closed it
+    /// after a failure that it cannot repair while it is open.
+    pub(crate) async fn closed(&self) -> CloseReason {
+        let mut status = self.db.subscribe();
+        let closed = status.wait_for(|status| status.close_reason.is_some());
+        let reason = closed.await.ok().and_then(|status| status.close_reason);
+        reason.unwrap_or(CloseReason::Clean)
+    }
+
+    /// Closes the log, and moves what is in its write-ahead log to its tables, so that the next
+    /// opening reads little. A storage that does not answer within [`CLOSING`] is left as it is. No
+    /// batch succeeds after this returns.
+    pub(crate) async fn close(&self) {
+        if self.ended.is_cancelled() {
+            return;
+        }
+        match tokio::time::timeout(CLOSING, self.db.close()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!("the log is not closed in order: {}", Report::new(&error));
+            }
+            Err(_) => tracing::warn!("the storage does not answer as the log is closed"),
+        }
+        self.ended.cancel();
+    }
+
+    /// Returns once [`Store::close`] has.
+    pub(crate) async fn ended(&self) {
+        self.ended.cancelled().await;
+    }
+
+    /// Writes `batch`, after which `end` is the last position. Returns once it is in the storage. A
+    /// batch that fails closes the log, as it may be there.
+    async fn commit(&self, last: &mut u64, mut batch: Batch, end: u64) -> Result<(), Error> {
+        batch.insert(b"l".to_vec(), Some(schema::encode(&end)));
+        let mut written = WriteBatch::new();
+        for (key, value) in batch {
+            match value {
+                Some(value) => written.put(key, value),
+                None => written.delete(key),
+            }
+        }
+        let written = async {
+            // This returns once the batch is in memory, and the flush once it is stored.
+            self.db.write(written).await?;
+            self.db.flush().await
+        };
+        let written = tokio::select! {
+            biased;
+            written = written => written.map_err(Error::from),
+            () = self.ended.cancelled() => Err(Error::Closed),
+        };
+        if let Err(error) = written {
+            self.close().await;
+            return Err(error);
+        }
+        *last = end;
+        self.stored.send_replace(end.into());
+        Ok(())
+    }
+
+    /// Returns the pairs from `from` to before `to`: up to `count`, and until `bytes` of values.
+    async fn scan(
+        &self,
+        from: Vec<u8>,
+        to: Vec<u8>,
+        count: usize,
+        bytes: usize,
+    ) -> Result<Vec<Pair>, Error> {
+        scan(&self.db, from, to, count, bytes).await
+    }
+
+    /// Returns the position of the newest event of `key`, and whether that has a value.
+    async fn newest(
+        &self,
+        topic: &TopicName,
+        key: Option<&str>,
+    ) -> Result<Option<(u64, bool)>, Error> {
+        let found = self.db.get(newest(topic, key)).await?;
+        found.map(|found| decode(&found)).transpose()
+    }
+
+    /// Returns the position of the newest event of `key`, if that event has a value.
+    async fn valued(
+        &self,
+        topic: &TopicName,
+        key: Option<&str>,
+    ) -> Result<Option<Position>, Error> {
+        let newest = self.newest(topic, key).await?;
+        Ok(newest.and_then(|(position, valued)| valued.then(|| position.into())))
+    }
+
     /// Appends `puts` to `topic` by `by` at `time`, which `cause` caused, at the positions after
     /// the last, if every put's condition holds.
     ///
     /// # Errors
     ///
-    /// Returns the disk's error, after which the events may be there once the database is opened
-    /// again.
-    pub(crate) fn append(
-        &self,
-        by: Caller,
-        time: u64,
-        topic: &TopicName,
-        puts: Vec<Put>,
-        cause: Option<Position>,
-    ) -> Result<Appended, Error> {
-        let mut failed = self.failed.lock();
-        let (first, time) = {
-            let state = self.state.read();
-            let held = state.topics.get(topic);
-            for (index, put) in puts.iter().enumerate() {
-                let newest = held.and_then(|held| held.valued(put.key.as_deref()));
-                let holds = |expected| Expected::of(newest) == expected;
-                if !put.expected.is_none_or(holds) {
-                    let index = u32::try_from(index).expect("a batch has at most 256 puts");
-                    return Ok(Err(Conflict { index, newest }));
-                }
-            }
-            (state.last.next(), time.max(state.time))
-        };
-        let mut position = first;
-        let mut events = Vec::with_capacity(puts.len());
-        for put in puts {
-            events.push(Event {
-                position,
-                key: put.key,
-                value: put.value,
-                file: put.file,
-            });
-            position = position.next();
-        }
-        let batch = Batch {
-            topic: topic.clone(),
-            by,
-            time,
-            cause,
-            events,
-        };
-        self.write(&mut failed, &batch)?;
-        Ok(Ok(first))
-    }
-
-    /// Writes `batch` at the end of the file, and adds its events once the disk holds them. Writes the
-    /// file again first if a write `failed`: nothing follows a frame that is not whole.
-    fn write(&self, failed: &mut bool, batch: &Batch) -> Result<(), Error> {
-        if *failed {
-            self.rewrite(failed)?;
-        }
-        let frame = frame(batch);
-        let (file, at) = {
-            let state = self.state.read();
-            (Arc::clone(&state.file), state.end)
-        };
-        disk::reserve(&file, at, size(&frame))?;
-        *failed = true;
-        disk::write(&file, at, &frame)?;
-        disk::sync(&file)?;
-        *failed = false;
-        let mut state = self.state.write();
-        state.add(batch, size(&frame));
-        self.stored.send_replace(state.last);
-        Ok(())
-    }
-
-    /// Writes the file again with the kept events alone.
-    fn rewrite(&self, failed: &mut bool) -> Result<(), Error> {
-        let mut written = {
-            let state = self.state.read();
-            let batches = state.frames.iter().map(|(at, frame)| {
-                let mut batch = batch(&state.file, *at, frame.bytes)?;
-                let Batch { topic, events, .. } = &mut batch;
-                events.retain(|event| state.keeps(topic, event.position));
-                Ok(batch)
-            });
-            let head = Head::new(state.last, state.time);
-            write(&self.directory, head, batches)?
-        };
-        *failed = true;
-        name(&self.directory)?;
-        let mut state = self.state.write();
-        written.opened = state.opened;
-        *state = written;
-        *failed = false;
-        Ok(())
-    }
-
-    /// Deletes each event that the retention of its topic no longer keeps at `time`: in a topic
-    /// kept for a period, one appended before it; in a compacted one, each but the newest of its
-    /// key. A key whose newest value is deleted is removed, by `by`, so that a reader sees that
-    /// event too.
-    ///
-    /// # Errors
-    ///
-    /// Returns the disk's error, before which events may have been deleted.
-    pub(crate) fn retain(
+    /// Returns [`Error::Unknown`] where the log closed before the storage answered: the events may
+    /// be there once it is opened again.
+    pub(crate) async fn append(
         &self,
         by: &Caller,
         time: u64,
-        retention: impl Fn(&TopicName) -> Retention,
-    ) -> Result<(), Error> {
-        let mut failed = self.failed.lock();
-        let (time, expired) = {
-            let state = self.state.read();
-            let time = time.max(state.time);
-            let expired = |(name, topic): (&TopicName, &Topic)| {
-                (name.clone(), expired(topic, retention(name), time))
+        topic: &TopicName,
+        puts: &[Put],
+        cause: Option<Position>,
+    ) -> Result<Appended, Error> {
+        let mut last = self.last.write().await;
+        for (index, put) in puts.iter().enumerate() {
+            let Some(expected) = put.expected else {
+                continue;
             };
-            (time, state.topics.iter().map(expired).collect::<Vec<_>>())
-        };
-        for (topic, Expired { events, removed }) in expired {
-            if !removed.is_empty() {
-                let mut position = self.stored.borrow().next();
-                let removals = removed.into_iter().map(|key| {
-                    let removal = Event {
-                        position,
-                        key: key.as_deref().map(str::to_owned),
-                        value: None,
-                        file: None,
-                    };
-                    position = position.next();
-                    removal
-                });
-                let batch = Batch {
-                    topic: topic.clone(),
+            let newest = self.valued(topic, put.key.as_deref()).await?;
+            if Expected::of(newest) != expected {
+                let index = u32::try_from(index).expect("a batch has at most 256 puts");
+                return Ok(Err(Conflict { index, newest }));
+            }
+        }
+        let mut position = *last;
+        let first = Position::from(position + 1);
+        let mut batch = Batch::new();
+        for put in puts {
+            position += 1;
+            let record = Record {
+                position: position.into(),
+                key: put.key.clone(),
+                value: put.value.clone(),
+                file: put.file,
+                by: by.clone(),
+                time,
+                cause,
+            };
+            add(&mut batch, topic, &record);
+        }
+        let committed = self.commit(&mut last, batch, position).await;
+        committed.map_err(|source| Error::Unknown {
+            first,
+            source: Box::new(source),
+        })?;
+        Ok(Ok(first))
+    }
+
+    /// Returns whether the log has the events of an append that began at `first` in an opening before
+    /// this one, and which closed it.
+    pub(crate) async fn has(&self, first: Position) -> Result<bool, Error> {
+        let before = self.opened(first.into()).await?;
+        Ok(before.is_some_and(|before| before >= first.into()))
+    }
+
+    /// Deletes what `retention` no longer keeps of each topic at `time`: each event but its key's
+    /// newest, or each older than the topic's period and than every event before it. A key whose newest
+    /// event that deletes, and which had a value, gets a removal by `by`. An event of a time that is yet
+    /// to come, from a clock that was ahead, is kept until then, and keeps no other.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of SlateDB, after which some topics may be done.
+    pub(crate) async fn retain(
+        &self,
+        by: &Caller,
+        time: u64,
+        topics: &BTreeMap<TopicName, Retention>,
+    ) -> Result<(), Error> {
+        for (topic, retention) in topics {
+            let mut last = self.last.write().await;
+            // The time from which events are kept, or `None` to keep each key's newest.
+            let begins = match retention {
+                Retention::Forever => continue,
+                Retention::Compact => None,
+                Retention::Period(seconds) => {
+                    Some(time.saturating_sub(seconds.saturating_mul(1000)))
+                }
+            };
+            let (mut batch, mut removed) = (Batch::new(), Vec::new());
+            let mut from = under(b'e', topic);
+            'topic: loop {
+                let page = self
+                    .scan(from, past(under(b'e', topic)), PAGE, PAGE_BYTES)
+                    .await?;
+                let Some((end, _)) = page.last() else {
+                    break;
+                };
+                from = [&end[..], &[0]].concat();
+                for (at, value) in page {
+                    let old: Record = decode(&value)?;
+                    if begins.is_some_and(|begins| old.time >= begins) {
+                        match old.time > time {
+                            true => continue,
+                            false => break 'topic,
+                        }
+                    }
+                    let newest_event = self.newest(topic, old.key.as_deref()).await?;
+                    let is_newest =
+                        newest_event.is_some_and(|(at, _)| at == u64::from(old.position));
+                    if begins.is_none() && is_newest {
+                        continue;
+                    }
+                    batch.insert(at.to_vec(), None);
+                    if let Some(file) = old.file {
+                        batch.insert(named(&file.hash, old.position.into()), None);
+                    }
+                    if is_newest {
+                        batch.insert(newest(topic, old.key.as_deref()), None);
+                        if old.value.is_some() {
+                            removed.push(old.key);
+                        }
+                    }
+                }
+            }
+            if batch.is_empty() {
+                continue;
+            }
+            let mut end = *last;
+            for key in removed {
+                end += 1;
+                let removal = Record {
+                    position: end.into(),
+                    key,
+                    value: None,
+                    file: None,
                     by: by.clone(),
                     time,
                     cause: None,
-                    events: removals.collect(),
                 };
-                self.write(&mut failed, &batch)?;
+                add(&mut batch, topic, &removal);
             }
-            let mut state = self.state.write();
-            for position in events {
-                state.delete(&topic, position);
-            }
-        }
-        let spent = self.state.read().is_spent();
-        if spent {
-            self.rewrite(&mut failed)?;
+            self.commit(&mut last, batch, end).await?;
         }
         Ok(())
     }
 
-    /// Returns the page of `topic`, or of its key `key` alone, that begins at `start`: empty where
-    /// the topic has no event there.
+    /// Returns the next page of `topic`, or of its key `key` alone, from `start`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Elsewhere`] for a start after a position that is not of this database, and
-    /// [`Unreadable::Damaged`] or the disk's error where the file cannot be read.
-    pub(crate) fn page(
+    /// Returns [`Error::Elsewhere`] for a position that this log never gave, and the errors of
+    /// SlateDB.
+    pub(crate) async fn page(
         &self,
         topic: &TopicName,
         key: Option<&str>,
         start: Start,
     ) -> Result<Page, Error> {
-        let (file, frames, next, last) = {
-            let state = self.state.read();
-            let after = match start {
-                Start::All | Start::Newest => Position::ZERO,
-                Start::After(after) => after,
-            };
-            let (before, begun) = state.opened;
-            if after > state.last || (after > before && after < begun) {
-                return Err(Error::Elsewhere(after));
-            }
-            let mut chosen = Vec::new();
-            let mut next = state.last;
-            let mut last = true;
-            if let Some(topic) = state.topics.get(topic) {
-                let events = topic
-                    .events
-                    .range((Bound::Excluded(after), Bound::Unbounded));
-                let mut bytes = 0;
-                for (position, kept) in events {
-                    let other = key.is_some_and(|key| kept.key.as_deref() != Some(key));
-                    let old = || kept.value.is_none() || !topic.is_newest(*position, kept);
-                    if other || (start == Start::Newest && old()) {
-                        continue;
-                    }
-                    if chosen.len() == PAGE || bytes >= PAGE_BYTES {
-                        last = false;
-                        break;
-                    }
-                    bytes += kept.value.unwrap_or(0);
-                    chosen.push((*position, kept.frame, state.frames[&kept.frame].bytes));
-                }
-                if !last {
-                    next = (chosen.last()).map_or(after, |(position, ..)| *position);
-                }
-            }
-            (Arc::clone(&state.file), chosen, next, last)
+        let held = self.last.read().await;
+        let last = *held;
+        let after = match start {
+            Start::All | Start::Newest => 0,
+            Start::After(after) => after.into(),
         };
-        let events = records(&file, &frames)?;
-        Ok(Page { events, next, last })
+        if after > last || (after > 0 && self.is_elsewhere(after).await?) {
+            return Err(Error::Elsewhere(after.into()));
+        }
+        let (mut events, mut bytes) = (Vec::<Record>::new(), 0);
+        let mut from = event(topic, after + 1);
+        loop {
+            let page = self
+                .scan(from, past(under(b'e', topic)), PAGE, PAGE_BYTES)
+                .await?;
+            let Some((end, _)) = page.last() else {
+                return Ok(Page {
+                    events,
+                    next: last.into(),
+                    last: true,
+                });
+            };
+            from = [&end[..], &[0]].concat();
+            for (_, value) in page {
+                let event: Record = decode(&value)?;
+                if key.is_some() && event.key.as_deref() != key {
+                    continue;
+                }
+                if start == Start::Newest
+                    && self.valued(topic, event.key.as_deref()).await? != Some(event.position)
+                {
+                    continue;
+                }
+                if events.len() == PAGE || bytes >= PAGE_BYTES {
+                    let next = events.last().expect("a full page").position;
+                    return Ok(Page {
+                        events,
+                        next,
+                        last: false,
+                    });
+                }
+                bytes += event.value.as_ref().map_or(0, Vec::len);
+                events.push(event);
+            }
+        }
     }
 
-    /// Returns the file of the event of `topic` at `position`, if the event is kept and has one.
-    pub(crate) fn file(&self, topic: &TopicName, position: Position) -> Option<File> {
-        let state = self.state.read();
-        state.topics.get(topic)?.events.get(&position)?.file
+    /// Returns whether `position` is between the last position before an opening and the one that
+    /// the opening went on from, where this log gave none.
+    async fn is_elsewhere(&self, position: u64) -> Result<bool, Error> {
+        let before = self.opened(position + 1).await?;
+        Ok(before.is_some_and(|before| before < position))
+    }
+
+    /// Returns the last position before the first opening that went on from `position` or later.
+    async fn opened(&self, position: u64) -> Result<Option<u64>, Error> {
+        let next = self.scan(opening(position), vec![b'o' + 1], 1, 1).await?;
+        next.first().map(|(_, before)| decode(before)).transpose()
+    }
+
+    async fn record(&self, topic: &TopicName, position: Position) -> Result<Option<Record>, Error> {
+        let found = self.db.get(event(topic, position.into())).await?;
+        found.map(|found| decode(&found)).transpose()
+    }
+
+    /// Returns what the event of `topic` at `position` says of its file, if it is kept and has one.
+    pub(crate) async fn file(
+        &self,
+        topic: &TopicName,
+        position: Position,
+    ) -> Result<Option<File>, Error> {
+        Ok(self
+            .record(topic, position)
+            .await?
+            .and_then(|event| event.file))
     }
 
     /// Returns whether a kept event names the file `hash`.
-    pub(crate) fn names(&self, hash: &Hash) -> bool {
-        self.state.read().files.contains_key(hash)
-    }
-}
-
-/// What the retention of a topic deletes at a time.
-struct Expired {
-    /// The events, by position.
-    events: Vec<Position>,
-    /// The keys whose newest value is among them.
-    removed: Vec<Option<Arc<str>>>,
-}
-
-/// Returns what `retention` deletes of `topic` at `time`.
-fn expired(topic: &Topic, retention: Retention, time: u64) -> Expired {
-    let mut expired = Expired {
-        events: Vec::new(),
-        removed: Vec::new(),
-    };
-    let begins = match retention {
-        Retention::Forever => return expired,
-        Retention::Compact => None,
-        Retention::Period(seconds) => Some(time.saturating_sub(seconds.saturating_mul(1000))),
-    };
-    for (position, kept) in &topic.events {
-        let newest = topic.is_newest(*position, kept);
-        match begins {
-            Some(begins) if kept.time >= begins => break,
-            None if newest => continue,
-            Some(_) | None => {}
-        }
-        expired.events.push(*position);
-        if newest && kept.value.is_some() {
-            expired.removed.push(kept.key.clone());
-        }
-    }
-    expired
-}
-
-/// Reads the events that `chosen` names from `file`: each its position, and where the frame that
-/// holds it begins and its bytes.
-fn records(file: &fs::File, chosen: &[(Position, u64, u64)]) -> Result<Vec<Record>, Error> {
-    let mut records = Vec::with_capacity(chosen.len());
-    for of_frame in chosen.chunk_by(|(_, one, _), (_, other, _)| one == other) {
-        let (_, at, bytes) = of_frame[0];
-        let batch = batch(file, at, bytes)?;
-        let mut wanted = of_frame.iter().map(|(position, ..)| *position).peekable();
-        for event in batch.events {
-            if wanted.next_if_eq(&event.position).is_none() {
-                continue;
-            }
-            records.push(Record {
-                position: event.position,
-                key: event.key,
-                value: event.value,
-                file: event.file,
-                by: batch.by.clone(),
-                time: batch.time,
-                cause: batch.cause,
-            });
-        }
-    }
-    Ok(records)
-}
-
-/// Returns the number of `bytes`.
-fn size(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).expect("a length fits a u64")
-}
-
-/// Returns `value` as a frame.
-fn frame(value: &impl Serialize) -> Vec<u8> {
-    let mut bytes = schema::encode(value);
-    let hash = blake3::hash(&bytes);
-    bytes.extend_from_slice(&hash.as_bytes()[..CHECK]);
-    let mut frame = cobs::encode_vec(&bytes);
-    frame.push(0);
-    frame
-}
-
-/// Returns the encoded value of `frame`, or `None` if it is not whole.
-fn opened(frame: &[u8]) -> Option<Vec<u8>> {
-    let mut bytes = cobs::decode_vec(frame.strip_suffix(&[0])?).ok()?;
-    let value = bytes.len().checked_sub(CHECK)?;
-    let hash = blake3::hash(&bytes[..value]);
-    let whole = bytes[value..] == hash.as_bytes()[..CHECK];
-    bytes.truncate(value);
-    whole.then_some(bytes)
-}
-
-/// Returns the value of the frame that begins at `at`, whose bytes are `value`.
-fn decoded<T: DeserializeOwned>(at: u64, value: &[u8]) -> Result<T, Error> {
-    Ok(schema::decode(value).map_err(|_| Unreadable::Damaged(at))?)
-}
-
-/// Reads the frame of `bytes` bytes that begins at `at` in `file`, and returns it and its encoded
-/// value.
-fn encoded(file: &fs::File, at: u64, bytes: u64) -> Result<(Vec<u8>, Vec<u8>), Error> {
-    let mut frame = vec![0; usize::try_from(bytes).expect("a frame was in memory")];
-    blocking(|| file.read_exact_at(&mut frame, at))?;
-    let value = opened(&frame).ok_or(Unreadable::Damaged(at))?;
-    Ok((frame, value))
-}
-
-/// Reads the batch whose frame of `bytes` bytes begins at `at` in `file`.
-fn batch(file: &fs::File, at: u64, bytes: u64) -> Result<Batch, Error> {
-    let (_, value) = encoded(file, at, bytes)?;
-    decoded(at, &value)
-}
-
-/// Returns the state of the file `events` as `file` holds it, up to its first frame that is not
-/// whole.
-///
-/// # Errors
-///
-/// Returns [`Unreadable::Damaged`] where a whole frame follows one that is not, or the events are
-/// not in order, [`Unreadable::Format`], and the disk's error.
-fn read(file: fs::File) -> Result<State, Error> {
-    let mut frames = BufReader::with_capacity(1 << 20, file.try_clone()?);
-    let mut state = None;
-    let mut file = Some(file);
-    let mut torn = None;
-    let mut at = 0;
-    let mut previous = Position::ZERO;
-    let mut frame = Vec::new();
-    while frames.read_until(0, &mut frame)? > 0 {
-        let begins = at;
-        at += size(&frame);
-        let value = opened(&frame);
-        frame.clear();
-        let Some(value) = value else {
-            torn.get_or_insert(begins);
-            continue;
-        };
-        if let Some(torn) = torn {
-            return Err(Unreadable::Damaged(torn).into());
-        }
-        let Some(state) = &mut state else {
-            let format: u32 = (postcard::take_from_bytes(&value))
-                .map_err(|_| Unreadable::Damaged(begins))?
-                .0;
-            if format != FORMAT {
-                return Err(Unreadable::Format(format).into());
-            }
-            let file = file.take().expect("the head is read once");
-            state = Some(State::new(file, decoded(begins, &value)?, at));
-            continue;
-        };
-        let batch: Batch = decoded(begins, &value)?;
-        for event in &batch.events {
-            if event.position <= previous {
-                return Err(Unreadable::Damaged(begins).into());
-            }
-            previous = event.position;
-        }
-        state.add(&batch, at - begins);
-    }
-    Ok(state.ok_or(Unreadable::Damaged(0))?)
-}
-
-/// Writes `head` and `batches` to the file `events.new` in `directory`, and returns its state once
-/// the disk holds it. Leaves nothing of a file that it cannot finish, which on a full disk is all
-/// the room there was.
-///
-/// # Errors
-///
-/// Returns the errors of [`fill`], and the disk's.
-fn write(
-    directory: &Path,
-    head: Head,
-    batches: impl Iterator<Item = Result<Batch, Error>>,
-) -> Result<State, Error> {
-    let path = directory.join("events.new");
-    fill(&path, head, batches).inspect_err(|_| drop(fs::remove_file(&path)))
-}
-
-/// Names the file `events.new` in `directory` `events`, in place of the one there if there is one.
-///
-/// # Errors
-///
-/// Returns the disk's error, after which `events` may be either.
-fn name(directory: &Path) -> io::Result<()> {
-    disk::rename(&directory.join("events.new"), &directory.join("events"))
-}
-
-/// Writes `head` and `batches` to the file `path`, and returns its state once the disk holds it.
-///
-/// # Errors
-///
-/// Returns the first error of `batches`, and the disk's.
-fn fill(
-    path: &Path,
-    head: Head,
-    batches: impl Iterator<Item = Result<Batch, Error>>,
-) -> Result<State, Error> {
-    let file = disk::create(path)?;
-    let mut writer = BufWriter::with_capacity(1 << 20, file.try_clone()?);
-    let head_frame = frame(&head);
-    writer.write_all(&head_frame)?;
-    let mut state = State::new(file, head, size(&head_frame));
-    for batch in batches {
-        let batch = batch?;
-        let frame = frame(&batch);
-        writer.write_all(&frame)?;
-        state.add(&batch, size(&frame));
-    }
-    writer.flush()?;
-    disk::sync(&state.file)?;
-    Ok(state)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-    use std::os::unix::fs::MetadataExt as _;
-
-    use expect_test::expect;
-    use schema::test::user;
-
-    use super::*;
-    use crate::disk::cut;
-    use crate::guarantees::{self, NOTES, append, note};
-
-    /// Applies the retention `retention` to `store` at time 1000.
-    fn retain(store: &Store, retention: Retention) -> Result<(), Error> {
-        store.retain(&user(), 1000, |_| retention)
-    }
-
-    /// Returns each value that the store in `directory`, opened, holds.
-    fn values(directory: &Path) -> Vec<Vec<u8>> {
-        let store = Store::open(directory, 1000).expect("the store opens");
-        guarantees::values(&store)
-    }
-
-    /// Returns a directory whose store holds the notes 0 to 3, one append each, and the file.
-    fn noted() -> (tempfile::TempDir, Vec<u8>) {
-        let directory = tempfile::tempdir().expect("a directory");
-        let store = Store::open(directory.path(), 0).expect("the store opens");
-        for value in 0..4 {
-            let appended = append(&store, vec![note("a", [value])]);
-            assert_matches!(appended, Ok(Ok(_)));
-        }
-        let file = fs::read(directory.path().join("events")).expect("the file");
-        (directory, file)
-    }
-
-    /// Returns the state of a file of `bytes`, which is not synced.
-    fn state(bytes: &[u8]) -> Result<State, Error> {
-        let file = tempfile::tempfile()?;
-        file.write_all_at(bytes, 0)?;
-        read(file)
-    }
-
-    #[test]
-    fn a_file_cut_short_anywhere_opens_with_each_event_before_the_cut() {
-        let (directory, file) = noted();
-        let path = directory.path().join("events");
-        let ends: Vec<usize> = (file.iter().enumerate())
-            .filter(|(_, byte)| **byte == 0)
-            .map(|(at, _)| at + 1)
-            .collect();
-        for torn in [&b""[..], b"\x01", b"torn\0", b"\0\0"] {
-            for length in ends[0]..=file.len() {
-                let bytes = [&file[..length], torn].concat();
-                let read = state(&bytes).expect("the file is read");
-                // A 0 after a frame that lacks only its last byte, which is one, makes it whole.
-                let whole = |end: &&usize| bytes.starts_with(&file[..**end]);
-                let whole = ends[1..].iter().filter(whole).count();
-                assert_eq!(read.frames.len(), whole, "{length} {torn:?}");
-            }
-            fs::write(&path, [&file[..file.len() - 2], torn].concat()).expect("written");
-            let store = Store::open(directory.path(), 1000).expect("the store opens");
-            assert_matches!(append(&store, vec![note("a", [9])]), Ok(Ok(_)));
-            assert_eq!(values(directory.path()), [[0], [1], [2], [9]], "{torn:?}");
-            let written = fs::read(&path).expect("the file is there");
-            let end = state(&written).expect("the file is read").end;
-            assert_eq!(
-                end,
-                written.len() as u64,
-                "nothing follows the last frame: {torn:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_file_written_again_holds_in_as_many_bytes_each_event_the_one_before_did() {
-        let (directory, before) = noted();
-        let store = Store::open(directory.path(), u64::from(u32::MAX)).expect("the store opens");
-        cut::fail(0);
-        assert_matches!(append(&store, vec![note("a", [4])]), Err(Error::Io(_)));
-        cut::succeed();
-        assert_matches!(append(&store, vec![note("a", [5])]), Ok(Ok(_)));
-        let path = directory.path().join("events");
-        let after = fs::read(&path).expect("the file");
-        assert_ne!(after[..before.len()], before);
-        fs::write(&path, &after[..before.len()]).expect("written");
-        assert_eq!(values(directory.path()), [[0], [1], [2], [3]]);
-    }
-
-    #[test]
-    fn a_directory_with_files_and_no_events_is_refused() {
-        let (directory, _) = noted();
-        Files::open(directory.path()).expect("opened");
-        fs::remove_file(directory.path().join("events")).expect("removed");
-        let opened = Store::open(directory.path(), 1000);
-        assert_matches!(opened, Err(Error::Unreadable(Unreadable::Missing)));
-    }
-
-    #[test]
-    fn a_file_damaged_before_its_last_events_is_refused() {
-        let (_, file) = noted();
-        let mut ends = file.iter().enumerate().filter(|(_, byte)| **byte == 0);
-        let (third, _) = ends.nth(2).expect("five frames");
-        for at in 0..=third {
-            let mut damaged = file.clone();
-            damaged[at] ^= 0x01;
-            assert_matches!(
-                state(&damaged).err(),
-                Some(Error::Unreadable(Unreadable::Damaged(_))),
-                "{at}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_file_of_another_format_is_refused() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let head = frame(&(FORMAT + 1, "another"));
-        fs::write(directory.path().join("events"), head).expect("written");
-        let opened = Store::open(directory.path(), 1000);
-        assert_matches!(opened, Err(Error::Unreadable(Unreadable::Format(2))));
-    }
-
-    #[test]
-    fn a_format_is_one_layout_of_the_file() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let store = Store::open(directory.path(), 0).expect("the store opens");
-        let put = Put {
-            file: Some(File {
-                hash: Hash::of(b"file"),
-                size: 4,
-            }),
-            ..note("a", [1])
-        };
-        let cause = Some(Position::from(7));
-        let appended = store.append(user(), 1000, &NOTES, vec![put], cause);
-        assert_matches!(appended, Ok(Ok(_)));
-        let file = fs::read(directory.path().join("events")).expect("the file");
-        // A change of this is a new `FORMAT`.
-        expect!["982ffb63e4c3bf15ed765906677b613b2e939e100d94ce9322b5b09422e0ff78"]
-            .assert_eq(&blake3::hash(&file).to_string());
-    }
-
-    #[test]
-    fn a_write_that_fails_at_any_step_loses_no_acknowledged_event() {
-        cut::record();
-        // The steps of the append after one that failed, which writes the file again first, and those
-        // of the retention that does.
-        for step in 0..3 {
-            let (directory, _) = noted();
-            let store = Store::open(directory.path(), 1000).expect("the store opens");
-            cut::fail(0);
-            assert_matches!(append(&store, vec![note("a", [4])]), Err(Error::Io(_)));
-            cut::fail(step);
-            assert_matches!(append(&store, vec![note("a", [5])]), Err(Error::Io(_)));
-            assert!(!directory.path().join("events.new").exists(), "{step}");
-            cut::succeed();
-            assert_matches!(append(&store, vec![note("a", [6])]), Ok(Ok(_)));
-            let mut expected: Vec<Vec<u8>> = (0..4).map(|value| vec![value]).collect();
-            expected.push(vec![6]);
-            assert_eq!(values(directory.path()), expected, "{step}");
-            let left = tempfile::tempdir().expect("a directory");
-            cut::power(directory.path(), left.path());
-            assert_eq!(values(left.path()), expected, "{step}");
-        }
-        for step in 0..2 {
-            let directory = tempfile::tempdir().expect("a directory");
-            let store = Store::open(directory.path(), 0).expect("the store opens");
-            for value in 0..3 {
-                let large = vec![value; 1 << 20];
-                assert_matches!(append(&store, vec![note("a", large)]), Ok(Ok(_)));
-            }
-            cut::fail(step);
-            assert_matches!(retain(&store, Retention::Compact), Err(Error::Io(_)));
-            cut::succeed();
-            assert_matches!(append(&store, vec![note("b", [3])]), Ok(Ok(_)));
-            let left = tempfile::tempdir().expect("a directory");
-            cut::power(directory.path(), left.path());
-            for directory in [directory.path(), left.path()] {
-                // A deleted event is there until the file is written again.
-                let values = values(directory);
-                assert!(values.ends_with(&[vec![2; 1 << 20], vec![3]]), "{step}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_full_disk_refuses_an_append_and_leaves_the_file_as_it_is() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let store = Store::open(directory.path(), 0).expect("the store opens");
-        for value in 0..3 {
-            let large = vec![value; 1 << 20];
-            assert_matches!(append(&store, vec![note("a", large)]), Ok(Ok(_)));
-        }
-        let path = directory.path().join("events");
-        let file = || {
-            let metadata = fs::metadata(&path).expect("the file");
-            (metadata.ino(), metadata.len())
-        };
-        let before = file();
-        cut::full(true);
-        assert_matches!(append(&store, vec![note("b", [3])]), Err(Error::Io(_)));
-        assert_matches!(retain(&store, Retention::Compact), Err(Error::Io(_)));
-        assert_eq!(file(), before);
-        cut::full(false);
-        assert_matches!(append(&store, vec![note("b", [4])]), Ok(Ok(_)));
-        let (inode, length) = file();
-        assert_eq!(inode, before.0, "the file is not written again");
-        assert!(length > before.1);
-    }
-
-    #[test]
-    fn a_file_mostly_of_deleted_events_is_written_again_without_them() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let store = Store::open(directory.path(), 0).expect("the store opens");
-        let size = || {
-            fs::metadata(directory.path().join("events"))
-                .expect("the file")
-                .len()
-        };
-        for value in 0..8 {
-            let large = vec![value; 1 << 19];
-            assert_matches!(append(&store, vec![note("a", large)]), Ok(Ok(_)));
-            retain(&store, Retention::Compact).expect("retained");
-            assert!(size() <= SPARE + (2 << 19), "{} bytes", size());
-        }
-        let last = *store.stored().borrow();
-        drop(store);
-        assert_eq!(values(directory.path()).pop(), Some(vec![7; 1 << 19]));
-        let store = Store::open(directory.path(), 0).expect("the store opens");
-        assert_eq!(*store.stored().borrow(), last, "positions go on");
+    pub(crate) async fn names(&self, hash: &Hash) -> Result<bool, Error> {
+        let names = self
+            .scan(named(hash, 0), named(hash, u64::MAX), 1, 1)
+            .await?;
+        Ok(!names.is_empty())
     }
 }

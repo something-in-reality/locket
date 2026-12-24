@@ -1,23 +1,32 @@
 [package]
 name = "database"
-description = "Topics of events, each with a file of any size, on one host's disk"
+description = "Topics of events, each with a file of any size, in a bucket or a folder"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [features]
-# What a power cut leaves of the directory (`cut`), for tests.
-test-utils = []
+# A storage that fails (`faults`), for tests.
+test-utils = ["dep:async-trait"]
 
 [lints]
 workspace = true
 
 [dependencies]
 parking_lot.workspace = true
-# The frames of the file of events: each ends at the next 0.
-cobs.workspace = true
-# The names of files, and the check of each frame.
+# The events, as objects of the storage.
+slatedb.workspace = true
+# The clock that it goes by.
+slatedb-common.workspace = true
+# The storage: a bucket or a folder.
+object_store.workspace = true
+# The trait of a storage, as a test's own implements it.
+async-trait = { workspace = true, optional = true }
+# The exchange of the database's token for access to the bucket.
+reqwest.workspace = true
+serde_json.workspace = true
+# The names of files, and the hash of the copy of the events.
 blake3.workspace = true
 # The topics and what each keeps, the requests, and the declaration.
 schema.workspace = true
@@ -25,26 +34,30 @@ schema.workspace = true
 kernel.workspace = true
 serde.workspace = true
 postcard.workspace = true
+postcard-schema.workspace = true
+# The copy of the events, written whole.
+atomic-write-file.workspace = true
+# The number that tells two processes of one host apart.
+getrandom.workspace = true
 bytes.workspace = true
 futures.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 backon.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 # A task aborted when dropped.
 tokio-util = { workspace = true, features = ["rt"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# Room on the disk for an append, before it is written.
-rustix = { workspace = true, features = ["fs"] }
-
 [dev-dependencies]
+async-trait.workspace = true
 schema = { workspace = true, features = ["test-utils"] }
 # The credential of a host's kernel, and the network in memory it reaches no peer on.
 identity.workspace = true
 net.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 tempfile.workspace = true
+# The host's log of a test that fails.
+tracing-subscriber.workspace = true
 expect-test.workspace = true
 proptest.workspace = true
 proptest-state-machine.workspace = true

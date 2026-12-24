@@ -2,6 +2,7 @@
 //! these lines.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use anyhow::Result;
 use futures::future::{FutureExt as _, select_all};
@@ -10,6 +11,7 @@ use schema::database::{Pages, Position, Record, Start};
 use schema::declaration::Envelope;
 use schema::kernel::{State, Status};
 use schema::nix::{BUILDER, SYSTEM};
+use schema::outage::Outage;
 use schema::service::Failure;
 use schema::thing::{self, Change, Stage, Thing};
 use schema::{Event as _, Name, TopicName};
@@ -37,6 +39,7 @@ pub(crate) enum Says {
     Gone(thing::Key),
     Certified(Certificate),
     Failed(Failure),
+    Stopped(Outage),
 }
 
 impl Event {
@@ -48,6 +51,7 @@ impl Event {
             (Some(value), _) if *topic == Thing::TOPIC => Says::Makes(read(value)?),
             (Some(value), _) if *topic == Certificate::TOPIC => Says::Certified(read(value)?),
             (Some(value), _) if *topic == Failure::TOPIC => Says::Failed(read(value)?),
+            (Some(value), _) if *topic == Outage::TOPIC => Says::Stopped(read(value)?),
             (None, Some(key)) if *topic == Thing::TOPIC => Says::Gone(key.parse().ok()?),
             _ => return None,
         };
@@ -64,7 +68,7 @@ impl Event {
     pub(crate) fn concerns(&self, host: &Name) -> bool {
         let there = self.host.as_ref() == Some(host);
         match &self.says {
-            Says::Declared(_) => true,
+            Says::Declared(_) | Says::Stopped(_) => true,
             Says::Makes(Thing { key, .. }) | Says::Gone(key) => {
                 let place = key.thing.as_ref().map(|at| at.place.as_str());
                 there || place == Some(host.as_str())
@@ -171,6 +175,14 @@ impl Story {
             Says::Certified(certificate) => {
                 let text = format!("certificate for {}", certificate.name);
                 vec![Line::status("Ordered", text).into()]
+            }
+            Says::Stopped(Outage { since, until, why }) => {
+                let lasted = Duration::from_secs(until.saturating_sub(*since).div_ceil(1000));
+                let lasted =
+                    jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&lasted);
+                vec![
+                    Line::warning(format!("the database took no event for {lasted}: {why}")).into(),
+                ]
             }
             Says::Failed(failure) if failure.recovered() => {
                 let text = format!("`{}` on {}", failure.unit, failure.host);

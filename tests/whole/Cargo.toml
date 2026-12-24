@@ -35,5 +35,6 @@ manifest.workspace = true
 net = { workspace = true, features = ["test-utils"] }
 schema = { workspace = true, features = ["test-utils"] }
 simulation.workspace = true
-# What a power cut leaves of the database.
+# The locket's storage in memory, and what goes wrong with it.
+object_store.workspace = true
 database = { workspace = true, features = ["test-utils"] }

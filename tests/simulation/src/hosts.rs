@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
-use database::Database;
+use database::{Database, Storage};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use http_body_util::Full;
@@ -99,6 +99,7 @@ pub struct Hosts {
     clock: Paused,
     skew: Duration,
     nix: Nix,
+    storage: Storages,
     internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
     hypervisors: Mutex<BTreeMap<Name, Arc<Hypervisor>>>,
@@ -118,6 +119,9 @@ impl std::fmt::Debug for Hosts {
     }
 }
 
+/// Returns the storage at an address, where the database keeps its log and its files.
+pub type Storages = Arc<dyn Fn(&str) -> Storage + Send + Sync>;
+
 /// The parts that a simulation's hosts are created from.
 pub struct Parts {
     pub directory: PathBuf,
@@ -132,6 +136,7 @@ pub struct Parts {
     /// The most that a host's wall clock is ahead of `clock`, or behind it.
     pub skew: Duration,
     pub nix: Nix,
+    pub storage: Storages,
     pub vendors: Arc<Vendors>,
     pub net: Arc<Net>,
 }
@@ -178,6 +183,7 @@ impl Hosts {
             clock: parts.clock,
             skew: parts.skew,
             nix: parts.nix,
+            storage: parts.storage,
             internet: Internet {
                 vendors: parts.vendors,
                 hosts: me.clone(),
@@ -473,8 +479,13 @@ impl Hosts {
             });
         };
         let system = self.system(host);
+        let storage = Arc::clone(&self.storage);
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, Database::new)
+            .native(native::DATABASE, move |kernel| {
+                Database::reaching(kernel, move |declared| {
+                    Ok(storage(&declared.storage.address))
+                })
+            })
             .native(native::UNSAFE, move |kernel| {
                 Unsafe::with(kernel, programs, system)
             })

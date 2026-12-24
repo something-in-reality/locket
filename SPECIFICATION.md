@@ -66,6 +66,21 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - Each component of locket's runs where its `component.toml` says. A provider asks nothing of a vendor that the files have
   no account of.
 
+## The log (`core/database`, whose `guarantees` check what no day can)
+
+- An event whose append was answered stays through a power cut and through any failure of the storage.
+- An append whose answer from the storage was lost is stored once, or refused.
+- While the storage does not answer, no event is taken. The command says so with the storage's address, and `locket log`
+  says from when to when it was.
+- The log and its files go to another storage as soon as that answers, and take events where they are until then.
+- A log that is older than the host's copy of it, or gone, is not opened. The reason names the command that makes the log
+  from the copy.
+- A storage that has the log of another locket is refused, and nothing in it is changed.
+- Two processes that both believe they have the log do not shut each other out for ever: that of the newer declaration
+  keeps it, or else the one that opened it last.
+- An event has the time of the clock of the host that stored it. A clock that was wrong dates no event stored after it was
+  put right.
+
 ## What a host keeps (`nix/modules/kept.nix`)
 
 - A folder outlives a restart if a module names it in `locket.state`, or if it is a service's `StateDirectory`.

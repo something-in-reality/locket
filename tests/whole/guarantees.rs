@@ -746,8 +746,8 @@ async fn a_secret_is_read_by_the_users_of_a_host_there_and_is_in_no_log(
             }
         }
     }
-    holds(!life.world.records(&secret), || {
-        format!("the secret `{secret}` is in the database or in a component's log")
+    holds(!life.world.records(&secret).await, || {
+        format!("the secret `{secret}` is in the locket's storage or in a component's log")
     })
 }
 

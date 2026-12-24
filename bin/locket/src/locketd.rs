@@ -44,10 +44,15 @@ impl Locketd {
     /// Returns `text`, which says that the database does not answer, with the reason where one is
     /// known.
     pub(crate) fn unanswered(&self, text: String) -> String {
-        match &*self.unanswered.lock() {
+        match self.refusal() {
             Some(why) => format!("{text}: {why}"),
             None => text,
         }
+    }
+
+    /// Returns why the database refused the last read, while the read is made again.
+    pub(crate) fn refusal(&self) -> Option<String> {
+        self.unanswered.lock().clone()
     }
 
     pub(crate) async fn call<R: Request>(

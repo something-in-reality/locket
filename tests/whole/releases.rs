@@ -117,7 +117,7 @@ fn the_power_goes_as_the_next_release_is_installed() {
             life.world.edit(next).await;
             let moment = Duration::from_secs(1 << (2 * (life.world.seed % 4)));
             life.deploy(VM, moment).await;
-            life.world.cut_power(host, 40, 128).await;
+            life.world.cut_power(host, 40).await;
             life.pass(Duration::from_secs(5 * 60)).await;
             life.world.start(host).await;
             life.settle().await;

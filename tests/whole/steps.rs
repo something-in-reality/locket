@@ -35,12 +35,13 @@ pub(crate) enum Step {
     Start(&'static str),
     /// `locketd` restarts on a host, and its machine does not.
     Restart(&'static str),
-    /// The power of a host fails, while so many more writes reach its disk, of the last of which so
-    /// much is torn. It comes back after so many minutes.
-    PowerCut(&'static str, usize, u8, u64),
+    /// The power of a host fails, once so many more writes of it have reached the locket's storage. It
+    /// comes back after so many minutes.
+    PowerCut(&'static str, usize, u64),
     Lose(&'static str),
     BackUp,
-    /// The database's host loses its disk, and the backup is restored.
+    /// The database's host loses its disk and the locket's storage the log, and the backup of the log is
+    /// restored.
     Restore,
     Split(&'static str, &'static str),
     Heal(&'static str, &'static str),
@@ -95,14 +96,18 @@ impl fmt::Display for Step {
             Step::Stop(host) => write!(f, "{host} is turned off"),
             Step::Start(host) => write!(f, "{host} is turned on"),
             Step::Restart(host) => write!(f, "locketd restarts on {host}"),
-            Step::PowerCut(host, steps, torn, minutes) => write!(
-                f,
-                "{host} loses power after {steps} more writes, {torn}/256 of the rest torn, for \
-                 {minutes} min"
-            ),
+            Step::PowerCut(host, writes, minutes) => {
+                write!(
+                    f,
+                    "{host} loses power after {writes} more writes, for {minutes} min"
+                )
+            }
             Step::Lose(host) => write!(f, "{host} loses its disk"),
             Step::BackUp => write!(f, "the database is backed up"),
-            Step::Restore => write!(f, "{CLOUD} loses its disk, and the backup is restored"),
+            Step::Restore => write!(
+                f,
+                "{CLOUD} and the log are lost, and the log is restored from its backup"
+            ),
             Step::Split(a, b) => write!(f, "the network is cut between {a} and {b}"),
             Step::Heal(a, b) => write!(f, "the network heals between {a} and {b}"),
             Step::Weather(percent, delay) => {
@@ -228,8 +233,8 @@ fn pair(random: &mut StdRng) -> (&'static str, &'static str) {
 }
 
 fn power(random: &mut StdRng, of: &'static str) -> Step {
-    let (writes, torn) = (random.random_range(0..6), random.random());
-    Step::PowerCut(of, writes, torn, random.random_range(0..40))
+    let writes = random.random_range(0..6);
+    Step::PowerCut(of, writes, random.random_range(0..40))
 }
 
 type Kind = fn(&mut StdRng) -> Step;
@@ -359,9 +364,9 @@ impl Step {
                     world.restart(host).await;
                 }
             }
-            Step::PowerCut(host, steps, torn, limit) => {
+            Step::PowerCut(host, writes, limit) => {
                 if world.runs(host) {
-                    world.cut_power(host, *steps, *torn).await;
+                    world.cut_power(host, *writes).await;
                     life.pass(minutes(*limit)).await;
                     if !world.runs(host) {
                         world.start(host).await;
@@ -375,7 +380,7 @@ impl Step {
             }
             Step::BackUp => {
                 if known(CLOUD) {
-                    life.back_up().await;
+                    life.back_up();
                 }
             }
             Step::Restore => {

@@ -182,8 +182,13 @@ fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
 
-# The database's events: a file of frames.
-cobs = { version = "0.3", default-features = false, features = ["alloc"] }
+# The database's events, and the bucket or folder they are in. Each release of SlateDB opens the
+# stores of the three minor versions before it; `core/database/fixtures` has one of the last.
+slatedb = { version = "=0.18.1", default-features = false, features = ["moka"] }
+slatedb-common = "=0.18.1"
+async-trait = "0.1"
+object_store = { version = "0.14.3", default-features = false, features = ["fs", "gcp"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "rustls"] }
 
 # The streams of a connection between a program and its host's kernel, and the name of the user who
 # runs the program.

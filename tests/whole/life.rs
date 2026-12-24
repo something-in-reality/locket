@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -64,8 +64,8 @@ pub(crate) struct Life {
     seen_wrong: Rc<RefCell<Option<String>>>,
     /// The deploys that have not ended, by the host that each is typed at.
     deploying: RefCell<BTreeMap<String, JoinHandle<Ran>>>,
-    /// A copy of the database, and the notes that were acknowledged before it was begun.
-    backup: RefCell<Option<(PathBuf, BTreeMap<String, usize>)>>,
+    /// A copy of the database's log, and the last position in it.
+    backup: RefCell<Option<(Vec<u8>, u64)>>,
     notes: Cell<u32>,
     began: Instant,
     told: RefCell<Vec<String>>,
@@ -352,39 +352,29 @@ impl Life {
         with(self.books.borrow_mut().entry(app.to_owned()).or_default())
     }
 
-    pub(crate) async fn back_up(&self) {
-        let books = self.books.borrow().clone().into_iter();
-        let books = books.map(|(app, book)| (app, book.acknowledged.len()));
-        let books = books.collect();
-        let copy = self.world.back_up().await;
-        *self.backup.borrow_mut() = Some((copy, books));
+    /// Remembers the copy of the log that the database's host has.
+    pub(crate) fn back_up(&self) {
+        *self.backup.borrow_mut() = self.world.back_up();
     }
 
-    /// Takes the disk of the database's host, and restores the last backup, if there is one.
-    /// Returns whether there was.
+    /// Takes the disk of the database's host and the log in the locket's storage, and restores the
+    /// last backup, if there is one. Returns whether there was.
     pub(crate) async fn restore(&self) -> bool {
-        let Some((copy, kept)) = self.backup.borrow().clone() else {
+        let Some((copy, last)) = self.backup.borrow().clone() else {
             return false;
         };
         self.world.restore(&copy).await;
-        for (app, book) in &mut *self.books.borrow_mut() {
-            let kept = kept.get(app).copied().unwrap_or_default();
-            let lost = book.acknowledged.iter().skip(kept);
-            book.lost.extend(lost.map(|(position, _)| *position));
+        for book in self.books.borrow_mut().values_mut() {
+            let acknowledged = book.acknowledged.iter().map(|(position, _)| *position);
+            book.lost
+                .extend(acknowledged.filter(|position| *position > last));
         }
         true
     }
 
-    /// Takes the disk of `host`, whose machine then starts from its image. With that of the database's
-    /// host, every note so far is lost.
+    /// Takes the disk of `host`, whose machine then starts from its image. No note is lost.
     pub(crate) async fn lose(&self, host: &str) {
         self.world.lose(host).await;
-        if host == CLOUD {
-            for book in self.books.borrow_mut().values_mut() {
-                let lost = book.acknowledged.iter().map(|(position, _)| *position);
-                book.lost.extend(lost);
-            }
-        }
     }
 
     /// Takes the disk of `host`, whose machine then starts from its image, with nobody yet to tell it

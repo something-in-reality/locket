@@ -6,12 +6,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use database::faults::{Faults, Faulty};
 use futures::future::{BoxFuture, FutureExt as _};
+use futures::stream::TryStreamExt as _;
 use identity::{EndpointId, Format as _, SecretKey};
+use object_store::memory::InMemory;
+use object_store::path::Path as Location;
+use object_store::{ObjectMeta, ObjectStore as _, ObjectStoreExt as _};
 use schema::certificate::Certificate;
 use schema::database::{Hash, Pages, Start};
 use schema::declaration::{Declaration, Envelope, Signed};
@@ -22,7 +28,7 @@ use schema::{Event, Name};
 use serde_json::{Value, json};
 use simulation::acme::{Directory, First};
 use simulation::vendors::{Failing, Vendor as _};
-use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused, Vendors};
+use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused, Storages, Vendors};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 use tokio_rustls::rustls;
@@ -99,6 +105,9 @@ pub(crate) struct World {
     first: RefCell<BTreeMap<String, Files>>,
     declarations: RefCell<BTreeMap<u64, Declaration>>,
     hosts: Arc<Hosts>,
+    /// The locket's storage, and what goes wrong with it.
+    bucket: InMemory,
+    faults: Arc<Faults>,
     network: net::Network,
     directory: tempfile::TempDir,
     pub(crate) began: Instant,
@@ -146,8 +155,6 @@ impl World {
     /// The machines' images have the release of locket whose components `before` is, if it is
     /// given.
     pub(crate) async fn new(seed: u64, files: Files, over: Over, before: Option<&Path>) -> World {
-        database::cut::record();
-        database::cut::succeed();
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().canonicalize().expect("its path");
         let written = path.join("files");
@@ -172,6 +179,8 @@ impl World {
         let net = Arc::new(simulation::Net::default());
         net.place(PHONE, BTreeSet::from([PHONES]));
         let network = net::Network::new(seed);
+        let bucket = InMemory::new();
+        let (storage, faults) = storages(&files.bucket, bucket.clone());
         let secret = files.secret.clone();
         let files = Files {
             secret: None,
@@ -192,6 +201,7 @@ impl World {
             clock: Paused::new(EPOCH),
             skew: Duration::ZERO,
             nix: simulation::Nix::new(written.clone(), Arc::new(files.clone())),
+            storage,
             vendors: Arc::new(Vendors::new(seed, acme)),
             net,
         });
@@ -217,6 +227,8 @@ impl World {
             declarations: RefCell::default(),
             first: RefCell::default(),
             hosts,
+            bucket,
+            faults,
             network,
             directory,
             began,
@@ -412,12 +424,26 @@ impl World {
         lines.collect()
     }
 
-    /// Returns whether `text` is in a file of the database, or in a line that a component wrote.
-    pub(crate) fn records(&self, text: &str) -> bool {
-        let files = files_below(&self.database(CLOUD)).into_iter();
-        let mut files = files.filter_map(|file| std::fs::read(file).ok());
-        let holds = |file: Vec<u8>| file.windows(text.len()).any(|part| part == text.as_bytes());
-        files.any(holds) || self.log().iter().any(|line| line.contains(text))
+    /// Returns whether `text` is in the locket's storage, or in a line that a component wrote.
+    pub(crate) async fn records(&self, text: &str) -> bool {
+        for object in self.objects(None).await {
+            let object = self.bucket.get(&object).await.expect("an object");
+            let bytes = object.bytes().await.expect("its bytes");
+            if bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+            {
+                return true;
+            }
+        }
+        self.log().iter().any(|line| line.contains(text))
+    }
+
+    /// Returns the objects of the locket's storage in `folder`.
+    async fn objects(&self, folder: Option<&str>) -> Vec<Location> {
+        let objects = self.bucket.list(folder.map(Location::from).as_ref());
+        let objects: Vec<ObjectMeta> = objects.try_collect().await.expect("listed");
+        objects.into_iter().map(|object| object.location).collect()
     }
 
     pub(crate) fn file(&self, host: &str, path: &str) -> Option<String> {
@@ -737,25 +763,18 @@ impl World {
         started.unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
     }
 
-    /// Cuts the power of `host`, once it has made `steps` more steps to put bytes on its disk, or
-    /// after a second. What was not on the disk is gone, but for some first part of it, `torn` in
-    /// 256 of what was written after it. The host stays off.
-    pub(crate) async fn cut_power(&self, host: &str, steps: usize, torn: u8) {
+    /// Cuts the power of `host`, once the locket's storage took `writes` more objects of it, or after
+    /// a second. The host stays off.
+    pub(crate) async fn cut_power(&self, host: &str, writes: usize) {
         let holds = host == CLOUD;
         if holds {
-            database::cut::fail(steps);
+            *self.faults.left.lock() = Some(writes);
             tokio::time::sleep(Duration::from_secs(1)).await;
+            self.faults.down.store(true, SeqCst);
         }
         self.stop(host).await;
-        if holds {
-            database::cut::succeed();
-            let directory = self.database(host);
-            let left = self.directory.path().join("left");
-            drop(std::fs::remove_dir_all(&left));
-            database::cut::power(&directory, &left);
-            tear(&directory.join("events"), &left.join("events"), torn);
-            replace(&left, &directory);
-        }
+        *self.faults.left.lock() = None;
+        self.faults.down.store(false, SeqCst);
     }
 
     /// Takes the disk of `host`, and turns it on with an empty one. A person installs their own
@@ -857,49 +876,36 @@ impl World {
         taken.expect("the host takes it");
     }
 
-    /// Copies the database while it runs, a file each second, as a backup does. Returns the copy.
-    pub(crate) async fn back_up(&self) -> PathBuf {
-        let to = self.directory.path().join("backup");
-        drop(std::fs::remove_dir_all(&to));
-        std::fs::create_dir_all(&to).expect("the backup's directory");
-        let from = self.database(CLOUD);
-        for path in files_below(&from) {
-            let file = to.join(path.strip_prefix(&from).expect("below it"));
-            std::fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
-            // A file that is gone by now is one that no event names.
-            drop(std::fs::copy(&path, &file));
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        to
+    /// Returns the copy of the log that the database's host has, and the last position in it.
+    pub(crate) fn back_up(&self) -> Option<(Vec<u8>, u64)> {
+        let path = self.database().join("copy");
+        Some((std::fs::read(&path).ok()?, database::copied(&path)?))
     }
 
-    /// Replaces the disk of the database's host with an empty one that has `backup` on it.
-    pub(crate) async fn restore(&self, backup: &Path) {
+    /// Deletes the log from the locket's storage, and has it made again from `copy` on a new disk of
+    /// the database's host.
+    pub(crate) async fn restore(&self, copy: &[u8]) {
         self.lose(CLOUD).await;
         self.stop(CLOUD).await;
-        let directory = self.database(CLOUD);
-        replace(backup, &directory);
+        for object in self.objects(Some("log")).await {
+            self.bucket.delete(&object).await.expect("deleted");
+        }
+        let directory = self.database();
+        std::fs::create_dir_all(&directory).expect("the database's directory");
+        std::fs::write(directory.join("restore"), copy).expect("written");
         self.start(CLOUD).await;
     }
 
-    /// Turns the database's host off and on, with a directory where the database has its events, so
-    /// that it cannot open them; or, if not `failing`, puts the events back while the host runs.
-    pub(crate) async fn unopened(&self, failing: bool) {
-        let events = self.database(CLOUD).join("events");
-        let aside = self.directory.path().join("events");
-        if failing {
-            self.stop(CLOUD).await;
-            std::fs::rename(&events, &aside).expect("the events are put aside");
-            std::fs::create_dir(&events).expect("a directory is in their place");
-            self.start(CLOUD).await;
-        } else {
-            std::fs::remove_dir(&events).expect("the directory is empty");
-            std::fs::rename(&aside, &events).expect("the events are put back");
-        }
+    /// Has the locket's storage answer nothing, if `away`, or answer again; the database's host is
+    /// turned off and on first.
+    pub(crate) async fn unopened(&self, away: bool) {
+        self.stop(CLOUD).await;
+        self.faults.down.store(away, SeqCst);
+        self.start(CLOUD).await;
     }
 
-    fn database(&self, host: &str) -> PathBuf {
-        self.hosts.directories(&name(host)).state.join("database")
+    fn database(&self) -> PathBuf {
+        self.hosts.directories(&name(CLOUD)).state.join("database")
     }
 
     pub(crate) fn split(&self, a: &str, b: &str) {
@@ -1108,47 +1114,22 @@ pub(crate) fn record(kind: &str, name: &str, content: &str) -> String {
     format!("record \"{kind}\" \"{name}\" \"{content}\"")
 }
 
+/// Returns the storages of the locket, that of the bucket `first` with `objects` and every other empty, and
+/// what goes wrong with the first.
+fn storages(first: &str, objects: InMemory) -> (Storages, Arc<Faults>) {
+    let address = format!("gs://{first}");
+    let (first, faults) = Faulty::bucket(&address, objects);
+    let made = Mutex::new(BTreeMap::from([(address, first)]));
+    let storages = move |address: &str| {
+        let mut made = made.lock().expect("not poisoned");
+        let empty = || Faulty::bucket(address, InMemory::new()).0;
+        made.entry(address.to_owned()).or_insert_with(empty).clone()
+    };
+    (Arc::new(storages), faults)
+}
+
 fn name(name: &str) -> Name {
     name.parse().expect("a name")
-}
-
-/// Appends to `left` the part `torn` in 256 of what `whole` has after it.
-fn tear(whole: &Path, left: &Path, torn: u8) {
-    let (Ok(whole), Ok(mut kept)) = (std::fs::read(whole), std::fs::read(left)) else {
-        return;
-    };
-    if let Some(after) = whole.strip_prefix(&*kept) {
-        let part = after.len() * usize::from(torn) / 256;
-        kept.extend_from_slice(&after[..part]);
-        std::fs::write(left, kept).expect("written");
-    }
-}
-
-fn replace(from: &Path, to: &Path) {
-    drop(std::fs::remove_dir_all(to));
-    std::fs::create_dir_all(to).expect("a directory");
-    for path in files_below(from) {
-        let file = to.join(path.strip_prefix(from).expect("below it"));
-        std::fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
-        std::fs::copy(&path, &file).expect("copied");
-    }
-    database::cut::record_from(to);
-}
-
-fn files_below(directory: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut unread = vec![directory.to_owned()];
-    while let Some(directory) = unread.pop() {
-        let entries = std::fs::read_dir(&directory).into_iter().flatten();
-        for entry in entries.flatten() {
-            match entry.path() {
-                path if path.is_dir() => unread.push(path),
-                path => files.push(path),
-            }
-        }
-    }
-    files.sort();
-    files
 }
 
 /// Returns a hostname of the zone that no file declares.

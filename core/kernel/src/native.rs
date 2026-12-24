@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
+use identity::{Id, Locket};
 use schema::declaration::Declaration;
 use schema::{Caller, Interface, Name};
 use tokio::sync::watch;
@@ -17,6 +18,7 @@ use wasmtime_wasi::HostWallClock;
 use crate::Message;
 use crate::clock::Clock;
 use crate::inner::Identity;
+use crate::signer::Tokens;
 
 /// A native component: code that the kernel runs in its own process, which handles the requests
 /// sent to it.
@@ -45,10 +47,12 @@ pub(crate) type New = Box<dyn FnOnce(Handle) -> Arc<dyn Native> + Send>;
 /// What a native component has of the kernel that runs it.
 #[derive(Clone)]
 pub struct Handle {
+    locket: Id<Locket>,
     host: Name,
     directory: PathBuf,
     declarations: watch::Receiver<Option<Arc<Declaration>>>,
     clock: Clock,
+    tokens: Arc<Tokens>,
 }
 
 impl fmt::Debug for Handle {
@@ -69,11 +73,18 @@ impl Handle {
         name: &Name,
     ) -> Handle {
         Handle {
+            locket: identity.0.locket(),
             host: identity.host().clone(),
             directory: state.join(name.as_str()),
             declarations,
             clock: clock.clone(),
+            tokens: Arc::new(Tokens::of(identity, clock, name)),
         }
+    }
+
+    /// Returns the id of the kernel's locket.
+    pub fn locket(&self) -> Id<Locket> {
+        self.locket
     }
 
     /// Returns the kernel's host.
@@ -89,6 +100,16 @@ impl Handle {
     /// Returns a receiver of each declaration the kernel applies.
     pub fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
         self.declarations.clone()
+    }
+
+    /// Returns the component's OIDC ID token for `audience`, issued now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`schema::Error::Reject`] if the locket has no relay, which is what serves the keys
+    /// that verify the token.
+    pub fn token(&self, audience: &str) -> schema::Result<String> {
+        self.tokens.token(audience)
     }
 
     /// Returns the time of the kernel's wall clock.

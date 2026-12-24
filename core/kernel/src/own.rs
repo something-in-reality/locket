@@ -24,8 +24,9 @@ use crate::stored::Stored;
 use crate::wire::{Head, Sender};
 use crate::{Database, Message};
 
-/// The time after which a host's kernel publishes its status again while nothing changes.
-const STATUS: Duration = Duration::from_secs(60);
+/// The interval at which a host's kernel publishes its status while nothing changes. Each is a write to
+/// the locket's storage, and a deploy gives up on a host that says nothing for twice as long.
+const STATUS: Duration = Duration::from_secs(600);
 
 /// The waits between the calls that keep another host at the newest declaration. They stay short,
 /// as one that somebody just made knows no other host and starts with what it is handed.

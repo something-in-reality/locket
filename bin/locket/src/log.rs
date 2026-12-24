@@ -11,21 +11,24 @@ use schema::certificate::Certificate;
 use schema::database::{Position, Start};
 use schema::declaration::Envelope;
 use schema::kernel::Status;
+use schema::outage::Outage;
 use schema::service::Failure;
 use schema::thing::Thing;
 use schema::{Event as _, Name, TopicName};
 
 use crate::deploy::SILENT;
 use crate::line::{Line, dimmed};
+use crate::locketd::Locketd;
 use crate::story::{Event, Events, Story};
 use crate::{Exit, Machine};
 
-const TOPICS: [TopicName; 5] = [
+const TOPICS: [TopicName; 6] = [
     Envelope::TOPIC,
     Status::TOPIC,
     Thing::TOPIC,
     Certificate::TOPIC,
     Failure::TOPIC,
+    Outage::TOPIC,
 ];
 
 pub(crate) async fn log(machine: &Machine, host: Option<&Name>, follow: bool) -> Result<Exit> {
@@ -55,7 +58,30 @@ pub(crate) async fn log(machine: &Machine, host: Option<&Name>, follow: bool) ->
         if !follow {
             return Ok(Exit::Converged);
         }
-        told = events.next().await?;
+        told = following(machine, &locketd, events.next()).await?;
+    }
+}
+
+/// Awaits `next`, and says once if the database refuses it for [`SILENT`], which no event tells
+/// before the database takes one again.
+async fn following<T>(
+    machine: &Machine,
+    locketd: &Locketd,
+    next: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let mut next = pin!(next);
+    let mut noted = false;
+    loop {
+        if let Ok(next) = tokio::time::timeout(SILENT, &mut next).await {
+            return next;
+        }
+        if let Some(why) = locketd.refusal()
+            && !noted
+        {
+            noted = true;
+            let text = format!("the database does not answer: {why}");
+            writeln!(machine.terminal.err(), "{}", Line::note(text))?;
+        }
     }
 }
 

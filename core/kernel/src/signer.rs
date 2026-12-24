@@ -11,17 +11,41 @@ use wasmtime_wasi::HostWallClock;
 
 use crate::bindings::key::{derive, open, token};
 use crate::clock::Clock;
-use crate::inner::Inner;
+use crate::inner::{Identity, Inner};
 use crate::refused::Refused;
 use crate::state::State;
 
-pub(crate) struct Signer {
-    key: Arc<p256::ecdsa::SigningKey>,
-    seed: Arc<Seed<Component>>,
+/// What issues a component's OIDC ID tokens, signed with its host's key.
+pub(crate) struct Tokens {
+    key: p256::ecdsa::SigningKey,
     /// `None` if the locket has no relay.
     issuer: Option<String>,
     subject: String,
     clock: Clock,
+}
+
+impl Tokens {
+    pub(crate) fn of(identity: &Identity, clock: &Clock, component: &Name) -> Tokens {
+        Tokens {
+            key: identity.seed().p256_key(),
+            issuer: identity.relay().map(::identity::issuer),
+            subject: identity.caller(component).to_string(),
+            clock: clock.clone(),
+        }
+    }
+
+    /// Returns the component's token for `audience`, issued now.
+    pub(crate) fn token(&self, audience: &str) -> schema::Result<String> {
+        let issuer = self.issuer.clone().ok_or(Refused::Unissued)?;
+        let issued = HostWallClock::now(&self.clock).as_secs();
+        let claims = Claims::new(issuer, self.subject.clone(), audience.to_owned(), issued);
+        Ok(identity::token(&self.key, &claims))
+    }
+}
+
+pub(crate) struct Signer {
+    seed: Arc<Seed<Component>>,
+    tokens: Tokens,
     kernel: Weak<Inner>,
     component: Name,
 }
@@ -30,11 +54,8 @@ impl Signer {
     pub(crate) fn of(inner: &Arc<Inner>, name: &Name) -> Signer {
         let identity = &inner.identity;
         Signer {
-            key: Arc::new(identity.seed().p256_key()),
             seed: Arc::new(identity.seed().component(name)),
-            issuer: identity.relay().map(::identity::issuer),
-            subject: identity.caller(name).to_string(),
-            clock: inner.clock.clone(),
+            tokens: Tokens::of(identity, &inner.clock, name),
             kernel: Arc::downgrade(inner),
             component: name.clone(),
         }
@@ -58,14 +79,6 @@ impl Signer {
             source,
         })?;
         Ok(Some(opened.to_vec()))
-    }
-
-    /// Returns the component's OIDC ID token for `audience`, issued now.
-    pub(crate) fn token(&self, audience: &str) -> schema::Result<String> {
-        let issuer = self.issuer.clone().ok_or(Refused::Unissued)?;
-        let issued = HostWallClock::now(&self.clock).as_secs();
-        let claims = Claims::new(issuer, self.subject.clone(), audience.to_owned(), issued);
-        Ok(identity::token(&self.key, &claims))
     }
 }
 
@@ -113,7 +126,7 @@ impl token::Host for &mut Signer {}
 
 impl<T> token::HostWithStore<T> for Served {
     async fn token(accessor: &Accessor<T, Self>, audience: String) -> Answer<String> {
-        Ok(accessor.with(|mut access| access.get().token(&audience)))
+        Ok(accessor.with(|mut access| access.get().tokens.token(&audience)))
     }
 }
 
@@ -169,7 +182,7 @@ mod tests {
             "https://example.org".to_owned(),
             NOW,
         );
-        let issued = signer.token("https://example.org");
+        let issued = signer.tokens.token("https://example.org");
         assert_eq!(issued, Ok(identity::token(&host.p256_key(), &claims)));
         let derived = signer.seed.derive("named", Kind::Ed25519);
         let expected = host.component(&PROVIDER).derive("named", Kind::Ed25519);

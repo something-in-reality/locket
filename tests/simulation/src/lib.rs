@@ -35,7 +35,7 @@ pub mod vendors;
 
 pub use clock::Paused;
 pub use error::{Error, Result};
-pub use hosts::{Applied, Endpoints, Hosts, Line, Parts};
+pub use hosts::{Applied, Endpoints, Hosts, Line, Parts, Storages};
 pub use hypervisor::Hypervisor;
 pub use image::published;
 pub use internet::{Connection, Dns, Listener, Net, SERVICES};
