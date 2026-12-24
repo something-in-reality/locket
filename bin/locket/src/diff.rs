@@ -157,12 +157,11 @@ impl Plan {
             lines.extend(leaves(&running, &declaration, &makes));
             notes.extend(again.map(Line::note));
         } else {
-            let mut text = format!("nothing changes since deploy {}", running.serial);
-            let behind = behind(&before, &running, &story);
-            if !behind.is_empty() {
-                text = format!("{text}, which {} does not run yet", behind.join(", "));
-            }
+            let text = format!("nothing changes since deploy {}", running.serial);
             notes.push(Line::note(text));
+            if !story.statuses.is_empty() {
+                notes.extend(story.lags(&before, &running));
+            }
         }
         lines.extend(notes);
         Ok(Plan {
@@ -365,17 +364,6 @@ fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> 
     Some(format!("the files are those of deploy {serial}, but {why}"))
 }
 
-/// Returns each host that does not run the newest declaration yet.
-fn behind(envelope: &Envelope, running: &Declaration, story: &Story) -> Vec<Name> {
-    if story.statuses.is_empty() {
-        return Vec::new();
-    }
-    let digest = Some(&envelope.digest);
-    let runs = |host: &Name| story.statuses.get(host).and_then(|it| it.digest.as_ref()) == digest;
-    let hosts = running.hosts.keys().filter(|host| !runs(host));
-    hosts.cloned().collect()
-}
-
 /// Returns a note for each host whose newest backup was made over [`DAY`] before `now`, or that has none.
 fn unsaved(running: &Declaration, story: &Story, now: SystemTime) -> Vec<Line> {
     if story.statuses.is_empty() {
@@ -404,7 +392,13 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
         Stage::Failing(_, why) => Some(Line::note(format!(
             "{subject} cannot say yet all that it would do: {why}"
         ))),
-        Stage::Refused(_, why) => Some(Line::error(format!("{subject}: {why}"))),
+        Stage::Refused(change, why) => {
+            let subject = match key.thing {
+                Some(_) => described(key, change),
+                None => subject,
+            };
+            Some(Line::error(format!("{subject}: {why}")))
+        }
         Stage::Making(change) => Some(changed(key, change)),
     }
 }
@@ -482,6 +476,21 @@ mod tests {
         let token = "the token of `google-cloud` stays valid until it is revoked there";
         assert_eq!(lines(&with), left);
         assert_eq!(lines(&without), [&left[..], &[token]].concat());
+    }
+
+    #[test]
+    fn a_system_that_is_refused_is_shown_after_the_one_that_runs() {
+        let systems = |path: &str| Some(format!(r#"{{"boots":"{path}","runs":"{path}"}}"#));
+        let change = Change {
+            from: systems("old"),
+            to: systems("new"),
+            ..Change::default()
+        };
+        let key = "vm/nixos/vm/system".parse().expect("a key");
+        let refused = Stage::Refused(change, "it does not start".to_owned());
+        let line = planned((&key, &refused)).expect("a line");
+        let expected = "nixos vm: system, runs old -> new, boots old -> new: it does not start";
+        assert_eq!(line.text(), expected);
     }
 
     #[test]

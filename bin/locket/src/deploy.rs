@@ -16,7 +16,7 @@ use schema::database::Start;
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Deploy, State, Status};
 use schema::nix::{Add, BUILDER};
-use schema::thing::{self, Stage, Thing};
+use schema::thing::{Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::Instant;
 
@@ -24,7 +24,7 @@ use crate::diff::{Next, Plan};
 use crate::files::Within;
 use crate::line::{Line, elapsed};
 use crate::locketd::{Locketd, WAITS};
-use crate::story::{Event, Events, Says, Story};
+use crate::story::{Event, Events, Phase, Says, Story};
 use crate::{Exit, Machine, Refusal};
 
 /// How long the declaration waits until the builder has the derivations.
@@ -206,10 +206,8 @@ async fn follow(
                 continue;
             }
             () = tokio::time::sleep_until(advanced + patience) => {
-                for (host, phase) in following.phases() {
-                    if let Phase::Moves(why) | Phase::Failed(why) = phase {
-                        writeln!(out, "{}", Line::warning(format!("{host} does not run it yet: {why}")))?;
-                    }
+                for line in following.story.lags(envelope, declaration) {
+                    writeln!(out, "{line}")?;
                 }
                 let minutes = patience.as_secs() / 60;
                 let text = format!("nothing got further for {minutes} minutes; the hosts go on");
@@ -251,13 +249,6 @@ async fn overtaken(locketd: &Locketd, envelope: &Envelope) -> Envelope {
     other.expect("the attempts are without end")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Phase {
-    Runs,
-    Moves(String),
-    Failed(String),
-}
-
 struct Following<'a> {
     envelope: &'a Envelope,
     declaration: &'a Declaration,
@@ -288,7 +279,7 @@ impl Following<'_> {
     /// builder, so it counts once the builder is done.
     fn patience(&self) -> Duration {
         let builder = &self.declaration.builder.host;
-        let built = self.stage(builder, &BUILDER) == Some(&Stage::Settled);
+        let built = self.story.stage(self.envelope, builder, &BUILDER) == Some(&Stage::Settled);
         let mut makes = self.things();
         let makes = makes.any(|thing| {
             matches!(thing.stage, Stage::Making(_)) && (built || thing.key.host == *builder)
@@ -318,7 +309,7 @@ impl Following<'_> {
     /// Returns a line for each host that now runs the declaration, and, once no host moves any
     /// more, how the deploy ended.
     fn moved(&mut self) -> (Vec<Line>, Option<Exit>) {
-        let phases = self.phases();
+        let phases = self.story.phases(self.envelope, self.declaration);
         let mut lines = Vec::new();
         for (host, _) in phases.iter().filter(|(_, phase)| *phase == Phase::Runs) {
             if self.deployed.insert(host.clone()) {
@@ -343,82 +334,6 @@ impl Following<'_> {
             Exit::Failed
         };
         (lines, Some(exit))
-    }
-
-    fn phases(&self) -> Vec<(Name, Phase)> {
-        let hosts = self.declaration.hosts.keys();
-        hosts.map(|host| (host.clone(), self.phase(host))).collect()
-    }
-
-    fn stage(&self, host: &Name, controller: &Name) -> Option<&Stage> {
-        let key = thing::Key {
-            host: host.clone(),
-            controller: controller.clone(),
-            thing: None,
-        };
-        let newest = self.story.things.get(&key);
-        let newest = newest.filter(|newest| newest.serial >= self.envelope.serial);
-        newest.map(|newest| &newest.stage)
-    }
-
-    fn phase(&self, host: &Name) -> Phase {
-        let refused = |host| {
-            let mut controllers = self.declaration.controllers(host);
-            controllers.find_map(|controller| match self.stage(host, controller)? {
-                Stage::Refused(_, why) => Some(format!("{controller}: {why}")),
-                _ => None,
-            })
-        };
-        // A host whose kernel does not start under its new system says so through its controller
-        // alone.
-        if let Some(why) = refused(host) {
-            return Phase::Failed(why);
-        }
-        let Some(status) = self.story.statuses.get(host) else {
-            // Its machine is a controller's to create, and does not come once that is refused.
-            return if self
-                .declaration
-                .hosts
-                .keys()
-                .any(|host| refused(host).is_some())
-            {
-                Phase::Failed("it has never started".to_owned())
-            } else {
-                Phase::Moves(match self.story.statuses.is_empty() {
-                    true => "nothing is known of it, as the database does not answer".to_owned(),
-                    false => {
-                        "it was never heard of, as it is off or has no credential of this locket"
-                            .to_owned()
-                    }
-                })
-            };
-        };
-        if status.digest.as_ref() != Some(&self.envelope.digest) {
-            return Phase::Moves(match status.serial {
-                Some(serial) => format!("it runs {serial}"),
-                None => "it has no declaration".to_owned(),
-            });
-        }
-        for (name, _) in self.declaration.runs(host) {
-            match status.components.get(name) {
-                Some(State::Running) => {}
-                Some(State::Restarting(ended) | State::Replacing(Some(ended))) => {
-                    return Phase::Failed(format!("`{name}` does not start: {ended}"));
-                }
-                Some(State::Failed(why)) => return Phase::Failed(format!("`{name}`: {why}")),
-                _ => return Phase::Moves(format!("`{name}` is loading")),
-            }
-        }
-        for controller in self.declaration.controllers(host) {
-            match self.stage(host, controller) {
-                Some(Stage::Settled) => {}
-                Some(Stage::Failing(_, why)) => {
-                    return Phase::Moves(format!("{controller}: {why}"));
-                }
-                _ => return Phase::Moves(format!("{controller} is at work")),
-            }
-        }
-        Phase::Runs
     }
 }
 

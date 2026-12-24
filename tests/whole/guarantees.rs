@@ -330,10 +330,8 @@ pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<Stri
     let mut made: BTreeSet<String> = since.iter().filter_map(|line| says(line, BEGINS)).collect();
     for ended in since.iter().filter_map(|line| says(line, ENDS)) {
         let is = |begun: &String| *begun == ended || begun.starts_with(&format!("{ended}, "));
-        if !made.iter().any(is) {
-            let mut begun = before.iter().rev().filter_map(|line| says(line, BEGINS));
-            made.extend(begun.find(is).filter(|begun| shown.contains(begun)));
-        }
+        let mut begun = before.iter().rev().filter_map(|line| says(line, BEGINS));
+        made.extend(begun.find(is).filter(|begun| shown.contains(begun)));
     }
     made
 }

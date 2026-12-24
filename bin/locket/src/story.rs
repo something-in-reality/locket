@@ -11,7 +11,7 @@ use futures::future::{FutureExt as _, select_all};
 use schema::backup::Backup;
 use schema::certificate::Certificate;
 use schema::database::{Pages, Position, Record, Start};
-use schema::declaration::Envelope;
+use schema::declaration::{Declaration, Envelope};
 use schema::kernel::{State, Status};
 use schema::nix::{BUILDER, SYSTEM};
 use schema::outage::Outage;
@@ -166,6 +166,15 @@ pub(crate) struct Story {
     pub(crate) backups: BTreeMap<Name, u64>,
 }
 
+/// How far a host is with a deploy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Runs,
+    /// What it does before it runs the deploy, or waits for.
+    Moves(String),
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Told {
     pub(crate) line: Line,
@@ -263,6 +272,112 @@ impl Story {
                 vec![Line::error(text).into()]
             }
         }
+    }
+
+    /// Returns how far each host is with the deploy of `declaration`, which `envelope` is of.
+    pub(crate) fn phases(
+        &self,
+        envelope: &Envelope,
+        declaration: &Declaration,
+    ) -> Vec<(Name, Phase)> {
+        let hosts = declaration.hosts.keys();
+        let phases = hosts.map(|host| (host.clone(), self.phase(envelope, declaration, host)));
+        phases.collect()
+    }
+
+    /// Returns a line for each host that does not run the deploy.
+    pub(crate) fn lags(&self, envelope: &Envelope, declaration: &Declaration) -> Vec<Line> {
+        let phases = self.phases(envelope, declaration).into_iter();
+        let lags = phases.filter_map(|(host, phase)| match phase {
+            Phase::Runs => None,
+            Phase::Moves(why) | Phase::Failed(why) => {
+                Some(Line::warning(format!("{host} does not run it yet: {why}")))
+            }
+        });
+        lags.collect()
+    }
+
+    /// Returns how far `controller` on `host` is with the deploy.
+    pub(crate) fn stage(
+        &self,
+        envelope: &Envelope,
+        host: &Name,
+        controller: &Name,
+    ) -> Option<&Stage> {
+        let own = thing::Key {
+            host: host.clone(),
+            controller: controller.clone(),
+            thing: None,
+        };
+        let newest = self.things.get(&own);
+        let newest = newest.filter(|newest| newest.serial >= envelope.serial);
+        newest.map(|newest| &newest.stage)
+    }
+
+    /// Returns what is being made on `host` for the deploy, first its system, and why that fails if it does.
+    fn making(&self, envelope: &Envelope, host: &Name) -> Option<String> {
+        let things = self.things.values();
+        let things = things.filter(|it| it.key.host == *host && it.serial >= envelope.serial);
+        let made = things.filter_map(|Thing { key, stage, .. }| {
+            let made = match stage {
+                Stage::Making(change) => described(key, change),
+                Stage::Failing(change, why) => format!("{}: {why}", described(key, change)),
+                Stage::Settled | Stage::Refused(..) | Stage::Left(_) => return None,
+            };
+            Some((key.thing.as_ref()?.name != SYSTEM, made))
+        });
+        made.min().map(|(_, made)| made)
+    }
+
+    fn phase(&self, envelope: &Envelope, declaration: &Declaration, host: &Name) -> Phase {
+        let refused = |host| {
+            let mut controllers = declaration.controllers(host);
+            controllers.find_map(|controller| match self.stage(envelope, host, controller)? {
+                Stage::Refused(_, why) => Some(format!("{controller}: {why}")),
+                _ => None,
+            })
+        };
+        // A host whose kernel does not start under its new system says so through its controller
+        // alone.
+        if let Some(why) = refused(host) {
+            return Phase::Failed(why);
+        }
+        let Some(status) = self.statuses.get(host) else {
+            // Its machine is a controller's to create, and does not come once that is refused.
+            if declaration.hosts.keys().any(|host| refused(host).is_some()) {
+                return Phase::Failed("it has never started".to_owned());
+            }
+            let why = match self.statuses.is_empty() {
+                true => "nothing is known of it, as the database does not answer",
+                false => "it was never heard of, as it is off or has no credential of this locket",
+            };
+            return Phase::Moves(why.to_owned());
+        };
+        if status.digest.as_ref() != Some(&envelope.digest) {
+            return Phase::Moves(match status.serial {
+                Some(serial) => format!("it runs {serial}"),
+                None => "it has no declaration".to_owned(),
+            });
+        }
+        for (name, _) in declaration.runs(host) {
+            match status.components.get(name) {
+                Some(State::Running) => {}
+                Some(State::Restarting(ended) | State::Replacing(Some(ended))) => {
+                    return Phase::Failed(format!("`{name}` does not start: {ended}"));
+                }
+                Some(State::Failed(why)) => return Phase::Failed(format!("`{name}`: {why}")),
+                _ => return Phase::Moves(format!("`{name}` is loading")),
+            }
+        }
+        for controller in declaration.controllers(host) {
+            let why = match self.stage(envelope, host, controller) {
+                Some(Stage::Settled) => continue,
+                Some(Stage::Failing(_, why)) => format!("{controller}: {why}"),
+                _ => format!("{controller} is at work"),
+            };
+            return Phase::Moves(self.making(envelope, host).unwrap_or(why));
+        }
+        Phase::Runs
     }
 }
 
@@ -369,8 +484,8 @@ pub(crate) fn left(key: &thing::Key, remains: &Option<String>) -> String {
 /// The most characters of what a thing becomes.
 const SHORT: usize = 100;
 
-/// Returns `change` as a line tells it: the thing, each field that it gets or that changes, and
-/// what is lost with it.
+/// Returns `change` as a line tells it: the thing, each field that it gets or that changes, what the host
+/// runs first, and what is lost with it.
 pub(crate) fn described(key: &thing::Key, change: &Change) -> String {
     let read =
         |text: &String| serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()));
@@ -384,9 +499,11 @@ pub(crate) fn described(key: &thing::Key, change: &Change) -> String {
         }
         (None, Some(to)) => vec![plain(&to)],
         (Some(Value::Object(from)), Some(Value::Object(to))) => {
-            let names: BTreeSet<&String> = from.keys().chain(to.keys()).collect();
+            let names = from.keys().chain(to.keys());
+            let names: BTreeSet<_> = names.map(|name| (name != "runs", name)).collect();
             let changed = names
                 .into_iter()
+                .map(|(_, name)| name)
                 .filter(|&name| from.get(name) != to.get(name));
             let fields = changed.map(|name| {
                 let [from, to] = [&from, &to].map(|fields| fields.get(name));

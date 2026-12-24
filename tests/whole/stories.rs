@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
 use crate::guarantees::{Broken, once_mended};
 use crate::life::{LONG, Life};
-use crate::nix::PASSWORD;
+use crate::nix::{self, PASSWORD};
 use crate::ports;
 use crate::world::REPOSITORY;
 
@@ -490,26 +490,55 @@ async fn service(life: &Life) -> Result<(), Broken> {
 }
 
 /// The vm switches more often in one boot than its menu has entries, and starts with the last. Its
-/// power goes again before that is confirmed: it falls back, and goes on by itself.
+/// power goes again before that is confirmed: it falls back, and goes on by itself. The next time a deploy
+/// comes first, whose system does not start: the vm runs what it fell back to.
 async fn often(life: &Life) -> Result<(), Broken> {
     for _ in 0..6 {
         revise(life, VM, false).await;
         deploys(life, 0).await?;
     }
     let last = runs(life, VM);
-    for (start, keeps) in [(1, true), (2, false)] {
-        life.world.stop(VM).await;
-        life.world.start(VM).await;
-        let found = runs(life, VM);
-        let guarantee = "a_host_starts_with_the_system_that_it_keeps";
-        must((found == last) == keeps, guarantee, (start, found, last))?;
+    for refuses in [false, true] {
+        for (start, keeps) in [(1, true), (2, false)] {
+            life.world.stop(VM).await;
+            life.world.start(VM).await;
+            let found = runs(life, VM);
+            let guarantee = "a_host_starts_with_the_system_that_it_keeps";
+            must((found == last) == keeps, guarantee, (start, found, last))?;
+        }
+        let begins = if refuses {
+            revise(life, VM, false).await;
+            life.world.break_activation(VM, true);
+            deploys(life, 1).await?;
+            life.world.break_activation(VM, false);
+            "~ ".to_owned()
+        } else {
+            format!("warning: {VM} does not run it yet: ")
+        };
+        let mut diff = None;
+        let says = async || {
+            let (runs, _) = nix::system(VM, runs(life, VM)?);
+            let line = format!("{begins}nixos {VM}: system, runs {runs} -> ");
+            let shown = diff.insert(life.world.command.diff(LAPTOP).await);
+            shown.out.contains(&line).then_some(())
+        };
+        let says = life.until(SOON, says).await.is_some();
+        must(says, "a_diff_says_what_a_host_runs_instead", &diff)?;
+        if refuses {
+            let found = runs(life, VM);
+            must(
+                found != last,
+                "a_host_runs_what_it_ran_until_another_system_does",
+                found,
+            )?;
+        } else {
+            let again = comes_to(life, VM, last, LONG).await;
+            let guarantee = "a_host_that_fell_back_goes_on_by_itself";
+            must(again, guarantee, runs(life, VM))?;
+        }
     }
-    let again = comes_to(life, VM, last, LONG).await;
-    must(
-        again,
-        "a_host_that_fell_back_goes_on_by_itself",
-        runs(life, VM),
-    )
+    revise(life, VM, false).await;
+    deploys(life, 0).await.map(drop)
 }
 
 /// A configuration that does not build or start is refused, and its host runs what it ran. It is not

@@ -63,6 +63,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   does not answer. The host that a person deploys from restarts only if they name it in the same way.
 - A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought
   it down. The log says so.
+- A diff of files that are deployed already names each host that does not run them, and what it waits for or what failed.
+  Where that is its system, also in a deploy that was refused, the line begins with the one that the host runs.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
 - Any host with a user can deploy everything but a new host, a new builder, a guest on another Mac and a release of locket
   that cannot read the declaration of the one before, which take the locket's key. Without it the deploy says why, and
