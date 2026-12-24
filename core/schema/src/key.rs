@@ -14,9 +14,8 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Seal 313047671c92795f
-            Reseal 2c022a80ae0f418e
             Open cca975cf5142f513
         "#]]
-        .assert_eq(&schemas!(Seal, Reseal, Open));
+        .assert_eq(&schemas!(Seal, Open));
     }
 }

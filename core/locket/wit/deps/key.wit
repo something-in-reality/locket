@@ -37,11 +37,6 @@ interface seal {
     /// same value sealed for the same path gives the same bytes.
     seal: async func(path: string, value: list<u8>) -> result<list<u8>, error>;
 
-    /// Returns what `sealed` holds, the file at `source`, sealed as the file `path` instead.
-    ///
-    /// `reject` if it does not open as the file at `source`.
-    reseal: async func(path: string, source: string, sealed: list<u8>) -> result<list<u8>, error>;
-
     /// Returns what `sealed` holds, the file at `path`, to a user of the kernel's own host. Whoever may
     /// deploy can already read every secret, by deploying a module that prints it, so this grants
     /// nothing new.

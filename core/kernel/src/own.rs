@@ -7,15 +7,14 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::StreamExt as _;
-use identity::{FilesKey, Format as _, Sealed};
+use identity::{Format as _, Sealed};
 use schema::database::{Followed, Position, Table, Topic};
 use schema::declaration::{Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Status};
-use schema::key::{Open, Reseal, Seal};
+use schema::key::{Open, Seal};
 use schema::{Caller, Error, Interface, Name, Request, Result, native};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior};
-use zeroize::Zeroizing;
 
 use crate::inner::Inner;
 use crate::instance::{LONGEST, WAITS};
@@ -71,30 +70,15 @@ pub(crate) async fn handle(
         let sealed = inner.files_key()?.seal(&path, &value);
         return Ok(Message::from(schema::encode(&sealed.encode())));
     }
-    if of(Reseal::INTERFACE, Reseal::FUNCTION) {
-        let Reseal {
-            path,
-            source,
-            sealed,
-        } = schema::decode(&message.value)?;
-        let key = inner.files_key()?;
-        let opened = opened(&key, source, &sealed)?;
-        return Ok(Message::from(schema::encode(
-            &key.seal(&path, &opened).encode(),
-        )));
-    }
     if of(Open::INTERFACE, Open::FUNCTION) {
         inner.user(caller)?;
         let Open { path, sealed } = schema::decode(&message.value)?;
-        let opened = opened(&inner.files_key()?, path, &sealed)?;
+        let key = inner.files_key()?;
+        let opened = Sealed::decode(&sealed).and_then(|sealed| key.open(&path, &sealed));
+        let opened = opened.map_err(|error| Refused::File(path, error))?;
         return Ok(Message::from(schema::encode(&*opened)));
     }
     handed(inner, request, &message)
-}
-
-fn opened(key: &FilesKey, path: String, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, Refused> {
-    let opened = Sealed::decode(sealed).and_then(|sealed| key.open(&path, &sealed));
-    opened.map_err(|error| Refused::File(path, error))
 }
 
 /// Handles a [`Declare`], which a kernel with no declaration takes from anyone.
