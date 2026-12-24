@@ -2,13 +2,14 @@
 //! host's access to the locket's [`storage`]. What is published of one is whether it is
 //! current, never its contents.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
 use controller::{Change, Things};
 use locket::filesystem::write;
-use locket::schema::Name;
+use locket::schema::{Name, Report};
 use locket::{Declared, key};
 use serde::Serialize;
 use wasip3::filesystem::types::{
@@ -156,6 +157,47 @@ pub(crate) async fn remove(path: &str) -> Result<()> {
     }
 }
 
+/// Returns `text`, which a program wrote, with `***` in place of the secrets of the host's files, or
+/// nothing where the files cannot be read.
+pub async fn masked(text: &str) -> String {
+    match present().await {
+        Ok(files) => mask(text, files.values()),
+        Err(error) => {
+            eprintln!(
+                "failed to mask what a program wrote, so it is left out: {}",
+                Report::new(&error)
+            );
+            String::new()
+        }
+    }
+}
+
+/// The characters from which a text of a secret is masked. A shorter one is part of other words.
+const LEAST: usize = 8;
+
+/// Returns `text` with `***` in place of each line of `secrets`, and of each value of one that is
+/// `<name>=<value>`, of [`LEAST`] characters or more.
+fn mask<'a>(text: &str, secrets: impl IntoIterator<Item = &'a Vec<u8>>) -> String {
+    let secrets = secrets
+        .into_iter()
+        .map(|secret| String::from_utf8_lossy(secret));
+    let secrets: Vec<_> = secrets.collect();
+    let lines = secrets.iter().flat_map(|secret| secret.lines());
+    let texts = lines.flat_map(|line| {
+        let value = line.split_once('=').map(|(_, value)| value);
+        [
+            Some(line),
+            value.map(|value| value.trim_matches(['"', '\'', ' '])),
+        ]
+    });
+    let texts = texts.flatten().map(str::trim);
+    let mut texts: Vec<&str> = texts.filter(|text| text.chars().count() >= LEAST).collect();
+    // One may be a part of another.
+    texts.sort_unstable_by_key(|text| Reverse(text.len()));
+    let masked = |text: String, secret: &str| text.replace(secret, "***");
+    texts.into_iter().fold(text.to_owned(), masked)
+}
+
 /// Returns each file below [`DIRECTORY`], by path, with its contents.
 async fn present() -> Result<BTreeMap<String, Vec<u8>>> {
     let _writing = WRITING.lock().await;
@@ -197,7 +239,7 @@ async fn present() -> Result<BTreeMap<String, Vec<u8>>> {
 
 #[cfg(test)]
 mod tests {
-    use super::plain_names;
+    use super::{mask, plain_names};
 
     #[test]
     fn a_path_that_leaves_the_directory_is_not_plain() {
@@ -205,5 +247,27 @@ mod tests {
             assert!(!plain_names(path), "{path}");
         }
         assert!(plain_names("users/user/.config/token"));
+    }
+
+    #[test]
+    fn each_long_line_of_a_secret_is_masked_and_a_short_one_stays() {
+        let secrets = [
+            "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqG\nSM49AgEG\nYQ==\n-----END PRIVATE KEY-----\n",
+            "MIGHAgEAMBMGByqGSM49\n",
+            "PASSWORD=\"correct horse\"\nPORT=5432\n",
+            "secret7\n",
+        ];
+        let secrets = secrets.map(|secret| secret.as_bytes().to_vec());
+        for (written, expected) in [
+            ("bad key MIGHAgEAMBMGByqG", "bad key ***"),
+            ("SM49AgEG\nYQ==", "***\nYQ=="),
+            ("bad key MIGHAgEAMBMGByqGSM49.", "bad key ***."),
+            ("no login with `correct horse`", "no login with `***`"),
+            ("line 1: PASSWORD=\"correct horse\"", "line 1: ***"),
+            ("no answer on port 5432", "no answer on port 5432"),
+            ("secret7 is unknown", "secret7 is unknown"),
+        ] {
+            assert_eq!(mask(written, &secrets), expected);
+        }
     }
 }

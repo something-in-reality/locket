@@ -7,6 +7,7 @@ use serde::Deserialize;
 use wit_bindgen::StreamReader;
 
 use crate::Result;
+use crate::files::masked;
 
 const PREFIX: &str = "@nix ";
 
@@ -73,11 +74,12 @@ pub async fn output(command: Command) -> Result<Vec<u8>> {
     Ok(process.read(stdout).await?)
 }
 
-/// Returns the last lines of the file `name` in [`LOGS`], and none if there is no such file.
+/// Returns the last lines of the file `name` in [`LOGS`], with the host's secrets masked, and none if there
+/// is no such file.
 pub async fn last(name: &str) -> Result<String> {
     let written = locket::filesystem::read(LOGS, name).await?;
     let written = String::from_utf8_lossy(written.as_deref().unwrap_or_default());
-    Ok(tail(written.lines()))
+    Ok(masked(&tail(written.lines())).await)
 }
 
 #[cfg(test)]

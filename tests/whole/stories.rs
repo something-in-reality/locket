@@ -14,6 +14,7 @@ use tokio::time::Instant;
 use crate::files::{CLOUD, Files, HOSTS, LAPTOP, SPARE, USER, VM, ZONE};
 use crate::guarantees::{Broken, once_mended};
 use crate::life::{LONG, Life};
+use crate::nix::PASSWORD;
 use crate::ports;
 use crate::world::REPOSITORY;
 
@@ -445,7 +446,8 @@ async fn guest(life: &Life) -> Result<(), Broken> {
     Ok(())
 }
 
-/// The log says once that a service fails, and once that it runs again.
+/// The log says once that a service fails, and once that it runs again. What the service wrote is there without
+/// the secret that is in it.
 async fn service(life: &Life) -> Result<(), Broken> {
     let guarantee = "the_log_says_which_service_fails_and_that_it_runs_again";
     let (world, unit) = (&life.world, "mail.service");
@@ -463,9 +465,12 @@ async fn service(life: &Life) -> Result<(), Broken> {
         "a_login_ends_with_the_programs_code",
         typed,
     )?;
+    let password = world.file(VM, &format!("/run/secrets/{PASSWORD}"));
+    let password = password.expect("the vm has the password of its backup");
+    let password = password.trim();
     for _ in 0..3 {
         world.start_unit(VM, unit, true);
-        world.fail_unit(VM, unit);
+        world.fail_unit(VM, unit, &format!("no login with `{password}`"));
         life.pass(Duration::from_secs(50)).await;
     }
     // Its next start is skipped, as a file that it reads is not there.
@@ -473,6 +478,8 @@ async fn service(life: &Life) -> Result<(), Broken> {
     life.pass(SOON).await;
     // A failure within a minute of another is counted with it.
     must(said().await.contains(failed), guarantee, said().await)?;
+    let secret = !world.records(password).await;
+    must(secret, "the_log_has_no_secret_that_a_service_wrote", unit)?;
     world.start_unit(VM, unit, true);
     life.pass(LONG).await;
     let runs = said().await.ends_with("Recovered `mail.service` on vm");

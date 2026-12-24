@@ -48,6 +48,10 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The folder of a provider's accounts has its token.
 - A sealed file, the password of a host's backups, a certificate's key and a machine's credential open for the component
   that uses them, on the hosts that need them, and for nobody else.
+- What a service or an activation wrote as it failed is in the log with the secrets of its host masked by `***`: each line
+  of a file in `/run/secrets`, and the value of one that is `<name>=<value>`, of eight characters or more. A secret is not
+  masked where the service made it itself, where another has replaced it since, or where it is written in part or in
+  another encoding.
 
 **The declaration**
 

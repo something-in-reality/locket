@@ -61,9 +61,9 @@ async fn publish(host: &Name, job: &str) -> Result<()> {
         cursor: runs.to_owned(),
     };
     if let Unit::Failed(result) = ended {
-        let failed = event(result, 1, written);
-        if known.as_ref() != Some(&failed) {
-            topic.set(&failed).await?;
+        let told = known.is_some_and(|known| known.cursor == runs && !known.recovered());
+        if !told {
+            topic.set(&event(result, 1, written)).await?;
         }
         return Ok(());
     }

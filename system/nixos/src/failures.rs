@@ -8,6 +8,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use host::Result;
+use host::files::masked;
 use locket::schema::backup::JOB;
 use locket::schema::database::Position;
 use locket::schema::nix::tail;
@@ -87,7 +88,7 @@ async fn publish() -> Result<()> {
             unit: record.unit,
             result: record.result,
             times,
-            lines: tail(String::from_utf8_lossy(&lines).lines()),
+            lines: masked(&tail(String::from_utf8_lossy(&lines).lines())).await,
             cursor: record.cursor,
         };
         topic.set(&failure).await?;

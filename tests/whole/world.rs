@@ -968,10 +968,10 @@ impl World {
         self.hosts.machine(&name(host)).break_backup(failing);
     }
 
-    /// Fails `unit` of `host` once.
-    pub(crate) fn fail_unit(&self, host: &str, unit: &str) {
+    /// Fails `unit` of `host` once, after it wrote `lines`.
+    pub(crate) fn fail_unit(&self, host: &str, unit: &str, lines: &str) {
         let machine = self.hosts.machine(&name(host));
-        machine.fail_unit(unit, "exit-code", "");
+        machine.fail_unit(unit, "exit-code", lines);
     }
 
     /// Starts `unit` of `host`, or skips it where its conditions are not `met`.
