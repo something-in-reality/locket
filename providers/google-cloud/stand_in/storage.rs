@@ -479,11 +479,10 @@ fn admitted(provider: &Value, audience: &str, token: &str, now: Duration) -> Opt
         .verify(signed.as_bytes(), &decoded(signature)?);
     let named = claims["aud"] == audience || claims["aud"] == format!("https:{audience}");
     let issued = claims["iss"] == oidc["issuerUri"];
-    let unexpired = claims["exp"]
-        .as_u64()
-        .is_some_and(|expires| now.as_secs() < expires);
+    let (from, until) = (claims["iat"].as_u64()?, claims["exp"].as_u64()?);
+    let timely = (from..until).contains(&now.as_secs());
     let subject = claims["sub"].as_str()?;
-    (verified.is_ok() && named && issued && unexpired && conditioned(provider, subject))
+    (verified.is_ok() && named && issued && timely && conditioned(provider, subject))
         .then(|| subject.to_owned())
 }
 

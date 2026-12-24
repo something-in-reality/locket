@@ -288,7 +288,9 @@ impl Exchange {
         let body = answer.bytes().await?;
         if !status.is_success() {
             let said = String::from_utf8_lossy(&body);
-            return Err(format!("Google refuses the database's token: {status}: {said}").into());
+            let why =
+                "Google refuses the database's token, as it does if this host's clock is wrong";
+            return Err(format!("{why}: {status}: {said}").into());
         }
         Ok(serde_json::from_slice(&body)?)
     }

@@ -97,7 +97,7 @@ pub struct Hosts {
     release: PathBuf,
     seed: u64,
     clock: Paused,
-    skew: Duration,
+    skew: i64,
     nix: Nix,
     storage: Storages,
     internet: Internet,
@@ -146,8 +146,8 @@ pub struct Parts {
     pub release: PathBuf,
     pub seed: u64,
     pub clock: Paused,
-    /// The most that a host's wall clock is ahead of `clock`, or behind it.
-    pub skew: Duration,
+    /// The most that a host's wall clock is ahead of `clock`, or behind it, in milliseconds.
+    pub skew: i64,
     pub nix: Nix,
     pub storage: Storages,
     pub providers: Arc<Providers>,
@@ -167,19 +167,12 @@ impl std::fmt::Debug for Parts {
 
 impl Hosts {
     /// Returns how far the wall clock of `host` is ahead of the simulation's, in milliseconds, or
-    /// behind it where negative: drawn from the seed and the host's name, within [`Parts::skew`],
-    /// and zero if that is zero.
-    #[must_use]
-    pub fn skew(&self, host: &Name) -> i64 {
-        if self.skew.is_zero() {
-            return 0;
-        }
+    /// behind it where negative: drawn from the seed and the host's name, within [`Parts::skew`].
+    fn skew(&self, host: &Name) -> i64 {
         let named = (host.as_str().bytes()).fold(self.seed, |seed, byte| {
             seed.rotate_left(8) ^ u64::from(byte)
         });
-        let most =
-            i64::try_from(self.skew.as_millis()).expect("a skew's milliseconds fit in 64 bits");
-        StdRng::seed_from_u64(named ^ 0x0073_6b65_7765_6400).random_range(-most..=most)
+        StdRng::seed_from_u64(named ^ 0x0073_6b65_7765_6400).random_range(-self.skew..=self.skew)
     }
 
     /// Creates the hosts described by `parts`, none of them running, and serves the internet's
