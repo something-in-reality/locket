@@ -48,8 +48,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - Each deploy has a serial one above the last.
 - What cannot be made again, such as a machine's disk or a repository, goes only with a deploy that names it: at the prompt,
   or with `--losing`. A controller refuses to lose anything else.
-- A diff says which hosts restart for their new system, and why, or that one may where its `nixos` does not answer. The host
-  that a person deploys from restarts only if they name it in the same way.
+- A diff says which hosts restart, for their new system or another machine type, and why, or that one may where its `nixos`
+  does not answer. The host that a person deploys from restarts only if they name it in the same way.
+- The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
 - Any host with a user can deploy everything but a new host, a new builder and a guest on another Mac, which take the
   locket's key.
 - Each component of locket's runs where its `component.toml` says, and a vendor's controller only if the files name an

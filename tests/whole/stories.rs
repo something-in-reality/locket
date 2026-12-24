@@ -167,10 +167,14 @@ async fn restarted(life: &Life) -> Result<(), Broken> {
     let guarantee = "a_host_restarts_only_once_that_is_said";
     let command = &life.world.command;
     revise(life, VM, true).await;
-    let restarts = format!("warning: {VM} restarts: its kernel changes\n");
+    life.world.edit(|files| files.large = !files.large).await;
+    let restarts = [
+        format!("warning: {VM} restarts: its kernel changes\n"),
+        format!("warning: {CLOUD} restarts: its machine type changes\n"),
+    ];
     let named = "--losing \"system vm\"";
     let (there, elsewhere) = (command.diff(VM).await, command.diff(LAPTOP).await);
-    let said = [&there, &elsewhere].map(|diff| diff.out.contains(&restarts));
+    let said = [&there, &elsewhere].map(|diff| restarts.iter().all(|it| diff.out.contains(it)));
     let asked = [&there, &elsewhere].map(|diff| diff.out.contains(named));
     let right = said == [true, true] && asked == [true, false];
     must(right, guarantee, (there, elsewhere))?;
@@ -179,7 +183,7 @@ async fn restarted(life: &Life) -> Result<(), Broken> {
     alone(life, VM, false);
     let may = away.out.contains(&format!("warning: {VM} may restart: "));
     must(may, guarantee, away)?;
-    let boots = || life.world.seen(VM).map(|seen| seen.boots);
+    let boots = || [VM, CLOUD].map(|host| life.world.seen(host).map(|seen| seen.boots));
     let before = boots();
     let unnamed = command.deploy_losing(VM, &[]).await;
     life.pass(SOON).await;
@@ -187,7 +191,9 @@ async fn restarted(life: &Life) -> Result<(), Broken> {
     must(refused, guarantee, unnamed)?;
     life.deployed.borrow_mut().push(life.world.files());
     let deployed = command.deploy_losing(LAPTOP, &[]).await;
-    must(deployed.code == 0 && boots() > before, guarantee, deployed)
+    let mut booted = boots().into_iter().zip(before);
+    let booted = booted.all(|(now, before)| now > before);
+    must(deployed.code == 0 && booted, guarantee, deployed)
 }
 
 /// What cannot be made again goes only once the owner names it, here a machine with its disk.

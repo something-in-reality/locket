@@ -30,6 +30,8 @@ pub(crate) struct Wanted {
     pub(crate) ports: Ports,
     /// The image its disk is made from, if it is made.
     pub(crate) image: Image,
+    /// Whether it is the locket's builder, on which this controller runs.
+    pub(crate) builder: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -197,6 +199,8 @@ fn change(host: &str, wanted: &Wanted, has: &Machine) -> Option<Change<Step>> {
     if let Some(why) = had.and_then(|had| unchangeable(had, wanted)) {
         return Some(Change::to(thing(&host), &State::Machine(to), Vec::new()).refused(why));
     }
+    let retyped = had.is_some_and(|had| had.running && had.machine_type != *machine_type);
+    let restarts = retyped.then(|| "its machine type changes".to_owned());
     let mut steps = Vec::new();
     if !has.addresses.contains(&region) {
         let (host, region) = (host.clone(), region.clone());
@@ -249,7 +253,7 @@ fn change(host: &str, wanted: &Wanted, has: &Machine) -> Option<Change<Step>> {
         host: host.clone(),
         region: region.clone(),
     }));
-    Some(Change::to(thing(&host), &State::Machine(to), steps))
+    Some(Change::to(thing(&host), &State::Machine(to), steps).restarting(restarts))
 }
 
 /// Returns the steps that delete `machine`, all that a project has of the machine of `host`.
@@ -310,6 +314,12 @@ fn unchangeable(had: &Instance, wanted: &Wanted) -> Option<String> {
         ));
     }
     let (from, to) = (&had.machine_type, &settings.machine_type);
+    if wanted.builder && from != to {
+        return Some(format!(
+            "the machine is the locket's builder, and once it is stopped nothing starts it again; move \
+             `builder` to another host, deploy, and then make it a {to}"
+        ));
+    }
     let (disk, takes) = (disk_type(from), disk_type(to));
     (disk != takes)
         .then(|| format!("its disk is {disk}, as `{from}` takes, and `{to}` takes {takes}"))
@@ -353,6 +363,7 @@ mod tests {
                 url: "https://images.example.org/base.raw.zst".to_owned(),
                 digest: Digest([7; 32]),
             },
+            builder: false,
         };
         [("host".to_owned(), wanted)].into()
     }
@@ -445,6 +456,18 @@ mod tests {
         let labels = &mut other.instances[0].labels;
         labels.insert("locket-platform".to_owned(), "x86_64-linux".to_owned());
         assert!(steps(json!({}), &other).is_err());
+    }
+
+    #[test]
+    fn the_builder_does_not_stop_itself_for_another_machine_type() {
+        let larger = json!({ "machine-type": "c4a-standard-4", "disk": "80GiB" });
+        for settings in [json!({}), json!({ "disk": "80GiB" }), larger] {
+            let other = settings.get("machine-type").is_some();
+            let mut wanted = wanted(settings);
+            wanted.values_mut().for_each(|wanted| wanted.builder = true);
+            let changes = planned(&wanted, &project());
+            assert_eq!(changes.iter().any(|change| change.steps.is_err()), other);
+        }
     }
 
     #[test]

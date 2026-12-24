@@ -1023,6 +1023,9 @@ fn said(declaration: &Declaration) -> Files {
         secret: None,
         backups: (declaration.hosts.values()).any(|host| !host.buckets.is_empty()),
         abroad: false,
+        large: (declaration.hosts.get(CLOUD))
+            .and_then(|host| host.machine.as_ref())
+            .is_some_and(|machine| machine.settings.contains(nix::LARGE)),
     }
 }
 

@@ -22,6 +22,7 @@ use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
 use rustls::ServerConfig;
 use schema::Name;
+use serde_json::Value;
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
@@ -353,20 +354,29 @@ impl Internet {
             Vendor::Releases => Some(image::answer(request)),
             Vendor::Google => {
                 let mut google = vendors.google.lock();
-                let instances = |google: &Google| -> Vec<String> {
+                let instances = |google: &Google| -> BTreeMap<String, bool> {
                     let instances = google.compute.get("instances").into_iter().flatten();
-                    instances.map(|(name, _)| name.clone()).collect()
+                    let runs = |instance: &Value| instance["status"] == "RUNNING";
+                    let running = instances.map(|(name, instance)| (name.clone(), runs(instance)));
+                    running.collect()
                 };
                 let before = instances(&google);
                 let answer = google.answer(request, now);
                 let prefix = format!("{}-", hosts.locket());
-                let after = instances(&google);
-                let created = after.iter().filter(|instance| !before.contains(instance));
-                for instance in created {
+                for (instance, runs) in instances(&google) {
                     let host = instance.strip_prefix(&prefix).map(str::parse::<Name>);
-                    if let (Some(Ok(host)), Some(disk)) = (host, google.boot(instance)) {
-                        let esp = Cursor::new(crate::vendors::esp(disk));
-                        hosts.joined(&host, crate::vendors::credential(esp));
+                    let Some(Ok(host)) = host else {
+                        continue;
+                    };
+                    match before.get(&instance) {
+                        Some(ran) if *ran == runs => {}
+                        Some(_) => hosts.powered(&host, runs),
+                        None => {
+                            if let Some(disk) = google.boot(&instance) {
+                                let esp = Cursor::new(crate::vendors::esp(disk));
+                                hosts.joined(&host, crate::vendors::credential(esp));
+                            }
+                        }
                     }
                 }
                 Some(delivered(answer, request, google.failures_mut()))

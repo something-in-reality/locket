@@ -140,6 +140,9 @@ pub(crate) fn boots(revision: u32) -> Boots {
     }
 }
 
+/// The larger machine type.
+pub(crate) const LARGE: &str = "c4a-standard-2";
+
 fn platform(host: &str) -> &'static str {
     match host {
         LAPTOP => "aarch64-darwin",
@@ -169,7 +172,10 @@ fn locket(files: &Files) -> Value {
             _ if in_the_cloud(files, name) => json!({ "google-cloud": {
                 "account": "acme",
                 "zone": "us-central1-a",
-                "machine-type": "c4a-standard-1",
+                "machine-type": match files.large && name == CLOUD {
+                    true => LARGE,
+                    false => "c4a-standard-1",
+                },
             } }),
             SPARE => json!({ "hypervisor": {
                 "host": LAPTOP, "memory": "4GiB", "disk": "20GiB",

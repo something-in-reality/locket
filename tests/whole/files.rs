@@ -41,6 +41,8 @@ pub(crate) struct Files {
     pub(crate) backups: bool,
     /// Whether `spare` is in the cloud.
     pub(crate) abroad: bool,
+    /// Whether `cloud` is of the larger machine type.
+    pub(crate) large: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +98,7 @@ impl Default for Files {
             secret: None,
             backups: false,
             abroad: false,
+            large: false,
         }
     }
 }

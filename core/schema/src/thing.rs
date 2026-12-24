@@ -125,7 +125,8 @@ pub struct Change {
     pub to: Option<String>,
     /// What is deleted with the thing and cannot be made again, such as `everything on its disk`.
     pub loses: Option<String>,
-    /// Why the host restarts for it, such as `its kernel changes`.
+    /// Why a host restarts for it, such as `its kernel changes`: the one that a thing `machine <host>`
+    /// is the machine of, or else the controller's own.
     pub restarts: Option<String>,
 }
 

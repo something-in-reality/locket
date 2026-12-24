@@ -262,7 +262,10 @@ fn shown(
     unsaid: BTreeMap<Key, String>,
     here: Option<&Name>,
 ) -> (Vec<Line>, Losses) {
-    let open = |host: &Name| (Some(host) == here).then(|| format!("what is open on {host}"));
+    let open = |host: &str| {
+        let open = here.filter(|here| here.as_str() == host);
+        open.map(|host| format!("what is open on {host}"))
+    };
     let made = makes.iter().map(|(key, stage)| {
         let change = stage.change();
         let loses = change.and_then(|change| change.loses.clone());
@@ -272,14 +275,15 @@ fn shown(
             Some(change) => Some(changed(key, change)),
             None => planned((key, stage)),
         };
-        let warning = restarts.map(|why| format!("{} restarts: {why}", key.host));
+        let host = restarted(key);
+        let warning = restarts.map(|why| format!("{host} restarts: {why}"));
         let lines: Vec<Line> = line.into_iter().chain(warning.map(Line::warning)).collect();
-        let loses = loses.or_else(|| restarts.and_then(|_| open(&key.host)));
+        let loses = loses.or_else(|| restarts.and_then(|_| open(host)));
         (key.clone(), lines, loses)
     });
     let unsaid = unsaid.into_iter().map(|(key, why)| {
         let warning = Line::warning(format!("{} may restart: {why}", key.host));
-        let loses = open(&key.host);
+        let loses = open(key.host.as_str());
         (key, vec![warning], loses)
     });
     let (mut shown, mut losses) = (Vec::new(), BTreeMap::new());
@@ -290,6 +294,14 @@ fn shown(
         }
     }
     (shown, Losses::new(losses))
+}
+
+/// Returns the host that restarts for a change of the thing `key`: the one whose machine it is, or
+/// else its controller's own.
+fn restarted(key: &Key) -> &str {
+    let thing = key.thing.as_ref();
+    let machine = thing.and_then(|thing| thing.name.strip_prefix("machine "));
+    machine.unwrap_or(key.host.as_str())
 }
 
 /// Returns what the database holds of the hosts and their controllers, or a line that says why it

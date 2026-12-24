@@ -179,7 +179,8 @@ pub struct Change<S> {
     /// What is deleted with it and cannot be made again, which a person reads before they agree to
     /// the change.
     pub loses: Option<String>,
-    /// Why the host restarts for it, which a person reads too.
+    /// Why a host restarts for it, which a person reads too: the one that a thing `machine <host>` is
+    /// the machine of, or else the controller's own.
     pub restarts: Option<String>,
     /// Or why the change cannot be made.
     pub steps: Result<Vec<S>, String>,
@@ -233,7 +234,7 @@ impl<S> Change<S> {
         }
     }
 
-    /// Returns the change as one for which the host restarts if `why` is given.
+    /// Returns the change as one for which a host restarts if `why` is given.
     #[must_use]
     pub fn restarting(self, why: Option<String>) -> Change<S> {
         Change {

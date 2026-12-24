@@ -138,6 +138,7 @@ fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
                 settings: provider::settings(&what, &machine.settings)?,
                 ports: machine.ports.clone(),
                 image: machine.image.clone(),
+                builder: *name == declaration.builder.host,
             };
             let project = wanted.entry(machine.place.clone()).or_default();
             project.machines.insert(name.to_string(), made);

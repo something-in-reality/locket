@@ -562,6 +562,23 @@ impl Hosts {
         }
     }
 
+    /// Turns the machine of `host` on, or off, in a task of the simulation, as the vendor does that
+    /// runs it.
+    pub(crate) fn powered(&self, host: &Name, on: bool) {
+        if let Some(hosts) = self.me.upgrade() {
+            let host = host.clone();
+            self.tasks.spawn(async move {
+                match on {
+                    true => hosts.machine(&host).boot().await,
+                    false => {
+                        hosts.stop(&host).await;
+                        Ok(())
+                    }
+                }
+            });
+        }
+    }
+
     pub(crate) fn joined(&self, host: &Name, credential: Vec<u8>) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
