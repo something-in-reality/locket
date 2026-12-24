@@ -2,8 +2,8 @@ package locket:kernel@3.0.0;
 
 /// The types every interface that one component exports to another shares, and how a program ended.
 ///
-/// A function carries at most one stream each way, a `stream<u8>`, a `contents` or a stream of the
-/// `output` of `locket:programs/types`, beside its other values.
+/// A function carries at most one stream each way, a `contents` or a stream of the `output` of
+/// `locket:programs/types`, beside its other values.
 interface types {
     /// Why a request has no response.
     variant error {

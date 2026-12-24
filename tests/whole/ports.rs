@@ -12,9 +12,12 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::ClientConnection;
 
-use crate::files::Port;
+use crate::days::live;
+use crate::files::{CLOUD, Files, Port, VM};
 use crate::guarantees::Broken;
 use crate::life::{LONG, Life};
+use crate::stories::{deploys, must};
+use crate::world::BREAK;
 
 /// The hostname of the mail server.
 const MAIL: &str = "mail.example.org";
@@ -29,10 +32,13 @@ pub(crate) type Leads = (&'static str, u16, u16, &'static str, bool);
 /// The port at which other mail servers bring mail.
 pub(crate) const SMTP: Leads = (MAIL, 25, 10025, "raw", true);
 
+/// The port at which a person reads mail, whose TLS the proxy ends.
+const IMAPS: Leads = (MAIL, 993, 10993, "terminate", true);
+
 const PORTS: [Leads; 5] = [
     SMTP,
     (MAIL, 587, 10587, "raw", false),
-    (MAIL, 993, 10993, "terminate", true),
+    IMAPS,
     (MAIL, 8443, 18443, "passthrough", true),
     (IMAP, 8443, 28443, "passthrough", false),
 ];
@@ -182,4 +188,44 @@ pub(crate) async fn leads(life: &Life, port: Leads, limit: Duration) -> Result<(
         guarantee: "a_hosts_port_is_reached_from_the_internet",
         why: format!("{port:?} is not in {limit:?}: {last:?}"),
     })
+}
+
+/// Sends `sent` to the mail server as a client on the internet whose TLS the proxy ends, and then
+/// the end of the connection. Returns what it sends back, and how that ends.
+async fn sent_back(life: &Life, sent: &[u8]) -> io::Result<(Vec<u8>, io::Result<()>)> {
+    let connection = life.world.connect(MAIL, 993)?;
+    let name = MAIL.to_owned().try_into().expect("a hostname");
+    let connector = TlsConnector::from(Arc::new(life.world.trusts()));
+    let mut stream = connector.connect(name, connection.io).await?;
+    stream.write_all(sent).await?;
+    stream.shutdown().await?;
+    let mut back = Vec::new();
+    let read = stream.read_to_end(&mut back).await;
+    Ok((back, read.map(drop)))
+}
+
+#[test]
+fn an_answer_that_is_cut_short_does_not_look_whole_from_the_internet() {
+    for host in [CLOUD, VM] {
+        let files = Files {
+            ports: mail(host),
+            ..Files::default()
+        };
+        live(files, async |life| {
+            let guarantee = "an_answer_that_is_cut_short_does_not_look_whole_from_the_internet";
+            serve(life, host);
+            deploys(life, 0).await?;
+            leads(life, IMAPS, LONG).await?;
+            let whole = sent_back(life, b"an answer").await;
+            let ends = matches!(&whole, Ok((back, Ok(()))) if back.ends_with(b"an answer"));
+            must(ends, guarantee, whole)?;
+            let half = [&b"half"[..], BREAK].concat();
+            let cut = sent_back(life, &half).await;
+            // TLS says that a connection is whole, by its `close_notify`.
+            let told = |error: &io::Error| error.kind() == io::ErrorKind::UnexpectedEof;
+            let tells = matches!(&cut, Ok((_, Err(error))) if told(error));
+            must(tells, guarantee, cut)?;
+            Ok(())
+        });
+    }
 }

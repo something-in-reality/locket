@@ -25,6 +25,7 @@ use schema::Name;
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
+use tokio_util::sync::CancellationToken;
 
 use crate::acme::ACME;
 use crate::hosts::Hosts;
@@ -66,6 +67,8 @@ pub struct Connection {
     pub local: SocketAddr,
     pub peer: SocketAddr,
     pub io: DuplexStream,
+    /// Cancelled where either side resets the connection, before it drops `io`.
+    pub reset: CancellationToken,
 }
 
 /// The network in memory: each place's addresses and listeners.
@@ -164,7 +167,13 @@ impl Net {
             .and_then(|at| at.listener(address))
             .ok_or_else(refused)?;
         let (near, far) = tokio::io::duplex(BUFFERED);
-        let connection = |local, peer, io| Connection { local, peer, io };
+        let reset = CancellationToken::new();
+        let connection = |local, peer, io| Connection {
+            local,
+            peer,
+            io,
+            reset: reset.clone(),
+        };
         sender
             .send(connection(address, source, far))
             .map_err(|_| refused())?;

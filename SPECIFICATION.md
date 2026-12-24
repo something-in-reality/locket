@@ -78,6 +78,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   changes nothing.
 - A deploy that removes a host ends every call that the host has open on another, such as a shell, and one that no longer
   lists a user on a host ends that user's logins to it, as soon as the host they are on runs the declaration.
+- A connection that a host's own software resets does not look closed to a client whose TLS the proxy ends, on whichever
+  host the software is.
 - A program that `locket run` gives an input reads its end only where the input is whole. One whose input is cut short, or
   whose user is gone, is hung up first, and the command says that the input was cut short.
 - What an account no longer has is deleted there. An account that the files no longer have is left as it is, with all that

@@ -7,12 +7,11 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 
 use locket::schema::{Hostname, Name, Result};
+use locket::{Contents, types};
 use proxy_header::{ProxiedAddress, ProxyHeader, SslInfo, Tlv};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, copy_bidirectional};
-use wit_bindgen::StreamReader;
 
 use crate::bindings::locket::proxy::proxy as peer;
-use crate::bindings::wit_stream;
 use crate::io::PUBLIC;
 use crate::refusal::Refusal;
 use crate::state::{self, Served};
@@ -66,9 +65,9 @@ pub(crate) async fn open(host: &Name, port: u16, header: Option<Vec<u8>>) -> Res
     if served.host == *host {
         return Ok(open_here(&served, port, header.as_deref()).await?);
     }
-    let (writer, reader) = wit_stream::new::<u8>();
-    let returned = peer::connect(host.to_string(), port, header, reader).await?;
-    Ok(tcp::connection(returned, writer))
+    let (sent, writer) = Contents::writer();
+    let returned = peer::connect(host.to_string(), port, header, sent.into_parts()).await?;
+    Ok(tcp::carried(returned, writer))
 }
 
 /// Connects to `port` of this host's loopback address, if `served` forwards a hostname to it, and writes
@@ -90,7 +89,8 @@ async fn open_here(
     Ok(socket)
 }
 
-/// Joins `io` to `opened` until both directions end.
+/// Joins `io` to `opened` until both directions end. Where either is cut short, the other is dropped
+/// without an end of its own.
 pub(crate) async fn join<T>(mut io: T, mut opened: Connection) -> io::Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -104,23 +104,23 @@ pub(crate) async fn accept(
     host: &str,
     port: u16,
     header: Option<Vec<u8>>,
-    sent: StreamReader<u8>,
-) -> std::result::Result<StreamReader<u8>, Refusal> {
+    sent: types::Contents,
+) -> std::result::Result<types::Contents, Refusal> {
     let served = state::served().ok_or(Refusal::Undeclared)?;
     if served.host.as_str() != host {
         return Err(Refusal::Elsewhere(host.to_owned()));
     }
     let permit = PUBLIC.try_acquire().map_err(|_| Refusal::Busy)?;
     let opened = open_here(&served, port, header.as_deref()).await?;
-    let (writer, returned) = wit_stream::new::<u8>();
+    let (returned, writer) = Contents::writer();
     wit_bindgen::spawn_local(async move {
         ended(
             "a carried connection",
-            join(tcp::connection(sent, writer), opened).await,
+            join(tcp::carried(sent, writer), opened).await,
         );
         drop(permit);
     });
-    Ok(returned)
+    Ok(returned.into_parts())
 }
 
 /// Reports how a connection ended, unless one of its sides closed it, reset it or left it idle, as happens

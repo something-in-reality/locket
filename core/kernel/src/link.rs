@@ -180,8 +180,9 @@ mod tests {
             format!(r#"(export "f" (func (param "x" {ty}) (result (result (error $error)))))"#)
         };
         let gives = |ty: &str| format!(r#"(export "f" (func {ty}))"#);
-        let other = "a stream of other than `u8` or a program's output is not carried";
+        let other = "a stream other than `contents` or a program's output is not carried";
         let streams = "more than one stream one way is not carried";
+        let contents = "(tuple (stream u8) (future (result (error $error))))";
         let resource = r#"(export "r" (type (sub resource)))"#;
         let table = [
             (gives(""), returns),
@@ -193,14 +194,18 @@ mod tests {
                 other,
             ),
             (takes("(stream u32)"), other),
+            (takes("(stream u8)"), other),
             (
                 takes("(future u8)"),
                 "a future other than the end of a stream is not carried",
             ),
-            (takes("(tuple (stream u8) (option (stream u8)))"), streams),
-            (takes("(list (tuple u8 (stream u8)))"), streams),
             (
-                takes("(list (tuple (stream u8) (future (result (error $error)))))"),
+                takes(&format!("(tuple {contents} (option {contents}))")),
+                streams,
+            ),
+            (takes(&format!("(list (tuple u8 {contents}))")), streams),
+            (
+                takes(&format!("(list {contents})")),
                 "a list of elements encoded in no bytes is not carried",
             ),
             (resource.to_owned(), "a resource is not carried"),

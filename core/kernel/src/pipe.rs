@@ -22,13 +22,11 @@ use wasmtime::{AsContextMut, StoreContextMut, bail};
 /// The number of chunks a pipe buffers, besides the one each side has.
 const DEPTH: usize = 1;
 
-/// The most bytes of a `stream<u8>` in one chunk.
+/// The most bytes in one chunk.
 const CHUNK: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// A `stream<u8>`.
-    Bytes,
     /// A `stream<output>`: one item in each chunk.
     Output,
     /// A `tuple<stream<u8>, future<result<_, error>>>`: the bytes, then the future's error if it
@@ -89,17 +87,16 @@ pub(crate) fn out_of<S: AsContextMut>(
     value: &Val,
 ) -> wasmtime::Result<Body> {
     let (stream, end) = match (kind, value) {
-        (Kind::Bytes, Val::Stream(stream)) => (stream, None),
         (Kind::Output, Val::Stream(stream)) => return chunks::<Output>(store, stream),
         (Kind::Contents, Val::Tuple(values)) => match values.as_slice() {
-            [Val::Stream(stream), Val::Future(end)] => (stream, Some(end)),
+            [Val::Stream(stream), Val::Future(end)] => (stream, end),
             _ => bail!("expected a stream and its end"),
         },
         _ => bail!("expected a stream of the kind {kind:?}"),
     };
     let chunks = chunks::<u8>(&mut store, stream)?;
-    let ended = end.map(|end| resolved(&mut store, end)).transpose()?;
-    let last = stream::once(async move { ended?.await.err().map(Err) });
+    let ended = resolved(&mut store, end)?;
+    let last = stream::once(async move { ended.await.err().map(Err) });
     let last = last.filter_map(std::future::ready);
     Ok(chunks.chain(last).boxed())
 }
@@ -126,13 +123,11 @@ fn cut() -> Error {
 }
 
 pub(crate) fn into<S: AsContextMut>(mut store: S, body: Body, kind: Kind) -> wasmtime::Result<Val> {
-    let (sender, ended) = oneshot::channel();
-    let end = Some(sender);
     match kind {
-        Kind::Output => written::<Output>(store, body, end),
-        Kind::Bytes => written::<u8>(store, body, end),
+        Kind::Output => written::<Output>(store, body, None),
         Kind::Contents => {
-            let stream = written::<u8>(&mut store, body, end)?;
+            let (sender, ended) = oneshot::channel();
+            let stream = written::<u8>(&mut store, body, Some(sender))?;
             let ended =
                 async move { Ok::<_, wasmtime::Error>(ended.await.unwrap_or_else(|_| Err(cut()))) };
             let ended = FutureReader::new(&mut store, ended)?.try_into_future_any(&mut store)?;

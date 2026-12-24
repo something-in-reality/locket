@@ -7,7 +7,7 @@
 //!
 //! A socket binds when it listens or connects. A connected socket's `receive` and `send` each take
 //! one direction of its connection; dropping the sent stream shuts down the connection's sending
-//! side, which the peer reads as its end.
+//! side, which the peer reads as its end. A component cannot reset one, but a program of a test can.
 
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -18,6 +18,7 @@ use schema::Interface;
 use schema::interface::sockets::IP_NAME_LOOKUP;
 use tokio::io::{AsyncWrite as _, DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
     Destination, FutureReader, Linker, Resource, ResourceType, Source, StreamConsumer,
@@ -151,6 +152,7 @@ enum Phase {
         peer: SocketAddr,
         received: Option<ReadHalf<DuplexStream>>,
         sent: Option<WriteHalf<DuplexStream>>,
+        reset: CancellationToken,
     },
     Closed,
 }
@@ -163,6 +165,7 @@ impl From<Connection> for Phase {
             peer: connection.peer,
             received: Some(received),
             sent: Some(sent),
+            reset: connection.reset,
         }
     }
 }
@@ -236,12 +239,18 @@ fn receive<T: WasiView + 'static>(
 ) -> wasmtime::Result<((StreamReader<u8>, End),)> {
     let (failed, end) = oneshot::channel();
     let received = match &mut get(store.data_mut(), &socket)?.phase {
-        Phase::Connected { received, .. } => received.take(),
+        Phase::Connected {
+            received, reset, ..
+        } => received.take().zip(Some(reset.clone())),
         _ => None,
     };
-    let stream = if let Some(received) = received {
-        let _failed = failed;
-        StreamReader::new(&mut store, Receiving { received, _failed })?
+    let stream = if let Some((received, reset)) = received {
+        let receiving = Receiving {
+            received,
+            reset,
+            failed: Some(failed),
+        };
+        StreamReader::new(&mut store, receiving)?
     } else {
         drop(failed.send(ErrorCode::InvalidState));
         StreamReader::new(&mut store, std::iter::empty())?
@@ -291,7 +300,8 @@ impl<T: WasiView + 'static> StreamProducer<T> for Accepting {
 
 struct Receiving {
     received: ReadHalf<DuplexStream>,
-    _failed: oneshot::Sender<ErrorCode>,
+    reset: CancellationToken,
+    failed: Option<oneshot::Sender<ErrorCode>>,
 }
 
 impl<T> StreamProducer<T> for Receiving {
@@ -309,7 +319,13 @@ impl<T> StreamProducer<T> for Receiving {
         let received = Pin::new(&mut self.received);
         Poll::Ready(Ok(
             match tokio_util::io::poll_read_buf(received, cx, &mut read) {
-                Poll::Ready(Ok(0) | Err(_)) => StreamResult::Dropped,
+                Poll::Ready(Ok(0) | Err(_)) => {
+                    let failed = self.failed.take().filter(|_| self.reset.is_cancelled());
+                    if let Some(failed) = failed {
+                        drop(failed.send(ErrorCode::ConnectionReset));
+                    }
+                    StreamResult::Dropped
+                }
                 Poll::Ready(Ok(_)) => {
                     destination.set_buffer(read);
                     StreamResult::Completed

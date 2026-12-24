@@ -8,9 +8,8 @@
 use bindings::exports::locket::proxy::proxy::Guest as Peer;
 use bindings::exports::wasi::cli::run::Guest as Run;
 use bindings::exports::wasi::http::client::Guest as Client;
-use locket::types::Error as Refusal;
+use locket::types::{Contents, Error as Refusal};
 use wasip3::http::types::{ErrorCode, Request, Response};
-use wit_bindgen::StreamReader;
 
 mod acme;
 mod carry;
@@ -82,8 +81,8 @@ impl Peer for Proxy {
         host: String,
         port: u16,
         header: Option<Vec<u8>>,
-        sent: StreamReader<u8>,
-    ) -> Result<StreamReader<u8>, Refusal> {
+        sent: Contents,
+    ) -> Result<Contents, Refusal> {
         Ok(carry::accept(&host, port, header, sent).await?)
     }
 }

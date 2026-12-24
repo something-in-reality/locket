@@ -4,14 +4,15 @@ package locket:proxy@3.0.0;
 /// it to the proxy of the host that serves it. The first value of each request names the host whose
 /// `proxy` handles it; the kernel delivers it there.
 interface proxy {
-    use locket:kernel/types@3.0.0.{error};
+    use locket:kernel/types@3.0.0.{error, contents};
 
     /// Connects `sent` to `port` of `host`'s loopback address, first writing `header`, a PROXY
     /// protocol version 2 header, where there is one; and returns the bytes the port's service
-    /// sends back. Each stream ends when its side of the connection ends.
+    /// sends back. Each ends `ok` where its side closed the connection, and with an error where the
+    /// connection was reset or lost.
     ///
     /// `reject` where no hostname that `host`'s modules serve is forwarded to the port; `retry`
     /// where the service refuses or does not answer.
-    connect: async func(host: string, port: u16, header: option<list<u8>>, sent: stream<u8>)
-        -> result<stream<u8>, error>;
+    connect: async func(host: string, port: u16, header: option<list<u8>>, sent: contents)
+        -> result<contents, error>;
 }

@@ -9,13 +9,14 @@ use std::task::{Context, Poll, ready};
 use bytes::Bytes;
 use futures::future::LocalBoxFuture;
 use futures::stream::{self, LocalBoxStream, StreamExt as _};
+use locket::Writer;
 use locket::sockets::{family, socket_addr, socket_address};
+use locket::types::Contents;
 use tokio::io::{AsyncWrite, Join, join};
 use tokio::sync::Semaphore;
 use tokio_util::io::StreamReader as Reader;
 use wasip3::sockets::types::{ErrorCode, TcpSocket};
-use wasip3::wit_stream;
-use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
+use wit_bindgen::{FutureReader, StreamReader, StreamResult};
 
 const READ: usize = 64 * 1024;
 
@@ -30,34 +31,41 @@ pub(crate) struct Sent {
 }
 
 enum Write {
-    Idle(StreamWriter<u8>),
-    /// Its output is the stream and the bytes not accepted.
-    Writing(LocalBoxFuture<'static, (StreamWriter<u8>, Vec<u8>)>),
+    Idle(Writer),
+    /// Its output is the writer, unless nobody reads what it writes.
+    Writing(LocalBoxFuture<'static, Option<Writer>>),
     Closed,
 }
 
-/// A socket and the futures of both its directions, which its connection keeps for as long as it
-/// lives.
+/// A socket and the future of what it sends, which its connection keeps for as long as it lives.
 struct Socket {
     _socket: TcpSocket,
-    _directions: [FutureReader<Result<(), ErrorCode>>; 2],
+    _sending: FutureReader<Result<(), ErrorCode>>,
 }
 
-/// Returns the connection over two streams of bytes.
-pub(crate) fn connection(received: StreamReader<u8>, sent: StreamWriter<u8>) -> Connection {
-    over(received, sent, None)
+/// Returns the connection that receives `received` and sends `sent`.
+pub(crate) fn carried((received, end): Contents, sent: Writer) -> Connection {
+    let cut = |error| io::Error::new(io::ErrorKind::ConnectionReset, error);
+    over(received, async move { end.await.map_err(cut) }, sent, None)
 }
 
-fn over(received: StreamReader<u8>, sent: StreamWriter<u8>, socket: Option<Socket>) -> Connection {
+/// Returns the connection whose received bytes end as `end` says.
+fn over(
+    received: StreamReader<u8>,
+    end: impl Future<Output = io::Result<()>> + 'static,
+    sent: Writer,
+    socket: Option<Socket>,
+) -> Connection {
     let chunks = stream::unfold(received, async |mut received| {
         let (result, chunk) = received.read(Vec::with_capacity(READ)).await;
         (result != StreamResult::Dropped).then(|| (Ok(Bytes::from(chunk)), received))
     });
+    let cut = stream::once(end).filter_map(|end| std::future::ready(end.err().map(Err)));
     let sent = Sent {
         write: Write::Idle(sent),
         _socket: socket,
     };
-    join(Reader::new(chunks.boxed_local()), sent)
+    join(Reader::new(chunks.chain(cut).boxed_local()), sent)
 }
 
 pub(crate) async fn connect(address: SocketAddr) -> Result<Connection, ErrorCode> {
@@ -74,13 +82,26 @@ fn connected(socket: TcpSocket) -> Connection {
         eprintln!("failed to have a connection's peer probed: {code}");
     }
     let (received, receiving) = socket.receive();
-    let (writer, reader) = wit_stream::new::<u8>();
-    let sending = socket.send(reader);
+    let (sent, writer) = locket::Contents::writer();
+    // A socket sends no reset, so what is cut short ends as what is whole.
+    let (sent, _) = sent.into_parts();
     let socket = Socket {
+        _sending: socket.send(sent),
         _socket: socket,
-        _directions: [receiving, sending],
     };
-    over(received, writer, Some(socket))
+    let end = async move { receiving.await.map_err(failed) };
+    over(received, end, writer, Some(socket))
+}
+
+fn failed(code: ErrorCode) -> io::Error {
+    let kind = match code {
+        ErrorCode::ConnectionReset => io::ErrorKind::ConnectionReset,
+        ErrorCode::ConnectionAborted => io::ErrorKind::ConnectionAborted,
+        ErrorCode::ConnectionBroken => io::ErrorKind::BrokenPipe,
+        ErrorCode::Timeout => io::ErrorKind::TimedOut,
+        _ => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, code)
 }
 
 /// Listens on `address`, and serves each connection as a task that `serve` returns, given the client's
@@ -118,11 +139,10 @@ impl Sent {
     /// Drives the pending write to completion.
     fn poll_written(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if let Write::Writing(writing) = &mut self.write {
-            let (writer, unwritten) = ready!(writing.as_mut().poll(cx));
-            if !unwritten.is_empty() {
+            let Some(writer) = ready!(writing.as_mut().poll(cx)) else {
                 self.write = Write::Closed;
                 return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-            }
+            };
             self.write = Write::Idle(writer);
         }
         Poll::Ready(Ok(()))
@@ -143,8 +163,8 @@ impl AsyncWrite for Sent {
         let data = data.to_vec();
         let length = data.len();
         this.write = Write::Writing(Box::pin(async move {
-            let unwritten = writer.write_all(data).await;
-            (writer, unwritten)
+            writer.write(data).await.ok()?;
+            Some(writer)
         }));
         Poll::Ready(Ok(length))
     }
@@ -156,8 +176,10 @@ impl AsyncWrite for Sent {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         ready!(this.poll_written(cx))?;
-        // Dropping the writer ends the stream that the socket sends, which sends a FIN.
-        this.write = Write::Closed;
+        // The end of the stream that a socket sends has it send a FIN.
+        if let Write::Idle(writer) = std::mem::replace(&mut this.write, Write::Closed) {
+            wit_bindgen::spawn_local(writer.finish());
+        }
         Poll::Ready(Ok(()))
     }
 }

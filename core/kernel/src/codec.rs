@@ -90,7 +90,7 @@ fn is_sized(ty: &Type) -> Result<bool> {
             bail!("a future other than the end of a stream is not carried")
         }
         Type::Stream(_) => {
-            bail!("a stream of other than `u8` or a program's output is not carried")
+            bail!("a stream other than `contents` or a program's output is not carried")
         }
         Type::Map(_) | Type::FixedLengthList(_) => {
             bail!("a map or a list of a fixed length is not carried")
@@ -134,7 +134,6 @@ pub(crate) fn is_error(ty: &Type) -> bool {
 
 fn kind(ty: &Type) -> Option<Kind> {
     match ty {
-        Type::Stream(stream) if stream.ty() == Some(Type::U8) => Some(Kind::Bytes),
         Type::Stream(stream) if is_output(stream) => Some(Kind::Output),
         Type::Tuple(tuple) if is_ended(tuple) => Some(Kind::Contents),
         _ => None,
@@ -145,15 +144,13 @@ fn kind(ty: &Type) -> Option<Kind> {
 /// error>>>`.
 fn is_ended(tuple: &Tuple) -> bool {
     let types: Vec<Type> = tuple.types().collect();
-    let [stream, Type::Future(future)] = types.as_slice() else {
+    let [Type::Stream(stream), Type::Future(future)] = types.as_slice() else {
         return false;
     };
     let Some(Type::Result(end)) = future.ty() else {
         return false;
     };
-    kind(stream) == Some(Kind::Bytes)
-        && end.ok().is_none()
-        && end.err().as_ref().is_some_and(is_error)
+    stream.ty() == Some(Type::U8) && end.ok().is_none() && end.err().as_ref().is_some_and(is_error)
 }
 
 /// Returns whether `stream` is one of `locket:programs/types.output`, `variant { stdout(list<u8>),

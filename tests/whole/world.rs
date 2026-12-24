@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use simulation::acme::{Directory, First};
 use simulation::providers::{Failing, Provider as _};
 use simulation::{Applied, Connection, Endpoints, Hosts, Hypervisor, Paused, Providers, Storages};
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::time::Instant;
 use tokio_rustls::rustls;
 
@@ -162,6 +162,28 @@ pub(crate) enum Answer {
     Refused(u16, String),
     /// No connection, no certificate of that name, or no answer in time.
     None(String),
+}
+
+/// Has a service that receives it, in one read, reset the connection.
+pub(crate) const BREAK: &[u8] = b"reset this connection";
+
+/// Writes `port` and then every byte that arrives on `connection` back to it.
+async fn echoed(mut connection: Connection, port: u16) -> io::Result<()> {
+    connection.io.write_u16(port).await?;
+    let mut read = [0; 1 << 10];
+    loop {
+        let read = match connection.io.read(&mut read).await? {
+            0 => return Ok(()),
+            length => &read[..length],
+        };
+        let until = read.windows(BREAK.len()).position(|sent| sent == BREAK);
+        let back = until.map_or(read, |until| &read[..until]);
+        connection.io.write_all(back).await?;
+        if until.is_some() {
+            connection.reset.cancel();
+            return Ok(());
+        }
+    }
 }
 
 impl World {
@@ -689,7 +711,8 @@ impl World {
     }
 
     /// Runs a program on `host` that listens on `port` of its loopback address, as a module's service
-    /// does: it answers each connection with its port, then with every byte that it receives.
+    /// does: it answers each connection with its port, then with every byte that it receives, up to
+    /// [`BREAK`], where it resets the connection.
     ///
     /// # Panics
     ///
@@ -700,10 +723,7 @@ impl World {
         tokio::task::spawn_local(async move {
             while let Some(connection) = listener.accepted.recv().await {
                 tokio::task::spawn_local(async move {
-                    let (mut read, mut write) = tokio::io::split(connection.io);
-                    if write.write_u16(port).await.is_ok() {
-                        drop(tokio::io::copy(&mut read, &mut write).await);
-                    }
+                    drop(echoed(connection, port).await);
                 });
             }
         });
