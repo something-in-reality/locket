@@ -260,7 +260,8 @@ in
 
               def deploying(name: str, hosts: str, restarts: bool = False) -> str:
                   """Has nix print the flake with the system `name`, in a locket of `hosts`, and returns the
-                  command by which `user` deploys it, and agrees that the machine `restarts`. Only the key makes the credential of `other`."""
+                  command by which `user` deploys it, and agrees that the machine `restarts`. Only the key makes the
+                  credential of `other`."""
                   machine.succeed(f"ln -sfn {FILES}/{name}-{hosts}.json ${evaluation}")
                   key = f"{KEY} " if hosts == "unanswered" else ""
                   losing = ' --losing "system machine"' if restarts else ""
@@ -338,7 +339,7 @@ in
 
 
               machine.start()
-              machine.wait_for_unit("multi-user.target")
+              machine.wait_for_unit("basic.target")
               runs("first")
               evaluate()
               machine.succeed(f"mkdir {FILES}/locket && echo '{{ }}' > {FILES}/locket/locket.nix")
@@ -349,6 +350,9 @@ in
               machine.succeed("install -D /root/first/locket.cred /boot/loader/credentials/locket.cred")
               machine.succeed("install -D /root/first/declarations /var/lib/locket/kernel/declarations")
               machine.wait_for_unit("locket.service")
+              # A new host has no login until its storage has answered, which has no backup of it.
+              machine.wait_for_unit("multi-user.target")
+              machine.fail("test -e /var/lib/locket-restore/new")
 
               with subtest("a system is switched to in place, and `locketd` starts again"):
                   before = machine.succeed("systemctl show --property=MainPID locket")
