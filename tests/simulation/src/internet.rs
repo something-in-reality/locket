@@ -362,10 +362,15 @@ impl Internet {
                 };
                 let before = instances(&google);
                 let answer = google.answer(request, now);
+                let after = instances(&google);
                 let prefix = format!("{}-", hosts.locket());
-                for (instance, runs) in instances(&google) {
-                    let host = instance.strip_prefix(&prefix).map(str::parse::<Name>);
-                    let Some(Ok(host)) = host else {
+                let host = |instance: &str| instance.strip_prefix(&prefix)?.parse::<Name>().ok();
+                let gone = before.keys().filter(|it| !after.contains_key(*it));
+                for host in gone.filter_map(|instance| host(instance)) {
+                    hosts.discarded(&host);
+                }
+                for (instance, runs) in after {
+                    let Some(host) = host(&instance) else {
                         continue;
                     };
                     match before.get(&instance) {

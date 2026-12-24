@@ -579,6 +579,14 @@ impl Hosts {
         }
     }
 
+    /// Deletes the machine of `host` in a task of the simulation, as the vendor does that ran it.
+    pub(crate) fn discarded(&self, host: &Name) {
+        if let Some(hosts) = self.me.upgrade() {
+            let host = host.clone();
+            self.tasks.spawn(async move { hosts.deleted(&host).await });
+        }
+    }
+
     pub(crate) fn joined(&self, host: &Name, credential: Vec<u8>) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
