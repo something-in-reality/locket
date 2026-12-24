@@ -5,6 +5,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use bytesize::ByteSize;
 use schema::declaration::{Platform, World};
@@ -168,6 +169,31 @@ impl Definition {
 
 include!(concat!(env!("OUT_DIR"), "/wit.rs"));
 
+/// The packages of locket's WIT root, parsed once.
+static PACKAGES: LazyLock<Vec<UnresolvedPackageGroup>> = LazyLock::new(|| {
+    let packages = ROOT.iter().map(|package| {
+        let mut map = SourceMap::default();
+        for (name, text) in *package {
+            map.push_str(name, *text);
+        }
+        (map.parse())
+            .map_err(|(_, error)| error)
+            .expect("the WIT root parses, as it did when it was embedded")
+    });
+    packages.collect()
+});
+
+/// Locket's WIT root, resolved once.
+static RESOLVED: LazyLock<Resolve> = LazyLock::new(|| {
+    let mut resolve = Resolve::default();
+    for package in PACKAGES.iter() {
+        resolve
+            .push_group(package.clone())
+            .expect("the WIT root resolves, as it did when it was embedded");
+    }
+    resolve
+});
+
 type Unresolved = Box<dyn std::error::Error + Send + Sync>;
 
 /// How a package in a component's `deps/` differs from locket's of the same name and version.
@@ -183,8 +209,9 @@ fn resolve(directory: &Path) -> Result<World, Unresolved> {
     let main = UnresolvedPackageGroup::parse_dir(directory)?;
     let deps = deps(&directory.join("deps"))?;
     let named: BTreeSet<&PackageName> = deps.iter().map(|group| &group.main.name).collect();
-    let roots = root_groups().filter(|group| !named.contains(&group.main.name));
-    let roots: Vec<UnresolvedPackageGroup> = roots.collect();
+    let roots = PACKAGES.iter();
+    let roots = roots.filter(|group| !named.contains(&group.main.name));
+    let roots: Vec<UnresolvedPackageGroup> = roots.cloned().collect();
     let mut resolve = Resolve::default();
     let package = resolve.push_groups(main, deps.into_iter().chain(roots).collect())?;
     let world = resolve.select_world(&[package], None)?;
@@ -223,16 +250,16 @@ fn deps(deps: &Path) -> Result<Vec<UnresolvedPackageGroup>, Unresolved> {
 
 /// Checks that each package of `resolve` which locket has too, in the same version, is locket's.
 fn agrees(resolve: &Resolve) -> Result<(), Differs> {
-    let mut root = root();
+    let root = &*RESOLVED;
     for (_, package) in &resolve.packages {
         let Some(&id) = root.package_names.get(&package.name) else {
             continue;
         };
-        if names(resolve, package) != names(&root, &root.packages[id]) {
+        if names(resolve, package) != names(root, &root.packages[id]) {
             return Err(Differs::Named(package.name.clone()));
         }
     }
-    match root.merge(resolve.clone()) {
+    match root.clone().merge(resolve.clone()) {
         Ok(_) => Ok(()),
         Err(error) => Err(Differs::Contents(error.into())),
     }
@@ -252,28 +279,6 @@ fn names<'a>(resolve: &'a Resolve, package: &'a Package) -> Names<'a> {
     });
     let worlds = package.worlds.keys().map(String::as_str).collect();
     (interfaces.collect(), worlds)
-}
-
-fn root_groups() -> impl Iterator<Item = UnresolvedPackageGroup> {
-    ROOT.iter().map(|package| {
-        let mut map = SourceMap::default();
-        for (name, text) in *package {
-            map.push_str(name, *text);
-        }
-        (map.parse())
-            .map_err(|(_, error)| error)
-            .expect("the WIT root parses, as it did when it was embedded")
-    })
-}
-
-fn root() -> Resolve {
-    let mut resolve = Resolve::default();
-    for group in root_groups() {
-        resolve
-            .push_group(group)
-            .expect("the WIT root resolves, as it did when it was embedded");
-    }
-    resolve
 }
 
 fn interfaces(resolve: &Resolve, world: WorldId) -> Result<World, ParseError> {
