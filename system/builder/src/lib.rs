@@ -163,14 +163,14 @@ async fn sign(path: &StorePath, key: &PublicKey) -> host::Result<()> {
 }
 
 impl served::Guest for Builder {
-    async fn serve(asked: StreamReader<u8>) -> Result<Contents, Error> {
+    async fn serve(asked: Contents) -> Result<Contents, Error> {
         let (process, answers) = log::start(store::nix_store(["--serve"]), Some(asked)).await?;
         Ok(contents(process, answers))
     }
 }
 
 impl derivations::Guest for Builder {
-    async fn add(derivations: Vec<String>, answered: StreamReader<u8>) -> Result<Contents, Error> {
+    async fn add(derivations: Vec<String>, answered: Contents) -> Result<Contents, Error> {
         let paths = derivations.iter().map(|path| path.parse::<StorePath>());
         let paths = paths.collect::<Result<Vec<_>, _>>()?;
         let (process, asks) = store::copy(&paths, None, answered).await?;

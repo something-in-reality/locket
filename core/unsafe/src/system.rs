@@ -12,6 +12,16 @@ const SHELL: &str = r#"exec "$SHELL" -l"#;
 /// The program is on the terminal itself: `systemd-run --pty` opens another in between.
 const ON_TERMINAL: &str = r#"exec systemd-run "-pTTYPath=$(tty)" "$@""#;
 
+/// Hangs up the main process of the unit `$1`, once it has one, and what that runs: a service's main
+/// process leads a process group of its own.
+const HANG_UP_UNIT: &str = r#"until program=$(systemctl show --property=MainPID --value "$1") && [ "$program" -gt 0 ]
+do sleep 0.1; done
+kill -HUP -- "-$program""#;
+
+/// Hangs up the process that the process `$1` started, once it has, and its group.
+const HANG_UP_CHILD: &str = r#"until program=$(pgrep -P "$1"); do sleep 0.1; done
+kill -HUP -- "-$(ps -o pgid= -p "$program" | tr -d ' ')""#;
+
 /// The operating system of a host, whose own login [`Unsafe`](crate::Unsafe) runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum System {
@@ -48,6 +58,18 @@ impl System {
             System::Nixos => nixos(unit, user, program, terminal),
             System::Darwin => darwin(user, program, terminal),
         }
+    }
+
+    /// Returns the command that hangs up what runs in a login that is not on a terminal: that of the
+    /// unit `unit`, whose own command has the process `id`. The end of that command alone leaves
+    /// the user's programs running.
+    pub(crate) fn hang_up(self, unit: &str, id: u32) -> Command {
+        let (script, login) = match self {
+            System::Nixos => (HANG_UP_UNIT, format!("{unit}.service")),
+            System::Darwin => (HANG_UP_CHILD, id.to_string()),
+        };
+        let words = ["-c", script, "sh", &login].map(str::to_owned);
+        command("/bin/sh", words, None)
     }
 }
 

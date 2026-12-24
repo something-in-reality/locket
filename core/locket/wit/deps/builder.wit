@@ -7,7 +7,7 @@ interface store {
     /// Speaks nix's own protocol, as `nix-store --serve` does: `asked` is what the caller's nix
     /// writes, and the contents are the answers. It only reads: it refuses to add a path, and to
     /// build one. The answers end once `asked` does.
-    serve: async func(asked: stream<u8>) -> result<contents, error>;
+    serve: async func(asked: contents) -> result<contents, error>;
 }
 
 /// The derivations in the builder's nix store, each of which a declaration may name.
@@ -21,5 +21,5 @@ interface derivations {
     ///
     /// The builder adds a store object only if its contents determine its path, as they do for a
     /// derivation and its sources, or if a key that its own nix trusts signed it.
-    add: async func(derivations: list<string>, answered: stream<u8>) -> result<contents, error>;
+    add: async func(derivations: list<string>, answered: contents) -> result<contents, error>;
 }

@@ -1,5 +1,5 @@
 //! [`Database`], the database through `locket:database`, the types of `schema` for it, and
-//! [`Contents`], the bytes of a file.
+//! [`Contents`], bytes with their end.
 
 use std::time::{Duration, SystemTime};
 
@@ -19,7 +19,7 @@ pub type Pages = schema::database::Pages<Database>;
 
 pub type Followed<E> = schema::database::Followed<E, Database>;
 
-/// How a file's bytes ended: `ok`, or why they are incomplete.
+/// How bytes ended: `ok`, or why they are incomplete.
 pub type End = schema::Result<()>;
 
 /// The waits between attempts while the database does not answer.
@@ -144,7 +144,7 @@ impl Database {
     }
 }
 
-/// A file's bytes: chunks, then how they ended.
+/// Bytes, such as those of a file: chunks, then how they ended.
 pub struct Contents {
     stream: StreamReader<u8>,
     end: FutureReader<End>,
@@ -179,7 +179,7 @@ fn unfinished() -> End {
     Err(Error::Unfinished.into())
 }
 
-/// The writer of a file's bytes.
+/// The writer of [`Contents`].
 pub struct Writer {
     stream: StreamWriter<u8>,
     end: FutureWriter<End>,

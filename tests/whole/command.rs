@@ -119,10 +119,21 @@ impl Command {
     /// Runs `cat` on `to` as `user` of `from`, at a terminal that is closed once this is dropped.
     pub(crate) async fn stay(&self, user: &str, from: &str, to: &str) -> Ran {
         let terminal = Terminal {
-            open: true,
+            after: After::Nothing,
             ..Terminal::default()
         };
         self.typed(user, from, &["run", to, "cat"], terminal).await
+    }
+
+    /// Runs `program` on `to`, whose input fails after `input`.
+    pub(crate) async fn cut(&self, from: &str, to: &str, program: &str, input: &str) -> Ran {
+        let terminal = Terminal {
+            input: Bytes::copy_from_slice(input.as_bytes()),
+            after: After::Failure,
+            ..Terminal::default()
+        };
+        self.typed(USER, from, &["run", to, program], terminal)
+            .await
     }
 
     pub(crate) async fn log(&self, host: &str) -> Ran {
@@ -310,13 +321,22 @@ impl Kernels for At {
 /// What a person types to a prompt.
 type Answer = dyn Fn(&str) -> String + Send + Sync;
 
+/// What follows the input of a terminal.
+#[derive(Debug, Clone, Copy, Default)]
+enum After {
+    #[default]
+    End,
+    /// Nothing until the terminal is closed, though more may be typed.
+    Nothing,
+    Failure,
+}
+
 /// Where the command reads and writes: a terminal at which a person types what `answer` says to each prompt,
 /// or pipes where there is none.
 #[derive(Clone, Default)]
 struct Terminal {
     input: Bytes,
-    /// Whether more may be typed after `input`, until the terminal is closed.
-    open: bool,
+    after: After,
     answer: Option<Arc<Answer>>,
     out: Written,
     err: Written,
@@ -353,9 +373,11 @@ impl cli::Terminal for Terminal {
             screen: None,
             input: {
                 let input = stream::iter([Ok(Input::Bytes(self.input.to_vec()))]);
-                match self.open {
-                    true => input.chain(stream::pending()).boxed(),
-                    false => input.boxed(),
+                let failed = || schema::Error::Reject("the disk is gone".to_owned());
+                match self.after {
+                    After::End => input.boxed(),
+                    After::Nothing => input.chain(stream::pending()).boxed(),
+                    After::Failure => input.chain(stream::iter([Err(failed())])).boxed(),
                 }
             },
             output: Box::pin(self.out.clone()),

@@ -15,17 +15,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::future::{self, BoxFuture};
 use futures::stream::{self, BoxStream};
-use futures::{FutureExt as _, Stream, StreamExt as _, TryStreamExt as _};
+use futures::{FutureExt as _, Stream, StreamExt as _, TryFutureExt as _, TryStreamExt as _};
 use kernel::{Body, Handle, Message, Native, body_of, items_of};
 use schema::kernel::{Exit, State};
 use schema::programs::{Command, Input, LOGIN, Login, Output, Run};
 use schema::{Caller, Error, Interface, Name, Request, Transient, declaration};
 use tokio::sync::watch;
-use tokio_util::task::AbortOnDropHandle;
 
 mod proc;
 mod system;
 
+use proc::Running;
 pub use proc::{Proc, Process, Screen, Shown, SystemProc};
 pub use system::System;
 
@@ -112,7 +112,7 @@ impl Unsafe {
         let Message { value, body } = message;
         let body = if calls::<Run>(interface, function) {
             let Run { command } = schema::decode(&value)?;
-            self.run(command, body)?
+            whole(self.start(command)?.run(body, future::ready(())))
         } else if calls::<Login>(interface, function) {
             self.login(caller, schema::decode(&value)?, items_of(body).boxed())?
         } else {
@@ -127,17 +127,10 @@ impl Unsafe {
         })
     }
 
-    /// Starts `command`, which reads `input`, and returns what it writes and how it ends. Dropping
-    /// that ends it.
-    fn run(&self, command: Command, input: Body) -> Result<Body, Refused> {
+    fn start(&self, command: Command) -> Result<Process, Refused> {
         let program = command.program.clone();
         let process = self.proc.spawn(command);
-        let process = process.map_err(|source| Refused::Unstarted { program, source })?;
-        let feeding = AbortOnDropHandle::new(tokio::spawn(proc::fed(input, process.stdin)));
-        let stdout = proc::chunks(process.stdout).map_ok(|bytes| Output::Stdout(bytes.into()));
-        let stderr = proc::chunks(process.stderr).map_ok(|bytes| Output::Stderr(bytes.into()));
-        let status = process.status.inspect(move |_| drop(feeding));
-        Ok(whole(stream::select(stdout, stderr), status))
+        process.map_err(|source| Refused::Unstarted { program, source })
     }
 
     /// Starts the host's own login for `caller`, and returns what it writes and how it ends.
@@ -161,7 +154,10 @@ impl Unsafe {
                     Input::Resize(_) => None,
                 }))
             });
-            return self.run(command, bytes.boxed());
+            let process = self.start(command)?;
+            let hang_up = self.system.hang_up(&unit, process.id);
+            let hang_up = done(Arc::clone(&self.proc), hang_up);
+            return Ok(whole(process.run(bytes.boxed(), hang_up)));
         };
         let program = command.program.clone();
         let screen = Screen {
@@ -171,7 +167,12 @@ impl Unsafe {
         let shown = self.proc.show(command, screen);
         let shown = shown.map_err(|source| Refused::Unstarted { program, source })?;
         let output = shown.output.map_ok(|bytes| Output::Stdout(bytes.into()));
-        Ok(whole(output, shown.status))
+        Ok(ending(
+            output,
+            shown
+                .status
+                .map_err(|error| Error::Retry(error.to_string())),
+        ))
     }
 
     /// Returns the user of this host that `caller` is.
@@ -231,16 +232,29 @@ fn calls<R: Request>(interface: &Interface, function: &str) -> bool {
     R::INTERFACE.serves(interface) && function == R::FUNCTION
 }
 
-/// Returns the body of `output`, and then of how the program ended.
-fn whole(
+/// Runs `command` to its end.
+async fn done(proc: Arc<dyn Proc>, command: Command) {
+    let ended = match proc.spawn(command) {
+        Ok(process) => process.output(stream::empty().boxed()),
+        Err(error) => return tracing::warn!("failed to hang up a login: {error}"),
+    };
+    if let Err(error) = ended.try_for_each(async |_| Ok(())).await {
+        tracing::warn!("failed to hang up a login: {error}");
+    }
+}
+
+/// Returns the body of what a program writes, and then of how it ended.
+fn whole(running: Running) -> Body {
+    let stdout = running.stdout.map_ok(|bytes| Output::Stdout(bytes.into()));
+    let stderr = running.stderr.map_ok(|bytes| Output::Stderr(bytes.into()));
+    ending(stream::select(stdout, stderr), running.ended)
+}
+
+fn ending(
     output: impl Stream<Item = schema::Result<Output>> + Send + 'static,
-    status: impl Future<Output = io::Result<Exit>> + Send + 'static,
+    ended: impl Future<Output = schema::Result<Exit>> + Send + 'static,
 ) -> Body {
-    let ended = status.map(|exit| match exit {
-        Ok(exit) => Ok(Output::Ended(exit)),
-        Err(error) => Err(Error::Retry(error.to_string())),
-    });
-    body_of(output.chain(stream::once(ended)))
+    body_of(output.chain(stream::once(ended.map_ok(Output::Ended))))
 }
 
 #[cfg(test)]

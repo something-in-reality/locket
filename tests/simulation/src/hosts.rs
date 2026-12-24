@@ -28,6 +28,7 @@ use crate::clock::Paused;
 use crate::error::{Error, Result};
 use crate::hypervisor::Hypervisor;
 use crate::internet::{Connection, Internet, Net, Reach};
+use crate::logins::Logins;
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
@@ -105,8 +106,7 @@ pub struct Hosts {
     applied: Mutex<BTreeMap<Name, Vec<Applied>>>,
     lines: Arc<Mutex<Vec<Line>>>,
     tasks: Tasks,
-    /// Shared with each program that a login runs.
-    logins: Arc<()>,
+    logins: Logins,
     me: Weak<Hosts>,
 }
 
@@ -188,7 +188,7 @@ impl Hosts {
             applied: Mutex::default(),
             lines: Arc::default(),
             tasks: Tasks::default(),
-            logins: Arc::default(),
+            logins: Logins::default(),
             me: me.clone(),
         });
         hosts.internet.clone().serve(&hosts.tasks);
@@ -339,12 +339,12 @@ impl Hosts {
     /// Returns how many programs of logins run, on every host.
     #[must_use]
     pub fn logins(&self) -> usize {
-        Arc::strong_count(&self.logins) - 1
+        self.logins.open()
     }
 
-    /// Counts a login until what this returns is dropped.
-    pub(crate) fn log_in(&self) -> Arc<()> {
-        Arc::clone(&self.logins)
+    /// Returns the logins of every host.
+    pub(crate) fn open_logins(&self) -> &Logins {
+        &self.logins
     }
 
     /// Returns the running kernels, by host.

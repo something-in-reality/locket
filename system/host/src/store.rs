@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use locket::filesystem::directory;
 use locket::schema::Name;
 use locket::schema::nix::{PublicKey, StorePath};
+use locket::types::Contents;
 use locket::{Command, Process};
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
-use wasip3::wit_stream;
 use wit_bindgen::StreamReader;
 
 use crate::error::failed;
@@ -98,7 +98,7 @@ fn copying(paths: &[StorePath], trusted: Option<&PublicKey>) -> Command {
 pub async fn copy(
     paths: &[StorePath],
     trusted: Option<&PublicKey>,
-    answered: StreamReader<u8>,
+    answered: Contents,
 ) -> Result<(Process, StreamReader<u8>)> {
     log::start(copying(paths, trusted), Some(answered)).await
 }
@@ -108,11 +108,12 @@ pub async fn copy(
 pub async fn sign(path: &StorePath, secret: &str) -> Result<()> {
     let words = ["store", "sign", "--key-file", "/dev/stdin", "--recursive"];
     let command = nix(words.into_iter().chain([path.as_str()]));
-    let (mut input, stdin) = wit_stream::new::<u8>();
-    let (nix, printed) = log::start(command, Some(stdin)).await?;
+    let (stdin, mut input) = locket::Contents::writer();
+    let (nix, printed) = log::start(command, Some(stdin.into_parts())).await?;
     let written = async move {
         // Where nix stops reading its key, its exit says why.
-        drop(input.write_all(secret.as_bytes().to_vec()).await);
+        drop(input.write(secret.as_bytes().to_vec()).await);
+        input.finish().await;
     };
     let ((), signed) = futures::join!(written, nix.read(printed));
     signed?;

@@ -22,7 +22,7 @@ interface types {
 /// can, so it has the host's whole disk at `/` too, and no other component has either. Native, on
 /// every host, and answered to the components of that host alone.
 interface unsafe {
-    use locket:kernel/types@3.0.0.{error};
+    use locket:kernel/types@3.0.0.{error, contents};
     use types.{output};
 
     /// A program to run, and how.
@@ -41,8 +41,8 @@ interface unsafe {
     }
 
     /// Runs `command` once, with `input`, and returns what it writes and how it ended. Dropping
-    /// that kills it.
-    run: async func(command: command, input: stream<u8>) -> result<stream<output>, error>;
+    /// that kills it, and so does an `input` that is cut short, before the program reads an end.
+    run: async func(command: command, input: contents) -> result<stream<output>, error>;
 }
 
 /// Getting into a machine: a program runs in a session of the user's own, with their shell, home and
@@ -81,8 +81,9 @@ interface login {
     /// ended. The user's own shell runs `program`, or is itself what runs where it is empty.
     ///
     /// On a `screen`, its errors are part of its output. Dropping the output hangs up, as closing a
-    /// terminal does: a program that has left the terminal, such as tmux, runs on. The login also
-    /// ends once a declaration no longer lists the user on the host.
+    /// terminal does: a program that has left the terminal, such as tmux, runs on. Without a
+    /// `screen`, an `input` that is cut short hangs up too, before the program reads an end. The
+    /// login also ends once a declaration no longer lists the user on the host.
     login: async func(program: list<string>, screen: option<screen>, input: stream<input>)
         -> result<stream<output>, error>;
 }

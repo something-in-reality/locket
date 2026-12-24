@@ -82,7 +82,7 @@ pub use declarations::{Declarations, Declared, answered, declarations};
 pub use error::{Error, Result};
 pub use topic::{Contents, Database, End, Followed, Pages, Topic, Writer};
 
-use bindings::wit_stream;
+use bindings::{wit_future, wit_stream};
 
 /// The delay doubles with each failure.
 const RETRIES: ExponentialBuilder = ExponentialBuilder::new()
@@ -162,16 +162,16 @@ impl fmt::Debug for Process {
 }
 
 impl Process {
-    /// Starts `command`, with its standard input closed if `stdin` is `None`, and returns it and
-    /// its standard output, which is written while the program is [waited](Process::wait) for.
+    /// Starts `command`, with an empty standard input if `stdin` is `None`, and returns it and its
+    /// standard output, which is written while the program is [waited](Process::wait) for. A
+    /// program whose `stdin` is cut short is ended before it reads an end.
     pub async fn start(
         command: Command,
-        stdin: Option<StreamReader<u8>>,
+        stdin: Option<types::Contents>,
     ) -> Result<(Process, StreamReader<u8>)> {
         let stdin = stdin.unwrap_or_else(|| {
-            let (input, stdin) = wit_stream::new::<u8>();
-            drop(input);
-            stdin
+            let ((_, stdin), (_, end)) = (wit_stream::new(), wit_future::new(|| Ok(())));
+            (stdin, end)
         });
         let program = command.program.clone();
         let output = programs::run(command, stdin).await?;

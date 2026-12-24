@@ -100,6 +100,7 @@ impl Proc for Programs {
                 let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
                 let directory = command.directory.as_deref().map(Path::new);
                 let ran = match (command.program.as_str(), &words[..]) {
+                    ("/bin/sh", words) if hosts.open_logins().hang_up(words) => Output::default(),
                     ("/bin/sh", words) => {
                         serve::copy(nix, &machine, words, input, &mut output).await?
                     }
@@ -126,6 +127,7 @@ impl Proc for Programs {
             Ok(())
         });
         Ok(Process {
+            id: 0,
             stdin: Box::pin(stdin),
             stdout: Box::pin(stdout),
             stderr: Box::pin(stderr),

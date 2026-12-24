@@ -6,9 +6,8 @@ use locket::schema::declaration::{Builder, System};
 use locket::schema::nix::{BUILDER, Kept, PublicKey, StorePath};
 use locket::schema::resource::{At, Key, Resource, Stage};
 use locket::schema::{Name, Transient as _};
-use locket::{Topic, sleep};
-use wasip3::wit_stream;
-use wit_bindgen::{StreamReader, StreamResult, StreamWriter};
+use locket::{Contents, Topic, Writer, sleep};
+use wit_bindgen::{StreamReader, StreamResult};
 
 use crate::log::{nix, output};
 use crate::store::{self, missing, paths};
@@ -132,28 +131,26 @@ fn build(host: &Name, name: &str) -> Key {
 
 async fn copy(path: &StorePath, key: &PublicKey) -> Result<()> {
     let fetching = |error: Error| Error::Fetch(Box::new(error));
-    let (asks, asked) = wit_stream::new::<u8>();
-    let (answered, end) = builder::store::serve(asked).await.map_err(Error::from)?;
+    let (asked, asks) = Contents::writer();
+    let answered = builder::store::serve(asked.into_parts()).await;
+    let answered = answered.map_err(Error::from)?;
     let copied = async {
         let paths = std::slice::from_ref(path);
         let (nix, asking) = store::copy(paths, Some(key), answered).await?;
         let ((), copied) = futures::join!(forward(asking, asks), nix.wait());
         Ok(copied?)
     };
-    let Err(error) = copied.await else {
-        return Ok(());
-    };
-    // Where the call was cut short, its end says why, and nix only that the answers ended.
-    let ended = end.await.map_err(Error::from);
-    Err(fetching(ended.err().unwrap_or(error)))
+    copied.await.map_err(fetching)
 }
 
-async fn forward(mut from: StreamReader<u8>, mut to: StreamWriter<u8>) {
+async fn forward(mut from: StreamReader<u8>, mut to: Writer) {
     loop {
         let (result, chunk) = from.read(Vec::with_capacity(READ)).await;
-        let unread = to.write_all(chunk).await;
-        if !unread.is_empty() || matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+        if to.write(chunk).await.is_err() {
             return;
+        }
+        if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+            return to.finish().await;
         }
     }
 }

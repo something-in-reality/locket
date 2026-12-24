@@ -6,18 +6,86 @@
 //! shell runs the programs `whoami`, `cat` and `exit <status>`. On NixOS, the unit of a program that
 //! exits unsuccessfully fails.
 
+use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::{StreamExt as _, stream};
+use parking_lot::Mutex;
 use schema::Name;
 use schema::kernel::Exit;
 use schema::programs::{Command, Input, Size};
 use tokio::io::{AsyncWriteExt as _, copy};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 use unsafe_::{Process, Screen, Shown, System};
 
 use crate::hosts::Hosts;
+
+/// The logins whose programs run, by the ids of their processes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Logins(Arc<Mutex<BTreeMap<u32, Hung>>>);
+
+#[derive(Debug)]
+struct Hung {
+    unit: Option<String>,
+    up: CancellationToken,
+}
+
+/// A login whose program runs until this is dropped.
+struct Open {
+    id: u32,
+    up: CancellationToken,
+    logins: Logins,
+}
+
+impl Logins {
+    pub(crate) fn open(&self) -> usize {
+        self.0.lock().len()
+    }
+
+    /// Opens a login, in `unit` where the system has units.
+    fn enter(&self, unit: Option<String>) -> Open {
+        let mut logins = self.0.lock();
+        let id = logins.last_key_value().map_or(1, |(last, _)| last + 1);
+        let up = CancellationToken::new();
+        logins.insert(
+            id,
+            Hung {
+                unit,
+                up: up.clone(),
+            },
+        );
+        Open {
+            id,
+            up,
+            logins: self.clone(),
+        }
+    }
+
+    /// Hangs up the login that the command `words` of a shell does, if it does one.
+    pub(crate) fn hang_up(&self, words: &[&str]) -> bool {
+        let ["-c", script, "sh", login] = words else {
+            return false;
+        };
+        if !script.contains("kill -HUP") {
+            return false;
+        }
+        for (id, hung) in &*self.0.lock() {
+            if hung.unit.as_deref() == Some(*login) || id.to_string() == **login {
+                hung.up.cancel();
+            }
+        }
+        true
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.logins.0.lock().remove(&self.id);
+    }
+}
 
 /// A login that a command opens: whose, and the program that their shell runs, or an empty one for
 /// the shell itself.
@@ -86,27 +154,38 @@ impl Login {
         let (mut error, stderr) = tokio::io::duplex(1 << 16);
         let (exited, ran) = oneshot::channel();
         let machine = hosts.machine(machine);
-        let open = hosts.log_in();
+        let open = hosts.open_logins().enter(self.unit.clone());
+        let id = open.id;
         hosts.tasks().spawn(async move {
-            let _open = open;
-            let status = match self.program.split_once(' ') {
-                None if self.program == "whoami" => {
-                    let user = format!("{}\n", self.user);
-                    output.write_all(user.as_bytes()).await.map(|()| 0)
+            let ran = async {
+                match self.program.split_once(' ') {
+                    None if self.program == "whoami" => {
+                        let user = format!("{}\n", self.user);
+                        output.write_all(user.as_bytes()).await.map(|()| 0)
+                    }
+                    None if self.program == "cat" => copy(&mut input, &mut output).await.map(|_| 0),
+                    Some(("cat;", after)) => {
+                        let written =
+                            after.strip_prefix("echo ").expect("an echo").to_owned() + "\n";
+                        let copied = copy(&mut input, &mut output).await;
+                        copied
+                            .and(output.write_all(written.as_bytes()).await)
+                            .map(|()| 0)
+                    }
+                    Some(("exit", status)) => Ok(status.parse().expect("a status")),
+                    _ => {
+                        let unknown = format!("{}: not found\n", self.program);
+                        error.write_all(unknown.as_bytes()).await.map(|()| 127)
+                    }
                 }
-                None if self.program == "cat" => copy(&mut input, &mut output).await.map(|_| 0),
-                Some(("cat;", after)) => {
-                    let written = after.strip_prefix("echo ").expect("an echo").to_owned() + "\n";
-                    let copied = copy(&mut input, &mut output).await;
-                    copied
-                        .and(output.write_all(written.as_bytes()).await)
-                        .map(|()| 0)
+            };
+            let status = tokio::select! {
+                biased;
+                () = open.up.cancelled() => {
+                    drop(exited.send(Ok(Exit::Signaled(1))));
+                    return Ok(());
                 }
-                Some(("exit", status)) => Ok(status.parse().expect("a status")),
-                _ => {
-                    let unknown = format!("{}: not found\n", self.program);
-                    error.write_all(unknown.as_bytes()).await.map(|()| 127)
-                }
+                status = ran => status,
             };
             if let (Some(unit), Ok(1..)) = (&self.unit, &status) {
                 machine.fail_unit(unit, "exit-code", "");
@@ -116,6 +195,7 @@ impl Login {
             Ok(())
         });
         Process {
+            id,
             stdin: Box::pin(stdin),
             stdout: Box::pin(stdout),
             stderr: Box::pin(stderr),
@@ -127,7 +207,7 @@ impl Login {
         let (shown, output) = mpsc::unbounded_channel();
         let (exited, ran) = oneshot::channel();
         let prompt = format!("{}@{machine}", self.user);
-        let open = hosts.log_in();
+        let open = hosts.open_logins().enter(self.unit.clone());
         hosts.tasks().spawn(async move {
             let _open = open;
             let Screen { size, mut input } = screen;

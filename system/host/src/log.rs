@@ -2,6 +2,7 @@
 //! event, `@nix ` and a JSON object, and between them the lines of other programs.
 
 use locket::schema::nix::tail;
+use locket::types::Contents;
 use locket::{Command, Process};
 use serde::Deserialize;
 use wit_bindgen::StreamReader;
@@ -62,7 +63,7 @@ pub fn nix(arguments: impl IntoIterator<Item = impl Into<String>>) -> Command {
 /// `None`, and returns it and its standard output.
 pub async fn start(
     command: Command,
-    stdin: Option<StreamReader<u8>>,
+    stdin: Option<Contents>,
 ) -> Result<(Process, StreamReader<u8>)> {
     let (process, stdout) = Process::start(command, stdin).await?;
     Ok((process.told_by(cause), stdout))

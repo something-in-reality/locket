@@ -93,3 +93,22 @@ fn a_program_reads_the_end_of_its_input_and_goes_on() {
         Ok(())
     });
 }
+
+#[test]
+fn a_program_whose_input_is_cut_short_is_ended_and_the_command_says_so() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_program_whose_input_is_cut_short_is_ended_and_the_command_says_so";
+        deploys(life, 0).await?;
+        for (from, to) in [(LAPTOP, VM), (VM, LAPTOP), (VM, VM)] {
+            let ran = (life.world.command).cut(from, to, "cat; echo done", "half");
+            let ran = tokio::time::timeout(SOON, ran).await;
+            let told = ran.as_ref().is_ok_and(|ran| {
+                let said = "the input was cut short: the disk is gone";
+                ran.code != 0 && !ran.out.contains("done") && ran.err.contains(said)
+            });
+            must(told, guarantee, (from, to, ran))?;
+            open(life, 0, SOON).await?;
+        }
+        Ok(())
+    });
+}

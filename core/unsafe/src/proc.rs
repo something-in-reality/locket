@@ -4,20 +4,21 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::process::Stdio;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures::future::{BoxFuture, Fuse, FusedFuture as _};
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
+use futures::{StreamExt as _, TryStreamExt as _, stream};
 use schema::kernel::Exit;
 use schema::nix::{LINES, tail};
 use schema::programs::{Command, Input, Size};
 use schema::{Error, Transient};
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
-use tokio_util::io::ReaderStream;
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use tokio::sync::oneshot;
+use tokio_util::io::{ReaderStream, StreamReader};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -71,108 +72,137 @@ impl fmt::Debug for Shown {
     }
 }
 
+/// A program's standard input, closed when dropped.
+type Stdin = Pin<Box<dyn AsyncWrite + Send>>;
+
 /// A started program.
 pub struct Process {
-    /// Closed when dropped.
-    pub stdin: Pin<Box<dyn AsyncWrite + Send>>,
+    /// Its process's id.
+    pub id: u32,
+    pub stdin: Stdin,
     pub stdout: Pin<Box<dyn AsyncRead + Send>>,
     pub stderr: Pin<Box<dyn AsyncRead + Send>>,
     pub status: BoxFuture<'static, io::Result<Exit>>,
 }
 
+/// A program that is given its input.
+pub(crate) struct Running {
+    pub(crate) stdout: BoxStream<'static, schema::Result<Bytes>>,
+    pub(crate) stderr: BoxStream<'static, schema::Result<Bytes>>,
+    /// How the program ended, or why its input was cut short, which ends it. Dropping this ends it
+    /// too.
+    pub(crate) ended: BoxFuture<'static, schema::Result<Exit>>,
+}
+
 impl Process {
+    /// Writes `input` to the program, which may stop reading it. One that is ended before it ends
+    /// by itself is given `hang_up` first, and reads no end of its input.
+    pub(crate) fn run(
+        self,
+        input: BoxStream<'static, schema::Result<Bytes>>,
+        hang_up: impl Future<Output = ()> + Send + 'static,
+    ) -> Running {
+        let (told, ended) = oneshot::channel();
+        tokio::spawn(run(self.stdin, input, self.status, hang_up, told));
+        Running {
+            stdout: chunks(self.stdout),
+            stderr: chunks(self.stderr),
+            ended: Box::pin(async move {
+                ended
+                    .await
+                    .map_err(|error| Failed::Status(io::Error::other(error)))?
+            }),
+        }
+    }
+
     /// Writes `input` to the program and returns its standard output, which ends with the error
-    /// that `input` ended with, or that the program failed with, naming the last lines of its
-    /// standard error ([`tail`]). A program that stops reading its input ends the writing of it. If
-    /// the output is dropped unread, the program is terminated.
+    /// that `input` was cut short with, or that the program failed with, naming the last lines of
+    /// its standard error ([`tail`]). If the output is dropped unread, the program is terminated.
     pub fn output(
         self,
         input: BoxStream<'static, schema::Result<Bytes>>,
     ) -> BoxStream<'static, schema::Result<Bytes>> {
-        let Process {
-            stdin,
+        let Running {
             stdout,
             stderr,
-            status,
-        } = self;
-        let beside = async move { tokio::join!(fed(input, stdin), last(stderr)) };
-        let reading = Reading {
-            stdout: chunks(stdout),
-            beside: beside.boxed().fuse(),
-            ended: None,
-            status,
+            ended,
+        } = self.run(input, std::future::ready(()));
+        let stderr = AbortOnDropHandle::new(tokio::spawn(last(stderr)));
+        let failed = async move {
+            let status = match ended.await {
+                Ok(status) if status.success() => return None,
+                Ok(status) => status,
+                Err(error) => return Some(Err(error)),
+            };
+            let output = stderr.await.unwrap_or_else(|error| error.to_string());
+            Some(Err(Failed::Exited { status, output }.into()))
         };
-        let output = stream::unfold(Some(reading), |reading| async move {
-            let mut reading = reading?;
-            loop {
-                tokio::select! {
-                    ended = &mut reading.beside, if !reading.beside.is_terminated() => {
-                        reading.ended = Some(ended);
-                    }
-                    chunk = reading.stdout.next() => match chunk {
-                        Some(chunk) => return Some((chunk, Some(reading))),
-                        None => break,
-                    },
-                }
-            }
-            let (fed, output) = match reading.ended.take() {
-                Some(ended) => ended,
-                None => reading.beside.await,
-            };
-            let failed = match (fed, reading.status.await) {
-                (Fed::Ended(error), _) => error,
-                (Fed::Failed(error), _) => Failed::Stdin(error).into(),
-                (Fed::Whole, Ok(status)) if status.success() => return None,
-                (Fed::Whole, Ok(status)) => Failed::Exited { status, output }.into(),
-                (Fed::Whole, Err(error)) => Failed::Status(error).into(),
-            };
-            Some((Err(failed), None))
-        });
-        Box::pin(output)
+        let failed = stream::once(failed).filter_map(std::future::ready);
+        stdout.chain(failed).boxed()
     }
 }
 
-struct Reading {
-    stdout: BoxStream<'static, schema::Result<Bytes>>,
-    /// The writing of standard input and the reading of standard error.
-    beside: Fuse<BoxFuture<'static, (Fed, String)>>,
-    /// What `beside` returned, once it has.
-    ended: Option<(Fed, String)>,
-    status: BoxFuture<'static, io::Result<Exit>>,
+/// Tells `told` how the program ended, or that its input was cut short.
+async fn run(
+    stdin: Stdin,
+    input: BoxStream<'static, schema::Result<Bytes>>,
+    mut status: BoxFuture<'static, io::Result<Exit>>,
+    hang_up: impl Future<Output = ()>,
+    mut told: oneshot::Sender<schema::Result<Exit>>,
+) {
+    let mut feeding = pin!(fed(input, stdin));
+    let cut = async {
+        match feeding.as_mut().await {
+            Ok(()) => std::future::pending().await,
+            Err(cut) => cut,
+        }
+    };
+    let cut = tokio::select! {
+        biased;
+        ended = &mut status => {
+            drop(told.send(ended.map_err(|error| Failed::Status(error).into())));
+            return;
+        }
+        cut = cut => Some(cut),
+        () = told.closed() => None,
+    };
+    // The input stays open until the program has ended: it would take what it has read for whole.
+    tokio::select! {
+        _ = &mut status => {}
+        () = hang_up => {}
+    }
+    drop(status);
+    if let Some((error, _stdin)) = cut {
+        drop(told.send(Err(error)));
+    }
 }
 
-#[derive(Debug)]
-pub(crate) enum Fed {
-    /// The input ended, or the program stopped reading it.
-    Whole,
-    Ended(Error),
-    Failed(io::Error),
-}
-
-pub(crate) async fn fed(
+/// Writes `input` to `stdin` until it ends or the program stops reading it. Returns `stdin`, still
+/// open, and why where `input` is cut short.
+async fn fed(
     mut input: BoxStream<'static, schema::Result<Bytes>>,
-    mut stdin: Pin<Box<dyn AsyncWrite + Send>>,
-) -> Fed {
+    mut stdin: Stdin,
+) -> Result<(), (Error, Stdin)> {
     while let Some(chunk) = input.next().await {
         let written = match chunk {
             Ok(chunk) => stdin.write_all(&chunk).await,
-            Err(error) => return Fed::Ended(error),
+            Err(error) => return Err((Failed::Cut(error).into(), stdin)),
         };
         match written {
             Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Fed::Whole,
-            Err(error) => return Fed::Failed(error),
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(error) => return Err((Failed::Stdin(error).into(), stdin)),
         }
     }
-    match stdin.shutdown().await {
-        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Fed::Failed(error),
-        Ok(()) | Err(_) => Fed::Whole,
-    }
+    // The program may have stopped reading, and it reads the end once this is closed.
+    drop(stdin.shutdown().await);
+    Ok(())
 }
 
 /// Returns the last lines of `stderr`, with the error that ended it, if one did, as the last.
-async fn last(stderr: Pin<Box<dyn AsyncRead + Send>>) -> String {
-    let mut lines = BufReader::new(stderr).split(b'\n');
+async fn last(stderr: BoxStream<'static, schema::Result<Bytes>>) -> String {
+    let read = StreamReader::new(stderr.map_err(io::Error::other));
+    let mut lines = read.split(b'\n');
     let mut last = VecDeque::with_capacity(LINES);
     let mut keep = |line: String| {
         if last.len() == LINES {
@@ -200,6 +230,8 @@ enum Failed {
         if output.is_empty() { String::new() } else { format!(": {output}") }
     )]
     Exited { status: Exit, output: String },
+    #[error("the input was cut short")]
+    Cut(#[source] Error),
     #[error("failed to write standard input")]
     Stdin(#[source] io::Error),
     #[error("failed to read the exit status")]
@@ -211,15 +243,14 @@ impl Transient for Failed {
     fn is_transient(&self) -> bool {
         match self {
             Failed::Exited { .. } => false,
+            Failed::Cut(error) => error.is_transient(),
             Failed::Stdin(error) => error.is_transient(),
             Failed::Status(_) => true,
         }
     }
 }
 
-pub(crate) fn chunks(
-    read: Pin<Box<dyn AsyncRead + Send>>,
-) -> BoxStream<'static, schema::Result<Bytes>> {
+fn chunks(read: Pin<Box<dyn AsyncRead + Send>>) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = ReaderStream::new(read).map_err(|error| Error::Retry(error.to_string()));
     Box::pin(chunks)
 }
@@ -253,10 +284,12 @@ impl Proc for SystemProc {
             process.current_dir(directory);
         }
         let mut child = process.spawn()?;
+        let id = child.id().expect("the program has not been waited for");
         let stdin = child.stdin.take().expect("standard input is piped");
         let stdout = child.stdout.take().expect("standard output is piped");
         let stderr = child.stderr.take().expect("standard error is piped");
         Ok(Process {
+            id,
             stdin: Box::pin(stdin),
             stdout: Box::pin(stdout),
             stderr: Box::pin(stderr),
@@ -353,6 +386,8 @@ fn exit(status: std::process::ExitStatus) -> io::Result<Exit> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn screen(input: BoxStream<'static, schema::Result<Input>>) -> Screen {
@@ -410,19 +445,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_output_is_whole_and_ends_with_why_its_input_or_its_program_failed() {
+    async fn an_output_is_whole_and_ends_with_why_its_program_failed() {
         // More than a pipe holds, so it is written while the output is read.
         let bytes = Bytes::from(vec![7; 1 << 20]);
-        let cut = Error::Retry("cut".to_owned());
         let failed = Error::Reject("the program exited with status 1: no".to_owned());
         let table = [
             ("cat", vec![Ok(bytes.clone())], bytes.len(), None),
-            (
-                "cat",
-                vec![Ok(bytes.clone()), Err(cut.clone())],
-                bytes.len(),
-                Some(cut),
-            ),
             ("cat >&2; echo done", vec![Ok(bytes.clone())], 5, None),
             ("cat; echo done", Vec::new(), 5, None),
             ("echo no >&2; exit 1", Vec::new(), 0, Some(failed)),
@@ -433,6 +461,43 @@ mod tests {
             let read: usize = output.iter().flatten().map(Bytes::len).sum();
             assert_eq!(read, length, "{program}");
             assert_eq!(output.into_iter().find_map(Result::err), ended, "{program}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_whose_input_is_cut_short_is_ended_before_it_reads_an_end() {
+        let cut = Error::Retry("lost".to_owned());
+        let directory = tempfile::tempdir().expect("a directory");
+        let [began, whole] = ["began", "whole"].map(|name| directory.path().join(name));
+        let [begins, ends] = [&began, &whole].map(|path| path.display().to_string());
+        let program = format!("read -r line; echo > {begins}; cat; echo > {ends}");
+        for lost in [true, false] {
+            let process = SystemProc.spawn(script(&program)).expect("it starts");
+            let (input, read) = futures::channel::mpsc::unbounded();
+            let mut output = process.output(read.boxed());
+            input
+                .unbounded_send(Ok("half\nof".into()))
+                .expect("it reads");
+            while !began.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if lost {
+                input.unbounded_send(Err(cut.clone())).expect("it reads");
+                let last = output
+                    .by_ref()
+                    .filter_map(|chunk| std::future::ready(chunk.err()));
+                let last: Vec<_> = last.collect().await;
+                let said = Error::Retry("the input was cut short: lost".to_owned());
+                assert_eq!(last, [said]);
+            }
+            drop(output);
+            // Where nobody reads the output, the input is let go once the program has ended.
+            while !input.is_closed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!whole.exists(), "{lost}");
+            std::fs::remove_file(&began).expect("it began");
         }
     }
 }

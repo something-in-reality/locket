@@ -28,3 +28,6 @@ tokio-util = { workspace = true, features = ["io", "rt"] }
 pty-process.workspace = true
 rustix.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
