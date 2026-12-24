@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The proof of a batch of commits, `nix run .#gate` and `nix/gate`: each step on cargo's warm build directory of the
-# worktree (nix/cg), cheapest first, up to the first that fails. One gate runs at a time on this machine.
+# worktree (nix/cg), cheapest first, up to the first that fails. One gate runs at a time in a worktree.
 #
 #   nix/gate [--full] [<step>...]
 #
@@ -34,8 +34,8 @@ fi
 
 # Where a step says what a person ought to know though it passes.
 exec 3>&1
-exec 9>>"$cache/gate.lock"
-flock --nonblock 9 || { echo "waiting for another gate" && flock 9; }
+exec 9>>"$out/lock"
+flock --nonblock 9 || { echo "waiting for another gate of this worktree" && flock 9; }
 
 components() {
   bash nix/scripts/component.sh crates
