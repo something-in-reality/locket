@@ -38,7 +38,7 @@ const PROVIDER: &str = "host-";
 const LONGEST: usize = 32;
 
 /// What the locket loses with the bucket.
-const LOST: &str = "the locket's access to its log and all backups";
+const LOST: &str = "the locket's use of what is in it";
 
 const POOL: &str = "pool ";
 const BUCKET: &str = "bucket ";
@@ -72,7 +72,7 @@ pub(crate) enum Owner {
     Locket,
     #[serde(rename = "somebody else")]
     Other,
-    #[serde(rename = "nobody (it stays, and costs until somebody deletes it)")]
+    #[serde(rename = "nobody (delete it to end its cost and the hosts' access to it)")]
     Nobody,
 }
 
@@ -150,8 +150,6 @@ pub(crate) struct Folder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {
     MakePool(String),
-    /// Deletes the pool, with its providers.
-    DeletePool(String),
     MakeBucket {
         bucket: String,
         stored: Stored,
@@ -191,7 +189,8 @@ pub(crate) enum Step {
 }
 
 /// Returns the changes that turn `found` into the bucket `wanted`. In a pool or a bucket that is somebody
-/// else's nothing is made. A bucket is never deleted: one that is no longer wanted is nobody's.
+/// else's nothing is made. No bucket is ever deleted, and no pool, through which the hosts reach it: a bucket
+/// that is no longer wanted is nobody's.
 pub(crate) fn plan(wanted: Option<&Wanted>, found: &Things<State>) -> Vec<Change<Step>> {
     let mut changes = Vec::new();
     if let Some(Wanted { name, bucket }) = wanted {
@@ -223,14 +222,6 @@ pub(crate) fn plan(wanted: Option<&Wanted>, found: &Things<State>) -> Vec<Change
                 ..stored.clone()
             };
             changes.push(Change::to(thing, &State::Bucket(stored), vec![release]).losing(LOST));
-        }
-        if let (State::Pool {}, Some(pool)) = (&found.state, thing.strip_prefix(POOL))
-            && wanted.is_none_or(|wanted| wanted.bucket.settings.pool != pool)
-        {
-            changes.push(Change::delete(
-                thing,
-                vec![Step::DeletePool(pool.to_owned())],
-            ));
         }
     }
     changes
@@ -344,9 +335,9 @@ fn principals(Settings { number, pool, .. }: &Settings) -> String {
     )
 }
 
-/// Returns the locket's pool and its buckets among those `listed`, and of the bucket `wanted` whom the pool admits
-/// and which component has each folder. A pool or a bucket with the name of one that is wanted is found too, if
-/// it is not the locket's.
+/// Returns the locket's buckets among those `listed`, and of the bucket `wanted` its pool, whom that admits and
+/// which component has each folder. A pool or a bucket with the name of the one that is wanted is found too, if it
+/// is not the locket's.
 pub(crate) async fn find(
     client: &Client,
     locket: &Locket,
@@ -359,27 +350,25 @@ pub(crate) async fn find(
         false => Found::theirs(state),
     };
     if let Some(wanted) = wanted {
-        numbered(client, wanted.bucket.settings.number).await?;
-    }
-    for pool in client.list::<Vec<Value>>(&pools(client)).await? {
-        let name = pool["name"].as_str().unwrap_or_default();
-        let id = name.rsplit_once('/').map_or(name, |(_, id)| id);
-        let ours = locket.marks(pool["description"].as_str());
-        let named = wanted.is_some_and(|wanted| wanted.bucket.settings.pool == id);
-        if ours || named {
-            things.insert(format!("{POOL}{id}"), whose(ours, State::Pool {}));
-        }
-        if ours && named {
-            let providers = format!("{}/{id}/providers", pools(client));
-            let providers: Vec<Value> = client.list::<Vec<_>>(&providers).await?;
-            let access = providers.iter().filter_map(access);
-            let access = access.map(|(host, access)| {
-                (
-                    format!("{ACCESS}{host}"),
-                    Found::ours(State::Access(access)),
-                )
-            });
-            things.extend(access);
+        let Settings { number, pool, .. } = &wanted.bucket.settings;
+        numbered(client, *number).await?;
+        let url = format!("{}/{pool}", pools(client));
+        let found: Option<Value> = client.find(&url).await?;
+        if let Some(found) = found.filter(|found| found["state"] != DELETED) {
+            let ours = locket.marks(found["description"].as_str());
+            things.insert(format!("{POOL}{pool}"), whose(ours, State::Pool {}));
+            if ours {
+                let providers = format!("{url}/providers");
+                let providers: Vec<Value> = client.list::<Vec<_>>(&providers).await?;
+                let access = providers.iter().filter_map(access);
+                let access = access.map(|(host, access)| {
+                    (
+                        format!("{ACCESS}{host}"),
+                        Found::ours(State::Access(access)),
+                    )
+                });
+                things.extend(access);
+            }
         }
     }
     for bucket in listed {
@@ -531,11 +520,6 @@ impl Making<'_> {
                 }
                 let url = format!("{}?workloadIdentityPoolId={pool}", pools(client));
                 self.identity(Method::POST, &url, Some(&body)).await
-            }
-            Step::DeletePool(pool) => {
-                client
-                    .remove(self.permit, &format!("{}/{pool}", pools(client)))
-                    .await
             }
             Step::MakeBucket { bucket, stored } => {
                 let mut body = stored.body();
@@ -745,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bucket_is_let_go_as_a_loss_where_another_is_wanted_or_none() {
+    fn the_bucket_is_let_go_as_a_loss_where_another_is_wanted_or_none_and_nothing_is_deleted() {
         let mut other = wanted();
         other.name = "another".to_owned();
         for wanted_now in [None, Some(&other)] {
@@ -759,6 +743,7 @@ mod tests {
                 next: wanted_now.map(|wanted| wanted.name.clone()),
             }];
             assert_eq!(lost, [("bucket home", Ok(&release[..]))]);
+            assert!(changes.iter().all(|change| change.to.is_some()));
         }
     }
 

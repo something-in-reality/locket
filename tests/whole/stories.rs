@@ -631,7 +631,7 @@ async fn unopened(life: &Life) -> Result<(), Broken> {
 
 /// A token lasts an hour, and `locketd` restarts more often than it writes one.
 async fn backs_up(life: &Life) -> Result<(), Broken> {
-    let own = [format!("{}/backup/{CLOUD}/", life.world.files().bucket)];
+    let own = life.world.files().folders_of(CLOUD);
     let has = || life.world.folders_of(CLOUD);
     let first = async || (has() == own).then_some(());
     let first = life.until(LONG, first).await;

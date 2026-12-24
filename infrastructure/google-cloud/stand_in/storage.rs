@@ -290,14 +290,6 @@ impl StandIn {
         let query = query(request);
         let asked = |name: &str| query.get(name).cloned().unwrap_or_default();
         match (request.method().clone(), segments.as_slice()) {
-            (Method::GET, []) => {
-                let pools = self.pools.values().filter(|pool| active(pool)).collect();
-                let (pools, next) = paged(&self.failures, request, pools);
-                answer(
-                    StatusCode::OK,
-                    &json!({ "workloadIdentityPools": pools, "nextPageToken": next }),
-                )
-            }
             (Method::PATCH, [pool]) => {
                 if let Some(refused) = self.unchangeable(pool) {
                     return refused;
@@ -425,13 +417,6 @@ impl StandIn {
                     _ => absent(&path),
                 }
             }
-            (Method::DELETE, [pool]) => match self.pools.get_mut(*pool) {
-                Some(stored) if active(stored) => {
-                    stored["state"] = json!("DELETED");
-                    done(stored)
-                }
-                _ => absent(&path),
-            },
             _ => absent(&path),
         }
     }

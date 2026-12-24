@@ -180,7 +180,7 @@ impl World {
         net.place(PHONE, BTreeSet::from([PHONES]));
         let network = net::Network::new(seed);
         let bucket = InMemory::new();
-        let (storage, faults) = storages(&files.bucket, bucket.clone());
+        let (storage, faults) = storages(&files.storage, bucket.clone());
         let secret = files.secret.clone();
         let files = Files {
             secret: None,
@@ -1094,9 +1094,7 @@ fn said(declaration: &Declaration) -> Files {
         records: records.collect(),
         ports: ports.collect(),
         secret: None,
-        bucket: (declaration.storage.address)
-            .trim_start_matches("gs://")
-            .to_owned(),
+        storage: declaration.storage.address.clone(),
         abroad: false,
         large: (declaration
             .resources
@@ -1114,12 +1112,11 @@ pub(crate) fn record(kind: &str, name: &str, content: &str) -> String {
     format!("record \"{kind}\" \"{name}\" \"{content}\"")
 }
 
-/// Returns the storages of the locket, that of the bucket `first` with `objects` and every other empty, and
+/// Returns the storages of the locket, that at the address `first` with `objects` and every other empty, and
 /// what goes wrong with the first.
 fn storages(first: &str, objects: InMemory) -> (Storages, Arc<Faults>) {
-    let address = format!("gs://{first}");
-    let (first, faults) = Faulty::bucket(&address, objects);
-    let made = Mutex::new(BTreeMap::from([(address, first)]));
+    let (storage, faults) = Faulty::bucket(first, objects);
+    let made = Mutex::new(BTreeMap::from([(first.to_owned(), storage)]));
     let storages = move |address: &str| {
         let mut made = made.lock().expect("not poisoned");
         let empty = || Faulty::bucket(address, InMemory::new()).0;

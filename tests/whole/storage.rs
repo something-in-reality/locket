@@ -1,5 +1,5 @@
-//! The locket's bucket: whom it admits, that a locket changes none that it did not make, and that a command goes
-//! on where the log in it begins again.
+//! The locket's bucket: whom it admits, that a locket changes none that it did not make, that the log leaves one
+//! whole, and that a command goes on where the log in it begins again.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -9,7 +9,7 @@ use simulation::vendors::google_cloud::StandIn;
 
 use crate::days::live;
 use crate::files::{CLOUD, Files, LAPTOP, VM};
-use crate::guarantees::Broken;
+use crate::guarantees::{Broken, in_the_end, the_first_two};
 use crate::life::{LONG, Life};
 use crate::nix::BUCKET;
 use crate::stories::{deploys, must};
@@ -35,7 +35,7 @@ fn stored(google: &StandIn) -> Value {
 }
 
 async fn name(life: &Life, bucket: &str) {
-    let edit = |files: &mut Files| files.bucket = bucket.to_owned();
+    let edit = |files: &mut Files| files.storage = format!("gs://{bucket}");
     life.world.edit(edit).await;
 }
 
@@ -96,8 +96,8 @@ fn a_locket_keeps_to_the_bucket_that_it_made() {
         let option = format!("--losing \"{old}\"");
         let words = [
             option.as_str(),
-            "owner this locket -> nobody (it stays, and costs until somebody deletes it)",
-            "the locket's access to its log and all backups",
+            "owner this locket -> nobody (delete it to end its cost and the hosts' access to it)",
+            "the locket's use of what is in it",
         ];
         let loses = words.iter().all(|words| diff.out.contains(words));
         must(loses && diff.code == 1, guarantee, &diff)?;
@@ -192,5 +192,49 @@ fn a_command_goes_on_where_the_log_is_an_older_one() {
         let switched = log.out.lines().rfind(|line| line.contains("Switched"));
         let goes_on = switched.is_some_and(|line| lines.contains(&line));
         must(once && goes_on, guarantee, (told.as_str(), log))
+    });
+}
+
+/// Writes a note to the app, and returns its position.
+async fn noted(life: &Life) -> Option<u64> {
+    let kept = async || life.note("notes").await.then_some(());
+    life.until(LONG, kept).await?;
+    life.book("notes", |book| book.acknowledged.last().map(|(at, _)| *at))
+}
+
+/// The log takes along what is in no copy of it yet. The bucket stays, and so does what admits each host to it.
+#[test]
+fn a_log_that_leaves_its_bucket_is_whole() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_log_that_leaves_its_bucket_is_whole";
+        let google = &life.world.stand_ins().google_cloud;
+        life.world.deploy_first();
+        deploys(life, 0).await?;
+        let copied = async || life.world.back_up().map(|(_, last)| last);
+        let copied = life.until(2 * LONG, copied).await;
+        let last = noted(life).await;
+        must(copied.is_some() && last > copied, guarantee, (copied, last))?;
+        let admitted = || {
+            let google = google.lock();
+            (google.pools.clone(), google.providers.clone())
+        };
+        let before = admitted();
+
+        let folder = |files: &mut Files| files.storage = "file:///srv/locket".to_owned();
+        life.world.edit(folder).await;
+        deploys(life, 0).await?;
+        life.pass(LOOKS).await;
+        must(admitted() == before, guarantee, admitted())?;
+        life.world.unopened(true).await;
+        must(noted(life).await > last, guarantee, "no note is taken")?;
+        the_first_two(life).await?;
+
+        // Somebody has deleted the pool by hand, and the locket goes to a bucket again.
+        for pool in google.lock().pools.values_mut() {
+            pool["state"] = json!("DELETED");
+        }
+        name(life, "another").await;
+        deploys(life, 0).await?;
+        in_the_end(life).await
     });
 }

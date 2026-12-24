@@ -41,8 +41,8 @@ pub(crate) struct Files {
     pub(crate) ports: BTreeMap<(String, u16), Port>,
     /// The other user's secret, which each of their hosts reads.
     pub(crate) secret: Option<String>,
-    /// The name of the locket's bucket.
-    pub(crate) bucket: String,
+    /// The address of the locket's storage.
+    pub(crate) storage: String,
     /// Whether `spare` is in the cloud.
     pub(crate) abroad: bool,
     /// Whether `cloud` is of the larger machine type.
@@ -102,7 +102,7 @@ impl Default for Files {
             records: BTreeMap::new(),
             ports: BTreeMap::new(),
             secret: None,
-            bucket: BUCKET.to_owned(),
+            storage: format!("gs://{BUCKET}"),
             abroad: false,
             large: false,
             accounts: BTreeMap::new(),
@@ -113,6 +113,12 @@ impl Default for Files {
 impl Files {
     pub(crate) fn host(&mut self, name: &str) -> &mut Host {
         self.hosts.get_mut(name).expect("the files have the host")
+    }
+
+    /// Returns the folders of buckets that `host` is to reach: that of its backups, if the storage is a bucket.
+    pub(crate) fn folders_of(&self, host: &str) -> Vec<String> {
+        let bucket = self.storage.strip_prefix("gs://").into_iter();
+        bucket.map(|it| format!("{it}/backup/{host}/")).collect()
     }
 }
 

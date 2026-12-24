@@ -20,9 +20,10 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The storage is a folder of the database's host, or a bucket that exactly one account makes. A bucket needs the relay,
   which issues the tokens by which it admits the hosts.
 - In a bucket the database alone has the log and its files, and each host alone the folder of its own backups. A host that
-  is gone reaches nothing, and its backups stay.
-- A bucket that the locket did not make is neither used nor changed. No bucket is ever deleted: one that `storage` no
-  longer names stays with all that is in it, and is the locket's no more.
+  is gone reaches nothing of the bucket, and its backups stay.
+- A bucket that the locket did not make is neither used nor changed. No bucket is ever deleted, nor what admits the hosts
+  to it: one that `storage` no longer names stays with all that is in it, and is the locket's no more. A host, also one
+  that is gone since, can reach its own folder there until somebody deletes the bucket.
 
 **What is served**
 

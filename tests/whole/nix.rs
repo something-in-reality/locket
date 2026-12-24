@@ -205,11 +205,13 @@ fn locket(files: &Files) -> Value {
     let number = simulation::vendors::google_cloud::NUMBER;
     let pool = "locket-example";
     let pools = format!("projects/{number}/locations/global/workloadIdentityPools");
-    let bucket = json!({
-        "provider": "google-cloud",
-        "place": "acme",
-        "audience": format!("//iam.googleapis.com/{pools}/{pool}/providers/host-"),
-        "settings": { "location": "us-central1", "number": number, "pool": pool },
+    let bucket = files.storage.starts_with("gs://").then(|| {
+        json!({
+            "provider": "google-cloud",
+            "place": "acme",
+            "audience": format!("//iam.googleapis.com/{pools}/{pool}/providers/host-"),
+            "settings": { "location": "us-central1", "number": number, "pool": pool },
+        })
     });
     let mut accounts = json!({
         "cloudflare": { ZONE: {} },
@@ -220,7 +222,7 @@ fn locket(files: &Files) -> Value {
     }
     json!({
         "name": NAME,
-        "storage": { "address": format!("gs://{}", files.bucket), "bucket": bucket },
+        "storage": { "address": files.storage, "bucket": bucket },
         "relay": RELAY,
         "builder": VM,
         "database": CLOUD,

@@ -532,11 +532,16 @@ async fn each_port_leads_to_its_service_and_no_other_is_open(life: &Life) -> Res
 }
 
 /// Each host has the folder of its backups, and no other of the locket's bucket.
+/// It also has the folder of its name in a bucket that the locket let go.
 async fn a_host_has_its_own_folder_of_the_storage_alone(life: &Life) -> Result<(), String> {
     let files = life.world.files();
     for host in files.hosts.keys() {
-        let own = [format!("{}/backup/{host}/", files.bucket)];
-        let has = async || (life.world.folders_of(host) == own).then_some(());
+        let (own, named) = (files.folders_of(host), format!("/backup/{host}/"));
+        let has = async || {
+            let found = life.world.folders_of(host);
+            let has = own.iter().all(|own| found.contains(own));
+            (has && found.iter().all(|found| found.ends_with(&named))).then_some(())
+        };
         let has = life.until(LONG, has).await;
         has.ok_or_else(|| {
             let found = life.world.folders_of(host);
