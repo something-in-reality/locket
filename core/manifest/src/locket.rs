@@ -85,7 +85,7 @@ impl Locket {
     /// Returns the URL of the locket's relay, served at its [`relay`](Locket::relay).
     #[must_use]
     pub fn relay_url(&self) -> Option<RelayUrl> {
-        self.relay.as_ref().map(relay)
+        self.relay.as_ref().map(Hostname::relay)
     }
 
     /// Returns the credential of `host`, which is on its disk before its first start.
@@ -100,10 +100,3 @@ impl Locket {
 }
 
 pub(crate) const BUILDER: Name = Name::from_static("builder");
-
-/// Returns the URL of the relay served at `hostname`.
-pub(crate) fn relay(hostname: &Hostname) -> RelayUrl {
-    format!("https://{hostname}/")
-        .parse()
-        .expect("a hostname is a URL's host")
-}

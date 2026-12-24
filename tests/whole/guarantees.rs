@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::command::Ran;
-use crate::files::{App, CLOUD, Files, LAPTOP, OTHER_USER, RELAY, SPARE, USER, VM};
+use crate::files::{App, CLOUD, Files, LAPTOP, OTHER_USER, SPARE, USER, VM};
 use crate::life::{HOURLY, LONG, Life};
 use crate::mistakes::mistakes;
 use crate::nix::{self, PASSWORD, PLACED, SECRET};
@@ -72,6 +72,7 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         a_removed_app_is_not_served,
         an_app_has_the_memory_that_it_says_and_no_more,
         each_port_leads_to_its_service_and_no_other_is_open,
+        every_host_uses_the_lockets_relay,
         a_host_has_its_own_folder_of_the_storage_alone,
         the_password_of_a_hosts_backups_is_what_the_command_prints,
         a_secret_opens_for_who_needs_it_alone,
@@ -546,6 +547,16 @@ async fn each_port_leads_to_its_service_and_no_other_is_open(life: &Life) -> Res
     ports::lead(life).await
 }
 
+/// A host that was made before the relay had its name uses it as any other does.
+async fn every_host_uses_the_lockets_relay(life: &Life) -> Result<(), String> {
+    let files = life.world.files();
+    let wanted = Some(format!("https://{}/", files.relay));
+    let hosts = files.hosts.keys();
+    let mut relays = hosts.map(|host| (host, life.world.relay(host)));
+    let other = relays.find(|(_, relay)| *relay != wanted);
+    holds(other.is_none(), || format!("not {wanted:?}: {other:?}"))
+}
+
 /// Each host has the folder of its backups, and no other of the locket's bucket.
 /// It also has the folder of its name in a bucket that the locket let go.
 async fn a_host_has_its_own_folder_of_the_storage_alone(life: &Life) -> Result<(), String> {
@@ -607,7 +618,7 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
     let ports = files.ports.iter();
     let ports =
         ports.flat_map(|((name, _), port)| [CLOUD, &port.host].map(|on| (name.clone(), on)));
-    for (name, host) in apps.chain(ports).chain([(RELAY.to_owned(), CLOUD)]) {
+    for (name, host) in apps.chain(ports).chain([(files.relay.clone(), CLOUD)]) {
         needed.push(("proxy", format!("key:{name}"), host));
     }
     let needed: BTreeSet<(String, String, String)> = (needed.into_iter())
@@ -628,7 +639,7 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
 
 fn records(files: &Files, address: &str) -> Vec<String> {
     let names = files.apps.keys().map(|app| App::hostname(app));
-    let names = names.chain([RELAY.to_owned()]);
+    let names = names.chain([files.relay.clone()]);
     let ports: BTreeSet<String> = files.ports.keys().map(|(name, _)| name.clone()).collect();
     let addresses = names.chain(ports).map(|name| record("A", &name, address));
     let texts = files.records.iter();

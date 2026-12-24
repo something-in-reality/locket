@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
-use identity::{
-    Credential, EndpointId, FilesKey, Format as _, Host, Id, Locket, RelayUrl, Sealed, Seed,
-};
+use identity::{Credential, EndpointId, FilesKey, Format as _, Host, Id, Locket, Sealed, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{self, Component, Declaration, Signed, Signer, Source, format};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
@@ -45,10 +43,6 @@ impl Identity {
 
     pub(crate) fn seed(&self) -> &Seed<Host> {
         self.0.seed()
-    }
-
-    pub(crate) fn relay(&self) -> Option<&RelayUrl> {
-        self.0.relay()
     }
 
     pub(crate) fn caller(&self, component: &Name) -> Caller {
@@ -207,6 +201,10 @@ impl Inner {
 
     pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
         self.applied.borrow().clone()
+    }
+
+    pub(crate) fn watch_declaration(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
+        self.applied.subscribe()
     }
 
     pub(crate) fn serial(&self) -> Option<u64> {

@@ -162,6 +162,14 @@ impl Endpoint {
         }
     }
 
+    /// Uses `relay`, if it is `Some`, beside iroh's relays, in place of any before.
+    pub async fn relay(&self, relay: Option<RelayUrl>) {
+        match &self.0 {
+            Kind::Iroh(iroh) => iroh.relay(relay.as_ref()).await,
+            Kind::Memory(port) => port.relay(relay),
+        }
+    }
+
     /// Returns the endpoint's IP addresses: on iroh, those of its interfaces, and those its relays
     /// observe it at, which are public if it is reachable from the internet.
     #[must_use]

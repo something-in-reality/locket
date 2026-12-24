@@ -30,8 +30,11 @@ pub(crate) const UNSAID: [&str; 2] = ["wasi:http/client", "wasi:sockets/ip-name-
 /// The zone in which every hostname is.
 pub(crate) const ZONE: &str = "example.org";
 
-/// The hostname of the locket's relay, which issues the tokens of the locket's components.
+/// The hostname of a new locket's relay, which issues the tokens of the locket's components.
 pub(crate) const RELAY: &str = "relay.example.org";
+
+/// Another hostname for the relay.
+pub(crate) const OTHER_RELAY: &str = "derp.example.org";
 
 /// What the files say.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub(crate) struct Files {
     pub(crate) secret: Option<String>,
     /// The address of the locket's storage.
     pub(crate) storage: String,
+    /// The hostname of the locket's relay.
+    pub(crate) relay: String,
     /// Whether `spare` is in the cloud.
     pub(crate) abroad: bool,
     /// Whether `cloud` is of the larger machine type.
@@ -106,6 +111,7 @@ impl Default for Files {
             ports: BTreeMap::new(),
             secret: None,
             storage: format!("gs://{BUCKET}"),
+            relay: RELAY.to_owned(),
             abroad: false,
             large: false,
             accounts: BTreeMap::new(),

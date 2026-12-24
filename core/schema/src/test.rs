@@ -146,6 +146,7 @@ impl Default for Declaration {
             },
             builder: builder(),
             proxy: Some(CLOUD),
+            relay: None,
             resources: BTreeMap::new(),
             components,
             losing: BTreeSet::new(),

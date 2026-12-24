@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use identity::EndpointId;
+use identity::{EndpointId, RelayUrl};
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -35,6 +35,7 @@ struct Links {
     /// accepts.
     inboxes: BTreeMap<EndpointId, (u64, mpsc::Sender<Incoming>, Admission)>,
     next: u64,
+    relays: BTreeMap<EndpointId, RelayUrl>,
     /// In both orders.
     partitions: BTreeSet<(EndpointId, EndpointId)>,
     /// For each pair of endpoints, lower first, the token that a partition cancels. Everything in
@@ -93,6 +94,7 @@ impl Network {
             random: StdRng::seed_from_u64(seed),
             inboxes: BTreeMap::new(),
             next: 0,
+            relays: BTreeMap::new(),
             partitions: BTreeSet::new(),
             cuts: BTreeMap::new(),
             loss: 0.0,
@@ -111,6 +113,7 @@ impl Network {
         let mut links = self.0.lock();
         let number = links.next;
         links.next += 1;
+        links.relays.remove(&id);
         links
             .inboxes
             .insert(id, (number, arrived, admission.clone()));
@@ -157,6 +160,12 @@ impl Network {
     /// Delivers `rate` bytes of each stream in a second from now on, or all at once.
     pub fn rate(&self, rate: Option<u32>) {
         self.0.lock().rate = rate;
+    }
+
+    /// Returns the relay that the endpoint `id` was last told to use beside iroh's.
+    #[must_use]
+    pub fn relay(&self, id: EndpointId) -> Option<RelayUrl> {
+        self.0.lock().relays.get(&id).cloned()
     }
 
     fn partitioned(&self, a: EndpointId, b: EndpointId) -> bool {
@@ -288,6 +297,14 @@ impl Port {
 
     pub(crate) fn admit(&self, members: impl Members) {
         self.admission.set(members);
+    }
+
+    pub(crate) fn relay(&self, relay: Option<RelayUrl>) {
+        let relays = &mut self.network.0.lock().relays;
+        match relay {
+            Some(relay) => drop(relays.insert(self.id, relay)),
+            None => drop(relays.remove(&self.id)),
+        }
     }
 
     pub(crate) fn close(&self) {

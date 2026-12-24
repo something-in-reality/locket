@@ -29,6 +29,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 - A hostname is served by one thing alone, and port 80 is the proxy's redirect.
 - Whatever is served needs a proxy, and the relay needs one that runs NixOS.
+- Every host uses the relay that the files name, also one that was made before the relay, or before it had that hostname.
 - A served hostname has the proxy's addresses, and none that a module gives it.
 - Only the proxy's machine admits connections from the internet, on the ports that it serves.
 
@@ -117,7 +118,5 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 ## Not kept yet
 
-- **Every host knows the locket's relay.** Its address is in a host's credential, which is written as the host is made. A
-  host made before the relay issues no tokens, so it never reaches a bucket.
 - **A certificate's key is only on the hosts that need it.** A host that no longer serves a hostname keeps its key and chain.
   They may go only once the host has switched, because the service of the system before restarts when they change.

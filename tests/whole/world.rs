@@ -34,7 +34,7 @@ use tokio::time::Instant;
 use tokio_rustls::rustls;
 
 use crate::command::{Command, Ran};
-use crate::files::{App, CLOUD, Files, Host, LAPTOP, Port, RELAY, SPARE, VM, ZONE};
+use crate::files::{App, CLOUD, Files, Host, LAPTOP, Port, SPARE, VM, ZONE};
 use crate::mistakes::Mistake;
 use crate::nix::{self, Evaluated};
 use crate::notes::Shown;
@@ -450,6 +450,12 @@ impl World {
     pub(crate) fn file(&self, host: &str, path: &str) -> Option<String> {
         let root = self.hosts.directories(&name(host)).root;
         std::fs::read_to_string(root.join(path.trim_start_matches('/'))).ok()
+    }
+
+    /// Returns the URL of the relay that the endpoint of `host` uses beside iroh's.
+    pub(crate) fn relay(&self, host: &str) -> Option<String> {
+        let relay = self.network.relay(self.id(host));
+        relay.map(|relay| relay.to_string())
     }
 
     /// Returns the folders of Google's buckets that `host` reaches with its files for the storage.
@@ -1145,7 +1151,7 @@ fn said(declaration: &Declaration) -> Files {
     });
     let ports = declaration.hosts.iter().flat_map(|(host, declared)| {
         let serve = declared.serve.iter();
-        let serve = serve.filter(|(hostname, _)| hostname.as_str() != RELAY);
+        let serve = serve.filter(|(hostname, _)| Some(*hostname) != declaration.relay.as_ref());
         serve.flat_map(move |(hostname, ports)| {
             ports.iter().map(move |(public, forward)| {
                 let port = Port {
@@ -1168,6 +1174,7 @@ fn said(declaration: &Declaration) -> Files {
         ports: ports.collect(),
         secret: None,
         storage: declaration.storage.address.clone(),
+        relay: declaration.relay.iter().map(ToString::to_string).collect(),
         abroad: false,
         large: (declaration
             .resources

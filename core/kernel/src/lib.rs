@@ -282,6 +282,10 @@ impl Builder {
         let tasks = [
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::hand(weak.clone(), inner.watch_stored())),
+            tokio::spawn(own::relay(
+                inner.endpoint.clone(),
+                inner.watch_declaration(),
+            )),
             tokio::spawn(own::publish(weak, database)),
         ];
         Ok(Kernel {

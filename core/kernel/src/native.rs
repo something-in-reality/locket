@@ -76,9 +76,9 @@ impl Handle {
             locket: identity.0.locket(),
             host: identity.host().clone(),
             directory: state.join(name.as_str()),
+            tokens: Arc::new(Tokens::of(identity, clock, declarations.clone(), name)),
             declarations,
             clock: clock.clone(),
-            tokens: Arc::new(Tokens::of(identity, clock, name)),
         }
     }
 

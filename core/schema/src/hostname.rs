@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use identity::RelayUrl;
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::ParseError;
@@ -14,6 +15,15 @@ const MAX_LABEL: usize = 63;
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub struct Hostname(Cow<'static, str>);
+
+impl Hostname {
+    /// Returns the URL of the relay that is served at the hostname.
+    #[must_use]
+    pub fn relay(&self) -> RelayUrl {
+        let url = format!("https://{self}/").parse();
+        url.expect("a hostname is a URL's host")
+    }
+}
 
 const fn is_hostname(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes.len() > MAX_LEN {

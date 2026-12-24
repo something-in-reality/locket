@@ -121,6 +121,7 @@ impl Manifest<'_> {
                 key: keys.builder(builder, signer)?,
             },
             proxy: locket.proxy.clone(),
+            relay: locket.relay.clone(),
             resources: BTreeMap::new(),
             components,
             losing: BTreeSet::new(),

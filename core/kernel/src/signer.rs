@@ -5,7 +5,9 @@
 use std::sync::{Arc, Weak};
 
 use identity::{Claims, Component, Kind, Seed};
-use schema::Name;
+use schema::declaration::Declaration;
+use schema::{Hostname, Name};
+use tokio::sync::watch;
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
@@ -18,17 +20,22 @@ use crate::state::State;
 /// What issues a component's OIDC ID tokens, signed with its host's key.
 pub(crate) struct Tokens {
     key: p256::ecdsa::SigningKey,
-    /// `None` if the locket has no relay.
-    issuer: Option<String>,
+    /// Those that the kernel runs, whose relay is the issuer.
+    declarations: watch::Receiver<Option<Arc<Declaration>>>,
     subject: String,
     clock: Clock,
 }
 
 impl Tokens {
-    pub(crate) fn of(identity: &Identity, clock: &Clock, component: &Name) -> Tokens {
+    pub(crate) fn of(
+        identity: &Identity,
+        clock: &Clock,
+        declarations: watch::Receiver<Option<Arc<Declaration>>>,
+        component: &Name,
+    ) -> Tokens {
         Tokens {
             key: identity.seed().p256_key(),
-            issuer: identity.relay().map(::identity::issuer),
+            declarations,
             subject: identity.caller(component).to_string(),
             clock: clock.clone(),
         }
@@ -36,7 +43,9 @@ impl Tokens {
 
     /// Returns the component's token for `audience`, issued now.
     pub(crate) fn token(&self, audience: &str) -> schema::Result<String> {
-        let issuer = self.issuer.clone().ok_or(Refused::Unissued)?;
+        let relay = (self.declarations.borrow().as_ref())
+            .and_then(|declaration| declaration.relay.as_ref().map(Hostname::relay));
+        let issuer = identity::issuer(&relay.ok_or(Refused::Unissued)?);
         let issued = HostWallClock::now(&self.clock).as_secs();
         let claims = Claims::new(issuer, self.subject.clone(), audience.to_owned(), issued);
         Ok(identity::token(&self.key, &claims))
@@ -55,7 +64,7 @@ impl Signer {
         let identity = &inner.identity;
         Signer {
             seed: Arc::new(identity.seed().component(name)),
-            tokens: Tokens::of(identity, &inner.clock, name),
+            tokens: Tokens::of(identity, &inner.clock, inner.watch_declaration(), name),
             kernel: Arc::downgrade(inner),
             component: name.clone(),
         }
@@ -65,7 +74,7 @@ impl Signer {
     /// `None` if it gives it none.
     pub(crate) fn open(&self, item: &str) -> schema::Result<Option<Vec<u8>>> {
         let kernel = self.kernel.upgrade().ok_or(Refused::Stopped)?;
-        let declaration = kernel.declaration().ok_or(Refused::Undeclared)?;
+        let declaration = kernel.declared()?;
         let host = kernel.identity.host();
         let secret = (declaration.components.get(&self.component))
             .and_then(|component| component.sealed.get(item))
@@ -127,65 +136,5 @@ impl token::Host for &mut Signer {}
 impl<T> token::HostWithStore<T> for Served {
     async fn token(accessor: &Accessor<T, Self>, audience: String) -> Answer<String> {
         Ok(accessor.with(|mut access| access.get().tokens.token(&audience)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-    use std::time::Duration;
-
-    use identity::{Credential, EndpointId, Names, RelayUrl};
-    use schema::test::{CLOUD, LOCKET, root};
-
-    use super::*;
-    use crate::{Directories, Kernel};
-
-    struct Fixed;
-
-    const NOW: u64 = 1_800_000_000;
-
-    impl HostWallClock for Fixed {
-        fn resolution(&self) -> Duration {
-            Duration::from_secs(1)
-        }
-
-        fn now(&self) -> Duration {
-            Duration::from_secs(NOW)
-        }
-    }
-
-    const PROVIDER: Name = Name::from_static("cloudflare");
-
-    #[tokio::test(start_paused = true)]
-    async fn a_components_token_is_signed_by_its_host_and_its_secrets_are_of_its_own_seed() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let relay: RelayUrl = "https://relay.example.org".parse().expect("a relay");
-        let names = Names {
-            locket: LOCKET,
-            host: CLOUD,
-        };
-        let credential = Credential::new(&root(0), names, Some(relay.clone()));
-        let endpoint = EndpointId::from(credential.seed().id());
-        let endpoint = net::Network::new(0).endpoint(endpoint, BTreeSet::new());
-        let directories = Directories {
-            root: directory.path().join("root"),
-            state: directory.path().join("state"),
-        };
-        let kernel = Kernel::host(credential, endpoint, directories).clock(Fixed);
-        let kernel = kernel.start().await.expect("the kernel starts");
-        let signer = Signer::of(&kernel.inner, &PROVIDER);
-        let host = root(0).child(&LOCKET).child(&CLOUD);
-        let claims = Claims::new(
-            identity::issuer(&relay),
-            "component:cloudflare@cloud".to_owned(),
-            "https://example.org".to_owned(),
-            NOW,
-        );
-        let issued = signer.tokens.token("https://example.org");
-        assert_eq!(issued, Ok(identity::token(&host.p256_key(), &claims)));
-        let derived = signer.seed.derive("named", Kind::Ed25519);
-        let expected = host.component(&PROVIDER).derive("named", Kind::Ed25519);
-        assert_eq!(*derived, *expected);
     }
 }

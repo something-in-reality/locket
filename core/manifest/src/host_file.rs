@@ -22,7 +22,7 @@ pub struct HostFile {
 
 fn relay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<RelayUrl>, D::Error> {
     let hostname = Option::<Hostname>::deserialize(deserializer)?;
-    Ok(hostname.as_ref().map(crate::locket::relay))
+    Ok(hostname.as_ref().map(Hostname::relay))
 }
 
 impl HostFile {

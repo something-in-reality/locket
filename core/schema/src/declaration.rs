@@ -235,6 +235,9 @@ pub struct Declaration {
     pub builder: Builder,
     /// The host that the locket's hostnames point to.
     pub proxy: Option<Name>,
+    /// The hostname of the locket's relay, which each host's endpoint uses beside iroh's, and which issues
+    /// the tokens of the components. `None` for iroh's alone.
+    pub relay: Option<Hostname>,
     /// What each provider makes: in each of its places, an account or a host, each resource by its name,
     /// with its settings as JSON, which only that provider reads.
     pub resources: BTreeMap<Name, BTreeMap<String, BTreeMap<String, String>>>,
@@ -1475,6 +1478,7 @@ mod tests {
             storage: Declaration::default().storage,
             builder: Declaration::default().builder,
             proxy: None,
+            relay: None,
             resources: BTreeMap::new(),
             components: BTreeMap::new(),
             losing: BTreeSet::new(),
@@ -1518,7 +1522,7 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 7919aef7574b4f9f
+            Declaration 6eaba0f96243233c
             Host 195a1537b52a4e90
             Platform 4ca45adfd164c8cd
             Ports 74f31a34ee88ce01

@@ -2,17 +2,17 @@
 //! declarations it stores, and publishes those it applies and its status.
 
 use std::collections::BTreeMap;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::{Stream, StreamExt as _, stream};
 use identity::{Format as _, Sealed};
 use schema::database::Topic;
-use schema::declaration::{Envelope, Signed};
+use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Status};
 use schema::key::{Open, Seal};
-use schema::{Caller, Error, Interface, Name, Request, Result, native};
+use schema::{Caller, Error, Hostname, Interface, Name, Request, Result, native};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -158,6 +158,23 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
             waits = CALLS.build();
         }
         tokio::time::sleep(waits.next().expect("the waits are without end")).await;
+    }
+}
+
+/// Has `endpoint` use the relay of each declaration that the kernel runs.
+pub(crate) async fn relay(
+    endpoint: net::Endpoint,
+    mut declared: watch::Receiver<Option<Arc<Declaration>>>,
+) {
+    loop {
+        let relay = (declared.borrow_and_update().as_ref())
+            .map(|declaration| declaration.relay.as_ref().map(Hostname::relay));
+        if let Some(relay) = relay {
+            endpoint.relay(relay).await;
+        }
+        if declared.changed().await.is_err() {
+            return;
+        }
     }
 }
 

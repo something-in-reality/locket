@@ -79,7 +79,8 @@ impl<L: Level> Credential<L> {
         self.contents.locket
     }
 
-    /// Returns the relay of the locket, or `None` for a locket that uses n0's relays alone.
+    /// Returns the relay that the locket had as the credential was made, by which other hosts find one that
+    /// has no declaration yet, or `None` if it had none of its own.
     #[must_use]
     pub fn relay(&self) -> Option<&RelayUrl> {
         self.contents.relay.as_ref()

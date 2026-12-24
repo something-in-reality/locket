@@ -94,6 +94,8 @@ pub(crate) struct Iroh {
     /// The message connection to each peer, connected or in progress, shared by all messages to
     /// that peer.
     peers: Mutex<HashMap<EndpointId, Connecting>>,
+    /// The relays that `endpoint` uses, or `None` on loopback, which has none.
+    relays: Option<RelayMap>,
     /// The addresses of [`Builder::addresses`].
     #[cfg(feature = "test-utils")]
     given: BTreeSet<IpAddr>,
@@ -283,8 +285,8 @@ impl Iroh {
         }
         let relays = relays(relay.as_ref());
         let iroh = iroh
-            .address_lookup(RelayLookup(relays.urls()))
-            .relay_mode(RelayMode::Custom(relays));
+            .address_lookup(RelayLookup(relays.clone()))
+            .relay_mode(RelayMode::Custom(relays.clone()));
         let iroh = match port {
             Some(port) => iroh
                 .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
@@ -295,7 +297,10 @@ impl Iroh {
             port: port.unwrap_or(0),
             source: Box::new(source),
         })?;
-        Ok(Iroh::new(endpoint, admission))
+        Ok(Iroh {
+            relays: Some(relays),
+            ..Iroh::new(endpoint, admission)
+        })
     }
 
     fn new(endpoint: iroh::Endpoint, admission: Admission) -> Iroh {
@@ -312,6 +317,7 @@ impl Iroh {
             inbox,
             admission,
             peers: Mutex::default(),
+            relays: None,
             #[cfg(feature = "test-utils")]
             given: BTreeSet::new(),
         }
@@ -323,6 +329,21 @@ impl Iroh {
 
     pub(crate) fn admit(&self, members: impl Members) {
         self.admission.set(members);
+    }
+
+    pub(crate) async fn relay(&self, relay: Option<&RelayUrl>) {
+        let Some(has) = &self.relays else { return };
+        let wanted = relays(relay);
+        for gone in has.urls::<Vec<_>>() {
+            if !wanted.contains(&gone) {
+                self.endpoint.remove_relay(&gone).await;
+            }
+        }
+        for new in wanted.relays::<Vec<_>>() {
+            if !has.contains(&new.url) {
+                self.endpoint.insert_relay(new.url.clone(), new).await;
+            }
+        }
     }
 
     pub(crate) fn addresses(&self) -> BTreeSet<IpAddr> {
@@ -1039,14 +1060,15 @@ fn relays(relay: Option<&RelayUrl>) -> RelayMap {
 /// A peer uses one of an endpoint's relays as its home relay, and iroh sends a connection's first
 /// packets through each of the peer's relays until one responds.
 #[derive(Debug)]
-struct RelayLookup(Vec<RelayUrl>);
+struct RelayLookup(RelayMap);
 
 impl AddressLookup for RelayLookup {
     fn resolve(
         &self,
         endpoint: EndpointId,
     ) -> Option<BoxStream<'static, std::result::Result<Item, address_lookup::Error>>> {
-        let relays = self.0.iter().cloned().map(TransportAddr::Relay);
+        let relays: Vec<_> = self.0.urls();
+        let relays = relays.into_iter().map(TransportAddr::Relay);
         let address = EndpointAddr::from_parts(endpoint, relays);
         let item = Item::new(EndpointInfo::from(address), "relay_lookup", None);
         Some(stream::iter([Ok(item)]).boxed())

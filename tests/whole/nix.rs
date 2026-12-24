@@ -9,8 +9,7 @@ use schema::nix::{Boots, StorePath};
 use serde_json::{Value, json};
 
 use crate::files::{
-    App, CLOUD, Files, GREETER, INTRUDER, LAPTOP, OTHER_USER, RELAY, SMUGGLER, SPARE, UNSAID, VM,
-    ZONE,
+    App, CLOUD, Files, GREETER, INTRUDER, LAPTOP, OTHER_USER, SMUGGLER, SPARE, UNSAID, VM, ZONE,
 };
 use crate::mistakes::Mistake;
 
@@ -229,7 +228,7 @@ fn locket(files: &Files) -> Value {
     json!({
         "name": NAME,
         "storage": { "address": files.storage, "bucket": bucket },
-        "relay": RELAY,
+        "relay": files.relay,
         "builder": VM,
         "database": CLOUD,
         "proxy": CLOUD,
@@ -264,7 +263,7 @@ fn printed(files: &Files) -> Value {
         };
         if name == CLOUD {
             let relaying = json!({ "443": schema::test::RELAYING });
-            serve.insert(RELAY.to_owned(), relaying);
+            serve.insert(files.relay.clone(), relaying);
         }
         let evaluated = json!({
             "system": system(self::system(name, host.revision)),

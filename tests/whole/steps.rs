@@ -9,7 +9,9 @@ use rand::rngs::StdRng;
 use rand::seq::{IndexedRandom as _, SliceRandom as _};
 use rand::{RngExt as _, SeedableRng as _};
 
-use crate::files::{App, CLOUD, Files, HOSTS, LAPTOP, OTHER_USER, SPARE, USER, VM, ZONE};
+use crate::files::{
+    App, CLOUD, Files, HOSTS, LAPTOP, OTHER_RELAY, OTHER_USER, RELAY, SPARE, USER, VM, ZONE,
+};
 use crate::guarantees::Broken;
 use crate::life::Life;
 use crate::ports;
@@ -72,6 +74,8 @@ pub(crate) enum Edit {
     Mail(Option<&'static str>),
     /// `cloud` is of the larger machine type, or of the smaller.
     Large(bool),
+    /// The relay has another hostname.
+    Relay(&'static str),
     Secret(u8),
     OtherUser(&'static str, bool),
     /// The files are again what they were so many deploys ago.
@@ -142,6 +146,7 @@ impl fmt::Display for Edit {
             Edit::Mail(None) => write!(f, "removes the mail server"),
             Edit::Large(true) => write!(f, "gives {CLOUD} a larger machine type"),
             Edit::Large(false) => write!(f, "gives {CLOUD} a smaller machine type"),
+            Edit::Relay(name) => write!(f, "names the relay {name}"),
             Edit::Secret(value) => write!(f, "seals the secret {value}"),
             Edit::OtherUser(host, true) => write!(f, "lists {OTHER_USER} on {host}"),
             Edit::OtherUser(host, false) => write!(f, "no longer lists {OTHER_USER} on {host}"),
@@ -279,6 +284,7 @@ const EDITS: [&[Kind]; 2] = [
         |random| Step::Edit(Edit::Record("mail", Some(random.random()))),
         |_| Step::Edit(Edit::Mail(Some(VM))),
         |_| Step::Edit(Edit::Large(true)),
+        |_| Step::Edit(Edit::Relay(OTHER_RELAY)),
         |random| Step::Edit(Edit::Secret(random.random())),
         |_| Step::Edit(Edit::OtherUser(VM, true)),
     ],
@@ -295,6 +301,7 @@ const EDITS: [&[Kind]; 2] = [
         },
         |random| Step::Edit(Edit::Mail(random.random::<bool>().then_some(CLOUD))),
         |random| Step::Edit(Edit::Large(random.random())),
+        |_| Step::Edit(Edit::Relay(RELAY)),
         |random| Step::Edit(Edit::Secret(random.random())),
         |random| Step::Edit(Edit::OtherUser(host(random), random.random())),
         |random| Step::Edit(Edit::Undo(random.random_range(1..4))),
@@ -441,6 +448,7 @@ impl Edit {
             }
             Edit::Mail(host) => files.ports = host.map(ports::mail).unwrap_or_default(),
             Edit::Large(large) => files.large = *large,
+            Edit::Relay(name) => files.relay = (*name).to_owned(),
             Edit::Secret(value) => files.secret = Some(format!("secret {value}")),
             Edit::OtherUser(host, listed) => {
                 if let Some(host) = files.hosts.get_mut(*host) {
