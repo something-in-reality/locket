@@ -1,119 +1,120 @@
-//! TCP through `wasi:sockets`, as tokio's `AsyncRead` and `AsyncWrite`.
+//! TCP through `wasi:sockets`, and the connections that another host's proxy carries, as tokio's
+//! `AsyncRead` and `AsyncWrite`.
 
-use std::fmt;
-use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
+use bytes::Bytes;
+use futures::future::LocalBoxFuture;
+use futures::stream::{self, LocalBoxStream, StreamExt as _};
 use locket::sockets::{family, socket_addr, socket_address};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncWrite, Join, join};
+use tokio::sync::Semaphore;
+use tokio_util::io::StreamReader as Reader;
 use wasip3::sockets::types::{ErrorCode, TcpSocket};
 use wasip3::wit_stream;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 
-use crate::io::Count;
-
 const READ: usize = 64 * 1024;
 
-pub(crate) struct Listener {
-    accepted: StreamReader<TcpSocket>,
-}
+pub(crate) type Connection = Join<Received, Sent>;
 
-impl fmt::Debug for Listener {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Listener").finish_non_exhaustive()
-    }
-}
+pub(crate) type Received = Reader<LocalBoxStream<'static, io::Result<Bytes>>, Bytes>;
 
-impl Listener {
-    pub(crate) fn bind(address: SocketAddr) -> Result<Listener, ErrorCode> {
-        let address = socket_address(address);
-        let listen = || -> Result<StreamReader<TcpSocket>, ErrorCode> {
-            let socket = TcpSocket::create(family(&address))?;
-            socket.bind(address)?;
-            socket.listen()
-        };
-        Ok(Listener {
-            accepted: listen()?,
-        })
-    }
-
-    /// Serves each connection as a task that `serve` returns, for as long as the component runs. One beyond
-    /// the most of `count` is closed as it is accepted.
-    pub(crate) fn serve<F: Future<Output = ()> + 'static>(
-        mut self,
-        count: &'static Count,
-        serve: impl Fn(Tcp) -> F + 'static,
-    ) {
-        wit_bindgen::spawn_local(async move {
-            while let Some(socket) = self.accepted.next().await {
-                let Some(counted) = count.one() else {
-                    continue;
-                };
-                let served = serve(Tcp::new(socket));
-                wit_bindgen::spawn_local(async move {
-                    served.await;
-                    drop(counted);
-                });
-            }
-        });
-    }
-}
-
-/// A pending read, whose output is the stream and the bytes read.
-type Reading = Pin<Box<dyn Future<Output = (StreamReader<u8>, StreamResult, Vec<u8>)> + Send>>;
-
-/// A pending write, whose output is the stream and the bytes not accepted.
-type Writing = Pin<Box<dyn Future<Output = (StreamWriter<u8>, Vec<u8>)> + Send>>;
-
-enum Read {
-    Idle(StreamReader<u8>),
-    Reading(Reading),
-    Ended,
+/// The sending half of a connection. It writes one buffer behind the caller.
+pub(crate) struct Sent {
+    write: Write,
+    _socket: Option<Socket>,
 }
 
 enum Write {
     Idle(StreamWriter<u8>),
-    Writing(Writing),
+    /// Its output is the stream and the bytes not accepted.
+    Writing(LocalBoxFuture<'static, (StreamWriter<u8>, Vec<u8>)>),
     Closed,
 }
 
-/// A connection over two streams of bytes, such as one that another component carries. It writes one buffer
-/// behind the caller.
-pub(crate) struct Duplex {
-    read: Read,
-    buffer: Vec<u8>,
-    position: usize,
-    write: Write,
+/// A socket and the futures of both its directions, which its connection keeps for as long as it
+/// lives.
+struct Socket {
+    _socket: TcpSocket,
+    _directions: [FutureReader<Result<(), ErrorCode>>; 2],
 }
 
-impl fmt::Debug for Duplex {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Duplex").finish_non_exhaustive()
+/// Returns the connection over two streams of bytes.
+pub(crate) fn connection(received: StreamReader<u8>, sent: StreamWriter<u8>) -> Connection {
+    over(received, sent, None)
+}
+
+fn over(received: StreamReader<u8>, sent: StreamWriter<u8>, socket: Option<Socket>) -> Connection {
+    let chunks = stream::unfold(received, async |mut received| {
+        let (result, chunk) = received.read(Vec::with_capacity(READ)).await;
+        (result != StreamResult::Dropped).then(|| (Ok(Bytes::from(chunk)), received))
+    });
+    let sent = Sent {
+        write: Write::Idle(sent),
+        _socket: socket,
+    };
+    join(Reader::new(chunks.boxed_local()), sent)
+}
+
+pub(crate) async fn connect(address: SocketAddr) -> Result<Connection, ErrorCode> {
+    let address = socket_address(address);
+    let socket = TcpSocket::create(family(&address))?;
+    socket.connect(address).await?;
+    Ok(connected(socket))
+}
+
+/// Returns the connection of `socket`, whose peer is probed while it is idle, so that one that is gone
+/// without closing it ends.
+fn connected(socket: TcpSocket) -> Connection {
+    if let Err(code) = socket.set_keep_alive_enabled(true) {
+        eprintln!("failed to have a connection's peer probed: {code}");
     }
+    let (received, receiving) = socket.receive();
+    let (writer, reader) = wit_stream::new::<u8>();
+    let sending = socket.send(reader);
+    let socket = Socket {
+        _socket: socket,
+        _directions: [receiving, sending],
+    };
+    over(received, writer, Some(socket))
 }
 
-impl Duplex {
-    pub(crate) fn new(received: StreamReader<u8>, sent: StreamWriter<u8>) -> Duplex {
-        Duplex {
-            read: Read::Idle(received),
-            buffer: Vec::new(),
-            position: 0,
-            write: Write::Idle(sent),
+/// Listens on `address`, and serves each connection as a task that `serve` returns, given the client's
+/// address and the one it connected to, for as long as the component runs. One beyond the permits of
+/// `most` is closed as it is accepted.
+pub(crate) fn listen<F: Future<Output = ()> + 'static>(
+    address: SocketAddr,
+    most: &'static Semaphore,
+    serve: impl Fn(Connection, SocketAddr, SocketAddr) -> F + 'static,
+) -> Result<(), ErrorCode> {
+    let address = socket_address(address);
+    let socket = TcpSocket::create(family(&address))?;
+    socket.bind(address)?;
+    let mut accepted = socket.listen()?;
+    wit_bindgen::spawn_local(async move {
+        while let Some(socket) = accepted.next().await {
+            let Ok(permit) = most.try_acquire() else {
+                continue;
+            };
+            let ends = (socket.get_remote_address(), socket.get_local_address());
+            let (Ok(client), Ok(server)) = ends else {
+                continue;
+            };
+            let served = serve(connected(socket), socket_addr(client), socket_addr(server));
+            wit_bindgen::spawn_local(async move {
+                served.await;
+                drop(permit);
+            });
         }
-    }
+    });
+    Ok(())
+}
 
-    /// Has the next reads return `bytes` first.
-    pub(crate) fn unread(&mut self, bytes: &[u8]) {
-        let mut buffer = Vec::with_capacity(bytes.len() + self.buffer.len() - self.position);
-        buffer.extend_from_slice(bytes);
-        buffer.extend_from_slice(&self.buffer[self.position..]);
-        self.buffer = buffer;
-        self.position = 0;
-    }
-
+impl Sent {
     /// Drives the pending write to completion.
     fn poll_written(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if let Write::Writing(writing) = &mut self.write {
@@ -128,135 +129,7 @@ impl Duplex {
     }
 }
 
-/// A connected socket. It keeps the socket and the futures of both directions for as long as the connection
-/// lives.
-pub(crate) struct Tcp {
-    duplex: Duplex,
-    socket: TcpSocket,
-    _received: FutureReader<Result<(), ErrorCode>>,
-    _sent: FutureReader<Result<(), ErrorCode>>,
-}
-
-impl fmt::Debug for Tcp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Tcp").finish_non_exhaustive()
-    }
-}
-
-impl Tcp {
-    pub(crate) async fn connect(address: SocketAddr) -> Result<Tcp, ErrorCode> {
-        let address = socket_address(address);
-        let socket = TcpSocket::create(family(&address))?;
-        socket.connect(address).await?;
-        Ok(Tcp::new(socket))
-    }
-
-    pub(crate) fn peer(&self) -> Result<SocketAddr, ErrorCode> {
-        let address = self.socket.get_remote_address()?;
-        Ok(socket_addr(address))
-    }
-
-    /// Returns the address of this end, to which the peer connected.
-    pub(crate) fn local(&self) -> Result<SocketAddr, ErrorCode> {
-        let address = self.socket.get_local_address()?;
-        Ok(socket_addr(address))
-    }
-
-    pub(crate) fn unread(&mut self, bytes: &[u8]) {
-        self.duplex.unread(bytes);
-    }
-
-    /// Returns the connection of `socket`, whose peer is probed while it is idle, so that one that is gone
-    /// without closing it ends.
-    fn new(socket: TcpSocket) -> Tcp {
-        if let Err(code) = socket.set_keep_alive_enabled(true) {
-            eprintln!("failed to have a connection's peer probed: {code}");
-        }
-        let (received, receiving) = socket.receive();
-        let (writer, reader) = wit_stream::new::<u8>();
-        let sent = socket.send(reader);
-        Tcp {
-            duplex: Duplex::new(received, writer),
-            socket,
-            _received: receiving,
-            _sent: sent,
-        }
-    }
-}
-
-impl AsyncRead for Tcp {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        out: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().duplex).poll_read(cx, out)
-    }
-}
-
-impl AsyncWrite for Tcp {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().duplex).poll_write(cx, data)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().duplex).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().duplex).poll_shutdown(cx)
-    }
-}
-
-impl AsyncRead for Duplex {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        out: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        loop {
-            if this.position < this.buffer.len() {
-                let length = out.remaining().min(this.buffer.len() - this.position);
-                out.put_slice(&this.buffer[this.position..this.position + length]);
-                this.position += length;
-                return Poll::Ready(Ok(()));
-            }
-            match std::mem::replace(&mut this.read, Read::Ended) {
-                Read::Ended => return Poll::Ready(Ok(())),
-                Read::Idle(mut reader) => {
-                    let mut buffer = std::mem::take(&mut this.buffer);
-                    this.read = Read::Reading(Box::pin(async move {
-                        buffer.clear();
-                        buffer.reserve(READ);
-                        let (result, buffer) = reader.read(buffer).await;
-                        (reader, result, buffer)
-                    }));
-                }
-                Read::Reading(mut reading) => match reading.as_mut().poll(cx) {
-                    Poll::Pending => {
-                        this.read = Read::Reading(reading);
-                        return Poll::Pending;
-                    }
-                    Poll::Ready((reader, result, buffer)) => {
-                        this.buffer = buffer;
-                        this.position = 0;
-                        this.read = match result {
-                            StreamResult::Dropped => Read::Ended,
-                            _ => Read::Idle(reader),
-                        };
-                    }
-                },
-            }
-        }
-    }
-}
-
-impl AsyncWrite for Duplex {
+impl AsyncWrite for Sent {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,

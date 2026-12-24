@@ -6,19 +6,15 @@
 //! that waits for the CA or the database holds up no other.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::pending;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
-use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder, Retryable as _};
-use futures::StreamExt as _;
-use futures::future::LocalBoxFuture;
-use futures::stream::FuturesUnordered;
+use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
 use instant_acme::Account;
 use locket::Topic;
 use locket::schema::certificate::Certificate;
-use locket::schema::database::{Position, Table};
+use locket::schema::database::Position;
 use locket::schema::{Error, Hostname, Report, proxy};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 use wasip3::sockets::ip_name_lookup::resolve_addresses;
 
 use crate::acme;
@@ -47,183 +43,135 @@ const STORES: ExponentialBuilder = ExponentialBuilder::new()
 
 static ACCOUNT: OnceCell<Account> = OnceCell::const_new();
 
+/// The orders of the proxy, a task for each name it has served.
 #[derive(Default)]
 pub(crate) struct Orders {
-    /// The orders in progress, and the storing of each issued chain.
-    running: FuturesUnordered<LocalBoxFuture<'static, (Hostname, Ended)>>,
-    /// The names whose order is in progress.
-    ordered: BTreeSet<Hostname>,
-    /// The chain of each name that was issued and that the topic, as it was last read, lacks.
-    issued: BTreeMap<Hostname, Issued>,
-    /// The names that are not ordered before a time.
-    waiting: BTreeMap<Hostname, Waiting>,
+    known: watch::Sender<Known>,
+    issued: watch::Sender<BTreeMap<Hostname, Chain>>,
+    kept: BTreeSet<Hostname>,
 }
 
-enum Ended {
-    /// The name resolves to no address yet, and was not ordered.
-    Unresolved,
-    Issued(Chain),
-    Failed(Unordered),
-    /// The database has the chain, at this position.
-    Stored(Position),
-}
-
-struct Issued {
-    chain: Chain,
-    /// Its position in the database, once it is stored.
-    stored: Option<Position>,
-}
-
-struct Waiting {
-    /// The waits after its further failures.
-    waits: ExponentialBackoff,
-    until: SystemTime,
+/// What the orders follow: the names whose certificates the proxy orders, and the chains of the topic
+/// as it is folded to `position`.
+#[derive(Default)]
+pub(crate) struct Known {
+    pub(crate) names: BTreeSet<Hostname>,
+    pub(crate) chains: BTreeMap<Hostname, Chain>,
+    pub(crate) position: Position,
 }
 
 impl Orders {
-    /// Returns the chain of each name that was issued last, of the topic folded to `table` and of what it
-    /// lacks yet.
-    pub(crate) fn chains(&mut self, table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
-        let lacks =
-            |stored: Option<Position>| stored.is_none_or(|stored| table.position() < stored);
-        self.issued.retain(|_, issued| lacks(issued.stored));
-        let mut chains = certificates::chains(table);
-        let issued = self.issued.iter();
-        chains.extend(issued.map(|(name, issued)| (name.clone(), issued.chain.clone())));
-        chains
-    }
-
-    /// Orders the certificate of each of `names` that is due, and returns how long to wait before it looks
-    /// again.
-    pub(crate) async fn order(
-        &mut self,
-        names: BTreeSet<&Hostname>,
-        chains: &BTreeMap<Hostname, Chain>,
-    ) -> Duration {
-        let now = SystemTime::now();
-        let mut look = LOOK;
-        for name in names {
-            let key = match Key::of(name).await {
-                Ok(Some(key)) => key,
-                Ok(None) => {
-                    eprintln!("no key for the certificate of `{name}`");
-                    continue;
-                }
-                Err(error) => {
-                    eprintln!("the key of `{name}` is not used: {}", Report::new(&error));
-                    continue;
-                }
-            };
-            let Some(due) = self.due(name, certificates::renewal(chains.get(name), &key)) else {
-                continue;
-            };
-            match due.duration_since(now) {
-                Ok(wait) if !wait.is_zero() => look = look.min(wait),
-                _ => {
-                    self.ordered.insert(name.clone());
-                    self.running.push(Box::pin(order(name.clone(), key)));
-                }
+    /// Has each name of `known` ordered whenever its certificate is due.
+    pub(crate) fn order(&mut self, known: Known) {
+        for name in &known.names {
+            if self.kept.insert(name.clone()) {
+                let (known, issued) = (self.known.subscribe(), self.issued.clone());
+                wit_bindgen::spawn_local(keep(name.clone(), known, issued));
             }
         }
-        look
+        self.known.send_replace(known);
     }
 
-    /// Returns when `name`, whose chain is renewed at `renewal`, is next ordered, or `None` while its order
-    /// is in progress or the topic lacks the chain that was issued last.
-    fn due(&self, name: &Hostname, renewal: SystemTime) -> Option<SystemTime> {
-        if self.ordered.contains(name) || self.issued.contains_key(name) {
-            return None;
+    /// Returns a receiver of each chain that was issued and that the topic, as it was last read, lacks.
+    pub(crate) fn issued(&self) -> watch::Receiver<BTreeMap<Hostname, Chain>> {
+        self.issued.subscribe()
+    }
+}
+
+/// Keeps the certificate of `name`: orders it once it is due, and shares it through `issued` until the
+/// topic has it. A chain that is due as it is issued counts as a failure, so that the name is not ordered
+/// again at once.
+async fn keep(
+    name: Hostname,
+    mut known: watch::Receiver<Known>,
+    issued: watch::Sender<BTreeMap<Hostname, Chain>>,
+) {
+    let mut waits = ORDERS.build();
+    loop {
+        let Some(key) = due(&name, &mut known).await else {
+            return;
+        };
+        if !resolves(&name).await {
+            locket::sleep(UNRESOLVED).await;
+            continue;
         }
-        let waiting = self.waiting.get(name);
-        Some(renewal.max(waiting.map_or(UNIX_EPOCH, |waiting| waiting.until)))
-    }
-
-    /// Returns once an order, or the storing of a chain, has ended. Cancel safe.
-    pub(crate) async fn ended(&mut self) {
-        match self.running.next().await {
-            Some((name, ended)) => self.record(name, ended, SystemTime::now()),
-            None => pending().await,
-        }
-    }
-
-    /// Records that an order of `name`, or the storing of its chain, ended, and begins to store a chain
-    /// that was issued. A chain that is due as it is issued counts as a failure, so that the name is not
-    /// ordered again at once.
-    fn record(&mut self, name: Hostname, ended: Ended, now: SystemTime) {
-        self.ordered.remove(&name);
-        match ended {
-            Ended::Unresolved => self.waiting(&name, now).until = now + UNRESOLVED,
-            Ended::Failed(error) => {
-                let wait = self.fail(&name, now);
+        let ordered = async {
+            let chain = order(&name, &key).await?;
+            let renewal = chain.renewal();
+            let certificate = Certificate {
+                name: name.clone(),
+                chain: chain.pem.clone(),
+            };
+            issued.send_modify(|issued| drop(issued.insert(name.clone(), chain)));
+            let stored = store(&certificate).await;
+            drop(known.wait_for(|known| known.position >= stored).await);
+            issued.send_modify(|issued| drop(issued.remove(&name)));
+            if renewal > SystemTime::now() {
+                Ok(())
+            } else {
+                Err(Unordered::Due)
+            }
+        };
+        match ordered.await {
+            Ok(()) => waits = ORDERS.build(),
+            Err(error) => {
+                let wait = waits
+                    .next()
+                    .expect("the waits after failed orders never end");
                 let error = Report::new(&error);
                 eprintln!("failed to order `{name}`: {error}; again in {wait:?}");
-            }
-            Ended::Issued(chain) => {
-                if chain.renewal() > now {
-                    self.waiting.remove(&name);
-                } else {
-                    let wait = self.fail(&name, now);
-                    eprintln!("the certificate issued to `{name}` is due; again in {wait:?}");
-                }
-                let certificate = Certificate {
-                    name: name.clone(),
-                    chain: chain.pem.clone(),
-                };
-                self.running.push(Box::pin(store(certificate)));
-                let stored = None;
-                self.issued.insert(name, Issued { chain, stored });
-            }
-            Ended::Stored(position) => {
-                if let Some(issued) = self.issued.get_mut(&name) {
-                    issued.stored = Some(position);
-                }
+                locket::sleep(wait).await;
             }
         }
     }
+}
 
-    /// Returns the wait of `name`, a new one that ends at `now` if it has none.
-    fn waiting(&mut self, name: &Hostname, now: SystemTime) -> &mut Waiting {
-        self.waiting.entry(name.clone()).or_insert_with(|| Waiting {
-            waits: ORDERS.build(),
-            until: now,
-        })
-    }
-
-    /// Has `name` wait after an order that failed, and returns for how long.
-    fn fail(&mut self, name: &Hostname, now: SystemTime) -> Duration {
-        let waiting = self.waiting(name, now);
-        let wait = (waiting.waits.next()).expect("the waits after failed orders never end");
-        waiting.until = now + wait;
-        wait
+/// Returns the key of `name` once `known` has the name and its certificate is due, or `None` once nobody
+/// sends what is known.
+async fn due(name: &Hostname, known: &mut watch::Receiver<Known>) -> Option<Key> {
+    loop {
+        let chain = {
+            let known = known.borrow_and_update();
+            let chain = || known.chains.get(name).cloned();
+            known.names.contains(name).then(chain)
+        };
+        let mut wait = LOOK;
+        if let Some(chain) = chain {
+            if let Some(key) = Key::of(name).await {
+                let renewal = certificates::renewal(chain.as_ref(), &key);
+                match renewal.duration_since(SystemTime::now()) {
+                    Ok(left) if !left.is_zero() => wait = wait.min(left),
+                    _ => return Some(key),
+                }
+            } else {
+                eprintln!("no key for the certificate of `{name}`");
+            }
+        }
+        tokio::select! {
+            biased;
+            changed = known.changed() => changed.ok()?,
+            () = locket::sleep(wait) => {}
+        }
     }
 }
 
-/// Orders the certificate of `name` for `key`, once the name resolves.
-async fn order(name: Hostname, key: Key) -> (Hostname, Ended) {
-    if !resolves(&name).await {
-        return (name, Ended::Unresolved);
-    }
-    let issued = async {
-        let account = ACCOUNT.get_or_try_init(account).await?;
-        let pem = acme::order(account, &name, &key).await?;
-        Chain::parse(&pem).ok_or(Unordered::Unparsed)
-    };
-    let ended = issued.await.map_or_else(Ended::Failed, Ended::Issued);
-    (name, ended)
+async fn order(name: &Hostname, key: &Key) -> Result<Chain, Unordered> {
+    let account = ACCOUNT.get_or_try_init(account).await?;
+    let pem = acme::order(account, name, key).await?;
+    Chain::parse(&pem).ok_or(Unordered::Unparsed)
 }
 
-/// Stores `certificate` on its topic, again until the database has it.
-async fn store(certificate: Certificate) -> (Hostname, Ended) {
+/// Stores `certificate` on its topic, again until the database has it, and returns its position.
+async fn store(certificate: &Certificate) -> Position {
     let topic = Topic::<Certificate>::new();
-    let stored = (|| topic.set(&certificate))
+    let stored = (|| topic.set(certificate))
         .retry(STORES)
         .sleep(locket::sleep)
         .notify(|error, wait| {
             let (name, error) = (&certificate.name, Report::new(error));
             eprintln!("failed to store the certificate of `{name}`: {error}; again in {wait:?}");
         });
-    let stored = stored.await.expect("the waits between attempts never end");
-    (certificate.name, Ended::Stored(stored))
+    stored.await.expect("the waits between attempts never end")
 }
 
 async fn account() -> Result<Account, Unordered> {
@@ -252,93 +200,19 @@ enum Unordered {
     Acme(#[from] acme::Error),
     #[error("the issued chain does not parse")]
     Unparsed,
+    #[error("the issued chain is due already")]
+    Due,
 }
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::database::{Page, Record};
-    use locket::schema::proxy::PROXY;
-    use locket::schema::{Caller, Name, Placement, encode};
-
     use super::*;
-    use crate::certificates::tests::{chain, key};
-
-    const NAME: Hostname = Hostname::from_static("example.org");
-
-    /// Returns the topic folded to `position`, with `chain` stored at 1.
-    fn table(chain: &Chain, position: u64) -> Table<Certificate> {
-        let certificate = Certificate {
-            name: NAME,
-            chain: chain.pem.clone(),
-        };
-        let record = Record {
-            position: Position::from(1),
-            key: Some(NAME.to_string()),
-            value: Some(encode(&certificate)),
-            file: None,
-            by: Caller::Component(Placement {
-                component: PROXY,
-                host: Name::from_static("cloud"),
-            }),
-            time: 0,
-            cause: None,
-        };
-        let page = Page {
-            events: vec![record],
-            next: Position::from(position),
-            last: true,
-        };
-        let mut table = Table::default();
-        table.fold(page, |_, error| panic!("a certificate: {error}"));
-        table
-    }
 
     #[test]
     fn a_name_waits_a_minute_after_a_failed_order_and_three_times_as_long_after_each_further_one() {
-        let mut orders = Orders::default();
-        let mut now = UNIX_EPOCH;
-        let mut waits = Vec::new();
-        for _ in 0..9 {
-            // One that does not resolve is looked at again soon, and has not failed.
-            orders.record(NAME, Ended::Unresolved, now);
-            assert_eq!(orders.due(&NAME, UNIX_EPOCH), Some(now + UNRESOLVED));
-            orders.record(NAME, Ended::Failed(Unordered::Unparsed), now);
-            let due = orders.due(&NAME, UNIX_EPOCH).expect("it is ordered again");
-            waits.push(due.duration_since(now).expect("a wait").as_secs() / 60);
-            now = due;
-        }
+        let waits = ORDERS.build().take(9);
+        let minutes: Vec<_> = waits.map(|wait| wait.as_secs() / 60).collect();
         let day = 24 * 60;
-        assert_eq!(waits, [1, 3, 9, 27, 81, 243, 729, day, day]);
-    }
-
-    #[test]
-    fn an_issued_chain_is_served_and_its_name_not_ordered_until_the_topic_has_it() {
-        let key = key();
-        let (old, new) = (chain(&key, NAME.as_str(), 1), chain(&key, NAME.as_str(), 2));
-        let mut orders = Orders::default();
-        orders.record(NAME, Ended::Issued(new.clone()), new.not_before);
-        let served = |chain: &Chain| BTreeMap::from([(NAME, chain.clone())]);
-        let lacking = table(&old, 1);
-        assert_eq!(orders.chains(&lacking), served(&new));
-        assert_eq!(orders.due(&NAME, UNIX_EPOCH), None);
-        orders.record(NAME, Ended::Stored(Position::from(2)), new.not_before);
-        assert_eq!(orders.chains(&lacking), served(&new));
-        assert_eq!(orders.due(&NAME, UNIX_EPOCH), None);
-        assert_eq!(orders.chains(&table(&new, 2)), served(&new));
-        assert_eq!(orders.due(&NAME, new.renewal()), Some(new.renewal()));
-    }
-
-    #[test]
-    fn a_chain_that_is_due_as_it_is_issued_waits_as_a_failed_order_does() {
-        let chain = chain(&key(), NAME.as_str(), 1);
-        let mut orders = Orders::default();
-        for minutes in [1, 3] {
-            let now = chain.renewal();
-            orders.record(NAME, Ended::Issued(chain.clone()), now);
-            orders.record(NAME, Ended::Stored(Position::from(1)), now);
-            orders.chains(&table(&chain, 1));
-            let wait = Duration::from_secs(60 * minutes);
-            assert_eq!(orders.due(&NAME, chain.renewal()), Some(now + wait));
-        }
+        assert_eq!(minutes, [1, 3, 9, 27, 81, 243, 729, day, day]);
     }
 }

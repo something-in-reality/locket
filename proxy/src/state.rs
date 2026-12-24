@@ -2,15 +2,15 @@
 //! its own thread locals.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock};
 
 use locket::schema::declaration::Declaration;
 use locket::schema::proxy::Table;
 use locket::schema::{Hostname, Name};
-
 use rustls::ServerConfig;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use tokio::sync::watch;
 
 #[derive(Debug)]
 pub(crate) struct Served {
@@ -42,48 +42,36 @@ impl Served {
     }
 }
 
-static SERVED: Mutex<Option<Arc<Served>>> = Mutex::new(None);
+type Keys = BTreeMap<Hostname, Arc<CertifiedKey>>;
+
+static SERVED: LazyLock<watch::Sender<Option<Arc<Served>>>> = LazyLock::new(Default::default);
 
 /// The certified key of each hostname this host ends TLS for.
-static CERTIFIED: Mutex<BTreeMap<Hostname, Arc<CertifiedKey>>> = Mutex::new(BTreeMap::new());
+static CERTIFIED: LazyLock<watch::Sender<Keys>> = LazyLock::new(Default::default);
 
 /// On the proxy, the TLS-ALPN-01 response of each hostname whose order is in progress.
-static CHALLENGES: Mutex<BTreeMap<Hostname, Arc<CertifiedKey>>> = Mutex::new(BTreeMap::new());
+static CHALLENGES: LazyLock<watch::Sender<Keys>> = LazyLock::new(Default::default);
 
 pub(crate) fn served() -> Option<Arc<Served>> {
-    SERVED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    SERVED.borrow().clone()
 }
 
 pub(crate) fn serve(served: Arc<Served>) {
-    *SERVED.lock().unwrap_or_else(PoisonError::into_inner) = Some(served);
+    SERVED.send_replace(Some(served));
 }
 
-pub(crate) fn certify(certified: BTreeMap<Hostname, Arc<CertifiedKey>>) {
-    *CERTIFIED.lock().unwrap_or_else(PoisonError::into_inner) = certified;
+pub(crate) fn certify(certified: Keys) {
+    CERTIFIED.send_replace(certified);
 }
 
 /// Sets the TLS-ALPN-01 response for `name`, or removes it if `response` is `None`.
 pub(crate) fn challenge(name: &Hostname, response: Option<Arc<CertifiedKey>>) {
-    let mut challenges = CHALLENGES.lock().unwrap_or_else(PoisonError::into_inner);
-    match response {
-        Some(response) => challenges.insert(name.clone(), response),
-        None => challenges.remove(name),
-    };
-}
-
-/// Returns the entry of `map` for the server name of `hello`.
-fn named(
-    map: &Mutex<BTreeMap<Hostname, Arc<CertifiedKey>>>,
-    hello: &ClientHello<'_>,
-) -> Option<Arc<CertifiedKey>> {
-    let name: Hostname = hello.server_name()?.to_ascii_lowercase().parse().ok()?;
-    map.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&name)
-        .cloned()
+    CHALLENGES.send_modify(|challenges| {
+        drop(match response {
+            Some(response) => challenges.insert(name.clone(), response),
+            None => challenges.remove(name),
+        });
+    });
 }
 
 /// Returns the configuration of a TLS server that answers with the key that `resolver` chooses, and
@@ -102,20 +90,26 @@ pub(crate) fn server(
     Arc::new(config)
 }
 
+/// Answers with the key that this host ends TLS with for the server name.
 #[derive(Debug)]
 pub(crate) struct Certified;
 
-impl ResolvesServerCert for Certified {
-    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        named(&CERTIFIED, &hello)
-    }
-}
-
+/// Answers with the TLS-ALPN-01 response for the server name.
 #[derive(Debug)]
 pub(crate) struct Challenges;
 
+impl ResolvesServerCert for Certified {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        CERTIFIED.borrow().get(&named(&hello)?).cloned()
+    }
+}
+
 impl ResolvesServerCert for Challenges {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        named(&CHALLENGES, &hello)
+        CHALLENGES.borrow().get(&named(&hello)?).cloned()
     }
+}
+
+fn named(hello: &ClientHello<'_>) -> Option<Hostname> {
+    hello.server_name()?.to_ascii_lowercase().parse().ok()
 }

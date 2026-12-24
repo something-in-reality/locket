@@ -3,8 +3,6 @@
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 
-use crate::io::OWN;
-use crate::tcp::Listener;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::Incoming;
@@ -15,7 +13,9 @@ use locket::schema::declaration::Declaration;
 use locket::schema::identity::EndpointId;
 use wasip3::sockets::types::ErrorCode;
 
+use crate::io::OWN;
 use crate::state;
+use crate::tcp;
 use crate::web::{Body, status};
 
 /// The setting that holds the port of the access check.
@@ -25,15 +25,14 @@ pub(crate) const RELAY_ACCESS: &str = "relay-access";
 const ENDPOINT: &str = "x-iroh-endpoint-id";
 
 pub(crate) fn listen(port: u16) -> Result<(), ErrorCode> {
-    let listener = Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
-    listener.serve(&OWN, |connection| async move {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    tcp::listen(address, &OWN, |connection, _, _| async move {
         let service = service_fn(|request| async move { Ok::<_, Infallible>(check(&request)) });
         let served = http1::Builder::new().serve_connection(TokioIo::new(connection), service);
         if let Err(error) = served.await {
             eprintln!("an access check of the relay ended: {error}");
         }
-    });
-    Ok(())
+    })
 }
 
 /// Returns the answer to `request`: `200 true` for an endpoint that is [`admitted`], and `403` otherwise.

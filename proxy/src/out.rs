@@ -5,7 +5,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::tcp::Tcp;
 use http::uri::Scheme;
 use http::{HeaderValue, Request, Response, header};
 use hyper::body::Incoming;
@@ -21,6 +20,7 @@ use wasip3::http_compat::{
 use wasip3::sockets::ip_name_lookup::resolve_addresses;
 
 use crate::io::within;
+use crate::tcp::{self, Connection};
 
 /// The setting that lists the roots trusted beside webpki's, as PEM: none in a release, the simulation's
 /// own in a test.
@@ -104,7 +104,7 @@ where
 
 /// Connects to `port` of `host`, a name or an address, at the first address it resolves to that is not
 /// local.
-async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
+async fn connect(host: &str, port: u16) -> Result<Connection, ErrorCode> {
     let addresses = match host.parse::<IpAddr>() {
         Ok(address) => vec![address],
         Err(_) => resolve_addresses(host.to_owned())
@@ -122,7 +122,7 @@ async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
     let address = (addresses.into_iter())
         .find(|address| !proxy::local(*address))
         .ok_or(ErrorCode::DestinationIpProhibited)?;
-    Tcp::connect(SocketAddr::new(address, port))
+    tcp::connect(SocketAddr::new(address, port))
         .await
         .map_err(|_| ErrorCode::ConnectionRefused)
 }

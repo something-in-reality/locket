@@ -6,10 +6,9 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 
-use crate::tcp::{Duplex, Tcp};
 use locket::schema::{Hostname, Name, Result};
 use proxy_header::{ProxiedAddress, ProxyHeader, SslInfo, Tlv};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, copy_bidirectional};
 use wit_bindgen::StreamReader;
 
 use crate::bindings::locket::proxy::proxy as peer;
@@ -17,12 +16,7 @@ use crate::bindings::wit_stream;
 use crate::io::PUBLIC;
 use crate::refusal::Refusal;
 use crate::state::{self, Served};
-
-pub(crate) enum Opened {
-    Socket(Tcp),
-    /// The streams of a connection that another host's proxy serves.
-    Carried(Duplex),
-}
+use crate::tcp::{self, Connection};
 
 /// Returns the PROXY protocol version 2 header of a connection from `client` to `server`: with the server
 /// name it asked for, if it did, and the version of the TLS that the proxy ended, if it did, as OpenSSL
@@ -67,14 +61,14 @@ fn same_family(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
 
 /// Connects to `port` of `host`'s loopback address, here or through that host's proxy, and writes `header`
 /// to it.
-pub(crate) async fn open(host: &Name, port: u16, header: Option<Vec<u8>>) -> Result<Opened> {
+pub(crate) async fn open(host: &Name, port: u16, header: Option<Vec<u8>>) -> Result<Connection> {
     let served = state::served().ok_or(Refusal::Undeclared)?;
     if served.host == *host {
         return Ok(open_here(&served, port, header.as_deref()).await?);
     }
     let (writer, reader) = wit_stream::new::<u8>();
     let returned = peer::connect(host.to_string(), port, header, reader).await?;
-    Ok(Opened::Carried(Duplex::new(returned, writer)))
+    Ok(tcp::connection(returned, writer))
 }
 
 /// Connects to `port` of this host's loopback address, if `served` forwards a hostname to it, and writes
@@ -83,28 +77,25 @@ async fn open_here(
     served: &Served,
     port: u16,
     header: Option<&[u8]>,
-) -> std::result::Result<Opened, Refusal> {
+) -> std::result::Result<Connection, Refusal> {
     if !served.forwards_to(port) {
         return Err(Refusal::Unforwarded(port));
     }
-    let connected = Tcp::connect(SocketAddr::from(([127, 0, 0, 1], port))).await;
+    let connected = tcp::connect(SocketAddr::from(([127, 0, 0, 1], port))).await;
     let mut socket = connected.map_err(|source| Refusal::Unreached { port, source })?;
     if let Some(header) = header {
         socket.write_all(header).await?;
         socket.flush().await?;
     }
-    Ok(Opened::Socket(socket))
+    Ok(socket)
 }
 
 /// Joins `io` to `opened` until both directions end.
-pub(crate) async fn join<T>(io: T, opened: Opened) -> io::Result<()>
+pub(crate) async fn join<T>(mut io: T, mut opened: Connection) -> io::Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    match opened {
-        Opened::Socket(socket) => crate::io::splice(io, socket).await,
-        Opened::Carried(carried) => crate::io::splice(io, carried).await,
-    }
+    copy_bidirectional(&mut io, &mut opened).await.map(drop)
 }
 
 /// Accepts a connection that another host's proxy carries here: `sent`, to `port`, beginning with `header`.
@@ -119,15 +110,15 @@ pub(crate) async fn accept(
     if served.host.as_str() != host {
         return Err(Refusal::Elsewhere(host.to_owned()));
     }
-    let counted = PUBLIC.one().ok_or(Refusal::Busy)?;
+    let permit = PUBLIC.try_acquire().map_err(|_| Refusal::Busy)?;
     let opened = open_here(&served, port, header.as_deref()).await?;
     let (writer, returned) = wit_stream::new::<u8>();
     wit_bindgen::spawn_local(async move {
         ended(
             "a carried connection",
-            join(Duplex::new(sent, writer), opened).await,
+            join(tcp::connection(sent, writer), opened).await,
         );
-        drop(counted);
+        drop(permit);
     });
     Ok(returned)
 }

@@ -80,7 +80,7 @@ async fn forward(
     if request.method() == Method::CONNECT {
         return status(StatusCode::METHOD_NOT_ALLOWED);
     }
-    if !addressed(request.headers().get(header::HOST), name) {
+    if !addressed(request.headers(), name) {
         return status(StatusCode::MISDIRECTED_REQUEST);
     }
     match send(request, name, client).await {
@@ -92,14 +92,16 @@ async fn forward(
     }
 }
 
-/// Returns whether a request with the `Host` field `host` is for `name`: it names no other host.
-pub(crate) fn addressed(host: Option<&HeaderValue>, name: &Hostname) -> bool {
-    let Some(host) = host else {
-        return true;
-    };
-    let host = host.to_str().unwrap_or_default();
+/// Returns whether a request with `headers` is for `name`: it names no other host.
+pub(crate) fn addressed(headers: &HeaderMap, name: &Hostname) -> bool {
+    !headers.contains_key(header::HOST) || host(headers).as_ref() == Some(name)
+}
+
+/// Returns the hostname in the `Host` field of `headers`, without its port.
+fn host(headers: &HeaderMap) -> Option<Hostname> {
+    let host = headers.get(header::HOST)?.to_str().ok()?;
     let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
-    host.eq_ignore_ascii_case(name.as_str())
+    host.to_ascii_lowercase().parse().ok()
 }
 
 /// Sends `request` to the app that has the hostname `name`, with an absolute URI and the `Forwarded` field
@@ -149,13 +151,9 @@ where
             .as_ref()
             .map(|served| https(&served.table))
             .unwrap_or_default();
-        let host = request.headers().get(header::HOST);
-        let host = host.and_then(|host| host.to_str().ok());
-        let path = request
-            .uri()
-            .path_and_query()
-            .map_or("/", |path| path.as_str());
-        let response = match location(host, path, &names) {
+        let path = request.uri().path_and_query();
+        let path = path.map_or("/", |path| path.as_str());
+        let response = match location(host(request.headers()), path, &names) {
             Some(location) => {
                 let mut response = status(StatusCode::PERMANENT_REDIRECT);
                 response.headers_mut().insert(header::LOCATION, location);
@@ -179,16 +177,14 @@ fn https(table: &Table) -> BTreeSet<&Hostname> {
     }
 }
 
-/// Returns where a request on port 80 for `host`, its `Host` field, is redirected, if `names` has the host.
+/// Returns where a request on port 80 for `path` of `host` is redirected, if `names` has the host.
 pub(crate) fn location(
-    host: Option<&str>,
+    host: Option<Hostname>,
     path: &str,
     names: &BTreeSet<&Hostname>,
 ) -> Option<HeaderValue> {
-    let host = host?.rsplit_once(':').map_or(host?, |(name, _)| name);
-    let name: Hostname = host.to_ascii_lowercase().parse().ok()?;
-    names.contains(&name).then_some(())?;
-    HeaderValue::from_str(&format!("https://{name}{path}")).ok()
+    let host = host.filter(|host| names.contains(host))?;
+    HeaderValue::from_str(&format!("https://{host}{path}")).ok()
 }
 
 pub(crate) fn status(status: StatusCode) -> Response<Body> {
@@ -202,22 +198,26 @@ pub(crate) fn status(status: StatusCode) -> Response<Body> {
 mod tests {
     use super::*;
 
+    fn asking(host: &'static str) -> HeaderMap {
+        HeaderMap::from_iter([(header::HOST, HeaderValue::from_static(host))])
+    }
+
     #[test]
     fn port_80_redirects_a_served_name_to_https_alone() {
         let site = Hostname::from_static("example.org");
-        let location = |host| location(host, "/a?b=c", &BTreeSet::from([&site]));
+        let location = |headers| location(host(&headers), "/a?b=c", &BTreeSet::from([&site]));
         let expected = HeaderValue::from_static("https://example.org/a?b=c");
-        assert_eq!(location(Some("Example.org:80")), Some(expected));
-        assert_eq!(location(Some("other.example.org")), None);
-        assert_eq!(location(None), None);
+        assert_eq!(location(asking("Example.org:80")), Some(expected));
+        assert_eq!(location(asking("other.example.org")), None);
+        assert_eq!(location(HeaderMap::new()), None);
     }
 
     #[test]
     fn a_request_is_for_the_name_of_its_connection_unless_its_host_names_another() {
         let name = Hostname::from_static("example.org");
-        let addressed = |host| addressed(Some(&HeaderValue::from_static(host)), &name);
-        assert!(addressed("Example.org:443"));
-        assert!(!addressed("other.example.org"));
+        assert!(addressed(&asking("Example.org:443"), &name));
+        assert!(addressed(&HeaderMap::new(), &name));
+        assert!(!addressed(&asking("other.example.org"), &name));
     }
 
     #[test]

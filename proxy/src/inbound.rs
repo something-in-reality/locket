@@ -1,21 +1,24 @@
 //! The public ports of the proxy: each connection, routed by the table of the declaration served.
 
+use std::io::Cursor;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::tcp::{Listener, Tcp};
 use locket::schema::declaration::Tls;
 use locket::schema::proxy::{Forwarded, HTTP, Port, Route};
 use locket::schema::{Hostname, Result};
 use rustls::ServerConfig;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, join};
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
 use wasip3::sockets::types::ErrorCode;
 
 use crate::carry;
 use crate::io::{PUBLIC, within};
 use crate::refusal::Refusal;
 use crate::state;
+use crate::tcp::{self, Connection};
 
 /// The longest that a connection to a named port takes to send its ClientHello, and then to end its
 /// handshake.
@@ -24,31 +27,32 @@ const HELLO: Duration = Duration::from_secs(10);
 /// Listens on `port` of every address of both families, a socket each, as WASI's IPv6 sockets are IPv6
 /// alone. A host without IPv6 listens on IPv4 alone.
 pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
-    accept(
-        port,
-        Listener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?,
-    );
-    match Listener::bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))) {
-        Ok(listener) => accept(port, listener),
-        Err(code) => eprintln!("not listening on port {port} over IPv6: {code}"),
+    let listen = |address| {
+        tcp::listen(
+            address,
+            &PUBLIC,
+            move |connection, client, server| async move {
+                if let Err(error) = route(port, connection, client, server).await {
+                    eprintln!("failed to serve a connection to port {port}: {error}");
+                }
+            },
+        )
+    };
+    listen(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+    if let Err(code) = listen(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))) {
+        eprintln!("not listening on port {port} over IPv6: {code}");
     }
     Ok(())
 }
 
-fn accept(port: u16, listener: Listener) {
-    listener.serve(&PUBLIC, move |connection| async move {
-        if let Err(error) = route(port, connection).await {
-            eprintln!("failed to serve a connection to port {port}: {error}");
-        }
-    });
-}
-
-/// Serves `connection`, accepted on `port`. One whose client fails ends quietly: the internet holds many
-/// such clients.
-async fn route(port: u16, mut connection: Tcp) -> Result<()> {
-    let (Ok(client), Ok(server)) = (connection.peer(), connection.local()) else {
-        return Ok(());
-    };
+/// Serves `connection` from `client` to `server`, accepted on `port`. One whose client fails ends quietly:
+/// the internet holds many such clients.
+async fn route(
+    port: u16,
+    mut connection: Connection,
+    client: SocketAddr,
+    server: SocketAddr,
+) -> Result<()> {
     let served = state::served().ok_or(Refusal::Undeclared)?;
     if !served.proxy() {
         return Ok(());
@@ -67,8 +71,10 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
     let Some(Ok(hello)) = within(HELLO, crate::hello::read(&mut connection)).await else {
         return Ok(());
     };
-    connection.unread(&hello.read);
-    if hello.challenge() {
+    let challenge = hello.challenge();
+    let (received, sent) = connection.into_inner();
+    let connection = join(Cursor::new(hello.read).chain(received), sent);
+    if challenge {
         carry::ended(
             "a challenge's connection",
             crate::acme::respond(connection).await,
@@ -127,10 +133,10 @@ where
 
 /// Ends the TLS of `connection` with the key of the hostname it names: for HTTP/1.1 if `http`, and offering
 /// no protocol otherwise.
-async fn terminate(
-    connection: Tcp,
-    http: bool,
-) -> std::io::Result<tokio_rustls::server::TlsStream<Tcp>> {
+async fn terminate<T>(connection: T, http: bool) -> std::io::Result<TlsStream<T>>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
     static HTTP_CONFIG: OnceLock<Arc<ServerConfig>> = OnceLock::new();
     static PLAIN_CONFIG: OnceLock<Arc<ServerConfig>> = OnceLock::new();
     let config = |protocols| state::server(state::Certified, protocols);
@@ -139,7 +145,7 @@ async fn terminate(
     } else {
         PLAIN_CONFIG.get_or_init(|| config(Vec::new()))
     };
-    tokio_rustls::TlsAcceptor::from(Arc::clone(config))
+    TlsAcceptor::from(Arc::clone(config))
         .accept(connection)
         .await
 }

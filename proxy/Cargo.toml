@@ -22,6 +22,8 @@ bytes.workspace = true
 backon.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "sync"] }
+# A stream of chunks as tokio reads one.
+tokio-util.workspace = true
 # HTTP/1.1: the apps' requests in, the redirect, the relay's access check, and every request out.
 http.workspace = true
 http-body.workspace = true

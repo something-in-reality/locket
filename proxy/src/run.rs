@@ -12,7 +12,7 @@ use locket::schema::proxy::{HTTP, Table};
 use locket::schema::{Error, Name, Result, setting};
 
 use crate::certificates::{self, Certificates};
-use crate::orders::{LOOK, Orders};
+use crate::orders::{Known, LOOK, Orders};
 use crate::relay;
 use crate::state::{self, Served};
 
@@ -49,32 +49,38 @@ async fn loopback() {
     }
 }
 
-/// Serves each declaration as it arrives, with the certificates known by then. Nothing is ordered before
-/// their topic has been read, because it may hold them.
+/// Serves each declaration as it arrives, with the certificates known by then, and looks at both again
+/// every [`LOOK`]. Nothing is ordered before their topic has been read, because it may hold them.
 async fn serve(host: Name) -> Result<Infallible> {
     let mut declarations = locket::declarations();
     let mut certificates = Certificates::default();
     let mut orders = Orders::default();
+    let mut issued = orders.issued();
     let mut listening = BTreeSet::new();
     let newest = declarations.next().await.expect(ENDLESS)?;
     let mut served = declared(&host, &newest.declaration);
     loop {
         let listens = listen(&public(&served), &mut listening);
-        let chains = orders.chains(certificates.table());
-        certificates::apply(&served, &chains).await;
-        let look = if served.proxy() && certificates.table().is_complete() {
-            orders.order(served.table.names(), &chains).await
-        } else {
-            LOOK
+        let table = certificates.table();
+        let ordered = served.proxy() && table.is_complete();
+        let names = ordered.then(|| served.table.names().into_iter().cloned());
+        let known = Known {
+            names: names.into_iter().flatten().collect(),
+            chains: certificates::chains(table),
+            position: table.position(),
         };
-        let wait = if listens { look } else { look.min(LISTEN) };
+        let mut chains = known.chains.clone();
+        orders.order(known);
+        chains.extend(issued.borrow_and_update().clone());
+        certificates::apply(&served, &chains).await;
+        let wait = if listens { LOOK } else { LISTEN };
         tokio::select! {
             biased;
             newer = declarations.next() => {
                 served = declared(&host, &newer.expect(ENDLESS)?.declaration);
             }
             () = certificates.changed() => {}
-            () = orders.ended() => {}
+            Ok(()) = issued.changed() => {}
             () = locket::sleep(wait) => {}
         }
     }

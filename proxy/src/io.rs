@@ -1,23 +1,12 @@
-//! A connection that ends once idle, the copying of one both ways, a deadline, and the count of those
-//! served at once.
+//! A connection that ends once idle, a deadline, and how many connections are served at once.
 
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-
-/// Copies `one` to `other` and `other` to `one` until both have ended.
-pub(crate) async fn splice<A, B>(mut one: A, mut other: B) -> io::Result<()>
-where
-    A: AsyncRead + AsyncWrite + Unpin,
-    B: AsyncRead + AsyncWrite + Unpin,
-{
-    tokio::io::copy_bidirectional(&mut one, &mut other).await?;
-    Ok(())
-}
+use tokio::sync::Semaphore;
 
 /// A connection that fails with [`io::ErrorKind::TimedOut`] once it has read and written nothing for
 /// `idle`.
@@ -110,39 +99,19 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Idle<T> {
 
 /// Returns the output of `future`, or `None` if it takes longer than `longest`.
 pub(crate) async fn within<F: Future>(longest: Duration, future: F) -> Option<F::Output> {
-    let raced = futures::future::select(Box::pin(future), Box::pin(locket::sleep(longest)));
-    match raced.await {
-        futures::future::Either::Left((output, _)) => Some(output),
-        futures::future::Either::Right(((), _)) => None,
+    tokio::select! {
+        biased;
+        output = future => Some(output),
+        () = locket::sleep(longest) => None,
     }
 }
 
-/// The most connections of one [`Count`] that are served at once.
+/// The most connections that are served at once: of those from the internet, and of those to the
+/// loopback port.
 pub(crate) const MOST: usize = 1024;
 
-pub(crate) struct Count(AtomicUsize);
-
 /// The connections from the internet, accepted on a public port or carried here by another host's proxy.
-pub(crate) static PUBLIC: Count = Count(AtomicUsize::new(0));
+pub(crate) static PUBLIC: Semaphore = Semaphore::const_new(MOST);
 
 /// The connections to the loopback port, which clients on the internet cannot use up.
-pub(crate) static OWN: Count = Count(AtomicUsize::new(0));
-
-/// One connection of a [`Count`], counted while it lives.
-pub(crate) struct Counted(&'static Count);
-
-impl Count {
-    /// Counts one more connection, or returns `None` if [`MOST`] are open.
-    pub(crate) fn one(&'static self) -> Option<Counted> {
-        let counted = (self.0).try_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
-            (open < MOST).then_some(open + 1)
-        });
-        counted.ok().map(|_| Counted(self))
-    }
-}
-
-impl Drop for Counted {
-    fn drop(&mut self) {
-        self.0.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
+pub(crate) static OWN: Semaphore = Semaphore::const_new(MOST);

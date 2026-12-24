@@ -62,8 +62,16 @@ impl Key {
         })
     }
 
-    /// Returns the key of `name`, or `None` if none is sealed to this host.
-    pub(crate) async fn of(name: &Hostname) -> Result<Option<Key>, Unkeyed> {
+    /// Returns the key of `name`, or `None` if none is sealed to this host, or it is reported as one that
+    /// is not used.
+    pub(crate) async fn of(name: &Hostname) -> Option<Key> {
+        Key::open(name).await.unwrap_or_else(|error| {
+            eprintln!("the key of `{name}` is not used: {}", Report::new(&error));
+            None
+        })
+    }
+
+    async fn open(name: &Hostname) -> Result<Option<Key>, Unkeyed> {
         let item = proxy::certificate_key(name);
         let opened = locket::key::open::open(item.clone()).await;
         let Some(opened) = opened.map_err(|error| Unkeyed::Unopened(item, error))? else {
@@ -178,17 +186,10 @@ pub(crate) fn chains(table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
 pub(crate) async fn apply(served: &Served, chains: &BTreeMap<Hostname, Chain>) {
     let mut certified = BTreeMap::new();
     for (name, chain) in chains {
-        let key = match Key::of(name).await {
-            Ok(Some(key)) => key,
-            Ok(None) => continue,
-            Err(error) => {
-                eprintln!("the key of `{name}` is not used: {}", Report::new(&error));
-                continue;
-            }
-        };
-        if !chain.certifies(&key) {
+        let key = Key::of(name).await.filter(|key| chain.certifies(key));
+        let Some(key) = key else {
             continue;
-        }
+        };
         if served.proxy() {
             let ended = CertifiedKey::new(chain.certificates.clone(), Arc::clone(&key.signing));
             certified.insert(name.clone(), Arc::new(ended));
