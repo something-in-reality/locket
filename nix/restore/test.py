@@ -236,9 +236,20 @@ with subtest("a host that was there before its storage keeps what it has, and wa
     starts()
     machine.wait_for_unit("multi-user.target", timeout=dt.timedelta(minutes=5))
     keeps(newer)
+    # A backup right after the boot waits for the password, which comes with the credential.
+    machine.fail("test -e /run/secrets/storage/password")
+    machine.succeed("systemctl start --no-block locket-backup.service")
+    machine.wait_until_succeeds("journalctl --boot --unit locket-backup | grep 'This host waits for'")
     machine.copy_from_host(str(machine.out_dir / "first"), "/root/first")
     machine.succeed("install -D /root/first/locket.cred /boot/loader/credentials/locket.cred")
     machine.wait_for_unit("locket.service")
-    machine.wait_until_succeeds("systemctl start locket-backup.service", timeout=dt.timedelta(minutes=3))
+    backs_up()
+    machine.fail("journalctl --boot --unit locket-backup | grep Failed")
     keeps(newer)
+    t.assertIn("notes/since", machine.succeed("locket-backup ls latest"))
+    machine.succeed("systemctl start locket-backup-check.service")
+
+with subtest("the first backup of a host makes its repository"):
+    machine.succeed(f"rm -rf {BACKUP}")
+    backs_up()
     t.assertIn("notes/since", machine.succeed("locket-backup ls latest"))

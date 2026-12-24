@@ -45,6 +45,22 @@ let
     exec rustic --use-profile ${profile} "$@"
   '';
 
+  # Returns once the storage answers and has the host's repository, which it makes where there is none. After a start
+  # that takes until the component of the host's system has written the storage's files. With the path of a file, it
+  # also returns once that file is gone.
+  wait = script "locket-backup-wait" [ locket-backup ] ''
+    said=
+    until why=$(locket-backup snapshots 2>&1 > /dev/null) || locket-backup init > /dev/null 2>&1; do
+      if [ $# = 1 ] && [ ! -e "$1" ]; then exit; fi
+      if [ -z "$said" ]; then
+        said=1
+        echo "$why"
+        echo "This host waits for ${storage}, the storage of its backup"
+      fi
+      sleep 10
+    done
+  '';
+
   # Puts back a folder, or a file, as the newest snapshot has it. What the snapshot does not have stays, and in a
   # folder so does each link into the Nix store, as the configuration makes it. rustic writes through a link that
   # is in its way, so it restores to a new folder on the same disk, from which rsync links each file into place.
@@ -87,8 +103,10 @@ let
   '';
 
   # Saves the host. Its last line is the backup as JSON, which the component of the host's system reads from
-  # the output that the host keeps, and publishes as `locket.backup.v1`.
-  save = script "locket-backup-save" [ locket-backup pkgs.jq ] ''
+  # the output that the host keeps, and publishes as `locket.backup.v1`. It fails where the storage does not answer in
+  # ten minutes, as the check does.
+  save = script "locket-backup-save" [ locket-backup wait pkgs.jq ] ''
+    timeout 10m locket-backup-wait
     folders=()
     while read -r folder; do
       if [ -e "$folder" ]; then folders+=("$folder"); fi
@@ -108,30 +126,20 @@ let
   '';
 
   # Deletes what no snapshot has any more, and reads a twelfth of the rest.
-  check = script "locket-backup-check" [ locket-backup ] ''
+  check = script "locket-backup-check" [ locket-backup wait ] ''
+    timeout 10m locket-backup-wait
     locket-backup prune
     locket-backup check --read-data --read-data-subset=8%
   '';
 
   # Restores the folders of a host that has the file `new`, which it then deletes. It fails where the storage
-  # answers and they cannot be restored: then no service starts that needs one. The storage answers once the
-  # component of the host's system has written its files; one with no repository gets it here, with no snapshot.
-  restore = script "locket-restore-host" [ locket-backup locket-restore pkgs.jq pkgs.systemd ] ''
+  # answers and they cannot be restored: then no service starts that needs one.
+  restore = script "locket-restore-host" [ locket-backup locket-restore wait pkgs.jq pkgs.systemd ] ''
     cd "$RUNTIME_DIRECTORY"
 
     answered() {
-      local said=
-      until locket-backup snapshots --json > found 2> why; do
-        if [ ! -e ${new} ]; then exit 0; fi
-        if locket-backup init > /dev/null 2>&1; then continue; fi
-        if [ -z "$said" ]; then
-          said=1
-          cat why
-          echo "This host waits for ${storage}, which may have a backup of it. Until that answers, no service"
-          echo "starts that has a state, and nobody but root logs in. To start without the backup: rm ${new}"
-        fi
-        sleep 10
-      done
+      locket-backup-wait ${new}
+      if [ ! -e ${new} ]; then exit 0; fi
     }
 
     restored() {
@@ -144,8 +152,11 @@ let
       exit 1
     }
 
+    echo "This host is new, and ${storage} may have a backup of it. Until that is restored, no service starts"
+    echo "that has a state, and nobody but root logs in. To start without the backup: rm ${new}"
     answered
-    if [ "$(jq length found)" != 0 ]; then
+    found=$(locket-backup snapshots --json | jq length)
+    if [ "$found" != 0 ]; then
       locket-backup ls latest > tree
       while read -r folder; do
         if [ "$folder" != ${lib.escapeShellArg state} ] &&

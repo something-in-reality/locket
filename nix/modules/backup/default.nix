@@ -55,7 +55,6 @@ let
         }
     );
     backup = {
-      init = true;
       inherit host;
       group-by = "host";
       # rustic matches what is in a folder that it saves, and not that folder.
