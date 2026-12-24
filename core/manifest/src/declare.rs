@@ -150,8 +150,7 @@ impl Manifest<'_> {
         }
         let opened = secrets.iter();
         let opened = opened.map(|it| (&it.host, it.path.clone(), filed(&it.file)));
-        let backed_up = declaration.storage.audience.is_some();
-        let passwords = locket.hosts.keys().filter(|_| backed_up).map(|host| {
+        let passwords = locket.hosts.keys().map(|host| {
             let password = Secret::Password(declaration::BACKUP.to_owned());
             (host, "storage/password".to_owned(), password)
         });
