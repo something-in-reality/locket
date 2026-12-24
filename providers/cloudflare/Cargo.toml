@@ -21,6 +21,7 @@ http.workspace = true
 controller.workspace = true
 
 [dev-dependencies]
+controller = { workspace = true, features = ["test-utils"] }
 # The canonical locket (`schema::test`).
 locket = { workspace = true, features = ["test-utils"] }
 proptest.workspace = true

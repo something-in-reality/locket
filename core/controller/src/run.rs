@@ -323,7 +323,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     ) -> Result<Vec<Planned<M::Step>>> {
         let found = self.controller.find(place, wanted).await?;
         let changes = plan::<M>(wanted, &found);
-        let changes: Vec<Change<M::Step>> = changes
+        let changes: Vec<Change<M::State, M::Step>> = changes
             .into_iter()
             .map(|change| {
                 let key = self.events.key(place, &change.resource);
@@ -351,7 +351,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             let (stage, steps) = match change {
                 None => (Stage::Settled, Vec::new()),
                 Some(change) => {
-                    let written = written(&change, shown.as_ref());
+                    let written = written(&change, shown.as_ref())?;
                     match change.steps {
                         Ok(steps) => (Stage::Making(written), steps),
                         Err(why) => (Stage::Refused(written, why), Vec::new()),
@@ -453,17 +453,22 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     }
 }
 
-fn written<S>(change: &Change<S>, state: Option<&Value>) -> resource::Change {
-    let from = state.map(|state| match &change.to {
-        Some(to) => like(state, to),
-        None => state.clone(),
+/// Returns `change` of a resource that is found as `from`, as it is published.
+fn written<T: Serialize, S>(
+    change: &Change<T, S>,
+    from: Option<&Value>,
+) -> Result<resource::Change> {
+    let to = change.to.as_ref().map(state).transpose()?;
+    let from = from.map(|from| match &to {
+        Some(to) => like(from, to),
+        None => from.clone(),
     });
-    resource::Change {
+    Ok(resource::Change {
         from: from.map(|from| from.to_string()),
-        to: change.to.as_ref().map(Value::to_string),
+        to: to.map(|to| to.to_string()),
         loses: change.loses.clone(),
         restarts: change.restarts.clone(),
-    }
+    })
 }
 
 fn state(state: &impl Serialize) -> Result<Value> {

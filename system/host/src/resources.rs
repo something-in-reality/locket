@@ -114,12 +114,12 @@ pub async fn find<S>(
 }
 
 /// Returns the changes to the files of a host.
-pub fn files<S, A>(wanted: &Wanted, found: &Resources<State<S>>) -> Vec<Change<Step<A>>> {
+pub fn files<S, A>(wanted: &Wanted, found: &Resources<State<S>>) -> Vec<Change<State<S>, Step<A>>> {
     files::plan(&wanted.files, found)
 }
 
 /// Returns the changes to the apps of a host.
-pub fn apps<S, A>(wanted: &Wanted, found: &Resources<State<S>>) -> Vec<Change<Step<A>>> {
+pub fn apps<S, A>(wanted: &Wanted, found: &Resources<State<S>>) -> Vec<Change<State<S>, Step<A>>> {
     let Some(apps) = &wanted.apps else {
         return Vec::new();
     };
@@ -133,7 +133,7 @@ pub fn apps<S, A>(wanted: &Wanted, found: &Resources<State<S>>) -> Vec<Change<St
             Step::Fetch(need.clone()),
             Step::Keep(name.clone(), path.clone()),
         ];
-        let change = Change::to(name, &Kept { path: path.clone() }, steps);
+        let change = Change::to(name, State::App(Kept { path: path.clone() }), steps);
         (!kept(name, path)).then_some(change)
     });
     let gone = found
@@ -210,7 +210,11 @@ pub async fn give_up(why: String) -> Error {
 
 /// Returns `change`, refused if the host gave up the system that `need` names for the same
 /// declaration.
-pub fn unless_refused<A>(change: Change<Step<A>>, need: &Need, found: &Systems) -> Change<Step<A>> {
+pub fn unless_refused<S, A>(
+    change: Change<State<S>, Step<A>>,
+    need: &Need,
+    found: &Systems,
+) -> Change<State<S>, Step<A>> {
     match &found.refused {
         Some(Refusal {
             serial,

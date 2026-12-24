@@ -103,7 +103,7 @@ impl Controller for GoogleCloud {
         Ok(resources)
     }
 
-    fn plan(wanted: &Wanted, found: &Resources<State>) -> Vec<Change<Step>> {
+    fn plan(wanted: &Wanted, found: &Resources<State>) -> Vec<Change<State, Step>> {
         let machines = machine::plan(&wanted.machines, &wanted.builder, found).into_iter();
         let storage = storage::plan(wanted.storage.as_ref(), found).into_iter();
         let machines = machines.map(|change| change.map(Step::Machine));

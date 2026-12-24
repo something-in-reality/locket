@@ -86,7 +86,7 @@ pub(crate) fn name(resource: &str) -> &str {
 pub(crate) fn plan(
     wanted: &BTreeMap<String, Wanted>,
     found: &Resources<Guest>,
-) -> Vec<Change<Step>> {
+) -> Vec<Change<Guest, Step>> {
     let made = wanted.iter().filter_map(|(resource, wanted)| {
         let name = name(resource).to_owned();
         let (settings, image) = (wanted.settings, wanted.image.clone());
@@ -97,7 +97,7 @@ pub(crate) fn plan(
                 configure,
                 Step::Start(name),
             ];
-            return Some(Change::to(resource, &settings.guest(State::Running), steps));
+            return Some(Change::to(resource, settings.guest(State::Running), steps));
         };
         if *guest == settings.guest(guest.state) {
             return None;
@@ -106,7 +106,7 @@ pub(crate) fn plan(
             State::Off => State::Off,
             State::Running | State::Before => State::Before,
         };
-        let change = Change::to(resource, &settings.guest(state), vec![configure]);
+        let change = Change::to(resource, settings.guest(state), vec![configure]);
         Some(if guest.disk > Some(settings.disk) {
             change.refused("a guest's disk does not shrink")
         } else {
@@ -167,13 +167,15 @@ impl List {
 
 #[cfg(test)]
 mod tests {
+    use controller::test::plans_once;
     use locket::schema::declaration::{Digest, Ports};
 
     use super::*;
+    use crate::Hypervisor;
 
     /// Returns the steps that give a guest of 12 GiB memory and 100 GiB disk `memory` and `disk`, and the state that
     /// it is in then.
-    fn change(running: bool, memory: &str, disk: &str) -> Result<(Vec<Step>, String), String> {
+    fn change(running: bool, memory: &str, disk: &str) -> Result<(Vec<Step>, State), String> {
         let list = format!(
             r#"{{"directory":"/Users/user/.hypervisor","guests":[{{"name":"guest","running":{running},
                 "changed":false,"memory":"12GiB","disk_size":"100GiB","sound":{{"output":true}}}}]}}"#
@@ -191,16 +193,17 @@ mod tests {
                 digest: Digest([7; 32]),
             },
         };
-        let changes = plan(&[("machine guest".to_owned(), wanted)].into(), &found);
+        let wanted = [("machine guest".to_owned(), wanted)].into();
+        plans_once::<Hypervisor>(&wanted, &found);
+        let changes = plan(&wanted, &found);
         let [change] = <[_; 1]>::try_from(changes).expect("one change");
         let to = change.to.expect("the guest stays");
-        Ok((change.steps?, to["state"].to_string()))
+        Ok((change.steps?, to.state))
     }
 
     #[test]
     fn a_guest_that_differs_has_its_file_written_and_runs_as_before_until_its_next_start() {
-        let before = r#""running as before until its next start""#;
-        for (running, state) in [(true, before), (false, r#""off""#)] {
+        for (running, state) in [(true, State::Before), (false, State::Off)] {
             let (steps, to) = change(running, "8GiB", "200GiB").expect("steps");
             assert!(matches!(steps[..], [Step::Configure(..)]), "{steps:?}");
             assert_eq!(to, state);

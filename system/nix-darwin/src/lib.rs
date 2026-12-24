@@ -76,7 +76,10 @@ impl Controller for Darwin {
     }
 
     /// Returns the switch last, so that a system starts with its files and apps.
-    fn plan(wanted: &Wanted, found: &Resources<State<Systems>>) -> Vec<Change<Step<Act>>> {
+    fn plan(
+        wanted: &Wanted,
+        found: &Resources<State<Systems>>,
+    ) -> Vec<Change<State<Systems>, Step<Act>>> {
         let mut changes = host::files(wanted, found);
         changes.extend(host::apps(wanted, found));
         let system = found.get(SYSTEM).map(|found| &found.state);
@@ -87,7 +90,7 @@ impl Controller for Darwin {
             let begins = matches!(act, Act::Activate(_));
             let fetch = begins.then(|| Step::Fetch(need.clone()));
             let steps = fetch.into_iter().chain([Step::Own(act)]).collect();
-            let change = Change::to(SYSTEM, &Systems::of(&need.system.path), steps);
+            let change = Change::to(SYSTEM, State::Own(Systems::of(&need.system.path)), steps);
             changes.push(if begins {
                 host::unless_refused(change, need, systems)
             } else {

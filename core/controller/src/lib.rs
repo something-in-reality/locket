@@ -43,9 +43,9 @@
 //!         Ok(there.map(|path| (path.clone(), Found::ours(()))).collect())
 //!     }
 //!
-//!     fn plan(wanted: &Vec<String>, found: &Resources<()>) -> Vec<Change<String>> {
+//!     fn plan(wanted: &Vec<String>, found: &Resources<()>) -> Vec<Change<(), String>> {
 //!         let missing = wanted.iter().filter(|path| !found.contains_key(*path));
-//!         missing.map(|path| Change::to(path, &(), vec![path.clone()])).collect()
+//!         missing.map(|path| Change::to(path, (), vec![path.clone()])).collect()
 //!     }
 //!
 //!     async fn make(&self, _: &str, path: &String, _: &Permit) -> Result<()> {
@@ -64,6 +64,8 @@ pub mod exported;
 mod facts;
 mod json;
 mod run;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test;
 #[cfg(test)]
 mod tests;
 
@@ -72,7 +74,6 @@ use std::collections::BTreeMap;
 use locket::Declared;
 use locket::schema::{Name, Result};
 use serde::Serialize;
-use serde_json::Value;
 
 pub use facts::Facts;
 pub use json::{changed, like};
@@ -112,7 +113,10 @@ pub trait Controller {
 
     /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
     /// look at whose a resource is: no change of someone else's is made.
-    fn plan(wanted: &Self::Wanted, found: &Resources<Self::State>) -> Vec<Change<Self::Step>>;
+    fn plan(
+        wanted: &Self::Wanted,
+        found: &Resources<Self::State>,
+    ) -> Vec<Change<Self::State, Self::Step>>;
 
     /// Makes one step of a planned change, which `reject` refuses until a newer declaration, or
     /// until the resource is found otherwise.
@@ -145,10 +149,10 @@ impl<T> Found<T> {
 
 /// A change of one resource, and the steps that make it, in order.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Change<S> {
+pub struct Change<T, S> {
     pub resource: String,
-    /// `None` where the resource is deleted.
-    pub to: Option<Value>,
+    /// What is found once the steps are made: `None` where the resource is deleted.
+    pub to: Option<T>,
     /// What is deleted with it and cannot be made again, which a person reads before they agree to
     /// the change.
     pub loses: Option<String>,
@@ -159,13 +163,12 @@ pub struct Change<S> {
     pub steps: Result<Vec<S>, String>,
 }
 
-impl<S> Change<S> {
-    /// Returns the change of `resource`, whether it exists or not, to `to`, which must serialize to
-    /// JSON.
-    pub fn to(resource: impl Into<String>, to: &impl Serialize, steps: Vec<S>) -> Change<S> {
+impl<T, S> Change<T, S> {
+    /// Returns the change of `resource`, whether it exists or not, to `to`.
+    pub fn to(resource: impl Into<String>, to: T, steps: Vec<S>) -> Change<T, S> {
         Change {
             resource: resource.into(),
-            to: Some(serde_json::to_value(to).expect("what is wanted serializes to JSON")),
+            to: Some(to),
             loses: None,
             restarts: None,
             steps: Ok(steps),
@@ -173,7 +176,7 @@ impl<S> Change<S> {
     }
 
     /// Returns the deletion of `resource`.
-    pub fn delete(resource: impl Into<String>, steps: Vec<S>) -> Change<S> {
+    pub fn delete(resource: impl Into<String>, steps: Vec<S>) -> Change<T, S> {
         Change {
             resource: resource.into(),
             to: None,
@@ -185,7 +188,7 @@ impl<S> Change<S> {
 
     /// Returns the change with each of its steps as `step` returns it, as where a controller's plan
     /// is put together from those of several kinds of resources.
-    pub fn map<T>(self, step: impl FnMut(S) -> T) -> Change<T> {
+    pub fn map<U>(self, step: impl FnMut(S) -> U) -> Change<T, U> {
         Change {
             resource: self.resource,
             to: self.to,
@@ -200,7 +203,7 @@ impl<S> Change<S> {
     /// Returns the change as one that deletes `what` with the resource, such as `everything on its
     /// disk`.
     #[must_use]
-    pub fn losing(self, what: impl Into<String>) -> Change<S> {
+    pub fn losing(self, what: impl Into<String>) -> Change<T, S> {
         Change {
             loses: Some(what.into()),
             ..self
@@ -209,7 +212,7 @@ impl<S> Change<S> {
 
     /// Returns the change as one for which a host restarts if `why` is given.
     #[must_use]
-    pub fn restarting(self, why: Option<String>) -> Change<S> {
+    pub fn restarting(self, why: Option<String>) -> Change<T, S> {
         Change {
             restarts: why,
             ..self
@@ -218,7 +221,7 @@ impl<S> Change<S> {
 
     /// Returns the change as one that cannot be made, for the reason `why`.
     #[must_use]
-    pub fn refused(self, why: impl Into<String>) -> Change<S> {
+    pub fn refused(self, why: impl Into<String>) -> Change<T, S> {
         Change {
             steps: Err(why.into()),
             ..self
@@ -235,7 +238,10 @@ const THEIRS: &str = "it exists, and is not this locket's";
 
 /// Returns the plan of `M` that turns `found` into `wanted`, without a change of someone else's
 /// resource: a deletion is left out, and any other change refused.
-fn plan<M: Controller>(wanted: &M::Wanted, found: &Resources<M::State>) -> Vec<Change<M::Step>> {
+fn plan<M: Controller>(
+    wanted: &M::Wanted,
+    found: &Resources<M::State>,
+) -> Vec<Change<M::State, M::Step>> {
     let changes = M::plan(wanted, found).into_iter();
     let allowed = changes.filter_map(|change| {
         let theirs = found.get(&change.resource).is_some_and(|found| !found.ours);

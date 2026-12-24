@@ -105,7 +105,10 @@ pub(crate) async fn find(wanted: &Files) -> Result<BTreeMap<String, Placed>> {
     Ok(placed.collect())
 }
 
-pub(crate) fn plan<S, A>(wanted: &Files, found: &Resources<State<S>>) -> Vec<Change<Step<A>>> {
+pub(crate) fn plan<S, A>(
+    wanted: &Files,
+    found: &Resources<State<S>>,
+) -> Vec<Change<State<S>, Step<A>>> {
     let current = |name: &str| {
         let state = found.get(name).map(|found| &found.state);
         matches!(state, Some(State::File(Placed { current: true })))
@@ -115,13 +118,10 @@ pub(crate) fn plan<S, A>(wanted: &Files, found: &Resources<State<S>>) -> Vec<Cha
         if current(&name) {
             return None;
         }
-        let change = Change::to(name, &Placed { current: true }, Vec::new());
+        let change = |steps| Change::to(name, State::File(Placed { current: true }), steps);
         Some(match content {
-            Ok(content) => Change {
-                steps: Ok(vec![Step::Write(path.clone(), content.clone())]),
-                ..change
-            },
-            Err(why) => change.refused(why),
+            Ok(content) => change(vec![Step::Write(path.clone(), content.clone())]),
+            Err(why) => change(Vec::new()).refused(why),
         })
     });
     let paths = found.keys().filter_map(|name| name.strip_prefix(FILE));

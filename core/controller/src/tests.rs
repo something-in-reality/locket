@@ -224,7 +224,7 @@ impl Controller for Toy {
         self.ask(read).await
     }
 
-    fn plan(wanted: &Numbers, found: &Resources<Number>) -> Vec<Change<Step>> {
+    fn plan(wanted: &Numbers, found: &Resources<Number>) -> Vec<Change<Number, Step>> {
         let set = wanted.iter().filter_map(|(name, value)| {
             let set = Step::Set(name.clone(), *value);
             let steps = match found.get(name) {
@@ -235,7 +235,7 @@ impl Controller for Toy {
             let to = Number {
                 value: Some(*value),
             };
-            Some(Change::to(name, &to, steps))
+            Some(Change::to(name, to, steps))
         });
         let unwanted = found.iter().filter(|(name, _)| !wanted.contains_key(*name));
         let deleted = unwanted.map(|(name, _)| {

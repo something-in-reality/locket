@@ -102,7 +102,7 @@ impl Controller for Nixos {
     /// Returns the files, the confirmation of the boot, the apps, and then the switch, so that a
     /// system starts with what it needs. What continues a trial comes before the apps, as its timer
     /// runs. While a boot awaits another host's answer its system does too, and no other is tried.
-    fn plan(wanted: &Wanted, found: &Resources<State<Own>>) -> Vec<Change<Step<Act>>> {
+    fn plan(wanted: &Wanted, found: &Resources<State<Own>>) -> Vec<Change<State<Own>, Step<Act>>> {
         let own = |name: &str| match &found.get(name)?.state {
             State::Own(own) => Some(own),
             _ => None,
@@ -116,7 +116,11 @@ impl Controller for Nixos {
         };
         if !confirm.is_empty() {
             let steps = confirm.iter().cloned().map(Step::Own).collect();
-            changes.push(Change::to(BOOT, &Boot::Confirmed, steps));
+            changes.push(Change::to(
+                BOOT,
+                State::Own(Own::Boot(Boot::Confirmed)),
+                steps,
+            ));
         }
         let (Some(need), Some(Own::System { host, boots })) = (&wanted.system, own(SYSTEM)) else {
             changes.extend(apps);
@@ -132,9 +136,12 @@ impl Controller for Nixos {
         let confirm = awaits.then_some(confirm).into_iter().flatten();
         let acts = confirm.chain(acts).map(Step::Own);
         let steps: Vec<_> = fetch.into_iter().chain(acts).collect();
-        let to = Systems::of(&need.system.path);
+        let to = State::Own(Own::System {
+            host: Host::of(&need.system.path),
+            boots: boots.clone(),
+        });
         let switch =
-            (!steps.is_empty()).then(|| Change::to(SYSTEM, &to, steps).restarting(restarts));
+            (!steps.is_empty()).then(|| Change::to(SYSTEM, to, steps).restarting(restarts));
         if begins {
             changes.extend(apps);
             let switch = switch.map(|switch| host::unless_refused(switch, need, &host.systems));

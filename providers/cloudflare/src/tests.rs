@@ -1,7 +1,9 @@
 //! The plan of a zone.
 
+use controller::test::plans_once;
 use proptest::collection::{btree_map, btree_set};
 use proptest::prelude::*;
+use serde_json::json;
 
 use super::*;
 
@@ -56,19 +58,17 @@ proptest! {
         let mut has: BTreeMap<String, String> =
             found.iter().map(|value| (format!("id {value}"), value.clone())).collect();
         let zone = zone(Kind::A, wanted.clone());
-        let writes = |has: &BTreeMap<String, String>| -> Vec<Write> {
-            let found = [(resource(NAME, "A"), Found::ours(state(has)))].into();
-            let changes = Cloudflare::plan(&zone, &found).into_iter();
-            changes.flat_map(|change| change.steps.expect("steps")).collect()
-        };
-        let planned = writes(&has);
+        let there = [(resource(NAME, "A"), Found::ours(state(&has)))].into();
+        plans_once::<Cloudflare>(&zone, &there);
+        let changes = Cloudflare::plan(&zone, &there).into_iter();
+        let planned: Vec<Write> =
+            changes.flat_map(|change| change.steps.expect("steps")).collect();
         let (missing, extra) = (wanted.difference(&found), found.difference(&wanted));
         prop_assert_eq!(planned.len(), missing.count().max(extra.count()));
         for write in &planned {
             perform(&mut has, write);
         }
         prop_assert_eq!(has.values().cloned().collect::<BTreeSet<_>>(), wanted);
-        prop_assert!(writes(&has).is_empty());
     }
 
     #[test]

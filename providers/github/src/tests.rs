@@ -1,5 +1,6 @@
 //! The plan of an owner.
 
+use controller::test::plans_once;
 use proptest::prelude::*;
 use proptest::sample::select;
 
@@ -47,18 +48,21 @@ fn any_repository() -> impl Strategy<Value = Fields> {
 
 proptest! {
     #[test]
-    fn the_steps_of_a_repository_leave_what_is_wanted_and_a_second_plan_has_none(
+    fn the_steps_of_a_repository_leave_what_is_wanted(
         mut has in prop::option::of(any_repository()),
         mut wanted in any_repository(),
     ) {
         wanted.insert(MARKED.to_owned(), json!(true));
         let stays = |fields: &Fields| [ARCHIVED, MARKED].iter().all(|it| fields[*it] == json!(true));
         let kept = has.as_ref().filter(|has| stays(has) && stays(&wanted)).cloned();
+        let resource = |fields: Fields| ("repository site".to_owned(), fields);
+        let found = has.clone().map(resource).into_iter();
+        let found = found.map(|(name, fields)| (name, Found::ours(fields))).collect();
+        plans_once::<Github>(&[resource(wanted.clone())].into_iter().collect(), &found);
         for step in repository("site", has.as_ref(), &wanted) {
             perform(&mut has, &step);
         }
         prop_assert_eq!(has.as_ref(), Some(&kept.unwrap_or_else(|| wanted.clone())));
-        prop_assert!(repository("site", has.as_ref(), &wanted).is_empty());
     }
 }
 
@@ -75,6 +79,8 @@ fn the_members_are_one_list_and_whoever_it_lacks_is_removed_by_name() {
     let found = fields(&json!({ "User": "member", "stranger": "admin" }));
     let wanted = fields(&json!({ "user": "admin", "new": "member" }));
     let found = spelled(found, &wanted);
+    let there = [(MEMBERS.to_owned(), Found::ours(found.clone()))].into();
+    plans_once::<Github>(&[(MEMBERS.to_owned(), wanted.clone())].into(), &there);
     let change = members(&found, &wanted).expect("a change");
     let steps = [
         Step::Admit("new".to_owned(), json!("member")),
@@ -83,7 +89,6 @@ fn the_members_are_one_list_and_whoever_it_lacks_is_removed_by_name() {
     ];
     assert_eq!(change.steps, Ok(steps.into()));
     assert_eq!(change.loses.as_deref(), Some("the access of `stranger`"));
-    assert_eq!(members(&wanted, &wanted), None);
 }
 
 #[test]

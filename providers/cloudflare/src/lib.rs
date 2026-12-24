@@ -22,7 +22,7 @@ use locket::{Declared, setting};
 use provider::http::Write;
 use provider::settings;
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::client::Client;
 use crate::dns::{Set, Stored, resource};
@@ -51,6 +51,7 @@ enum State {
     /// The values of the records of one name and type, and the id of each.
     Records {
         values: Vec<String>,
+        #[serde(skip)]
         ids: Vec<String>,
     },
     /// The fields of a setting or of the bot management.
@@ -102,7 +103,7 @@ impl Controller for Cloudflare {
     }
 
     /// Deletes records first: a name takes no address beside an alias.
-    fn plan(zone: &Zone, found: &Resources<State>) -> Vec<Change<Write>> {
+    fn plan(zone: &Zone, found: &Resources<State>) -> Vec<Change<State, Write>> {
         let deleted = found.iter().filter_map(|(resource, found)| {
             let State::Records { ids, .. } = &found.state else {
                 return None;
@@ -149,15 +150,18 @@ fn path(resource: &str) -> (Method, Vec<&str>) {
 }
 
 /// Returns the change of `resource` to the records of `set`, if they differ.
-fn set_of(resource: &str, set: &Set, found: &Resources<State>) -> Option<Change<Write>> {
+fn set_of(resource: &str, set: &Set, found: &Resources<State>) -> Option<Change<State, Write>> {
     let state = |resource: &str| found.get(resource).map(|found| &found.state);
     let mut missing = set.clone();
     if let Some(State::Records { values, .. }) = state(&dns::other(resource)) {
         missing.values.retain(|value| !values.contains(value));
     }
     let steps = records(&missing, state(resource));
-    let wanted = json!({ "values": set.values });
-    let change = (!steps.is_empty()).then(|| Change::to(resource, &wanted, steps))?;
+    let to = State::Records {
+        values: set.values.iter().cloned().collect(),
+        ids: Vec::new(),
+    };
+    let change = (!steps.is_empty()).then(|| Change::to(resource, to, steps))?;
     Some(match excluding(set, found) {
         Some(other) => change.refused(format!(
             "`{other}` is not this locket's, and a name has either an alias or addresses"
@@ -208,7 +212,7 @@ fn fields(
     resource: &str,
     wanted: &Map<String, Value>,
     found: &Resources<State>,
-) -> Option<Change<Write>> {
+) -> Option<Change<State, Write>> {
     let found = match found.get(resource).map(|found| &found.state) {
         Some(State::Fields(fields)) => Value::Object(fields.clone()),
         _ => Value::Null,
@@ -217,7 +221,8 @@ fn fields(
     let write = |(method, path): (Method, Vec<&str>)| {
         Write::new(method, &path, Some(Value::Object(differing.clone())))
     };
-    (!differing.is_empty()).then(|| Change::to(resource, wanted, vec![write(path(resource))]))
+    let to = State::Fields(wanted.clone());
+    (!differing.is_empty()).then(|| Change::to(resource, to, vec![write(path(resource))]))
 }
 
 /// Returns `resources` as they are made: the records of a name that points at a host, `address <name>`, have

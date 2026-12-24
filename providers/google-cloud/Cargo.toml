@@ -32,3 +32,6 @@ rustls-pki-types.workspace = true
 flate2.workspace = true
 tar.workspace = true
 wasip3.workspace = true
+
+[dev-dependencies]
+controller = { workspace = true, features = ["test-utils"] }

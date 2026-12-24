@@ -116,14 +116,14 @@ pub(crate) fn plan(
     wanted: &BTreeMap<String, Wanted>,
     builder: &str,
     found: &Resources<State>,
-) -> Vec<Change<Step>> {
+) -> Vec<Change<State, Step>> {
     let mut changes = Vec::new();
     let network = found.contains_key(NETWORK);
     let foreign = found.get(NETWORK).is_some_and(|network| !network.ours);
     if !wanted.is_empty() && !network {
         changes.push(Change::to(
             NETWORK,
-            &State::Network {},
+            State::Network {},
             vec![Step::MakeNetwork],
         ));
     }
@@ -136,7 +136,7 @@ pub(crate) fn plan(
             }) => (machine, !ours),
             _ => (&nothing, false),
         };
-        let same = || Change::to(resource(host), &State::Machine(has.clone()), Vec::new());
+        let same = || Change::to(resource(host), State::Machine(has.clone()), Vec::new());
         let change = change(host, wanted, host == builder, has).or_else(|| theirs.then(same));
         changes.extend(change.map(|change| match foreign {
             true => {
@@ -164,7 +164,12 @@ pub(crate) fn plan(
     changes
 }
 
-fn change(host: &str, wanted: &Wanted, builder: bool, has: &Machine) -> Option<Change<Step>> {
+fn change(
+    host: &str,
+    wanted: &Wanted,
+    builder: bool,
+    has: &Machine,
+) -> Option<Change<State, Step>> {
     let host = host.to_owned();
     let Settings {
         zone,
@@ -189,7 +194,7 @@ fn change(host: &str, wanted: &Wanted, builder: bool, has: &Machine) -> Option<C
         return None;
     }
     if let Some(why) = had.and_then(|had| unchangeable(had, wanted, builder)) {
-        return Some(Change::to(resource(&host), &State::Machine(to), Vec::new()).refused(why));
+        return Some(Change::to(resource(&host), State::Machine(to), Vec::new()).refused(why));
     }
     let retyped = had.is_some_and(|had| had.running && had.machine_type != *machine_type);
     let restarts = retyped.then(|| "its machine type changes".to_owned());
@@ -245,7 +250,7 @@ fn change(host: &str, wanted: &Wanted, builder: bool, has: &Machine) -> Option<C
         host: host.clone(),
         region: region.clone(),
     }));
-    Some(Change::to(resource(&host), &State::Machine(to), steps).restarting(restarts))
+    Some(Change::to(resource(&host), State::Machine(to), steps).restarting(restarts))
 }
 
 /// Returns the steps that delete `machine`, all that a project has of the machine of `host`.
@@ -309,12 +314,14 @@ fn unchangeable(had: &Instance, wanted: &Wanted, builder: bool) -> Option<String
 
 #[cfg(test)]
 mod tests {
+    use controller::test::plans_once;
     use locket::schema::declaration::Digest;
     use locket::schema::identity::{Name, Root, Seed};
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::GoogleCloud;
 
     fn locket() -> Locket {
         let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
@@ -390,8 +397,14 @@ mod tests {
     }
 
     /// Returns the plan of `wanted` in `project`.
-    fn planned(wanted: &BTreeMap<String, Wanted>, project: &Listed) -> Vec<Change<Step>> {
-        plan(wanted, "", &found(project, &locket(), wanted.keys()))
+    fn planned(wanted: &BTreeMap<String, Wanted>, project: &Listed) -> Vec<Change<State, Step>> {
+        let found = found(project, &locket(), wanted.keys());
+        let all = crate::Wanted {
+            machines: wanted.clone(),
+            ..crate::Wanted::default()
+        };
+        plans_once::<GoogleCloud>(&all, &found);
+        plan(wanted, "", &found)
     }
 
     /// Returns the steps, each by its name alone, that make of the machine of `project` one with `settings`.

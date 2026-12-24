@@ -103,7 +103,7 @@ impl Controller for Builder {
 
     /// Returns the derivations first, so that the hosts that wait for them build beside the
     /// builder.
-    fn plan(wanted: &Wanted, found: &Resources<Kept>) -> Vec<Change<Step>> {
+    fn plan(wanted: &Wanted, found: &Resources<Kept>) -> Vec<Change<Kept, Step>> {
         let kept = |name: &str, path: &StorePath| {
             let state = found.get(name).map(|found| &found.state);
             state.is_some_and(|kept| kept.path == *path)
@@ -118,7 +118,7 @@ impl Controller for Builder {
             let path = work.path().clone();
             Change::to(
                 name,
-                &Kept { path },
+                Kept { path },
                 vec![Step::Keep(name.clone(), work.clone())],
             )
         });
@@ -218,6 +218,7 @@ fn contents(process: Process, written: StreamReader<u8>) -> Contents {
 mod tests {
     use std::sync::Arc;
 
+    use controller::test::plans_once;
     use locket::schema::declaration::{Declaration, Envelope};
     use locket::schema::test::{LOCKET, path, root};
 
@@ -236,7 +237,9 @@ mod tests {
         };
         let kept = |name: &str| (name.to_owned(), Found::ours(Kept { path: path("old") }));
         let found: Resources<Kept> = ["app site", "app gone"].map(kept).into();
-        let changes = Builder::plan(&Wanted::of(&declared), &found).into_iter();
+        let wanted = Wanted::of(&declared);
+        plans_once::<Builder>(&wanted, &found);
+        let changes = Builder::plan(&wanted, &found).into_iter();
         let dropped = changes.filter(|change| change.to.is_none());
         dropped.map(|change| change.resource).collect()
     }

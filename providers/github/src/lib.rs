@@ -163,12 +163,12 @@ impl Controller for Github {
         Ok(resources)
     }
 
-    fn plan(owner: &Owner, found: &Resources<Fields>) -> Vec<Change<Step>> {
+    fn plan(owner: &Owner, found: &Resources<Fields>) -> Vec<Change<Fields, Step>> {
         let made = owner.iter().filter_map(|(name, wanted)| {
             let has = found.get(name).map(|found| &found.state);
             if let Some(now) = has.and_then(|has| has.get(FULL_NAME)?.as_str()) {
                 let why = format!("it was renamed to `{now}` on GitHub: name it so in the files");
-                return Some(Change::to(name, wanted, Vec::new()).refused(why));
+                return Some(Change::to(name, wanted.clone(), Vec::new()).refused(why));
             }
             if name == MEMBERS {
                 return members(has.unwrap_or(&Fields::new()), wanted);
@@ -182,7 +182,7 @@ impl Controller for Github {
                     set.into_iter().collect()
                 }
             };
-            (!steps.is_empty()).then(|| Change::to(name, wanted, steps))
+            (!steps.is_empty()).then(|| Change::to(name, wanted.clone(), steps))
         });
         // What the files still call by the name that it had stays.
         let renamed = found.values().filter_map(|found| {
@@ -319,7 +319,7 @@ fn spelled(found: Fields, wanted: &Fields) -> Fields {
 
 /// Returns the change that turns the members `found` into those `wanted`, if they differ. Removing somebody
 /// takes a deploy that names it, so that who was added on GitHub is not removed unseen.
-fn members(found: &Fields, wanted: &Fields) -> Option<Change<Step>> {
+fn members(found: &Fields, wanted: &Fields) -> Option<Change<Fields, Step>> {
     let admitted = wanted
         .iter()
         .filter(|(login, role)| found.get(*login) != Some(role));
@@ -329,7 +329,7 @@ fn members(found: &Fields, wanted: &Fields) -> Option<Change<Step>> {
         .filter(|it| !wanted.contains_key(*it))
         .collect();
     let steps = admitted.chain(removed.iter().map(|&login| Step::Remove(login.clone())));
-    let change = Change::to(MEMBERS, wanted, steps.collect());
+    let change = Change::to(MEMBERS, wanted.clone(), steps.collect());
     let names: Vec<String> = removed.iter().map(|login| format!("`{login}`")).collect();
     let change = match names.is_empty() {
         true => change,

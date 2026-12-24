@@ -77,7 +77,7 @@ impl Controller for Hypervisor {
         Ok(resources)
     }
 
-    fn plan(wanted: &Self::Wanted, found: &Resources<Guest>) -> Vec<Change<Step>> {
+    fn plan(wanted: &Self::Wanted, found: &Resources<Guest>) -> Vec<Change<Guest, Step>> {
         guest::plan(wanted, found)
     }
 

@@ -4,6 +4,7 @@
 //! does.
 
 use std::collections::BTreeMap;
+use std::ops::Not;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -75,10 +76,27 @@ pub(crate) struct Host {
     #[serde(flatten)]
     pub(crate) systems: Systems,
     /// Whether the host has rebooted since it began the trial.
+    #[serde(skip_serializing_if = "Not::not")]
     pub(crate) rebooted: bool,
+    #[serde(skip_serializing_if = "Not::not")]
     pub(crate) reverts: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) activation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) revert: Option<String>,
+}
+
+impl Host {
+    /// Returns a host that has switched to `system`.
+    pub(crate) fn of(system: &StorePath) -> Host {
+        Host {
+            systems: Systems::of(system),
+            rebooted: false,
+            reverts: false,
+            activation: None,
+            revert: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,10 +229,7 @@ mod tests {
                 tries: tries.map(path),
                 refused: None,
             },
-            rebooted: false,
-            reverts: false,
-            activation: None,
-            revert: None,
+            ..Host::of(&path(runs))
         }
     }
 

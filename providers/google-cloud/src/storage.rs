@@ -192,7 +192,7 @@ pub(crate) enum Step {
 /// Returns the changes that turn `found` into the bucket `wanted`. In a pool or a bucket that is somebody
 /// else's nothing is made. No bucket is ever deleted, and no pool, through which the hosts reach it: a bucket
 /// that is no longer wanted is nobody's.
-pub(crate) fn plan(wanted: Option<&Wanted>, found: &Resources<State>) -> Vec<Change<Step>> {
+pub(crate) fn plan(wanted: Option<&Wanted>, found: &Resources<State>) -> Vec<Change<State, Step>> {
     let mut changes = Vec::new();
     if let Some(Wanted { name, bucket }) = wanted {
         let pool = &bucket.settings.pool;
@@ -202,7 +202,7 @@ pub(crate) fn plan(wanted: Option<&Wanted>, found: &Resources<State>) -> Vec<Cha
         let [pooled, stored] = resources;
         if !found.get(&pooled).is_some_and(|found| found.ours) {
             let steps = vec![Step::MakePool(pool.clone())];
-            changes.push(Change::to(pooled, &State::Pool {}, steps));
+            changes.push(Change::to(pooled, State::Pool {}, steps));
         }
         changes.extend(store(stored, name, &Stored::from(&bucket.settings), found));
         if !theirs {
@@ -212,6 +212,7 @@ pub(crate) fn plan(wanted: Option<&Wanted>, found: &Resources<State>) -> Vec<Cha
     }
     for (resource, found) in found {
         if let (State::Bucket(stored), Some(bucket)) = (&found.state, resource.strip_prefix(BUCKET))
+            && stored.owner != Owner::Nobody
             && wanted.is_none_or(|wanted| wanted.name != bucket)
         {
             let release = Step::Release {
@@ -222,7 +223,7 @@ pub(crate) fn plan(wanted: Option<&Wanted>, found: &Resources<State>) -> Vec<Cha
                 owner: Owner::Nobody,
                 ..stored.clone()
             };
-            changes.push(Change::to(resource, &State::Bucket(stored), vec![release]).losing(LOST));
+            changes.push(Change::to(resource, State::Bucket(stored), vec![release]).losing(LOST));
         }
     }
     changes
@@ -234,9 +235,9 @@ fn store(
     bucket: &str,
     wanted: &Stored,
     found: &Resources<State>,
-) -> Option<Change<Step>> {
+) -> Option<Change<State, Step>> {
     let (bucket, stored) = (bucket.to_owned(), wanted.clone());
-    let change = |steps| Change::to(&resource, &State::Bucket(wanted.clone()), steps);
+    let change = |steps| Change::to(&resource, State::Bucket(wanted.clone()), steps);
     match found.get(&resource).map(|found| &found.state) {
         Some(State::Bucket(has)) if has == wanted => None,
         Some(State::Bucket(has)) if has.location != wanted.location => {
@@ -249,7 +250,10 @@ fn store(
 }
 
 /// Returns the changes by which the pool admits the components of each host of `wanted`, and of no other.
-fn admit(wanted: &declaration::Bucket<Settings>, found: &Resources<State>) -> Vec<Change<Step>> {
+fn admit(
+    wanted: &declaration::Bucket<Settings>,
+    found: &Resources<State>,
+) -> Vec<Change<State, Step>> {
     let pool = &wanted.settings.pool;
     let mut changes = Vec::new();
     for (host, key) in &wanted.hosts {
@@ -264,7 +268,7 @@ fn admit(wanted: &declaration::Bucket<Settings>, found: &Resources<State>) -> Ve
         }
         let (pool, host) = (pool.clone(), host.to_string());
         let long = PROVIDER.len() + host.len() > LONGEST;
-        let change = Change::to(resource, &state, vec![Step::Admit { pool, host, access }]);
+        let change = Change::to(resource, state, vec![Step::Admit { pool, host, access }]);
         changes.push(match long {
             true => change
                 .refused("Google's name for it is too long: a host's has 27 characters at most"),
@@ -297,7 +301,7 @@ fn grant(
     bucket: &str,
     wanted: &declaration::Bucket<Settings>,
     found: &Resources<State>,
-) -> Vec<Change<Step>> {
+) -> Vec<Change<State, Step>> {
     let folders = found
         .iter()
         .filter_map(|(resource, found)| match &found.state {
@@ -324,7 +328,7 @@ fn grant(
         let resource = format!("{FOLDER}{folder}");
         let make = has.is_none().then_some(Step::MakeFolder { bucket, folder });
         let steps = make.into_iter().chain([grant]).collect();
-        Some(Change::to(resource, &State::Folder(to), steps))
+        Some(Change::to(resource, State::Folder(to), steps))
     });
     changes.collect()
 }
@@ -627,7 +631,10 @@ impl Making<'_> {
 
 #[cfg(test)]
 mod tests {
+    use controller::test::plans_once;
+
     use super::*;
+    use crate::GoogleCloud;
 
     const CLOUD: Name = Name::from_static("cloud");
     const VM: Name = Name::from_static("vm");
@@ -678,7 +685,17 @@ mod tests {
         found
     }
 
-    fn named(changes: &[Change<Step>]) -> Vec<&str> {
+    /// Returns the plan that turns `found` into `wanted`.
+    fn planned(wanted: Option<&Wanted>, found: &Resources<State>) -> Vec<Change<State, Step>> {
+        let all = crate::Wanted {
+            storage: wanted.cloned(),
+            ..crate::Wanted::default()
+        };
+        plans_once::<GoogleCloud>(&all, found);
+        plan(wanted, found)
+    }
+
+    fn named(changes: &[Change<State, Step>]) -> Vec<&str> {
         changes
             .iter()
             .map(|change| change.resource.as_str())
@@ -688,7 +705,7 @@ mod tests {
     #[test]
     fn a_bucket_is_made_with_a_folder_for_each_component_and_then_changes_nothing() {
         let wanted = wanted();
-        let changes = plan(Some(&wanted), &Resources::new());
+        let changes = planned(Some(&wanted), &Resources::new());
         let resources = [
             "pool locket-home",
             "bucket home",
@@ -697,7 +714,7 @@ mod tests {
             "folder log/",
         ];
         assert_eq!(named(&changes), resources);
-        assert_eq!(plan(Some(&wanted), &made(&wanted)), []);
+        assert_eq!(planned(Some(&wanted), &made(&wanted)), []);
     }
 
     #[test]
@@ -711,7 +728,7 @@ mod tests {
             if let State::Bucket(stored) = &mut found_there.state {
                 stored.owner = Owner::Other;
             }
-            let changes = plan(Some(&wanted), &found);
+            let changes = planned(Some(&wanted), &found);
             let within =
                 |change: &&str| change.starts_with("access") || change.starts_with("folder");
             assert!(!named(&changes).iter().any(within), "{theirs}: {changes:?}");
@@ -723,7 +740,7 @@ mod tests {
     fn a_bucket_changes_its_class_in_place_and_never_leaves_its_location() {
         let (mut wanted, found) = (wanted(), made(&wanted()));
         wanted.bucket.settings.storage_class = Some("nearline".to_owned());
-        let changes = plan(Some(&wanted), &found);
+        let changes = planned(Some(&wanted), &found);
         assert_eq!(named(&changes), ["bucket home"]);
         assert!(matches!(
             changes[0].steps.as_deref(),
@@ -731,7 +748,7 @@ mod tests {
         ));
         wanted.bucket.settings.location = "us".to_owned();
         let refused = "a bucket cannot leave its location, US-CENTRAL1".to_owned();
-        assert_eq!(plan(Some(&wanted), &found)[0].steps, Err(refused));
+        assert_eq!(planned(Some(&wanted), &found)[0].steps, Err(refused));
     }
 
     #[test]
@@ -739,12 +756,12 @@ mod tests {
         let (mut wanted, found) = (wanted(), made(&wanted()));
         wanted.bucket.hosts = [(VM, wanted.bucket.hosts[&CLOUD].clone())].into();
         wanted.bucket.folders.remove("backup/cloud/");
-        let changes = plan(Some(&wanted), &found);
+        let changes = planned(Some(&wanted), &found);
         assert_eq!(
             named(&changes),
             ["access vm", "access cloud", "folder backup/cloud/"]
         );
-        let nobody = serde_json::to_value(State::Folder(Folder::default())).expect("JSON");
+        let nobody = State::Folder(Folder::default());
         assert_eq!((&changes[1].to, &changes[2].to), (&None, &Some(nobody)));
     }
 
@@ -753,7 +770,7 @@ mod tests {
         let mut other = wanted();
         other.name = "another".to_owned();
         for wanted_now in [None, Some(&other)] {
-            let changes = plan(wanted_now, &made(&wanted()));
+            let changes = planned(wanted_now, &made(&wanted()));
             let lost = changes.iter().filter(|change| change.loses.is_some());
             let lost: Vec<_> = lost
                 .map(|change| (change.resource.as_str(), change.steps.as_deref()))

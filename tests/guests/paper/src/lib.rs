@@ -58,13 +58,13 @@ impl Controller for Paper {
         Ok(found.collect())
     }
 
-    fn plan(desk: &Desk, found: &Resources<String>) -> Vec<Change<Step>> {
+    fn plan(desk: &Desk, found: &Resources<String>) -> Vec<Change<String, Step>> {
         let written = desk.iter().filter_map(|(resource, text)| {
             let same = found
                 .get(resource)
                 .is_some_and(|found| found.state == *text);
             let write = Step::Write(resource.clone(), text.clone());
-            (!same).then(|| Change::to(resource, text, vec![write]))
+            (!same).then(|| Change::to(resource, text.clone(), vec![write]))
         });
         let burnt = found
             .keys()

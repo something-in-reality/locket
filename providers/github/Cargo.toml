@@ -22,5 +22,6 @@ http.workspace = true
 controller.workspace = true
 
 [dev-dependencies]
+controller = { workspace = true, features = ["test-utils"] }
 bytes.workspace = true
 proptest.workspace = true
