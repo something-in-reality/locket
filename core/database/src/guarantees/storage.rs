@@ -66,62 +66,14 @@ async fn an_append_whose_answers_are_lost_is_stored_once_or_closes_the_log() {
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_host_whose_clock_is_behind_the_last_ones_writes_on() {
-    let mut place = Place::memory(InMemory::new());
-    let mut held = Vec::new();
-    for value in 0..32 {
-        let time = 1_000_000 - 1000 * u64::from(value);
-        let open = place.open(time).await;
-        assert_eq!(values(&open.store).await, held);
-        assert_matches!(append(&open.store, &[note("a", [value])]).await, Ok(_));
-        held.push([value]);
-        // Long enough for the tables to be merged.
-        tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
-        assert_matches!(append(&open.store, &[]).await, Ok(_));
-        if value % 3 > 0 {
-            open.store.close().await;
-        }
-        if value % 7 == 6 {
-            // The next opening is at the time of the first.
-            place.storage.clock = Arc::default();
-        }
-    }
-    let head = Head::read(&place.storage)
-        .await
-        .expect("read")
-        .expect("a head");
-    assert_eq!(
-        head.log, 4,
-        "the log is written anew each time the clock goes back"
-    );
-}
-
-#[tokio::test]
-async fn a_clock_that_was_ahead_dates_and_keeps_no_later_event() {
-    let place = Place::memory(InMemory::new());
-    let open = place.open(1000).await;
-    for (value, time) in [(0, 1000), (1, DAY), (2, 2000), (3, 90_000)] {
-        let puts = [note("a", [value])];
-        let appended = open.store.append(&user(), time, &NOTES, &puts, None).await;
-        assert_matches!(appended, Ok(_));
-    }
-    let times =
-        async || Vec::from_iter(records(&open.store).await.iter().map(|record| record.time));
-    assert_eq!(times().await, [1000, DAY, 2000, 90_000]);
-    let minute = [(NOTES, Retention::Period(60))].into();
-    let retained = open.store.retain(&user(), 100_000, &minute).await;
-    retained.expect("retained");
-    assert_eq!(times().await, [DAY, 90_000]);
-}
-
 #[tokio::test]
 async fn a_log_that_got_no_event_is_written_anew() {
     on_each(async |place| {
         // Its first batch never arrived.
         let store = Store::open(&place.storage, 0).await.expect("opened");
+        let mut copy = Vec::new();
+        store.copy(&mut copy).await.expect("copied");
         store.close().await;
-        let copy = crate::store::read(&place.storage, 0).await.expect("read");
         fs::write(place.host.path().join("restore"), copy).expect("written");
         let open = place.open(1000).await;
         assert_matches!(append(&open.store, &[note("a", [0])]).await, Ok(_));

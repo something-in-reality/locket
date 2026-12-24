@@ -196,17 +196,7 @@ impl Open {
             store.begin(time).await?;
             Ok(store)
         };
-        let mut store = opened(head.log).await;
-        // SlateDB writes to no log whose last write is of a time that this host's clock has not
-        // reached, but that is all it keeps from the log.
-        if let Err(Error::Log(error)) = &store
-            && error.kind() == slatedb::ErrorKind::Invalid
-        {
-            tracing::warn!("the log is ahead of this host's clock, and is written anew: {error}");
-            head.renew(&storage, &store::read(&storage, head.log).await?)
-                .await?;
-            store = opened(head.log).await;
-        }
+        let store = opened(head.log).await;
         let store = store.map_err(|error| match error {
             Error::Log(source) if source.kind() == slatedb::ErrorKind::Data => Error::Unreadable {
                 directory: directory.to_owned(),

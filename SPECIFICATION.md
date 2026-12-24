@@ -97,8 +97,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - Two processes that both believe they have the log do not shut each other out for ever: that of the newer declaration
   keeps it, or else the one that opened it last.
 - A host's clock is right, as NTP keeps it.
-- An event has the time of the clock of the host that stored it. A clock that was wrong dates no event stored after it was
-  put right.
+- An event has the time of the clock of the host that stored it.
 
 ## What a host keeps (`nix/modules/kept.nix`)
 

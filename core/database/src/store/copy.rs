@@ -2,21 +2,20 @@
 //! what [`Head`] says, each event with its topic, and the BLAKE3 hash of all that, in postcard.
 //!
 //! The database writes one to its directory every hour or day, where the host's backup takes it. A log is
-//! made from it again where the storage's own is lost, older or damaged, is of a version of SlateDB that
-//! this one no longer reads, or was last written by a host whose clock was ahead.
+//! made from it again where the storage's own is lost, older or damaged, or is of a version of
+//! SlateDB that this one no longer reads.
 
 use std::fs::File;
 use std::io::{self, Read as _, Write};
 use std::path::Path;
-use std::sync::Arc;
 
 use postcard_schema::Schema;
 use schema::TopicName;
 use schema::database::{Hash, Record};
 use serde::{Deserialize, Serialize};
-use slatedb::{DbReadOps, DbReader, DbReaderMode};
+use slatedb::DbReadOps;
 
-use super::{Batch, PAGE, PAGE_BYTES, Store, add, decode, folder, opening, scan};
+use super::{Batch, PAGE, PAGE_BYTES, Store, add, decode, opening, scan};
 use crate::error::Error;
 use crate::storage::Storage;
 
@@ -73,18 +72,6 @@ async fn write(log: &(impl DbReadOps + Sync), to: &mut impl Write) -> Result<u64
     }
     to.write_all(hash.finalize().as_bytes())?;
     Ok(hash.count() + HASH as u64)
-}
-
-/// Returns the copy of the log `number` of `storage`, which no process has open.
-pub(crate) async fn read(storage: &Storage, number: u64) -> Result<Vec<u8>, Error> {
-    let log = DbReader::builder(folder(number), Arc::clone(&storage.objects))
-        .with_reader_mode(DbReaderMode::FollowLatest)
-        .build()
-        .await?;
-    let mut copy = Vec::new();
-    write(&log, &mut copy).await?;
-    log.close().await?;
-    Ok(copy)
 }
 
 impl Store {

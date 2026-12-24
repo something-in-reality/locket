@@ -20,7 +20,7 @@
 //! on from the time in milliseconds, which is past every position given before, and a read from a
 //! position that was given elsewhere is refused.
 //!
-//! An event has the time that its host's clock says, which may be before that of the event before it.
+//! An event has the time that its host's clock says.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -47,7 +47,7 @@ use crate::storage::{LOG, Storage};
 mod copy;
 mod head;
 
-pub(crate) use copy::{copied, read};
+pub(crate) use copy::copied;
 pub(crate) use head::{Head, Owner};
 
 /// How much of the log is kept in memory.
@@ -419,9 +419,8 @@ impl Store {
 
     /// Deletes what `retention` no longer keeps of each topic at `time`: each event but its key's
     /// newest, or each older than the topic's period and than every event before it. A key whose newest
-    /// event that deletes, and which had a value, gets a removal by `by`. An event of a time that is yet
-    /// to come, from a clock that was ahead, is kept until then, and keeps no other. After an error
-    /// some topics may be done.
+    /// event that deletes, and which had a value, gets a removal by `by`. After an error some topics may
+    /// be done.
     pub(crate) async fn retain(
         &self,
         by: &Caller,
@@ -451,10 +450,7 @@ impl Store {
                 for (at, value) in page {
                     let old: Record = decode(&value)?;
                     if begins.is_some_and(|begins| old.time >= begins) {
-                        match old.time > time {
-                            true => continue,
-                            false => break 'topic,
-                        }
+                        break 'topic;
                     }
                     let newest_event = self.newest(topic, old.key.as_deref()).await?;
                     let is_newest =
