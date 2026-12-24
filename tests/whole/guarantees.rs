@@ -328,6 +328,8 @@ pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<Stri
 /// - What a host makes once it has restarted, which is shown: it keeps the boot, and writes its files again.
 /// - A file whose secret is sealed again, which shows as a change of the declaration.
 /// - A system that a host still waited for, by the declaration before.
+/// - Each step of a switch that is shown: a host that boots another system than it runs first boots that one
+///   again.
 async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
     // The controllers end what they were at.
     life.pass(LONG).await;
@@ -384,14 +386,19 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
             let booted = ["boot, ", "system, tries ", "file "]
                 .into_iter()
                 .any(begins);
-            let waited = before.hosts.get(host).is_some_and(|before| {
-                let (path, _) = nix::system(host, before.revision);
-                let to = made.rsplit(" -> ").next().unwrap_or_default();
-                begins("system, ") && path.to_string().starts_with(to.trim_end_matches('…'))
-            });
+            let switches = |files: &Files| {
+                files.hosts.get(host).is_some_and(|declared| {
+                    let (path, _) = nix::system(host, declared.revision);
+                    let to = made.rsplit(" -> ").next().unwrap_or_default();
+                    begins("system, ") && path.to_string().starts_with(to.trim_end_matches('…'))
+                })
+            };
+            let system = format!("nixos {host}: system, ");
+            let shows = shown.iter().any(|shown| shown.starts_with(&system));
             begins("") && !before.hosts.contains_key(host)
                 || booted && restarted.contains(host)
-                || waited
+                || switches(&before)
+                || shows && switches(&files)
         });
         its_own || sealed && made.contains(&format!(": file {PLACED}, "))
     };
