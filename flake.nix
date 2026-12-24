@@ -70,6 +70,7 @@
           ./nix/checks.nix
           ./nix/dev.nix
           ./nix/docs.nix
+          ./nix/restore.nix
           ./nix/switching.nix
         ];
         flake = {
