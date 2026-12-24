@@ -1,9 +1,10 @@
 # The flake's checks, over the fixture locket in checks/fixture/, the two of checks/chain/, and the locket
 # with a relay in checks/relay/: `evaluation` and `modules`, rules that span modules or a module and the
 # locket's files, each holding once it evaluates; what a host installs, built: `package`, `image` on
-# Linux, and `app`, the app template built by `lib.app`; and `launcher`, the Mac's launcher,
-# which no cargo builds, linted as the workspace is. The gate's steps run cargo's formatting,
-# lints and tests; no check repeats them.
+# Linux, and `app`, the app template built by `lib.app`; `boots` on Linux, what that image's system
+# boots against what is said of it before; and `launcher`, the Mac's launcher, which no cargo builds,
+# linted as the workspace is. The gate's steps run cargo's formatting, lints and tests; no check
+# repeats them.
 #
 # `packages.deps` is what the checks reuse from one commit to the next, which the gate's step
 # `flake` pins: the workspace's dependency builds (package.nix) and the app template's.
@@ -686,6 +687,29 @@ in
         touch $out
       '';
 
+      # What the system of `image` boots is the same as evaluated (boots.nix), from which a diff says that a host
+      # restarts, and as built, from which the host does.
+      boots =
+        let
+          config = nixos [
+            self.nixosModules.host
+            ./modules/image.nix
+            { services.locket.enable = true; }
+          ];
+        in
+        pkgs.runCommand "boots"
+          {
+            nativeBuildInputs = [ pkgs.jq ];
+            evaluated = builtins.toJSON (import ./boots.nix { inherit config lib; });
+            inherit (config.system.build) toplevel;
+          }
+          ''
+            jq --sort-keys --rawfile fstab $toplevel/etc/fstab \
+              '."org.nixos.bootspec.v1" | { kernel, initrd, kernelParams, $fstab }' $toplevel/boot.json > built
+            jq --sort-keys <<< "$evaluated" | diff - built
+            touch $out
+          '';
+
       # The app template as `lib.app` builds an app, with no Cargo.lock: its first build resolves
       # one among the crates the workspace's Cargo.lock names.
       app = (self.lib.app { self = self.templates.app.path; }).packages.${system}.default;
@@ -698,6 +722,7 @@ in
         inherit app launcher;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        inherit boots;
         image = fixture.packages.${system}.image;
       };
 
