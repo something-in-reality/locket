@@ -8,7 +8,7 @@ use http::{Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::providers::{Failures, Provider, Refusal, answer, bearer, body, empty, numbered, with};
+use crate::providers::{Failures, Provider, Refusal, answer, bearer, body, empty, with};
 
 /// The login of the organization in the GitHub account.
 pub const OWNER: &str = "example";
@@ -143,10 +143,6 @@ impl Provider for StandIn {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let method = request.method().clone();
         self.requests.push((method.clone(), path.clone()));
-        let query: BTreeMap<String, String> =
-            url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
-                .into_owned()
-                .collect();
         if bearer(request) != Some(self.token.as_str()) {
             let refused = json!({
                 "message": "Bad credentials",
@@ -168,7 +164,6 @@ impl Provider for StandIn {
         if segments == ["repositories"] {
             return self.identified(&login);
         }
-        let listed = |items: Vec<Value>| listed(&self.failures, request, items);
         let Some(owner) = self.owners.get_mut(&login) else {
             return missing();
         };
@@ -188,13 +183,6 @@ impl Provider for StandIn {
                     existing.extend(fields);
                 }
                 ok(&json!(owner.organization))
-            }
-            (Method::GET, ["orgs", "members"]) => {
-                let role = query.get("role").cloned().unwrap_or_default();
-                let members = (owner.members.iter())
-                    .filter(|(_, current)| **current == role)
-                    .map(|(login, _)| json!({ "login": login, "type": "User" }));
-                listed(members.collect())
             }
             (Method::GET, ["orgs", "memberships", user]) => {
                 let active = owner.members.get(*user).map(|role| (role, "active"));
@@ -227,9 +215,6 @@ impl Provider for StandIn {
                     Some(_) => empty(StatusCode::NO_CONTENT),
                     None => missing(),
                 }
-            }
-            (Method::GET, ["orgs" | "user", "repos"]) => {
-                listed(owner.repositories.values().cloned().collect())
             }
             (Method::POST, ["orgs" | "user", "repos"]) => {
                 let name = body(request)["name"]
@@ -310,29 +295,6 @@ fn missing() -> http::Response<Bytes> {
     answer(StatusCode::NOT_FOUND, &json!({ "message": "Not Found" }))
 }
 
-fn listed(
-    failures: &Failures,
-    request: &http::Request<Bytes>,
-    items: Vec<Value>,
-) -> http::Response<Bytes> {
-    let size = failures.size();
-    let number = numbered(request, "page").unwrap_or(1).max(1);
-    let (items, next) = failures.page(items, (number - 1).saturating_mul(size));
-    let listed = answer(StatusCode::OK, &json!(items));
-    if next.is_none() {
-        return listed;
-    }
-    let mut url = url::Url::parse(&request.uri().to_string()).expect("a request's URI");
-    let query: Vec<(String, String)> = (url.query_pairs().into_owned())
-        .filter(|(key, _)| key != "page")
-        .collect();
-    url.query_pairs_mut()
-        .clear()
-        .extend_pairs(query)
-        .append_pair("page", &(number + 1).to_string());
-    with(listed, header::LINK, &format!("<{url}>; rel=\"next\""))
-}
-
 impl StandIn {
     /// Returns the answer to a request for the repository with this `id`.
     fn identified(&self, id: &str) -> http::Response<Bytes> {
@@ -375,10 +337,10 @@ mod tests {
         };
         let created = sent(Method::POST, "/user/repos", &json!({ "name": "notes" }));
         assert_eq!(created.0, StatusCode::CREATED);
-        let named = |(_, listed): (StatusCode, Value)| listed[0]["name"].clone();
-        let mine = sent(Method::GET, "/user/repos", &Value::Null);
-        let theirs = sent(Method::GET, "/orgs/example/repos", &Value::Null);
-        assert_eq!([named(mine), named(theirs)], [json!("notes"), Value::Null]);
+        let named = |login: &str| format!("/repos/{login}/notes");
+        let mine = sent(Method::GET, &named("user"), &Value::Null).0;
+        let theirs = sent(Method::GET, &named("example"), &Value::Null).0;
+        assert_eq!([mine, theirs], [StatusCode::OK, StatusCode::NOT_FOUND]);
         let kind = |login: &str| format!("/users/{login}");
         let user = sent(Method::GET, &kind("user"), &Value::Null).1;
         let organization = sent(Method::GET, &kind("example"), &Value::Null).1;

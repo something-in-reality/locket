@@ -4,7 +4,6 @@ use std::assert_matches;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
-use std::time::Instant;
 
 use object_store::{PutMode, UpdateVersion};
 use schema::Retention;
@@ -506,62 +505,6 @@ async fn a_listing_has_every_object() {
         puts.for_each_concurrent(AT_ONCE, put).await;
         let listed = place.storage.list(&Location::from("many")).await;
         assert_eq!(BTreeSet::from_iter(listed.expect("listed")), names);
-    })
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "it times the storage"]
-async fn an_append_and_an_opening_take_so_long() {
-    on_each(async |place| {
-        let opened = async |time| {
-            let began = Instant::now();
-            let open = place.open(time).await;
-            eprintln!("opened after {:?}", began.elapsed());
-            open
-        };
-        let open = opened(1000).await;
-        let mut times = Vec::new();
-        for value in 0..50 {
-            let began = Instant::now();
-            assert_matches!(append(&open.store, &[note("a", [value])]).await, Ok(Ok(_)));
-            times.push(began.elapsed());
-        }
-        times.sort();
-        eprintln!("appended after {:?}, at most {:?}", times[25], times[49]);
-        // One that finds the log as a power cut leaves it, and one that finds it closed.
-        drop(open);
-        let open = opened(2000).await;
-        let began = Instant::now();
-        open.store.close().await;
-        eprintln!("closed after {:?}", began.elapsed());
-        drop(opened(3000).await);
-    })
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "it writes a gigabyte"]
-async fn a_gigabyte_takes_so_long() {
-    on_each(async |place| {
-        let open = place.open(1000).await;
-        let mebibytes = (0..1024).map(|_| Ok(Bytes::from_static(&[7; 1 << 20])));
-        let began = Instant::now();
-        let staged = open.files.stage(futures::stream::iter(mebibytes).boxed());
-        let staged = staged.await.expect("staged");
-        eprintln!("written after {:?}", began.elapsed());
-        let file = open.files.keep(staged).await.expect("kept");
-        eprintln!("named after {:?}", began.elapsed());
-        let mut read = open
-            .files
-            .read(file, 0)
-            .await
-            .expect("read")
-            .expect("there");
-        while let Some(chunk) = read.next().await {
-            chunk.expect("whole");
-        }
-        eprintln!("read after {:?}", began.elapsed());
     })
     .await;
 }

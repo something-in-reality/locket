@@ -1,20 +1,16 @@
-//! The credentials of [`StandIn`] and Cloud Storage's XML API.
+//! The credentials of [`StandIn`], and what they may write.
 //!
 //! The OAuth 2.0 token endpoint exchanges a JWT signed by the service account's key (RFC 7523)
 //! for an access token of the service account. A pool's provider accepts each token signed by its
-//! keys for its audience, and the Security Token Service exchanges such a token for an access
-//! token of the principal of its subject. A deleted provider is kept, as Google keeps it for 30
-//! days: it admits no token, is listed only when asked, takes no update, blocks the creation of
-//! another provider of its id, and is undeleted. A deleted pool is kept in the same way: it is
-//! read with the state `DELETED`, its providers admit no token and take no change, it blocks the
-//! creation of another pool of its id, and it is undeleted with its providers as they were.
-//! The XML API reads and writes the objects of a managed folder, and lists them, for a principal to which the
-//! folder's policy grants `roles/storage.objectUser`.
+//! keys for its audience. A deleted provider is kept, as Google keeps it for 30 days: it admits no
+//! token, is listed only when asked, takes no update, blocks the creation of another provider of its
+//! id, and is undeleted. A deleted pool is kept in the same way: it is read with the state `DELETED`,
+//! its providers admit no token and take no change, it blocks the creation of another pool of its id,
+//! and it is undeleted with its providers as they were.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_FIXED, KeyPair as _, RSA_PKCS1_2048_8192_SHA256, RsaKeyPair,
     UnparsedPublicKey,
@@ -22,14 +18,13 @@ use aws_lc_rs::signature::{
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use http::{Method, StatusCode, header};
+use http::{Method, StatusCode};
 use percent_encoding::percent_decode_str;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::pki_types::pem::PemObject as _;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Refusal, StandIn, TOKEN_URI, absent, answer, body, empty, invalid, paged, with};
+use super::{Refusal, StandIn, TOKEN_URI, absent, answer, body, invalid, paged};
 
 /// The grant type of a JWT assertion (RFC 7523 section 2.1).
 const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
@@ -46,15 +41,8 @@ pub(super) fn unauthenticated() -> http::Response<Bytes> {
     )
 }
 
-pub(super) fn declined(request: &http::Request<Bytes>, refusal: Refusal) -> http::Response<Bytes> {
-    let path = request.uri().path();
-    let xml = request.uri().host() == Some("storage.googleapis.com")
-        && !(path.starts_with("/storage/") || path.starts_with("/upload/"));
+pub(super) fn declined(refusal: Refusal) -> http::Response<Bytes> {
     match refusal {
-        Refusal::Limited { .. } if xml => failed(StatusCode::TOO_MANY_REQUESTS, "SlowDown"),
-        Refusal::Unavailable if xml => {
-            failed(StatusCode::SERVICE_UNAVAILABLE, "ServiceUnavailable")
-        }
         Refusal::Limited {
             forbidden: true, ..
         } => {
@@ -88,14 +76,7 @@ const OBJECT_USER: &str = "roles/storage.objectUser";
 
 const POOLS: &str = "locations/global/workloadIdentityPools";
 
-const MODIFIED: &str = "Thu, 01 Jan 2026 00:00:00 GMT";
-
-const LISTED: &str = "2026-01-01T00:00:00.000Z";
-
-/// The header that names a copy's source as a percent-encoded `<bucket>/<object>`.
-const COPY_SOURCE: &str = "x-goog-copy-source";
-
-fn query(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
+pub(super) fn query(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
     let query = request.uri().query().unwrap_or_default();
     url::form_urlencoded::parse(query.as_bytes())
         .into_owned()
@@ -146,86 +127,6 @@ fn unissued(provider: &Value) -> Option<http::Response<Bytes>> {
     (!https).then(|| answer(StatusCode::BAD_REQUEST, &error))
 }
 
-fn refused(description: &str) -> http::Response<Bytes> {
-    answer(
-        StatusCode::BAD_REQUEST,
-        &json!({ "error": "invalid_grant", "error_description": description }),
-    )
-}
-
-fn failed(status: StatusCode, code: &str) -> http::Response<Bytes> {
-    let mut response = http::Response::new(Bytes::from(format!(
-        "<?xml version='1.0' encoding='UTF-8'?><Error><Code>{code}</Code></Error>"
-    )));
-    *response.status_mut() = status;
-    response
-}
-
-fn xml(status: StatusCode, value: &impl Serialize) -> http::Response<Bytes> {
-    let text = quick_xml::se::to_string(value).expect("the answer serializes as XML");
-    let mut response = http::Response::new(Bytes::from(text));
-    *response.status_mut() = status;
-    response
-}
-
-/// Returns the entity tag of `content`: the first 16 bytes of its SHA-256 in hex, quoted.
-fn tag(content: &[u8]) -> String {
-    let hash = digest(&SHA256, content);
-    let hex: String = hash.as_ref()[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("\"{hex}\"")
-}
-
-#[derive(Serialize)]
-#[serde(rename = "ListBucketResult", rename_all = "PascalCase")]
-struct Listing {
-    name: String,
-    prefix: String,
-    key_count: usize,
-    contents: Vec<Listed>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "PascalCase")]
-struct Listed {
-    key: String,
-    size: usize,
-    last_modified: &'static str,
-    #[serde(rename = "ETag")]
-    e_tag: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename = "InitiateMultipartUploadResult", rename_all = "PascalCase")]
-struct Initiated {
-    bucket: String,
-    key: String,
-    upload_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Completion {
-    part: Vec<Part>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Part {
-    part_number: u32,
-}
-
-#[derive(Serialize)]
-#[serde(rename = "CompleteMultipartUploadResult", rename_all = "PascalCase")]
-struct Completed {
-    bucket: String,
-    key: String,
-    #[serde(rename = "ETag")]
-    e_tag: String,
-}
-
 impl StandIn {
     fn pooled(&self) -> String {
         format!("projects/{}/{POOLS}", self.number)
@@ -272,7 +173,7 @@ impl StandIn {
             return ungranted("invalid_grant", description);
         }
         let access = format!("ya29.{}", self.tokens.len());
-        self.tokens.insert(access.clone(), self.principal());
+        self.tokens.insert(access.clone());
         answer(
             StatusCode::OK,
             &json!({ "access_token": access, "expires_in": LIFETIME, "token_type": "Bearer" }),
@@ -429,50 +330,6 @@ impl StandIn {
         }
     }
 
-    /// Responds to a Security Token Service token exchange (RFC 8693) at `now`.
-    pub(super) fn exchange(
-        &mut self,
-        request: &http::Request<Bytes>,
-        now: Duration,
-    ) -> http::Response<Bytes> {
-        let form: BTreeMap<String, String> = url::form_urlencoded::parse(request.body())
-            .into_owned()
-            .collect();
-        let field = |name: &str| form.get(name).map_or("", String::as_str);
-        let audience = field("audience");
-        let prefix = format!("//iam.googleapis.com/{}/", self.pooled());
-        let Some((pool, provider)) = audience
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.split_once("/providers/"))
-        else {
-            return refused("the audience names no provider");
-        };
-        if !(self.pools.get(pool)).is_some_and(active) {
-            return refused("the audience's pool does not exist");
-        }
-        if !(self.providers.get(&(pool.to_owned(), provider.to_owned()))).is_some_and(active) {
-            return refused("the audience's provider does not exist");
-        }
-        let Some(subject) = self.admits(audience, field("subject_token"), now) else {
-            return refused("the provider does not admit the token");
-        };
-        let principal = format!(
-            "principal://iam.googleapis.com/{}/{pool}/subject/{subject}",
-            self.pooled()
-        );
-        let access = format!("ya29.federated-{}", self.tokens.len());
-        self.tokens.insert(access.clone(), principal);
-        answer(
-            StatusCode::OK,
-            &json!({
-                "access_token": access,
-                "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
-                "token_type": "Bearer",
-                "expires_in": 3600,
-            }),
-        )
-    }
-
     /// Returns the subject of `token` if the provider that `audience` names admits it at `now`,
     /// measured from the Unix epoch: the token is signed by a key of the provider, names the
     /// audience, is issued by the provider's issuer, has not expired, and meets the provider's
@@ -529,17 +386,6 @@ impl StandIn {
         })
     }
 
-    /// Returns whether the sender of `request` has the managed folder of `bucket` that `object` is in.
-    fn has(&self, request: &http::Request<Bytes>, bucket: &str, object: &str) -> bool {
-        let principal = super::bearer(request).and_then(|token| self.tokens.get(token));
-        let mut folders = self.folders.iter();
-        principal.is_some_and(|principal| {
-            folders.any(|((of, folder), policy)| {
-                of == bucket && object.starts_with(folder) && grants(policy, principal)
-            })
-        })
-    }
-
     /// Answers a request for the managed folders of `bucket`, or for the policy of one.
     pub(super) fn managed_folders(
         &mut self,
@@ -588,171 +434,6 @@ impl StandIn {
             }
             _ => absent(bucket),
         }
-    }
-
-    pub(super) fn xml(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
-        let path = request.uri().path().trim_start_matches('/');
-        let (bucket, object) = path.split_once('/').unwrap_or((path, ""));
-        let decoded = |part: &str| percent_decode_str(part).decode_utf8_lossy().into_owned();
-        let (bucket, object) = (decoded(bucket), decoded(object));
-        if !self.buckets.contains_key(&bucket) {
-            return failed(StatusCode::NOT_FOUND, "NoSuchBucket");
-        }
-        let query = query(request);
-        let within = match query.get("prefix").filter(|_| object.is_empty()) {
-            Some(prefix) => prefix,
-            None => &object,
-        };
-        if !self.has(request, &bucket, within) {
-            return failed(StatusCode::FORBIDDEN, "AccessDenied");
-        }
-        let upload = query.get("uploadId").cloned();
-        let method = request.method().clone();
-        if object.is_empty() {
-            return match method {
-                Method::GET => {
-                    self.listing(&bucket, query.get("prefix").map_or("", String::as_str))
-                }
-                _ => failed(StatusCode::METHOD_NOT_ALLOWED, "MethodNotAllowed"),
-            };
-        }
-        let key = (bucket.clone(), object.clone());
-        match (method, upload) {
-            (Method::POST, None) if query.contains_key("uploads") => {
-                let mut free = (0_u32..).map(|id| format!("upload-{id}"));
-                let id = free.find(|id| !self.parts.contains_key(id));
-                let id = id.expect("an upload id is free");
-                self.parts.insert(id.clone(), BTreeMap::new());
-                let initiated = Initiated {
-                    bucket,
-                    key: object,
-                    upload_id: id,
-                };
-                xml(StatusCode::OK, &initiated)
-            }
-            (Method::PUT, Some(id)) => {
-                let number = query
-                    .get("partNumber")
-                    .and_then(|number| number.parse().ok());
-                let (Some(number), Some(parts)) = (number, self.parts.get_mut(&id)) else {
-                    return failed(StatusCode::NOT_FOUND, "NoSuchUpload");
-                };
-                parts.insert(number, request.body().to_vec());
-                with(empty(StatusCode::OK), header::ETAG, &tag(request.body()))
-            }
-            (Method::POST, Some(id)) => {
-                let completion: Result<Completion, _> =
-                    quick_xml::de::from_reader(request.body().as_ref());
-                let (Ok(completion), Some(parts)) = (completion, self.parts.remove(&id)) else {
-                    return failed(StatusCode::BAD_REQUEST, "InvalidPart");
-                };
-                let mut content = Vec::new();
-                for part in completion.part {
-                    let Some(bytes) = parts.get(&part.part_number) else {
-                        return failed(StatusCode::BAD_REQUEST, "InvalidPart");
-                    };
-                    content.extend_from_slice(bytes);
-                }
-                let e_tag = tag(&content);
-                self.objects.insert(key, content);
-                let completed = Completed {
-                    bucket,
-                    key: object,
-                    e_tag,
-                };
-                xml(StatusCode::OK, &completed)
-            }
-            (Method::DELETE, Some(id)) => match self.parts.remove(&id) {
-                Some(_) => empty(StatusCode::NO_CONTENT),
-                None => failed(StatusCode::NOT_FOUND, "NoSuchUpload"),
-            },
-            (Method::PUT, None) => {
-                let source = request.headers().get(COPY_SOURCE);
-                let content = match source.and_then(|source| source.to_str().ok()) {
-                    Some(source) => {
-                        let source = percent_decode_str(source).decode_utf8_lossy();
-                        let source = source.trim_start_matches('/');
-                        let (from, name) = source.split_once('/').unwrap_or((source, ""));
-                        let original = self.objects.get(&(from.to_owned(), name.to_owned()));
-                        let Some(original) = original.cloned() else {
-                            return failed(StatusCode::NOT_FOUND, "NoSuchKey");
-                        };
-                        original
-                    }
-                    None => request.body().to_vec(),
-                };
-                let e_tag = tag(&content);
-                self.objects.insert(key, content);
-                with(empty(StatusCode::OK), header::ETAG, &e_tag)
-            }
-            (Method::GET | Method::HEAD, None) => self.read(request, &key),
-            (Method::DELETE, None) => match self.objects.remove(&key) {
-                Some(_) => empty(StatusCode::NO_CONTENT),
-                None => failed(StatusCode::NOT_FOUND, "NoSuchKey"),
-            },
-            _ => failed(StatusCode::METHOD_NOT_ALLOWED, "MethodNotAllowed"),
-        }
-    }
-
-    fn listing(&self, bucket: &str, prefix: &str) -> http::Response<Bytes> {
-        let contents: Vec<Listed> = (self.objects.iter())
-            .filter(|((of, name), _)| of == bucket && name.starts_with(prefix))
-            .map(|((_, name), content)| Listed {
-                key: name.clone(),
-                size: content.len(),
-                last_modified: LISTED,
-                e_tag: tag(content),
-            })
-            .collect();
-        let listing = Listing {
-            name: bucket.to_owned(),
-            prefix: prefix.to_owned(),
-            key_count: contents.len(),
-            contents,
-        };
-        xml(StatusCode::OK, &listing)
-    }
-
-    fn read(
-        &self,
-        request: &http::Request<Bytes>,
-        key: &(String, String),
-    ) -> http::Response<Bytes> {
-        let Some(content) = self.objects.get(key) else {
-            return failed(StatusCode::NOT_FOUND, "NoSuchKey");
-        };
-        let range = request.headers().get(header::RANGE);
-        let range = range
-            .and_then(|range| range.to_str().ok())
-            .and_then(|range| range.strip_prefix("bytes="))
-            .and_then(|range| range.split_once('-'));
-        let size = content.len();
-        let (status, start, end) = match range {
-            Some((start, end)) => {
-                let start: usize = start.parse().unwrap_or(0);
-                let end = end.parse::<usize>().map_or(size, |end| (end + 1).min(size));
-                if start >= end {
-                    return failed(StatusCode::RANGE_NOT_SATISFIABLE, "InvalidRange");
-                }
-                (StatusCode::PARTIAL_CONTENT, start, end)
-            }
-            None => (StatusCode::OK, 0, size),
-        };
-        let bytes = if request.method() == Method::HEAD {
-            Bytes::new()
-        } else {
-            Bytes::copy_from_slice(&content[start..end])
-        };
-        let mut response = http::Response::new(bytes);
-        *response.status_mut() = status;
-        let response = with(response, header::CONTENT_LENGTH, &(end - start).to_string());
-        let response = with(response, header::ETAG, &tag(content));
-        let response = with(response, header::LAST_MODIFIED, MODIFIED);
-        if status == StatusCode::PARTIAL_CONTENT {
-            let range = format!("bytes {start}-{}/{size}", end - 1);
-            return with(response, header::CONTENT_RANGE, &range);
-        }
-        response
     }
 }
 
@@ -826,48 +507,4 @@ fn grants(policy: &Value, principal: &str) -> bool {
         let mut members = binding["members"].as_array().into_iter().flatten();
         binding["role"] == OBJECT_USER && members.any(|member| member == principal)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_principal_reads_writes_and_lists_its_own_folder_alone() {
-        let mut google = StandIn::default();
-        google.buckets.insert("home".to_owned(), json!({}));
-        for host in ["cloud", "vm"] {
-            let binding = json!({ "role": OBJECT_USER, "members": [host] });
-            let folder = ("home".to_owned(), format!("backup/{host}/"));
-            let policy = json!({ "bindings": [binding] });
-            google.folders.insert(folder, policy);
-            google.tokens.insert(host.to_owned(), host.to_owned());
-            let object = ("home".to_owned(), format!("backup/{host}/config"));
-            google.objects.insert(object, b"config".to_vec());
-        }
-        let mut sent = |method: Method, path: &str| {
-            let uri = format!("https://storage.googleapis.com/home{path}");
-            let request = http::Request::builder().method(method).uri(uri);
-            let request = request.header(header::AUTHORIZATION, "Bearer cloud");
-            google
-                .xml(&request.body(Bytes::new()).expect("a request"))
-                .status()
-        };
-        for path in ["/backup/cloud/config", "?prefix=backup/cloud/"] {
-            assert_eq!(sent(Method::GET, path), StatusCode::OK, "{path}");
-        }
-        for path in [
-            "/backup/vm/config",
-            "?prefix=backup/vm/",
-            "?prefix=backup/",
-            "",
-        ] {
-            assert_eq!(sent(Method::GET, path), StatusCode::FORBIDDEN, "{path}");
-        }
-        assert_eq!(
-            sent(Method::PUT, "/backup/vm/config"),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(sent(Method::DELETE, "/log/1"), StatusCode::FORBIDDEN);
-    }
 }

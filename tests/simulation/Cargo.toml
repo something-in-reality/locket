@@ -39,8 +39,6 @@ base64.workspace = true
 # A request's query and path, as the providers' stand-ins read them.
 url.workspace = true
 percent-encoding.workspace = true
-# Cloud Storage's XML API.
-quick-xml.workspace = true
 # The certificate the proxy presents, as the ACME directory validates it.
 x509-parser.workspace = true
 serde.workspace = true

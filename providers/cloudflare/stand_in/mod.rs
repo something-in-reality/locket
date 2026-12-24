@@ -174,13 +174,6 @@ impl Provider for StandIn {
                     .map(|(id, zone)| json!({ "id": id, "name": zone.name }))
                     .collect(),
             ),
-            (Method::GET, ["zones", zone, "settings"]) => list(
-                self.zones[*zone]
-                    .settings
-                    .iter()
-                    .map(|(id, value)| json!({ "id": id, "value": value, "editable": true }))
-                    .collect(),
-            ),
             (Method::GET, ["zones", zone, "settings", id]) => {
                 match self.zones[*zone].settings.get(*id) {
                     Some(value) => ok(json!({ "id": id, "value": value })),

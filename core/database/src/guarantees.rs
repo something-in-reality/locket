@@ -7,13 +7,12 @@
 //! ```console
 //! $ export STORAGE=gs://<bucket> GOOGLE_APPLICATION_CREDENTIALS=<file>
 //! $ cargo test -p database -- guarantees::storage
-//! $ cargo test -p database -- --ignored --nocapture so_long
 //! $ cargo test -p database -- --ignored --nocapture a_bucket_is_left_empty
 //! ```
 //!
-//! The second times an append, the opening and a file of a gigabyte. The last deletes what a test that was
-//! ended left. The file is of the type `external_account`: it says which file has a token of a locket's, and
-//! for which audience, so the tests come to the bucket as the database does, by an exchange at Google.
+//! The last deletes what a test that was ended left. The file is of the type `external_account`: it says which
+//! file has a token of a locket's, and for which audience, so the tests come to the bucket as the database
+//! does, by an exchange at Google.
 
 mod model;
 mod process;

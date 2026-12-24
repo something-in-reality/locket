@@ -25,19 +25,16 @@
 //! - A locket with no relay issues no token.
 //! - Clients from the internet use up none of the hosts' connections.
 //! - A copy to the builder that fails still follows the hosts.
-//! - `run` is called once, and a component reads its settings.
-//! - Conditional appends from two hosts form one history, and a conflict names the newest position.
+//! - `run` is called once, and a change of one component starts no other again.
 //! - A read after the last event waits a minute at most, and is refused once its topic is withdrawn.
 //! - The append of a file takes as long as its bytes flow, and a file is read only through an event
 //!   that its reader may read.
 //! - A copy of a build that is cut short continues where it ended, and a host that was away copies the
 //!   newest alone.
-//! - A changed secret is placed without another start of `nixos`, and a derived one is what
-//!   `locket key secret` prints.
+//! - A changed secret is placed without another start of `nixos`.
 //! - A name whose records come late is ordered once it resolves.
 //! - An app whose proxy starts while the database does not open has no site until it opens: its
 //!   certificate is in the database alone.
-//! - What somebody changes by hand at a provider is changed back without a deploy.
 //! - A host that is removed and added again, whose provider in the pool Google keeps meanwhile.
 //! - An organization's settings and members on GitHub.
 //! - What remains of a machine whose instance is gone is deleted.
@@ -56,10 +53,9 @@
 //! builder is away needs another. The command could leave the derivations with its own machine, whose
 //! `locketd` would hand them on as it does the declaration.
 //!
-//! Of these, a unit test checks what is decided, and no test the whole path: the events of a unit that
-//! fails, a switch that a restart of `nixos` interrupts, the words of the plan, the redirect of port
-//! 80, the renewal of a certificate, tokens and their audience, an item that opens for its component
-//! alone, the keys that a host may write, retention, and which changes replace an instance.
+//! A unit test checks what is decided of these, and no test here the whole path: a switch that a restart
+//! of `nixos` interrupts, the redirect of port 80, the renewal of a certificate, the keys that a host may
+//! write, and what a topic keeps.
 
 mod command;
 mod days;

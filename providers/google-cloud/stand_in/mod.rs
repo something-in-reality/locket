@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::image::{DISK, staged};
-use crate::providers::{Failures, Provider, Refusal, answer, bearer, body, empty, numbered, with};
+use crate::providers::{Failures, Provider, Refusal, answer, bearer, body, empty, numbered};
 
 /// The id of the StandIn Cloud project.
 pub const PROJECT: &str = "acme";
@@ -92,11 +92,11 @@ pub struct StandIn {
     pub objects: BTreeMap<(String, String), Vec<u8>>,
     /// Each upload in progress, as its bucket, its name and the bytes received so far.
     pub uploads: BTreeMap<String, (String, String, Vec<u8>)>,
-    pub(crate) parts: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
     pub pools: BTreeMap<String, Value>,
     /// Each provider of a pool, by the pool's id and the provider's id.
     pub providers: BTreeMap<(String, String), Value>,
-    pub(crate) tokens: BTreeMap<String, String>,
+    /// The access tokens of the service account.
+    pub(crate) tokens: BTreeSet<String>,
     /// Each Compute Engine operation, by its name: its link, and the polls for which it is still
     /// `RUNNING`.
     pub(crate) operations: BTreeMap<String, (String, u32)>,
@@ -116,10 +116,9 @@ impl Default for StandIn {
             folders: BTreeMap::new(),
             objects: BTreeMap::new(),
             uploads: BTreeMap::new(),
-            parts: BTreeMap::new(),
             pools: BTreeMap::new(),
             providers: BTreeMap::new(),
-            tokens: BTreeMap::new(),
+            tokens: BTreeSet::new(),
             operations: BTreeMap::new(),
             failures: Failures::default(),
         }
@@ -178,7 +177,7 @@ impl Provider for StandIn {
             request.uri().path(),
         );
         if let Some(refusal) = self.failures.refusal(now) {
-            return storage::declined(request, refusal);
+            return storage::declined(refusal);
         }
         let method = request.method().clone();
         let compute = format!("/compute/v1/projects/{}/", self.project);
@@ -188,18 +187,8 @@ impl Provider for StandIn {
                 .uri()
                 .query()
                 .is_some_and(|query| query.contains("upload_id="));
-        let json_api = host == "storage.googleapis.com"
-            && (path.starts_with("/storage/") || path.starts_with("/upload/"))
-            && !session;
-        let federated = [
-            "oauth2.googleapis.com",
-            "sts.googleapis.com",
-            "storage.googleapis.com",
-        ];
-        let authorized = bearer(request)
-            .and_then(|token| self.tokens.get(token))
-            .is_some_and(|principal| *principal == self.principal());
-        if (json_api || !federated.contains(&host)) && !authorized {
+        let authorized = bearer(request).is_some_and(|token| self.tokens.contains(token));
+        if host != "oauth2.googleapis.com" && !session && !authorized {
             return storage::unauthenticated();
         }
         match host {
@@ -225,8 +214,8 @@ impl Provider for StandIn {
             }
             "cloudresourcemanager.googleapis.com" => absent(path),
             "iam.googleapis.com" => self.iam(request),
-            "sts.googleapis.com" => self.exchange(request, now),
-            _ => self.storage(request),
+            "storage.googleapis.com" => self.storage(request),
+            _ => absent(host),
         }
     }
 
@@ -338,21 +327,6 @@ fn act(
             }
             resource["sizeGb"] = body["sizeGb"].clone();
         }
-        ("disks", "addResourcePolicies" | "removeResourcePolicies") => {
-            let policies = |of: &Value| {
-                of["resourcePolicies"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-            };
-            let named = policies(body);
-            let mut kept = policies(resource);
-            kept.retain(|policy| !named.contains(policy));
-            if action == "addResourcePolicies" {
-                kept.extend(named);
-            }
-            resource["resourcePolicies"] = json!(kept);
-        }
         _ => return None,
     }
     Some(Ok(()))
@@ -396,10 +370,6 @@ impl StandIn {
     fn link(&self) -> String {
         let project = &self.project;
         format!("https://www.googleapis.com/compute/v1/projects/{project}")
-    }
-
-    fn principal(&self) -> String {
-        format!("serviceAccount:{}", self.account.client_email)
     }
 
     fn started(&mut self, scope: &str) -> http::Response<Bytes> {
@@ -635,10 +605,7 @@ impl StandIn {
 
     fn storage(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().to_owned();
-        let query: BTreeMap<String, String> =
-            url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
-                .into_owned()
-                .collect();
+        let query = storage::query(request);
         let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match (request.method().clone(), segments.as_slice()) {
             (Method::GET, ["storage", "v1", "b"]) => {
@@ -747,8 +714,7 @@ impl StandIn {
                 self.objects.insert((bucket, object.clone()), bytes);
                 answer(StatusCode::OK, &json!({ "name": object }))
             }
-            (_, ["storage" | "upload", ..]) => absent(&path),
-            _ => self.xml(request),
+            _ => absent(&path),
         }
     }
 }
@@ -804,26 +770,5 @@ mod tests {
         }
         let disk = google.resource("disks", "web").expect("the disk");
         assert_eq!(disk["sizeGb"], json!("30"));
-    }
-
-    #[test]
-    fn a_disks_resource_policies_are_added_and_removed() {
-        let mut google = StandIn::default();
-        let policies = |names: &[&str]| json!({ "resourcePolicies": names });
-        let actions = [
-            (
-                "addResourcePolicies",
-                policies(&["a", "b"]),
-                json!(["a", "b"]),
-            ),
-            ("addResourcePolicies", policies(&["b"]), json!(["a", "b"])),
-            ("removeResourcePolicies", policies(&["a"]), json!(["b"])),
-        ];
-        for (action, body, kept) in actions {
-            let status = acted(&mut google, &format!("disks/web/{action}"), &body);
-            assert_eq!(status, StatusCode::OK);
-            let disk = google.resource("disks", "web").expect("the disk");
-            assert_eq!(disk["resourcePolicies"], kept);
-        }
     }
 }
