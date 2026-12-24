@@ -29,7 +29,7 @@ use object_store::memory::InMemory;
 use object_store::path::Path as Location;
 use object_store::{ObjectStore as _, ObjectStoreExt as _};
 use schema::TopicName;
-use schema::database::{Hash, Position, Put, Record, Start};
+use schema::database::{Position, Put, Record, Start};
 use schema::identity::{Id, Locket};
 use schema::test::{CLOUD, LOCKET, root, user};
 use serde::Deserialize;
@@ -38,7 +38,7 @@ use tempfile::TempDir;
 use crate::error::Error;
 use crate::faults::{Faults, Faulty};
 use crate::files::Contents;
-use crate::store::{Head, Owner, Store};
+use crate::store::{Owner, Store};
 use crate::{Identity, Open, Storage};
 
 const NOTES: TopicName = TopicName::from_static("test.notes.v1");
@@ -132,13 +132,8 @@ impl Place {
 
     /// Opens the log at `time`, as the process of the one host of `locket`.
     async fn open_of(&self, locket: Id<Locket>, time: u64) -> Result<Open, Error> {
-        let owner = Owner {
-            locket,
-            declaration: (1, Hash::of(b"")),
-            host: CLOUD,
-            process: 1,
-        };
-        Open::new(self.storage.clone(), &owner, None, self.host.path(), time).await
+        let owner = Owner { locket, process: 1 };
+        Open::new(self.storage.clone(), owner, false, self.host.path(), time).await
     }
 
     async fn open(&self, time: u64) -> Open {

@@ -1,13 +1,12 @@
 //! Which log of the storage is the locket's, and whose: the object `log/head`.
 //!
 //! SlateDB shuts out a process as soon as another opens the log, so two that both believe to have
-//! it would do so to each other for ever. The head says which of them gives way.
+//! it would do so to each other for ever. The head names the one that opened it last, and the other
+//! gives way until its next declaration.
 
 use object_store::ObjectStoreExt as _;
 use object_store::path::Path as Location;
 use postcard_schema::Schema;
-use schema::Name;
-use schema::database::Hash;
 use schema::identity::{Id, Locket};
 use serde::{Deserialize, Serialize};
 
@@ -15,13 +14,10 @@ use super::Store;
 use crate::error::Error;
 use crate::storage::{LOG, Storage};
 
-/// Who has the log: a process of the host that a declaration of a locket names.
+/// Who has the log: a process of a locket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub(crate) struct Owner {
     pub(crate) locket: Id<Locket>,
-    /// The serial of the declaration, and its hash, which orders two of one serial.
-    pub(crate) declaration: (u64, Hash),
-    pub(crate) host: Name,
     /// A number that the process drew.
     pub(crate) process: u64,
 }
@@ -65,24 +61,16 @@ impl Head {
         super::clean(storage, self.log).await
     }
 
-    /// Checks that `owner` may take the log, which last had it as `before`: it gives way to the host
-    /// of a newer declaration, and to whoever took the log since `owner` itself did by no older one.
-    pub(crate) fn admit(&self, owner: &Owner, before: Option<&Owner>) -> Result<(), Error> {
+    /// Checks that `owner` may take the log. It gives way to a process that took the log since `owner`
+    /// itself `had` it.
+    pub(crate) fn admit(&self, owner: &Owner, had: bool) -> Result<(), Error> {
         if self.owner.locket != owner.locket {
             return Err(Error::Foreigner {
                 locket: self.owner.locket,
-                host: self.owner.host.clone(),
             });
         }
-        let is_newer = self.owner.host != owner.host && self.owner.declaration > owner.declaration;
-        let is_taken = self.owner != *owner
-            && self.owner.declaration >= owner.declaration
-            && before == Some(owner);
-        if is_newer || is_taken {
-            return Err(Error::Owned {
-                host: self.owner.host.clone(),
-                serial: self.owner.declaration.0,
-            });
+        if had && self.owner.process != owner.process {
+            return Err(Error::Owned);
         }
         Ok(())
     }

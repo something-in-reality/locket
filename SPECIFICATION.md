@@ -94,8 +94,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A command that reads the log goes on where the log is made again from the copy, or becomes another one. It tells no event
   twice.
 - A storage that has the log of another locket is refused, and nothing in it is changed.
-- Two processes that both believe they have the log do not shut each other out for ever: that of the newer declaration
-  keeps it, or else the one that opened it last.
+- Two processes that both believe they have the log do not shut each other out for ever: the one that opened it last keeps
+  it, until the next declaration.
+- A `locketd` that starts takes the log at once, however the one before it ended.
 - A host's clock is right, as NTP keeps it.
 - An event has the time of the clock of the host that stored it.
 

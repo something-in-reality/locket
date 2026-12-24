@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use schema::database::Position;
 use schema::identity::{Id, Locket};
-use schema::{Caller, Interface, Name, TopicName, Transient};
+use schema::{Caller, Interface, TopicName, Transient};
 
 use crate::admit::Invalid;
 use crate::storage::Unaddressed;
@@ -53,17 +53,12 @@ pub(crate) enum Error {
     /// The bytes of a put's file ended with an error.
     #[error("the file's bytes ended early")]
     Incomplete(#[source] schema::Error),
-    /// The log is another's: that of the host which a newer declaration names, or of another process
-    /// of this host.
+    /// Another process took the log since this one had it.
     #[error(
-        "another `locketd` has the log, on `{host}` by declaration {serial}; it is opened here once a \
-         newer declaration says so"
+        "another `locketd` of this locket took the log, as that of a copy of this machine does; it is \
+         opened here again at the next deploy, or once `locketd` starts again"
     )]
-    Owned {
-        host: Name,
-        /// The serial of the declaration.
-        serial: u64,
-    },
+    Owned,
     /// The storage's log is older than the host's copy of it, or gone.
     #[error(
         "the storage has no log, or one that ends before this host's copy of it. If the locket had \
@@ -76,10 +71,10 @@ pub(crate) enum Error {
     Lost { directory: PathBuf },
     /// The storage is another locket's.
     #[error(
-        "the storage has the log of another locket, whose database is on `{host}` and whose id is \
-         {locket}; give this one a storage of its own"
+        "the storage has the log of another locket, whose id is {locket}; give this one a storage of \
+         its own"
     )]
-    Foreigner { locket: Id<Locket>, host: Name },
+    Foreigner { locket: Id<Locket> },
     /// The log is damaged, or in a format this version does not read.
     #[error(
         "this version cannot read the log. To have it made again from the last copy: sudo mv \
@@ -145,7 +140,7 @@ impl Transient for Error {
         match self {
             Error::Closed
             | Error::Stopped(_)
-            | Error::Owned { .. }
+            | Error::Owned
             | Error::Unanswered
             | Error::Storage(_)
             | Error::Log(_)

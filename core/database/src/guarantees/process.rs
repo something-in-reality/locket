@@ -12,7 +12,7 @@ use kernel::{Directories, Kernel, Native as _};
 use schema::declaration::{Declaration, Envelope, Storage};
 use schema::kernel::State;
 use schema::outage::Outage;
-use schema::test::{LOCKET, VM, root};
+use schema::test::{LOCKET, root};
 use schema::{Event as _, Name, Retention, native};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -129,17 +129,6 @@ impl Process {
         shared.append(user(), &NOTES, puts.collect(), None).await
     }
 
-    /// Appends `puts` again for as long as the database says that it has stopped, as a caller does.
-    async fn insist(&self, puts: Vec<Put>) -> Position {
-        loop {
-            match self.append(puts.clone()).await {
-                Ok(appended) => return appended,
-                Err(Error::Stopped(_)) => sleep(Duration::from_millis(100)).await,
-                Err(error) => panic!("{error:?}"),
-            }
-        }
-    }
-
     /// Returns each value of [`NOTES`].
     async fn values(&self) -> Vec<Vec<u8>> {
         values(&self.database().shared.open().expect("open").store).await
@@ -242,7 +231,9 @@ async fn of_two_processes_of_one_host_the_first_gives_way_for_good() {
     assert_matches!(first.append(vec![note("a", [0])]).await, Ok(_));
     let second = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
     second.runs().await;
-    first.gives_way("on `cloud` by declaration 1").await;
+    first
+        .gives_way("another `locketd` of this locket took the log")
+        .await;
     for value in 1..10 {
         sleep(Duration::from_secs(600)).await;
         assert_matches!(
@@ -252,53 +243,29 @@ async fn of_two_processes_of_one_host_the_first_gives_way_for_good() {
         assert_matches!(second.append(vec![note("a", [value])]).await, Ok(_));
     }
     assert_eq!(second.values().await, numbers(10));
-    // A new declaration is for whoever has the log next.
-    drop(second);
+    // A new declaration opens it again.
     first.declare(&declaration(&place, 2, CLOUD));
     first.runs().await;
+    second
+        .gives_way("another `locketd` of this locket took the log")
+        .await;
     assert_eq!(first.values().await, numbers(10));
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_host_of_an_older_declaration_gives_way_to_that_of_a_newer_one() {
-    let place = Place::memory(InMemory::new());
-    let old = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
-    old.runs().await;
-    assert_matches!(old.append(vec![note("a", [0])]).await, Ok(_));
-    let new = Process::start(&place, VM, &declaration(&place, 2, VM)).await;
-    new.runs().await;
-    old.gives_way("on `vm` by declaration 2").await;
-    drop(old);
-    // Restarted, it still has the older one.
-    let old = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
-    old.gives_way("on `vm` by declaration 2").await;
-    assert_matches!(new.append(vec![note("a", [1])]).await, Ok(_));
-    old.declare(&declaration(&place, 3, CLOUD));
-    old.runs().await;
-    assert_eq!(old.values().await, numbers(2));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_late_write_of_an_older_declarations_host_stops_no_newer_one() {
-    let place = Place::memory(InMemory::new());
-    let new = Process::start(&place, VM, &declaration(&place, 2, VM)).await;
-    new.runs().await;
-    assert_matches!(new.append(vec![note("a", [0])]).await, Ok(_));
-    // The other read the head before the newer one wrote its own, and is asleep since.
-    let late = Head {
-        owner: Owner {
-            locket: locket(0),
-            declaration: (1, Hash::of(b"")),
-            host: CLOUD,
-            process: 1,
-        },
-        log: 0,
-    };
-    late.write(&place.storage).await.expect("written");
-    let opened = Store::open(&place.storage, 0).await.expect("opened");
-    opened.begin(1000).await.expect("it goes on");
-    new.insist(vec![note("a", [1])]).await;
-    assert_eq!(new.values().await, numbers(2));
+async fn a_process_takes_the_log_at_once_from_one_that_ended_without_a_word() {
+    let objects = InMemory::new();
+    for value in 0..5 {
+        let place = Place::memory(objects.clone());
+        let process = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
+        let began = Instant::now();
+        process.runs().await;
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert_matches!(process.append(vec![note("a", [value])]).await, Ok(_));
+        assert_eq!(process.values().await, numbers(value + 1));
+        // The power goes: nothing that it does from now on arrives, its closing of the log either.
+        place.faults.down.store(true, SeqCst);
+    }
 }
 
 #[tokio::test(start_paused = true)]

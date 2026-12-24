@@ -35,7 +35,7 @@ use backon::BackoffBuilder as _;
 use futures::future::BoxFuture;
 use kernel::{Handle, Message, blocking};
 use parking_lot::Mutex;
-use schema::database::{Append, Hash, Next, Page, Position, Put, ReadFile, Start};
+use schema::database::{Append, Next, Page, Position, Put, ReadFile, Start};
 use schema::declaration::Declaration;
 use schema::kernel::State;
 use schema::outage::Outage;
@@ -128,8 +128,8 @@ struct Shared {
     resumed: Notify,
     /// The number that tells this process from another of the same host.
     process: u64,
-    /// Who this process was when it last had the log.
-    owner: Mutex<Option<Owner>>,
+    /// The serial of the declaration by which this process last opened the log.
+    had: Mutex<Option<u64>>,
 }
 
 #[derive(Debug, Clone)]
@@ -150,23 +150,23 @@ struct Open {
 }
 
 impl Open {
-    /// Opens the log of `storage` at `time` as `owner`, which last had it as `before`. The host's
+    /// Opens the log of `storage` at `time` as `owner`, which `had` it already or not. The host's
     /// `directory` has the `copy` of the log; if it has a `restore`, the log is made anew from that,
     /// which then is the copy.
     async fn new(
         storage: Storage,
-        owner: &Owner,
-        before: Option<&Owner>,
+        owner: Owner,
+        had: bool,
         directory: &Path,
         time: u64,
     ) -> Result<Open, Error> {
         let (copy, restore) = (directory.join("copy"), directory.join("restore"));
         let held = Head::read(&storage).await?;
         if let Some(held) = &held {
-            held.admit(owner, before)?;
+            held.admit(&owner, had)?;
         }
         let mut head = Head {
-            owner: owner.clone(),
+            owner,
             log: held.as_ref().map_or(0, |held| held.log),
         };
         let is_restored = fs::exists(&restore)?;
@@ -280,7 +280,7 @@ impl Database {
             outages: Mutex::default(),
             resumed: Notify::new(),
             process: getrandom::u64().expect("the system has randomness"),
-            owner: Mutex::default(),
+            had: Mutex::default(),
         });
         let keeping = tokio::spawn(keep(Arc::downgrade(&shared)));
         Database {
@@ -713,7 +713,7 @@ async fn keep(shared: Weak<Shared>) {
             }
             if let Err(error) = kept {
                 shared.stop(shared.now(), report(&declaration.storage.address, &error));
-                if matches!(error, Error::Owned { .. }) {
+                if matches!(error, Error::Owned) {
                     // The database goes on elsewhere.
                     shared.stopped.send_replace(None);
                 }
@@ -833,13 +833,11 @@ impl Shared {
         fs::create_dir_all(directory)?;
         let owner = Owner {
             locket: self.kernel.locket(),
-            declaration: (declaration.serial, Hash::of(&schema::encode(declaration))),
-            host: self.kernel.host().clone(),
             process: self.process,
         };
         let storage = (self.reach)(declaration)?;
-        let (before, time) = (self.owner.lock().clone(), self.now());
-        let opening = Open::new(storage.clone(), &owner, before.as_ref(), directory, time);
+        let (had, time) = (*self.had.lock() == Some(declaration.serial), self.now());
+        let opening = Open::new(storage.clone(), owner, had, directory, time);
         let told = async {
             tokio::time::sleep(OPENING).await;
             self.stop(time, format!("`{storage}`: the log is still being opened"));
@@ -851,7 +849,7 @@ impl Shared {
             error = silent(&storage, OPENING) => return Err(error),
             never = told => never,
         };
-        *self.owner.lock() = Some(owner);
+        *self.had.lock() = Some(declaration.serial);
         Ok(open)
     }
 }
