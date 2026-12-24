@@ -1,11 +1,11 @@
 //! What `builder`, `nixos` and `nix-darwin` share: the host's store through nix, the files of its
 //! secrets directory, and the parts of a switch that are the same on every platform.
 
-pub mod buckets;
 mod error;
 mod fetch;
 pub mod files;
 pub mod log;
+pub mod storage;
 pub mod store;
 mod things;
 

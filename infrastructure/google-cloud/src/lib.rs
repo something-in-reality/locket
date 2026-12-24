@@ -1,4 +1,4 @@
-//! `google-cloud`: makes the machines and the buckets of the locket's Google Cloud projects.
+//! `google-cloud`: makes the machines of the locket's Google Cloud projects, and the locket's bucket.
 //!
 //! A place is a project. The service account whose JSON key the declaration seals to the component needs
 //! Compute Admin, Storage Admin, Workload Identity Pool Admin and Browser there. What the component makes
@@ -16,14 +16,13 @@ use serde::Serialize;
 use crate::client::Client;
 use crate::machine::{Listed, Locket, Making};
 
-mod account;
 mod archive;
 mod auth;
-mod bucket;
 mod client;
 mod error;
 mod machine;
 mod settings;
+mod storage;
 mod wire;
 
 controller::export!(GoogleCloud);
@@ -36,27 +35,32 @@ struct Wanted {
     builder: String,
     /// By host.
     machines: BTreeMap<String, machine::Wanted>,
-    /// By name.
-    buckets: BTreeMap<String, bucket::Wanted>,
+    /// The locket's bucket, if it is in the project.
+    storage: Option<storage::Wanted>,
 }
 
+/// What a resource is like. Its name says which kind it is of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(untagged)]
 enum State {
     /// The network of the locket's machines.
-    Network,
+    Network {},
     /// A host's machine, or what is left of one.
     Machine(machine::Machine),
-    /// The pool through which hosts write their buckets.
-    Pool,
-    /// A host's bucket, or what is left of one.
-    Bucket(bucket::Bucket),
+    /// The pool through which the hosts reach the bucket.
+    Pool {},
+    /// The locket's bucket.
+    Bucket(storage::Stored),
+    /// Whom the pool admits of a host.
+    Access(storage::Access),
+    /// A folder of the bucket.
+    Folder(storage::Folder),
 }
 
 #[derive(Debug)]
 enum Step {
     Machine(machine::Step),
-    Bucket(bucket::Step),
+    Storage(storage::Step),
 }
 
 impl Controller for GoogleCloud {
@@ -82,17 +86,17 @@ impl Controller for GoogleCloud {
         let (client, locket) = (client(project).await?, locket()?);
         let listed = Listed::read(&client).await?;
         let mut things = machine::found(&listed, &locket, wanted.machines.keys());
-        let buckets = wanted.buckets.keys();
-        things.extend(bucket::find(&client, &locket, buckets, &listed.buckets).await?);
+        let storage = wanted.storage.as_ref();
+        things.extend(storage::find(&client, &locket, storage, &listed.buckets).await?);
         Ok(things)
     }
 
     fn plan(wanted: &Wanted, found: &Things<State>) -> Vec<Change<Step>> {
         let machines = machine::plan(&wanted.machines, &wanted.builder, found).into_iter();
-        let buckets = bucket::plan(&wanted.buckets, found).into_iter();
+        let storage = storage::plan(wanted.storage.as_ref(), found).into_iter();
         let machines = machines.map(|change| change.map(Step::Machine));
         machines
-            .chain(buckets.map(|change| change.map(Step::Bucket)))
+            .chain(storage.map(|change| change.map(Step::Storage)))
             .collect()
     }
 
@@ -113,7 +117,7 @@ impl Controller for GoogleCloud {
         };
         match step {
             Step::Machine(step) => making.make(step).await?,
-            Step::Bucket(step) => making.store(step).await?,
+            Step::Storage(step) => making.store(step).await?,
         }
         Ok(())
     }
@@ -121,33 +125,25 @@ impl Controller for GoogleCloud {
 
 fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
     let mut wanted: BTreeMap<String, Wanted> = BTreeMap::new();
-    let mut stored = BTreeMap::new();
     let projects = declaration.resources.get(&GoogleCloud::NAME);
     for (project, resources) in projects.into_iter().flatten() {
         let made = wanted.entry(project.clone()).or_default();
         made.builder = declaration.builder.host.to_string();
         for (name, text) in resources {
-            match name.strip_prefix("machine ") {
-                Some(host) => {
+            match name.split_once(' ') {
+                Some(("machine", host)) => {
                     let machine = provider::settings(name, text)?;
                     made.machines.insert(host.to_owned(), machine);
                 }
-                None => {
-                    let buckets: account::Buckets = provider::settings(name, text)?;
-                    stored.insert(project, bucket::Stored::from(&buckets));
+                Some(("bucket", bucket)) => {
+                    let (name, bucket) = (bucket.to_owned(), provider::settings(name, text)?);
+                    made.storage = Some(storage::Wanted { name, bucket });
+                }
+                _ => {
+                    let why = format!("`{name}` is not a resource of `{}`", GoogleCloud::NAME);
+                    return Err(locket::schema::Error::Reject(why));
                 }
             }
-        }
-    }
-    for host in declaration.hosts.values() {
-        let buckets = host.buckets.values();
-        for bucket in buckets.filter(|bucket| bucket.provider == GoogleCloud::NAME) {
-            let made = bucket::Wanted {
-                stored: stored.get(&bucket.place).cloned(),
-                writer: bucket::Writer::new(&bucket.writer, &host.tokens),
-            };
-            let project = wanted.entry(bucket.place.clone()).or_default();
-            project.buckets.insert(bucket.name.clone(), made);
         }
     }
     Ok(wanted)

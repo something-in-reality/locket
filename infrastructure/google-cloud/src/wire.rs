@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use provider::http::{Answer, Means, Reason};
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 use crate::error::{Error, Result};
 
@@ -90,11 +91,15 @@ pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
     })
 }
 
-/// A page of one of Google's lists. The items of a pool's providers are named for them.
+/// A page of one of Google's lists. The items of pools and of their providers are named for them.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Page<I> {
-    #[serde(default, alias = "workloadIdentityPoolProviders")]
+    #[serde(
+        default,
+        alias = "workloadIdentityPools",
+        alias = "workloadIdentityPoolProviders"
+    )]
     items: I,
     pub(crate) next_page_token: Option<String>,
     warning: Option<Warning>,
@@ -309,6 +314,16 @@ pub(crate) struct Bucket {
     pub(crate) storage_class: String,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) soft_delete_policy: Value,
+    #[serde(default)]
+    pub(crate) lifecycle: Value,
+}
+
+/// A managed folder of a bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Folder {
+    pub(crate) name: String,
 }
 
 #[cfg(test)]

@@ -112,8 +112,8 @@ impl Manifest<'_> {
             hosts,
             database: database.clone(),
             storage: declaration::Storage {
-                address: storage,
-                audience: None,
+                address: storage.address,
+                audience: storage.bucket.map(|bucket| bucket.audience),
             },
             builder: declaration::Builder {
                 host: builder.clone(),
@@ -126,7 +126,8 @@ impl Manifest<'_> {
         };
         let table = Table::of(&declaration)?;
         certify(&mut declaration, &table);
-        for (provider, places) in self.resources(&placements, &table.names())? {
+        let resources = self.resources(&placements, &declaration.hosts, &table.names())?;
+        for (provider, places) in resources {
             let places = places.into_iter().map(|(place, resources)| {
                 let settings = resources.into_iter();
                 let settings = settings.map(|(name, settings)| (name, settings.to_string()));
@@ -147,14 +148,12 @@ impl Manifest<'_> {
                 give(controller, setting::TOKEN.to_owned(), host, filed(file));
             }
         }
-        let opened =
-            (secrets.iter()).map(|secret| (&secret.host, secret.path.clone(), filed(&secret.file)));
-        let passwords = evaluations.iter().flat_map(|(host, evaluation)| {
-            let buckets = evaluation.buckets.keys();
-            buckets.map(|bucket| {
-                let password = Secret::Password(bucket.clone());
-                (*host, format!("buckets/{bucket}/password"), password)
-            })
+        let opened = secrets.iter();
+        let opened = opened.map(|it| (&it.host, it.path.clone(), filed(&it.file)));
+        let backed_up = declaration.storage.audience.is_some();
+        let passwords = locket.hosts.keys().filter(|_| backed_up).map(|host| {
+            let password = Secret::Password(declaration::BACKUP.to_owned());
+            (host, "storage/password".to_owned(), password)
         });
         for (host, path, secret) in opened.chain(passwords) {
             let switcher = Class::from(locket.hosts[host].platform).switcher();
@@ -291,10 +290,6 @@ fn hosts(keys: &Keys<'_>, printed: &Printed) -> Result<BTreeMap<Name, declaratio
             serve: evaluation
                 .map(|evaluation| evaluation.serve.clone())
                 .unwrap_or_default(),
-            buckets: match evaluation {
-                Some(evaluation) => buckets(keys.locket, name, evaluation)?,
-                None => BTreeMap::new(),
-            },
             users: host.users.iter().cloned().collect(),
         };
         Ok((name.clone(), declared))
@@ -322,42 +317,6 @@ fn credentials(declaration: &mut Declaration, keys: &Keys<'_>) -> Result<(), Err
         }
     }
     Ok(())
-}
-
-fn buckets(
-    locket: &Locket,
-    host: &Name,
-    evaluation: &Evaluation,
-) -> Result<BTreeMap<String, declaration::Bucket>, Error> {
-    let relay = locket.relay_url().as_ref().map(identity::issuer);
-    let component = Class::from(locket.hosts[host].platform).switcher();
-    let buckets = evaluation.buckets.iter().map(|(name, options)| {
-        let (provider, place) = (&options.vendor, &options.account);
-        let accounts = locket.accounts.get(provider);
-        if !accounts.is_some_and(|accounts| accounts.contains_key(place)) {
-            return Err(Error::Unaccounted {
-                host: host.clone(),
-                provider: provider.clone(),
-                account: place.clone(),
-            });
-        }
-        let placement = schema::Placement {
-            component: component.clone(),
-            host: host.clone(),
-        };
-        let writer = declaration::Writer {
-            issuer: relay.clone().ok_or_else(|| Error::Unissued(host.clone()))?,
-            subject: schema::Caller::Component(placement).to_string(),
-        };
-        let bucket = declaration::Bucket {
-            provider: provider.clone(),
-            name: format!("{place}-{}-{host}-{name}", locket.name),
-            place: place.clone(),
-            writer,
-        };
-        Ok((name.clone(), bucket))
-    });
-    buckets.collect()
 }
 
 fn give(component: &mut declaration::Component, item: String, host: Name, secret: Secret) {

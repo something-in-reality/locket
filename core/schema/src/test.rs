@@ -104,7 +104,6 @@ impl Default for Declaration {
                 system: Some(system),
                 boots: None,
                 serve: BTreeMap::new(),
-                buckets: BTreeMap::new(),
                 users: users
                     .iter()
                     .map(|user| user.parse().expect("a user's name"))

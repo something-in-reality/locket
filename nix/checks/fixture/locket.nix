@@ -1,6 +1,6 @@
 # The fixture locket: `cloud`, the host of the database and the proxy, serving mail, every module in `mail`;
 # `vm`, the builder, serving a site, which nobody uses; and `laptop`, a Mac. The zone example.org holds the
-# records, and the project acme cloud's bucket `backup`.
+# records, and the project acme makes nothing.
 {
   name = "fixture";
   users = [ "user" ];

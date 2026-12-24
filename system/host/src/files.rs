@@ -1,5 +1,6 @@
-//! The files of [`DIRECTORY`], each a thing `file <path>`: a sealed file, opened, and a bucket's access
-//! at `buckets/<bucket>/<file>`. What is published of one is whether it is current, never its contents.
+//! The files of [`DIRECTORY`], each a thing `file <path>`: a sealed file, opened, and the
+//! host's access to the locket's [storage](crate::storage). What is published of one is whether it is
+//! current, never its contents.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,10 +15,9 @@ use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
 
-use crate::buckets::Buckets;
 use crate::error::failed;
 use crate::things::{State, Step};
-use crate::{Error, Result};
+use crate::{Error, Result, storage};
 
 /// The directory of the host's secrets, as `nix/module.nix` has it.
 pub const DIRECTORY: &str = "/run/secrets";
@@ -58,16 +58,11 @@ pub struct Placed {
     pub current: bool,
 }
 
-/// Returns the files that `declared` has for `host`: those of its `buckets`, and each secret, which
+/// Returns the files that `declared` has for `host`: those of the storage, and each secret, which
 /// `locket:key` opens for `controller`, the component that places them.
-pub(crate) async fn wanted(
-    declared: &Declared,
-    controller: &Name,
-    host: &Name,
-    buckets: &Buckets,
-) -> Result<Files> {
+pub(crate) async fn wanted(declared: &Declared, controller: &Name, host: &Name) -> Result<Files> {
     let declaration = &declared.declaration;
-    let mut files = buckets.wanted(declaration, host);
+    let mut files = storage::wanted(declaration, host);
     let placer = declaration.components.get(controller);
     let sealed = placer.iter().flat_map(|placer| &placer.sealed);
     for (path, _) in sealed.filter(|(_, item)| item.0.contains_key(host)) {

@@ -7,7 +7,7 @@ use crate::command::Ran;
 use crate::files::{App, CLOUD, Files, LAPTOP, OTHER_USER, RELAY, SPARE, USER, VM};
 use crate::life::{LONG, Life};
 use crate::mistakes::mistakes;
-use crate::nix::{self, BACKUPS, PASSWORD, PLACED, SECRET};
+use crate::nix::{self, PASSWORD, PLACED, SECRET};
 use crate::ports;
 use crate::steps::KEYLESS;
 use crate::world::{self, Answer, Seen, World, record};
@@ -72,8 +72,8 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         a_removed_app_is_not_served,
         an_app_has_the_memory_that_it_says_and_no_more,
         each_port_leads_to_its_service_and_no_other_is_open,
-        a_host_writes_to_its_own_bucket,
-        a_buckets_password_is_what_the_command_prints,
+        a_host_has_its_own_folder_of_the_storage_alone,
+        the_password_of_a_hosts_backups_is_what_the_command_prints,
         a_secret_opens_for_who_needs_it_alone,
         the_zone_has_what_is_declared_and_no_more,
         each_machine_exists_once,
@@ -516,28 +516,28 @@ async fn each_port_leads_to_its_service_and_no_other_is_open(life: &Life) -> Res
     ports::lead(life).await
 }
 
-/// A bucket admits the component that places its host's files, by a token of the locket's relay.
-async fn a_host_writes_to_its_own_bucket(life: &Life) -> Result<(), String> {
-    let writer = (life.world.files().backups).then(|| format!("component:nixos@{CLOUD}"));
-    let admitted = async || (life.world.backs_up_as(CLOUD) == writer).then_some(());
-    let admitted = life.until(LONG, admitted).await;
-    admitted.ok_or_else(|| {
-        let found = life.world.backs_up_as(CLOUD);
-        format!("the bucket is to admit {writer:?}, and admits {found:?}")
-    })
+/// Each host has the folder of its backups, and no other of the locket's bucket.
+async fn a_host_has_its_own_folder_of_the_storage_alone(life: &Life) -> Result<(), String> {
+    let files = life.world.files();
+    for host in files.hosts.keys() {
+        let own = [format!("{}/backup/{host}/", files.bucket)];
+        let has = async || (life.world.folders_of(host) == own).then_some(());
+        let has = life.until(LONG, has).await;
+        has.ok_or_else(|| {
+            let found = life.world.folders_of(host);
+            format!("`{host}` is to have {own:?}, and has {found:?}")
+        })?;
+    }
+    Ok(())
 }
 
-async fn a_buckets_password_is_what_the_command_prints(life: &Life) -> Result<(), String> {
-    let prints = life.world.command.password(CLOUD, BACKUPS).await.out;
-    let wanted = (life.world.files().backups).then(|| prints.trim_end().to_owned());
-    let has = || life.world.file(CLOUD, &format!("/run/secrets/{PASSWORD}"));
-    let right = async || (has() == wanted).then_some(());
-    let right = life.until(LONG, right).await;
-    right.ok_or_else(|| {
-        format!(
-            "the file has {:?}, and the command prints {wanted:?}",
-            has()
-        )
+async fn the_password_of_a_hosts_backups_is_what_the_command_prints(
+    life: &Life,
+) -> Result<(), String> {
+    let prints = life.world.command.password(CLOUD).await.out;
+    let has = life.world.file(CLOUD, &format!("/run/secrets/{PASSWORD}"));
+    holds(has.as_deref() == Some(prints.trim_end()), || {
+        format!("the file has {has:?}, and the command prints {prints:?}")
     })
 }
 
@@ -554,22 +554,19 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
         needed.push((provider, "token".to_owned(), VM));
     }
     for (host, configured) in &files.hosts {
+        let places = match host.as_str() {
+            LAPTOP => "nix-darwin",
+            _ => "nixos",
+        };
+        needed.push((places, PASSWORD.to_owned(), host));
         if nix::in_the_cloud(&files, host) {
             needed.push(("google-cloud", format!("credential {host}"), VM));
         } else if host == SPARE {
             needed.push(("hypervisor", format!("credential {host}"), LAPTOP));
         }
         if files.secret.is_some() && configured.users.contains(OTHER_USER) {
-            let places = if host == LAPTOP {
-                "nix-darwin"
-            } else {
-                "nixos"
-            };
             needed.push((places, PLACED.to_owned(), host));
         }
-    }
-    if files.backups {
-        needed.push(("nixos", PASSWORD.to_owned(), CLOUD));
     }
     let apps = files.apps.keys().map(|app| (App::hostname(app), CLOUD));
     let ports = files.ports.iter();

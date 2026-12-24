@@ -191,7 +191,7 @@ pub(crate) fn found<'a>(
         .find(|network| network.name == locket.name);
     let network = network.map(|network| {
         let ours = locket.marks(network.description.as_deref());
-        (NETWORK.to_owned(), marked(State::Network, ours))
+        (NETWORK.to_owned(), marked(State::Network {}, ours))
     });
     machines.chain(network).collect()
 }

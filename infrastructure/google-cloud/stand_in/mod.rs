@@ -2,7 +2,7 @@
 
 mod storage;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -16,6 +16,9 @@ use crate::vendors::{Failures, Refusal, Vendor, answer, bearer, body, empty, num
 
 /// The id of the StandIn Cloud project.
 pub const PROJECT: &str = "acme";
+
+/// The number of the project.
+pub const NUMBER: u64 = 123_456_789;
 
 /// The endpoint at which StandIn exchanges a service account's assertion for an access token.
 const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -77,12 +80,15 @@ impl Default for ServiceAccount {
 #[derive(Debug)]
 pub struct StandIn {
     pub project: String,
-    pub number: String,
+    pub number: u64,
     pub account: ServiceAccount,
     pub compute: BTreeMap<String, BTreeMap<String, Value>>,
     pub requests: Vec<(Method, String)>,
     pub buckets: BTreeMap<String, Value>,
-    pub iam: BTreeMap<String, Value>,
+    /// The names of buckets that another project has.
+    pub taken: BTreeSet<String>,
+    /// The policy of each managed folder of a bucket, by the bucket's name and the folder's.
+    pub folders: BTreeMap<(String, String), Value>,
     pub objects: BTreeMap<(String, String), Vec<u8>>,
     /// Each upload in progress, as its bucket, its name and the bytes received so far.
     pub uploads: BTreeMap<String, (String, String, Vec<u8>)>,
@@ -101,12 +107,13 @@ impl Default for StandIn {
     fn default() -> StandIn {
         StandIn {
             project: PROJECT.to_owned(),
-            number: "123456789".to_owned(),
+            number: NUMBER,
             account: ServiceAccount::default(),
             compute: BTreeMap::new(),
             requests: Vec::new(),
             buckets: BTreeMap::new(),
-            iam: BTreeMap::new(),
+            taken: BTreeSet::new(),
+            folders: BTreeMap::new(),
             objects: BTreeMap::new(),
             uploads: BTreeMap::new(),
             parts: BTreeMap::new(),
@@ -645,7 +652,7 @@ impl StandIn {
             (Method::POST, ["storage", "v1", "b"]) => {
                 let mut bucket = body(request);
                 let name = bucket["name"].as_str().unwrap_or_default().to_owned();
-                if self.buckets.contains_key(&name) {
+                if self.buckets.contains_key(&name) || self.taken.contains(&name) {
                     return storage::conflict(&name);
                 }
                 if bucket["storageClass"].is_null() {
@@ -658,6 +665,11 @@ impl StandIn {
                 bucket["location"] = json!(location);
                 self.buckets.insert(name, bucket.clone());
                 answer(StatusCode::OK, &bucket)
+            }
+            (Method::GET, ["storage", "v1", "b", name]) if self.taken.contains(*name) => {
+                let message = "You do not have storage.buckets.get access to the bucket.";
+                let error = json!({ "error": { "code": 403, "message": message } });
+                answer(StatusCode::FORBIDDEN, &error)
             }
             (Method::GET, ["storage", "v1", "b", name]) => match self.buckets.get(*name) {
                 Some(bucket) => answer(StatusCode::OK, bucket),
@@ -672,22 +684,20 @@ impl StandIn {
             }
             (Method::DELETE, ["storage", "v1", "b", name]) => match self.buckets.remove(*name) {
                 Some(_) => {
-                    self.iam.remove(*name);
+                    self.folders.retain(|(bucket, _), _| bucket != name);
                     empty(StatusCode::NO_CONTENT)
                 }
                 None => absent(name),
             },
-            (Method::GET, ["storage", "v1", "b", name, "iam"])
-                if self.buckets.contains_key(*name) =>
-            {
-                answer(StatusCode::OK, &self.policy(name))
-            }
-            (Method::PUT, ["storage", "v1", "b", name, "iam"])
-                if self.buckets.contains_key(*name) =>
-            {
-                let policy = body(request);
-                self.iam.insert((*name).to_owned(), policy.clone());
-                answer(StatusCode::OK, &policy)
+            (Method::PATCH, ["storage", "v1", "b", name]) => match self.buckets.get_mut(*name) {
+                Some(bucket) => {
+                    merge(bucket, body(request));
+                    answer(StatusCode::OK, bucket)
+                }
+                None => absent(name),
+            },
+            (_, ["storage", "v1", "b", name, "managedFolders", rest @ ..]) => {
+                self.managed_folders(request, name, rest)
             }
             (Method::DELETE, ["storage", "v1", "b", bucket, "o", object]) => {
                 match self

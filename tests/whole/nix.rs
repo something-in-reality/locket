@@ -22,11 +22,11 @@ pub(crate) const SECRET: &str = "users/other-user/home/.config/token.secret";
 /// Where a host finds the other user's secret, below `/run/secrets`.
 pub(crate) const PLACED: &str = "users/other-user/.config/token";
 
-/// The bucket for the backups of `cloud`, as its modules name it.
-pub(crate) const BACKUPS: &str = "backups";
+/// The locket's bucket.
+pub(crate) const BUCKET: &str = "locket-example";
 
-/// The file of the password that the cloud derives for its backups, below `/run/secrets`.
-pub(crate) const PASSWORD: &str = "buckets/backups/password";
+/// The file of the password that a host derives for its backups, below `/run/secrets`.
+pub(crate) const PASSWORD: &str = "storage/password";
 
 /// The locket's directory, as nix evaluates it.
 #[derive(Clone)]
@@ -202,21 +202,25 @@ fn locket(files: &Files) -> Value {
         let app = json!({ "hosts": [app.host], "hostnames": [App::hostname(name)] });
         (name.clone(), app)
     });
-    let buckets = json!({ "location": "us-central1" });
-    let project = match files.backups {
-        true => json!({ "buckets": buckets }),
-        false => json!({}),
-    };
+    let number = simulation::vendors::google_cloud::NUMBER;
+    let pool = "locket-example";
+    let pools = format!("projects/{number}/locations/global/workloadIdentityPools");
+    let bucket = json!({
+        "provider": "google-cloud",
+        "place": "acme",
+        "audience": format!("//iam.googleapis.com/{pools}/{pool}/providers/host-"),
+        "settings": { "location": "us-central1", "number": number, "pool": pool },
+    });
     let mut accounts = json!({
         "cloudflare": { ZONE: {} },
-        "google-cloud": { "acme": project },
+        "google-cloud": { "acme": {} },
     });
     for (provider, own) in &files.accounts {
         accounts[provider] = own.clone();
     }
     json!({
         "name": NAME,
-        "storage": "file:///srv/locket",
+        "storage": { "address": format!("gs://{}", files.bucket), "bucket": bucket },
         "relay": RELAY,
         "builder": VM,
         "database": CLOUD,
@@ -250,13 +254,9 @@ fn printed(files: &Files) -> Value {
             true => json!({ PLACED: SECRET }),
             false => json!({}),
         };
-        let mut buckets = json!({});
         if name == CLOUD {
             let relaying = json!({ "443": schema::test::RELAYING });
             serve.insert(RELAY.to_owned(), relaying);
-        }
-        if files.backups && name == CLOUD {
-            buckets = json!({ BACKUPS: { "vendor": "google-cloud", "account": "acme" } });
         }
         let evaluated = json!({
             "system": system(self::system(name, host.revision)),
@@ -265,7 +265,6 @@ fn printed(files: &Files) -> Value {
             "records": records.collect::<serde_json::Map<_, _>>(),
             "serve": serve,
             "secrets": secrets,
-            "buckets": buckets,
             "firewall": firewall(files, name),
         });
         (name.clone(), evaluated)

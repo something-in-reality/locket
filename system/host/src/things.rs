@@ -15,7 +15,6 @@ use locket::{Command, Declared, Process};
 use serde::{Deserialize, Serialize};
 use wasip3::filesystem::types::ErrorCode;
 
-use crate::buckets::Buckets;
 use crate::error::failed;
 use crate::files::{self, Content, Files, Placed};
 use crate::store::{self, READLINK};
@@ -68,12 +67,7 @@ pub enum Step<A> {
 
 impl Wanted {
     /// Returns what `declared` wants of `host`, on which `controller` runs.
-    pub async fn of(
-        declared: &Declared,
-        controller: &Name,
-        host: &Name,
-        buckets: &Buckets,
-    ) -> Result<Wanted> {
+    pub async fn of(declared: &Declared, controller: &Name, host: &Name) -> Result<Wanted> {
         let declaration = &declared.declaration;
         let need = |system: System, thing, own| Need {
             system,
@@ -95,7 +89,7 @@ impl Wanted {
             system: named.map(|system| need(system.clone(), built, own)),
             boots: boots.and_then(|declared| declared.boots.clone()),
             apps: readable.then(|| apps.collect()),
-            files: files::wanted(declared, controller, host, buckets).await?,
+            files: files::wanted(declared, controller, host).await?,
         })
     }
 }
@@ -310,8 +304,7 @@ mod tests {
             declaration: Arc::new(Declaration::default()),
         };
         let (controller, host) = (Name::from_static("no-controller"), CLOUD);
-        let buckets = Buckets::default();
-        let wanted = Wanted::of(&declared, &controller, &host, &buckets);
+        let wanted = Wanted::of(&declared, &controller, &host);
         let wanted = futures::executor::block_on(wanted).expect("no file is opened");
         let old = |name: &str| {
             let state = State::App(Kept { path: path("old") });

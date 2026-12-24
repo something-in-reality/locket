@@ -66,11 +66,22 @@ pub(crate) enum Error {
     Uncredentialed(String),
     #[error("failed to archive a disk")]
     Archive(#[source] io::Error),
-    #[error(
-        "the bucket still has objects: empty it, or configure it again, and run `locket deploy`"
-    )]
-    Full(#[source] provider::Error),
-    #[error("invalid JWK for a writer's key")]
+    /// The bucket that is to follow is somebody else's, or not made yet.
+    #[error("the locket keeps the bucket until it has `{next}`")]
+    Next { next: String, exists: bool },
+    #[error("the bucket name `{bucket}` is another project's: name another in `storage`")]
+    Taken {
+        bucket: String,
+        #[source]
+        source: provider::Error,
+    },
+    #[error("the number of the project `{project}` is {number}, not {said}")]
+    Number {
+        project: String,
+        number: String,
+        said: u64,
+    },
+    #[error("invalid JWK for a host's key")]
     Jwk(#[source] serde_json::Error),
 }
 
@@ -85,6 +96,7 @@ impl Transient for Error {
             | Error::Unlisted { .. }
             | Error::Partial { .. }
             | Error::Unaddressed { .. } => true,
+            Error::Next { exists, .. } => !exists,
             Error::Key(_)
             | Error::Pem(_)
             | Error::Rsa(_)
@@ -96,7 +108,8 @@ impl Transient for Error {
             | Error::Session { .. }
             | Error::Project { .. }
             | Error::Archive(_)
-            | Error::Full(_)
+            | Error::Taken { .. }
+            | Error::Number { .. }
             | Error::Jwk(_) => false,
         }
     }

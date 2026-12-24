@@ -17,12 +17,6 @@
           "lsm=landlock,yama,bpf"
         ]
       },
-      "buckets": {
-        "backup": {
-          "account": "acme",
-          "vendor": "google-cloud"
-        }
-      },
       "firewall": {
         "tcp": [
           25,
@@ -82,7 +76,6 @@
     },
     "laptop": {
       "boots": null,
-      "buckets": {},
       "firewall": {
         "tcp": [],
         "udp": []
@@ -116,7 +109,6 @@
           "lsm=landlock,yama,bpf"
         ]
       },
-      "buckets": {},
       "firewall": {
         "tcp": [],
         "udp": [
@@ -181,7 +173,9 @@
     },
     "name": "fixture",
     "proxy": "cloud",
-    "storage": "file:///srv/locket"
+    "storage": {
+      "address": "file:///srv/locket"
+    }
   },
   "sealed": [
     "accounts/cloudflare/token.secret",

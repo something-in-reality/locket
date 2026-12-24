@@ -16,7 +16,13 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The database stays on its host, and a machine where it was made, because moving either would delete a disk.
 - A machine is made by a vendor that locket has, for a platform with a published image; a guest, by a Mac that runs the
   hypervisor.
-- A machine and a bucket are each in an account that the files name. A bucket needs the relay, which issues its writer's tokens.
+- A machine is in an account that the files name.
+- The storage is a folder of the database's host, or a bucket that exactly one account makes. A bucket needs the relay,
+  which issues the tokens by which it admits the hosts.
+- In a bucket the database alone has the log and its files, and each host alone the folder of its own backups. A host that
+  is gone reaches nothing, and its backups stay.
+- A bucket that the locket did not make is neither used nor changed. No bucket is ever deleted: one that `storage` no
+  longer names stays with all that is in it, and is the locket's no more.
 
 **What is served**
 
@@ -39,14 +45,14 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A sealed file is opened on each host that has its module, or its user, at the path that nix gives it.
 - One that nix knows and that is not among the files is refused. One that no locket of the directory reads is a warning.
 - The folder of a provider's accounts has its token.
-- A sealed file, a bucket's password, a certificate's key and a machine's credential open for the component that uses them,
-  on the hosts that need them, and for nobody else.
+- A sealed file, the password of a host's backups, a certificate's key and a machine's credential open for the component
+  that uses them, on the hosts that need them, and for nobody else.
 
 **The declaration**
 
 - Each deploy has a serial one above the last.
-- What cannot be made again, such as a machine's disk or a repository, goes only with a deploy that names it: at the prompt,
-  or with `--losing`. A controller refuses to lose anything else.
+- What cannot be made again, such as a machine's disk, a repository or the locket's bucket, goes only with a deploy that
+  names it: at the prompt, or with `--losing`. A controller refuses to lose anything else.
 - A diff says which hosts restart, for their new system or another machine type, and why, or that one may where its `nixos`
   does not answer. The host that a person deploys from restarts only if they name it in the same way.
 - A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought
@@ -77,6 +83,6 @@ What is wrong in the files is refused with its reason, and nothing changes.
 ## Not kept yet
 
 - **Every host knows the locket's relay.** Its address is in a host's credential, which is written as the host is made. A
-  host made before the relay issues no tokens, so a deploy that gives it a bucket does not end.
+  host made before the relay issues no tokens, so it never reaches a bucket.
 - **A certificate's key is only on the hosts that need it.** A host that no longer serves a hostname keeps its key and chain.
   They may go only once the host has switched, because the service of the system before restarts when they change.

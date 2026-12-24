@@ -15,9 +15,7 @@ use crate::UserName;
 #[serde(deny_unknown_fields)]
 pub struct Locket {
     pub name: Name,
-    /// The URL of what keeps the locket's events: `gs://<bucket>`, or `file:///<folder>` on the database's
-    /// host.
-    pub storage: Option<String>,
+    pub storage: Option<Storage>,
     /// The hostname at which the locket's relay is served, or `None` to use only iroh's.
     pub relay: Option<Hostname>,
     pub builder: Option<Name>,
@@ -39,6 +37,29 @@ pub struct Host {
     /// What makes the host's machine, or `None` for a machine a person installs.
     pub machine: Option<Machine>,
     pub users: Vec<UserName>,
+}
+
+/// What keeps the locket's events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Storage {
+    /// `file:///<folder>` on the database's host, or a bucket's, `<scheme>://<bucket>`.
+    pub address: String,
+    /// What makes the bucket.
+    pub bucket: Option<Bucket>,
+}
+
+/// What makes the locket's bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bucket {
+    pub provider: Name,
+    /// The account.
+    pub place: String,
+    /// What the audience of each host's token begins with ([`schema::declaration::Storage`]).
+    pub audience: String,
+    /// The provider's own options.
+    pub settings: serde_json::Value,
 }
 
 /// What makes a host's machine.

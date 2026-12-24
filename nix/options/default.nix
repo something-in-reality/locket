@@ -43,10 +43,15 @@ in
     };
 
     storage = mkOption {
-      type = types.nullOr (types.strMatching "(gs|file)://.+");
+      type = types.nullOr (
+        types.strMatching "file:///.+|[a-z0-9]+://[a-z0-9][a-z0-9._-]*[a-z0-9]"
+        // {
+          description = "URL of a folder or a bucket";
+        }
+      );
       default = null;
       example = "file:///srv/locket";
-      description = "The URL of what keeps the locket's events: a bucket, `gs://<bucket>`, or a folder of the database's host, `file:///<folder>`.";
+      description = "The URL of what keeps the locket's events and its hosts' backups: a bucket, such as `gs://<bucket>`, which the one account that says where makes, or a folder of the database's host, `file:///<folder>`.";
     };
 
     relay = mkOption {
@@ -87,6 +92,12 @@ in
             internal = true;
             readOnly = true;
             description = "What the options mean: each resource that `${provider}` makes in the account, by its name, with its settings.";
+          };
+          options.storage = mkOption {
+            type = types.attrsOf types.raw;
+            default = { };
+            internal = true;
+            description = "The buckets that `${provider}` can make in the account, by the scheme of their URL: each a function of the locket's name that returns what the audience of a host's token begins with, and the bucket's settings.";
           };
         });
         default = null;

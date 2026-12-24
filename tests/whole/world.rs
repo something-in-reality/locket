@@ -425,19 +425,16 @@ impl World {
         std::fs::read_to_string(root.join(path.trim_start_matches('/'))).ok()
     }
 
-    /// Returns whom Google lets write to a bucket with the files that `host` has for the one of its
-    /// backups, if it lets anybody.
-    pub(crate) fn backs_up_as(&self, host: &str) -> Option<String> {
-        let file = |file| {
-            self.file(
-                host,
-                &format!("/run/secrets/buckets/{}/{file}", nix::BACKUPS),
-            )
+    /// Returns the folders of Google's buckets that `host` reaches with its files for the storage.
+    pub(crate) fn folders_of(&self, host: &str) -> Vec<String> {
+        let file = |file| self.file(host, &format!("/run/secrets/storage/{file}"));
+        let (Some(credential), Some(token)) = (file("credential.json"), file("token")) else {
+            return Vec::new();
         };
-        let credential: Value = serde_json::from_str(&file("credential.json")?).ok()?;
+        let credential: Value = serde_json::from_str(&credential).unwrap_or_default();
+        let audience = credential["audience"].as_str().unwrap_or_default();
         let google = self.hosts.vendors().google_cloud.lock();
-        let audience = credential["audience"].as_str()?;
-        google.admits(audience, &file("token")?, self.hosts.clock().now())
+        google.folders_of(audience, &token, self.hosts.clock().now())
     }
 
     pub(crate) fn hypervisor(&self) -> Arc<Hypervisor> {
@@ -1091,7 +1088,9 @@ fn said(declaration: &Declaration) -> Files {
         records: records.collect(),
         ports: ports.collect(),
         secret: None,
-        backups: (declaration.hosts.values()).any(|host| !host.buckets.is_empty()),
+        bucket: (declaration.storage.address)
+            .trim_start_matches("gs://")
+            .to_owned(),
         abroad: false,
         large: (declaration
             .resources

@@ -141,10 +141,9 @@ impl Command {
         Ok(answer.await?.value)
     }
 
-    /// Prints the password of the bucket `name` of `host`.
-    pub(crate) async fn password(&self, host: &str, name: &str) -> Ran {
-        self.run(USER, LAPTOP, &["key", "secret", host, name], "")
-            .await
+    /// Prints the password of the backups of `host`.
+    pub(crate) async fn password(&self, host: &str) -> Ran {
+        self.run(USER, LAPTOP, &["key", "secret", host], "").await
     }
 
     /// Writes what `host` needs to start with nobody to ask to `directory`, at the laptop.

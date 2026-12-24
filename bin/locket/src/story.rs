@@ -159,10 +159,13 @@ impl Story {
                 makes(before.as_ref(), thing).into_iter().collect()
             }
             Says::Gone(key) => {
-                let before = self.things.remove(key);
-                let change = before.as_ref().and_then(|before| before.stage.change());
-                let made = change.is_some_and(|change| change.to.is_none());
-                let told = made.then(|| over("Deleted", subject(key)));
+                let stage = self.things.remove(key).map(|before| before.stage);
+                let made = stage.as_ref().and_then(|stage| match stage {
+                    // What it became is the locket's no more.
+                    Stage::Making(change) if change.from.is_some() => Some(change),
+                    stage => stage.change().filter(|change| change.to.is_none()),
+                });
+                let told = made.map(|change| over(verbs(key, change).1, subject(key)));
                 told.into_iter().collect()
             }
             Says::Certified(certificate) => {
@@ -437,6 +440,25 @@ mod tests {
             (format!("     Deleted {subject}"), true),
         ];
         assert_eq!(told(stages.map(Some).into_iter().chain([None])), expected);
+    }
+
+    #[test]
+    fn a_thing_that_a_change_makes_somebody_elses_is_told_as_changed() {
+        let change = Change {
+            from: Some(r#"{"owner":"this locket"}"#.to_owned()),
+            to: Some(r#"{"owner":"nobody"}"#.to_owned()),
+            ..Change::default()
+        };
+        let stages = [Some((Some("made"), Stage::Making(change))), None];
+        let subject = "cloudflare example.org: record www.example.org A";
+        let expected = [
+            (
+                format!("    Changing {subject}, owner this locket -> nobody"),
+                false,
+            ),
+            (format!("     Changed {subject}"), true),
+        ];
+        assert_eq!(told(stages), expected);
     }
 
     #[test]

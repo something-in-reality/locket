@@ -14,10 +14,9 @@ use std::time::Duration;
 
 use controller::{Change, Controller, Permit, Things};
 use futures::future::{Either, select};
-use host::buckets::{Buckets, refreshing};
+use host::storage::refreshing;
 use host::{CURRENT, Error, Need, Result};
 use host::{State, Step, Unit, Wanted};
-use locket::schema::database::Position;
 use locket::schema::nix::{Boots, NIXOS, STORE, SYSTEM, StorePath, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{Name, Report, Transient as _};
@@ -38,7 +37,6 @@ controller::export!(Nixos::here()?);
 struct Nixos {
     host: Name,
     period: ConfirmTimeout,
-    buckets: Buckets,
 }
 
 impl Nixos {
@@ -46,7 +44,6 @@ impl Nixos {
         Ok(Nixos {
             host: setting(HOST)?,
             period: setting(CONFIRM_TIMEOUT)?,
-            buckets: Buckets::default(),
         })
     }
 }
@@ -79,7 +76,7 @@ impl Controller for Nixos {
         &self,
         declared: &Declared,
     ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
-        let wanted = Wanted::of(declared, &NIXOS, &self.host, &self.buckets).await?;
+        let wanted = Wanted::of(declared, &NIXOS, &self.host).await?;
         Ok([(self.host.to_string(), wanted)].into())
     }
 
@@ -99,12 +96,8 @@ impl Controller for Nixos {
         Ok(host::find(&NIXOS, wanted, own).await?)
     }
 
-    async fn changed(&self) -> Position {
-        self.buckets.changed().await
-    }
-
     async fn beside(&self) -> Infallible {
-        let tokens = pin!(refreshing(&self.buckets));
+        let tokens = pin!(refreshing(&self.host));
         select(tokens, pin!(failures::publishing()))
             .await
             .factor_first()

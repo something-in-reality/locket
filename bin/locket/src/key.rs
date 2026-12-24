@@ -1,4 +1,4 @@
-//! The locket's key, and what it makes: a host's credential, and the passwords of its buckets.
+//! The locket's key, and what it makes: a host's credential, and the password of its backups.
 
 use std::io::Write;
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Host, Id, Root, Seed};
 use manifest::Class;
-use schema::declaration::{Declaration, Signed};
+use schema::declaration::{BACKUP, Declaration, Signed};
 use schema::{Name, native};
 use zeroize::Zeroizing;
 
@@ -120,16 +120,11 @@ async fn running(machine: &Machine) -> Option<Declaration> {
     declared.last()?.read().ok()
 }
 
-pub(crate) async fn secret(
-    machine: &Machine,
-    within: Within<'_>,
-    host: &Name,
-    bucket: &str,
-) -> Result<Exit> {
+pub(crate) async fn secret(machine: &Machine, within: Within<'_>, host: &Name) -> Result<Exit> {
     let directory = within.find(machine)?;
     let locket = machine.nix().locket(&directory).await;
     let locket = read(machine)?.child(&locket.map_err(Refusal::Nix)?.name);
-    let secret = locket.child(host).password(bucket);
+    let secret = locket.child(host).password(BACKUP);
     let mut out = machine.terminal.out();
     writeln!(out, "{}", *secret)?;
     out.flush()?;

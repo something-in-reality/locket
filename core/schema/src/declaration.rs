@@ -249,7 +249,8 @@ pub struct Declaration {
 pub struct Storage {
     /// A bucket, `gs://<bucket>`, or a folder of the database's host, `file:///<folder>`.
     pub address: String,
-    /// The audience of the token that the bucket's vendor exchanges for access.
+    /// What the audience of a token that the bucket's provider exchanges for access begins with, before the
+    /// name of the token's host. A folder has none.
     pub audience: Option<String>,
 }
 
@@ -270,8 +271,6 @@ pub struct Host {
     pub boots: Option<nix::Boots>,
     /// `locket.serve` of its modules: each public port of each hostname, and where it is forwarded.
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
-    /// `locket.buckets` of its modules.
-    pub buckets: BTreeMap<String, Bucket>,
     pub users: BTreeSet<UserName>,
     /// The key of the locket's sealed files, sealed to the host ([`FilesKey::share`]).
     pub key: Vec<u8>,
@@ -390,23 +389,18 @@ pub struct Machine<S> {
     pub settings: S,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Bucket {
-    pub provider: Name,
-    /// An account of the vendor's.
-    pub place: String,
-    pub name: String,
-    pub writer: Writer,
-}
-
-/// The component that may write a bucket, by the tokens that its kernel signs for it
-/// ([`Host::tokens`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Writer {
-    /// An HTTPS URL.
+/// The settings of the resource [`bucket`], which a provider makes with its folders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bucket<S> {
+    /// The issuer of the hosts' tokens, an HTTPS URL.
     pub issuer: String,
-    /// Such as `component:nixos@cloud`.
-    pub subject: String,
+    /// The JWK of the key that signs the tokens of each host's components.
+    pub hosts: BTreeMap<Name, String>,
+    /// The component that alone has each folder, as its tokens name it, such as `component:nixos@cloud`. The
+    /// name of a folder ends with a `/`.
+    pub folders: BTreeMap<String, String>,
+    /// The provider's own options.
+    pub settings: S,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -457,6 +451,15 @@ impl FromStr for Digest {
 pub fn machine(host: &Name) -> String {
     format!("machine {host}")
 }
+
+/// Returns the name of the resource that is the locket's bucket `name`.
+#[must_use]
+pub fn bucket(name: &str) -> String {
+    format!("bucket {name}")
+}
+
+/// The name of the password of a host's backups.
+pub const BACKUP: &str = "backup";
 
 /// Returns the name of the item that is the credential of `host`, for the component that makes its
 /// machine.
@@ -619,6 +622,14 @@ impl Declaration {
             .iter()
             .filter_map(|(name, host)| Some((name.clone(), System::from(host.system.as_ref()?))));
         systems.collect()
+    }
+
+    /// Returns the audience of the tokens by which the components of `host` reach the storage, or `None`
+    /// where that is a folder.
+    #[must_use]
+    pub fn audience(&self, host: &Name) -> Option<String> {
+        let audience = self.storage.audience.as_ref()?;
+        Some(format!("{audience}{host}"))
     }
 
     /// Returns the host that serves a request for `component` from the host `from`.
@@ -1498,8 +1509,8 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration f8efe2edb4e66387
-            Host 526c78fa376fe224
+            Declaration 7919aef7574b4f9f
+            Host 195a1537b52a4e90
             Platform 4ca45adfd164c8cd
             Ports 74f31a34ee88ce01
             Image eaea7755a2cabb1d

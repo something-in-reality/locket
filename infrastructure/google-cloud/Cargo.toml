@@ -1,6 +1,6 @@
 [package]
 name = "google-cloud"
-description = "Makes machines and buckets in a Google Cloud project"
+description = "Makes machines and the locket's bucket in a Google Cloud project"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -25,6 +25,7 @@ bytesize.workspace = true
 bytes.workspace = true
 http.workspace = true
 url.workspace = true
+percent-encoding.workspace = true
 base64.workspace = true
 aws-lc-rs.workspace = true
 rustls-pki-types.workspace = true

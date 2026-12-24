@@ -179,43 +179,6 @@ in
       description = "The DNS records of the host's modules by hostname and type, beside the address records of what it serves.";
     };
 
-    buckets = mkOption {
-      type = types.attrsOf (
-        types.submodule (
-          { name, ... }:
-          {
-            options = {
-              vendor = mkOption {
-                type = types.str;
-                example = "google-cloud";
-                description = "The provider that creates the bucket, of `accounts`.";
-              };
-              account = mkOption {
-                type = types.str;
-                example = "acme";
-                description = "The account of the provider it is created in, of `accounts.<provider>`.";
-              };
-              directory = mkOption {
-                type = types.str;
-                readOnly = true;
-                default = "/run/secrets/buckets/${name}";
-                defaultText = lib.literalExpression ''"/run/secrets/buckets/<name>"'';
-                description = "Where `nixos` or `nix-darwin` places the bucket's access: `environment`, `url`, the provider's files, and `token`; and `password`, 64 hexadecimal digits derived from the locket's key, the host's name and the bucket's, which `locket key secret <host> <name>` prints.";
-              };
-            };
-          }
-        )
-      );
-      default = { };
-      example = {
-        backup = {
-          vendor = "google-cloud";
-          account = "acme";
-        };
-      };
-      description = "The buckets the host's services write, by name.";
-    };
-
     sealed = mkOption {
       type = types.attrsOf types.str;
       default = { };

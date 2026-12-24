@@ -39,7 +39,7 @@
 }:
 let
   cfg = config.services.locket;
-  inherit (config.locket) buckets sealed;
+  inherit (config.locket) sealed;
 
   secrets = "/run/secrets";
   certificates = "${cfg.stateDirectory}/proxy/certificates";
@@ -80,8 +80,7 @@ let
   # Whether `path` is one of `files`, or a directory of any.
   holds = files: path: lib.any (file: file == path || lib.hasPrefix "${path}/" file) files;
   isSealed = holds (lib.attrValues opened);
-  isBucket =
-    path: lib.any (bucket: lib.hasPrefix "${bucket.directory}/" "${path}/") (lib.attrValues buckets);
+  isStorage = lib.hasPrefix "${secrets}/storage/";
 
   # What is written last where the credential at `path` changes: the sealed file, or the certificate's chain.
   written =
@@ -198,7 +197,7 @@ in
         lib.mapAttrsToList (
           service:
           map (path: {
-            assertion = !lib.hasPrefix "${secrets}/" path || isSealed path || isBucket path;
+            assertion = !lib.hasPrefix "${secrets}/" path || isSealed path || isStorage path;
             message = "the service `${service}` loads `${path}`, a sealed file that no module of the host has: `locket seal <module>/root/run/secrets/${lib.removePrefix "${secrets}/" path}.secret`";
           })
         ) loaded

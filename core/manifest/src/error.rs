@@ -76,8 +76,10 @@ pub enum Error {
     Settled { component: Name, setting: String },
     #[error("sealed file `{0}` not found")]
     Unsealed(SecretFile),
-    #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
-    Unissued(Name),
+    #[error(
+        "the storage `{0}` admits hosts by the tokens of the locket's relay, and the locket has no `relay`"
+    )]
+    Unissued(String),
     #[error("no image is published for the platform of `{0}`, so nothing makes its `machine`")]
     Imageless(Name),
     #[error("unknown account `{provider} {account}` for `{host}`")]

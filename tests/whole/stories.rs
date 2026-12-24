@@ -631,19 +631,19 @@ async fn unopened(life: &Life) -> Result<(), Broken> {
 
 /// A token lasts an hour, and `locketd` restarts more often than it writes one.
 async fn backs_up(life: &Life) -> Result<(), Broken> {
-    let admitted = || life.world.backs_up_as(CLOUD);
-    let writer = (life.world.files().backups).then(|| "component:nixos@cloud".to_owned());
-    let first = async || (admitted() == writer).then_some(());
+    let own = [format!("{}/backup/{CLOUD}/", life.world.files().bucket)];
+    let has = || life.world.folders_of(CLOUD);
+    let first = async || (has() == own).then_some(());
     let first = life.until(LONG, first).await;
     for time in BACKUPS {
         life.pass(time).await;
         life.world.restart(CLOUD).await;
     }
     life.pass(SOON).await;
-    let right = first.is_some() && admitted() == writer;
+    let right = first.is_some() && has() == own;
     must(
         right,
         "a_host_can_write_its_backups_at_any_time",
-        (first, admitted()),
+        (first, has()),
     )
 }

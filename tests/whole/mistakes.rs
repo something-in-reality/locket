@@ -121,14 +121,8 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             let machine = machine("google-cloud", "another", json!({}));
             it["locket"]["hosts"]["vm"]["machine"] = machine;
         }),
-        nix("unknown account `google-cloud another` for `cloud`", |it| {
-            let bucket = json!({ "vendor": "google-cloud", "account": "another" });
-            it["hosts"]["cloud"]["buckets"]["copies"] = bucket;
-        }),
-        nix("the locket has no `relay` to issue its tokens", |it| {
+        nix("and the locket has no `relay`", |it| {
             it["locket"]["relay"] = Value::Null;
-            let bucket = json!({ "vendor": "google-cloud", "account": "acme" });
-            it["hosts"]["cloud"]["buckets"]["copies"] = bucket;
         }),
         Mistake {
             keyless: true,

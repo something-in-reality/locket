@@ -125,7 +125,7 @@ pub(crate) fn plan(
     if !wanted.is_empty() && !network {
         changes.push(Change::to(
             NETWORK,
-            &State::Network,
+            &State::Network {},
             vec![Step::MakeNetwork],
         ));
     }

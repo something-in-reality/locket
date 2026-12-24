@@ -163,12 +163,10 @@ pub enum KeyAction {
         #[command(flatten)]
         of: Of,
     },
-    /// Print the password of a bucket of a host, of `locket.buckets`
+    /// Print the password of a host's backups
     Secret {
         /// The host
         host: Name,
-        /// Name of the bucket
-        name: String,
         #[command(flatten)]
         of: Of,
     },
@@ -202,9 +200,7 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             KeyAction::Credential { host, to, of } => {
                 key::credential(machine, within(of.locket), &host, &to).await
             }
-            KeyAction::Secret { host, name, of } => {
-                key::secret(machine, within(of.locket), &host, &name).await
-            }
+            KeyAction::Secret { host, of } => key::secret(machine, within(of.locket), &host).await,
         },
         Verb::New { app: None, name } => new::locket(machine, directory, name).await,
         Verb::New {

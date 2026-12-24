@@ -8,8 +8,8 @@
 //! another provider of its id, and is undeleted. A deleted pool is kept in the same way: it is
 //! read with the state `DELETED`, its providers admit no token and take no change, it blocks the
 //! creation of another pool of its id, and it is undeleted with its providers as they were.
-//! The XML API reads and writes the objects of a bucket whose policy grants that principal
-//! `roles/storage.objectAdmin`.
+//! The XML API reads and writes the objects of a managed folder, and lists them, for a principal to which the
+//! folder's policy grants `roles/storage.objectUser`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -84,7 +84,7 @@ fn ungranted(error: &str, description: &str) -> http::Response<Bytes> {
     )
 }
 
-const OBJECT_ADMIN: &str = "roles/storage.objectAdmin";
+const OBJECT_USER: &str = "roles/storage.objectUser";
 
 const POOLS: &str = "locations/global/workloadIdentityPools";
 
@@ -108,6 +108,20 @@ fn done(response: &Value) -> http::Response<Bytes> {
         StatusCode::OK,
         &json!({ "name": format!("{name}/operations/done"), "done": true, "response": response }),
     )
+}
+
+/// Gives each field of `resource` that `mask` names its value in `changed`.
+fn update(resource: &mut Value, changed: &Value, mask: &str) {
+    for field in mask.split(',') {
+        let pointer = format!("/{}", field.replace('.', "/"));
+        let Some(value) = changed.pointer(&pointer) else {
+            continue;
+        };
+        let (parent, last) = pointer.rsplit_once('/').unwrap_or_default();
+        if let Some(Value::Object(parent)) = resource.pointer_mut(parent) {
+            parent.insert(last.to_owned(), value.clone());
+        }
+    }
 }
 
 fn active(resource: &Value) -> bool {
@@ -276,6 +290,24 @@ impl StandIn {
         let query = query(request);
         let asked = |name: &str| query.get(name).cloned().unwrap_or_default();
         match (request.method().clone(), segments.as_slice()) {
+            (Method::GET, []) => {
+                let pools = self.pools.values().filter(|pool| active(pool)).collect();
+                let (pools, next) = paged(&self.failures, request, pools);
+                answer(
+                    StatusCode::OK,
+                    &json!({ "workloadIdentityPools": pools, "nextPageToken": next }),
+                )
+            }
+            (Method::PATCH, [pool]) => {
+                if let Some(refused) = self.unchangeable(pool) {
+                    return refused;
+                }
+                let Some(stored) = self.pools.get_mut(*pool) else {
+                    return absent(&path);
+                };
+                update(stored, &body(request), &asked("updateMask"));
+                done(stored)
+            }
             (Method::GET, [pool]) => self.pools.get(*pool).map_or_else(
                 || absent(&path),
                 |existing| answer(StatusCode::OK, existing),
@@ -356,20 +388,7 @@ impl StandIn {
                     return invalid(&format!("{provider} is deleted"));
                 }
                 let updated = &mut stored.clone();
-                for field in asked("updateMask").split(',') {
-                    let pointer = format!("/{}", field.replace('.', "/"));
-                    if let Some(value) = changed.pointer(&pointer) {
-                        let (parent, last) = pointer.rsplit_once('/').unwrap_or_default();
-                        let parent = if parent.is_empty() {
-                            Some(&mut *updated)
-                        } else {
-                            updated.pointer_mut(parent)
-                        };
-                        if let Some(Value::Object(parent)) = parent {
-                            parent.insert(last.to_owned(), value.clone());
-                        }
-                    }
-                }
+                update(updated, &changed, &asked("updateMask"));
                 if let Some(refused) = unissued(updated) {
                     return refused;
                 }
@@ -485,33 +504,83 @@ impl StandIn {
         admitted(existing, audience, token, now)
     }
 
-    pub(super) fn policy(&self, bucket: &str) -> Value {
-        self.iam.get(bucket).cloned().unwrap_or_else(|| {
-            json!({
-                "kind": "storage#policy",
-                "resourceId": format!("projects/_/buckets/{bucket}"),
-                "bindings": [],
-                "etag": "CAE=",
+    /// Returns the managed folders of buckets, as `<bucket>/<folder>`, in which the holder of `token` may write
+    /// at `now`, through the provider that `audience` names.
+    #[must_use]
+    pub fn folders_of(&self, audience: &str, token: &str, now: Duration) -> Vec<String> {
+        let Some(subject) = self.admits(audience, token, now) else {
+            return Vec::new();
+        };
+        let pool = audience
+            .split_once("/providers/")
+            .map_or("", |(pool, _)| pool);
+        let principal = format!("principal:{pool}/subject/{subject}");
+        let folders = self.folders.iter();
+        let folders = folders.filter(|(_, policy)| grants(policy, &principal));
+        folders
+            .map(|((bucket, folder), _)| format!("{bucket}/{folder}"))
+            .collect()
+    }
+
+    /// Returns whether the sender of `request` has the managed folder of `bucket` that `object` is in.
+    fn has(&self, request: &http::Request<Bytes>, bucket: &str, object: &str) -> bool {
+        let principal = super::bearer(request).and_then(|token| self.tokens.get(token));
+        let mut folders = self.folders.iter();
+        principal.is_some_and(|principal| {
+            folders.any(|((of, folder), policy)| {
+                of == bucket && object.starts_with(folder) && grants(policy, principal)
             })
         })
     }
 
-    fn grants(&self, request: &http::Request<Bytes>, bucket: &str) -> bool {
-        let bearer = request.headers().get(header::AUTHORIZATION);
-        let bearer = bearer.and_then(|value| value.to_str().ok());
-        let Some(principal) = bearer
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .and_then(|token| self.tokens.get(token))
-        else {
-            return false;
-        };
-        let policy = self.policy(bucket);
-        let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
-        bindings.iter().any(|binding| {
-            let members = binding["members"].as_array();
-            binding["role"] == OBJECT_ADMIN
-                && members.is_some_and(|members| members.iter().any(|member| member == principal))
-        })
+    /// Answers a request for the managed folders of `bucket`, or for the policy of one.
+    pub(super) fn managed_folders(
+        &mut self,
+        request: &http::Request<Bytes>,
+        bucket: &str,
+        rest: &[&str],
+    ) -> http::Response<Bytes> {
+        if !self.buckets.contains_key(bucket) {
+            return absent(bucket);
+        }
+        match (request.method().clone(), rest) {
+            (Method::GET, []) => {
+                let folders = self.folders.keys().filter(|(of, _)| of == bucket);
+                let folders = folders.map(|(_, name)| json!({ "bucket": bucket, "name": name }));
+                let folders: Vec<Value> = folders.collect();
+                let (items, next) = paged(&self.failures, request, folders.iter().collect());
+                answer(
+                    StatusCode::OK,
+                    &json!({ "kind": "storage#managedFolders", "items": items, "nextPageToken": next }),
+                )
+            }
+            (Method::POST, []) => {
+                let folder = body(request);
+                let name = folder["name"].as_str().unwrap_or_default();
+                let key = (bucket.to_owned(), name.to_owned());
+                if !name.ends_with('/') {
+                    return invalid("the name of a managed folder ends with `/`");
+                }
+                if self.folders.contains_key(&key) {
+                    return conflict(name);
+                }
+                self.folders
+                    .insert(key, json!({ "bindings": [], "etag": "CAE=" }));
+                answer(StatusCode::OK, &folder)
+            }
+            (method, [folder, "iam"]) => {
+                let folder = percent_decode_str(folder).decode_utf8_lossy().into_owned();
+                let Some(policy) = self.folders.get_mut(&(bucket.to_owned(), folder.clone()))
+                else {
+                    return absent(&folder);
+                };
+                if method == Method::PUT {
+                    *policy = body(request);
+                }
+                answer(StatusCode::OK, policy)
+            }
+            _ => absent(bucket),
+        }
     }
 
     pub(super) fn xml(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
@@ -522,10 +591,14 @@ impl StandIn {
         if !self.buckets.contains_key(&bucket) {
             return failed(StatusCode::NOT_FOUND, "NoSuchBucket");
         }
-        if !self.grants(request, &bucket) {
+        let query = query(request);
+        let within = match query.get("prefix").filter(|_| object.is_empty()) {
+            Some(prefix) => prefix,
+            None => &object,
+        };
+        if !self.has(request, &bucket, within) {
             return failed(StatusCode::FORBIDDEN, "AccessDenied");
         }
-        let query = query(request);
         let upload = query.get("uploadId").cloned();
         let method = request.method().clone();
         if object.is_empty() {
@@ -732,8 +805,62 @@ fn conditioned(provider: &Value, subject: &str) -> bool {
     let Some(condition) = provider["attributeCondition"].as_str() else {
         return true;
     };
-    let named = condition
-        .strip_prefix("assertion.sub == '")
-        .and_then(|rest| rest.strip_suffix('\''));
-    named == Some(subject)
+    let listed = condition
+        .strip_prefix("assertion.sub in [")
+        .and_then(|rest| rest.strip_suffix(']'));
+    let quoted = format!("'{subject}'");
+    listed.is_some_and(|listed| listed.split(", ").any(|one| one == quoted))
+}
+
+/// Returns whether `policy` gives `principal` the objects of what it is the policy of.
+fn grants(policy: &Value, principal: &str) -> bool {
+    let mut bindings = policy["bindings"].as_array().into_iter().flatten();
+    bindings.any(|binding| {
+        let mut members = binding["members"].as_array().into_iter().flatten();
+        binding["role"] == OBJECT_USER && members.any(|member| member == principal)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_principal_reads_writes_and_lists_its_own_folder_alone() {
+        let mut google = StandIn::default();
+        google.buckets.insert("home".to_owned(), json!({}));
+        for host in ["cloud", "vm"] {
+            let binding = json!({ "role": OBJECT_USER, "members": [host] });
+            let folder = ("home".to_owned(), format!("backup/{host}/"));
+            let policy = json!({ "bindings": [binding] });
+            google.folders.insert(folder, policy);
+            google.tokens.insert(host.to_owned(), host.to_owned());
+            let object = ("home".to_owned(), format!("backup/{host}/config"));
+            google.objects.insert(object, b"config".to_vec());
+        }
+        let mut sent = |method: Method, path: &str| {
+            let uri = format!("https://storage.googleapis.com/home{path}");
+            let request = http::Request::builder().method(method).uri(uri);
+            let request = request.header(header::AUTHORIZATION, "Bearer cloud");
+            google
+                .xml(&request.body(Bytes::new()).expect("a request"))
+                .status()
+        };
+        for path in ["/backup/cloud/config", "?prefix=backup/cloud/"] {
+            assert_eq!(sent(Method::GET, path), StatusCode::OK, "{path}");
+        }
+        for path in [
+            "/backup/vm/config",
+            "?prefix=backup/vm/",
+            "?prefix=backup/",
+            "",
+        ] {
+            assert_eq!(sent(Method::GET, path), StatusCode::FORBIDDEN, "{path}");
+        }
+        assert_eq!(
+            sent(Method::PUT, "/backup/vm/config"),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(sent(Method::DELETE, "/log/1"), StatusCode::FORBIDDEN);
+    }
 }

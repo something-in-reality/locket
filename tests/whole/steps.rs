@@ -69,8 +69,6 @@ pub(crate) enum Edit {
     Record(&'static str, Option<u8>),
     /// The mail server is on a host, or on none.
     Mail(Option<&'static str>),
-    /// `cloud` has a bucket for its backups from now on.
-    Backups,
     /// `cloud` is of the larger machine type, or of the smaller.
     Large(bool),
     Secret(u8),
@@ -137,7 +135,6 @@ impl fmt::Display for Edit {
             Edit::Record(name, None) => write!(f, "removes the text of {name}"),
             Edit::Mail(Some(host)) => write!(f, "puts the mail server on {host}"),
             Edit::Mail(None) => write!(f, "removes the mail server"),
-            Edit::Backups => write!(f, "has {CLOUD} back up"),
             Edit::Large(true) => write!(f, "gives {CLOUD} a larger machine type"),
             Edit::Large(false) => write!(f, "gives {CLOUD} a smaller machine type"),
             Edit::Secret(value) => write!(f, "seals the secret {value}"),
@@ -276,7 +273,6 @@ const EDITS: [&[Kind]; 2] = [
         |_| Step::Edit(Edit::Spare(true)),
         |random| Step::Edit(Edit::Record("mail", Some(random.random()))),
         |_| Step::Edit(Edit::Mail(Some(VM))),
-        |_| Step::Edit(Edit::Backups),
         |_| Step::Edit(Edit::Large(true)),
         |random| Step::Edit(Edit::Secret(random.random())),
         |_| Step::Edit(Edit::OtherUser(VM, true)),
@@ -439,7 +435,6 @@ impl Edit {
                 };
             }
             Edit::Mail(host) => files.ports = host.map(ports::mail).unwrap_or_default(),
-            Edit::Backups => files.backups = true,
             Edit::Large(large) => files.large = *large,
             Edit::Secret(value) => files.secret = Some(format!("secret {value}")),
             Edit::OtherUser(host, listed) => {

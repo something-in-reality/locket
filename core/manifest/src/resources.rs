@@ -1,25 +1,26 @@
-//! What the providers make: the resources of the accounts, the hosts' machines, and the DNS records of the
-//! locket's names.
+//! What the providers make: the resources of the accounts, the hosts' machines, the locket's bucket, and the DNS
+//! records of the locket's names.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use schema::declaration::{self, Ports};
 use schema::dns::Record;
-use schema::{Hostname, Name};
+use schema::{Caller, Hostname, Name, Placement, native};
 use serde_json::{Value, json};
 
-use crate::{Error, Machine, Manifest, Place, declare};
+use crate::{Class, Error, Machine, Manifest, Place, Storage, declare};
 
 /// The resources of each place of each provider, by name, with their settings.
 pub(crate) type Resources = BTreeMap<Name, BTreeMap<String, BTreeMap<String, Value>>>;
 
 impl Manifest<'_> {
-    /// Returns what each provider makes: the resources of its accounts, the machine of each host, and in the
-    /// zones the records of the hosts' modules and the address of each name that is `served`. `placements`
-    /// has the hosts of each component.
+    /// Returns what each provider makes: the resources of its accounts, the machine of each host, the bucket
+    /// that the locket's `hosts` keep theirs in, and in the zones the records of the hosts' modules and the
+    /// address of each name that is `served`. `placements` has the hosts of each component.
     pub(crate) fn resources(
         &self,
         placements: &BTreeMap<Name, Vec<Name>>,
+        hosts: &BTreeMap<Name, declaration::Host>,
         served: &BTreeSet<&Hostname>,
     ) -> Result<Resources, Error> {
         let locket = &self.files.locket;
@@ -32,6 +33,17 @@ impl Manifest<'_> {
                 let made = self.machine(name, &machine.settings)?;
                 place.insert(declaration::machine(name), json!(made));
             }
+        }
+        if let Some(Storage {
+            address,
+            bucket: Some(bucket),
+        }) = &locket.storage
+        {
+            let places = resources.entry(bucket.provider.clone()).or_default();
+            let place = places.entry(bucket.place.clone()).or_default();
+            let (_, name) = address.split_once("://").unwrap_or(("", address));
+            let made = self.bucket(address, &bucket.settings, hosts)?;
+            place.insert(declaration::bucket(name), json!(made));
         }
         self.name(&mut resources, served)?;
         Ok(resources)
@@ -87,6 +99,40 @@ impl Manifest<'_> {
             platform,
             ports,
             image: image.into(),
+            settings: settings.clone(),
+        })
+    }
+
+    /// Returns the settings of the bucket at `address`, which are `settings` and what only the core knows: the
+    /// database has the events and their files, and each of `hosts` its own backup.
+    fn bucket(
+        &self,
+        address: &str,
+        settings: &Value,
+        hosts: &BTreeMap<Name, declaration::Host>,
+    ) -> Result<declaration::Bucket<Value>, Error> {
+        let locket = &self.files.locket;
+        let relay = locket.relay_url();
+        let relay = relay.ok_or_else(|| Error::Unissued(address.to_owned()))?;
+        let has = |folder: String, component: Name, host: &Name| {
+            let host = host.clone();
+            let caller = Caller::Component(Placement { component, host });
+            (folder, caller.to_string())
+        };
+        let events = locket.database.iter().flat_map(|host| {
+            ["log/", "files/"].map(|folder| has(folder.to_owned(), native::DATABASE, host))
+        });
+        let backups = hosts.iter().map(|(name, host)| {
+            let switcher = Class::from(host.platform).switcher();
+            has(format!("backup/{name}/"), switcher, name)
+        });
+        let keys = hosts
+            .iter()
+            .map(|(name, host)| (name.clone(), host.tokens.clone()));
+        Ok(declaration::Bucket {
+            issuer: identity::issuer(&relay),
+            hosts: keys.collect(),
+            folders: events.chain(backups).collect(),
             settings: settings.clone(),
         })
     }

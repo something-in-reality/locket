@@ -9,10 +9,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use controller::{Change, Controller, Permit, Things};
-use host::buckets::{Buckets, refreshing};
+use host::storage::refreshing;
 use host::{Error, Need, Result};
 use host::{State, Step, Unit, Wanted};
-use locket::schema::database::Position;
 use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{Name, Report, Transient as _};
@@ -30,13 +29,13 @@ controller::export!(Darwin::here()?);
 
 struct Darwin {
     host: Name,
-    buckets: Buckets,
 }
 
 impl Darwin {
     fn here() -> locket::Result<Darwin> {
-        let (host, buckets) = (setting(HOST)?, Buckets::default());
-        Ok(Darwin { host, buckets })
+        Ok(Darwin {
+            host: setting(HOST)?,
+        })
     }
 }
 
@@ -55,7 +54,7 @@ impl Controller for Darwin {
         &self,
         declared: &Declared,
     ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
-        let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host, &self.buckets).await?;
+        let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host).await?;
         Ok([(self.host.to_string(), wanted)].into())
     }
 
@@ -70,12 +69,8 @@ impl Controller for Darwin {
         Ok(host::find(&NIX_DARWIN, wanted, own).await?)
     }
 
-    async fn changed(&self) -> Position {
-        self.buckets.changed().await
-    }
-
     async fn beside(&self) -> Infallible {
-        refreshing(&self.buckets).await
+        refreshing(&self.host).await
     }
 
     /// Returns the switch last, so that a system starts with its files and apps.

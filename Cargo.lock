@@ -1802,6 +1802,7 @@ dependencies = [
  "flate2",
  "http",
  "locket",
+ "percent-encoding",
  "provider",
  "rustls-pki-types",
  "serde",

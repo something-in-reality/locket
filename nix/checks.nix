@@ -242,6 +242,29 @@ in
               };
             inherit got;
           };
+        "the account that says where buckets are made makes the storage" =
+          let
+            got = chain.lockets.home.locket.storage;
+            pool = "projects/123456789/locations/global/workloadIdentityPools/locket-home";
+          in
+          {
+            holds =
+              got == {
+                address = "gs://home";
+                bucket = {
+                  provider = "google-cloud";
+                  place = "acme";
+                  audience = "//iam.googleapis.com/${pool}/providers/host-";
+                  settings = {
+                    location = "us-central1";
+                    storage-class = null;
+                    number = 123456789;
+                    pool = "locket-home";
+                  };
+                };
+              };
+            inherit got;
+          };
         "a machine's provider says its platform" =
           let
             got = lib.mapAttrs (_: host: host.platform) (

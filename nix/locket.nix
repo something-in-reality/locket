@@ -88,6 +88,37 @@ let
 
   inherit (locket) hosts;
 
+  # What `storage` names: a folder, or a bucket with the one account that makes it.
+  storage =
+    address:
+    let
+      scheme = lib.head (lib.splitString "://" address);
+      makes = lib.concatLists (
+        lib.mapAttrsToList (
+          provider:
+          lib.mapAttrsToList (
+            place: account:
+            lib.optional (account.storage ? ${scheme}) (
+              { inherit provider place; } // account.storage.${scheme} locket.name
+            )
+          )
+        ) locket.accounts
+      );
+      buckets = lib.concatLists makes;
+    in
+    {
+      inherit address;
+    }
+    // lib.optionalAttrs (scheme != "file") {
+      bucket =
+        if lib.length buckets == 1 then
+          lib.head buckets
+        else
+          throw "`storage` in `${file}` is `${address}`, and ${
+            if buckets == [ ] then "no account" else "more than one account"
+          } of `accounts` says where a bucket of `${scheme}` is made: exactly one does";
+    };
+
   classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
 
   # The modules that the host `name` lists and those of each of its users, each with the users in whose homes
@@ -184,8 +215,8 @@ let
   systems = lib.mapAttrs system hosts;
 
   # The host whose system is `system` as the command reads it: its system's store path and derivation, what
-  # a NixOS system boots, its platform, the records of `locket.records`, the forwards of `locket.serve`, each sealed file by the path
-  # below /run/secrets where it is opened, `locket.buckets`, and the ports its own firewall admits.
+  # a NixOS system boots, its platform, the records of `locket.records`, the forwards of `locket.serve`, each
+  # sealed file by the path below /run/secrets where it is opened, and the ports its own firewall admits.
   hostOf =
     system:
     let
@@ -217,9 +248,6 @@ let
         }) served.tcp
       ) config.locket.serve;
       secrets = config.locket.sealed;
-      buckets = lib.mapAttrs (_: bucket: {
-        inherit (bucket) vendor account;
-      }) config.locket.buckets;
       firewall = {
         tcp = ports (firewall.allowedTCPPorts or [ ]);
         udp = ports (firewall.allowedUDPPorts or [ ]);
@@ -274,14 +302,17 @@ in
   configurations = class: lib.filterAttrs (name: _: classOf hosts.${name}.platform == class) systems;
 
   # The format of the declarations that this release of locket makes, the locket as its file configures
-  # it, with the resources that each account means, each host as evaluated, each app's input, and the published
-  # image of each platform, from which a machine is made.
+  # it, with the resources that each account means and what makes its storage, each host as evaluated, each
+  # app's input, and the published image of each platform, from which a machine is made.
   printed = {
     inherit (self.packages.${lib.head platforms}.default) format;
-    locket = removeAttrs locket [ "users" ] // {
-      hosts = lib.mapAttrs (_: host: removeAttrs host [ "modules" ]) hosts;
-      accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) locket.accounts;
-    };
+    locket =
+      removeAttrs locket [ "users" ]
+      // {
+        hosts = lib.mapAttrs (_: host: removeAttrs host [ "modules" ]) hosts;
+        accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) locket.accounts;
+      }
+      // lib.optionalAttrs (locket ? storage) { storage = storage locket.storage; };
     inherit tokens;
     hosts = lib.mapAttrs (_: hostOf) systems;
     apps = lib.mapAttrs app locket.apps;

@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use crate::nix::BUCKET;
+
 pub(crate) use schema::test::names::{CLOUD, LAPTOP, OTHER_USER, USER, VM};
 
 /// A machine that comes and goes: a guest of the laptop, or another in the cloud.
@@ -39,8 +41,8 @@ pub(crate) struct Files {
     pub(crate) ports: BTreeMap<(String, u16), Port>,
     /// The other user's secret, which each of their hosts reads.
     pub(crate) secret: Option<String>,
-    /// Whether `cloud` has a bucket for its backups.
-    pub(crate) backups: bool,
+    /// The name of the locket's bucket.
+    pub(crate) bucket: String,
     /// Whether `spare` is in the cloud.
     pub(crate) abroad: bool,
     /// Whether `cloud` is of the larger machine type.
@@ -100,7 +102,7 @@ impl Default for Files {
             records: BTreeMap::new(),
             ports: BTreeMap::new(),
             secret: None,
-            backups: false,
+            bucket: BUCKET.to_owned(),
             abroad: false,
             large: false,
             accounts: BTreeMap::new(),

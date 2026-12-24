@@ -74,17 +74,8 @@ pub struct Evaluation {
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
     /// Each sealed file, by the path at which the host opens it, below its secrets directory.
     pub secrets: BTreeMap<String, SecretFile>,
-    pub buckets: BTreeMap<String, Bucket>,
     /// The ports the host's own firewall admits from any address.
     pub firewall: Ports,
-}
-
-/// A bucket in `locket.buckets`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Bucket {
-    pub vendor: Name,
-    pub account: String,
 }
 
 /// A store path and the derivation that builds it: a system's toplevel, or an app's package.
