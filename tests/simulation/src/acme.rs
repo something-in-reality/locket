@@ -1,18 +1,16 @@
-//! The stand-in for the ACME directory ([`Directory`]), and the TLS with which a CA connects to an
+//! The stand-in for the ACME directory ([`Directory`]), and the TLS with which a CA connects to a
 //! proxy.
 //!
 //! No established crate serves ACME in process, so the stand-in implements the RFC 8555
-//! resources for the requests that instant-acme sends. It accepts a POST only if its JWS is
-//! signed with ES256 by the key it names (a new account's `jwk` or an account's `kid`), for the
-//! URL it is sent to, with a nonce the stand-in issued and no request has used. It accepts a
-//! request for an order only from the account that placed it, and a finalization only if the CSR
-//! requests the order's name and nothing else. It validates TLS-ALPN-01 as a CA does: it resolves
-//! the order's name once on the internet, where the locket's names are the records its providers
-//! wrote, and connects to port 443 of each address over the simulation's network, retrying for
-//! [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived from the locket's
-//! root key, so a chain depends only on the key, the time the simulation begins at and the
-//! request. The same CA issues the certificate of the internet's services, which the proxy trusts
-//! through its setting `roots`.
+//! resources for the requests that instant-acme sends, whose signature and nonce it does not
+//! check. It accepts a request for an order only from the account that placed it, and a
+//! finalization only if the CSR requests the order's name and nothing else. It validates
+//! TLS-ALPN-01 as a CA does: it resolves the order's name once on the internet, where the
+//! locket's names are the records its providers wrote, and connects to port 443 of each
+//! address over the simulation's network, retrying for [`VALIDATING`]. It issues certificates
+//! from a CA whose Ed25519 key is derived from the locket's root key, so a chain depends only
+//! on the key, the time the simulation begins at and the request. The same CA issues the
+//! certificate of the internet's services, which the proxy trusts through its setting `roots`.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -22,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aws_lc_rs::digest::{SHA256, digest};
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, Ed25519KeyPair, UnparsedPublicKey};
+use aws_lc_rs::signature::Ed25519KeyPair;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
@@ -171,36 +169,17 @@ struct Order {
 
 #[derive(Debug, Default)]
 struct Inner {
-    nonces: u64,
-    unused: BTreeSet<String>,
+    /// The key of each account, as a JWK.
     accounts: Vec<Value>,
     orders: Vec<Order>,
     issued: Vec<String>,
 }
 
-impl Inner {
-    fn nonce(&mut self) -> String {
-        self.nonces += 1;
-        let nonce = format!("nonce-{}", self.nonces);
-        self.unused.insert(nonce.clone());
-        nonce
-    }
-}
-
 type Answered = (StatusCode, Option<String>, String);
 
-/// Returns the problem document (RFC 8555 section 6.7) for the error `kind` with `status`.
-fn problem(status: StatusCode, kind: &str, detail: &str) -> Answered {
-    let problem = json!({
-        "type": format!("urn:ietf:params:acme:error:{kind}"),
-        "detail": detail,
-        "status": status.as_u16(),
-    });
-    (status, None, problem.to_string())
-}
-
-fn malformed(detail: &str) -> Answered {
-    problem(StatusCode::BAD_REQUEST, "malformed", detail)
+fn refused(detail: &str) -> Answered {
+    let problem = json!({ "detail": detail });
+    (StatusCode::BAD_REQUEST, None, problem.to_string())
 }
 
 /// The signer of a request: the key of the account the request creates, or the index of an existing
@@ -244,69 +223,17 @@ fn decoded(field: &str) -> Option<Value> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(field).ok()?).ok()
 }
 
-fn point(jwk: &Value) -> Option<Vec<u8>> {
-    if jwk["kty"] != "EC" || jwk["crv"] != "P-256" {
-        return None;
-    }
-    let coordinate = |name: &str| URL_SAFE_NO_PAD.decode(jwk[name].as_str()?).ok();
-    Some([&[4][..], &coordinate("x")?, &coordinate("y")?].concat())
-}
-
-/// Returns the signer and the payload of the JWS `body` sent to `to`.
-fn verified(inner: &mut Inner, body: &[u8], to: &str) -> Result<(Signer, Value), Answered> {
-    let jws: Value = serde_json::from_slice(body).map_err(|_| malformed("the body is no JWS"))?;
-    let part = |name: &str| {
-        jws[name]
-            .as_str()
-            .ok_or_else(|| malformed("the JWS lacks a part"))
+/// Returns the signer and the payload of the JWS `body`, if its account is one of `accounts`.
+fn signed(accounts: &[Value], body: &[u8]) -> Option<(Signer, Value)> {
+    let jws: Value = serde_json::from_slice(body).ok()?;
+    let part = |name: &str| decoded(jws[name].as_str()?);
+    let (protected, payload) = (part("protected")?, part("payload")?);
+    let Some(account) = protected["kid"].as_str() else {
+        return Some((Signer::Key(protected["jwk"].clone()), payload));
     };
-    let (encoded, payload, signature) = (part("protected")?, part("payload")?, part("signature")?);
-    let protected = decoded(encoded).ok_or_else(|| malformed("the protected header is no JSON"))?;
-    let nonce = protected["nonce"].as_str().unwrap_or_default();
-    if !inner.unused.remove(nonce) {
-        let detail = "the nonce is not one the server issued, or a request used it";
-        return Err(problem(StatusCode::BAD_REQUEST, "badNonce", detail));
-    }
-    if protected["alg"] != "ES256" {
-        let detail = "the JWS is not signed ES256";
-        return Err(problem(
-            StatusCode::BAD_REQUEST,
-            "badSignatureAlgorithm",
-            detail,
-        ));
-    }
-    if protected["url"] != to {
-        let detail = "the JWS is signed for another URL";
-        return Err(problem(StatusCode::UNAUTHORIZED, "unauthorized", detail));
-    }
-    let account = url("account/");
-    let (signer, key) = match (&protected["jwk"], protected["kid"].as_str()) {
-        (jwk @ Value::Object(_), None) => (Signer::Key(jwk.clone()), jwk.clone()),
-        (Value::Null, Some(kid)) => {
-            let index = (kid.strip_prefix(&account))
-                .and_then(|index| index.parse::<usize>().ok())
-                .filter(|index| *index < inner.accounts.len());
-            let Some(index) = index else {
-                let detail = "the JWS names no account the server holds";
-                return Err(problem(
-                    StatusCode::BAD_REQUEST,
-                    "accountDoesNotExist",
-                    detail,
-                ));
-            };
-            (Signer::Account(index), inner.accounts[index].clone())
-        }
-        _ => return Err(malformed("the JWS names neither one key nor one account")),
-    };
-    let point = point(&key).ok_or_else(|| malformed("the key is no P-256 JWK"))?;
-    let signature = URL_SAFE_NO_PAD
-        .decode(signature)
-        .map_err(|_| malformed("the signature is no base64url"))?;
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
-        .verify(format!("{encoded}.{payload}").as_bytes(), &signature)
-        .map_err(|_| malformed("JWS verification error"))?;
-    let payload = decoded(payload).ok_or_else(|| malformed("the payload is no JSON"))?;
-    Ok((signer, payload))
+    let index = account.strip_prefix(&url("account/"))?.parse().ok()?;
+    accounts.get(index)?;
+    Some((Signer::Account(index), payload))
 }
 
 fn ordered(payload: &Value) -> Option<String> {
@@ -437,19 +364,18 @@ impl Directory {
                 (StatusCode::OK, None, directory.to_string())
             }
             (&Method::HEAD | &Method::GET, ["nonce"]) => (StatusCode::OK, None, String::new()),
-            (&Method::POST, _) => match verified(&mut inner, request.body(), &url(&path)) {
-                Ok((signer, payload)) => {
+            (&Method::POST, _) => match signed(&inner.accounts, request.body()) {
+                Some((signer, payload)) => {
                     self.post(&mut inner, &segments, signer, &payload, internet, tasks)
                 }
-                Err(refused) => refused,
+                None => refused("the JWS names no account the server holds"),
             },
             _ => (StatusCode::NOT_FOUND, None, String::new()),
         };
-        let nonce = inner.nonce();
         drop(inner);
         let mut response = http::Response::builder()
             .status(status)
-            .header("replay-nonce", nonce)
+            .header("replay-nonce", "nonce")
             .header(http::header::CONTENT_TYPE, "application/json");
         if let Some(location) = location {
             response = response.header(LOCATION, location);
@@ -478,16 +404,15 @@ impl Directory {
                 let body = json!({ "status": "valid" }).to_string();
                 return (StatusCode::CREATED, Some(location), body);
             }
-            (_, Signer::Key(_)) => return malformed("a request of an account names it by `kid`"),
+            (_, Signer::Key(_)) => return refused("a request of an account names it by `kid`"),
             (["account"], Signer::Account(_)) => {
-                return malformed("a new account names its key by `jwk`");
+                return refused("a new account names its key by `jwk`");
             }
             (_, Signer::Account(account)) => account,
         };
         if let ["order"] = segments {
             let Some(name) = ordered(payload) else {
-                let detail = "an order of one DNS name alone is served";
-                return problem(StatusCode::BAD_REQUEST, "rejectedIdentifier", detail);
+                return refused("an order of one DNS name alone is served");
             };
             let index = inner.orders.len();
             inner.orders.push(Order {
@@ -514,8 +439,7 @@ impl Directory {
             return (StatusCode::NOT_FOUND, None, String::new());
         };
         if inner.orders[index].account != account {
-            let detail = "the order is another account's";
-            return problem(StatusCode::FORBIDDEN, "unauthorized", detail);
+            return refused("the order is another account's");
         }
         match *resource {
             "order" => json(order_json(&inner.orders[index], index)),
@@ -535,16 +459,14 @@ impl Directory {
                 json(challenge_json(&inner.orders[index], index))
             }
             "finalize" if inner.orders[index].status != "ready" => {
-                let detail = "the order is not ready";
-                problem(StatusCode::FORBIDDEN, "orderNotReady", detail)
+                refused("the order is not ready")
             }
             "finalize" => {
                 let csr = payload["csr"].as_str().unwrap_or_default();
                 let csr = URL_SAFE_NO_PAD.decode(csr).unwrap_or_default();
                 let name = BTreeSet::from([inner.orders[index].name.clone()]);
                 if requested(&csr) != Some(name) {
-                    let detail = "the CSR does not ask for the order's name alone";
-                    return problem(StatusCode::BAD_REQUEST, "badCSR", detail);
+                    return refused("the CSR does not ask for the order's name alone");
                 }
                 self.finalize(inner, index, csr);
                 json(order_json(&inner.orders[index], index))
