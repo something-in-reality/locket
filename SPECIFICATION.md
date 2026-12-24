@@ -137,13 +137,63 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - Each backup of a host is in the log with its size, and so is each that fails. A diff names a host whose newest backup is
   more than a day old, or that has none, unless the storage is a folder of another host.
 
-## Keys (`core/identity`)
+## Keys (`core/identity`, `core/seal`)
 
-- The locket has one key, which is 24 words on paper. Every other is derived from it by the names of the locket, the host and
-  the component, so a machine that is made again has the keys that it had.
-- A host stores one credential, from which it derives what its components need. No key is generated on a host.
-- What is sealed for a component opens for that one on that host, as the item that it was sealed as, and for nobody else.
-- Every host has the key of its locket's files. A sealed file opens for its own locket alone, wherever it is.
+A locket has one key. Every other is derived from it, by name:
+
+```text
+Seed<Root>                      the key: 24 words on paper
+└─ Seed<Locket>        home
+   ├─ Seed<Host>       vm       stored on vm
+   │  ├─ Seed<Component>  nixos
+   │  └─ Seed<Component>  proxy
+   └─ Seed<Host>       cloud    stored on cloud
+```
+
+A seed gives the seeds below it, and none above or beside it. So the key stays with the person, a host stores its own seed
+alone, and no host generates a key. A machine that is made again under its name has the keys that it had.
+
+A host's seed has two public halves, and the declaration tells them to every host:
+
+- The *endpoint id* says who a host is. Each connection proves it, so whoever connects with it is that host, and hosts have
+  no password, token or certificate for each other.
+- The *recipient* says for whom a value is sealed. Anybody can seal to a host, and only that host opens it, or the locket's
+  key.
+
+A place in the tree has a *path*, `vm` or `vm/nixos`. A caller opens what is sealed to its own path or to one below it. A
+user of a host has the host's path.
+
+The tree says who somebody is. The declaration says whether they are admitted, and whom they may call.
+
+**What is derived**
+
+- A secret that nobody has to choose is derived from the seed of the component that uses it: the key of a certificate, the
+  key that signs builds, the password of a host's backups.
+- `locket key` derives the same from the locket's key, so a backup can be read when its host is gone.
+
+**What is sealed**
+
+- A secret that somebody else issued is a file `*.secret` beside what uses it. It is an age file, whose header names its
+  readers by path, and any age tool opens it with a reader's identity.
+- Its readers are each component that uses it, on each host where it does, and each host with a user. It opens for them and
+  for the locket's key, and for nobody else.
+- A deploy seals a file again whose readers are others than it names, without the locket's key. The diff names the file and
+  the readers.
+- A reader that goes has read the value. The diff says to replace it where it was issued.
+- A certificate's key is sealed to each host that serves the hostname itself, and a new machine's credential to the
+  component that makes the machine.
+
+**What a taken host can do**
+
+| The host | It can | It cannot |
+|---|---|---|
+| has no user | open what is sealed to it, read `locket.*` and the events of its own apps, write as itself | open another secret, write as another host, deploy |
+| has the key of the bucket too | read, forge and delete every event, and delete every backup | remove what the bucket still retains, read another host's backup, open another secret, deploy |
+| has a user, or is the builder | everything, as it deploys, or builds what every host runs | stay, once its host is out of the files and every secret is replaced |
+
+- The key of the bucket cannot change what the bucket retains, so what is deleted with it can be brought back for as long as
+  that lasts.
+- A host's keys follow from its name, so a host that was taken comes back under another one.
 
 ## Not kept yet
 
