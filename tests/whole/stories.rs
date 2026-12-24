@@ -471,7 +471,8 @@ async fn service(life: &Life) -> Result<(), Broken> {
     // Its next start is skipped, as a file that it reads is not there.
     world.start_unit(VM, unit, false);
     life.pass(SOON).await;
-    must(said().await.ends_with(failed), guarantee, said().await)?;
+    // A failure within a minute of another is counted with it.
+    must(said().await.contains(failed), guarantee, said().await)?;
     world.start_unit(VM, unit, true);
     life.pass(LONG).await;
     let runs = said().await.ends_with("Recovered `mail.service` on vm");
