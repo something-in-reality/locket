@@ -12,11 +12,9 @@
 //! folder, which alone keeps them: the database answers while the storage does. In its directory on
 //! the host is a `copy` of the events, written every hour, which the host's
 //! backup takes. Renamed to `restore`, it replaces the log at the next opening. That is how a log is
-//! restored, how one comes to another storage, and how one of an old version of SlateDB is read. A
-//! log that ends before the copy does is an old one, and is not opened.
-//!
-//! Where a declaration names another storage, the log goes on in the one before until all of it and
-//! its files are in the other.
+//! restored, and how one of an old version of SlateDB is read. A log that ends before the copy does is
+//! an old one, and is not opened. Nor is a log begun in a storage that has none where there is a copy,
+//! such as at an address that `storage` names since the last declaration.
 //!
 //! An append is acknowledged once its events and files are in the storage. Where the log closes
 //! before the storage answers, it is opened again and asked whether the events are there, so an
@@ -133,8 +131,6 @@ struct Shared {
     process: u64,
     /// Who this process was when it last had the log.
     owner: Mutex<Option<Owner>>,
-    /// The storage in which this process last had it, and where it is until it is carried over.
-    place: Mutex<Option<Storage>>,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +176,11 @@ impl Open {
             head.renew(&storage, &fs::read(&restore)?).await?;
         } else {
             least = store::copied(&copy)?;
+            if held.is_none() && least > 0 {
+                return Err(Error::Lost {
+                    directory: directory.to_owned(),
+                });
+            }
             if held.as_ref() != Some(&head) {
                 head.write(&storage).await?;
             }
@@ -291,7 +292,6 @@ impl Database {
             resumed: Notify::new(),
             process: getrandom::u64().expect("the system has randomness"),
             owner: Mutex::default(),
-            place: Mutex::default(),
         });
         let keeping = tokio::spawn(keep(Arc::downgrade(&shared)));
         Database {
@@ -724,12 +724,7 @@ async fn keep(shared: Weak<Shared>) {
                 waits = WAITS.build();
             }
             if let Err(error) = kept {
-                let why = report(&declaration.storage.address, &error);
-                let is_taking = shared.stopped.borrow().is_none();
-                match error {
-                    Error::Unmoved { .. } if is_taking => tracing::warn!("{why}"),
-                    _ => shared.stop(shared.now(), why),
-                }
+                shared.stop(shared.now(), report(&declaration.storage.address, &error));
                 if matches!(error, Error::Owned { .. }) {
                     // The database goes on elsewhere.
                     shared.stopped.send_replace(None);
@@ -742,7 +737,6 @@ async fn keep(shared: Weak<Shared>) {
             }
         } else if was_open {
             shared.close().await;
-            *shared.place.lock() = None;
             shared.stopped.send_replace(None);
             shared.state.send_replace(State::Loading);
         }
@@ -776,24 +770,16 @@ async fn keep(shared: Weak<Shared>) {
 }
 
 impl Shared {
-    /// Carries the log over to the storage that `declaration` says if it is in another, opens it if it
-    /// is closed, and applies the retention of the declaration's topics to it. No call reads it before
-    /// the retention is applied or fails. Then it appends the outages that are to be told. After
-    /// [`Error::Unmoved`] the log is where it was, after an error of [`Shared::opened`] it is
-    /// closed, and after any other it is open.
+    /// Closes the log if it is in another storage than that of `declaration`, opens the one there if none
+    /// is open, and applies the retention of the declaration's topics to it. No call reads it before
+    /// the retention is applied or fails. Then it appends the outages that are to be told. After an
+    /// error of [`Shared::opened`] the log is closed, and after any other it is open.
     async fn kept(&self, declaration: &Declaration) -> Result<(), Error> {
-        let mut opened = self.open.borrow().clone();
-        let is_replaced = fs::exists(self.kernel.directory().join("restore"))?;
-        // A log that is elsewhere and closed is opened there again first.
-        if let Some(from) = self.elsewhere(declaration)
-            && (is_replaced || opened.is_some())
-        {
-            let moved = self.moved(opened.take().filter(|_| !is_replaced), declaration);
-            moved.await.map_err(|source| Error::Unmoved {
-                from: from.address().to_owned(),
-                directory: self.kernel.directory().to_owned(),
-                source: Box::new(source),
-            })?;
+        let opened = self.open.borrow().clone();
+        let address = &declaration.storage.address;
+        let opened = opened.filter(|open| open.storage.address() == address);
+        if opened.is_none() {
+            self.close().await;
         }
         let open = match &opened {
             Some(open) => Arc::clone(open),
@@ -834,45 +820,6 @@ impl Shared {
         Ok(())
     }
 
-    /// Returns the storage that has the log, if it is another than that of `declaration`.
-    fn elsewhere(&self, declaration: &Declaration) -> Option<Storage> {
-        let place = self.place.lock().clone();
-        place.filter(|place| place.address() != declaration.storage.address)
-    }
-
-    /// Carries the log and the files of `open` over to the storage of `declaration`, the log as
-    /// `restore`, from which it is made there, and closes it. `None` is for a `restore` that is there
-    /// already, and is the log. After an error the log is where it was.
-    async fn moved(&self, open: Option<Arc<Open>>, declaration: &Declaration) -> Result<(), Error> {
-        // Held until the log is closed, so that no event comes after its copy.
-        let mut turn = None;
-        if let Some(open) = open {
-            let to = (self.reach)(declaration)?;
-            if let Some(error) = to.refusal().await {
-                return Err(error);
-            }
-            let restore = self.kernel.directory().join("restore");
-            let carried = async {
-                open.files.carry(&to).await?;
-                let turn = self.writing.lock().await;
-                // Those that came meanwhile.
-                open.files.carry(&to).await?;
-                open.copy(&restore).await?;
-                Ok::<_, Error>(turn)
-            };
-            turn = Some(tokio::select! {
-                biased;
-                carried = carried => carried?,
-                stopped = self.stopped(&open.storage) => return Err(stopped),
-                error = silent(&to, OPENING) => return Err(error),
-            });
-        }
-        self.close().await;
-        *self.place.lock() = None;
-        drop(turn);
-        Ok(())
-    }
-
     /// Does what is done each hour, and has the host's log say what of it failed: the next hour does
     /// it again.
     async fn hourly(&self) {
@@ -892,8 +839,8 @@ impl Shared {
         }
     }
 
-    /// Opens the log where it is, or else in the storage of `declaration`. Gives up once the
-    /// storage has taken nothing for [`OPENING`].
+    /// Opens the log in the storage of `declaration`. Gives up once that has taken nothing for
+    /// [`OPENING`].
     async fn opened(&self, declaration: &Declaration) -> Result<Open, Error> {
         let directory = self.kernel.directory();
         fs::create_dir_all(directory)?;
@@ -903,8 +850,7 @@ impl Shared {
             host: self.kernel.host().clone(),
             process: self.process,
         };
-        let elsewhere = self.elsewhere(declaration);
-        let storage = elsewhere.map_or_else(|| (self.reach)(declaration), Ok)?;
+        let storage = (self.reach)(declaration)?;
         let (before, time) = (self.owner.lock().clone(), self.now());
         let opening = Open::new(storage.clone(), &owner, before.as_ref(), directory, time);
         let told = async {
@@ -919,7 +865,6 @@ impl Shared {
             never = told => never,
         };
         *self.owner.lock() = Some(owner);
-        *self.place.lock() = Some(storage);
         Ok(open)
     }
 }

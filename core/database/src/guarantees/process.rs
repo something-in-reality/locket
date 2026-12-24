@@ -18,7 +18,7 @@ use schema::{Event as _, Name, Retention, native};
 use tokio::time::{Instant, sleep, timeout};
 
 use super::*;
-use crate::Database;
+use crate::{Database, HOURLY};
 
 /// What a caller is told while the storage is away.
 const AWAY: &str = "`file:///srv/locket`: the storage failed: Generic faulty error: no network";
@@ -336,129 +336,40 @@ async fn a_late_write_of_an_older_declarations_host_stops_no_newer_one() {
     assert_eq!(new.values().await, numbers(2));
 }
 
-/// Two storages of different addresses.
-fn two() -> [Place; 2] {
-    ["gs://one", "gs://other"].map(|address| {
+#[tokio::test(start_paused = true)]
+async fn a_log_stays_where_it_is_and_none_is_begun_in_another_storage() {
+    let places = ["gs://one", "gs://other"].map(|address| {
         let (storage, faults) = Faulty::bucket(address, InMemory::new());
         Place::new(storage, faults, None)
-    })
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_log_goes_to_another_storage_with_each_event_and_file() {
-    let places = two();
-    let [one, other] = &places;
-    for place in &places {
-        place.faults.slow.store(5, SeqCst);
-    }
-    let process = Process::among(&places, CLOUD, &declaration(one, 1, CLOUD)).await;
-    process.runs().await;
-    let shared = Arc::clone(&process.database().shared);
-    let (done, mut stop) = tokio::sync::oneshot::channel::<()>();
-    let writers = (0..16_u8).map(|writer| {
-        let (shared, stop) = (Arc::clone(&shared), &done);
-        async move {
-            let mut acknowledged = Vec::new();
-            for number in 0_u32.. {
-                if stop.is_closed() {
-                    break;
-                }
-                let value = [&[writer], &number.to_be_bytes()[..]].concat();
-                let put = Put {
-                    key: Some("a".to_owned()),
-                    value: Some(value.clone()),
-                    file: Some(contents(value.clone())),
-                    expected: None,
-                };
-                let shared = Arc::clone(&shared);
-                match shared.append(user(), &NOTES, vec![put], None).await {
-                    Ok(Ok(position)) => acknowledged.push((position, value)),
-                    Ok(Err(conflict)) => panic!("{conflict:?}"),
-                    Err(_) => {}
-                }
-                sleep(Duration::from_millis(1)).await;
-            }
-            acknowledged
-        }
     });
-    let moves = async {
-        // To the other, back, and to the other again.
-        for (serial, place) in [(2, other), (3, one), (4, other)] {
-            sleep(Duration::from_secs(1)).await;
-            process.declare(&declaration(place, serial, CLOUD));
-            let is_there = async {
-                let is_there = |open: &Option<Arc<Open>>| {
-                    let open = open.as_ref();
-                    open.is_some_and(|open| open.storage.address() == place.storage.address())
-                };
-                let mut open = shared.open.subscribe();
-                drop(open.wait_for(is_there).await.expect("the database runs"));
-            };
-            timeout(Duration::from_secs(60), is_there)
-                .await
-                .expect("within a minute");
-        }
-        stop.close();
-    };
-    let (acknowledged, ()) = futures::join!(futures::future::join_all(writers), moves);
-    let open = shared.open().expect("open");
-    let held: Vec<_> = records(&open.store).await;
-    let mut count = 0;
-    for (position, value) in acknowledged.into_iter().flatten() {
-        count += 1;
-        let record = held.iter().find(|record| record.position == position);
-        assert_eq!(
-            record.and_then(|record| record.value.clone()),
-            Some(value.clone())
-        );
-        let file = shared.file(&NOTES, position, 0).await.expect("a file");
-        assert_eq!(collected(file).await.expect("whole"), value);
-    }
-    assert!(count > 100, "{count}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_log_stays_where_it_is_until_the_other_storage_answers() {
-    let places = two();
     let [one, other] = &places;
     let process = Process::among(&places, CLOUD, &declaration(one, 1, CLOUD)).await;
     process.runs().await;
-    other.faults.down.store(true, SeqCst);
-    process.declare(&declaration(other, 2, CLOUD));
-    for value in 0..5 {
-        sleep(Duration::from_secs(60)).await;
-        assert_matches!(process.append(vec![note("a", [value])]).await, Ok(Ok(_)));
-    }
-    let address = || {
-        process
-            .database()
-            .shared
-            .open()
-            .expect("open")
-            .storage
-            .address()
-            .to_owned()
-    };
-    assert_eq!(address(), "gs://one");
-    other.faults.down.store(false, SeqCst);
-    sleep(Duration::from_secs(90)).await;
-    assert_eq!(address(), "gs://other");
-    assert_eq!(process.values().await, numbers(5));
+    assert_matches!(process.append(vec![note("a", [0])]).await, Ok(Ok(_)));
+    sleep(HOURLY).await;
+    assert_matches!(process.append(vec![note("a", [1])]).await, Ok(Ok(_)));
 
-    // The one that has it is gone for good: a person goes on from the host's copy.
-    assert_matches!(process.append(vec![note("a", [5])]).await, Ok(Ok(_)));
-    other.faults.down.store(true, SeqCst);
+    // It is left also where it does not answer.
+    one.faults.down.store(true, SeqCst);
+    process.declare(&declaration(other, 2, CLOUD));
+    let lost = "`gs://other`: the storage has no log, or one that ends before";
+    process.gives_way(lost).await;
+    sleep(HOURLY).await;
+    let begun = other.storage.list(&Location::from("log")).await;
+    assert_eq!(begun.expect("listed"), []);
+    one.faults.down.store(false, SeqCst);
     process.declare(&declaration(one, 3, CLOUD));
-    process.gives_way("the log stays in `gs://other`").await;
+    process.runs().await;
+    assert_eq!(process.values().await, numbers(2));
+
+    // It is gone for good: a person goes on from the host's copy.
+    process.declare(&declaration(other, 4, CLOUD));
+    process.gives_way(lost).await;
     let directory = process.database().shared.kernel.directory().to_owned();
     fs::rename(directory.join("copy"), directory.join("restore")).expect("renamed");
     process.runs().await;
-    assert_eq!(address(), "gs://one");
     let values = process.values().await;
-    assert!(
-        numbers(6).starts_with(&values) && values.len() >= 5,
-        "{values:?}"
-    );
+    assert!(!values.is_empty() && numbers(2).starts_with(&values));
 }
 
 /// The requests that an idle database makes of its storage in an hour, at most.

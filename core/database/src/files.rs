@@ -5,7 +5,7 @@
 //! that names it is appended. One that no event names is deleted once a day has passed: an append
 //! may be about to name it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
@@ -156,28 +156,6 @@ impl Files {
                 Err(schema::Error::Reject(format!("the file {hash} is damaged")))
             });
         Ok(Some(chunks.boxed()))
-    }
-
-    /// Writes each file that `to` does not have to it. What is there after an error is whole.
-    pub(crate) async fn carry(&self, to: &Storage) -> Result<(), Error> {
-        let files = Location::from(FILES);
-        to.make(&files, &[])?;
-        let there = BTreeSet::from_iter(to.list(&files).await?);
-        for at in self.storage.list(&files).await? {
-            let is_file = at
-                .filename()
-                .is_some_and(|name| name.parse::<Hash>().is_ok());
-            if !is_file || there.contains(&at) {
-                continue;
-            }
-            let mut bytes = self.storage.objects.get(&at).await?.into_stream();
-            let mut object = writer(to, at);
-            while let Some(chunk) = bytes.next().await {
-                object.put(chunk?).await?;
-            }
-            finished(object).await?;
-        }
-        Ok(())
     }
 
     /// Deletes each file that no event of `store` has named since a sweep a day before `time`, and

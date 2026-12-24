@@ -84,7 +84,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - While a deploy hears nothing of the database, it asks the controllers themselves, and says what each refuses or fails to
   make, such as the storage: as soon as it answers, within two minutes of a change, and as the deploy gives up, with why
   the database does not answer then. It goes on once that is made.
-- The log and its files go to another storage as soon as that answers, and take events where they are until then.
+- Where `storage` names another address, the log and its files stay at the old one, no log is begun at the new one, and the
+  database does not answer until a person has copied them there.
 - No folder of the bucket is anybody's where the declaration has a wrong number of the project. The controller says the
   right one.
 - A log that is older than the host's copy of it, or gone, is not opened. The reason names the command that makes the log

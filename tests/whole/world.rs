@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use database::Storage;
 use database::faults::{Faults, Faulty};
 use futures::future::{BoxFuture, FutureExt as _};
 use futures::stream::TryStreamExt as _;
@@ -107,6 +108,7 @@ pub(crate) struct World {
     hosts: Arc<Hosts>,
     /// The locket's storage, and what goes wrong with it.
     bucket: InMemory,
+    buckets: Buckets,
     faults: Arc<Faults>,
     network: net::Network,
     directory: tempfile::TempDir,
@@ -181,7 +183,9 @@ impl World {
         let network = net::Network::new(seed);
         let bucket = InMemory::new();
         let providers = Arc::new(Providers::new(seed, acme));
-        let (storage, faults) = storages(&files.storage, bucket.clone(), Arc::clone(&providers));
+        let buckets = Buckets::default();
+        let first = (files.storage.clone(), bucket.clone());
+        let (storage, faults) = storages(first, Arc::clone(&buckets), Arc::clone(&providers));
         let secret = files.secret.clone();
         let files = Files {
             secret: None,
@@ -228,6 +232,7 @@ impl World {
             first: RefCell::default(),
             hosts,
             bucket,
+            buckets,
             faults,
             network,
             directory,
@@ -904,6 +909,25 @@ impl World {
         self.start(CLOUD).await;
     }
 
+    /// Copies the log and its files from the storage at `from` to that at `to`, as a person does it with the
+    /// tools of the storage: `locketd` is stopped meanwhile. Returns what was at `to` before.
+    pub(crate) async fn copy(&self, from: &str, to: &str) -> Vec<Location> {
+        let [from, to] = [from, to].map(|address| storage_at(&self.buckets, address).1);
+        let before: Vec<ObjectMeta> = to.list(None).try_collect().await.expect("listed");
+        self.stop(CLOUD).await;
+        for folder in ["log", "files"] {
+            let objects = from.list(Some(&Location::from(folder))).try_collect();
+            let objects: Vec<ObjectMeta> = objects.await.expect("listed");
+            for ObjectMeta { location, .. } in objects {
+                let object = from.get(&location).await.expect("an object");
+                let bytes = object.bytes().await.expect("its bytes");
+                to.put(&location, bytes.into()).await.expect("written");
+            }
+        }
+        self.start(CLOUD).await;
+        before.into_iter().map(|object| object.location).collect()
+    }
+
     /// Has the locket's storage answer nothing, if `away`, or answer again; the database's host is
     /// turned off and on first.
     pub(crate) async fn unopened(&self, away: bool) {
@@ -1131,11 +1155,32 @@ pub(crate) fn record(kind: &str, name: &str, content: &str) -> String {
     format!("record \"{kind}\" \"{name}\" \"{content}\"")
 }
 
-/// Returns the storages of the locket, that at the address `first` with `objects` and every other empty, and
-/// what goes wrong with the first. A bucket is reached once Google admits the database to its folder of the log.
-fn storages(first: &str, objects: InMemory, providers: Arc<Providers>) -> (Storages, Arc<Faults>) {
-    let (storage, faults) = Faulty::bucket(first, objects);
-    let made = Mutex::new(BTreeMap::from([(first.to_owned(), storage)]));
+/// Each storage of the locket with its objects, by its address.
+type Buckets = Arc<Mutex<BTreeMap<String, (Storage, InMemory)>>>;
+
+/// Returns the storage at `address`: an empty one beside the others of `buckets`, if there is none.
+fn storage_at(buckets: &Buckets, address: &str) -> (Storage, InMemory) {
+    let mut buckets = buckets.lock().expect("not poisoned");
+    if let Some(there) = buckets.get(address) {
+        return there.clone();
+    }
+    let (other, _) = buckets.values().next().expect("the first is there");
+    let objects = InMemory::new();
+    let storage = other.beside(address, Arc::new(objects.clone()));
+    buckets.insert(address.to_owned(), (storage.clone(), objects.clone()));
+    (storage, objects)
+}
+
+/// Returns the storages of the locket, that at the address of `first` with its objects and every other
+/// empty, all of them in `buckets`, and what goes wrong with the first. A bucket is reached once Google
+/// admits the database to its folder of the log.
+fn storages(
+    (first, objects): (String, InMemory),
+    buckets: Buckets,
+    providers: Arc<Providers>,
+) -> (Storages, Arc<Faults>) {
+    let (storage, faults) = Faulty::bucket(&first, objects.clone());
+    (buckets.lock().expect("not poisoned")).insert(first, (storage, objects));
     let storages = move |address: &str| {
         let admits = |bucket| {
             let google = providers.google_cloud.lock();
@@ -1146,9 +1191,7 @@ fn storages(first: &str, objects: InMemory, providers: Arc<Providers>) -> (Stora
             faults.down.store(true, SeqCst);
             return storage;
         }
-        let mut made = made.lock().expect("not poisoned");
-        let empty = || Faulty::bucket(address, InMemory::new()).0;
-        made.entry(address.to_owned()).or_insert_with(empty).clone()
+        storage_at(&buckets, address).0
     };
     (Arc::new(storages), faults)
 }

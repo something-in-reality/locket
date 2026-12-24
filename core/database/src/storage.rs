@@ -176,6 +176,15 @@ impl Storage {
         }
     }
 
+    /// Returns the storage at `address` whose objects are in `objects`, as [`Storage::of`] does, on the same
+    /// host as this one: they have one clock.
+    pub fn beside(&self, address: &str, objects: Arc<dyn ObjectStore>) -> Storage {
+        Storage {
+            clock: Arc::clone(&self.clock),
+            ..Storage::of(address, objects)
+        }
+    }
+
     /// Returns whether an object can be replaced on the condition that it is still the one that was
     /// read (`If-Match`), as a bucket's can.
     pub(crate) fn is_conditional(&self) -> bool {

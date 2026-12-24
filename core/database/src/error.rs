@@ -67,9 +67,10 @@ pub(crate) enum Error {
     /// The storage's log is older than the host's copy of it, or gone.
     #[error(
         "the storage has no log, or one that ends before this host's copy of it. If the locket had \
-         another storage until now, the log is still there: deploy with that one again, and then with \
-         this one, once the log runs. To have it made from the copy: sudo mv \"{0}/copy\" \
-         \"{0}/restore\". To go on with what the storage has: sudo rm \"{0}/copy\"",
+         another storage until now, the log is still there: stop `locketd` on this host, copy the \
+         folders `log` and `files` from there to here, and start it again. To have the log made from \
+         the copy: sudo mv \"{0}/copy\" \"{0}/restore\". To go on with what the storage has: sudo rm \
+         \"{0}/copy\"",
         directory.display()
     )]
     Lost { directory: PathBuf },
@@ -79,18 +80,6 @@ pub(crate) enum Error {
          {locket}; give this one a storage of its own"
     )]
     Foreigner { locket: Id<Locket>, host: Name },
-    /// The log is not carried over to the storage that the declaration names, for this reason.
-    #[error(
-        "the log stays in `{from}` until it is carried over. If that is gone for good, go on from this \
-         host's copy: sudo mv \"{0}/copy\" \"{0}/restore\"",
-        directory.display()
-    )]
-    Unmoved {
-        /// The address of the storage that has the log.
-        from: String,
-        directory: PathBuf,
-        source: Box<Error>,
-    },
     /// The log is damaged, or in a format this version does not read.
     #[error(
         "this version cannot read the log. To have it made again from the last copy: sudo mv \
@@ -161,7 +150,6 @@ impl Transient for Error {
             | Error::Storage(_)
             | Error::Log(_)
             | Error::Unknown { .. }
-            | Error::Unmoved { .. }
             | Error::Io(_) => true,
             Error::Incomplete(error) => error.is_transient(),
             Error::Foreign { .. }

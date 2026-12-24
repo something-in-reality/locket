@@ -3,8 +3,7 @@
 //!
 //! The database writes one to its directory every hour or day, where the host's backup takes it. A log is
 //! made from it again where the storage's own is lost, older or damaged, is of a version of SlateDB that
-//! this one no longer reads, was last written by a host whose clock was ahead, or goes on in another
-//! storage.
+//! this one no longer reads, or was last written by a host whose clock was ahead.
 
 use std::fs::File;
 use std::io::{self, Read as _, Write};

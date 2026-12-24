@@ -110,8 +110,10 @@ daily, 4 weekly and 6 monthly.
   yourself, create the empty file `/persist/var/lib/locket-restore/new` before it first starts. On a Mac, restore each
   folder.
 - A backup that fails starts again: on NixOS ten times, half a minute apart, and on a Mac with the next hour.
-- If you give `storage` another address, the log and its files move there. Each host begins its backups anew, and the
-  older ones stay where they are.
+- If you give `storage` another address, the log and its files stay at the old one, and the database does not answer after
+  the deploy: it begins no second log. Stop `locketd` on the database's host, copy the folders `log` and `files` to the
+  new address, as with `gcloud storage cp -r gs://old/log gs://old/files gs://new`, and start it again. Each host begins
+  its backups anew, and the older ones stay where they are.
 
 **If every machine is gone,** you need the 24 words, the names of the locket and of a host, the address of its `storage`,
 and a login at the provider that has the bucket: the words open what is in it, and not the account. On any computer with
