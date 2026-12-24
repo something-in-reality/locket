@@ -9,8 +9,8 @@ package locket:database@3.0.0;
 /// A position names one event for good. A database that is opened again, or opened elsewhere from a
 /// copy, goes on from the time in milliseconds.
 ///
-/// Each function takes its topic first. A component's topics are those its `component.toml`
-/// declares, and it is refused any other; `locket.*` are for locket's own components. A topic is
+/// Each function takes its topic first. A component's topics are those that its host's
+/// `locket.components` declares, and it is refused any other; `locket.*` are for locket's own components. A topic is
 /// named `<namespace>.<name>.v<major>`, as `locket.status.v1`.
 interface types {
     use wasi:clocks/system-clock@0.3.2.{instant};

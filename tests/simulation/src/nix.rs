@@ -10,7 +10,7 @@
 //! - nothing is substituted.
 //!
 //! Each path in a store is realised under each root of the machine: a system's bootspec and
-//! fstab, an app's `component.wasm`, or a source's world.
+//! fstab, or an app's `component.wasm`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use manifest::{Locket, Printed, System};
+use manifest::{Locket, Package, Printed, System};
 use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::Platform;
@@ -48,9 +48,6 @@ const BASE32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 enum Content {
     System,
     App(PathBuf),
-    /// An app's source, containing its world, the `deps/` of its own packages, and
-    /// `component.toml`.
-    Source(PathBuf),
     Derivation,
 }
 
@@ -59,8 +56,6 @@ pub trait Files: Send + Sync {
     fn locket(&self) -> Locket;
 
     fn printed(&self) -> Result<Printed, String>;
-
-    fn source(&self, source: &StorePath) -> PathBuf;
 
     fn component(&self, build: &StorePath) -> PathBuf;
 }
@@ -119,20 +114,22 @@ impl Nix {
 
     /// Records the derivation of `system`, whose output an evaluation or a build of it then knows.
     pub fn instantiate(&self, system: &System) {
-        instantiate(&mut self.state.lock(), system);
+        let System { path, derivation } = system;
+        instantiate(&mut self.state.lock(), path, derivation, Content::System);
     }
 
     fn register(&self, printed: &Printed) {
         let mut state = self.state.lock();
         for evaluation in printed.hosts.values() {
-            instantiate(&mut state, &evaluation.system);
+            let System { path, derivation } = &evaluation.system;
+            instantiate(&mut state, path, derivation, Content::System);
         }
-        for input in printed.apps.values() {
-            let source = Content::Source(self.files.source(&input.source));
-            state.contents.insert(input.source.clone(), source);
-            instantiate(&mut state, &input.package);
-            let build = Content::App(self.files.component(&input.package.path));
-            state.contents.insert(input.package.path.clone(), build);
+        for Package {
+            path, derivation, ..
+        } in packages(printed)
+        {
+            let app = Content::App(self.files.component(path));
+            instantiate(&mut state, path, derivation, app);
         }
     }
 
@@ -301,9 +298,8 @@ impl Nix {
             .hosts
             .values()
             .map(|evaluation| evaluation.system.derivation.clone());
-        let fetched = (printed.apps.values())
-            .flat_map(|input| [input.package.derivation.clone(), input.source.clone()]);
-        self.add(machine, derivations.chain(fetched).collect::<Vec<_>>())?;
+        let apps = packages(&printed).map(|package| package.derivation.clone());
+        self.add(machine, derivations.chain(apps).collect::<Vec<_>>())?;
         Ok(Output::ok(json.expect("what nix prints is JSON")))
     }
 
@@ -419,7 +415,7 @@ impl Nix {
         }
         let info = |path: StorePath| {
             let content = state.contents.get(&path);
-            let addressed = matches!(content, Some(Content::Derivation | Content::Source(_)));
+            let addressed = matches!(content, Some(Content::Derivation));
             let signers = state.signers.get(&(machine.clone(), path.clone()));
             Info {
                 signers: signers.cloned().unwrap_or_default(),
@@ -511,14 +507,18 @@ fn unprovided(flake: &str, attribute: &str) -> Output {
     Output::failed(&message, 1)
 }
 
-fn instantiate(state: &mut State, system: &System) {
-    state.contents.insert(system.path.clone(), Content::System);
+/// Returns the package of each app of `printed`.
+fn packages(printed: &Printed) -> impl Iterator<Item = &Package> {
+    let components = printed.components.values();
+    components.filter_map(|component| component.package.as_ref())
+}
+
+fn instantiate(state: &mut State, path: &StorePath, derivation: &StorePath, content: Content) {
+    state.contents.insert(path.clone(), content);
     state
         .contents
-        .insert(system.derivation.clone(), Content::Derivation);
-    state
-        .outputs
-        .insert(system.derivation.clone(), system.path.clone());
+        .insert(derivation.clone(), Content::Derivation);
+    state.outputs.insert(derivation.clone(), path.clone());
 }
 
 fn add(
@@ -557,12 +557,6 @@ fn realise(state: &State, root: &Path, path: &StorePath) -> io::Result<()> {
         Some(Content::App(wasm)) => {
             fs_err::create_dir_all(&directory)?;
             symlink(wasm, &directory.join(schema::declaration::WASM))
-        }
-        Some(Content::Source(source)) => {
-            if let Some(parent) = directory.parent() {
-                fs_err::create_dir_all(parent)?;
-            }
-            symlink(source, &directory)
         }
         Some(Content::Derivation) => {
             if let Some(parent) = directory.parent() {

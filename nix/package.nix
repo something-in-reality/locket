@@ -32,7 +32,7 @@
       version = lib.fileContents ../version;
 
       # The components of the release, each its crate's path by its name: each folder of the tree, or
-      # of one of its folders, that has a `component.toml`.
+      # of one of its folders, that has a `component.nix`.
       components =
         let
           within =
@@ -41,22 +41,20 @@
               lib.filterAttrs (_: type: type == "directory") (builtins.readDir (../. + "/${path}"))
             );
           folders = within "";
-          crates = lib.filter (path: builtins.pathExists (../. + "/${path}/component.toml")) (
+          crates = lib.filter (path: builtins.pathExists (../. + "/${path}/component.nix")) (
             folders ++ lib.concatMap (folder: within "${folder}/") folders
           );
         in
         lib.listToAttrs (map (path: lib.nameValuePair (baseNameOf path) path) crates);
 
-      # The workspace's Cargo sources, its WIT, each `component.toml`, its version, and the lock files
-      # the crates include; less the launcher, which is no member.
+      # The workspace's Cargo sources, its WIT, its version, and the lock files the crates include; less the launcher,
+      # which is no member.
       src = lib.fileset.toSource {
         root = ../.;
         fileset = lib.fileset.difference (lib.fileset.unions [
           (craneLib.fileset.commonCargoSources ../.)
           ../version
-          (lib.fileset.fileFilter (
-            file: file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml"
-          ) ../.)
+          (lib.fileset.fileFilter (file: file.hasExt "wit" || file.hasExt "lock") ../.)
         ]) ../bin/launcher;
       };
 
@@ -171,7 +169,7 @@
       '';
 
       # The app of the flake source `source`: its one package, a component laid out as the output
-      # itself, from its Cargo sources and its WIT, with `wit` as the `deps/` it does not have. The
+      # itself, from its Cargo sources and its WIT, with `wit` in its `deps/`. The
       # dependency `locket`, of an app that has it, is the crate of the workspace's sources `src`,
       # linked at `locket/`, in place of the revision of locket's repository its Cargo.lock names,
       # so the crate and `wit` are of one revision. The lock is resolved again among the registry's
@@ -205,7 +203,7 @@
           };
           postUnpack = ''
             mkdir -p "$sourceRoot/deps"
-            cp -rn --no-preserve=mode ${wit}/. "$sourceRoot/deps/"
+            cp -r --no-preserve=mode ${wit}/. "$sourceRoot/deps/"
           ''
           + lib.optionalString depends ''
             ln -s ${src} "$sourceRoot/locket"

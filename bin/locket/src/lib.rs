@@ -27,13 +27,11 @@ mod loss;
 mod machine;
 mod new;
 mod nix;
-mod release;
 mod story;
 
 pub use crate::error::{Refusal, report};
 pub use crate::machine::{Attached, Kernels, Machine, Terminal, Unset, Writer};
 pub use crate::nix::locked;
-pub use crate::release::Release;
 
 use crate::files::Within;
 

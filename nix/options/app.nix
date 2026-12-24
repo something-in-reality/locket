@@ -1,4 +1,5 @@
-# An app of the locket, `apps.<app>`: the flake input of its name. Its world says what it may call.
+# An app of the locket, `apps.<app>`: the flake input of its name, whose default module sets the component of that name
+# (`nix/modules/components.nix`).
 { lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -7,9 +8,9 @@ in
 {
   options = {
     hosts = mkOption {
-      type = types.listOf name;
+      type = types.nonEmptyListOf name;
       example = [ "cloud" ];
-      description = "The hosts the app runs on: one, if its world imports `wasi:filesystem`, whose folder of state is there alone. A request goes to the proxy's own, or else to the first that answers.";
+      description = "The hosts the app runs on: one, if its world imports `wasi:filesystem`, whose folder of state is there alone. A request goes to the proxy's own, or else to the first that answers, in the order of their names.";
     };
 
     hostnames = mkOption {

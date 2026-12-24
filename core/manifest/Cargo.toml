@@ -12,7 +12,6 @@ workspace = true
 [dependencies]
 identity.workspace = true
 schema.workspace = true
-bytesize.workspace = true
 serde.workspace = true
 # What nix evaluates of the locket's directory.
 serde_json.workspace = true
@@ -21,9 +20,3 @@ serde_path_to_error.workspace = true
 serde_with.workspace = true
 thiserror.workspace = true
 toml = { workspace = true, features = ["preserve_order"] }
-# A component's world, from its `world.wit`.
-wit-parser.workspace = true
-
-[build-dependencies]
-# Locket's WIT root, embedded in the order it resolves.
-wit-parser.workspace = true

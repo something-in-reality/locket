@@ -1,7 +1,5 @@
 //! What can be wrong in the files, and what to do about it.
 
-use std::path::PathBuf;
-
 use schema::proxy::Conflict;
 use schema::{Hostname, Interface, Name, ParseError, TopicName};
 
@@ -10,12 +8,6 @@ use crate::SecretFile;
 /// What is wrong in the files.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("failed to read `{}`", .path.display())]
-    Unread {
-        path: PathBuf,
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
     #[error("invalid TOML in `{file}` at line {line}: {message}")]
     Syntax {
         file: String,
@@ -40,8 +32,6 @@ pub enum Error {
     NoBuilder,
     #[error("the locket has a `database`, and no `storage`")]
     NoStorage,
-    #[error("app `{0}` is on no host")]
-    Nowhere(Name),
     #[error(
         "app `{0}` is on several hosts, and has a folder of state, as its world imports `wasi:filesystem`: such an app runs on one"
     )]
@@ -54,8 +44,6 @@ pub enum Error {
     },
     #[error("app name `{0}` is reserved for locket")]
     Reserved(Name),
-    #[error("unexpected key `runs` in `component.toml` of app `{0}`")]
-    Runs(Name),
     #[error(transparent)]
     Served(#[from] Conflict),
     #[error("hostname `{0}` is served at the proxy, but the locket has no `proxy`")]
@@ -86,17 +74,11 @@ pub enum Error {
     Unissued(String),
     #[error("no image is published for the platform of `{0}`, so nothing makes its `machine`")]
     Imageless(Name),
-    #[error("unknown account `{provider} {account}` for `{host}`")]
-    Unaccounted {
+    #[error("nothing makes the machine of `{host}`: `{provider}` has no `{place}`")]
+    Placeless {
         host: Name,
         provider: Name,
-        account: String,
-    },
-    #[error("`{host}` cannot run on `{on}`, which has no `{provider}`")]
-    Unhosted {
-        host: Name,
-        on: String,
-        provider: Name,
+        place: String,
     },
     #[error("the machine of `{host}` is in `{place}`, and does not move")]
     Remade { host: Name, place: String },
@@ -115,19 +97,17 @@ impl Error {
                  folder of the database's host: `storage = \"file:///srv/locket\";`"
                     .to_owned(),
             ),
-            Error::Unaccounted {
-                provider, account, ..
+            Error::Placeless {
+                provider, place, ..
             } => Some(format!(
-                "add `{account}` to the `default.nix` of the folder that `accounts.{provider}` names"
+                "where `{provider}` works in accounts, add `{place}` to the `default.nix` of the folder that \
+                 `accounts.{provider}` names; where it runs on hosts, name one that it runs on"
             )),
             Error::Zoneless(_, provider) => Some(format!(
                 "add its zone to the `default.nix` of the folder that `accounts.{provider}` names"
             )),
             Error::Unsealed(file) => Some(format!("seal it: `locket seal {file}`")),
             Error::NoBuilder => Some("name its host: `builder = \"<host>\";`".to_owned()),
-            Error::Unhosted { host, provider, .. } => Some(format!(
-                "name a Mac of the locket in `hosts.{host}.{provider}.host`"
-            )),
             Error::Remade { host, .. } => Some(format!(
                 "to make it elsewhere, remove `{host}`, deploy, and add it again: its disk is deleted then"
             )),

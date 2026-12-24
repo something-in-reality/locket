@@ -72,8 +72,9 @@ person writes.
 
 - Nix's option types check the shape (`nix/options`, and in each provider's folder). `manifest`, a pure
   function, checks the meaning and computes the declaration. Anything refused is refused before anything changes.
-- No permission and none of locket's own components is written there. Each component's `component.toml` says where
-  it runs, and its settings, memory and topics.
+- No permission and none of locket's own components is written there. A component is an option of the systems of the
+  hosts that it runs on, `locket.components.<name>` (`nix/modules/components.nix`): its world, and its settings, memory
+  and topics. The `component.nix` beside the world of each of locket's own sets it, and the module of an app's flake.
 - A module tells locket what it needs through `locket.state`, `locket.serve` and `locket.records`. A hostname is served
   by exactly one thing.
 - A host's root starts empty. What outlives a restart, and is backed up, is each service's `StateDirectory` and
@@ -86,8 +87,7 @@ person writes.
   when a file that its `LoadCredential` names changes.
 - A sealed file, `*.secret`, stays in the declaration as it is in the files, and each host has the key that opens
   it, sealed to the host. So a deploy opens no secret.
-- An app is a flake over `lib.app`, a `world.wit`, a `src/lib.rs` and, if it needs one, a `component.toml`: a component
-  that exports `wasi:http/handler`, which any host of WASI serves. It is the flake input of its name, in the locket's
+- An app is a flake over `lib.app`, which has its settings, a `world.wit` and a `src/lib.rs`: a component that exports `wasi:http/handler`, which any host of WASI serves. It is the flake input of its name, in the locket's
   directory or in a repository of its own. It runs on each host that the files list for it, and the first that answers
   serves a request. One that has a folder of state, as its world imports `wasi:filesystem`, runs on one host.
 
@@ -124,7 +124,7 @@ installs the system that the envelope names, whose kernel runs it: that is how o
 on another host, and it runs exactly what the newest declaration places on its host.
 
 - `Declaration::admits` is the one question it asks, on both sides of a call, which lasts as long as the declaration
-  that the kernel runs admits it. Topics are the one other: a component has those its `component.toml` declares
+  that the kernel runs admits it. Topics are the one other: a component has those that its `locket.components` declares
   (`Declaration::owns`), and `locket.*` are locket's own.
 - A component is WebAssembly against WASI 0.3, one long-lived instance per host, in bounded memory. It is replaced once
   its replacement runs, and one that traps is started again after a wait. It keeps no memory that it could not fold
@@ -199,8 +199,8 @@ same way, and makes and publishes nothing.
 | `google-cloud` | the builder's host | Machines, and the locket's bucket |
 | `hypervisor` | the Mac that a guest names | Guests, as directories of the app Hypervisor |
 
-- **A provider is its folder** in `providers/`: its component, the options of its accounts and its machines
-  (`account.nix`, `machine.nix`), what it needs on a host, and the stand-in for its account in the tests.
+- **A provider is its folder** in `providers/`: its component, the module that a host has it by (`component.nix`), the
+  options of its accounts and its machines (`account.nix`, `machine.nix`), and the stand-in for its account in the tests.
   `accounts/<name>/` in the files has it run. The declaration holds what each is to make as one map of `resources`,
   whose settings only the provider reads. `tests/guests/paper` is the smallest.
 - A resource carries the locket's mark where its provider has a place for one, and one without is somebody else's: never

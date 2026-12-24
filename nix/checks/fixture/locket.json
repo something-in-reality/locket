@@ -1,5 +1,229 @@
 {
-  "apps": {},
+  "components": {
+    "builder": {
+      "hostnames": [],
+      "hosts": [
+        "vm"
+      ],
+      "memory": 67108864,
+      "package": null,
+      "settings": {},
+      "topics": {},
+      "world": {
+        "exports": [
+          "wasi:cli/run@0.3.2",
+          "locket:controller/look@3.0.0",
+          "locket:builder/derivations@3.0.0",
+          "locket:builder/store@3.0.0"
+        ],
+        "imports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "locket:kernel/host@3.0.0",
+          "wasi:filesystem/preopens@0.3.2",
+          "locket:programs/unsafe@3.0.0",
+          "locket:key/derive@3.0.0"
+        ]
+      },
+      "zones": false
+    },
+    "cloudflare": {
+      "hostnames": [],
+      "hosts": [
+        "vm"
+      ],
+      "memory": 67108864,
+      "package": null,
+      "settings": {},
+      "topics": {},
+      "world": {
+        "exports": [
+          "wasi:cli/run@0.3.2",
+          "locket:controller/look@3.0.0"
+        ],
+        "imports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "locket:kernel/host@3.0.0",
+          "wasi:http/client@0.3.2",
+          "locket:key/open@3.0.0"
+        ]
+      },
+      "zones": true
+    },
+    "github": {
+      "hostnames": [],
+      "hosts": [
+        "vm"
+      ],
+      "memory": 67108864,
+      "package": null,
+      "settings": {},
+      "topics": {},
+      "world": {
+        "exports": [
+          "wasi:cli/run@0.3.2",
+          "locket:controller/look@3.0.0"
+        ],
+        "imports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "locket:kernel/host@3.0.0",
+          "wasi:http/client@0.3.2",
+          "locket:key/open@3.0.0"
+        ]
+      },
+      "zones": false
+    },
+    "google-cloud": {
+      "hostnames": [],
+      "hosts": [
+        "vm"
+      ],
+      "memory": 268435456,
+      "package": null,
+      "settings": {},
+      "topics": {},
+      "world": {
+        "exports": [
+          "wasi:cli/run@0.3.2",
+          "locket:controller/look@3.0.0"
+        ],
+        "imports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "locket:kernel/host@3.0.0",
+          "wasi:http/client@0.3.2",
+          "wasi:clocks/system-clock@0.3.2",
+          "wasi:filesystem/types@0.3.2",
+          "wasi:filesystem/preopens@0.3.2",
+          "locket:key/open@3.0.0"
+        ]
+      },
+      "zones": false
+    },
+    "hypervisor": {
+      "hostnames": [],
+      "hosts": [
+        "laptop"
+      ],
+      "memory": 268435456,
+      "package": null,
+      "settings": {},
+      "topics": {},
+      "world": {
+        "exports": [
+          "wasi:cli/run@0.3.2",
+          "locket:controller/look@3.0.0"
+        ],
+        "imports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "locket:kernel/host@3.0.0",
+          "wasi:clocks/system-clock@0.3.2",
+          "wasi:filesystem/preopens@0.3.2",
+          "wasi:http/client@0.3.2",
+          "locket:programs/unsafe@3.0.0",
+          "locket:key/open@3.0.0"
+        ]
+      },
+      "zones": false
+    },
+    "nix-darwin": {
+      "hostnames": [],
+      "hosts": [
+        "laptop"
+      ],
+      "memory": 67108864,
+      "package": null,
+      "settings": {},
+      "topics": {},
+      "world": {
+        "exports": [
+          "wasi:cli/run@0.3.2",
+          "locket:controller/look@3.0.0"
+        ],
+        "imports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "locket:kernel/host@3.0.0",
+          "wasi:filesystem/preopens@0.3.2",
+          "locket:key/open@3.0.0",
+          "locket:key/token@3.0.0",
+          "locket:programs/unsafe@3.0.0",
+          "locket:builder/store@3.0.0"
+        ]
+      },
+      "zones": false
+    },
+    "nixos": {
+      "hostnames": [],
+      "hosts": [
+        "cloud",
+        "vm"
+      ],
+      "memory": 67108864,
+      "package": null,
+      "settings": {
+        "confirm-timeout": "600"
+      },
+      "topics": {},
+      "world": {
+        "exports": [
+          "wasi:cli/run@0.3.2",
+          "locket:controller/look@3.0.0"
+        ],
+        "imports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "locket:kernel/host@3.0.0",
+          "wasi:filesystem/preopens@0.3.2",
+          "locket:key/open@3.0.0",
+          "locket:key/token@3.0.0",
+          "locket:programs/unsafe@3.0.0",
+          "locket:builder/store@3.0.0"
+        ]
+      },
+      "zones": false
+    },
+    "proxy": {
+      "hostnames": [],
+      "hosts": [
+        "cloud",
+        "laptop",
+        "vm"
+      ],
+      "memory": 268435456,
+      "package": null,
+      "settings": {
+        "directory": "https://acme-v02.api.letsencrypt.org/directory",
+        "relay-access": "7841",
+        "roots": ""
+      },
+      "topics": {},
+      "world": {
+        "exports": [
+          "wasi:cli/run@0.3.2",
+          "wasi:http/client@0.3.2",
+          "locket:proxy/proxy@3.0.0"
+        ],
+        "imports": [
+          "wasi:sockets/types@0.3.2",
+          "wasi:sockets/ip-name-lookup@0.3.2",
+          "wasi:http/types@0.3.2",
+          "wasi:http/handler@0.3.2",
+          "wasi:filesystem/types@0.3.2",
+          "wasi:filesystem/preopens@0.3.2",
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "locket:kernel/host@3.0.0",
+          "locket:key/open@3.0.0",
+          "locket:proxy/proxy@3.0.0"
+        ]
+      },
+      "zones": false
+    }
+  },
   "format": 0,
   "hosts": {
     "cloud": {
@@ -150,7 +374,6 @@
         "acme": {}
       }
     },
-    "apps": {},
     "builder": "vm",
     "database": "cloud",
     "hosts": {

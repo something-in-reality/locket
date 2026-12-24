@@ -12,10 +12,7 @@ use schema::{Hostname, Name, native, setting};
 
 use crate::keys::{HostKeys, Keys};
 use crate::locket::BUILDER;
-use crate::{
-    Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Place, Printed, Runs,
-    SecretFile,
-};
+use crate::{Class, Component, Error, Evaluation, Locket, Machine, Manifest, Printed, SecretFile};
 
 /// The declaration of the files, and what a person should know of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,27 +48,6 @@ pub(crate) fn evaluations<'a>(
         .collect()
 }
 
-/// Returns the hosts of `locket` that each component of `release` runs on, according to its `runs`:
-/// each host of a class it lists, or the builder's.
-pub(crate) fn placements(
-    locket: &Locket,
-    release: &BTreeMap<Name, Definition>,
-) -> BTreeMap<Name, Vec<Name>> {
-    release
-        .iter()
-        .map(|(component, definition)| {
-            let runs = &definition.component.runs;
-            let builder = runs.lists(Place::Builder);
-            let hosts = locket.hosts.iter().filter(|(name, host)| {
-                runs.lists(Place::Class(Class::from(host.platform)))
-                    || (builder && locket.builder.as_ref() == Some(name))
-            });
-            let hosts = hosts.map(|(name, _)| name.clone()).collect();
-            (component.clone(), hosts)
-        })
-        .collect()
-}
-
 impl Manifest<'_> {
     /// Returns the declaration of the files. What only the locket's key makes is made with `root`, or is
     /// what the declaration `before` has.
@@ -80,12 +56,7 @@ impl Manifest<'_> {
         root: Option<&Seed<Root>>,
         before: Option<&Declaration>,
     ) -> Result<Declared, Error> {
-        let Manifest {
-            files,
-            release,
-            printed,
-            ..
-        } = *self;
+        let Manifest { files, printed } = *self;
         let locket = &files.locket;
         locket.continues(before)?;
         let evaluations = evaluations(locket, printed);
@@ -97,9 +68,8 @@ impl Manifest<'_> {
             root,
             before,
         };
-        networks(locket, &evaluations)?;
-        let placements = placements(locket, release);
-        let components = self.components(&placements, database)?;
+        networks(printed, locket, &evaluations)?;
+        let components = self.components(database)?;
         answered(&components)?;
         let hosts = hosts(&keys, printed)?;
         let signer = declaration::exporter(&components, builder, &STORE);
@@ -128,7 +98,7 @@ impl Manifest<'_> {
         };
         let table = Table::of(&declaration)?;
         certify(&mut declaration, &table);
-        let resources = self.resources(&placements, &declaration.hosts, &table.names())?;
+        let resources = self.resources(&declaration.hosts, &table.names())?;
         for (provider, places) in resources {
             let places = places.into_iter().map(|(place, resources)| {
                 let settings = resources.into_iter();
@@ -168,46 +138,14 @@ impl Manifest<'_> {
         })
     }
 
-    fn components(
-        &self,
-        placements: &BTreeMap<Name, Vec<Name>>,
-        database: &Name,
-    ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
-        let locket = &self.files.locket;
-        let every: Vec<Name> = locket.hosts.keys().cloned().collect();
-        let natives = native::components(&every, database);
-        let mut components = natives.clone();
-        for (name, definition) in self.release {
-            let hosts = placements[name].clone();
-            if hosts.is_empty() {
-                continue;
-            }
-            let source = declaration::Source::Release;
-            let values = definition.component.settings.clone();
-            let component = component(name, definition, source, hosts, values)?;
-            components.insert(name.clone(), component);
-        }
-        for (name, app) in &locket.apps {
-            let lockets = self.release.contains_key(name) || natives.contains_key(name);
-            if lockets || *name == NAMESPACE {
+    fn components(&self, database: &Name) -> Result<BTreeMap<Name, declaration::Component>, Error> {
+        let every: Vec<Name> = self.files.locket.hosts.keys().cloned().collect();
+        let mut components = native::components(&every, database);
+        for (name, component) in &self.printed.components {
+            if components.contains_key(name) || *name == NAMESPACE {
                 return Err(Error::Reserved(name.clone()));
             }
-            let Some(flake) = self.apps.get(name) else {
-                continue;
-            };
-            let definition = &flake.definition;
-            if definition.component.runs != Runs::Placed {
-                return Err(Error::Runs(name.clone()));
-            }
-            if app.hosts.len() > 1 && definition.world.imports(&PREOPENS) {
-                return Err(Error::Several(name.clone()));
-            }
-            let source = declaration::Source::Store(flake.built.clone());
-            let values = definition.component.settings.clone();
-            let hosts = app.hosts.clone();
-            let mut component = component(name, definition, source, hosts, values)?;
-            component.hostnames = app.hostnames.clone();
-            components.insert(name.clone(), component);
+            components.insert(name.clone(), declared(name, component)?);
         }
         owned(&components)?;
         Ok(components)
@@ -235,19 +173,12 @@ fn owned(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Erro
 fn named(locket: &Locket) -> Result<(&Name, &Name), Error> {
     let database = locket.database.as_ref().ok_or(Error::NoDatabase)?;
     let builder = locket.builder.as_ref().ok_or(Error::NoBuilder)?;
-    if let Some((name, _)) = locket.apps.iter().find(|(_, app)| app.hosts.is_empty()) {
-        return Err(Error::Nowhere(name.clone()));
-    }
-    let apps = locket.apps.iter();
-    let apps = apps.flat_map(|(name, app)| app.hosts.iter().map(move |host| (name, host)));
     let named = [
         (&BUILDER, Some(builder)),
         (&native::DATABASE, Some(database)),
         (&PROXY, locket.proxy.as_ref()),
     ];
-    let mut named = (named.into_iter())
-        .filter_map(|(component, host)| Some((component, host?)))
-        .chain(apps);
+    let mut named = (named.into_iter()).filter_map(|(component, host)| Some((component, host?)));
     match named.find(|(_, host)| !locket.hosts.contains_key(*host)) {
         Some((component, host)) => Err(Error::UnknownHost {
             component: component.clone(),
@@ -265,13 +196,14 @@ fn modules<'a>(evaluations: &BTreeMap<&'a Name, &'a Evaluation>) -> Vec<&'a Host
     served.map(|(name, _)| name).collect()
 }
 
-/// Returns the hostnames of the apps, and those that a module serves on a port.
-pub(crate) fn served<'a>(
-    locket: &'a Locket,
+/// Returns the hostnames of the components, and those that a module serves on a port.
+fn served<'a>(
+    printed: &'a Printed,
     evaluations: &BTreeMap<&'a Name, &'a Evaluation>,
 ) -> BTreeSet<&'a Hostname> {
-    let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
-    apps.chain(modules(evaluations)).collect()
+    let components = printed.components.values();
+    let components = components.flat_map(|component| component.hostnames.iter());
+    components.chain(modules(evaluations)).collect()
 }
 
 fn hosts(keys: &Keys<'_>, printed: &Printed) -> Result<BTreeMap<Name, declaration::Host>, Error> {
@@ -325,36 +257,52 @@ fn give(component: &mut declaration::Component, item: String, host: Name, secret
     hosts.insert(host, secret);
 }
 
-fn component(
-    name: &Name,
-    definition: &Definition,
-    source: declaration::Source,
-    hosts: Vec<Name>,
-    values: BTreeMap<String, String>,
-) -> Result<declaration::Component, Error> {
-    if let Some(setting) = values.keys().find(|setting| setting::is_kernels(setting)) {
+/// Returns `component` as a declaration lists it, without its secrets.
+fn declared(name: &Name, component: &Component) -> Result<declaration::Component, Error> {
+    let Component {
+        hosts,
+        hostnames,
+        world,
+        memory,
+        settings,
+        topics,
+        zones: _,
+        package,
+    } = component;
+    if let Some(setting) = settings.keys().find(|setting| setting::is_kernels(setting)) {
         return Err(Error::Settled {
             component: name.clone(),
             setting: setting.clone(),
         });
     }
+    if package.is_some() && hosts.len() > 1 && world.imports(&PREOPENS) {
+        return Err(Error::Several(name.clone()));
+    }
+    let source = match package {
+        Some(package) => declaration::Source::Store(package.into()),
+        None => declaration::Source::Release,
+    };
     Ok(declaration::Component {
         instance: declaration::Instance {
             source,
-            world: definition.world.clone(),
-            settings: values,
-            memory: Some(definition.component.memory),
+            world: world.clone(),
+            settings: settings.clone(),
+            memory: Some(*memory),
         },
-        hosts,
-        hostnames: Vec::new(),
+        hosts: hosts.clone(),
+        hostnames: hostnames.clone(),
         sealed: BTreeMap::new(),
-        topics: definition.component.topics.clone(),
+        topics: topics.clone(),
     })
 }
 
 /// Checks that a proxy serves the hostnames and the relay, and that none has another address.
-fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
-    let served = served(locket, evaluations);
+fn networks(
+    printed: &Printed,
+    locket: &Locket,
+    evaluations: &BTreeMap<&Name, &Evaluation>,
+) -> Result<(), Error> {
+    let served = served(printed, evaluations);
     if let Some(relay) = &locket.relay {
         let proxy = locket
             .proxy

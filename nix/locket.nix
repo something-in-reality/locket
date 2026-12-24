@@ -13,18 +13,6 @@ let
   inherit (import ./module.nix { inherit lib directory; }) found modules sealed;
   inherit (import ./options/types.nix lib) providers;
 
-  # Whether the component `provider` runs on each host of `class`.
-  runs =
-    provider: class:
-    lib.elem class (lib.importTOML (../providers + "/${provider}/component.toml")).runs;
-
-  # The module `<kind>.nix` of each provider that is one `of`, a function of the inputs of locket's flake.
-  needs =
-    of: kind:
-    lib.mapAttrsToList (_: module: import module self.inputs) (
-      lib.filterAttrs (provider: _: of provider) (providers kind)
-    );
-
   # `value` without the options not set.
   set =
     value:
@@ -144,11 +132,33 @@ let
     placed users (lib.unique (lib.concatMap listed hosts.${name}.modules))
     ++ lib.concatMap (user: placed [ user ] (found "users/${user}")) users;
 
+  # What a machine of `provider` needs in its system: the provider's module `guest.nix`, if it has one, a function of
+  # the inputs of locket's flake.
+  guest =
+    provider:
+    map (module: import module self.inputs) (
+      lib.attrValues (lib.filterAttrs (name: _: name == provider) (providers "guest"))
+    );
+
+  # The modules of the apps on the host `name`, of `class`: the default module of each one's flake input, which sets
+  # the component of the app's name, with the hostnames that the file has for it.
+  apps =
+    class: name:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        app:
+        { hosts, hostnames }:
+        lib.optionals (lib.elem name hosts) [
+          (inputs.${app} or (throw "no flake input `${app}` for the app `${app}`"))."${class}Modules".default
+          (lib.setDefaultModuleLocation file { locket.components.${app} = { inherit hostnames; }; })
+        ]
+      ) locket.apps
+    );
+
   # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
-  # kernel's module, with the kernel enabled, and its name, users, locket and relay; what the providers that run on it
-  # need, and that of its own machine; on the proxy, where it runs NixOS, the relay, and the firewall admitting HTTP,
-  # HTTPS and every host's `locket.serve` public ports; hjem, where the host has users; and each module that it lists,
-  # and of its users.
+  # kernel's module, with the kernel enabled, and its name, users, locket and relay; what its machine needs; on the
+  # proxy, where it runs NixOS, the relay, and the firewall admitting HTTP, HTTPS and every host's `locket.serve`
+  # public ports; hjem, where the host has users; and each app, and module that it lists, and of its users.
   system =
     name: host:
     let
@@ -181,6 +191,7 @@ let
             locket = {
               inherit (locket) name;
               inherit (host) users;
+              builder.enable = name == locket.builder or null;
               relay = locket.relay or null;
               # A folder is the database's host's alone.
               storage =
@@ -199,8 +210,8 @@ let
             );
           })
         ]
-        ++ needs (provider: runs provider class) "host"
-        ++ needs (provider: provider == host.machine.provider or null) "guest"
+        ++ guest (host.machine.provider or null)
+        ++ apps class name
         ++ lib.optional (class == "nixos" && name == locket.proxy or null) (
           lib.setDefaultModuleLocation file {
             networking.firewall.allowedTCPPorts = [
@@ -260,28 +271,59 @@ let
       };
     };
 
-  # The app `name` as the command reads it: its input's source as a store path of its own, which that
-  # of an input `path:./<name>`, a directory within the locket's, is not yet; and its package
-  # `default`'s store path and derivation on the platform of the builder, which builds it.
-  app =
-    name: _:
+  # The component `name` as the command reads it: the hosts in whose systems it is, and what they configure of it, with
+  # its package's store path and derivation on the platform of the builder, which builds it, or else on its first
+  # host's.
+  component =
+    name:
     let
-      input = inputs.${name} or (throw "no flake input `${name}` for the app `${name}`");
-      builder = locket.builder or (throw "the locket has no `builder` for the app `${name}`");
-      inherit (hosts.${builder} or (throw "the locket has no host `${builder}`, its `builder`")) platform;
-      package = input.packages.${platform}.default;
+      on = lib.filterAttrs (_: system: system.config.locket.components ? ${name}) systems;
+      configured = lib.mapAttrs (_: system: system.config.locket.components.${name}) on;
+      said = lib.unique (
+        lib.mapAttrsToList (_: component: {
+          inherit (component)
+            hostnames
+            memory
+            settings
+            topics
+            zones
+            ;
+          world = component.interfaces;
+        }) configured
+      );
+      builds = host: hosts.${host}.platform == hosts.${locket.builder or ""}.platform or null;
+      built = lib.findFirst builds (lib.head (lib.attrNames on)) (lib.attrNames on);
+      inherit (configured.${built}) package;
     in
-    {
-      source = builtins.path {
-        path = input.outPath;
-        name = "source";
-      };
-      package = {
-        path = package.outPath;
-        derivation = package.drvPath;
-      };
-      inherit platform;
-    };
+    lib.throwIf (lib.length said > 1)
+      "`locket.components.${name}` differs from one host to another: `${lib.concatStringsSep "`, `" (lib.attrNames on)}`"
+      (
+        lib.head said
+        // {
+          hosts = lib.attrNames on;
+          package =
+            if package == null then
+              null
+            else
+              {
+                path = package.outPath;
+                derivation = package.drvPath;
+                inherit (hosts.${built}) platform;
+              };
+        }
+      );
+
+  components =
+    let
+      unknown = lib.concatMap (app: lib.subtractLists (lib.attrNames hosts) app.hosts) (
+        lib.attrValues locket.apps
+      );
+    in
+    lib.throwIf (unknown != [ ]) "an app in `${file}` is on the unknown host `${lib.head unknown}`" (
+      lib.genAttrs (lib.unique (
+        lib.concatMap (system: lib.attrNames system.config.locket.components) (lib.attrValues systems)
+      )) component
+    );
 
   # The file of each provider's token, in the folder that `accounts.<provider>` names.
   tokens = lib.mapAttrs (
@@ -308,12 +350,15 @@ in
   configurations = class: lib.filterAttrs (name: _: classOf hosts.${name}.platform == class) systems;
 
   # The format of the declarations that this release of locket makes, the locket as its file configures
-  # it, with the resources that each account means and what makes its storage, each host as evaluated, each
-  # app's input, and the published image of each platform, from which a machine is made.
+  # it, with the resources that each account means and what makes its storage, each host and component as evaluated, and
+  # the published image of each platform, from which a machine is made.
   printed = {
     inherit (self.packages.${lib.head platforms}.default) format;
     locket =
-      removeAttrs locket [ "users" ]
+      removeAttrs locket [
+        "apps"
+        "users"
+      ]
       // {
         hosts = lib.mapAttrs (_: host: removeAttrs host [ "modules" ]) hosts;
         accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) locket.accounts;
@@ -321,7 +366,7 @@ in
       // lib.optionalAttrs (locket ? storage) { storage = storage locket.storage; };
     inherit tokens;
     hosts = lib.mapAttrs (_: hostOf) systems;
-    apps = lib.mapAttrs app locket.apps;
+    inherit components;
     images = lib.importJSON ./images.json;
   };
 }

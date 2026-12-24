@@ -269,7 +269,6 @@ mod tests {
             database: None,
             proxy: None,
             hosts: BTreeMap::new(),
-            apps: BTreeMap::new(),
             accounts: BTreeMap::new(),
         };
         let files = read(directory.path(), locket).expect("the files are read");

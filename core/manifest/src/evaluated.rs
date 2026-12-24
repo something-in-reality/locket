@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use schema::declaration::{self, Built, Digest, Forward, Platform, Ports};
+use schema::declaration::{self, Built, Digest, Forward, Platform, Ports, World};
 use schema::dns::Record;
 use schema::nix::{Boots, Derivation, StorePath};
-use schema::{Hostname, Name};
+use schema::{Hostname, Name, Retention, TopicName};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
-use crate::{Definition, Locket, SecretFile};
+use crate::{Locket, SecretFile};
 
 /// A locket of the directory's flake, as `nix eval --json` prints it.
 #[serde_as]
@@ -24,7 +24,7 @@ pub struct Printed {
     /// Each file that a locket of the directory reads.
     pub sealed: BTreeSet<SecretFile>,
     pub hosts: BTreeMap<Name, Evaluation>,
-    pub apps: BTreeMap<Name, Input>,
+    pub components: BTreeMap<Name, Component>,
     #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
     pub images: BTreeMap<Platform, Image>,
 }
@@ -48,15 +48,47 @@ impl From<&Image> for declaration::Image {
     }
 }
 
-/// An app's flake input, as `lib.outputs` evaluates it.
+/// A component as the systems of its hosts configure it, `locket.components.<component>`.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Input {
-    pub source: StorePath,
-    pub package: System,
+pub struct Component {
+    /// The hosts whose systems have it.
+    pub hosts: Vec<Name>,
+    pub hostnames: Vec<Hostname>,
+    pub world: World,
+    /// In bytes.
+    pub memory: u64,
+    pub settings: BTreeMap<String, String>,
+    #[serde_as(as = "BTreeMap<_, DisplayFromStr>")]
+    pub topics: BTreeMap<TopicName, Retention>,
+    /// Whether the accounts of the component, a provider, are the zones of the locket's DNS records.
+    pub zones: bool,
+    /// `None` for a component of locket's release.
+    pub package: Option<Package>,
+}
+
+/// An app's package, whose output has its `component.wasm`.
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Package {
+    pub path: StorePath,
+    pub derivation: StorePath,
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
+}
+
+impl From<&Package> for Built {
+    fn from(package: &Package) -> Built {
+        Built {
+            path: package.path.clone(),
+            derivation: Derivation {
+                path: package.derivation.clone(),
+                platform: package.platform,
+            },
+        }
+    }
 }
 
 /// A host as its configuration evaluates.
@@ -78,7 +110,7 @@ pub struct Evaluation {
     pub firewall: Ports,
 }
 
-/// A store path and the derivation that builds it: a system's toplevel, or an app's package.
+/// The store path of a system's toplevel, and the derivation that builds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct System {
@@ -98,13 +130,6 @@ impl Evaluation {
             },
         }
     }
-}
-
-/// An app as nix builds it, whose output has its `component.wasm`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Flake {
-    pub built: Built,
-    pub definition: Definition,
 }
 
 #[cfg(test)]

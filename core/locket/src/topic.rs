@@ -28,8 +28,7 @@ const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(10))
     .without_max_times();
 
-/// The database as the component reaches it: its own topics, those that its `component.toml`
-/// declares.
+/// The database as the component reaches it: its own topics, those that its host's `locket.components` declares.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Database;
 

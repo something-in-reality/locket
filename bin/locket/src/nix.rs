@@ -4,10 +4,8 @@ use std::path::Path;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use manifest::{Definition, Flake, Input, Locket, Printed};
-use schema::Name;
-use schema::declaration::Built;
-use schema::nix::{Derivation, Exited};
+use manifest::{Locket, Printed};
+use schema::nix::Exited;
 use schema::programs::Command;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt as _;
@@ -33,12 +31,6 @@ pub enum Error {
         command: String,
         #[source]
         source: serde_json::Error,
-    },
-    #[error("invalid source of the app `{app}`")]
-    Definition {
-        app: Name,
-        #[source]
-        source: manifest::Error,
     },
 }
 
@@ -70,25 +62,6 @@ impl Nix<'_> {
     pub(crate) async fn locket(self, directory: &Directory) -> Result<Locket, Error> {
         let locket = format!("{}.locket", directory.attribute());
         self.json(nix(["eval", "--json", locket.as_str()])).await
-    }
-
-    /// Returns the app `name`: its package `default`, its world and its `component.toml`.
-    pub(crate) fn app(self, name: &Name, input: &Input) -> Result<Flake, Error> {
-        let directory = &self.machine.path(Path::new(input.source.as_str()));
-        let definition = Definition::read(directory).map_err(|source| Error::Definition {
-            app: name.clone(),
-            source,
-        })?;
-        Ok(Flake {
-            built: Built {
-                path: input.package.path.clone(),
-                derivation: Derivation {
-                    path: input.package.derivation.clone(),
-                    platform: input.platform,
-                },
-            },
-            definition,
-        })
     }
 
     /// Serves this machine's store, for reading alone, to the nix that writes `asked`.

@@ -16,6 +16,27 @@ rec {
   # A user's name, as `useradd` accepts it.
   user = word "[a-z_][a-z0-9_-]{0,31}" "user name";
 
+  # A size in bytes, which may be written in a binary unit.
+  size =
+    let
+      unit = {
+        K = 1024;
+        M = 1048576;
+        G = 1073741824;
+        T = 1099511627776;
+      };
+      bytes =
+        text:
+        let
+          parts = builtins.match "([0-9]+) ?([KMGT])iB" text;
+        in
+        lib.toInt (lib.head parts) * unit.${lib.last parts};
+      written = types.strMatching "[0-9]+ ?[KMGT]iB" // {
+        description = "size in a binary unit";
+      };
+    in
+    types.coercedTo written bytes types.ints.positive;
+
   # A path below `modules/`.
   entry = word "[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*" "path of a module below `modules/`, or of a folder of modules";
 

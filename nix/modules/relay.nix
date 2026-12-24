@@ -19,8 +19,6 @@
   ...
 }:
 let
-  # The proxy's settings, from its `component.toml`.
-  settings = (lib.importTOML ../../proxy/component.toml).settings;
   name = config.locket.relay;
   # The relay's HTTPS, on the loopback address, which the proxy forwards the relay's name to.
   https = 7843;
@@ -46,7 +44,7 @@ let
       manual_cert_path = certificate.chain;
       manual_key_path = certificate.key;
     };
-    access.http.url = "http://127.0.0.1:${settings."relay-access"}/";
+    access.http.url = "http://127.0.0.1:${config.locket.components.proxy.settings.relay-access}/";
   };
 in
 {

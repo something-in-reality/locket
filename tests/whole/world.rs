@@ -182,9 +182,9 @@ impl World {
         let releases = path.join("releases");
         let lay = |components: &Path, format: u32| {
             let release = releases.join(format.to_string());
-            simulation::release(components, &release, &acme).expect("the release is built");
+            simulation::release(components, &release).expect("the release is built");
             let guests = nix::workspace("target/guests");
-            simulation::release(&guests, &release, &acme).expect("the guests are built");
+            simulation::release(&guests, &release).expect("the guests are built");
             std::fs::write(release.join("format"), format.to_string()).expect("written");
             release
         };
@@ -195,6 +195,7 @@ impl World {
         net.place(PHONE, BTreeSet::from([PHONES]));
         let network = net::Network::new(seed);
         let bucket = InMemory::new();
+        let roots = acme.ca_pem();
         let providers = Arc::new(Providers::new(seed, acme));
         let buckets = Buckets::default();
         let first = (files.storage.clone(), bucket.clone());
@@ -204,7 +205,7 @@ impl World {
             secret: None,
             ..files
         };
-        let files = Evaluated::new(files, path.join("sources"));
+        let files = Evaluated::new(files, roots);
         let began = Instant::now();
         let hosts = Hosts::new(simulation::Parts {
             directory: path.clone(),

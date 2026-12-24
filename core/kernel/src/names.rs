@@ -13,8 +13,12 @@ pub(crate) fn served(import: &Interface) -> bool {
     import.namespace() == "wasi" || SERVED.iter().any(|served| served.serves(import))
 }
 
-/// Returns whether `import` is of a WASI package that every component gets, whatever its world
-/// imports: a language's runtime imports them, and they reach nothing outside the component.
+/// Returns whether `import` is of WASI and every component gets it, whatever its world imports, as it reaches
+/// nothing outside the component: a package that a language's runtime imports, or the types with which the
+/// functions of other interfaces are called.
 pub(crate) fn ambient(import: &Interface) -> bool {
     matches!(import.package(), "wasi:cli" | "wasi:clocks" | "wasi:random")
+        || [interface::http::TYPES, interface::filesystem::TYPES]
+            .iter()
+            .any(|types| types.eq_ignore_version(import))
 }

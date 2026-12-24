@@ -38,11 +38,11 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - An app has a name that nothing of locket's has, and runs on each host that it lists: on one, if it has a folder of
   state. A request goes to one host that answers, and is sent once.
 - Each interface that a component imports is exported by exactly one other, or is WASI's.
-- An app is built against the interfaces of the release: a package in its `deps/` that differs is refused.
+- An app is built against the interfaces of the release, whatever its `deps/` has of them.
 - A topic belongs to the one component that declares it, with one retention, and `locket.*` to locket.
 - The newest event of a key stays. An older one stays as long as the retention says after the one that replaced it.
-- An app has the memory, the settings and the topics of its `component.toml`, where it says neither where it runs nor a
-  setting that the kernel gives, and has no unknown key.
+- An app has the memory, the settings and the topics that its flake gives it, or the host's modules do, and none of them is
+  a setting that the kernel gives.
 
 **Secrets**
 
@@ -80,7 +80,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
   lists a user on a host ends that user's logins to it, as soon as the host they are on runs the declaration.
 - What an account no longer has is deleted there. An account that the files no longer have is left as it is, with all that
   was made in it: `diff` names each resource that stays, with a warning for a machine, which goes on to cost.
-- Each component of locket's runs where its `component.toml` says. A provider asks nothing where the files have
+- Each component runs on the hosts in whose systems it is (`locket.components`). A provider asks nothing where the files have
   no account of.
 
 ## The log (`core/database`, whose `guarantees` check what no day can)

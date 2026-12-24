@@ -22,7 +22,6 @@ pub struct Locket {
     pub database: Option<Name>,
     pub proxy: Option<Name>,
     pub hosts: BTreeMap<Name, Host>,
-    pub apps: BTreeMap<Name, App>,
     /// The accounts of each provider: the resources that each one's options mean, by name, with their settings.
     pub accounts: BTreeMap<Name, BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
 }
@@ -71,14 +70,6 @@ pub struct Machine {
     pub place: String,
     /// The provider's own options.
     pub settings: serde_json::Value,
-}
-
-/// An app, `apps.<app>`: the flake input of its name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct App {
-    pub hosts: Vec<Name>,
-    pub hostnames: Vec<Hostname>,
 }
 
 impl Locket {

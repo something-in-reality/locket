@@ -1,4 +1,0 @@
-memory = "64 MiB"
-
-[settings]
-greeting = "hello"

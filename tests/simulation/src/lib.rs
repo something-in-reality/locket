@@ -43,6 +43,6 @@ pub use machine::Machine;
 pub use nix::{Files, Nix, boots};
 pub use programs::Programs;
 pub use providers::Providers;
-pub use release::{components, release};
+pub use release::release;
 pub use runtime::run;
 pub use tasks::Tasks;

@@ -79,14 +79,28 @@
             inherit self;
             platforms = config.systems;
           };
-          # What an app's flake applies to its inputs, its own source `self`:
-          # `packages.<system>.default`, its component as the release's are built, its world
-          # resolved against this locket's WIT and its dependency `locket` this locket's crate, in
-          # place of the revision its Cargo.lock names; and `devShells.<system>.default`, the
-          # toolchain and the C toolchain of wasm32-wasip3, which links that WIT at `deps` and in
-          # which cargo writes the app's Cargo.lock.
-          lib.app = app: {
+          # What an app's flake applies to its inputs, its own source `self`, and to its component: the options of
+          # `locket.components.<name>` (nix/modules/components.nix), with its `name`.
+          #
+          # - `packages.<system>.default`, its component as the release's are built, its world
+          #   resolved against this locket's WIT and its dependency `locket` this locket's crate, in
+          #   place of the revision its Cargo.lock names.
+          # - `nixosModules.default` and `darwinModules.default`, the module that sets the component.
+          # - `devShells.<system>.default`, the toolchain and the C toolchain of wasm32-wasip3, which
+          #   links that WIT at `deps` and in which cargo writes the app's Cargo.lock.
+          lib.app = app: component: rec {
             packages = each ({ workspace, ... }: { default = workspace.app app.self; });
+            nixosModules.default =
+              { pkgs, ... }:
+              {
+                key = "locket app ${component.name}";
+                config.locket.components.${component.name} = {
+                  world = "${app.self}/world.wit";
+                  package = packages.${pkgs.stdenv.hostPlatform.system}.default;
+                }
+                // removeAttrs component [ "name" ];
+              };
+            darwinModules = nixosModules;
             devShells = each (
               { pkgs, workspace, ... }:
               {

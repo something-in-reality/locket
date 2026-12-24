@@ -1,18 +1,14 @@
 //! [`Mistake`]: something wrong in the owner's files, and what the command says of it.
 
-use std::path::Path;
-
 use serde_json::{Value, json};
 
-use crate::nix::{guest_of, machine, workspace};
+use crate::nix::{guest_of, machine};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Mistake {
     /// What the command says of it. It refuses the files, unless this is a warning.
     pub(crate) says: &'static str,
     pub(crate) nix: fn(&mut Value),
-    /// Makes it in a file of the source of `notes`: what is replaced there, and by what.
-    source: Option<[&'static str; 3]>,
     /// Sealed files that are among the files.
     pub(crate) sealed: &'static [&'static str],
     /// The locket that they are sealed for, if that is another.
@@ -21,39 +17,13 @@ pub(crate) struct Mistake {
     pub(crate) keyless: bool,
 }
 
-impl Mistake {
-    /// Makes the mistake in the source of an app in `directory`. A file that the source lacks begins as
-    /// that of locket's own WIT.
-    pub(crate) fn make(&self, directory: &Path) {
-        let Some([file, from, to]) = self.source else {
-            return;
-        };
-        let path = directory.join(file);
-        let text = std::fs::read_to_string(&path);
-        let text =
-            text.or_else(|_| std::fs::read_to_string(workspace("core/locket/wit").join(file)));
-        let text = text.expect("a file of the source, or of locket's WIT");
-        assert!(text.contains(from), "`{file}` has `{from}`");
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("its directory");
-        std::fs::write(path, text.replacen(from, to, 1)).expect("the mistake is written");
-    }
-}
-
 fn nix(says: &'static str, nix: fn(&mut Value)) -> Mistake {
     Mistake {
         says,
         nix,
-        source: None,
         sealed: &[],
         other: None,
         keyless: false,
-    }
-}
-
-fn source(says: &'static str, file: &'static str, from: &'static str, to: &'static str) -> Mistake {
-    Mistake {
-        source: Some([file, from, to]),
-        ..nix(says, |_| {})
     }
 }
 
@@ -61,14 +31,11 @@ fn forward() -> Value {
     json!({ "port": 8080, "tls": "terminate", "proxy": false })
 }
 
-fn app() -> Value {
-    json!({ "hosts": ["vm"], "hostnames": [] })
-}
-
 pub(crate) fn mistakes() -> Vec<Mistake> {
-    const FILE: &str = "component.toml";
-    const WORLD: &str = "world.wit";
-    const IMPORT: &str = "    import locket:database/read";
+    fn imports(it: &mut Value) -> &mut Vec<Value> {
+        let imports = &mut it["components"]["notes"]["world"]["imports"];
+        imports.as_array_mut().expect("interfaces")
+    }
     vec![
         // Which hosts there are, and what is on them.
         nix("the locket has no `database`", |it| {
@@ -77,22 +44,13 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         nix("the locket has a `database`, and no `storage`", |it| {
             it["locket"]["storage"] = Value::Null;
         }),
-        nix("app `notes` is on no host", |it| {
-            it["locket"]["apps"]["notes"]["hosts"] = json!([]);
-        }),
-        Mistake {
-            source: Some([
-                "world.wit",
-                "    export ",
-                "    import wasi:filesystem/preopens@0.3.2;\n\n    export ",
-            ]),
-            ..nix(
-                "app `notes` is on several hosts, and has a folder of state",
-                |it| {
-                    it["locket"]["apps"]["notes"]["hosts"] = json!(["vm", "cloud"]);
-                },
-            )
-        },
+        nix(
+            "app `notes` is on several hosts, and has a folder of state",
+            |it| {
+                it["components"]["notes"]["hosts"] = json!(["cloud", "vm"]);
+                imports(it).push(json!("wasi:filesystem/preopens@0.3.2"));
+            },
+        ),
         nix("the locket has no `builder`", |it| {
             it["locket"]["builder"] = Value::Null;
         }),
@@ -101,9 +59,6 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         }),
         nix("`proxy` is placed on unknown host `attic`", |it| {
             it["locket"]["proxy"] = json!("attic");
-        }),
-        nix("`notes` is placed on unknown host `attic`", |it| {
-            it["locket"]["apps"]["notes"]["hosts"] = json!(["attic"]);
         }),
         nix("`vm` lists `root` as a user", |it| {
             it["locket"]["hosts"]["vm"]["users"] = json!(["user", "root"]);
@@ -122,15 +77,18 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             it["locket"]["hosts"]["laptop"]["machine"] = guest_of("laptop");
         }),
         nix(
-            "`vm` cannot run on `cloud`, which has no `hypervisor`",
+            "nothing makes the machine of `vm`: `hypervisor` has no `cloud`",
             |it| {
                 it["locket"]["hosts"]["vm"]["machine"] = guest_of("cloud");
             },
         ),
-        nix("unknown account `google-cloud another` for `vm`", |it| {
-            let machine = machine("google-cloud", "another", json!({}));
-            it["locket"]["hosts"]["vm"]["machine"] = machine;
-        }),
+        nix(
+            "nothing makes the machine of `vm`: `google-cloud` has no `another`",
+            |it| {
+                let machine = machine("google-cloud", "another", json!({}));
+                it["locket"]["hosts"]["vm"]["machine"] = machine;
+            },
+        ),
         nix("and the locket has no `relay`", |it| {
             it["locket"]["relay"] = Value::Null;
         }),
@@ -140,6 +98,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
                 "`cloud` is a new builder, which takes the locket's key",
                 |it| {
                     it["locket"]["builder"] = json!("cloud");
+                    it["components"]["builder"]["hosts"] = json!(["cloud"]);
                 },
             )
         },
@@ -191,78 +150,36 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             it["hosts"]["cloud"]["records"]["notes.example.org"] = address;
         }),
         // What an app may call itself, and say.
-        nix("app name `nixos` is reserved for locket", |it| {
-            it["locket"]["apps"]["nixos"] = app();
-        }),
         nix("app name `database` is reserved for locket", |it| {
-            it["locket"]["apps"]["database"] = app();
+            it["components"]["database"] = it["components"]["notes"].clone();
         }),
         nix("app name `locket` is reserved for locket", |it| {
-            it["locket"]["apps"]["locket"] = app();
+            it["components"]["locket"] = it["components"]["notes"].clone();
         }),
         nix("topic `notes.note.v1` is defined more than once", |it| {
-            it["locket"]["apps"]["copy"] = app();
-            it["apps"]["copy"] = it["apps"]["notes"].clone();
+            it["components"]["copy"] = it["components"]["notes"].clone();
         }),
-        source(
+        nix(
             "`notes` defines `locket.note.v1`, and every topic of `locket` is",
-            FILE,
-            "[topics.\"notes.",
-            "[topics.\"locket.",
+            |it| {
+                it["components"]["notes"]["topics"]["locket.note.v1"] = json!("30 days");
+            },
         ),
-        source(
-            "retention: `forever` or a period, as `30 days`: `a while`",
-            FILE,
-            "retention = \"forever\"",
-            "retention = \"a while\"",
-        ),
-        source(
-            "`notes` sets `host`, which is reserved for locket",
-            FILE,
-            "[settings]",
-            "[settings]\nhost = \"vm\"",
-        ),
-        source(
-            "unexpected key `runs` in `component.toml` of app `notes`",
-            FILE,
-            "memory",
-            "runs = [\"nixos\"]\nmemory",
-        ),
-        source(
-            "invalid `colour` in `component.toml`",
-            FILE,
-            "memory",
-            "colour = 1\nmemory",
-        ),
-        source(
-            "invalid TOML in `component.toml` at line 3",
-            FILE,
-            "[settings]",
-            "[settings",
-        ),
-        source(
+        nix("`notes` sets `host`, which is reserved for locket", |it| {
+            it["components"]["notes"]["settings"]["host"] = json!("vm");
+        }),
+        nix(
             "`notes` imports `locket:controller/look@3.0.0`, which no one component exports",
-            WORLD,
-            IMPORT,
-            "    import locket:controller/look@3.0.0;\n    import locket:database/read",
-        ),
-        source(
-            "invalid interface",
-            WORLD,
-            IMPORT,
-            "    import mine: interface { call: func(); }\n    import locket:database/read",
-        ),
-        source(
-            "differs from locket's",
-            "deps/clocks.wit",
-            "now: func() -> mark;",
-            "now: func() -> u32;",
+            |it| imports(it).push(json!(schema::interface::controller::LOOK)),
         ),
         // Secrets.
-        nix("unknown account `google-cloud acme` for `cloud`", |it| {
-            it["locket"]["accounts"] = json!({});
-            it["tokens"] = json!({});
-        }),
+        nix(
+            "nothing makes the machine of `cloud`: `google-cloud` has no `acme`",
+            |it| {
+                it["locket"]["accounts"] = json!({});
+                it["tokens"] = json!({});
+            },
+        ),
         nix("sealed file `accounts/work/token.secret` not found", |it| {
             it["tokens"]["google-cloud"] = json!("accounts/work/token.secret");
         }),

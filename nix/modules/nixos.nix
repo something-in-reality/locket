@@ -96,16 +96,15 @@ let
     lib.mapAttrs (_: files: lib.unique (lib.concatMap written files)) loaded
   );
 
-  # The confirm timeout, the `nixos` component's setting: the longest a counted boot waits for its
-  # confirmation.
-  confirmTimeout = (lib.importTOML ../../system/nixos/component.toml).settings."confirm-timeout";
-
+  # The longest a counted boot waits for its confirmation.
+  confirmTimeout = config.locket.components.nixos.settings.confirm-timeout;
 in
 {
   imports = [
     (import ./common.nix { inherit self; })
     (import ./relay.nix { inherit self; })
     ./backup/nixos.nix
+    ../../system/nixos/component.nix
   ];
 
   config = lib.mkMerge [

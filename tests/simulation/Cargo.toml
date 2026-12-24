@@ -43,7 +43,7 @@ percent-encoding.workspace = true
 x509-parser.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# `proxy`'s `component.toml`, as the simulation releases it.
+# The hypervisor's configuration.
 toml.workspace = true
 # The providers' failures, drawn from the seed.
 rand.workspace = true

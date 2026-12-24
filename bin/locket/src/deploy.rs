@@ -73,7 +73,7 @@ pub(crate) async fn deploy(
                 copied.context("failed to give the builder what it builds")?;
                 given = true;
             }
-            let format = machine.release.clone()?.format();
+            let format = machine.format?;
             let draft = Signed::draft(&declaration, Some(&before), format);
             (hand(&locketd, draft).await?, declaration)
         }

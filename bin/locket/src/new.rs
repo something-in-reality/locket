@@ -10,8 +10,11 @@ use crate::{Exit, Machine, key};
 
 const LOCKET: &str = "github:something-in-reality/locket";
 
-/// The line of the template that names its locket.
-const EXAMPLE: &str = "name = \"example\";";
+/// The name of the locket of the template, and that of the app.
+const EXAMPLES: [&str; 2] = ["example", "app"];
+
+/// The file of an app's directory that names it.
+const FLAKE: &str = "flake.nix";
 
 fn directory(machine: &Machine, within: Option<&Path>) -> Result<PathBuf> {
     let path = machine.working.join(within.unwrap_or(Path::new("")));
@@ -34,11 +37,7 @@ pub(crate) async fn locket(
     let nix = machine.nix();
     let made = nix.init(&directory, &format!("{LOCKET}#locket")).await;
     made.with_context(|| format!("failed to create the locket `{name}`"))?;
-    let file = directory.join(Files::LOCKET);
-    let text = std::fs::read_to_string(&file)
-        .with_context(|| format!("failed to read `{}`", file.display()))?;
-    std::fs::write(&file, named(&text, &name))
-        .with_context(|| format!("failed to write `{}`", file.display()))?;
+    name_in(&directory.join(Files::LOCKET), &name)?;
     key::ensure(machine)?;
     let line = Line::status("Created", format!("locket {name}"));
     writeln!(machine.terminal.err(), "{line}")?;
@@ -56,6 +55,7 @@ pub(crate) async fn app(machine: &Machine, within: Option<&Path>, name: &Name) -
         let _ = std::fs::remove_dir(&directory);
     }
     made.with_context(|| format!("failed to create the app `{name}`"))?;
+    name_in(&directory.join(FLAKE), name)?;
     let line = Line::status("Created", format!("app {name} in {name}/"));
     let added = format!(
         "a locket adds the app as the input `{name}`, whose input `locket` follows its own, and as `apps.{name}`"
@@ -64,21 +64,32 @@ pub(crate) async fn app(machine: &Machine, within: Option<&Path>, name: &Name) -
     Ok(Exit::Converged)
 }
 
-fn named(text: &str, name: &Name) -> String {
-    text.replacen(EXAMPLE, &format!("name = \"{name}\";"), 1)
+/// Gives what the template's `file` makes the name `name`.
+fn name_in(file: &Path, name: &Name) -> Result<()> {
+    let text = std::fs::read_to_string(file)
+        .with_context(|| format!("failed to read `{}`", file.display()))?;
+    std::fs::write(file, named(&text, name.as_str()))
+        .with_context(|| format!("failed to write `{}`", file.display()))
+}
+
+fn named(template: &str, name: &str) -> String {
+    let line = |name: &str| format!("name = \"{name}\";");
+    let named = |text: String, example: &str| text.replacen(&line(example), &line(name), 1);
+    EXAMPLES.into_iter().fold(template.to_owned(), named)
 }
 
 #[cfg(test)]
 mod tests {
-    use schema::Name;
-
-    use super::{EXAMPLE, named};
+    use super::named;
 
     #[test]
-    fn a_new_locket_is_the_template_with_its_name() {
-        let template = include_str!("../../../nix/templates/locket/locket.nix");
-        assert!(template.contains(EXAMPLE));
-        let text = named(template, &Name::from_static("home"));
-        assert!(text.contains("name = \"home\";") && !text.contains(EXAMPLE));
+    fn a_new_locket_and_a_new_app_are_the_template_with_their_names() {
+        for template in [
+            include_str!("../../../nix/templates/locket/locket.nix"),
+            include_str!("../../../nix/templates/app/flake.nix"),
+        ] {
+            let line = "name = \"home\";";
+            assert!(!template.contains(line) && named(template, "home").contains(line));
+        }
     }
 }

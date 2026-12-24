@@ -26,7 +26,14 @@ in
       fixture = self.lib.outputs { self = ./checks/fixture; };
       relayed = self.lib.outputs { self = ./checks/relay; };
 
-      chain = self.lib.outputs { self = ./checks/chain; };
+      chain = self.lib.outputs {
+        self = ./checks/chain;
+        notes = self.lib.app { self = self.templates.app.path; } {
+          name = "notes";
+          settings.greeting = "hello";
+          topics."notes.note.v1" = "30 days";
+        };
+      };
 
       # Whether `value` evaluates.
       evaluates = value: (builtins.tryEval (builtins.deepSeq value null)).success;
@@ -169,6 +176,7 @@ in
               evaluates [
                 printed.locket
                 printed.hosts
+                printed.components
               ]
             ) (builtins.readDir ./checks/mistakes/chain);
           in
@@ -302,6 +310,34 @@ in
                 found = true;
                 without = false;
                 module = true;
+              };
+            inherit got;
+          };
+        "an app is the component of its name that its flake sets, on the hosts and at the hostnames that the file has" =
+          let
+            inherit (chain.lockets.home.components) notes;
+            got = notes // {
+              package = removeAttrs notes.package [ "derivation" ];
+            };
+          in
+          {
+            holds =
+              got == {
+                hosts = [ "cloud" ];
+                hostnames = [ "notes.example.org" ];
+                memory = 67108864;
+                settings.greeting = "hello";
+                topics."notes.note.v1" = "30 days";
+                world = {
+                  imports = [ ];
+                  exports = [ "wasi:http/handler@0.3.2" ];
+                };
+                zones = false;
+                package = {
+                  path =
+                    (self.lib.app { self = self.templates.app.path; } { }).packages.aarch64-linux.default.outPath;
+                  platform = "aarch64-linux";
+                };
               };
             inherit got;
           };
@@ -735,7 +771,7 @@ in
 
       # The app template as `lib.app` builds an app, with no Cargo.lock: its first build resolves
       # one among the crates the workspace's Cargo.lock names.
-      app = (self.lib.app { self = self.templates.app.path; }).packages.${system}.default;
+      app = (self.lib.app { self = self.templates.app.path; } { }).packages.${system}.default;
     in
     {
       checks = {

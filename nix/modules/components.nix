@@ -1,0 +1,79 @@
+# `locket.components`: what a host runs under its kernel, a component by its name, as `systemd.services` has its
+# services. A flake's module sets it: that of an app (`lib.app`), or `component.nix` beside the world of each of
+# locket's own. What a component may do is what its world imports.
+{ lib, ... }:
+let
+  inherit (lib) mkOption types;
+  inherit (import ../options/types.nix lib) hostname size;
+  interfaces = import ../world.nix lib;
+
+  component =
+    { config, ... }:
+    {
+      options = {
+        world = mkOption {
+          type = types.path;
+          example = lib.literalExpression "./world.wit";
+          description = "The component's `world.wit`. The interfaces that its world imports are all that the component may call, and those that it exports answer other components.";
+        };
+
+        package = mkOption {
+          type = types.nullOr types.package;
+          default = null;
+          description = "The package whose `component.wasm` the component is; null for the component of its name in locket's release.";
+        };
+
+        hostnames = mkOption {
+          type = types.listOf hostname;
+          default = [ ];
+          example = [ "example.org" ];
+          description = "The hostnames that the component serves, as it exports `wasi:http/handler`.";
+        };
+
+        memory = mkOption {
+          type = size;
+          default = "64 MiB";
+          description = "The most memory that the component may use, in bytes or as a size such as `64 MiB`.";
+        };
+
+        settings = mkOption {
+          type = types.attrsOf types.str;
+          default = { };
+          example.greeting = "hello";
+          description = "The component's settings, which are its environment.";
+        };
+
+        topics = mkOption {
+          type = types.attrsOf types.str;
+          default = { };
+          example."notes.note.v1" = "30 days";
+          description = "The component's own topics in the database, each with how long it keeps an event: `forever`, or a period such as `30 days`. The newest event of each key always stays, and `0s` keeps no other.";
+        };
+
+        # What nix reads of the component's world.
+        interfaces = mkOption {
+          type = types.raw;
+          internal = true;
+          readOnly = true;
+          default = interfaces config.world;
+        };
+
+        # Whether the component makes the DNS records of the locket's names in its accounts, which are zones.
+        zones = mkOption {
+          type = types.bool;
+          internal = true;
+          default = false;
+        };
+      };
+    };
+in
+{
+  options.locket.components = mkOption {
+    type = types.attrsWith {
+      placeholder = "component";
+      elemType = types.submodule component;
+    };
+    default = { };
+    description = "The components that the host runs, by name.";
+  };
+}

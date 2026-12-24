@@ -13,6 +13,7 @@ use identity::{RelayUrl, SecretKey};
 use manifest::HostFile;
 use net::local::Duplex;
 use rustix::termios::{self, OptionalActions, Termios};
+use schema::declaration;
 use schema::programs::{Input, Screen, Size};
 use tokio::io::AsyncWrite;
 use tokio::signal::unix::{SignalKind, signal};
@@ -20,9 +21,9 @@ use tokio_util::io::ReaderStream;
 use unsafe_::{Proc, SystemProc};
 use zeroize::Zeroizing;
 
+use crate::Refusal;
 use crate::locketd::Locketd;
 use crate::nix::Nix;
-use crate::{Refusal, Release};
 
 /// How the command reaches kernels: this machine's own, and, to recover a host, that host's.
 pub trait Kernels: Send + Sync {
@@ -44,7 +45,8 @@ pub struct Machine {
     pub proc: Arc<dyn Proc>,
     /// What the machine's paths are under.
     pub root: PathBuf,
-    pub release: Result<Release, Unset>,
+    /// The format of the declarations that this release of locket makes ([`format()`](declaration::format)).
+    pub format: Result<u32, Unset>,
     pub kernels: Arc<dyn Kernels>,
     pub terminal: Arc<dyn Terminal>,
     /// When the command began.
@@ -100,7 +102,7 @@ impl Machine {
             key: key(),
             proc: Arc::new(SystemProc),
             root: PathBuf::from("/"),
-            release: release(),
+            format: format(),
             kernels: Arc::new(Live),
             terminal: Arc::new(Stdio),
             now: SystemTime::now(),
@@ -151,7 +153,7 @@ impl std::fmt::Debug for Machine {
             .field("working", &self.working)
             .field("key", &self.key)
             .field("root", &self.root)
-            .field("release", &self.release)
+            .field("format", &self.format)
             .finish_non_exhaustive()
     }
 }
@@ -164,13 +166,13 @@ fn key() -> Result<PathBuf, Unset> {
     Ok(home.join(".config/locket/key"))
 }
 
-/// `LOCKET_COMPONENTS` of the build environment, or else of the runtime's.
-fn release() -> Result<Release, Unset> {
+/// Of the release that `LOCKET_COMPONENTS` of the build environment names, or else of the runtime's.
+fn format() -> Result<u32, Unset> {
     let components = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
         .ok_or(Unset::Release)?;
-    Ok(Release { components })
+    Ok(declaration::format(&components))
 }
 
 struct Live;

@@ -3,7 +3,7 @@ use std::fmt::{self, Debug};
 
 use anyhow::Result;
 use identity::{Root, Seed};
-use manifest::{Definition, Files, Flake, Manifest, Printed, SecretFile};
+use manifest::{Files, Manifest, Printed, SecretFile};
 use schema::Name;
 use schema::declaration::{Component, Declaration, Host, Instance, Source};
 use schema::nix::{NIX_DARWIN, NIXOS};
@@ -16,26 +16,18 @@ use crate::{Machine, Refusal};
 pub(crate) struct Evaluated {
     pub(crate) files: Files,
     printed: Printed,
-    apps: BTreeMap<Name, Flake>,
-    release: BTreeMap<Name, Definition>,
 }
 
 impl Evaluated {
     pub(crate) async fn read(machine: &Machine, within: Within<'_>) -> Result<Evaluated> {
         let directory = within.find(machine)?;
-        let (nix, release) = (machine.nix(), machine.release.clone()?);
-        let printed = nix.evaluate(&directory, release.format()).await;
+        let printed = machine.nix().evaluate(&directory, machine.format?).await;
         let Some(printed) = printed.map_err(Refusal::Nix)? else {
             return Err(Refusal::Another(directory.path).into());
         };
-        let apps = printed.apps.iter();
-        let apps = apps.map(|(name, input)| Ok((name.clone(), nix.app(name, input)?)));
-        let apps = apps.collect::<Result<_, _>>().map_err(Refusal::Nix)?;
         Ok(Evaluated {
             files: files::read(&directory.path, printed.locket.clone())?,
             printed,
-            apps,
-            release: release.definitions()?,
         })
     }
 
@@ -50,8 +42,7 @@ impl Evaluated {
         root: Option<&Seed<Root>>,
         before: Option<&Declaration>,
     ) -> Result<(Declaration, Vec<SecretFile>), manifest::Error> {
-        let manifest = Manifest::new(&self.files, &self.release, &self.printed, &self.apps);
-        let declared = manifest.declare(root, before)?;
+        let declared = Manifest::new(&self.files, &self.printed).declare(root, before)?;
         Ok((declared.declaration, declared.unread))
     }
 }

@@ -12,12 +12,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     #[error("failed to write the files of the simulation")]
     Files(#[from] io::Error),
-    #[error("failed to read the release's component `{component}`")]
-    Release {
-        component: Name,
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
     #[error("invalid credential on the disk of `{host}`")]
     Credential {
         host: Name,

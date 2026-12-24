@@ -62,7 +62,15 @@ let
     };
 in
 {
-  imports = [ ./kept.nix ];
+  imports = [
+    ./components.nix
+    ./kept.nix
+    ../../proxy/component.nix
+    ../../system/builder/component.nix
+    ../../providers/cloudflare/component.nix
+    ../../providers/github/component.nix
+    ../../providers/google-cloud/component.nix
+  ];
 
   options.services.locket = {
     enable = lib.mkEnableOption "locket's kernel, `locketd`";

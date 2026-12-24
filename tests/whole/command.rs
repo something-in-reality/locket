@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use bytes::Bytes;
 use clap::Parser as _;
-use cli::{Arguments, Attached, Exit, Kernels, Machine, Refusal, Release};
+use cli::{Arguments, Attached, Exit, Kernels, Machine, Refusal};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use identity::{RelayUrl, SecretKey};
@@ -97,10 +97,10 @@ impl Command {
             .await
     }
 
-    /// Writes the new app `name` at `host`, in the directory of the apps' sources.
+    /// Writes the new app `name` at `host`, in a directory of its own beside the files.
     pub(crate) async fn new_app(&self, host: &str, name: &str) -> Ran {
         let there = Command {
-            files: self.evaluated.sources().to_owned(),
+            files: self.files.with_file_name("sources"),
             ..self.clone()
         };
         std::fs::create_dir_all(&there.files).expect("the sources' directory");
@@ -221,15 +221,12 @@ impl Command {
             match Box::pin(cli::run(arguments, &machine)).await {
                 Ok(exit) => break Ok(exit),
                 Err(error) => {
-                    let locked = nix::release(&self.evaluated.files()).to_string();
-                    let locked = Release {
-                        components: self.releases.join(locked),
-                    };
+                    let locked = Ok(nix::release(&self.evaluated.files()));
                     let another = matches!(error.downcast_ref(), Some(Refusal::Another(_)));
-                    if !another || machine.release.as_ref() == Ok(&locked) {
+                    if !another || machine.format == locked {
                         break Err((Exit::from(&error), cli::report(&error)));
                     }
-                    machine.release = Ok(locked);
+                    machine.format = locked;
                 }
             }
         };
@@ -264,9 +261,7 @@ impl Command {
             }),
             proc: Arc::new(self.hosts.programs(&host, &root)),
             root,
-            release: Ok(Release {
-                components: self.hosts.release(&host),
-            }),
+            format: Ok(schema::declaration::format(&self.hosts.release(&host))),
             kernels: Arc::new(At {
                 hosts: Arc::clone(&self.hosts),
                 host,

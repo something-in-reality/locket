@@ -1,2 +1,0 @@
-memory = "64 MiB"
-runs = ["darwin"]

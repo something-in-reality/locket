@@ -69,7 +69,7 @@ An app is a component that exports `wasi:http/handler`, and nothing in it is loc
 $ locket new app site
 ```
 
-This writes `site/`: a flake, the app's world, its settings, and its code, which greets. The app is an input of the locket's
+This writes `site/`: a flake with the app's settings, its world, and its code, which greets. The app is an input of the locket's
 `flake.nix`, built with the locket's own toolchain:
 
 ```nix
