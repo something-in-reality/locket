@@ -2,8 +2,7 @@
 //! machine's `locketd`. Every host then moves to it on its own; the command only follows their
 //! events until each runs it, or says why not.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::pin::pin;
 use std::time::Duration;
@@ -38,7 +37,7 @@ pub(crate) const SILENT: Duration = Duration::from_secs(10);
 /// for its confirmation, so that one that reverts is told as such.
 const QUIET: Duration = Duration::from_secs(1200);
 
-/// How long a host that makes one thing is waited for while it is heard from, as for a build.
+/// How long a deploy follows hosts that get no further while one of them makes something, as a build.
 const LONG: Duration = Duration::from_secs(3600);
 
 pub(crate) async fn deploy(
@@ -179,11 +178,11 @@ async fn follow(
         declaration,
         story: Story::default(),
         deployed: BTreeSet::new(),
-        reached: BTreeMap::new(),
     };
     let mut overtaken = pin!(overtaken(locketd, envelope));
-    let (mut advanced, mut noted) = (Instant::now(), false);
+    let (mut advanced, mut done, mut noted) = (Instant::now(), 0, false);
     loop {
+        let patience = following.patience();
         let told = tokio::select! {
             biased;
             newer = &mut overtaken => {
@@ -206,13 +205,13 @@ async fn follow(
                 }
                 continue;
             }
-            () = tokio::time::sleep_until(advanced + QUIET) => {
+            () = tokio::time::sleep_until(advanced + patience) => {
                 for (host, phase) in following.phases() {
                     if let Phase::Moves(why) | Phase::Failed(why) = phase {
                         writeln!(out, "{}", Line::warning(format!("{host} does not run it yet: {why}")))?;
                     }
                 }
-                let minutes = QUIET.as_secs() / 60;
+                let minutes = patience.as_secs() / 60;
                 let text = format!("nothing got further for {minutes} minutes; the hosts go on");
                 writeln!(out, "{}", Line::note(text))?;
                 return Ok(Exit::Unfinished);
@@ -221,8 +220,8 @@ async fn follow(
         for line in told.iter().flat_map(|event| following.tell(event)) {
             writeln!(out, "{line}")?;
         }
-        if following.advances(&told) {
-            advanced = Instant::now();
+        if following.done() > done {
+            (advanced, done) = (Instant::now(), following.done());
         }
         let (lines, exit) = following.moved();
         for line in lines {
@@ -265,72 +264,41 @@ struct Following<'a> {
     story: Story,
     /// The hosts of which the person was told that they run it.
     deployed: BTreeSet<Name>,
-    /// When the command first heard of each step.
-    reached: BTreeMap<Reached, Instant>,
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Reached {
-    Runs(Name, Name),
-    Begun(thing::Key),
-    Made(thing::Key),
 }
 
 impl Following<'_> {
-    /// Returns whether `events` say that a step is done for the first time, or that a host at work
-    /// is still there. A failure, which may come back without end, is no step.
-    fn advances(&mut self, events: &[Event]) -> bool {
-        let mut advances = false;
-        for event in events {
-            match &event.says {
-                Says::Runs(status) if self.makes(&status.host) => advances = true,
-                Says::Runs(status) if status.digest.as_ref() == Some(&self.envelope.digest) => {
-                    let running = status.components.iter();
-                    let running = running.filter(|(_, state)| **state == State::Running);
-                    for (component, _) in running {
-                        let runs = Reached::Runs(status.host.clone(), component.clone());
-                        advances |= self.reaches(runs);
-                    }
-                }
-                Says::Makes(thing) if thing.serial >= self.envelope.serial => {
-                    let key = thing.key.clone();
-                    advances |= match &thing.stage {
-                        Stage::Making(_) => self.reaches(Reached::Begun(key)),
-                        Stage::Settled => self.reaches(Reached::Made(key)),
-                        Stage::Failing(..) | Stage::Refused(..) | Stage::Left(_) => false,
-                    };
-                }
-                _ => {}
-            }
-        }
-        advances
-    }
-
-    fn reaches(&mut self, step: Reached) -> bool {
-        match self.reached.entry(step) {
-            Entry::Vacant(entry) => {
-                entry.insert(Instant::now());
-                true
-            }
-            Entry::Occupied(_) => false,
-        }
-    }
-
-    /// Returns whether `host` is at work on a thing that it began less than [`LONG`] ago. What
-    /// another host makes may wait for the builder, so it is at work once the builder is done.
-    fn makes(&self, host: &Name) -> bool {
-        let builder = &self.declaration.builder.host;
-        let built = || self.stage(builder, &BUILDER) == Some(&Stage::Settled);
-        let mut things = self.story.things.values();
-        let makes = things.any(|thing| {
-            let of_this = thing.serial >= self.envelope.serial && thing.key.thing.is_some();
-            of_this
-                && thing.key.host == *host
-                && matches!(thing.stage, Stage::Making(_))
-                && (self.reached.get(&Reached::Begun(thing.key.clone())))
-                    .is_none_or(|begun| begun.elapsed() < LONG)
+    /// Returns how much of the deploy is done: a step for each component that runs and each change
+    /// that is being made, and two for each that is made. A failure undoes its step, so that a
+    /// change which fails without end gets no further.
+    fn done(&self) -> usize {
+        let statuses = self.story.statuses.values();
+        let statuses =
+            statuses.filter(|status| status.digest.as_ref() == Some(&self.envelope.digest));
+        let states = statuses.flat_map(|status| status.components.values());
+        let running = states.filter(|state| **state == State::Running).count();
+        let steps = self.things().map(|thing| match &thing.stage {
+            Stage::Making(_) => 1,
+            Stage::Settled | Stage::Left(_) => 2,
+            Stage::Failing(..) | Stage::Refused(..) => 0,
         });
-        makes && (host == builder || built())
+        running + steps.sum::<usize>()
+    }
+
+    /// Returns how long the deploy may get no further. What another host makes may wait for the
+    /// builder, so it counts once the builder is done.
+    fn patience(&self) -> Duration {
+        let builder = &self.declaration.builder.host;
+        let built = self.stage(builder, &BUILDER) == Some(&Stage::Settled);
+        let mut makes = self.things();
+        let makes = makes.any(|thing| {
+            matches!(thing.stage, Stage::Making(_)) && (built || thing.key.host == *builder)
+        });
+        if makes { LONG } else { QUIET }
+    }
+
+    fn things(&self) -> impl Iterator<Item = &Thing> {
+        let things = self.story.things.values();
+        things.filter(|thing| thing.serial >= self.envelope.serial)
     }
 
     /// Returns what `event` tells of this deploy, but not that something is over.
@@ -456,14 +424,15 @@ impl Following<'_> {
 
 #[cfg(test)]
 mod tests {
-    use schema::nix::NIXOS;
-    use schema::test::{CLOUD, VM, status};
-    use schema::thing::{At, Change, Key, Whose};
+    use std::collections::BTreeMap;
+
+    use schema::test::{VM, status};
+    use schema::thing::{Change, Key, Whose};
 
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn a_deploy_gets_further_by_each_step_once_and_while_a_host_at_work_is_heard_from() {
+    #[test]
+    fn a_deploy_gets_further_by_each_step_once_however_often_it_fails() {
         let declaration = Declaration::default();
         let envelope = Signed::draft(&declaration, None, 0).envelope;
         let mut following = Following {
@@ -471,33 +440,23 @@ mod tests {
             declaration: &declaration,
             story: Story::default(),
             deployed: BTreeSet::new(),
-            reached: BTreeMap::new(),
         };
-        let mut advances = |host: Name, says: Says| {
-            let event = Event {
+        let mut done = |says| {
+            following.tell(&Event {
                 position: 1.into(),
                 time: 0,
                 cause: None,
-                host: Some(host),
+                host: Some(VM),
                 says,
-            };
-            following.tell(&event);
-            following.advances(&[event])
-        };
-        let runs = |host| Says::Runs(status(&declaration, &host));
-        assert!(advances(CLOUD, runs(CLOUD)));
-        assert!(advances(VM, runs(VM)));
-        assert!(!advances(VM, runs(VM)));
-        let makes = |host, controller, name: Option<&str>, stage| {
-            let thing = name.map(|name| At {
-                place: "store".to_owned(),
-                name: name.to_owned(),
             });
+            (following.done(), following.patience())
+        };
+        let builds = |stage| {
             Says::Makes(Thing {
                 key: Key {
-                    host,
-                    controller,
-                    thing,
+                    host: VM,
+                    controller: BUILDER,
+                    thing: None,
                 },
                 serial: envelope.serial,
                 found: None,
@@ -506,21 +465,16 @@ mod tests {
                 stage,
             })
         };
-        let making = || Stage::Making(Change::default());
-        let builds = |stage| makes(VM, BUILDER, Some("system"), stage);
-        let switches = || makes(CLOUD, NIXOS, Some("system"), making());
-        assert!(advances(VM, builds(making())));
-        assert!(advances(VM, runs(VM)));
-        assert!(advances(CLOUD, switches()));
-        assert!(!advances(CLOUD, runs(CLOUD)), "it waits for the builder");
-        let failing = Stage::Failing(Change::default(), "no answer".to_owned());
-        assert!(!advances(VM, builds(failing)));
-        assert!(!advances(VM, runs(VM)));
-        assert!(!advances(VM, builds(making())));
-        assert!(advances(VM, builds(Stage::Settled)));
-        assert!(advances(VM, makes(VM, BUILDER, None, Stage::Settled)));
-        assert!(advances(CLOUD, runs(CLOUD)), "it has what it waited for");
-        tokio::time::advance(LONG).await;
-        assert!(!advances(CLOUD, runs(CLOUD)), "it is at it for too long");
+        let runs = || Says::Runs(status(&declaration, &VM));
+        let (running, _) = done(runs());
+        assert_eq!(running, declaration.runs(&VM).count());
+        assert_eq!(done(runs()), (running, QUIET));
+        for _ in 0..2 {
+            let making = Stage::Making(Change::default());
+            assert_eq!(done(builds(making)), (running + 1, LONG));
+            let failing = Stage::Failing(Change::default(), "no answer".to_owned());
+            assert_eq!(done(builds(failing)), (running, QUIET));
+        }
+        assert_eq!(done(builds(Stage::Settled)), (running + 2, QUIET));
     }
 }

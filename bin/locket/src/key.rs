@@ -36,10 +36,7 @@ pub(crate) fn held(machine: &Machine) -> Result<Option<Seed<Root>>> {
 
 pub(crate) fn ensure(machine: &Machine) -> Result<()> {
     let path = &machine.key.clone()?;
-    let exists = path
-        .try_exists()
-        .with_context(|| format!("failed to read `{}`", path.display()))?;
-    if exists {
+    if held(machine)?.is_some() {
         return Ok(());
     }
     let root = Seed::<Root>::create_new(path)
@@ -156,10 +153,7 @@ pub(crate) fn export(machine: &Machine) -> Result<Exit> {
 
 pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
     let path = &machine.key.clone()?;
-    let exists = path
-        .try_exists()
-        .with_context(|| format!("failed to read `{}`", path.display()))?;
-    if exists {
+    if held(machine)?.is_some() {
         bail!("key `{}` already exists", path.display());
     }
     let typed = machine
