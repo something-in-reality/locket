@@ -35,6 +35,9 @@ use crate::{Exit, Machine, Refusal, key};
 /// database.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// The longest wait between two asks of a controller while the database is silent.
+const ASKS: Duration = Duration::from_secs(120);
+
 /// The age of a backup from which a diff tells of it. A host makes one each hour in which it is on, and a
 /// laptop is not at night.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -254,9 +257,10 @@ pub(crate) fn failures<'a>(
         Stage::Failing(_, why) if why != SILENT => Some(failing(&resource.key, why)),
         _ => None,
     };
+    let waits = WAITS.with_max_delay(ASKS);
     let controllers = controllers(declaration, declaration).into_iter();
     let asks = controllers.map(move |own| {
-        let answers = stream::unfold((own, WAITS.build()), move |(own, mut waits)| async move {
+        let answers = stream::unfold((own, waits.build()), move |(own, mut waits)| async move {
             loop {
                 sleep(waits.next()?).await;
                 if let Ok(resources) = ask(locketd, &own, declaration).await {
