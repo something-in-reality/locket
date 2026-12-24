@@ -17,28 +17,20 @@ use crate::world::Over;
 
 #[test]
 fn whatever_happens_every_guarantee_holds() {
-    for seed in seeds() {
+    with_each_seed(|seed| {
         let drawn = steps::drawn(seed);
-        if let Err(mut failure) = day(seed, &drawn) {
-            if std::env::var_os("LOCKET_SHRINK").is_some() {
-                failure = shrunk(seed, drawn, failure);
-            }
-            panic!(
-                "{failure}\n\nLOCKET_SEEDS={seed} runs it again, and LOCKET_SHRINK=1 shortens it"
-            );
-        }
-    }
+        day(seed, &drawn).map_err(|failure| match std::env::var_os("LOCKET_SHRINK") {
+            Some(_) => shrunk(seed, drawn, failure),
+            None => failure,
+        })
+    });
 }
 
 #[test]
 fn a_deploy_a_restart_and_a_split_lose_nothing() {
-    // The first seed is lived twice, to see that a seed is all that decides what happens.
-    let seeds = seeds();
-    let again = seeds.first().copied();
-    let mut before: Option<String> = None;
-    for seed in again.into_iter().chain(seeds) {
-        let now = RefCell::new(String::new());
-        let day = lived(seed, Files::default(), Over::Memory, None, async |life| {
+    let live = |seed| {
+        let ended = RefCell::new(String::new());
+        lived(seed, Files::default(), Over::Memory, None, async |life| {
             for (number, step) in steps::short(seed).iter().enumerate() {
                 life.tell(format!("{}. {step}", number + 1));
                 step.take(life).await?;
@@ -46,22 +38,27 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
             life.settle().await;
             life.tell("the owner deploys again");
             drop(life.deploy(LAPTOP, LONG).await);
-            *now.borrow_mut() = life.everything().await;
+            *ended.borrow_mut() = life.everything().await;
             the_first_two(life).await
-        });
-        if let Err(failure) = day {
-            panic!("{failure}\n\nLOCKET_SEEDS={seed} runs it again");
+        })?;
+        Ok::<_, String>(ended.into_inner())
+    };
+    with_each_seed(|seed| {
+        let ended = live(seed)?;
+        // The first seed is lived twice, to see that a seed is all that decides what happens.
+        if seeds().first() != Some(&seed) {
+            return Ok(());
         }
-        let now = now.into_inner();
-        if let Some(before) = before.replace(now.clone()).filter(|_| again == Some(seed)) {
-            let mut lines = before.lines().zip(now.lines());
-            let differs = lines.find(|(before, now)| before != now);
-            assert!(
-                before == now,
+        let again = live(seed)?;
+        let mut lines = ended.lines().zip(again.lines());
+        let differs = lines.find(|(before, now)| before != now);
+        match ended == again {
+            true => Ok(()),
+            false => Err(format!(
                 "seed {seed} is lived twice, and differs: {differs:#?}"
-            );
+            )),
         }
-    }
+    });
 }
 
 /// Lives the two halves of a day in the world of `seed`. After each, everything works again, and the
@@ -146,12 +143,21 @@ pub(crate) fn seeds() -> Vec<u64> {
 /// Lives `story` with `files` in a new world for each seed, and panics with what happened if a
 /// guarantee is broken.
 pub(crate) fn live(files: Files, story: impl AsyncFn(&Life) -> Result<(), Broken>) {
-    for seed in seeds() {
-        let files = files.clone();
-        if let Err(failure) = lived(seed, files, Over::Memory, None, &story) {
-            panic!("{failure}\n\nLOCKET_SEEDS={seed} runs it again");
-        }
-    }
+    with_each_seed(|seed| lived(seed, files.clone(), Over::Memory, None, &story));
+}
+
+/// Runs `lives` with each seed, and panics with every failure.
+pub(crate) fn with_each_seed(mut lives: impl FnMut(u64) -> Result<(), String>) {
+    let failed = seeds()
+        .into_iter()
+        .filter_map(|seed| Some((seed.to_string(), lives(seed).err()?)));
+    let (seeds, failures): (Vec<_>, Vec<_>) = failed.unzip();
+    assert!(
+        seeds.is_empty(),
+        "{}\n\nLOCKET_SEEDS={} runs it again, and LOCKET_SHRINK=1 shortens a random day",
+        failures.join("\n\n"),
+        seeds.join(",")
+    );
 }
 
 /// Lives `story` with `files` in the world of `seed`, whose hosts reach each other `over` a

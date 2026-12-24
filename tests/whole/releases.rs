@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::days::{lived, seeds};
+use crate::days::{lived, with_each_seed};
 use crate::files::{CLOUD, Files, Host, LAPTOP, SPARE, VM};
 use crate::guarantees::{Broken, as_shown, in_the_end, once_mended, the_first_two};
 use crate::life::{LONG, Life};
@@ -25,18 +25,15 @@ fn before(story: impl AsyncFn(&Life) -> Result<(), Broken>) {
 /// Lives `story` for each seed on hosts that run the release before, which has deployed `files`.
 fn before_with(files: &Files, story: impl AsyncFn(&Life) -> Result<(), Broken>) {
     let before = std::env::var_os("LOCKET_BEFORE").map(PathBuf::from);
-    for seed in seeds() {
+    with_each_seed(|seed| {
         let story = async |life: &Life| {
             life.tell("the first files are deployed by the release before");
             life.world.deploy_first();
             the_first_two(life).await?;
             story(life).await
         };
-        let lived = lived(seed, files.clone(), Over::Memory, before.as_deref(), story);
-        if let Err(failure) = lived {
-            panic!("{failure}\n\nLOCKET_SEEDS={seed} runs it again");
-        }
-    }
+        lived(seed, files.clone(), Over::Memory, before.as_deref(), story)
+    });
 }
 
 /// Locks the next release of locket in `files`, which makes every host another system.
