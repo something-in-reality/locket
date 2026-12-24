@@ -26,7 +26,7 @@ use tokio::sync::{Mutex, watch};
 use tokio::task::JoinSet;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::call::Duplex;
+use crate::call::{Duplex, Incoming};
 use crate::endpoint::{Service, Transport};
 use crate::{Error, Result};
 
@@ -201,7 +201,9 @@ impl ProtocolHandler for Protocol {
                 break;
             }
             while calls.try_join_next().is_some() {}
-            calls.spawn((self.0).answer_on(peer, Box::new(tokio::io::join(from, to))));
+            let gone = to.stopped().map(drop).boxed();
+            let stream = Box::new(tokio::io::join(from, to));
+            calls.spawn((self.0).answer_on(peer, Incoming { stream, gone }));
         }
         Ok(())
     }

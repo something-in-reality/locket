@@ -143,14 +143,10 @@ impl Kernel {
         Ok(response.try_map(|value| schema::decode(&value))?)
     }
 
-    /// Answers the call that a program makes on `connection` as `user`: the caller of this function
+    /// Answers the call `incoming` that a program makes as `user`: the caller of this function
     /// has made sure that the program runs as them. Returns once the call is over, or why none came.
-    pub async fn answer(
-        &self,
-        user: UserName,
-        connection: impl net::local::Duplex,
-    ) -> net::Result<()> {
-        self.inner.answer(user, connection).await
+    pub async fn answer(&self, user: UserName, incoming: net::local::Incoming) -> net::Result<()> {
+        self.inner.answer(user, incoming).await
     }
 
     /// Stops the kernel, as if its machine were powered off.

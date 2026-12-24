@@ -18,12 +18,9 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use crate::call::Duplex;
+use crate::call::{Duplex, HELD, Incoming};
 use crate::endpoint::{Service, Transport};
 use crate::{Endpoint, Error, Result};
-
-/// The bytes that a stream holds which its reader has not read.
-const HELD: usize = 1 << 16;
 
 /// The chunks of a way of a call that have been sent and have not arrived.
 const FLYING: usize = 16;
@@ -236,12 +233,16 @@ impl Transport for Member {
                 return Err(Error::Refused);
             }
             let [request, answer] = [(); 2].map(|()| self.network.way(&weather));
-            let (near, request_from) = tokio::io::duplex(HELD);
-            let (request_to, far) = tokio::io::duplex(HELD);
-            let answered = service.answer_on(self.id, Box::new(far));
+            let (near, from_caller) = Incoming::in_memory();
+            let (request_to, stream) = tokio::io::duplex(HELD);
+            let arrived = Incoming {
+                stream: Box::new(stream),
+                gone: from_caller.gone,
+            };
+            let answered = service.answer_on(self.id, arrived);
             let from = self.id;
             tokio::spawn(async move {
-                let (request_from, answer_to) = tokio::io::split(request_from);
+                let (request_from, answer_to) = tokio::io::split(from_caller.stream);
                 let (answer_from, request_to) = tokio::io::split(request_to);
                 let carried = async {
                     tokio::try_join!(

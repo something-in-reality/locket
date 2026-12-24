@@ -3,7 +3,7 @@
 use std::io;
 
 use bytes::Bytes;
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{SinkExt as _, Stream, StreamExt as _, stream};
 use schema::wire::Ended;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
@@ -48,9 +48,18 @@ impl<R: AsyncRead + Unpin> Reader<R> {
         Ok(Part::Ended(ended))
     }
 
-    /// Returns once the other side has let go of the stream, past what it still sends.
-    pub(crate) async fn closed(mut self) {
-        while let Some(Ok(_)) = self.0.next().await {}
+    /// Returns the chunks that follow the value, as they are asked for. A connection that is lost
+    /// ends them with an error. `held` is dropped once they end.
+    pub(crate) fn body(
+        self,
+        held: impl Send + 'static,
+    ) -> impl Stream<Item = schema::Result<Bytes>> {
+        stream::try_unfold((self, held), async |(mut from, held)| {
+            match from.part().await.map_err(crate::Error::from)? {
+                Part::Chunk(chunk) => Ok(Some((chunk, (from, held)))),
+                Part::Ended(ended) => ended.map(|()| None),
+            }
+        })
     }
 }
 
@@ -79,7 +88,6 @@ where
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
-    use futures::stream;
     use proptest::collection::vec;
     use proptest::prelude::*;
     use schema::Error;

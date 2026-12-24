@@ -2,7 +2,7 @@
 //! whom it vouches by its host's key as it does for a component.
 
 use net::Message;
-use net::local::Duplex;
+use net::local::Incoming;
 use schema::wire::Call;
 use schema::{Result, UserName};
 
@@ -11,8 +11,8 @@ use crate::refused;
 use crate::wire::Sender;
 
 impl Inner {
-    pub(crate) async fn answer(&self, user: UserName, connection: impl Duplex) -> net::Result<()> {
-        net::local::answer(connection, |call| self.call(user, call)).await
+    pub(crate) async fn answer(&self, user: UserName, incoming: Incoming) -> net::Result<()> {
+        net::local::answer(incoming, |call| self.call(user, call)).await
     }
 
     /// Makes the call in `message` as `user`. This kernel and that of the component's host both

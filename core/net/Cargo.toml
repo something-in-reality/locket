@@ -22,7 +22,7 @@ bytes.workspace = true
 futures.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 # What the network in memory does to a call.
 rand.workspace = true
 # The frames of a call.

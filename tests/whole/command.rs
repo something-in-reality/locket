@@ -17,7 +17,7 @@ use futures::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use identity::{RelayUrl, SecretKey};
 use manifest::HostFile;
 use net::Message;
-use net::local::Duplex;
+use net::local::{Duplex, Incoming};
 use schema::key::Open;
 use schema::programs::Input;
 use schema::wire::Call;
@@ -28,9 +28,6 @@ use zeroize::Zeroizing;
 
 use crate::files::{LAPTOP, RELAY, USER};
 use crate::nix::{self, Evaluated, NAME};
-
-/// The bytes that the socket of a host's kernel keeps in each direction.
-const SOCKET: usize = 64 << 10;
 
 /// The machines that a person types the command at.
 #[derive(Clone)]
@@ -292,9 +289,9 @@ struct At {
 impl Kernels for At {
     fn local(&self) -> BoxFuture<'_, io::Result<Box<dyn Duplex>>> {
         let connection = self.hosts.kernel(&self.host).map(|kernel| {
-            let (program, socket) = tokio::io::duplex(SOCKET);
+            let (program, incoming) = Incoming::in_memory();
             let user = self.user.clone();
-            tokio::spawn(async move { kernel.answer(user, socket).await });
+            tokio::spawn(async move { kernel.answer(user, incoming).await });
             Box::new(program) as Box<dyn Duplex>
         });
         let connection = connection.ok_or_else(|| io::ErrorKind::NotFound.into());

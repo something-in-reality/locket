@@ -9,7 +9,7 @@ use identity::{EndpointId, RelayUrl, SecretKey};
 use schema::wire::Request;
 use tokio::sync::watch;
 
-use crate::call::{self, Duplex};
+use crate::call::{self, Duplex, Incoming};
 use crate::iroh::Iroh;
 use crate::{Message, Result};
 
@@ -94,8 +94,8 @@ pub(crate) trait Transport: Send + Sync + 'static {
 /// A [`Handler`] as a transport uses it.
 pub(crate) trait Service: Send + Sync + 'static {
     fn admits(&self, peer: EndpointId) -> bool;
-    /// Answers the call that `peer`, which is admitted, makes on `stream`.
-    fn answer_on(&self, peer: EndpointId, stream: Box<dyn Duplex>) -> BoxFuture<'static, ()>;
+    /// Answers the call `incoming` of `peer`, which is admitted.
+    fn answer_on(&self, peer: EndpointId, incoming: Incoming) -> BoxFuture<'static, ()>;
 }
 
 impl<H: Handler> Service for Arc<H> {
@@ -103,10 +103,10 @@ impl<H: Handler> Service for Arc<H> {
         H::admits(self, peer)
     }
 
-    fn answer_on(&self, peer: EndpointId, stream: Box<dyn Duplex>) -> BoxFuture<'static, ()> {
+    fn answer_on(&self, peer: EndpointId, incoming: Incoming) -> BoxFuture<'static, ()> {
         let handler = Arc::clone(self);
         async move {
-            let answered = call::answer(stream, |request| handler.answer(peer, request)).await;
+            let answered = call::answer(incoming, |request| handler.answer(peer, request)).await;
             if let Err(error) = answered {
                 tracing::debug!("no call of `{peer}`: {}", schema::Report::new(&error));
             }

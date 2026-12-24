@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use kernel::Kernel;
+use net::local::Incoming;
 use nix::unistd::{Uid, User};
 use schema::{Report, UserName};
 use tokio::net::{UnixListener, UnixStream};
@@ -55,7 +56,11 @@ pub(crate) async fn serve(listener: UnixListener, kernel: &Kernel) {
         answering.spawn(async move {
             match user(&connection).await {
                 Ok(user) => {
-                    if let Err(error) = kernel.answer(user.clone(), connection).await {
+                    let answered = async {
+                        let incoming = Incoming::try_from(connection).map_err(net::Error::Lost)?;
+                        kernel.answer(user.clone(), incoming).await
+                    };
+                    if let Err(error) = answered.await {
                         tracing::info!("no call of `{user}`: {}", Report::new(&error));
                     }
                 }

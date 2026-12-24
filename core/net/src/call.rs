@@ -1,21 +1,22 @@
 //! The two sides of a call, over any [`Duplex`].
-//!
-//! The caller keeps its half of the stream open until it is done with the answer, so the end of
-//! that half tells the other side that the caller has gone.
 
-use std::io;
+use std::{fmt, io};
 
-use bytes::Bytes;
-use futures::channel::mpsc;
-use futures::{SinkExt as _, StreamExt as _, stream};
+use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
 use schema::wire::Answer;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::oneshot;
+use tokio_util::io::InspectReader;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::frame::{self, LONGEST, Part, Reader};
+use crate::frame::{self, LONGEST, Reader};
 use crate::{Error, Message, Result};
+
+/// The bytes that a stream in memory holds which its reader has not read.
+pub(crate) const HELD: usize = 1 << 16;
 
 /// A two-way stream of bytes. Once one side drops it, the other reads its end.
 pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
@@ -36,36 +37,59 @@ pub(crate) async fn ask<T: Serialize>(stream: impl Duplex, request: Message<T>) 
     let answer = schema::decode::<Answer>(&from.value().await?);
     let value = answer.unwrap_or_else(|error| Err(error.into()));
     let value = value.map_err(Error::Answered)?;
-    let body = stream::try_unfold((from, sent), async |(mut from, sent)| {
-        match from.part().await.map_err(Error::from)? {
-            Part::Chunk(chunk) => Ok(Some((chunk, (from, sent)))),
-            Part::Ended(ended) => ended.map(|()| None),
-        }
-    });
-    Ok(Message {
-        value,
-        body: body.boxed(),
-    })
+    let body = from.body(sent).boxed();
+    Ok(Message { value, body })
 }
 
-/// Answers the call that arrives on `stream`, or returns why none did. Drops `answer`, and the
-/// answer's body, once the caller has gone.
+/// A call that arrives.
+pub struct Incoming {
+    pub(crate) stream: Box<dyn Duplex>,
+    /// Resolves once the caller has let go of the stream, also while what it sent is unread.
+    pub(crate) gone: BoxFuture<'static, ()>,
+}
+
+impl fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Incoming")
+    }
+}
+
+impl Incoming {
+    /// Returns a stream in memory, and what arrives on it.
+    #[must_use]
+    pub fn in_memory() -> (impl Duplex, Incoming) {
+        let (near, far) = tokio::io::duplex(HELD);
+        let (held, gone) = oneshot::channel::<()>();
+        let near = InspectReader::new(near, move |_| {
+            let _held = &held;
+        });
+        let incoming = Incoming {
+            stream: Box::new(far),
+            gone: gone.map(drop).boxed(),
+        };
+        (near, incoming)
+    }
+}
+
+/// Answers the call `incoming`, or returns why there is none. Drops `answer`, and the answer's
+/// body, once the caller has gone.
 pub(crate) async fn answer<T, F>(
-    stream: impl Duplex,
+    incoming: Incoming,
     answer: impl FnOnce(Message<T>) -> F,
 ) -> Result<()>
 where
     T: DeserializeOwned,
     F: Future<Output = schema::Result<Message>>,
 {
-    let (from, to) = tokio::io::split(stream);
+    let (from, to) = tokio::io::split(incoming.stream);
     let mut from = Reader::new(from);
     let value = schema::decode::<T>(&from.value().await?);
-    let (chunks, body) = mpsc::channel(0);
     let answered = async {
-        let body = body.boxed();
         let answered = match value {
-            Ok(value) => answer(Message { value, body }).await,
+            Ok(value) => {
+                let body = from.body(()).boxed();
+                answer(Message { value, body }).await
+            }
             Err(error) => Err(error.into()),
         };
         let (value, body) = match answered {
@@ -82,31 +106,9 @@ where
     tokio::select! {
         biased;
         _ = answered => {}
-        () = pass(from, chunks) => {}
+        () = incoming.gone => {}
     }
     Ok(())
-}
-
-/// Passes on the body that `from` reads, and returns once the caller has gone. It reads one chunk
-/// ahead of `to`, and all of them once nobody reads `to`.
-async fn pass<R: AsyncRead + Unpin>(
-    mut from: Reader<R>,
-    mut to: mpsc::Sender<schema::Result<Bytes>>,
-) {
-    loop {
-        match from.part().await {
-            Ok(Part::Chunk(chunk)) => drop(to.feed(Ok(chunk)).await),
-            Ok(Part::Ended(ended)) => {
-                if let Err(error) = ended {
-                    drop(to.feed(Err(error)).await);
-                }
-                break;
-            }
-            Err(_) => return,
-        }
-    }
-    drop(to);
-    from.closed().await;
 }
 
 impl From<io::Error> for Error {
@@ -124,8 +126,8 @@ mod tests {
     use std::assert_matches;
     use std::time::Duration;
 
-    use futures::FutureExt as _;
-    use tokio::sync::oneshot;
+    use bytes::Bytes;
+    use futures::stream;
 
     use super::*;
 
@@ -137,8 +139,8 @@ mod tests {
     where
         F: Future<Output = schema::Result<Message>> + Send + 'static,
     {
-        let (near, far) = tokio::io::duplex(1 << 10);
-        tokio::spawn(answer(far, answered));
+        let (near, incoming) = Incoming::in_memory();
+        tokio::spawn(answer(incoming, answered));
         ask(near, request).await
     }
 
@@ -244,6 +246,22 @@ mod tests {
         let mut answer = answer.await.expect("an answer");
         assert_matches!(answer.body.next().await, Some(Ok(_)));
         drop(answer);
+        dropped(ended).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_that_goes_away_ends_what_does_not_read_its_request() {
+        let (held, ended) = oneshot::channel::<()>();
+        let (body, _) = endless();
+        let call = made(message(0, body), async move |request| {
+            let _held = (held, request);
+            std::future::pending().await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), call)
+                .await
+                .is_err()
+        );
         dropped(ended).await;
     }
 
