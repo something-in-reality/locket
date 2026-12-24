@@ -281,6 +281,14 @@ impl Answer {
         )
     }
 
+    /// Returns where the response redirects the request that `url` had, if that is at the same host.
+    fn moved(&self, url: &str) -> Option<Url> {
+        let location = self.headers.get(header::LOCATION)?.to_str().ok()?;
+        let from = Url::parse(url).ok()?;
+        let to = from.join(location).ok()?;
+        (self.status.is_redirection() && to.origin() == from.origin()).then_some(to)
+    }
+
     /// Parses the body.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|source| Error::Decode {
@@ -387,9 +395,13 @@ impl Client {
         answer.success(self.reason)
     }
 
-    /// Returns the object at `url`, or `None` if it does not exist (404).
+    /// Returns the object at `url`, or `None` if it does not exist (404). A redirect is followed once, to the
+    /// same host alone, as the request has the token.
     pub async fn find<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>, Error> {
-        let answer = self.send(Method::GET, url, Bytes::new()).await?;
+        let mut answer = self.send(Method::GET, url, Bytes::new()).await?;
+        if let Some(moved) = answer.moved(url) {
+            answer = self.send(Method::GET, moved.as_str(), Bytes::new()).await?;
+        }
         if answer.status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -455,6 +467,26 @@ mod tests {
             Err(_) => None,
         };
         (last, sends.get(), waits.take())
+    }
+
+    #[test]
+    fn a_redirect_is_followed_to_the_same_host_alone() {
+        let moved = |status, location: &'static str| {
+            let mut answer = answer(status, None).expect("an answer");
+            let location = HeaderValue::from_static(location);
+            answer.headers.insert(header::LOCATION, location);
+            let moved = answer.moved("https://api.example.org/repos/old");
+            moved.map(|url| url.to_string())
+        };
+        let there = "https://api.example.org/repositories/7";
+        for location in [there, "/repositories/7"] {
+            let to = moved(StatusCode::MOVED_PERMANENTLY, location);
+            assert_eq!(to.as_deref(), Some(there));
+        }
+        assert_eq!(moved(StatusCode::CREATED, there), None);
+        for other in ["https://example.org/7", "http://api.example.org/7"] {
+            assert_eq!(moved(StatusCode::MOVED_PERMANENTLY, other), None);
+        }
     }
 
     const REFUSED: StatusCode = StatusCode::SERVICE_UNAVAILABLE;

@@ -254,6 +254,7 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     let left = has(false, &[REPOSITORY, "site"]);
     must(there() == left, guarantee, there())?;
     taken_out(life).await?;
+    renamed(life).await?;
     must(there() == left, guarantee, there())?;
     life.world.edit(|files| github(files, Some(&[]))).await;
     let ran = command.deploy_losing(LAPTOP, &[]).await;
@@ -317,6 +318,36 @@ async fn taken_out(life: &Life) -> Result<(), Broken> {
     deploys(life, 0).await?;
     let more = vendor().writes().len() - written;
     must(more == 0, guarantee, more)
+}
+
+/// A repository that was renamed on GitHub is not made again by the name that it had, while the others of
+/// its owner are made. It is the locket's again once the files have the name that it has.
+async fn renamed(life: &Life) -> Result<(), Broken> {
+    let guarantee = "a_repository_that_was_renamed_is_not_made_again";
+    let vendor = || life.world.stand_ins().github.lock();
+    let has = |names: &[&str]| {
+        let names = names.iter().map(|name| format!("repository {name}"));
+        life.world.made().repositories == names.collect::<Vec<_>>()
+    };
+    vendor().owner().rename("site", "page");
+    let both = |files: &mut Files| github(files, Some(&["docs", "site"]));
+    life.world.edit(both).await;
+    let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
+    let why = format!("it was renamed to `{OWNER}/page` on GitHub: name it so in the files");
+    must(ran.code == 1 && ran.out.contains(&why), guarantee, ran)?;
+    must(
+        has(&[REPOSITORY, "docs", "page"]),
+        guarantee,
+        life.world.made(),
+    )?;
+    let named = async |name: &'static str| {
+        life.world.edit(|files| github(files, Some(&[name]))).await;
+        deploys(life, 0).await?;
+        must(has(&[REPOSITORY, name]), guarantee, life.world.made())
+    };
+    named("page").await?;
+    vendor().owner().rename("page", "site");
+    named("site").await
 }
 
 /// The vm keeps a system only once another host has answered it, and does not try it again.

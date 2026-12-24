@@ -90,6 +90,21 @@ fn what_the_file_no_longer_names_is_deleted_and_a_repository_says_what_it_loses(
 }
 
 #[test]
+fn a_repository_that_was_renamed_is_not_made_again() {
+    let now = |full_name: &str| {
+        let found = json!({ "full_name": full_name, "archived": false });
+        renamed(&found, "example", "old")
+    };
+    assert_eq!(now("Example/Old"), None);
+    let found = now("example/new").expect("it has another name");
+    let things = [("repository old".to_owned(), Found::unmarked(found))].into();
+    let wanted = [("repository old".to_owned(), Fields::new())].into();
+    let [change] = <[_; 1]>::try_from(Github::plan(&wanted, &things)).expect("one change");
+    let why = "it was renamed to `example/new` on GitHub: name it so in the files";
+    assert_eq!(change.steps, Err(why.to_owned()));
+}
+
+#[test]
 fn a_name_that_the_file_spells_otherwise_is_no_other_name() {
     let known = ["member user", "repository Site", "repository old"];
     let known = known.map(str::to_owned).into();

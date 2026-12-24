@@ -26,6 +26,9 @@ const REPOSITORY: &str = "repository ";
 /// The field of a repository that archives it. An archived repository takes no other change.
 const ARCHIVED: &str = "archived";
 
+/// The field of a repository that is its owner and its name.
+const FULL_NAME: &str = "full_name";
+
 /// The fields that are read of each repository.
 const FIELDS: [&str; 6] = [
     "description",
@@ -108,7 +111,11 @@ impl Controller for Github {
                 continue;
             };
             let found = match name.split_once(' ') {
-                Some(("repository", _)) => Found::unmarked(read(&found, FIELDS)),
+                Some(("repository", own)) => match renamed(&found, login, own) {
+                    None => Found::unmarked(read(&found, FIELDS)),
+                    Some(now) if wanted.contains_key(name) => Found::unmarked(now),
+                    Some(_) => continue,
+                },
                 Some(_) => Found::unmarked(read(&found, ["role"])),
                 None => Found::ours(read(
                     &found,
@@ -123,6 +130,10 @@ impl Controller for Github {
     fn plan(owner: &Owner, found: &Things<Fields>) -> Vec<Change<Step>> {
         let made = owner.iter().filter_map(|(name, wanted)| {
             let has = found.get(name).map(|found| &found.state);
+            if let Some(now) = has.and_then(|has| has.get(FULL_NAME)?.as_str()) {
+                let why = format!("it was renamed to `{now}` on GitHub: name it so in the files");
+                return Some(Change::to(name, wanted, Vec::new()).refused(why));
+            }
             let send = |method, fields| vec![Step::Send(method, name.clone(), Some(fields))];
             let differing = || {
                 let has = has.map_or(Value::Null, |has| Value::Object(has.clone()));
@@ -187,6 +198,15 @@ fn names<'a>(wanted: &'a Owner, known: &'a BTreeSet<String>) -> Vec<&'a String> 
     };
     let known = known.iter().filter(is_other);
     wanted.keys().chain(known).collect()
+}
+
+/// Returns the [`FULL_NAME`] of `found`, the repository to which the name `name` of `login` leads, if it is
+/// another one.
+fn renamed(found: &Value, login: &str, name: &str) -> Option<Fields> {
+    let now = read(found, [FULL_NAME]);
+    let same = |now: &str| now.eq_ignore_ascii_case(&format!("{login}/{name}"));
+    let other = now.get(FULL_NAME)?.as_str().is_some_and(|now| !same(now));
+    other.then_some(now)
 }
 
 /// Returns the steps that turn `found` into the repository `wanted`, called `name`: it is created private,

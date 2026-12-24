@@ -71,13 +71,10 @@ impl Client {
         Ok(Client(client.header(VERSION.0, VERSION.1)))
     }
 
-    /// Returns the object at `path`, or `None` if there is none, or if GitHub has moved it: a repository
-    /// that was renamed is no longer the one of its old name.
+    /// Returns the object at `path`, or `None` if there is none. A repository that was renamed is still
+    /// found by the name that it had, as long as no other has that.
     pub(crate) async fn find<T: DeserializeOwned>(&self, path: &[&str]) -> Result<Option<T>> {
-        match self.0.find(url(API, path, &[]).as_str()).await {
-            Err(provider::Error::Status { status, .. }) if status.is_redirection() => Ok(None),
-            found => Ok(found?),
-        }
+        Ok(self.0.find(url(API, path, &[]).as_str()).await?)
     }
 
     /// Checks that the token is of the user `login`, whose repositories no other token reaches.
