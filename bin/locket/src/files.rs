@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use identity::{FilesKey, Format as _, Root, Sealed, Seed};
 use manifest::{Files, SecretFile};
 use schema::Name;
+use schema::declaration::{Declaration, Secret};
 use schema::key::{Open, Seal};
 use tokio::io::AsyncWriteExt as _;
 use zeroize::Zeroizing;
@@ -122,17 +123,20 @@ pub(crate) enum Value {
     Random,
 }
 
-/// Returns the key of the files of the locket, or `None` where this machine's `locketd` has it.
-async fn key(machine: &Machine, within: Within<'_>) -> Result<(PathBuf, Option<FilesKey>)> {
+/// What opens the sealed files of a locket.
+struct Opener<'a> {
+    machine: &'a Machine,
+    locket: Name,
+    /// The key of its files, or `None` where this machine's `locketd` has it.
+    key: Option<FilesKey>,
+}
+
+/// Returns the locket's directory, and what opens its files.
+async fn opener<'a>(machine: &'a Machine, within: Within<'_>) -> Result<(PathBuf, Opener<'a>)> {
     let directory = within.find(machine)?;
     let locket = machine.nix().locket(&directory).await;
     let locket = locket.map_err(Refusal::Nix)?.name;
-    let key = key::held(machine)?.map(|root| root.child(&locket).files_key());
-    let own = machine.host_file()?.filter(|own| own.locket != locket);
-    match own {
-        Some(own) if key.is_none() => Err(Refusal::Foreign(own.locket, locket).into()),
-        _ => Ok((directory.path, key)),
-    }
+    Ok((directory.path, Opener::new(machine, locket)?))
 }
 
 /// Seals `value` as `file`.
@@ -142,7 +146,7 @@ pub(crate) async fn seal(
     file: &SecretFile,
     value: Value,
 ) -> Result<Exit> {
-    let (directory, key) = key(machine, within).await?;
+    let (directory, opener) = opener(machine, within).await?;
     let path = file.to_string();
     let mut said = path.clone();
     let mut old = None;
@@ -166,10 +170,10 @@ pub(crate) async fn seal(
             said = format!("{file} from {source}");
             let sealed = open(&directory, &from)?;
             old = Some(directory.join(from));
-            opened(machine, key.as_ref(), source, &sealed).await?
+            opener.open(source, &sealed).await?
         }
     };
-    let sealed = match &key {
+    let sealed = match &opener.key {
         Some(key) => key.seal(&path, &value),
         None => {
             let value = value.to_vec();
@@ -189,22 +193,53 @@ pub(crate) async fn seal(
     Ok(Exit::Converged)
 }
 
-/// Returns the value of the file that was sealed as `path`.
-async fn opened(
-    machine: &Machine,
-    key: Option<&FilesKey>,
-    path: String,
-    sealed: &Sealed,
-) -> Result<Zeroizing<Vec<u8>>> {
-    let opened = match key {
-        Some(key) => key.open(&path, sealed).map_err(schema::Error::from),
-        None => {
-            let (path, sealed) = (path.clone(), sealed.encode());
-            let answer = machine.locketd().call(None, Open { path, sealed }).await;
-            answer.map(|answer| Zeroizing::new(answer.value))
+impl Opener<'_> {
+    fn new(machine: &Machine, locket: Name) -> Result<Opener<'_>> {
+        let key = key::held(machine)?.map(|root| root.child(&locket).files_key());
+        let own = machine.host_file()?.filter(|own| own.locket != locket);
+        match own {
+            Some(own) if key.is_none() => Err(Refusal::Foreign(own.locket, locket).into()),
+            _ => Ok(Opener {
+                machine,
+                locket,
+                key,
+            }),
         }
-    };
-    Ok(opened.map_err(|error| Refusal::Unopened(path, error))?)
+    }
+
+    /// Returns the value of the file that was sealed as `path`.
+    async fn open(&self, path: String, sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
+        let opened = match &self.key {
+            Some(key) => key.open(&path, sealed).map_err(schema::Error::from),
+            None => {
+                let (path, sealed) = (path.clone(), sealed.encode());
+                let locketd = self.machine.locketd();
+                let answer = locketd.call(None, Open { path, sealed }).await;
+                answer.map(|answer| Zeroizing::new(answer.value))
+            }
+        };
+        Ok(opened.map_err(|error| Refusal::Unopened(path, self.locket.clone(), error))?)
+    }
+}
+
+/// Opens each sealed file of `declaration`, as its hosts will.
+pub(crate) async fn check(machine: &Machine, declaration: &Declaration) -> Result<()> {
+    let opener = Opener::new(machine, declaration.locket.clone())?;
+    let items = declaration
+        .components
+        .values()
+        .flat_map(|it| it.sealed.values());
+    let secrets = items.flat_map(|item| item.0.values());
+    let files: BTreeMap<_, _> = secrets
+        .filter_map(|secret| match secret {
+            Secret::File { path, sealed } => Some((path, sealed)),
+            _ => None,
+        })
+        .collect();
+    for (path, sealed) in files {
+        opener.open(path.clone(), &Sealed::decode(sealed)?).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn print(
@@ -212,10 +247,10 @@ pub(crate) async fn print(
     within: Within<'_>,
     file: &SecretFile,
 ) -> Result<Exit> {
-    let (directory, key) = key(machine, within).await?;
+    let (directory, opener) = opener(machine, within).await?;
     let path = file.to_string();
     let sealed = open(&directory, Path::new(&path))?;
-    let value = opened(machine, key.as_ref(), path, &sealed).await?;
+    let value = opener.open(path, &sealed).await?;
     let mut output = machine.terminal.attach()?.output;
     output.write_all(&value).await?;
     output.flush().await?;

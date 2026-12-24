@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
-use identity::{EndpointId, SecretKey};
+use identity::{EndpointId, Format as _, SecretKey};
 use schema::certificate::Certificate;
 use schema::database::{Pages, Start};
 use schema::declaration::{Declaration, Envelope, Signed};
@@ -272,6 +272,13 @@ impl World {
         for file in sealed(mistake) {
             let sealed = self.command.seal(LAPTOP, file, "value").await;
             assert_eq!(sealed.code, 0, "a secret is sealed: {sealed:?}");
+            if let Some(other) = mistake.and_then(|mistake| mistake.other) {
+                let key = schema::test::root(self.seed)
+                    .child(&name(other))
+                    .files_key();
+                let sealed = key.seal(file, b"value").encode();
+                std::fs::write(self.command.files.join(file), sealed).expect("it was sealed");
+            }
         }
         *self.files.mistake() = mistake;
     }

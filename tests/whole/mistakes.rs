@@ -15,6 +15,8 @@ pub(crate) struct Mistake {
     source: Option<[&'static str; 3]>,
     /// Sealed files that are among the files.
     pub(crate) sealed: &'static [&'static str],
+    /// The locket that they are sealed for, if that is another.
+    pub(crate) other: Option<&'static str>,
     /// Whether it is one only where the locket's key is not: a deploy there says so.
     pub(crate) keyless: bool,
 }
@@ -43,6 +45,7 @@ fn nix(says: &'static str, nix: fn(&mut Value)) -> Mistake {
         nix,
         source: None,
         sealed: &[],
+        other: None,
         keyless: false,
     }
 }
@@ -268,6 +271,23 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
                 it["hosts"]["vm"]["secrets"]["etc/key"] = json!("modules/base/root/etc/key.secret");
             },
         ),
+        nix(
+            "this machine is a host of the locket `home`, not of `lab`",
+            |it| {
+                it["locket"]["name"] = json!("lab");
+            },
+        ),
+        Mistake {
+            sealed: &["modules/base/root/etc/key.secret"],
+            other: Some("lab"),
+            ..nix(
+                "failed to open `modules/base/root/etc/key.secret` for the locket `home`",
+                |it| {
+                    it["hosts"]["vm"]["secrets"]["etc/key"] =
+                        json!("modules/base/root/etc/key.secret");
+                },
+            )
+        },
         Mistake {
             sealed: &["modules/base/key.secret"],
             ..nix(

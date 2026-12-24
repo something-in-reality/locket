@@ -11,7 +11,7 @@ use schema::{Name, native};
 use zeroize::Zeroizing;
 
 use crate::change::{Evaluated, changes};
-use crate::files::Within;
+use crate::files::{self, Within};
 use crate::line::Line;
 use crate::{Exit, Machine, Refusal};
 
@@ -68,6 +68,7 @@ pub(crate) async fn credential(
     };
     let declared = evaluated.declare(Some(&root), None);
     let (declaration, _) = declared.map_err(Refusal::Manifest)?;
+    files::check(machine, &declaration).await?;
     let Signed { envelope, body } = Signed::draft(&declaration, None, evaluated.format());
     let envelope = envelope.sign(None, &root.child(&locket.name));
     let signed = Signed { envelope, body };

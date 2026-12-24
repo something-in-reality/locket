@@ -19,7 +19,7 @@ use schema::{Error, Event as _, Name};
 use tokio::time::timeout;
 
 use crate::change::{Evaluated, changes, unlike};
-use crate::files::Within;
+use crate::files::{self, Within};
 use crate::line::{Line, Mark};
 use crate::locketd::Locketd;
 use crate::loss::Losses;
@@ -67,6 +67,12 @@ impl Plan {
         let newest = declared.pop().ok_or(Refusal::Undeclared)?;
         let running = newest.read().ok();
         let before = newest.envelope;
+        let locket = &evaluated.files.locket.name;
+        if let Some(own) = running.as_ref().map(|running| &running.locket)
+            && own != locket
+        {
+            return Err(Refusal::Elsewhere(own.clone(), locket.clone()).into());
+        }
         let root = key::held(machine)?;
         let made = |root: Option<&Seed<Root>>| evaluated.declare(root, running.as_ref());
         let (made, keyless) = match made(root.as_ref()) {
@@ -74,6 +80,7 @@ impl Plan {
             made => (made, None),
         };
         let (mut declaration, unread) = made.map_err(Refusal::Manifest)?;
+        files::check(machine, &declaration).await?;
         declaration.serial = before.serial + 1;
         let warnings = unread.iter().map(|file| {
             Line::warning(format!(

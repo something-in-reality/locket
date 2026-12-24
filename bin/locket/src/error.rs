@@ -24,13 +24,16 @@ pub enum Refusal {
     Locketd(#[source] schema::Error),
     #[error("this machine has no declaration, so it cannot say who may deploy")]
     Undeclared,
-    #[error("failed to read secret `{0}`")]
-    Unopened(String, #[source] schema::Error),
+    #[error("failed to open `{0}` for the locket `{1}`")]
+    Unopened(String, Name, #[source] schema::Error),
     #[error("{0}, which takes the locket's key, and that is not on this machine")]
     Keyless(String),
     /// The machine is of the first locket, and the sealed file of the second.
     #[error("this machine has the key of the files of the locket `{0}`, not of `{1}`")]
     Foreign(Name, Name),
+    /// The machine is of the first locket, and the files of the second.
+    #[error("this machine is a host of the locket `{0}`, not of `{1}`")]
+    Elsewhere(Name, Name),
     #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
     /// These would lose what cannot be made again.
@@ -67,10 +70,11 @@ impl Refusal {
             Refusal::Keyless(_) | Refusal::Foreign(..) => {
                 "run the command where the key is, or restore the key with `locket key import`"
             }
-            Refusal::Unopened(path, schema::Error::Reject(_)) => {
+            Refusal::Unopened(path, _, schema::Error::Reject(_)) => {
                 return Some(format!(
-                    "a sealed file opens only at the path and for the locket it was sealed for: if it was \
-                     moved, move it back and run `locket seal {path} --from <OLD>`"
+                    "a sealed file opens only at the path and for the locket it was sealed for, so a \
+                     module that two lockets list has none: if it was moved, move it back and run \
+                     `locket seal {path} --from <OLD>`"
                 ));
             }
             Refusal::Unnamed(things) => {
@@ -82,6 +86,9 @@ impl Refusal {
                 "deploy without `--losing`: nothing is lost that cannot be made again"
             }
             Refusal::Unlost(_, things) => return Some(format!("it loses {}", listed(things))),
+            Refusal::Elsewhere(_, locket) => {
+                return Some(format!("run the command on a host of `{locket}`"));
+            }
             Refusal::Unasked => "pass `--yes` to deploy without asking",
             Refusal::Nix(_) | Refusal::Unopened(..) | Refusal::Cancelled => return None,
         };
