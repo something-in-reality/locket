@@ -69,6 +69,8 @@ enum State {
     Pool {},
     /// The locket's bucket.
     Bucket(storage::Stored),
+    /// A bucket of another project.
+    Elsewhere {},
     /// Whom the pool admits of a host.
     Access(storage::Access),
     /// A folder of the bucket.

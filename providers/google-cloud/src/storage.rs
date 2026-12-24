@@ -13,6 +13,7 @@ use http::{Method, StatusCode};
 use locket::schema::{Name, declaration};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use provider::http::json;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -370,6 +371,15 @@ pub(crate) async fn find(
             }
         }
     }
+    if let Some(Wanted { name, .. }) = wanted
+        && !listed.iter().any(|bucket| bucket.name == *name)
+        && is_elsewhere(client, name).await?
+    {
+        resources.insert(
+            format!("{BUCKET}{name}"),
+            Found::theirs(State::Elsewhere {}),
+        );
+    }
     for bucket in listed {
         // A staging bucket has a host's label too.
         let ours = locket.labels(&bucket.labels) && !bucket.labels.contains_key(HOST);
@@ -391,6 +401,20 @@ pub(crate) async fn find(
         }
     }
     Ok(resources)
+}
+
+/// Returns whether another project has a bucket named `bucket`, which this one lacks. Every bucket of Google's has
+/// a name of its own, and one that may not be read exists.
+async fn is_elsewhere(client: &Client, bucket: &str) -> Result<bool> {
+    let url = format!("{STORAGE}b/{bucket}");
+    match client.find::<IgnoredAny>(&url).await {
+        Ok(found) => Ok(found.is_some()),
+        Err(Error::Provider(provider::Error::Status {
+            status: StatusCode::FORBIDDEN,
+            ..
+        })) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 /// Returns the pool of `settings`, if it exists. Google's name for it has the project's number, by which each
@@ -536,19 +560,7 @@ impl Making<'_> {
                     "publicAccessPrevention": "enforced",
                 });
                 let url = format!("{STORAGE}b?project={}", client.project());
-                let made = write(Method::POST, url, body).await;
-                made.map_err(|error| match error {
-                    Error::Provider(
-                        source @ provider::Error::Status {
-                            status: StatusCode::CONFLICT,
-                            ..
-                        },
-                    ) => Error::Taken {
-                        bucket: bucket.clone(),
-                        source,
-                    },
-                    error => error,
-                })
+                write(Method::POST, url, body).await
             }
             Step::SetBucket { bucket, stored } => {
                 write(Method::PATCH, format!("{STORAGE}b/{bucket}"), stored.body()).await

@@ -67,12 +67,6 @@ pub(crate) enum Error {
     /// The bucket that is to follow is somebody else's, or not made yet.
     #[error("the locket keeps the bucket until it has `{next}`")]
     Next { next: String, exists: bool },
-    #[error("the bucket name `{bucket}` is another project's: name another in `storage`")]
-    Taken {
-        bucket: String,
-        #[source]
-        source: provider::Error,
-    },
     #[error(
         "the number of the project `{project}` is {number}, not {said}: set `accounts.google-cloud.{project}.buckets.number`"
     )]
@@ -107,7 +101,6 @@ impl Transient for Error {
             | Error::Unfinished(_)
             | Error::Session { .. }
             | Error::Archive(_)
-            | Error::Taken { .. }
             | Error::Number { .. }
             | Error::Jwk(_) => false,
         }
