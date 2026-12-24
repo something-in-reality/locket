@@ -18,9 +18,6 @@ const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 /// How long an assertion is valid, in seconds: the most that Google accepts.
 const LIFETIME: u64 = 3600;
 
-/// How far the host's clock may be ahead of Google's, which refuses an assertion of a time that is yet to come.
-const SKEW: u64 = 300;
-
 pub(crate) const GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
 /// How long before it expires a token is replaced, in seconds.
@@ -76,13 +73,12 @@ pub(crate) fn assertion(key: &Key, now: u64) -> Result<String> {
 
 fn signing_input(key: &Key, now: u64) -> String {
     let header = json!({ "alg": "RS256", "typ": "JWT" });
-    let issued = now.saturating_sub(SKEW);
     let claims = json!({
         "iss": key.client_email,
         "scope": SCOPE,
         "aud": key.token_uri,
-        "iat": issued,
-        "exp": issued + LIFETIME,
+        "iat": now,
+        "exp": now + LIFETIME,
     });
     let encode = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
     format!("{}.{}", encode(header), encode(claims))

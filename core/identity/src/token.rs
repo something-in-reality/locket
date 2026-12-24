@@ -10,9 +10,6 @@ use serde::Serialize;
 
 pub(crate) const LIFETIME: u64 = 60 * 60;
 
-/// How far a host's clock may be ahead of a provider's, which refuses a token of a time that is yet to come.
-const SKEW: u64 = 5 * 60;
-
 /// Returns the issuer of the tokens of a locket whose relay is `relay`: its origin, without a path.
 #[must_use]
 pub fn issuer(relay: &RelayUrl) -> String {
@@ -35,10 +32,9 @@ pub struct Claims {
 }
 
 impl Claims {
-    /// Returns the claims of a token that is valid for an hour, of which five minutes are before `now`.
+    /// Returns the claims of a token that is valid for an hour.
     #[must_use]
-    pub fn new(issuer: String, subject: String, audience: String, now: u64) -> Claims {
-        let issued = now.saturating_sub(SKEW);
+    pub fn new(issuer: String, subject: String, audience: String, issued: u64) -> Claims {
         Claims {
             issuer,
             subject,

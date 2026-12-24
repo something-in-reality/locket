@@ -45,7 +45,7 @@ serde.workspace = true
 serde_json.workspace = true
 # `proxy`'s `component.toml`, as the simulation releases it.
 toml.workspace = true
-# The providers' failures and the hosts' skews, drawn from the seed.
+# The providers' failures, drawn from the seed.
 rand.workspace = true
 # The clock the kernels read, and the types of `wasi:sockets`, whose functions the network in memory
 # defines.

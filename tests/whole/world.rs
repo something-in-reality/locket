@@ -49,10 +49,6 @@ const PHONES: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// The most that a host's clock is ahead of the providers', or behind it, in milliseconds. That of a host
-/// which begins with 5.0.0 is right, as a token of 5.0.0 is of no use where the clock is ahead.
-const SKEW: i64 = 2 * 60 * 1000;
-
 /// The format of the release before this one.
 const BEFORE: u32 = 1;
 
@@ -204,7 +200,6 @@ impl World {
             release,
             seed,
             clock: Paused::new(EPOCH),
-            skew: before.map_or(SKEW, |_| 0),
             nix: simulation::Nix::new(written.clone(), Arc::new(files.clone())),
             storage,
             providers,

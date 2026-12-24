@@ -38,7 +38,7 @@
 //! - A host that is removed and added again, whose provider in the pool Google keeps meanwhile.
 //! - An organization's settings and members on GitHub.
 //! - What remains of a machine whose instance is gone is deleted.
-//! - Hosts whose clocks differ by minutes, and certificates and tokens over weeks.
+//! - Certificates and tokens over weeks.
 //!
 //! Two waits of a first deploy, and of each deploy while the database's host is off, are longer than
 //! they must be, and `waits` allows them:

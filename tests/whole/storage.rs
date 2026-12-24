@@ -234,6 +234,25 @@ fn a_wrong_number_of_the_project_is_said_and_admits_nobody() {
 }
 
 #[test]
+fn a_refused_token_is_asked_for_again() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_refused_token_is_asked_for_again";
+        let google = &life.world.stand_ins().google_cloud;
+        let another = "another".to_owned();
+        let account = std::mem::replace(&mut google.lock().account.client_email, another);
+        life.world.deploy_first();
+        let ended = life.deploy(LAPTOP, SOON).await;
+        must(ended.is_none(), guarantee, &ended)?;
+        google.lock().account.client_email = account;
+        let ended = life.ended(LAPTOP, LONG).await;
+        let refused = "oauth2.googleapis.com answered 400";
+        let right = |ended: &Ran| ended.code == 0 && ended.out.contains(refused);
+        must(ended.as_ref().is_some_and(right), guarantee, &ended)?;
+        in_the_end(life).await
+    });
+}
+
+#[test]
 fn a_deploy_says_what_keeps_the_log_from_its_storage() {
     live(Files::default(), async |life| {
         let guarantee = "a_deploy_says_what_keeps_the_log_from_its_storage";

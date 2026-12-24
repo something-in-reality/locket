@@ -1,5 +1,4 @@
-//! [`Paused`]: the clock shared by every kernel of a simulation, driven by tokio's time, which a
-//! host may read skewed by an offset.
+//! [`Paused`]: the clock shared by every kernel of a simulation, driven by tokio's time.
 
 use std::time::Duration;
 
@@ -20,18 +19,6 @@ impl Paused {
             epoch,
             start: tokio::time::Instant::now(),
         }
-    }
-
-    /// Returns this clock with its wall clock `offset` milliseconds ahead, or behind if `offset` is
-    /// negative.
-    #[must_use]
-    pub fn skewed(self, offset: i64) -> Paused {
-        let by = Duration::from_millis(offset.unsigned_abs());
-        let epoch = match offset < 0 {
-            true => self.epoch - by,
-            false => self.epoch + by,
-        };
-        Paused { epoch, ..self }
     }
 
     /// Returns the time of its wall clock, since the Unix epoch.

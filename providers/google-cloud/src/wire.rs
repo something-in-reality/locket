@@ -83,9 +83,6 @@ pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
             error_description,
         } => Reason {
             message: match error_description {
-                Some(description) if description.contains("reasonable timeframe") => {
-                    format!("this host's clock may be wrong: {error}: {description}")
-                }
                 Some(description) => format!("{error}: {description}"),
                 None => error,
             },

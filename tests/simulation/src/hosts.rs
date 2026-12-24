@@ -16,8 +16,6 @@ use http_body_util::Full;
 use identity::{Credential, EndpointId, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel};
 use parking_lot::Mutex;
-use rand::rngs::StdRng;
-use rand::{RngExt as _, SeedableRng as _};
 use rustls::pki_types::ServerName;
 use schema::declaration::{Declaration, Platform};
 use schema::nix::StorePath;
@@ -97,7 +95,6 @@ pub struct Hosts {
     release: PathBuf,
     seed: u64,
     clock: Paused,
-    skew: i64,
     nix: Nix,
     storage: Storages,
     internet: Internet,
@@ -146,8 +143,6 @@ pub struct Parts {
     pub release: PathBuf,
     pub seed: u64,
     pub clock: Paused,
-    /// The most that a host's wall clock is ahead of `clock`, or behind it, in milliseconds.
-    pub skew: i64,
     pub nix: Nix,
     pub storage: Storages,
     pub providers: Arc<Providers>,
@@ -166,15 +161,6 @@ impl std::fmt::Debug for Parts {
 }
 
 impl Hosts {
-    /// Returns how far the wall clock of `host` is ahead of the simulation's, in milliseconds, or
-    /// behind it where negative: drawn from the seed and the host's name, within [`Parts::skew`].
-    fn skew(&self, host: &Name) -> i64 {
-        let named = (host.as_str().bytes()).fold(self.seed, |seed, byte| {
-            seed.rotate_left(8) ^ u64::from(byte)
-        });
-        StdRng::seed_from_u64(named ^ 0x0073_6b65_7765_6400).random_range(-self.skew..=self.skew)
-    }
-
     /// Creates the hosts described by `parts`, none of them running, and serves the internet's
     /// services.
     #[must_use]
@@ -187,7 +173,6 @@ impl Hosts {
             release: parts.release,
             seed: parts.seed,
             clock: parts.clock,
-            skew: parts.skew,
             nix: parts.nix,
             storage: parts.storage,
             internet: Internet {
@@ -498,7 +483,7 @@ impl Hosts {
             })
             .output(output)
             .release(self.release(host))
-            .clock(self.clock.skewed(self.skew(host)))
+            .clock(self.clock)
             .seed(self.seed)
             .network(self.network(host.as_str()))
             .ordered()
