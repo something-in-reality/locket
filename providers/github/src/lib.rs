@@ -1,6 +1,6 @@
 //! `github`: makes the settings and members of an organization, and the repositories of an owner.
 //!
-//! A place is a user or an organization. A repository is the locket's if its variable [`LOCKET`], which only
+//! A place is a user or an organization. A repository is the locket's if its variable `LOCKET`, which only
 //! its collaborators can read, has the locket's mark. One without it that the files name gets it. The
 //! members are one resource, the whole list, so whoever it lacks is removed. A field that is left out keeps
 //! GitHub's value.
