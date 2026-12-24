@@ -121,7 +121,7 @@ pub(crate) fn thing(host: &str) -> String {
 pub(crate) const NETWORK: &str = "network";
 
 /// Returns the changes that turn `found` into the machines `wanted`: the network before the first, and gone
-/// after the last.
+/// after the last. A wanted machine that is somebody else's is one of them however it is, as it is refused then.
 pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> Vec<Change<Step>> {
     let mut changes = Vec::new();
     let network = found.contains_key(NETWORK);
@@ -137,14 +137,16 @@ pub(crate) fn plan(wanted: &BTreeMap<String, Wanted>, found: &Things<State>) -> 
     }
     let nothing = Machine::default();
     for (host, wanted) in wanted {
-        let has = match found.get(&thing(host)) {
+        let (has, theirs) = match found.get(&thing(host)) {
             Some(Found {
                 state: State::Machine(machine),
+                whose,
                 ..
-            }) => machine,
-            _ => &nothing,
+            }) => (machine, *whose != Whose::Ours),
+            _ => (&nothing, false),
         };
-        let change = change(host, wanted, has);
+        let same = || Change::to(thing(host), &State::Machine(has.clone()), Vec::new());
+        let change = change(host, wanted, has).or_else(|| theirs.then(same));
         changes.extend(change.map(|change| match foreign {
             true => {
                 change.refused("the project's network of the locket's name is not this locket's")
@@ -431,6 +433,14 @@ mod tests {
         assert_eq!(planned(&wanted(json!({})), &project()), []);
         // Its disk keeps its size where none is configured.
         assert_eq!(planned(&wanted(json!({ "disk": null })), &project()), []);
+    }
+
+    #[test]
+    fn a_machine_that_another_locket_made_is_not_taken_for_the_one_that_is_wanted() {
+        let mut project = project();
+        let labels = &mut project.instances[0].labels;
+        labels.insert(LOCKET.to_owned(), "another".to_owned());
+        assert_eq!(steps(json!({}), &project), Ok(Vec::new()));
     }
 
     #[test]
