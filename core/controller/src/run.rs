@@ -127,8 +127,6 @@ pub(crate) struct Following<'a, M: Controller, W> {
     facts: Facts,
     /// What the declaration was last found to want in each place.
     wanted: Option<BTreeMap<String, M::Wanted>>,
-    /// Why each place that cannot be read refuses.
-    unread: BTreeMap<String, String>,
 }
 
 /// What a pass serves. A look for what drifted has no cause.
@@ -163,7 +161,6 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             events,
             facts: Facts::default(),
             wanted: None,
-            unread: BTreeMap::new(),
         }
     }
 
@@ -196,40 +193,30 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     }
 
     /// Makes what `declared` wants, and looks again every [`LOOK`], once a newer fact has it want
-    /// something else, and sooner where a place could not be read.
+    /// something else, and sooner while a pass fails.
     async fn make(&mut self, declared: &Declared) -> Infallible {
         let mut pass = Pass::of(declared);
         let serial = pass.serial;
         self.say(serial, Stage::Making);
         pass.cause = Some(Cause::Own);
-        let mut short = SHORTEST;
+        let mut backoff = SHORTEST;
         loop {
-            let mut todo = None;
-            let mut wait = SHORTEST;
-            while let Err(failed) = self.pass(declared, &pass, &mut todo).await {
-                self.say(serial, |change| Stage::Failing(change, failed));
-                if let Some(changed) = self.wait(declared, wait).await {
-                    pass.cause = Some(Cause::Event(changed));
-                    todo = None;
-                    wait = SHORTEST;
-                } else {
-                    wait = LONGEST.min(wait * 2);
-                }
-            }
-            let refused = self.refusal(serial);
-            self.say(serial, |change| match refused {
-                Some(why) => Stage::Refused(change, why),
-                None => Stage::Settled,
+            let made = self.pass(declared, &pass).await;
+            let refusal = self.events.refusal(serial);
+            self.say(serial, |change| match (&made, refusal) {
+                (Err(Error::Retry(why)), _) => Stage::Failing(change, why.clone()),
+                (Err(Error::Reject(why)), _) => Stage::Refused(change, why.clone()),
+                (Ok(()), Some(why)) => Stage::Refused(change, why),
+                (Ok(()), None) => Stage::Settled,
             });
-            let time = if self.unread.is_empty() {
-                short = SHORTEST;
-                LOOK
+            let time = if made.is_ok() { LOOK } else { backoff };
+            let changed = self.wait(declared, time).await;
+            if made.is_ok() || changed.is_some() {
+                backoff = SHORTEST;
+                pass.cause = changed.map(Cause::Event);
             } else {
-                let time = short;
-                short = LONGEST.min(short * 2);
-                time
-            };
-            pass.cause = self.wait(declared, time).await.map(Cause::Event);
+                backoff = LONGEST.min(backoff * 2);
+            }
         }
     }
 
@@ -247,12 +234,6 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 return Some(changed);
             }
         }
-    }
-
-    fn refusal(&self, serial: u64) -> Option<String> {
-        let unread = self.unread.iter().next();
-        let unread = unread.map(|(place, why)| format!("{place}: {why}"));
-        unread.or_else(|| self.events.refusal(serial))
     }
 
     fn say(&mut self, serial: u64, stage: impl FnOnce(resource::Change) -> Stage) {
@@ -275,43 +256,28 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    /// Makes what `declared` wants in each place of `todo`, all where that is `None`, and keeps there
-    /// those that failed for now. A place that refuses to be read waits until the next look, which
-    /// comes soon.
-    async fn pass(
-        &mut self,
-        declared: &Declared,
-        pass: &Pass<'_>,
-        todo: &mut Option<BTreeSet<String>>,
-    ) -> Result<(), String> {
-        self.unread.clear();
+    /// Makes what `declared` wants in each place, and returns the first failure once every other place is
+    /// made: one that may pass, before one that refuses the place.
+    async fn pass(&mut self, declared: &Declared, pass: &Pass<'_>) -> Result<()> {
         self.wanted = None;
-        let wanted = match self.controller.wanted(declared, &self.facts).await {
-            Ok(wanted) => wanted,
-            Err(Error::Retry(why)) => return Err(why),
-            Err(Error::Reject(why)) => {
-                self.unread.insert(M::NAME.to_string(), why);
-                return Ok(());
-            }
-        };
+        let wanted = self.controller.wanted(declared, &self.facts).await?;
         self.events.places(wanted.keys());
-        let places = todo.take();
-        let places = places.unwrap_or_else(|| wanted.keys().cloned().collect());
-        let mut failures = BTreeMap::new();
-        for (place, wanted) in wanted.iter().filter(|(place, _)| places.contains(*place)) {
-            match self.place(place, wanted, pass).await {
-                Ok(()) => {}
-                Err(Error::Retry(why)) => drop(failures.insert(place.clone(), why)),
-                Err(Error::Reject(why)) => drop(self.unread.insert(place.clone(), why)),
+        let mut failed = Ok(());
+        for (place, wanted) in &wanted {
+            let Err(error) = self.place(place, wanted, pass).await else {
+                continue;
+            };
+            let named = |why| format!("{place}: {why}");
+            match (&failed, error) {
+                (Ok(()) | Err(Error::Reject(_)), Error::Retry(why)) => {
+                    failed = Err(Error::Retry(named(why)));
+                }
+                (Ok(()), Error::Reject(why)) => failed = Err(Error::Reject(named(why))),
+                _ => {}
             }
         }
         self.wanted = Some(wanted);
-        let Some((place, why)) = failures.first_key_value() else {
-            return Ok(());
-        };
-        let failure = format!("{place}: {why}");
-        *todo = Some(failures.into_keys().collect());
-        Err(failure)
+        failed
     }
 
     /// Returns what is to be done about each resource in `place`, the changes last and in order.
