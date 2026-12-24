@@ -29,7 +29,7 @@ use object_store::memory::InMemory;
 use object_store::path::Path as Location;
 use object_store::{ObjectStore as _, ObjectStoreExt as _};
 use schema::TopicName;
-use schema::database::{Position, Put, Record, Start};
+use schema::database::{self, Position, Put, Record, Start};
 use schema::identity::{Id, Locket};
 use schema::test::{CLOUD, LOCKET, root, user};
 use serde::Deserialize;
@@ -186,7 +186,12 @@ fn note(key: &str, value: impl Into<Vec<u8>>) -> Put {
 
 /// Appends `puts` to [`NOTES`] at time 1000.
 async fn append(store: &Store, puts: &[Put]) -> Result<Position, Error> {
-    store.append(&user(), 1000, &NOTES, puts, None).await
+    append_as(database::Id(1000, crate::random()), store, puts).await
+}
+
+/// Makes the append `id` of `puts` to [`NOTES`] at time 1000.
+async fn append_as(id: database::Id, store: &Store, puts: &[Put]) -> Result<Position, Error> {
+    store.append(&user(), 1000, id, &NOTES, puts, None).await
 }
 
 /// Returns each event that `store` holds of [`NOTES`], in order.

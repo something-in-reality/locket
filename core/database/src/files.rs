@@ -18,9 +18,6 @@ use crate::error::Error;
 use crate::storage::{FILES, Storage};
 use crate::store::Store;
 
-/// How long a file that no event names is kept: a week, in milliseconds.
-const GRACE: u64 = 7 * 24 * 60 * 60 * 1000;
-
 /// A file's bytes as a message carries them. They end with an error where the file is not whole.
 pub(crate) type Contents = BoxStream<'static, schema::Result<Bytes>>;
 
@@ -54,7 +51,7 @@ impl Files {
         time: u64,
         store: &Store,
     ) -> Result<File, Error> {
-        let id = Id(time, getrandom::u64().expect("the system has randomness"));
+        let id = Id(time, crate::random());
         let objects = self.storage.objects.clone();
         let mut object = BufWriter::new(objects, location(id)).with_max_concurrency(1);
         let mut hasher = blake3::Hasher::new();
@@ -126,7 +123,7 @@ impl Files {
         let _sweeping = self.storing.write().await;
         // Listed first: a process that opens the log after `forget` may store more.
         let objects = self.storage.list(&Location::from(FILES)).await?;
-        store.forget(time.saturating_sub(GRACE)).await?;
+        store.forget(time).await?;
         for at in objects {
             let id: Option<Id> = at.filename().and_then(|name| name.parse().ok());
             let is_kept = match id {

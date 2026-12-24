@@ -29,27 +29,22 @@ async fn an_event_is_there_once_its_append_returns() {
 }
 
 #[tokio::test]
-async fn an_append_whose_answers_are_lost_is_stored_once_or_closes_the_log() {
+async fn an_append_whose_answers_are_lost_is_stored_once() {
     on_each(async |place| {
         let topics = [(NOTES, Retention::Period(0))].into();
         let mut open = place.open(1000).await;
-        place.faults.lost.store(3, SeqCst);
         for value in 0..12 {
             let key = value.to_string();
             let puts = [note(&key, [100]), note(&key, [value])];
-            let first = match append(&open.store, &puts).await {
-                Ok(_) => continue,
-                Err(Error::Unknown { first, .. }) => first,
-                Err(error) => panic!("{error}"),
-            };
-            place.faults.lost.store(0, SeqCst);
-            open = place.open(1000).await;
-            // This deletes the event at `first`, if it is there.
-            open.store.retain(1000, &topics).await.expect("retained");
-            if !open.store.has(first).await.expect("read") {
-                assert_matches!(append(&open.store, &puts).await, Ok(_));
-            }
+            let id = database::Id(1000, value.into());
             place.faults.lost.store(3, SeqCst);
+            while append_as(id, &open.store, &puts).await.is_err() {
+                place.faults.lost.store(0, SeqCst);
+                open = place.open(1000).await;
+                // This deletes the first of the two events, if it is there.
+                let retained = open.store.retain(1000, &topics).await;
+                retained.expect("retained");
+            }
         }
         place.faults.lost.store(0, SeqCst);
         let mut held = values(&open.store).await;
@@ -126,7 +121,7 @@ async fn who_opened_the_log_last_alone_writes_to_it() {
         assert_matches!(append(&first.store, &[note("a", [0])]).await, Ok(_));
         let second = place.open(1000).await;
         let refused = append(&first.store, &[note("a", [1])]).await;
-        assert_matches!(refused, Err(Error::Unknown { .. }));
+        assert_matches!(refused, Err(Error::Log(_)));
         assert_matches!(first.store.closed().await, slatedb::CloseReason::Fenced);
         assert_matches!(append(&second.store, &[note("a", [2])]).await, Ok(_));
         assert_eq!(values(&second.store).await, [[0], [2]]);

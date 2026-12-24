@@ -5,15 +5,16 @@ use std::assert_matches;
 use std::collections::BTreeSet;
 use std::fs;
 use std::sync::atomic::Ordering::SeqCst;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use identity::{Credential, EndpointId, Names};
 use kernel::{Directories, Kernel, Native as _};
+use schema::database::Append;
 use schema::declaration::{Declaration, Envelope, Storage};
 use schema::kernel::State;
 use schema::outage::Outage;
 use schema::test::{LOCKET, root};
-use schema::{Event as _, Name, Retention, native};
+use schema::{Event as _, Name, Retention, Transient as _, native};
 use tokio::time::{Instant, sleep, timeout};
 
 use super::*;
@@ -120,8 +121,20 @@ impl Process {
 
     /// Appends `puts` to [`NOTES`].
     async fn append(&self, puts: Vec<Put>) -> Result<Position, Error> {
+        let id = database::Id::new(SystemTime::now(), crate::random());
+        self.append_as(id, puts).await
+    }
+
+    /// Makes the append `id` of `puts` to [`NOTES`].
+    async fn append_as(&self, id: database::Id, puts: Vec<Put>) -> Result<Position, Error> {
         let shared = Arc::clone(&self.database().shared);
-        shared.append(user(), &NOTES, puts, None).await
+        let append = Append {
+            id,
+            topic: NOTES.to_string(),
+            puts,
+            cause: None,
+        };
+        shared.append(user(), NOTES, append).await
     }
 
     /// Returns each value of [`NOTES`].
@@ -139,14 +152,17 @@ fn local() -> [Place; 2] {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_append_whose_answers_are_lost_succeeds_and_is_stored_once() {
+async fn an_append_that_is_repeated_until_it_is_answered_is_stored_once() {
     for place in local() {
         let process = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
         process.runs().await;
         place.faults.lost.store(11, SeqCst);
         for value in 0..24 {
-            let appended = process.append(vec![note("a", [value])]).await;
-            assert_matches!(appended, Ok(_), "{value} on {}", place.storage);
+            let id = database::Id::new(SystemTime::now(), value.into());
+            while let Err(error) = process.append_as(id, vec![note("a", [value])]).await {
+                assert!(error.is_transient(), "{error}");
+                sleep(Duration::from_secs(1)).await;
+            }
         }
         assert_eq!(process.values().await, numbers(24), "{}", place.storage);
     }

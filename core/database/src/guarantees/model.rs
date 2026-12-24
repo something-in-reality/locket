@@ -16,16 +16,13 @@ use tokio::runtime::Runtime;
 use super::{Place, collected, contents};
 use crate::error::Error;
 use crate::files::Files;
-use crate::store::Store;
+use crate::store::{Store, WEEK};
 
 /// A topic of the model that keeps the newest event of each key alone.
 const NEWEST: TopicName = TopicName::from_static("test.newest.v1");
 
 /// A topic of the model that keeps an event for a minute after the next of its key.
 const PERIOD: TopicName = TopicName::from_static("test.period.v1");
-
-/// How long a file stays that no event names, in milliseconds.
-const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The keys of the model: none, and two.
 const KEYS: [Option<&str>; 3] = [None, Some("a"), Some("b")];
@@ -71,6 +68,8 @@ enum Left {
 struct Model {
     kept: BTreeMap<Position, Event>,
     files: Vec<Left>,
+    /// Each append that was answered: its time, and the position of its first event.
+    appends: Vec<(u64, Position)>,
     last: Position,
     time: u64,
     answer: Option<Position>,
@@ -85,6 +84,8 @@ enum Transition {
         topic: TopicName,
         puts: Vec<Draft>,
     },
+    /// Makes the append of this number again, if there is one, once `elapsed` milliseconds pass.
+    Repeat { elapsed: u64, number: usize },
     /// Stores a file once `elapsed` milliseconds pass.
     Store { elapsed: u64 },
     /// Deletes the files that no event names once `elapsed` milliseconds pass, or only has the log
@@ -127,7 +128,14 @@ impl Model {
                 time: self.time,
             });
         }
+        self.appends.push((self.time, first));
         Some(first)
+    }
+
+    /// Returns the answer of the append `number`, which is not older than a week.
+    fn repeat(&self, number: usize) -> Option<Position> {
+        let (time, first) = *self.appends.get(number)?;
+        (time + WEEK >= self.time).then_some(first)
     }
 
     /// Forgets each file that no event names a week after it was stored, and `deletes` the bytes of all
@@ -166,6 +174,7 @@ impl ReferenceStateMachine for Model {
         let model = Model {
             kept: BTreeMap::new(),
             files: Vec::new(),
+            appends: Vec::new(),
             // Its first opening gives one.
             last: Position::from(1),
             time: 0,
@@ -197,10 +206,20 @@ impl ReferenceStateMachine for Model {
         let retain = (0..90_000_u64).prop_map(|elapsed| Transition::Retain { elapsed });
         let reopen = (0..90_000_u64, any::<bool>());
         let reopen = reopen.prop_map(|(elapsed, closes)| Transition::Reopen { elapsed, closes });
+        let repeat = (0..WEEK / 2, 0..6_usize);
+        let repeat = repeat.prop_map(|(elapsed, number)| Transition::Repeat { elapsed, number });
         let store = (0..40_000_u64).prop_map(|elapsed| Transition::Store { elapsed });
         let sweep = (0..2 * WEEK, any::<bool>());
         let sweep = sweep.prop_map(|(elapsed, ends)| Transition::Sweep { elapsed, ends });
-        prop_oneof![3 => append, 2 => store, 1 => sweep, 1 => retain, 1 => reopen].boxed()
+        prop_oneof![
+            3 => append,
+            1 => repeat,
+            2 => store,
+            1 => sweep,
+            1 => retain,
+            1 => reopen
+        ]
+        .boxed()
     }
 
     fn apply(mut state: Model, transition: &Transition) -> Model {
@@ -213,6 +232,10 @@ impl ReferenceStateMachine for Model {
             } => {
                 state.time += elapsed;
                 state.answer = state.append(topic, puts);
+            }
+            Transition::Repeat { elapsed, number } => {
+                state.time += elapsed;
+                state.answer = state.repeat(*number);
             }
             Transition::Store { elapsed } => {
                 state.time += elapsed;
@@ -243,6 +266,8 @@ struct Tested {
     files: Files,
     /// The files by the numbers that the model gives them.
     stored: Vec<File>,
+    /// The id and the topic of each append that was answered.
+    appends: Vec<(Id, TopicName)>,
     place: Place,
 }
 
@@ -315,6 +340,7 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
             store,
             files: Files::new(place.storage.clone()).expect("the files"),
             stored: Vec::new(),
+            appends: Vec::new(),
             place,
         }
     }
@@ -325,6 +351,7 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
             store,
             files,
             stored,
+            appends,
             place,
         } = &mut tested;
         let by = user();
@@ -343,10 +370,24 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
                             .map(|number| stored.get(number).copied().unwrap_or(unstored)),
                     });
                     let puts: Vec<Put> = puts.collect();
-                    let answer = store.append(&by, model.time, &topic, &puts, None).await;
+                    let id = Id(model.time, u64::from(model.last));
+                    let answer = store.append(&by, model.time, id, &topic, &puts, None).await;
                     match model.answer {
-                        Some(first) => assert_eq!(answer.expect("appended"), first),
+                        Some(first) => {
+                            assert_eq!(answer.expect("appended"), first);
+                            appends.push((id, topic));
+                        }
                         None => assert_matches!(answer, Err(Error::Unstored(_))),
+                    }
+                }
+                Transition::Repeat { number, .. } => {
+                    let Some((id, topic)) = appends.get(number) else {
+                        return;
+                    };
+                    let answer = store.append(&by, model.time, *id, topic, &[], None).await;
+                    match model.answer {
+                        Some(first) => assert_eq!(answer.expect("known"), first),
+                        None => assert_matches!(answer, Err(Error::Old(_))),
                     }
                 }
                 Transition::Store { .. } => {
@@ -358,7 +399,7 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
                     files.sweep(model.time, store).await.expect("swept");
                 }
                 Transition::Sweep { ends: false, .. } => {
-                    let forgotten = store.forget(model.time.saturating_sub(WEEK)).await;
+                    let forgotten = store.forget(model.time).await;
                     forgotten.expect("forgotten");
                 }
                 Transition::Retain { .. } => {

@@ -47,6 +47,9 @@ pub(crate) enum Error {
         start: u64,
         size: u64,
     },
+    /// The append is so old that the log no longer knows whether it has it.
+    #[error("the append `{0}` is over a week old")]
+    Old(schema::database::Id),
     /// The event names a file that was never stored, or that was deleted as no event named it.
     #[error("no file `{0}` is stored; store it again")]
     Unstored(schema::database::Id),
@@ -103,13 +106,6 @@ pub(crate) enum Error {
     /// The log closed, or SlateDB failed.
     #[error("the log failed")]
     Log(#[source] Box<slatedb::Error>),
-    /// The log closed before the storage answered an append, whose events would begin at `first`.
-    #[error("the log closed before the storage answered; the events may be there")]
-    Unknown {
-        /// The position of the first event.
-        first: Position,
-        source: Box<Error>,
-    },
     /// The host's disk failed.
     #[error("failed to access the database's directory")]
     Io(#[from] io::Error),
@@ -144,7 +140,6 @@ impl Transient for Error {
             | Error::Unanswered
             | Error::Storage(_)
             | Error::Log(_)
-            | Error::Unknown { .. }
             | Error::Io(_) => true,
             Error::Incomplete(error) => error.is_transient(),
             Error::Foreign { .. }
@@ -153,6 +148,7 @@ impl Transient for Error {
             | Error::Elsewhere(_)
             | Error::Fileless { .. }
             | Error::Past { .. }
+            | Error::Old(_)
             | Error::Unstored(_)
             | Error::Lost { .. }
             | Error::Foreigner { .. }

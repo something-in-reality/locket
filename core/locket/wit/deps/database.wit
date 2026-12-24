@@ -38,10 +38,13 @@ interface types {
     /// An event's place in the database; 0 is before every event.
     type position = u64;
 
+    /// The name of an append or a file: the time at which it was drawn, in milliseconds since the
+    /// Unix epoch, and a random number.
+    type id = tuple<u64, u64>;
+
     /// A file, as `store` returned it and an event names it.
     record file {
-        /// Its name: the time at which it was stored in milliseconds, and a random number.
-        id: tuple<u64, u64>,
+        id: id,
         /// The BLAKE3 hash of its bytes: 32 bytes.
         hash: list<u8>,
         /// Its number of bytes.
@@ -114,7 +117,7 @@ interface read {
 /// Writing a topic.
 interface write {
     use locket:kernel/types@3.0.0.{error, contents};
-    use types.{position, file};
+    use types.{id, position, file};
 
     /// Stores a file for an event to name. One that no event names is deleted after a week. Nothing
     /// is stored where the future resolves an error.
@@ -137,9 +140,11 @@ interface write {
     /// first. `cause` is the event they answer or result from. A value is at most 1 MiB, a key at
     /// most 1 KiB, and there are at most 256 puts, of 16 MiB of keys and values together.
     ///
-    /// `retry` where the database did not answer: the events may have been written. `reject` where
-    /// a put is past a limit, removes a key and has a file, or is one the topic does not take from
-    /// its writer.
-    append: async func(topic: string, puts: list<put>, cause: option<position>)
+    /// `retry` where the database did not answer: the events may have been written. The writer draws
+    /// `id`, and sends the same call again: an append whose id the database has is written no second
+    /// time, and answered with its position. `reject` where the id is over a week old, or a put is
+    /// past a limit, removes a key and has a file, names a file that is not stored, or is one the
+    /// topic does not take from its writer.
+    append: async func(id: id, topic: string, puts: list<put>, cause: option<position>)
         -> result<position, error>;
 }

@@ -16,10 +16,8 @@
 //! an old one, and is not opened. Nor is a log begun in a storage that has none where there is a copy,
 //! such as at an address that `storage` names since the last declaration.
 //!
-//! An append is acknowledged once its events and files are in the storage. Where the log closes
-//! before the storage answers, it is opened again and asked whether the events are there, so an
-//! append is stored once or refused. A caller whose connection ends before the answer cannot know: if
-//! it appends again, the events may be there twice.
+//! An append is acknowledged once its events are in the storage. A caller that gets no answer sends it
+//! again with the id that it drew for it. The log knows an id for a week, so the append is stored once.
 //!
 //! The database opens its log again whenever that closes: at once, and after longer and longer waits
 //! where that fails. Meanwhile the log of the host, the component's state and the `retry` that
@@ -35,7 +33,7 @@ use backon::BackoffBuilder as _;
 use futures::future::BoxFuture;
 use kernel::{Handle, Message, blocking};
 use parking_lot::Mutex;
-use schema::database::{self, Append, File, Next, Page, Position, Put, ReadFile, Start};
+use schema::database::{self, Append, File, Id, Next, Page, Position, Put, ReadFile, Start};
 use schema::declaration::Declaration;
 use schema::kernel::State;
 use schema::outage::Outage;
@@ -279,7 +277,7 @@ impl Database {
             stopped: watch::Sender::new(None),
             outages: Mutex::default(),
             resumed: Notify::new(),
-            process: getrandom::u64().expect("the system has randomness"),
+            process: random(),
             had: Mutex::default(),
         });
         let keeping = tokio::spawn(keep(Arc::downgrade(&shared)));
@@ -317,6 +315,10 @@ impl kernel::Native for Database {
     }
 }
 
+fn random() -> u64 {
+    getrandom::u64().expect("the system has randomness")
+}
+
 /// Returns whether a call of `function` of `interface` is an `R`.
 fn is<R: Request>(interface: &Interface, function: &str) -> bool {
     R::INTERFACE.serves(interface) && R::FUNCTION == function
@@ -332,9 +334,9 @@ impl Shared {
         message: Message,
     ) -> schema::Result<Message> {
         if is::<Append>(&interface, &function) {
-            let Append { topic, puts, cause } = schema::decode(&message.value)?;
-            let topic = self.owned(&by, &topic)?;
-            let appended = self.append(by, &topic, puts, cause).await?;
+            let append: Append = schema::decode(&message.value)?;
+            let topic = self.owned(&by, &append.topic)?;
+            let appended = self.append(by, topic, append).await?;
             Ok(Message::from(schema::encode(&appended)))
         } else if is::<database::Store>(&interface, &function) {
             let stored = self.store(message.body).await?;
@@ -490,89 +492,29 @@ impl Shared {
         }
     }
 
-    /// Appends `puts` to `topic` by `by`.
+    /// Appends the puts of `append` to `topic` by `by`.
     async fn append(
         self: Arc<Self>,
         by: Caller,
-        topic: &TopicName,
-        puts: Vec<Put>,
-        cause: Option<Position>,
-    ) -> Result<Position, Error> {
-        admit::append(&by, topic, &puts)?;
-        let open = self.open()?;
-        let topic = topic.clone();
-        // A caller that goes away leaves no batch half accounted for.
-        let stored = tokio::spawn(async move { self.stored(open, by, topic, puts, cause).await });
-        stored.await.expect("an append does not panic")
-    }
-
-    /// Appends `puts` to `topic` by `by` in `open`. Where the log closes before the storage
-    /// answers, the log that is opened next says whether the events are there.
-    async fn stored(
-        &self,
-        mut open: Arc<Open>,
-        by: Caller,
         topic: TopicName,
-        puts: Vec<Put>,
-        cause: Option<Position>,
+        append: Append,
     ) -> Result<Position, Error> {
-        let mut unknown = None;
-        loop {
-            let turn = tokio::select! {
+        let Append {
+            id, puts, cause, ..
+        } = append;
+        admit::append(&by, &topic, &puts)?;
+        let open = self.open()?;
+        // A batch that is begun is written, also where the caller goes away.
+        let appended = tokio::spawn(async move {
+            let _turn = tokio::select! {
                 biased;
                 turn = self.writing.lock() => turn,
-                stopped = self.stopped(&open.storage), if unknown.is_none() => return Err(stopped),
+                stopped = self.stopped(&open.storage) => return Err(stopped),
             };
-            let append = async {
-                if let Some(first) = unknown
-                    && open.store.has(first).await?
-                {
-                    return Ok(first);
-                }
-                let now = self.now();
-                open.store.append(&by, now, &topic, &puts, cause).await
-            };
-            match self.write(&open, append).await {
-                Err(Error::Unknown { first, source }) => {
-                    tracing::debug!("an append is unanswered: {}", Report::new(&*source));
-                    unknown = Some(first);
-                }
-                // The log closed before a write of this append, or before it said whether the events
-                // are there.
-                Err(Error::Log(_) | Error::Closed) => {}
-                answered => return answered,
-            }
-            drop(turn);
-            open = match self.reopened(&open).await {
-                Some(open) => open,
-                None => {
-                    let source = Box::new(self.closed());
-                    return Err(match unknown {
-                        Some(first) => Error::Unknown { first, source },
-                        None => *source,
-                    });
-                }
-            };
-        }
-    }
-
-    /// Returns `closed` opened again, once it is, or `None` if it is not to be opened here.
-    async fn reopened(&self, closed: &Arc<Open>) -> Option<Arc<Open>> {
-        let (mut open, mut stopped) = (self.open.subscribe(), self.stopped.subscribe());
-        loop {
-            match &*open.borrow_and_update() {
-                Some(open) if !Arc::ptr_eq(open, closed) => {
-                    let is_same = open.storage.address() == closed.storage.address();
-                    return is_same.then(|| Arc::clone(open));
-                }
-                None if stopped.borrow_and_update().is_none() => return None,
-                _ => {}
-            }
-            tokio::select! {
-                Ok(()) = open.changed() => {}
-                Ok(()) = stopped.changed() => {}
-            }
-        }
+            let append = (open.store).append(&by, self.now(), id, &topic, &puts, cause);
+            self.write(&open, append).await
+        });
+        appended.await.expect("an append does not panic")
     }
 
     /// Returns the next page of `topic`, or of its key `key` alone, from `start`. After a position,
@@ -771,8 +713,8 @@ impl Shared {
                 value: Some(schema::encode(&outage)),
                 file: None,
             };
-            let (topic, puts) = (Outage::TOPIC, [put]);
-            let append = open.store.append(&by, self.now(), &topic, &puts, None);
+            let (now, topic, puts) = (self.now(), Outage::TOPIC, [put]);
+            let append = (open.store).append(&by, now, Id(now, random()), &topic, &puts, None);
             if let Err(error) = self.write(&open, append).await {
                 self.outages.lock().push(outage);
                 return Err(error);

@@ -1,11 +1,12 @@
 //! [`Database`], the database through `locket:database`, the types of `schema` for it, and
 //! [`Contents`], the bytes of a file.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
 use schema::database::{File, Hash, Id, Page, Position, Put, Read, Record, Start};
 use schema::{Caller, Placement, TopicName, Transient as _};
+use wasip3::random::random::get_random_u64;
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamResult, StreamWriter};
 
 use crate::bindings::{wit_future, wit_stream};
@@ -21,7 +22,7 @@ pub type Followed<E> = schema::database::Followed<E, Database>;
 /// How a file's bytes ended: `ok`, or why they are incomplete.
 pub type End = schema::Result<()>;
 
-/// The waits between attempts to read while the database does not answer.
+/// The waits between attempts while the database does not answer.
 const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(250))
     .with_max_delay(Duration::from_secs(10))
@@ -54,7 +55,6 @@ impl Read for Database {
 }
 
 impl schema::database::Database for Database {
-    /// The batch may have been appended where the database did not answer.
     async fn append(
         &self,
         topic: &TopicName,
@@ -70,9 +70,14 @@ impl schema::database::Database for Database {
                 size: file.size,
             }),
         });
-        let cause = cause.map(u64::from);
-        let appended = write::append(topic.to_string(), puts.collect(), cause).await?;
-        Ok(appended.into())
+        let puts: Vec<write::Put> = puts.collect();
+        let Id(time, number) = Id::new(SystemTime::now(), get_random_u64());
+        let append = || {
+            let cause = cause.map(u64::from);
+            write::append((time, number), topic.to_string(), puts.clone(), cause)
+        };
+        let append = append.retry(WAITS).sleep(crate::sleep);
+        Ok(append.when(schema::Error::is_transient).await?.into())
     }
 }
 

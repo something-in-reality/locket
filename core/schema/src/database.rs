@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
@@ -46,7 +47,9 @@ pub trait Read: Clone + Send + Sync + 'static {
 
 /// The database as one caller sees it, who writes every event that it appends.
 pub trait Database: Read {
-    /// Appends all of `puts` to `topic`, or none of them, and returns the position of the first.
+    /// Appends all of `puts` to `topic`, or none of them, and returns the position of the first. Sends
+    /// them again under one [`Id`] for as long as the database does not answer, so that they are
+    /// stored once.
     fn append(
         &self,
         topic: &TopicName,
@@ -164,12 +167,20 @@ impl FromStr for Hash {
     }
 }
 
-/// The name of a file: the time at which it was stored, in milliseconds since the Unix epoch, and a
-/// random number.
+/// The name of an append or a file: the time at which it was drawn, in milliseconds since the Unix
+/// epoch, and a random number.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
 )]
 pub struct Id(pub u64, pub u64);
+
+impl Id {
+    /// Returns the id of `time` and the random `number`.
+    pub fn new(time: SystemTime, number: u64) -> Id {
+        let time = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Id(u64::try_from(time.as_millis()).unwrap_or(u64::MAX), number)
+    }
+}
 
 impl fmt::Display for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -533,7 +544,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Append e56a7df80fe7c844
+            Append 3b2167efc409f9b3
             Next f2550ca15b9bcd6b
             ReadFile 6a8e4bd66a6422bb
             Start 6c10467ae7591d8e

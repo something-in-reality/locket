@@ -184,9 +184,9 @@ fn networked(instance: &Instance) -> bool {
     instance.source == Source::Release
 }
 
-/// Returns the randomness seed of a new instance. No two instances of a kernel draw the same:
-/// neither a replacement and the one it replaces nor two that follow a trap.
-fn randomness(inner: &Inner, name: &Name) -> [u8; 32] {
+/// Returns the randomness seed of a new instance, or the randomness of one append. No two of a kernel
+/// are the same: neither a replacement's and that of the one it replaces nor two that follow a trap.
+pub(crate) fn randomness(inner: &Inner, name: &Name) -> [u8; 32] {
     let instance = inner
         .instances
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

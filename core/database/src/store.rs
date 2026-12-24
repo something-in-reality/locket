@@ -6,6 +6,7 @@
 //! | `o`, a position that an opening went on from | the last position before that opening |
 //! | `e`, topic, 0, position | the event, a [`Record`] |
 //! | `n`, topic, 0, whether it has a key, key | the position of its newest event, and whether that has a value |
+//! | `i`, id | the position of the first event of the append |
 //! | `f`, id | the [`File`], which is in the storage |
 //! | `f`, id, position | nothing: the event names the file |
 //!
@@ -172,6 +173,10 @@ impl std::fmt::Debug for Store {
 
 type Pair = (Bytes, Bytes);
 
+/// How long the log knows an append by its id, and a file stays that no event names: a week, in
+/// milliseconds.
+pub(crate) const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
+
 /// The keys that a batch sets, or removes.
 type Batch = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
@@ -188,6 +193,10 @@ fn newest(topic: &TopicName, key: Option<&str>) -> Vec<u8> {
     at.push(key.is_some().into());
     at.extend_from_slice(key.unwrap_or_default().as_bytes());
     at
+}
+
+fn appended(id: Id) -> Vec<u8> {
+    [b"i", id.to_string().as_bytes()].concat()
 }
 
 fn stored(id: Id) -> Vec<u8> {
@@ -384,15 +393,23 @@ impl Store {
 
     /// Appends `puts` to `topic` by `by` at `time`, which `cause` caused, at the positions after
     /// the last. Returns the first of them. Each file that they name is one that is [kept](Store::keep).
+    /// An append whose `id` the log has is that one, and is not appended again.
     pub(crate) async fn append(
         &self,
         by: &Caller,
         time: u64,
+        id: Id,
         topic: &TopicName,
         puts: &[Put],
         cause: Option<Position>,
     ) -> Result<Position, Error> {
         let mut last = self.last.write().await;
+        if id.0 < time.saturating_sub(WEEK) {
+            return Err(Error::Old(id));
+        }
+        if let Some(first) = self.db.get(appended(id)).await? {
+            return decode(&first);
+        }
         for file in puts.iter().filter_map(|put| put.file) {
             if self.kept(file.id).await? != Some(file) {
                 return Err(Error::Unstored(file.id));
@@ -400,7 +417,7 @@ impl Store {
         }
         let mut position = *last;
         let first = Position::from(position + 1);
-        let mut batch = Batch::new();
+        let mut batch = Batch::from([(appended(id), Some(schema::encode(&first)))]);
         for put in puts {
             position += 1;
             let record = Record {
@@ -414,19 +431,8 @@ impl Store {
             };
             add(&mut batch, topic, &record);
         }
-        let committed = self.commit(&mut last, batch, position).await;
-        committed.map_err(|source| Error::Unknown {
-            first,
-            source: Box::new(source),
-        })?;
+        self.commit(&mut last, batch, position).await?;
         Ok(first)
-    }
-
-    /// Returns whether the log has the events of an append that began at `first` in an opening before
-    /// this one, and which closed it.
-    pub(crate) async fn has(&self, first: Position) -> Result<bool, Error> {
-        let before = self.opened(first.into()).await?;
-        Ok(before.is_some_and(|before| before >= first.into()))
     }
 
     /// Deletes what the retention of each of `topics` no longer keeps at `time`. After an error some
@@ -575,16 +581,17 @@ impl Store {
         found.map(|found| decode(&found)).transpose()
     }
 
-    /// Forgets each file that no event names and that was stored before `time`. Once it returns, no
-    /// other process had opened the log when it was called.
+    /// Forgets the id of each append that is over a week old at `time`, and each file as old that no
+    /// event names. Once it returns, no other process had opened the log when it was called.
     pub(crate) async fn forget(&self, time: u64) -> Result<(), Error> {
+        let week_ago = Id(time.saturating_sub(WEEK), 0);
         let mut last = self.last.write().await;
+        let ids = self.scan(b"i".to_vec(), appended(week_ago), usize::MAX, usize::MAX);
+        let ids = ids.await?.into_iter().map(|(key, _)| key);
         let mut unnamed = Vec::<Bytes>::new();
         let mut from = b"f".to_vec();
         loop {
-            let page = self
-                .scan(from, stored(Id(time, 0)), PAGE, PAGE_BYTES)
-                .await?;
+            let page = self.scan(from, stored(week_ago), PAGE, PAGE_BYTES).await?;
             let Some((end, _)) = page.last() else {
                 break;
             };
@@ -598,7 +605,7 @@ impl Store {
                 }
             }
         }
-        let batch = unnamed.into_iter().map(|key| (key.to_vec(), None));
+        let batch = ids.chain(unnamed).map(|key| (key.to_vec(), None));
         let end = *last;
         self.commit(&mut last, batch.collect(), end).await
     }

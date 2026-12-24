@@ -3,13 +3,16 @@
 
 use std::fmt;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use backon::{ExponentialBuilder, Retryable as _};
-use schema::database::{Append, Next, Page, Position, Put, Read, Start};
+use schema::database::{Append, Id, Next, Page, Position, Put, Read, Start};
 use schema::{Name, Request, Result, TopicName};
+use wasmtime_wasi::HostWallClock;
 
 use crate::inner::{Imported, Inner};
+use crate::refused::Refused;
+use crate::state::randomness;
 
 /// The waits between attempts of a call that may be answered later, such as one to the database:
 /// without end.
@@ -41,8 +44,21 @@ impl Database {
         }
     }
 
-    async fn call<R: Request>(&self, request: R) -> Result<R::Response> {
-        let request = schema::encode(&request);
+    /// Makes a request about `topic`, again for as long as the database does not answer.
+    async fn retried<R: Request + Clone>(
+        &self,
+        topic: &TopicName,
+        request: R,
+    ) -> Result<R::Response> {
+        let call = || self.call(&request);
+        let call = (call.retry(WAITS))
+            .when(|error| error.is_transient() && self.runs())
+            .notify(|error, _| tracing::debug!("`{topic}` is not answered: {error}"));
+        call.await
+    }
+
+    async fn call<R: Request>(&self, request: &R) -> Result<R::Response> {
+        let request = schema::encode(request);
         let target = Imported::new(self.kernel.clone(), self.component.clone(), R::INTERFACE);
         let response = target.call(R::FUNCTION, request.into()).await?;
         Ok(schema::decode(&response.value)?)
@@ -56,17 +72,12 @@ impl Database {
 
 impl Read for Database {
     async fn next(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Page> {
-        let read = || {
-            self.call(Next {
-                topic: topic.to_string(),
-                key: key.map(str::to_owned),
-                start,
-            })
+        let next = Next {
+            topic: topic.to_string(),
+            key: key.map(str::to_owned),
+            start,
         };
-        let read = (read.retry(WAITS))
-            .when(|error| error.is_transient() && self.runs())
-            .notify(|error, _| tracing::debug!("failed to read `{topic}`: {error}"));
-        read.await
+        self.retried(topic, next).await
     }
 }
 
@@ -77,7 +88,19 @@ impl schema::database::Database for Database {
         puts: Vec<Put>,
         cause: Option<Position>,
     ) -> Result<Position> {
-        let topic = topic.to_string();
-        self.call(Append { topic, puts, cause }).await
+        let id = {
+            let kernel = self.kernel.upgrade().ok_or(Refused::Stopped)?;
+            let number = randomness(&kernel, &self.component);
+            let number = *number.first_chunk().expect("32 bytes");
+            let time = UNIX_EPOCH + HostWallClock::now(&kernel.clock);
+            Id::new(time, u64::from_le_bytes(number))
+        };
+        let append = Append {
+            id,
+            topic: topic.to_string(),
+            puts,
+            cause,
+        };
+        self.retried(topic, append).await
     }
 }
