@@ -6,11 +6,11 @@
 //!
 //! An event has a position, a key, a value, a file, who wrote it, a time, and the event that caused
 //! it. A key's newest event is its value, and a removal is an event. Each topic keeps its events
-//! forever, for a period, or as the newest of each key ([`Retention`]).
+//! forever, for a period, or as the newest of each key ([`Retention`](schema::Retention)).
 //!
-//! The events ([`store`]) and their files ([`files`]) are in the locket's [`storage`], a bucket or a
+//! The events (`store`) and their files (`files`) are in the locket's `storage`, a bucket or a
 //! folder, which alone keeps them: the database answers while the storage does. In its directory on
-//! the host is a [`copy`](store::Store::copy) of the events, written every hour, which the host's
+//! the host is a `copy` of the events, written every hour, which the host's
 //! backup takes. Renamed to `restore`, it replaces the log at the next opening. That is how a log is
 //! restored, how one comes to another storage, and how one of an old version of SlateDB is read. A
 //! log that ends before the copy does is an old one, and is not opened.

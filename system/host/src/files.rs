@@ -1,5 +1,5 @@
 //! The files of [`DIRECTORY`], each a thing `file <path>`: a sealed file, opened, and the
-//! host's access to the locket's [storage](crate::storage). What is published of one is whether it is
+//! host's access to the locket's [`storage`]. What is published of one is whether it is
 //! current, never its contents.
 
 use std::collections::BTreeMap;
