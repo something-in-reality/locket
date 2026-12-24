@@ -111,7 +111,14 @@ in
         unitConfig.ConditionPathExists = programs.new;
         wantedBy = [ "multi-user.target" ];
         requiredBy = map (name: "${name}.service") (lib.attrNames stateful);
-        before = map (name: "${name}.service") (lib.attrNames stateful ++ [ "systemd-user-sessions" ]);
+        # hjem's links replace what the backup has at their paths.
+        before = map (name: "${name}.service") (
+          lib.attrNames stateful
+          ++ [
+            "hjem-prepare"
+            "systemd-user-sessions"
+          ]
+        );
         restartIfChanged = false;
         serviceConfig = {
           Type = "oneshot";

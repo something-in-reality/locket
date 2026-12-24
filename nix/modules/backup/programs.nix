@@ -23,7 +23,18 @@ let
 
   script =
     name: runtimeInputs: text:
-    pkgs.writeShellApplication { inherit name runtimeInputs text; };
+    pkgs.writeShellApplication {
+      inherit name text;
+      runtimeInputs = runtimeInputs ++ [
+        pkgs.coreutils
+        pkgs.findutils
+        pkgs.gnugrep
+        pkgs.gnused
+      ];
+    };
+
+  # rsync keeps no ACL on a Mac.
+  acls = lib.optionalString pkgs.stdenv.hostPlatform.isLinux "--acls";
 
   # rustic with the host's repository.
   locket-backup = script "locket-backup" [ pkgs.rustic ] ''
@@ -34,15 +45,45 @@ let
     exec rustic --use-profile ${profile} "$@"
   '';
 
-  # Puts back a folder, or a file, as the newest snapshot has it. A file that the snapshot does not have
-  # stays.
-  locket-restore = script "locket-restore" [ locket-backup pkgs.coreutils ] ''
+  # Puts back a folder, or a file, as the newest snapshot has it. What the snapshot does not have stays, and in a
+  # folder so does each link into the Nix store, as the configuration makes it. rustic writes through a link that
+  # is in its way, so it restores to a new folder on the same disk, from which rsync links each file into place.
+  # So a disk that gets full does so before anything is replaced.
+  locket-restore = script "locket-restore" [ locket-backup pkgs.rsync ] ''
     if [ $# = 0 ] || [ $# -gt 2 ]; then
       echo "usage: locket-restore <folder> [<snapshot>], one of 'locket-backup snapshots'" >&2
       exit 2
     fi
-    folder=$(realpath --no-symlinks "$1")
-    exec locket-backup restore "''${2:-latest}:$folder" "$folder"
+    path=$(realpath --no-symlinks "$1")
+    name=$(basename "$path")
+    mkdir --parents "$(dirname "$path")"
+    cd "$(dirname "$path")"
+    umask 077
+    # The folder may be a mount point, from outside which nothing can be linked.
+    if [ -d "$name" ] && [ ! -L "$name" ]; then disk=$path; else disk=$PWD; fi
+    new=$disk/.locket-restore-$name
+    trap 'rm -rf "$new"' EXIT
+    rm -rf "$new"
+    mkdir "$new"
+    touch "$new/.nobackup"
+    locket-backup restore "''${2:-latest}:$path" "$new/$name"
+    # rustic sets no owner and no mode of the folder itself. One that is there keeps its own, and one that is gone
+    # gets the owner of the folder that it is in, and is private.
+    if [ -d "$new/$name" ] && [ ! -L "$new/$name" ]; then
+      if [ "$disk" = "$path" ]; then
+        rsync --archive --xattrs ${acls} --numeric-ids --exclude='*' "$path/" "$new/$name"
+      else
+        chown --reference=. "$new/$name"
+      fi
+    elif [ "$disk" = "$path" ]; then
+      echo "locket-restore: $path is a folder, and in the backup it is none: move it away first" >&2
+      exit 1
+    fi
+    # rsync takes a path with one of `*?[` as a pattern, in which a backslash makes the next character itself.
+    if [ -d "$name" ]; then find "./$name" -mindepth 1 -lname '/nix/store/*' -print0; fi |
+      sed --null-data 's/^\.//; /[[*?]/ s/[][*?\\]/\\&/g' |
+      rsync --archive --hard-links --xattrs ${acls} --numeric-ids --checksum --force \
+        --link-dest="$new" --from0 --exclude-from=- "$new/$name" .
   '';
 
   # Saves the host. Its last line is the backup as JSON, which the component of the host's system reads from
@@ -75,7 +116,7 @@ let
   # Restores the folders of a host that has the file `new`, which it then deletes. It fails where the storage
   # answers and they cannot be restored: then no service starts that needs one. The storage answers once the
   # component of the host's system has written its files; one with no repository gets it here, with no snapshot.
-  restore = script "locket-restore-host" [ locket-backup pkgs.jq pkgs.systemd ] ''
+  restore = script "locket-restore-host" [ locket-backup locket-restore pkgs.jq pkgs.systemd ] ''
     cd "$RUNTIME_DIRECTORY"
 
     answered() {
@@ -96,7 +137,7 @@ let
     restored() {
       echo "restoring $1"
       for _ in 1 2 3; do
-        if locket-backup restore "''${@:2}" "latest:$1" "$1" < /dev/null; then return; fi
+        if locket-restore "$1" < /dev/null; then return; fi
         answered
       done
       echo "The backup of $1 cannot be restored. To start without the rest: rm ${new}, and restart the host"
@@ -115,7 +156,8 @@ let
       # The components of the apps run already, each with an empty folder.
       systemctl stop locket
       while read -r folder; do
-        restored "/$folder" --delete
+        rm -rf "/''${folder:?}"
+        restored "/$folder"
       done < <(grep --extended-regexp --line-regexp -- '${lib.removePrefix "/" state}/[^/]+' tree)
       systemctl start --no-block locket
     fi

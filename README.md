@@ -101,7 +101,9 @@ Each host saves the folders that your modules name in `locket.state`, and those 
 `storage` each hour. They are encrypted with a password made from the locket's key. It keeps 48 hourly backups, 14
 daily, 4 weekly and 6 monthly.
 
-- `sudo locket-restore <folder>` puts back a folder as the newest backup has it, and a second word names an older one.
+- `sudo locket-restore <folder>` puts back a folder, or a file, as the newest backup has it, and a second word names an
+  older one. What the backup does not have stays, and so do the folder's own owner and mode, and the links that your
+  modules make. It fetches the whole folder, and needs room for that beside the old one.
 - `sudo locket-backup snapshots` lists them. `locket-backup` is [rustic](https://rustic.cli.rs) for this host's
   backups, and takes all that rustic takes.
 - A NixOS host that is new, or lost its disk, restores itself before its services start. If you install the machine
