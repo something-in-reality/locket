@@ -98,6 +98,7 @@ impl Proc for Programs {
             let running = async {
                 let nix = hosts.nix();
                 let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
+                let directory = command.directory.as_deref().map(Path::new);
                 let ran = match (command.program.as_str(), &words[..]) {
                     ("/bin/sh", words) => {
                         serve::copy(nix, &machine, words, input, &mut output).await?
@@ -111,7 +112,8 @@ impl Proc for Programs {
                         if words.contains(&"/dev/stdin") || words.contains(&"-") {
                             input.read_to_end(&mut read).await?;
                         }
-                        run(&hosts, (&machine, &root), (program, words), read).await?
+                        let place = (&machine, &*root, directory);
+                        run(&hosts, place, (program, words), read).await?
                     }
                 };
                 let (out, err) =
@@ -144,12 +146,12 @@ impl Proc for Programs {
 
 async fn run(
     hosts: &Hosts,
-    (machine, root): (&Name, &Path),
+    (machine, root, directory): (&Name, &Path, Option<&Path>),
     (program, words): (&str, &[&str]),
     stdin: Vec<u8>,
 ) -> io::Result<Output> {
     Ok(match program {
-        "nix" => hosts.nix().nix(machine, words, &stdin).await?,
+        "nix" => hosts.nix().nix(machine, directory, words, &stdin).await?,
         "nix-store" => hosts.nix().nix_store(machine, words),
         "hypervisor" | "stat" | "chown" | "rm" => {
             let hypervisor = hosts.hypervisor(machine);

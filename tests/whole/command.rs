@@ -97,6 +97,16 @@ impl Command {
             .await
     }
 
+    /// Writes the new app `name` at `host`, in the directory of the apps' sources.
+    pub(crate) async fn new_app(&self, host: &str, name: &str) -> Ran {
+        let there = Command {
+            files: self.evaluated.sources().to_owned(),
+            ..self.clone()
+        };
+        std::fs::create_dir_all(&there.files).expect("the sources' directory");
+        there.run(USER, host, &["new", "app", name], "").await
+    }
+
     pub(crate) async fn diff(&self, host: &str) -> Ran {
         self.run(USER, host, &["diff"], "").await
     }

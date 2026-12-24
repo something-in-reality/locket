@@ -5,6 +5,7 @@ members = [
   "bin/locketd",
   "core/*",
   "infrastructure/*",
+  "nix/templates/app",
   "proxy",
   "system/*",
   "tests/simulation",

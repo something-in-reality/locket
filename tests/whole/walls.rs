@@ -1,10 +1,10 @@
-//! The walls around an app: what its author can reach, whatever they write.
+//! An app: that a new one answers, and the walls around each, which its author does not pass whatever they write.
 
 use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::days::live;
-use crate::files::{App, CLOUD, Files, INTRUDER, LAPTOP, SMUGGLER, UNSAID, VM};
+use crate::files::{App, CLOUD, Files, GREETER, INTRUDER, LAPTOP, SMUGGLER, UNSAID, VM};
 use crate::guarantees::Broken;
 use crate::life::{LONG, Life};
 use crate::stories::{deploys, must};
@@ -115,6 +115,22 @@ fn a_file_whose_transfer_is_cut_off_comes_whole() {
         };
         let read = life.until(LONG, async || read().then_some(())).await;
         must(read.is_some(), guarantee, life.world.log())
+    });
+}
+
+#[test]
+fn a_new_app_answers_at_its_name() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_new_app_answers_at_its_name";
+        life.world.deploy_first();
+        let made = life.world.command.new_app(LAPTOP, GREETER).await;
+        must(made.code == 0, guarantee, made)?;
+        life.world.edit(|files| *files = with(GREETER)).await;
+        deploys(life, 0).await?;
+        answers(life, GREETER, LONG).await?;
+        let answer = life.world.get(GREETER, "/a/page").await;
+        let expected = Answer::Ok("hello from /a/page\n".to_owned());
+        must(answer == expected, guarantee, answer)
     });
 }
 

@@ -245,6 +245,7 @@ impl Nix {
     pub(crate) async fn nix(
         &self,
         machine: &Name,
+        directory: Option<&Path>,
         words: &[&str],
         stdin: &[u8],
     ) -> io::Result<Output> {
@@ -263,6 +264,10 @@ impl Nix {
                 self.realise(machine, installable)
             }
             ["build", "--out-link", link, path] => self.root_at(machine, link, path),
+            ["flake", "init", "--template", template] => {
+                let directory = directory.expect("the command says where");
+                init(template, directory)
+            }
             [
                 "store",
                 "sign",
@@ -456,6 +461,31 @@ fn store_paths(words: &[&str]) -> Result<Vec<StorePath>, Output> {
         word.parse().map_err(invalid)
     });
     parsed.collect()
+}
+
+/// Writes the template of locket's flake that `reference` names to `directory`.
+fn init(reference: &str, directory: &Path) -> io::Result<Output> {
+    let Some((_, name)) = reference.split_once('#') else {
+        return Ok(unknown(reference));
+    };
+    let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nix/templates");
+    copy(&templates.join(name), directory)?;
+    Ok(Output::ok(Vec::new()))
+}
+
+/// Copies what the directory `from` holds into the directory `to`.
+fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    for entry in fs_err::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            fs_err::create_dir_all(&to)?;
+            copy(&entry.path(), &to)?;
+        } else {
+            fs_err::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }
 
 fn unmodelled(program: &str, words: &[&str]) -> Output {

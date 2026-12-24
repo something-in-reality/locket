@@ -4,12 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
-bytes = "1"
 http = "1"
-http-body-util = "0.1"
-# What a component is written against: `Topic`, `Contents`, `setting`.
-locket = { git = "https://github.com/something-in-reality/locket" }
+# The locket's topics, files and secrets, for an app that has any.
+# locket = { git = "https://github.com/something-in-reality/locket" }
 wasip3 = { version = "0.11", features = ["http-compat"] }
+
+[lints.rust]
+unsafe_code = "deny"

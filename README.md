@@ -43,7 +43,7 @@ that need it.
 | `locket read <path>` | Prints a sealed secret, as for `TOKEN=$(locket read <path>) <program>` |
 | `locket key` | Prints or restores the locket's key |
 | `locket new [name]` | A new locket in this directory |
-| `locket new app <name>` | A new app in a repository of its own |
+| `locket new app <name>` | A new app, in the directory of its name |
 
 It runs on any of your hosts, as you. Only `key`, `new` and a new machine need the locket's key, and a deploy from one
 release of locket to another, or back, if they write declarations in another format: it says so and changes nothing until
@@ -60,6 +60,40 @@ $ nix run github:something-in-reality/locket -- new home
 This writes a flake, `locket.nix` and a first module, and creates the key. Keep a copy of the key somewhere else:
 nothing can replace it. `locket.nix` shows how to add a host. A whole locket, with every word you can write, is
 `nix/checks/chain/chain/home.nix`, and `nix build github:something-in-reality/locket#options` is the reference.
+
+## An app
+
+An app is a component that exports `wasi:http/handler`, and nothing in it is locket's. In the locket's directory:
+
+```console
+$ locket new app site
+```
+
+This writes `site/`: a flake, the app's world, its settings, and its code, which greets. The app is an input of the locket's
+`flake.nix`, built with the locket's own toolchain:
+
+```nix
+inputs.site = {
+  url = "path:./site";
+  inputs.locket.follows = "locket";
+};
+```
+
+`locket.nix` says where it runs and what it serves, and `locket deploy` makes it so:
+
+```nix
+apps.site = {
+  hosts = [ "server" ];
+  hostnames = [ "example.org" ];
+};
+```
+
+Any other host of WASI serves it too. The first command builds it, the second serves it at `http://localhost:8080`:
+
+```console
+$ nix build ./site
+$ wasmtime serve --env greeting=hello result/component.wasm
+```
 
 ## Backups, and beginning again
 

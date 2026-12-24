@@ -171,11 +171,11 @@
       '';
 
       # The app of the flake source `source`: its one package, a component laid out as the output
-      # itself, from its Cargo sources and its WIT, with `wit` as the `deps/` it does not have. Its
-      # dependency `locket` is the crate of the workspace's sources `src`, linked at `locket/`, in
-      # place of the revision of locket's repository its Cargo.lock names, so the crate and `wit`
-      # are of one revision. The lock is resolved again among the registry's crates that it and the
-      # workspace's Cargo.lock name.
+      # itself, from its Cargo sources and its WIT, with `wit` as the `deps/` it does not have. The
+      # dependency `locket`, of an app that has it, is the crate of the workspace's sources `src`,
+      # linked at `locket/`, in place of the revision of locket's repository its Cargo.lock names,
+      # so the crate and `wit` are of one revision. The lock is resolved again among the registry's
+      # crates that it and the workspace's Cargo.lock name.
       app =
         source:
         let
@@ -184,7 +184,9 @@
             filter = path: type: lib.hasSuffix ".wit" path || craneLib.filterCargoSources path type;
             name = "source";
           };
-          inherit (craneLib.crateNameFromCargoToml { src = appSrc; }) pname;
+          manifest = lib.importTOML "${appSrc}/Cargo.toml";
+          pname = manifest.package.name;
+          depends = manifest.dependencies or { } ? locket;
           lock = "${appSrc}/Cargo.lock";
         in
         component {
@@ -204,11 +206,17 @@
           postUnpack = ''
             mkdir -p "$sourceRoot/deps"
             cp -rn --no-preserve=mode ${wit}/. "$sourceRoot/deps/"
+          ''
+          + lib.optionalString depends ''
             ln -s ${src} "$sourceRoot/locket"
           '';
-          preBuild = ''
-            cargo add --offline --path locket/core/locket
-          '';
+          preBuild =
+            lib.optionalString depends ''
+              cargo add --offline --path locket/core/locket
+            ''
+            + ''
+              cargo update --offline --workspace
+            '';
         };
 
       # The format of the release's declarations: a number of its sources, which are the same on every

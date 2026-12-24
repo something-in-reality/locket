@@ -9,7 +9,8 @@ use schema::nix::{Boots, StorePath};
 use serde_json::{Value, json};
 
 use crate::files::{
-    App, CLOUD, Files, INTRUDER, LAPTOP, OTHER_USER, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
+    App, CLOUD, Files, GREETER, INTRUDER, LAPTOP, OTHER_USER, RELAY, SMUGGLER, SPARE, UNSAID, VM,
+    ZONE,
 };
 use crate::mistakes::Mistake;
 
@@ -50,6 +51,11 @@ impl Evaluated {
             evaluations: AtomicUsize::new(0),
             sources,
         }))
+    }
+
+    /// Returns the directory of the sources of the apps.
+    pub(crate) fn sources(&self) -> &Path {
+        &self.0.sources
     }
 
     pub(crate) fn files(&self) -> MutexGuard<'_, Files> {
@@ -319,11 +325,14 @@ impl simulation::Files for Evaluated {
         Ok(read(printed))
     }
 
-    /// Returns the source of an app: its guest, with the settings that make it the app at its
-    /// revision.
+    /// Returns the source of an app: that of [`GREETER`] as the command wrote it, or a guest with the settings
+    /// that make it the app at its revision.
     fn source(&self, source: &StorePath) -> PathBuf {
         let (_, name) = source.as_str().split_once("-source-").expect("a source");
         let (app, revision) = name.rsplit_once('-').expect("an app and its revision");
+        if app == GREETER {
+            return self.0.sources.join(GREETER);
+        }
         let directory = self.0.sources.join(name);
         drop(std::fs::remove_dir_all(&directory));
         std::fs::create_dir_all(&directory).expect("the source's directory");
@@ -343,8 +352,11 @@ impl simulation::Files for Evaluated {
     fn component(&self, built: &StorePath) -> PathBuf {
         let (_, name) = built.as_str().split_once("-app-").expect("an app");
         let (app, _) = name.rsplit_once('-').expect("an app and its revision");
-        let built = format!("target/wasm32-wasip3/release/guest_{}.wasm", guest(app));
-        workspace(&built)
+        let built = match app {
+            GREETER => "app".to_owned(),
+            app => format!("guest_{}", guest(app)),
+        };
+        workspace(&format!("target/wasm32-wasip3/release/{built}.wasm"))
     }
 }
 

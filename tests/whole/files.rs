@@ -14,6 +14,9 @@ pub(crate) const SPARE: &str = "spare";
 /// Each host that the files may declare.
 pub(crate) const HOSTS: [&str; 4] = [LAPTOP, VM, CLOUD, SPARE];
 
+/// An app that `locket new app` writes.
+pub(crate) const GREETER: &str = "greeter";
+
 /// An app that tries to reach what no app may.
 pub(crate) const INTRUDER: &str = "intruder";
 

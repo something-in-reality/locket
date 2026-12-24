@@ -57,7 +57,9 @@ pub(crate) async fn app(machine: &Machine, within: Option<&Path>, name: &Name) -
     }
     made.with_context(|| format!("failed to create the app `{name}`"))?;
     let line = Line::status("Created", format!("app {name} in {name}/"));
-    let added = format!("a locket adds the app as the input `{name}` and `apps.{name}`");
+    let added = format!(
+        "a locket adds the app as the input `{name}`, whose input `locket` follows its own, and as `apps.{name}`"
+    );
     writeln!(machine.terminal.err(), "{line}\n{}", Line::note(added))?;
     Ok(Exit::Converged)
 }

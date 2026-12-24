@@ -11,7 +11,7 @@
 //! | [`stories`] | What may happen while nothing else is wrong, a part of each day |
 //! | [`releases`] | One release of locket installs the next |
 //! | [`ports`] | What a host's own software serves at a hostname, on any host |
-//! | [`walls`] | An app that tries to reach what no app may |
+//! | [`walls`] | A new app, and one that tries to reach what no app may |
 //! | [`waits`] | How long a deploy takes and what it waits for, also over iroh in real time |
 //! | [`tree`] | What the sources may not hold |
 //!
