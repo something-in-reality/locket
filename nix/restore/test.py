@@ -38,7 +38,7 @@ def state(unit: str) -> tuple[str, str]:
 
 def recovers(unit: str) -> None:
     """Waits until the log says that `unit`, which has failed, runs again."""
-    newest = f"locket log | grep -F '`{unit}` on machine' | tail -1 | grep Recovered"
+    newest = f"su - user -c 'locket log' < /dev/null | grep -F '`{unit}` on machine' | tail -1 | grep Recovered"
     machine.wait_until_succeeds(newest, timeout=dt.timedelta(minutes=5))
 
 
