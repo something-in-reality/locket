@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use controller::{Change, Controller, Permit, Resources};
+use controller::{Change, Controller, Facts, Permit, Resources};
 use locket::schema::declaration::Declaration;
 use locket::schema::{Name, Result};
 use locket::{Declared, setting};
@@ -47,7 +47,7 @@ impl GoogleCloud {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Wanted {
     /// The locket's builder, on which this controller runs.
     builder: String,
@@ -90,7 +90,7 @@ impl Controller for GoogleCloud {
     type State = State;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Wanted>> {
+    async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Wanted>> {
         wanted(&declared.declaration)
     }
 

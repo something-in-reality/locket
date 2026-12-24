@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::pin::pin;
 use std::time::Duration;
 
-use controller::{Change, Controller, Permit, Resources};
+use controller::{Change, Controller, Facts, Permit, Resources};
 use futures::future::select;
 use host::storage::refreshing;
 use host::{Error, Need, Result};
@@ -28,7 +28,7 @@ const ACTIVATION: &str = "activate.log";
 
 const POLL: Duration = Duration::from_secs(5);
 
-controller::export!(Darwin::here()?);
+controller::export!(Darwin::here()?, beside(setting(HOST)?));
 
 struct Darwin {
     host: Name,
@@ -42,6 +42,13 @@ impl Darwin {
     }
 }
 
+/// Keeps the tokens of `host` fresh, and publishes its backups.
+async fn beside(host: Name) -> Infallible {
+    let tokens = pin!(refreshing(&host));
+    let backups = pin!(backup::publishing(&host));
+    select(tokens, backups).await.factor_first().0
+}
+
 impl Controller for Darwin {
     const NAME: Name = NIX_DARWIN;
 
@@ -52,6 +59,7 @@ impl Controller for Darwin {
     async fn wanted(
         &self,
         declared: &Declared,
+        _: &Facts,
     ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
         let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host).await?;
         Ok([(self.host.to_string(), wanted)].into())
@@ -65,14 +73,6 @@ impl Controller for Darwin {
         job().await?;
         let own = [(SYSTEM, host::systems().await?)];
         Ok(host::find(&NIX_DARWIN, wanted, own).await?)
-    }
-
-    async fn beside(&self) -> Infallible {
-        let tokens = pin!(refreshing(&self.host));
-        select(tokens, pin!(backup::publishing(&self.host)))
-            .await
-            .factor_first()
-            .0
     }
 
     /// Returns the switch last, so that a system starts with its files and apps.

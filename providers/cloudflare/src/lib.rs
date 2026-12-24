@@ -5,17 +5,17 @@
 
 mod client;
 mod dns;
-mod proxy;
 
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use controller::{Change, Controller, Found, Permit, Resources, changed};
+use controller::{Change, Controller, Facts, Found, Permit, Resources, changed};
 use http::Method;
-use locket::schema::database::Position;
 use locket::schema::dns::Kind;
+use locket::schema::kernel::Status;
+use locket::schema::proxy::local;
 use locket::schema::setting::LOCKET_ID;
 use locket::schema::{Error, Name, Result};
 use locket::{Declared, setting};
@@ -26,13 +26,11 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 use crate::dns::{Set, Stored, resource};
-use crate::proxy::Proxy;
 
 controller::export!(Cloudflare::default());
 
 #[derive(Debug, Default)]
 struct Cloudflare {
-    proxy: Proxy,
     /// The id of each zone, by its name, as it was last found.
     zones: RefCell<BTreeMap<String, String>>,
 }
@@ -66,7 +64,7 @@ impl Controller for Cloudflare {
     type State = State;
     type Step = Write;
 
-    async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Zone>> {
+    async fn wanted(&self, declared: &Declared, facts: &Facts) -> Result<BTreeMap<String, Zone>> {
         let zones = declared.declaration.resources.get(&Cloudflare::NAME);
         let zones: Vec<_> = zones.into_iter().flatten().collect();
         let mut addresses = BTreeMap::new();
@@ -74,8 +72,8 @@ impl Controller for Cloudflare {
             if name.starts_with("address ") {
                 let host: Name = settings(name, host)?;
                 if let Entry::Vacant(unknown) = addresses.entry(host) {
-                    let own = self.proxy.addresses(unknown.key()).await?;
-                    unknown.insert(own);
+                    let known = addresses_of(unknown.key(), facts).await?;
+                    unknown.insert(known);
                 }
             }
         }
@@ -124,9 +122,17 @@ impl Controller for Cloudflare {
         let zone = zone.ok_or_else(|| Error::Retry("the zone is not found yet".to_owned()))?;
         Client::open().await?.write(permit, &zone, step).await
     }
+}
 
-    async fn changed(&self) -> Position {
-        self.proxy.changed().await
+/// Returns the public addresses of `host`, or [`Error::Retry`] while it has none.
+async fn addresses_of(host: &Name, facts: &Facts) -> Result<BTreeSet<IpAddr>> {
+    let status = facts.get::<Status>(host).await?;
+    let addresses = status.map(|status| status.addresses).unwrap_or_default();
+    let public = addresses.into_iter().filter(|&address| !local(address));
+    let public: BTreeSet<IpAddr> = public.collect();
+    match public.is_empty() {
+        true => Err(Error::Retry(format!("`{host}` has no public address yet"))),
+        false => Ok(public),
     }
 }
 

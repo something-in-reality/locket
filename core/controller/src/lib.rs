@@ -14,7 +14,7 @@
 //!
 //! use locket::Declared;
 //! use locket::schema::{Name, Result};
-//! use controller::{Change, Found, Controller, Permit, Resources};
+//! use controller::{Change, Controller, Facts, Found, Permit, Resources};
 //!
 //! /// Makes each directory of the host that the declaration names.
 //! struct Directories;
@@ -26,7 +26,11 @@
 //!     type State = ();
 //!     type Step = String;
 //!
-//!     async fn wanted(&self, _: &Declared) -> Result<BTreeMap<String, Vec<String>>> {
+//!     async fn wanted(
+//!         &self,
+//!         _: &Declared,
+//!         _: &Facts,
+//!     ) -> Result<BTreeMap<String, Vec<String>>> {
 //!         Ok([("cloud".to_owned(), vec!["/srv".to_owned()])].into())
 //!     }
 //!
@@ -57,22 +61,22 @@
 mod events;
 #[doc(hidden)]
 pub mod exported;
+mod facts;
 mod json;
 mod run;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 
 use locket::Declared;
-use locket::schema::database::Position;
 use locket::schema::{Name, Result};
 use serde::Serialize;
 use serde_json::Value;
 
+pub use facts::Facts;
 pub use json::{changed, like};
-pub use run::{LOOK, look, run};
+pub use run::{LOOK, look, run, until};
 
 /// What makes one kind of resource, or a few that are read together. It works in *places*, such as
 /// each zone of a provider, or the host it runs on, and finds resources there by name.
@@ -85,7 +89,7 @@ pub trait Controller {
 
     /// What is wanted in a place. What the locket made there, as its mark says, and this no longer has
     /// is deleted. In a place that the declaration no longer has, everything is left as it is.
-    type Wanted;
+    type Wanted: PartialEq;
 
     /// What there is to know of a resource that exists. It is published as JSON, so it holds no
     /// secret.
@@ -94,9 +98,13 @@ pub trait Controller {
     /// One step of a change. It may be made twice.
     type Step;
 
-    /// Returns what `declared` wants in each place, or `retry` where that needs what is not known
-    /// yet, such as a machine's address.
-    async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>>;
+    /// Returns what `declared` wants in each place, or `retry` where that needs what is not among the
+    /// `facts` yet, such as a host's address.
+    async fn wanted(
+        &self,
+        declared: &Declared,
+        facts: &Facts,
+    ) -> Result<BTreeMap<String, Self::Wanted>>;
 
     /// Returns each resource in `place` that has the locket's mark or that `wanted` names, and any
     /// other whose name it could come to need. `reject` says that the place refuses to be read.
@@ -105,19 +113,6 @@ pub trait Controller {
     /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
     /// look at whose a resource is: no change of someone else's is made.
     fn plan(wanted: &Self::Wanted, found: &Resources<Self::State>) -> Vec<Change<Self::Step>>;
-
-    /// Waits until an event that [`wanted`](Controller::wanted) or [`find`](Controller::find) read
-    /// is no longer the newest, and returns the newer one's place, the cause of what is then made.
-    /// It may be dropped and called again at any time.
-    async fn changed(&self) -> Position {
-        std::future::pending().await
-    }
-
-    /// Does what the component does beside its resources, for as long as it runs. The default is
-    /// nothing.
-    async fn beside(&self) -> Infallible {
-        std::future::pending().await
-    }
 
     /// Makes one step of a planned change, which `reject` refuses until a newer declaration, or
     /// until the resource is found otherwise.

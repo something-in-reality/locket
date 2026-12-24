@@ -10,7 +10,7 @@ mod client;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use controller::{Change, Controller, Found, Permit, Resources, changed, like};
+use controller::{Change, Controller, Facts, Found, Permit, Resources, changed, like};
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use http::Method;
 use locket::Declared;
@@ -109,7 +109,7 @@ impl Controller for Github {
     type State = Fields;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Owner>> {
+    async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Owner>> {
         let mut owners: BTreeMap<String, Owner> = provider::wanted(declared, &Github::NAME)?;
         let resources = owners.values_mut().flatten();
         for (_, fields) in resources.filter(|(name, _)| name.starts_with(REPOSITORY)) {

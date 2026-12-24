@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use controller::{Change, Controller, Found, Permit, Resources};
+use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use http::Method;
 use locket::Declared;
 use locket::schema::{Error, Name, Result};
@@ -39,7 +39,7 @@ impl Controller for Paper {
     type State = String;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Desk>> {
+    async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Desk>> {
         provider::wanted(declared, &Paper::NAME)
     }
 

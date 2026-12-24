@@ -17,6 +17,8 @@ serde.workspace = true
 serde_json.workspace = true
 # The bindings of `locket:controller/controller`, whose exports `export!` makes of a controller.
 wasip3.workspace = true
+# The newest events, which the loop writes and each call of an export may wait for.
+tokio = { workspace = true, features = ["sync"] }
 wit-bindgen.workspace = true
 
 [dev-dependencies]

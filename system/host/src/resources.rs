@@ -33,7 +33,7 @@ pub const CURRENT: &str = "/run/current-system";
 const NIX_ENV: &str = "nix-env";
 
 /// What a declaration wants of a host.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Wanted {
     /// `None` where the host runs its image.
     pub system: Option<Need>,

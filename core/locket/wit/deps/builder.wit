@@ -4,6 +4,10 @@ package locket:builder@3.0.0;
 interface store {
     use locket:kernel/types@3.0.0.{error, contents};
 
+    /// Returns once the builder has the store path `path`, the build `name` of the declaration of
+    /// `serial`. Refused where the builder refuses to build it for that declaration or a newer one.
+    built: async func(name: string, path: string, serial: u64) -> result<_, error>;
+
     /// Speaks nix's own protocol, as `nix-store --serve` does: `asked` is what the caller's nix
     /// writes, and the contents are the answers. It only reads: it refuses to add a path, and to
     /// build one. The answers end once `asked` does.

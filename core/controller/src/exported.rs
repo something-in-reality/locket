@@ -26,10 +26,14 @@ pub mod bindings {
 
 /// Exports the [`Controller`](crate::Controller) that `$controller` returns as the component's
 /// `wasi:cli/run` and `locket:controller/look`: the whole of the world `locket:controller/controller`.
-/// `$controller` may fail with `?`.
+/// `$beside`, if it is given, is a future without end: what else the component does. Both may fail with
+/// `?`.
 #[macro_export]
 macro_rules! export {
     ($controller:expr) => {
+        $crate::export!($controller, ::std::future::pending());
+    };
+    ($controller:expr, $beside:expr) => {
         const _: () = {
             use $crate::exported::bindings;
 
@@ -37,7 +41,7 @@ macro_rules! export {
 
             impl bindings::exports::wasi::cli::run::Guest for Exported {
                 async fn run() -> ::std::result::Result<(), ()> {
-                    let ran = async { $crate::run($controller).await };
+                    let ran = async { $crate::run($controller, $beside).await };
                     let ::std::result::Result::Err(error) = ran.await;
                     $crate::exported::stopped(&error);
                     ::std::result::Result::Err(())

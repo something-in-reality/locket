@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use crate::events::{Events, World};
 use crate::run::{Following, LOOK, follow, own};
-use crate::{Change, Controller, Found, Permit, Resources};
+use crate::{Change, Controller, Facts, Found, Permit, Resources};
 
 /// A resource of the account: a number, which is reserved before it has a value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -132,7 +132,8 @@ impl Toy {
     /// Runs the controller for the declaration of `serial` until it waits, or stops.
     fn run(&self, serial: u64) {
         let declared = stream::iter([Ok::<_, Infallible>(Arc::new(self.declared(serial)))]);
-        let run = follow(self, self, declared.chain(stream::pending()), LAPTOP);
+        let events = Events::new(own::<Toy>(LAPTOP));
+        let run = follow(self, self, declared.chain(stream::pending()), &events);
         assert!(run.now_or_never().is_none(), "a controller never ends");
     }
 
@@ -209,7 +210,7 @@ impl Controller for Toy {
     type State = Number;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared) -> Result<Places<u8>> {
+    async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<Places<u8>> {
         Ok(self.wanted[&declared.envelope.serial].clone())
     }
 

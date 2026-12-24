@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::future::{Either, select};
@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::events::{Cause, Events, Locket, World};
-use crate::{Change, Controller, Permit, like, plan};
+use crate::{Change, Controller, Facts, Permit, like, plan};
 
 /// The time between two looks for what drifted.
 pub const LOOK: Duration = Duration::from_secs(15 * 60);
@@ -30,12 +30,37 @@ const ENDLESS: &str = "the declarations never end";
 
 const UNCHANGED: &str = "it was made, and is found as it was before";
 
+/// The events of the controller that the component runs, of which there is one. All calls of the component's
+/// exports share them, as a `static`: each call has thread-locals of its own.
+static EVENTS: OnceLock<Events> = OnceLock::new();
+
+fn events<M: Controller>() -> locket::Result<&'static Events> {
+    let host = setting(HOST)?;
+    Ok(EVENTS.get_or_init(|| Events::new(own::<M>(host))))
+}
+
+/// Waits until `find` returns something of the newest event of the resource `name` in `place`, one of
+/// the controller `M` that the component [runs](run).
+pub async fn until<M: Controller, T>(
+    place: &str,
+    name: &str,
+    find: impl Fn(&Resource) -> Option<T>,
+) -> locket::Result<T> {
+    let events = events::<M>()?;
+    Ok(events.once(&events.key(place, name), find).await)
+}
+
 /// Makes what the newest declaration says exists, with `controller`, for as long as the component
 /// runs: the whole of its `wasi:cli/run`. A newer declaration ends what an older one began. It
-/// waits for no database: the log has each event once that answers.
-pub async fn run<M: Controller>(controller: M) -> locket::Result<Infallible> {
-    let making = pin!(follow(&controller, &Locket, declarations(), setting(HOST)?));
-    match select(making, pin!(controller.beside())).await {
+/// waits for no database: the log has each event once that answers. `beside` is what else the
+/// component does meanwhile.
+pub async fn run<M: Controller>(
+    controller: M,
+    beside: impl Future<Output = Infallible>,
+) -> locket::Result<Infallible> {
+    let events = events::<M>()?;
+    let making = pin!(follow(&controller, &Locket, declarations(), events));
+    match select(making, pin!(beside)).await {
         Either::Left((stopped, _)) => stopped,
         Either::Right((never, _)) => match never {},
     }
@@ -66,10 +91,9 @@ pub(crate) async fn follow<M: Controller, W: World, E>(
     controller: &M,
     world: &W,
     mut declarations: impl Stream<Item = Result<Arc<Declared>, E>> + Unpin,
-    host: Name,
+    events: &Events,
 ) -> Result<Infallible, E> {
-    let events = Events::new(own::<M>(host));
-    let mut following = Following::new(controller, world, &events);
+    let mut following = Following::new(controller, world, events);
     let mut sending = pin!(events.send(world));
     let mut newest = declarations.next().await.expect(ENDLESS)?;
     loop {
@@ -96,10 +120,13 @@ pub(crate) fn own<M: Controller>(host: Name) -> Key {
     }
 }
 
-pub(crate) struct Following<'a, M, W> {
+pub(crate) struct Following<'a, M: Controller, W> {
     controller: &'a M,
     world: &'a W,
     events: &'a Events,
+    facts: Facts,
+    /// What the declaration was last found to want in each place.
+    wanted: Option<BTreeMap<String, M::Wanted>>,
     /// Why each place that cannot be read refuses.
     unread: BTreeMap<String, String>,
 }
@@ -134,6 +161,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             controller,
             world,
             events,
+            facts: Facts::default(),
+            wanted: None,
             unread: BTreeMap::new(),
         }
     }
@@ -143,7 +172,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         let mut resources = Vec::new();
         let (mut unknown, mut refused) = (None, None);
         let pass = Pass::of(declared);
-        match self.controller.wanted(declared).await {
+        match self.controller.wanted(declared, &self.facts).await {
             Err(Error::Retry(why)) => drop(unknown.get_or_insert(why)),
             Err(Error::Reject(why)) => refused = Some(why),
             Ok(wanted) => {
@@ -166,8 +195,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         resources
     }
 
-    /// Makes what `declared` wants, and looks again every [`LOOK`] and at each change of what it
-    /// read, and sooner where a place could not be read.
+    /// Makes what `declared` wants, and looks again every [`LOOK`], once a newer fact has it want
+    /// something else, and sooner where a place could not be read.
     async fn make(&mut self, declared: &Declared) -> Infallible {
         let mut pass = Pass::of(declared);
         let serial = pass.serial;
@@ -179,7 +208,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             let mut wait = SHORTEST;
             while let Err(failed) = self.pass(declared, &pass, &mut todo).await {
                 self.say(serial, |change| Stage::Failing(change, failed));
-                if let Some(changed) = self.wait(wait).await {
+                if let Some(changed) = self.wait(declared, wait).await {
                     pass.cause = Some(Cause::Event(changed));
                     todo = None;
                     wait = SHORTEST;
@@ -200,17 +229,23 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 short = LONGEST.min(short * 2);
                 time
             };
-            pass.cause = self.wait(time).await.map(Cause::Event);
+            pass.cause = self.wait(declared, time).await.map(Cause::Event);
         }
     }
 
-    /// Waits `time`, or until what the controller read has changed, and returns the position of the
-    /// event that says that.
-    async fn wait(&self, time: Duration) -> Option<Position> {
-        let slept = pin!(self.world.sleep(time));
-        match select(slept, pin!(self.controller.changed())).await {
-            Either::Left(_) => None,
-            Either::Right((changed, _)) => Some(changed),
+    /// Waits `time`, or until a newer fact has `declared` want something else, and returns the position
+    /// of that fact.
+    async fn wait(&self, declared: &Declared, time: Duration) -> Option<Position> {
+        let mut slept = pin!(self.world.sleep(time));
+        loop {
+            let changed = pin!(self.facts.changed());
+            let Either::Right((changed, _)) = select(slept.as_mut(), changed).await else {
+                return None;
+            };
+            let wanted = self.controller.wanted(declared, &self.facts).await.ok();
+            if wanted.is_none() || wanted != self.wanted {
+                return Some(changed);
+            }
         }
     }
 
@@ -250,7 +285,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         todo: &mut Option<BTreeSet<String>>,
     ) -> Result<(), String> {
         self.unread.clear();
-        let wanted = match self.controller.wanted(declared).await {
+        self.wanted = None;
+        let wanted = match self.controller.wanted(declared, &self.facts).await {
             Ok(wanted) => wanted,
             Err(Error::Retry(why)) => return Err(why),
             Err(Error::Reject(why)) => {
@@ -269,6 +305,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 Err(Error::Reject(why)) => drop(self.unread.insert(place.clone(), why)),
             }
         }
+        self.wanted = Some(wanted);
         let Some((place, why)) = failures.first_key_value() else {
             return Ok(());
         };

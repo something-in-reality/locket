@@ -12,7 +12,7 @@ use std::future::pending;
 use std::pin::pin;
 use std::time::Duration;
 
-use controller::{Change, Controller, Permit, Resources};
+use controller::{Change, Controller, Facts, Permit, Resources};
 use futures::future::{Either, select};
 use host::storage::refreshing;
 use host::{CURRENT, Error, Need, Result};
@@ -32,7 +32,7 @@ const BOOT: &str = "boot";
 
 const POLL: Duration = Duration::from_secs(5);
 
-controller::export!(Nixos::here()?);
+controller::export!(Nixos::here()?, beside(setting(HOST)?));
 
 struct Nixos {
     host: Name,
@@ -46,6 +46,13 @@ impl Nixos {
             period: setting(CONFIRM_TIMEOUT)?,
         })
     }
+}
+
+/// Keeps the tokens of `host` fresh, and publishes the failures of its units.
+async fn beside(host: Name) -> Infallible {
+    let tokens = pin!(refreshing(&host));
+    let failures = pin!(failures::publishing());
+    select(tokens, failures).await.factor_first().0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -71,6 +78,7 @@ impl Controller for Nixos {
     async fn wanted(
         &self,
         declared: &Declared,
+        _: &Facts,
     ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
         let wanted = Wanted::of(declared, &NIXOS, &self.host).await?;
         Ok([(self.host.to_string(), wanted)].into())
@@ -89,14 +97,6 @@ impl Controller for Nixos {
             (BOOT, Own::Boot(boot)),
         ];
         Ok(host::find(&NIXOS, wanted, own).await?)
-    }
-
-    async fn beside(&self) -> Infallible {
-        let tokens = pin!(refreshing(&self.host));
-        select(tokens, pin!(failures::publishing()))
-            .await
-            .factor_first()
-            .0
     }
 
     /// Returns the files, the confirmation of the boot, the apps, and then the switch, so that a

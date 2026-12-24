@@ -1,12 +1,10 @@
-use std::pin::pin;
 use std::time::Duration;
 
-use futures::future::{Either, select};
+use backon::{ExponentialBuilder, Retryable as _};
+use locket::schema;
 use locket::schema::declaration::{Builder, System};
-use locket::schema::nix::{BUILDER, Kept, PublicKey, StorePath};
-use locket::schema::resource::{At, Key, Resource, Stage};
-use locket::schema::{Name, Transient as _};
-use locket::{Contents, Topic, Writer, sleep};
+use locket::schema::nix::{PublicKey, StorePath};
+use locket::{Contents, Writer, sleep};
 use wit_bindgen::{StreamReader, StreamResult};
 
 use crate::log::{nix, output};
@@ -51,9 +49,8 @@ pub struct Need {
     pub serial: u64,
 }
 
-/// How often the builder is asked for a build that it is not known to keep, as the database, which
-/// says so, may be away.
-const ASK: Duration = Duration::from_secs(60);
+/// The longest wait before a builder that does not answer is asked again.
+const LONGEST: Duration = Duration::from_secs(30);
 
 /// Puts the path that `need` names in the host's store, unless it is there. What a copy that is cut
 /// short has added stays, and the next goes on from it.
@@ -64,25 +61,13 @@ pub async fn fetch(need: &Need) -> Result<()> {
     }
     let copied = if need.own { derivation } else { path };
     if !missing(std::slice::from_ref(copied)).await?.is_empty() {
-        copy_once_kept(need, copied).await?;
+        built(need, copied).await?;
+        copy(copied, &need.builder.key).await?;
     }
     if need.own {
         realise(&need.system).await?;
     }
     Ok(())
-}
-
-async fn copy_once_kept(need: &Need, path: &StorePath) -> Result<()> {
-    let key = &need.builder.key;
-    let mut kept = pin!(kept(need, path));
-    loop {
-        match select(kept.as_mut(), pin!(sleep(ASK))).await {
-            Either::Left((Err(error), _)) if !error.is_transient() => return Err(error),
-            Either::Left(_) => return copy(path, key).await,
-            Either::Right(_) if copy(path, key).await.is_ok() => return Ok(()),
-            Either::Right(_) => {}
-        }
-    }
 }
 
 /// Builds the path of `system` from its derivation, which must be in the store.
@@ -100,33 +85,19 @@ pub async fn realise(system: &System) -> Result<()> {
     Ok(())
 }
 
-async fn kept(need: &Need, path: &StorePath) -> Result<()> {
-    let key = build(&need.builder.host, &need.resource);
-    let mut resources = Topic::<Resource>::new().follow_key(&key).await?;
-    loop {
-        let newest = resources.table().get(&key.to_string());
-        if let Some(resource) = newest.and_then(|event| event.value.as_ref()) {
-            let found = resource.found.as_deref().map(serde_json::from_str::<Kept>);
-            if matches!(found, Some(Ok(kept)) if kept.path == *path) {
-                return Ok(());
-            }
-            if matches!(resource.stage, Stage::Refused(..)) && resource.serial >= need.serial {
-                return Err(Error::Unbuilt(path.clone()));
-            }
-        }
-        resources.changed().await?;
-    }
-}
-
-fn build(host: &Name, name: &str) -> Key {
-    Key {
-        host: host.clone(),
-        controller: BUILDER,
-        resource: Some(At {
-            place: host.to_string(),
-            name: name.to_owned(),
-        }),
-    }
+/// Waits until the builder has `path`, the build that `need` names or its derivation.
+async fn built(need: &Need, path: &StorePath) -> Result<()> {
+    let ask = || {
+        let (name, path) = (need.resource.clone(), path.to_string());
+        builder::store::built(name, path, need.serial)
+    };
+    let waits = ExponentialBuilder::new()
+        .with_min_delay(Duration::from_secs(1))
+        .with_max_delay(LONGEST)
+        .without_max_times();
+    let asked = ask.retry(waits).sleep(sleep);
+    let built = asked.when(schema::Error::is_transient).await;
+    built.map_err(|_| Error::Unbuilt(path.clone()))
 }
 
 async fn copy(path: &StorePath, key: &PublicKey) -> Result<()> {

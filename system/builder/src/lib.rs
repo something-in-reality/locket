@@ -1,21 +1,22 @@
 //! `builder`: builds each app, and the system of each host of its own platform, and lets each host
 //! copy them from its store. A host of another platform copies its system's derivation, and builds
-//! it. A path has its link once it is there and signed, so what a host reads of a resource on
-//! `locket.resource.v1` is that the path is ready to copy, or why it was refused.
+//! it. A path has its link once it is there and signed: then a host that asks for it is answered.
 
 use std::collections::BTreeMap;
 
 use bindings::exports::locket::builder::derivations;
 use bindings::exports::locket::builder::store::{self as served, Contents};
-use controller::{Change, Controller, Found, Permit, Resources};
+use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use host::log;
 use host::store;
 use locket::key::derive::{Kind, derive};
 use locket::schema::declaration::System;
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
+use locket::schema::resource::{Resource, Stage};
+use locket::schema::setting::HOST;
 use locket::schema::{Name, Report};
 use locket::types::Error;
-use locket::{Declared, Process};
+use locket::{Declared, Process, setting};
 use wit_bindgen::StreamReader;
 use zeroize::Zeroizing;
 
@@ -23,7 +24,7 @@ struct Builder;
 
 controller::export!(Builder);
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Wanted {
     keeps: BTreeMap<String, Work>,
     /// Whether that is all, or only what is named by the envelope of a declaration of another
@@ -88,6 +89,7 @@ impl Controller for Builder {
     async fn wanted(
         &self,
         declared: &Declared,
+        _: &Facts,
     ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
         let host = &declared.declaration.builder.host;
         Ok([(host.to_string(), Wanted::of(declared))].into())
@@ -163,6 +165,24 @@ async fn sign(path: &StorePath, key: &PublicKey) -> host::Result<()> {
 }
 
 impl served::Guest for Builder {
+    async fn built(name: String, path: String, serial: u64) -> Result<(), Error> {
+        let path: StorePath = path.parse()?;
+        let host: String = setting(HOST)?;
+        let built = |resource: &Resource| {
+            let found = resource.found.as_deref().map(serde_json::from_str::<Kept>);
+            if matches!(found, Some(Ok(kept)) if kept.path == path) {
+                return Some(Ok(()));
+            }
+            match &resource.stage {
+                Stage::Refused(_, why) if resource.serial >= serial => {
+                    Some(Err(Error::Reject(why.clone())))
+                }
+                _ => None,
+            }
+        };
+        controller::until::<Builder, _>(&host, &name, built).await?
+    }
+
     async fn serve(asked: Contents) -> Result<Contents, Error> {
         let (process, answers) = log::start(store::nix_store(["--serve"]), Some(asked)).await?;
         Ok(contents(process, answers))

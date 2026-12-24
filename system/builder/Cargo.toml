@@ -18,6 +18,7 @@ host.workspace = true
 controller.workspace = true
 wit-bindgen.workspace = true
 # The key that signs each build, erased once it has signed.
+serde_json.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

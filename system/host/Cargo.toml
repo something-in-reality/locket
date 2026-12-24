@@ -13,6 +13,7 @@ workspace = true
 locket.workspace = true
 controller.workspace = true
 futures.workspace = true
+backon.workspace = true
 # The streams of a program `locket:programs/unsafe` runs, and the task that collects its standard output.
 wit-bindgen.workspace = true
 # The filesystem of the roots.

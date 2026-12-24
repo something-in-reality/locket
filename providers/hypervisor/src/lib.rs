@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use controller::{Change, Controller, Found, Permit, Resources};
+use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use locket::filesystem::{create, directory, read, write_at};
 use locket::schema::declaration::credential;
 use locket::schema::setting::HOST;
@@ -41,7 +41,11 @@ impl Controller for Hypervisor {
     type State = Guest;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>> {
+    async fn wanted(
+        &self,
+        declared: &Declared,
+        _: &Facts,
+    ) -> Result<BTreeMap<String, Self::Wanted>> {
         let mac: String = setting(HOST)?;
         let mut places = provider::wanted(declared, &Self::NAME)?;
         let guests = places.remove(&mac).unwrap_or_default();

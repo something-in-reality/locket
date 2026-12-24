@@ -1,20 +1,18 @@
 //! What a controller says of itself and of its resources, and the copy of that in the locket's log,
 //! which follows once the database answers.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
-use std::future::{pending, poll_fn};
+use std::future::pending;
 use std::pin::pin;
-use std::task::Poll;
 use std::time::Duration;
 
 use futures::future::{Either, select};
-use futures::task::AtomicWaker;
 use locket::schema::database::{Database as _, Position, Put};
 use locket::schema::resource::{At, Key, Resource, Stage};
 use locket::schema::{Error, Event as _, Result};
 use locket::{Database, Topic, sleep};
+use tokio::sync::watch;
 
 /// What a controller needs of the world besides the declarations: the log, and time.
 pub(crate) trait World {
@@ -110,8 +108,7 @@ impl Event {
 #[derive(Debug)]
 pub(crate) struct Events {
     controller: Key,
-    state: RefCell<State>,
-    recorded: AtomicWaker,
+    state: watch::Sender<State>,
 }
 
 #[derive(Debug, Default)]
@@ -131,8 +128,7 @@ impl Events {
     pub(crate) fn new(controller: Key) -> Events {
         Events {
             controller,
-            state: RefCell::default(),
-            recorded: AtomicWaker::new(),
+            state: watch::Sender::default(),
         }
     }
 
@@ -167,42 +163,64 @@ impl Events {
     /// Records `resource` as the newest event of its key, unless the newest already says so. A failure
     /// that was not sent before it was over is not sent any more, so that nobody reads it as news.
     pub(crate) fn record(&self, resource: Resource, cause: Option<Cause>) {
-        let state = &mut *self.state.borrow_mut();
-        let newest = state.newest.get(&resource.key);
-        if newest.is_some_and(|newest| says(newest, &resource)) {
-            return;
-        }
-        state.newest.insert(resource.key.clone(), resource.clone());
-        let is_over = |event: &Event| event.key == resource.key && event.fails();
-        state.unsent.retain(|event| !is_over(event));
-        state.unsent.push_back(Event {
-            key: resource.key.clone(),
-            resource: Some(resource),
-            cause,
+        self.state.send_if_modified(|state| {
+            let newest = state.newest.get(&resource.key);
+            if newest.is_some_and(|newest| says(newest, &resource)) {
+                return false;
+            }
+            let key = resource.key.clone();
+            state.newest.insert(key.clone(), resource.clone());
+            let is_over = |event: &Event| event.key == key && event.fails();
+            state.unsent.retain(|event| !is_over(event));
+            state.unsent.push_back(Event {
+                key,
+                resource: Some(resource),
+                cause,
+            });
+            true
         });
-        self.recorded.wake();
     }
 
     /// Records that the declaration has `places` and no other.
     pub(crate) fn places<'a>(&self, places: impl Iterator<Item = &'a String>) {
-        let state = &mut *self.state.borrow_mut();
-        let known = state.places.take().unwrap_or_default();
-        let known = |place: &String| known.get(place).copied().unwrap_or_default();
-        let places: BTreeMap<_, _> = places.map(|place| (place.clone(), known(place))).collect();
-        let kept = |key: &Key| place(key).is_none_or(|place| places.contains_key(place));
-        state.newest.retain(|key, _| kept(key));
-        state.places = Some(places);
-        self.recorded.wake();
+        self.state.send_modify(|state| {
+            let known = state.places.take().unwrap_or_default();
+            let known = |place: &String| known.get(place).copied().unwrap_or_default();
+            let places = places.map(|place| (place.clone(), known(place)));
+            let places: BTreeMap<_, _> = places.collect();
+            let kept = |key: &Key| place(key).is_none_or(|place| places.contains_key(place));
+            state.newest.retain(|key, _| kept(key));
+            state.places = Some(places);
+        });
     }
 
     /// Records that `there` is all that exists in the place `at`.
     pub(crate) fn only(&self, at: &str, there: &BTreeSet<&Key>) {
-        let state = &mut *self.state.borrow_mut();
-        let kept = |key: &Key| place(key).is_none_or(|place| place != at || there.contains(key));
-        state.newest.retain(|key, _| kept(key));
-        let known = state.places.get_or_insert_default();
-        known.insert(at.to_owned(), true);
-        self.recorded.wake();
+        self.state.send_modify(|state| {
+            let kept =
+                |key: &Key| place(key).is_none_or(|place| place != at || there.contains(key));
+            state.newest.retain(|key, _| kept(key));
+            let known = state.places.get_or_insert_default();
+            known.insert(at.to_owned(), true);
+        });
+    }
+
+    /// Waits until `find` returns something of the state.
+    async fn until<T>(&self, find: impl Fn(&State) -> Option<T>) -> T {
+        let mut state = self.state.subscribe();
+        loop {
+            let found = find(&state.borrow_and_update());
+            if let Some(found) = found {
+                return found;
+            }
+            let changed = state.changed().await;
+            changed.expect("the state is there as long as the events");
+        }
+    }
+
+    /// Waits until `find` returns something of the newest event of `key`.
+    pub(crate) async fn once<T>(&self, key: &Key, find: impl Fn(&Resource) -> Option<T>) -> T {
+        self.until(|state| find(state.newest.get(key)?)).await
     }
 
     /// Brings the log to what is recorded, whenever the database answers.
@@ -217,14 +235,13 @@ impl Events {
             let mut held: Held = held.collect();
             loop {
                 let own = held.get(&self.controller).and_then(|own| own.0);
-                let next = poll_fn(|context| {
-                    self.recorded.register(context.waker());
-                    let next = self.state.borrow().next(&held);
-                    next.map_or(Poll::Pending, Poll::Ready)
-                });
-                let replaced = pin!(world.replaced(&self.controller, own));
-                let Either::Left((event, _)) = select(next, replaced).await else {
-                    break;
+                let event = {
+                    let next = pin!(self.until(|state| state.next(&held)));
+                    let replaced = pin!(world.replaced(&self.controller, own));
+                    match select(next, replaced).await {
+                        Either::Left((event, _)) => event,
+                        Either::Right(_) => break,
+                    }
                 };
                 if !self.append(world, event, &mut held).await {
                     break;
@@ -270,10 +287,10 @@ impl Events {
                 None => held.remove(key),
             };
         }
-        let unsent = &mut self.state.borrow_mut().unsent;
-        if unsent.front() == Some(&event) {
-            unsent.pop_front();
-        }
+        self.state.send_if_modified(|state| {
+            let sent = state.unsent.pop_front_if(|unsent| *unsent == event);
+            sent.is_some()
+        });
         true
     }
 }
