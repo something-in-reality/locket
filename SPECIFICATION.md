@@ -13,7 +13,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A locket names the host of its `builder` and of its `database`, and the `storage` of what the database writes.
 - The builder, the database, the proxy and each app are on hosts that the files declare.
 - `root` is nobody's user.
-- The database stays on its host, and a machine where it was made, because moving either would delete a disk.
+- A machine stays where it was made, because moving it would delete its disk.
 - A machine is made by a provider that locket has, for a platform with a published image; a guest, by a Mac that runs the
   hypervisor.
 - A machine is in an account that the files name.
@@ -85,24 +85,25 @@ What is wrong in the files is refused with its reason, and nothing changes.
 ## The log (`core/database`, whose `guarantees` check what no day can)
 
 - An event whose append was answered stays through a power cut and through any failure of the storage.
-- An append whose answer from the storage was lost is stored once, or refused.
-- While the storage does not answer, no event is taken. The command says so with the storage's address, and `locket log`
-  says from when to when it was.
+- An append is stored once, also where its answer is lost and its writer sends it again. After a week such an append is
+  refused.
+- While the storage does not answer, no event is taken, and the command says so with the storage's address.
 - While a deploy hears nothing of the database, it asks the controllers themselves, and says what each refuses or fails to
   make, such as the storage: as soon as it answers, within two minutes of a change, and as the deploy gives up, with why
   the database does not answer then. It goes on once that is made.
-- Where `storage` names another address, the log and its files stay at the old one, no log is begun at the new one, and the
-  database does not answer until a person has copied them there.
+- The log is in the storage alone. `locketd` opens the log that is there, and begins one where there is none. So a storage
+  with another address, or a folder on another host, begins empty, and a diff says so.
 - No folder of the bucket is anybody's where the declaration has a wrong number of the project. The controller says the
   right one.
-- A log that is older than the host's copy of it, or gone, is not opened. The reason names the command that makes the log
-  from the copy.
+- Whatever fails, the log is closed and opened again. Within a minute every caller is told why the database does not
+  answer, and it answers within a minute once the storage does.
+- An event names a file only if that is stored. A file that no event names is deleted a week after it was stored.
+- A host's own events are in its memory until they are stored. What is still true is told again after a restart. The history of
+  an outage is lost with it.
 - A host that restarts for its new system while the database does not answer tells only the end of that switch.
-- A command that reads the log goes on where the log is made again from the copy, or becomes another one. It tells no event
-  twice.
-- A storage that has the log of another locket is refused, and nothing in it is changed.
-- Two processes that both believe they have the log do not shut each other out for ever: the one that opened it last keeps
-  it, until the next declaration.
+- A command that reads the log reads it from the beginning where another log takes its place.
+- Each locket of a storage has a log and files of its own there.
+- Of two processes that both believe they have the log, the one that opened it last has it, for ten minutes at least.
 - A `locketd` that starts takes the log at once, however the one before it ended.
 - A host's clock is right, as NTP keeps it.
 - An event has the time of the clock of the host that stored it.

@@ -38,7 +38,7 @@ use tokio::time::Instant;
 use tokio_rustls::rustls;
 
 use crate::command::{Command, Ran};
-use crate::files::{App, CLOUD, Files, Host, LAPTOP, Port, SPARE, VM, ZONE};
+use crate::files::{App, CLOUD, Files, HOSTS, Host, LAPTOP, Port, SPARE, VM, ZONE};
 use crate::mistakes::Mistake;
 use crate::nix::{self, Evaluated};
 use crate::notes::Shown;
@@ -907,43 +907,36 @@ impl World {
         taken.expect("the host takes it");
     }
 
-    /// Returns the copy of the log that the database's host has, and the last position in it.
-    pub(crate) fn back_up(&self) -> Option<(Vec<u8>, u64)> {
-        let path = self.database().join("copy");
-        Some((std::fs::read(&path).ok()?, database::copied(&path)?))
+    /// Returns what the locket's storage has.
+    pub(crate) fn back_up(&self) -> InMemory {
+        self.bucket.fork()
     }
 
-    /// Deletes the log from the locket's storage, and has it made again from `copy` on a new disk of
-    /// the database's host.
-    pub(crate) async fn restore(&self, copy: &[u8]) {
-        self.lose(CLOUD).await;
-        self.stop(CLOUD).await;
-        for object in self.objects(Some("log")).await {
-            self.bucket.delete(&object).await.expect("deleted");
+    /// Puts the log and its files back in the locket's storage as `backup` has them, and restarts `locketd` on
+    /// every host, as a person does.
+    pub(crate) async fn restore(&self, backup: &InMemory) {
+        let running: Vec<&str> = HOSTS.into_iter().filter(|host| self.runs(host)).collect();
+        for host in &running {
+            self.stop(host).await;
         }
-        let directory = self.database();
-        std::fs::create_dir_all(&directory).expect("the database's directory");
-        std::fs::write(directory.join("restore"), copy).expect("written");
-        self.start(CLOUD).await;
+        for folder in ["log", "files"] {
+            for object in self.objects(Some(folder)).await {
+                self.bucket.delete(&object).await.expect("deleted");
+            }
+            copied(backup, &self.bucket, folder).await;
+        }
+        for host in running {
+            self.start(host).await;
+        }
     }
 
     /// Copies the log and its files from the storage at `from` to that at `to`, as a person does it with the
-    /// tools of the storage: `locketd` is stopped meanwhile. Returns what was at `to` before.
-    pub(crate) async fn copy(&self, from: &str, to: &str) -> Vec<Location> {
+    /// tools of the storage.
+    pub(crate) async fn copy(&self, from: &str, to: &str) {
         let [from, to] = [from, to].map(|address| storage_at(&self.buckets, address).1);
-        let before: Vec<ObjectMeta> = to.list(None).try_collect().await.expect("listed");
-        self.stop(CLOUD).await;
         for folder in ["log", "files"] {
-            let objects = from.list(Some(&Location::from(folder))).try_collect();
-            let objects: Vec<ObjectMeta> = objects.await.expect("listed");
-            for ObjectMeta { location, .. } in objects {
-                let object = from.get(&location).await.expect("an object");
-                let bytes = object.bytes().await.expect("its bytes");
-                to.put(&location, bytes.into()).await.expect("written");
-            }
+            copied(&from, &to, folder).await;
         }
-        self.start(CLOUD).await;
-        before.into_iter().map(|object| object.location).collect()
     }
 
     /// Has the locket's storage answer nothing, if `away`, or answer again; the database's host is
@@ -952,10 +945,6 @@ impl World {
         self.stop(CLOUD).await;
         self.faults.down.store(away, SeqCst);
         self.start(CLOUD).await;
-    }
-
-    fn database(&self) -> PathBuf {
-        self.hosts.directories(&name(CLOUD)).state.join("database")
     }
 
     /// Returns how many programs of logins run, on every host.
@@ -1159,6 +1148,7 @@ fn said(declaration: &Declaration) -> Files {
         records: records.collect(),
         ports: ports.collect(),
         secret: None,
+        database: declaration.database.to_string(),
         storage: declaration.storage.address.clone(),
         relay: declaration.relay.iter().map(ToString::to_string).collect(),
         abroad: false,
@@ -1207,7 +1197,9 @@ fn storages(
     let storages = move |address: &str| {
         let admits = |bucket| {
             let google = providers.google_cloud.lock();
-            google.admits_to(bucket, "log/", "database", CLOUD)
+            HOSTS
+                .iter()
+                .any(|host| google.admits_to(bucket, "log/", "database", host))
         };
         if !address.strip_prefix("gs://").is_none_or(admits) {
             let (storage, faults) = Faulty::bucket(address, InMemory::new());
@@ -1217,6 +1209,17 @@ fn storages(
         storage_at(&buckets, address).0
     };
     (Arc::new(storages), faults)
+}
+
+/// Copies each object of `folder` from `from` to `to`.
+async fn copied(from: &InMemory, to: &InMemory, folder: &str) {
+    let objects = from.list(Some(&Location::from(folder))).try_collect();
+    let objects: Vec<ObjectMeta> = objects.await.expect("listed");
+    for ObjectMeta { location, .. } in objects {
+        let object = from.get(&location).await.expect("an object");
+        let bytes = object.bytes().await.expect("its bytes");
+        to.put(&location, bytes.into()).await.expect("written");
+    }
 }
 
 fn name(name: &str) -> Name {

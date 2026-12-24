@@ -1,11 +1,9 @@
 //! What the log and the files guarantee.
 
 use std::assert_matches;
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 
-use object_store::{PutMode, UpdateVersion};
 use schema::Retention;
 
 use super::*;
@@ -15,7 +13,7 @@ async fn an_event_is_there_once_its_append_returns() {
     on_each(async |place| {
         let mut held = Vec::new();
         for value in 0..4 {
-            let open = place.open(1000).await;
+            let open = place.open().await;
             assert_matches!(append(&open.store, &[note("a", [value])]).await, Ok(_));
             held.push([value]);
             assert_eq!(values(&open.store).await, held);
@@ -32,7 +30,7 @@ async fn an_event_is_there_once_its_append_returns() {
 async fn an_append_whose_answers_are_lost_is_stored_once() {
     on_each(async |place| {
         let topics = [(NOTES, Retention::Period(0))].into();
-        let mut open = place.open(1000).await;
+        let mut open = place.open().await;
         for value in 0..12 {
             let key = value.to_string();
             let puts = [note(&key, [100]), note(&key, [value])];
@@ -40,7 +38,7 @@ async fn an_append_whose_answers_are_lost_is_stored_once() {
             place.faults.lost.store(3, SeqCst);
             while append_as(id, &open.store, &puts).await.is_err() {
                 place.faults.lost.store(0, SeqCst);
-                open = place.open(1000).await;
+                open = place.open().await;
                 // This deletes the first of the two events, if it is there.
                 let retained = open.store.retain(1000, &topics).await;
                 retained.expect("retained");
@@ -56,60 +54,27 @@ async fn an_append_whose_answers_are_lost_is_stored_once() {
 }
 
 #[tokio::test]
-async fn a_log_that_got_no_event_is_written_anew() {
+async fn two_lockets_in_one_storage_have_each_a_log_and_files_of_their_own() {
     on_each(async |place| {
-        // Its first batch never arrived.
-        let store = Store::open(&place.storage, 0).await.expect("opened");
-        let mut copy = Vec::new();
-        store.copy(&mut copy).await.expect("copied");
-        store.close().await;
-        fs::write(place.host.path().join("restore"), copy).expect("written");
-        let open = place.open(1000).await;
-        assert_matches!(append(&open.store, &[note("a", [0])]).await, Ok(_));
-        assert_eq!(values(&open.store).await, [[0]]);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_log_of_another_locket_is_refused_and_stays() {
-    on_each(async |place| {
-        let open = place.open(1000).await;
-        assert_matches!(append(&open.store, &[note("a", [0])]).await, Ok(_));
-        let refused = place.open_of(locket(1), 2000).await;
-        assert_matches!(refused, Err(Error::Foreigner { locket: other, .. }) if other == locket(0));
-        assert_matches!(append(&open.store, &[note("a", [1])]).await, Ok(_));
-        assert_eq!(values(&open.store).await, [[0], [1]]);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_old_log_is_refused_once_the_events_went_on_without_it() {
-    on_each(async |place| {
-        let open = place.open(1000).await;
-        assert_matches!(append(&open.store, &[note("a", [0])]).await, Ok(_));
-        open.hourly(1000, place.host.path()).await.expect("copied");
-        // This one is in no copy.
-        assert_matches!(append(&open.store, &[note("a", [1])]).await, Ok(_));
-        open.store.close().await;
-
-        let (copy, restore) = (
-            place.host.path().join("copy"),
-            place.host.path().join("restore"),
-        );
-        // The events go on from the copy, in another storage.
-        let elsewhere = Place::memory(InMemory::new());
-        fs::copy(&copy, elsewhere.host.path().join("restore")).expect("copied");
-        elsewhere.open(2000).await;
-        fs::copy(elsewhere.host.path().join("copy"), &copy).expect("copied");
-
-        // An attempt adds nothing to it.
-        for time in [3000, 4000] {
-            assert_matches!(place.try_open(time).await, Err(Error::Lost { .. }));
+        let opened = [place.open().await, place.open_of(locket(1)).await];
+        let mut files = Vec::new();
+        for (open, value) in opened.iter().zip([0, 1]) {
+            let file = open.files.store(contents(vec![value]), 1000, &open.store);
+            let file = file.await.expect("stored");
+            let put = Put {
+                file: Some(file),
+                ..note("a", [value])
+            };
+            assert_matches!(append(&open.store, &[put]).await, Ok(_));
+            files.push(file);
         }
-        fs::rename(&copy, &restore).expect("renamed");
-        assert_eq!(values(&place.open(5000).await.store).await, [[0]]);
+        for ((open, value), file) in opened.iter().zip([0, 1]).zip(files) {
+            open.files.sweep(1000, &open.store).await.expect("swept");
+            assert_eq!(values(&open.store).await, [[value]]);
+            let read = open.files.read(file, 0).await.expect("read");
+            let read = collected(read.expect("there")).await;
+            assert_eq!(read.expect("whole"), [value]);
+        }
     })
     .await;
 }
@@ -117,12 +82,12 @@ async fn an_old_log_is_refused_once_the_events_went_on_without_it() {
 #[tokio::test]
 async fn who_opened_the_log_last_alone_writes_to_it() {
     on_each(async |place| {
-        let first = place.open(1000).await;
+        let first = place.open().await;
         assert_matches!(append(&first.store, &[note("a", [0])]).await, Ok(_));
-        let second = place.open(1000).await;
+        let second = place.open().await;
         let refused = append(&first.store, &[note("a", [1])]).await;
-        assert_matches!(refused, Err(Error::Log(_)));
-        assert_matches!(first.store.closed().await, slatedb::CloseReason::Fenced);
+        assert_matches!(refused, Err(Error::Taken));
+        assert_matches!(first.store.closed().await, Error::Taken);
         assert_matches!(append(&second.store, &[note("a", [2])]).await, Ok(_));
         assert_eq!(values(&second.store).await, [[0], [2]]);
     })
@@ -130,98 +95,9 @@ async fn who_opened_the_log_last_alone_writes_to_it() {
 }
 
 #[tokio::test]
-async fn a_log_lost_from_the_storage_is_refused_and_made_again_from_its_copy_alone() {
-    on_each(async |place| {
-        let (copy, restore) = (
-            place.host.path().join("copy"),
-            place.host.path().join("restore"),
-        );
-        let open = place.open(1000).await;
-        for value in 0..4 {
-            assert_matches!(append(&open.store, &[note("a", [value])]).await, Ok(_));
-        }
-        let kept = records(&open.store).await;
-        open.hourly(1000, place.host.path()).await.expect("copied");
-        // This one is in no copy.
-        let lost = append(&open.store, &[note("a", [4]), note("a", [5])]).await;
-        let lost = after(lost.expect("appended"), 1);
-        open.store.close().await;
-        place.clear().await;
-
-        assert_matches!(place.try_open(2000).await, Err(Error::Lost { .. }));
-        fs::rename(&copy, &restore).expect("renamed");
-        let open = place.open(2000).await;
-        assert!(!restore.exists() && copy.exists());
-        assert_eq!(records(&open.store).await, kept);
-
-        let page = async |after| open.store.page(&NOTES, None, Start::After(after)).await;
-        assert_matches!(page(lost).await, Err(Error::Elsewhere(position)) if position == lost);
-        let begun = *open.store.stored().borrow();
-        assert_matches!(page(begun).await, Ok(page) if page.next == begun);
-        let appended = append(&open.store, &[note("a", [6])]).await;
-        assert_matches!(appended, Ok(position) if position == begun.next());
-        assert_matches!(page(lost).await, Err(Error::Elsewhere(_)));
-        assert_matches!(page(begun).await, Ok(page) if page.events.len() == 1);
-        assert_matches!(page(after(begun, 2)).await, Err(Error::Elsewhere(_)));
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_copy_replaces_a_log_that_is_there_and_half_a_copy_replaces_none() {
-    on_each(async |place| {
-        let (copy, restore) = (
-            place.host.path().join("copy"),
-            place.host.path().join("restore"),
-        );
-        let open = place.open(1000).await;
-        // More than one batch of the restore.
-        let large = vec![7; 700 << 10];
-        for _ in 0..4 {
-            assert_matches!(
-                append(&open.store, &[note("a", large.clone())]).await,
-                Ok(_)
-            );
-        }
-        open.hourly(1000, place.host.path()).await.expect("copied");
-        assert_matches!(append(&open.store, &[note("a", [1])]).await, Ok(_));
-        open.store.close().await;
-
-        let whole = fs::read(&copy).expect("a copy");
-        for damaged in [&whole[..whole.len() / 2], &whole[1..], &[]] {
-            fs::write(&restore, damaged).expect("written");
-            assert_matches!(place.try_open(2000).await, Err(Error::Copy(_)));
-        }
-        fs::remove_file(&restore).expect("removed");
-        assert_eq!(values(&place.open(2000).await.store).await.len(), 5);
-
-        fs::write(&restore, &whole).expect("written");
-        assert_eq!(values(&place.open(3000).await.store).await, vec![large; 4]);
-        let logs = place
-            .storage
-            .objects
-            .list_with_delimiter(Some(&Location::from("log")))
-            .await;
-        let logs = logs.expect("listed").common_prefixes;
-        let held = async |log: &Location| place.storage.list(log).await.expect("listed").len();
-        let mut held_by_logs = Vec::new();
-        for log in &logs {
-            held_by_logs.push(held(log).await);
-        }
-        held_by_logs.retain(|held| *held > 0);
-        assert_eq!(
-            held_by_logs.len(),
-            1,
-            "the log that the copy replaced is deleted"
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_page_ends_at_256_events_or_a_mebibyte_and_the_next_begins_after_it() {
     on_each(async |place| {
-        let store = place.open(1000).await.store;
+        let store = place.open().await.store;
         let small = append(&store, &vec![note("small", [0]); 256]).await;
         let small = small.expect("appended");
         let large = append(&store, &vec![note("large", vec![0; 400 << 10]); 4]).await;
@@ -247,7 +123,7 @@ async fn a_page_ends_at_256_events_or_a_mebibyte_and_the_next_begins_after_it() 
 #[tokio::test]
 async fn a_page_of_the_newest_holds_each_keys_value_and_no_removal() {
     on_each(async |place| {
-        let store = place.open(1000).await.store;
+        let store = place.open().await.store;
         let removal = Put {
             value: None,
             ..note("b", [])
@@ -271,7 +147,7 @@ async fn a_page_of_the_newest_holds_each_keys_value_and_no_removal() {
 #[tokio::test]
 async fn a_file_is_read_from_any_byte_on() {
     on_each(async |place| {
-        let open = place.open(1000).await;
+        let open = place.open().await;
         let file = open.files.store(contents("whole"), 1000, &open.store).await;
         let file = file.expect("stored");
         for start in 0..=5 {
@@ -295,7 +171,7 @@ async fn a_file_is_read_from_any_byte_on() {
 #[tokio::test]
 async fn a_file_that_is_written_in_parts_is_whole() {
     on_each(async |place| {
-        let open = place.open(1000).await;
+        let open = place.open().await;
         // More than one request takes.
         let mebibytes = (0..12).map(|number| Ok(Bytes::from(vec![number; 1 << 20])));
         let mebibytes = futures::stream::iter(mebibytes).boxed();
@@ -315,7 +191,7 @@ async fn a_file_that_is_written_in_parts_is_whole() {
 #[tokio::test]
 async fn a_file_that_is_not_whole_is_refused_and_leaves_nothing() {
     on_each(async |place| {
-        let open = place.open(1000).await;
+        let open = place.open().await;
         let cut = || schema::Error::Retry("the writer ended".to_owned());
         // One that fits into a request, and one of which a part is written.
         for mebibytes in [1, 11] {
@@ -350,60 +226,6 @@ async fn a_file_that_is_not_whole_is_refused_and_leaves_nothing() {
     .await;
 }
 
-#[tokio::test]
-async fn a_name_is_taken_once_and_replaced_as_it_was_read() {
-    on_each(async |place| {
-        let objects = &place.storage.objects;
-        let at = Location::from("name");
-        let put = async |bytes: &'static str, mode: PutMode| {
-            objects.put_opts(&at, bytes.into(), mode.into()).await
-        };
-        // Each write is made twice, as one is whose answer is lost.
-        put("first", PutMode::Create).await.expect("taken");
-        assert_matches!(
-            put("first", PutMode::Create).await,
-            Err(object_store::Error::AlreadyExists { .. })
-        );
-        if !place.storage.is_conditional() {
-            return;
-        }
-        let read = objects.get(&at).await.expect("read").meta;
-        let version = PutMode::Update(UpdateVersion {
-            e_tag: read.e_tag,
-            version: read.version,
-        });
-        put("second", version.clone()).await.expect("replaced");
-        assert_matches!(
-            put("second", version).await,
-            Err(object_store::Error::Precondition { .. })
-        );
-        let read = place.storage.read(&at).await.expect("read");
-        assert_eq!(read, Some("second".into()));
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_listing_has_every_object() {
-    on_each(async |place| {
-        // A bucket lists 1,000 at a time.
-        let names = (0..1100).map(|number| Location::from(format!("many/{number}")));
-        let names = BTreeSet::from_iter(names);
-        let put = async |at| {
-            let put = place.storage.objects.put(at, "".into()).await;
-            put.expect("put");
-        };
-        let puts = futures::stream::iter(&names);
-        puts.for_each_concurrent(AT_ONCE, put).await;
-        let listed = place.storage.list(&Location::from("many")).await;
-        assert_eq!(BTreeSet::from_iter(listed.expect("listed")), names);
-    })
-    .await;
-}
-
-/// The store that the release before this one of SlateDB wrote, or an earlier one of the three that
-/// this one reads. To raise the version, write it anew with the present one first:
-/// `cargo test -p database -- --ignored a_store_of_this_version_is_written`.
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/store");
 
 fn copied(from: &Path, to: &Path) {
@@ -423,12 +245,12 @@ async fn a_store_of_the_version_before_opens() {
     let place = Place::folder();
     let folder = place.folder.as_ref().expect("a folder").path();
     copied(Path::new(FIXTURE), folder);
-    let open = place.open(5000).await;
+    let open = place.open().await;
     let held: Vec<_> = (0..8).map(|value| [value]).collect();
     assert_eq!(values(&open.store).await, held);
     assert_matches!(append(&open.store, &[note("a", [8])]).await, Ok(_));
     open.store.close().await;
-    assert_eq!(values(&place.open(6000).await.store).await.len(), 9);
+    assert_eq!(values(&place.open().await.store).await.len(), 9);
 }
 
 #[tokio::test]
@@ -437,7 +259,7 @@ async fn a_store_of_this_version_is_written() {
     let place = Place::folder();
     // Half of the events are in the tables, and half in the write-ahead log.
     for value in 0..8 {
-        let open = place.open(1000).await;
+        let open = place.open().await;
         assert_matches!(append(&open.store, &[note("a", [value])]).await, Ok(_));
         if value < 4 {
             open.store.close().await;

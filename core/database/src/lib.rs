@@ -9,38 +9,28 @@
 //! always kept, and an older one as long as its topic's [`Retention`](schema::Retention) says.
 //!
 //! The events (`store`) and their files (`files`) are in the locket's `storage`, a bucket or a
-//! folder, which alone keeps them: the database answers while the storage does. In its directory on
-//! the host is a `copy` of the events, written every hour, which the host's
-//! backup takes. Renamed to `restore`, it replaces the log at the next opening. That is how a log is
-//! restored, and how one of an old version of SlateDB is read. A log that ends before the copy does is
-//! an old one, and is not opened. Nor is a log begun in a storage that has none where there is a copy,
-//! such as at an address that `storage` names since the last declaration.
+//! folder, which alone keeps them. A process opens the log that is there, and begins one where there
+//! is none. Whoever opened it last has it. If anything fails, the process closes the log, waits, and
+//! opens it again. Meanwhile the log of the host, the component's state and the `retry` that answers
+//! every call say why.
 //!
 //! An append is acknowledged once its events are in the storage. A caller that gets no answer sends it
 //! again with the id that it drew for it. The log knows an id for a week, so the append is stored once.
-//!
-//! The database opens its log again whenever that closes: at once, and after longer and longer waits
-//! where that fails. Meanwhile the log of the host, the component's state and the `retry` that
-//! answers every call say why.
 
-use std::path::Path;
-use std::sync::{Arc, Weak};
+use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use std::{fmt, fs};
 
-use atomic_write_file::AtomicWriteFile;
-use backon::BackoffBuilder as _;
 use futures::future::BoxFuture;
-use kernel::{Handle, Message, blocking};
+use kernel::{Handle, Message};
 use parking_lot::Mutex;
-use schema::database::{self, Append, File, Id, Next, Page, Position, Put, ReadFile, Start};
-use schema::declaration::Declaration;
+use schema::database::{self, Append, File, Next, Page, Position, ReadFile, Start};
+use schema::declaration::{self, Declaration};
+use schema::identity::{Id, Locket};
 use schema::kernel::State;
-use schema::outage::Outage;
-use schema::{Caller, Event as _, Interface, Placement, Report, Request, TopicName, native};
-use slatedb::CloseReason;
-use tokio::sync::{Notify, watch};
-use tokio::time::Instant;
+use schema::{Caller, Interface, Name, Report, Request, TopicName};
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
 mod admit;
@@ -56,45 +46,23 @@ mod store;
 use error::Error;
 use files::{Contents, Files};
 pub use storage::{Identity, Storage, Token, Unaddressed};
-use store::{Head, Owner, Store};
+use store::Store;
 
 /// How long a read waits for an event before it answers with an empty page.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// How often the topics' retention is applied, which is a write each time it deletes something.
-const RETAIN: Duration = Duration::from_secs(10 * 60);
+/// How often the log and the files are swept of what is no longer kept.
+const SWEEP: Duration = Duration::from_secs(60 * 60);
 
-/// How often the files that no event names are looked for, and the log is copied.
-const HOURLY: Duration = Duration::from_secs(60 * 60);
-
-/// How often a log is copied that is larger than what is kept of it in memory ([`store::HELD`]).
-const DAILY: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// How long the storage may answer nothing before an attempt to open the log counts as failed, and
-/// how long an attempt may take before it is said that it goes on.
-const OPENING: Duration = Duration::from_secs(60);
-
-/// How long the storage may take before it is asked what is the matter: with the answer, less than the
-/// ten seconds after which a command says that the database does not answer.
-const SLOW: Duration = Duration::from_secs(5);
-
-/// Returns the last position in the copy at `path`, or `None` if it is no copy.
-#[cfg(feature = "test-utils")]
-pub fn copied(path: &Path) -> Option<u64> {
-    store::copied(path).ok().filter(|last| *last > 0)
-}
-
-/// The waits between attempts to open the log: 1 s, doubling to a minute, without end.
-const WAITS: backon::ExponentialBuilder = backon::ExponentialBuilder::new()
-    .with_min_delay(Duration::from_secs(1))
-    .with_max_delay(Duration::from_secs(60))
-    .without_max_times();
+/// How long the storage has to answer. With the time that closing the log takes, a caller is told
+/// within a minute why the database does not answer.
+const ANSWER: Duration = Duration::from_secs(45);
 
 /// The database of one kernel, open while the declaration places it on the kernel's host. The
 /// kernel creates it as it starts ([`kernel::Builder::native`]).
 pub struct Database {
     shared: Arc<Shared>,
-    /// The task that opens and closes it, and applies the topics' retention.
+    /// The task that opens and closes the log.
     keeping: Mutex<Option<AbortOnDropHandle<()>>>,
 }
 
@@ -116,25 +84,6 @@ struct Shared {
     /// The log and the files, while they are open.
     open: watch::Sender<Option<Arc<Open>>>,
     state: watch::Sender<State>,
-    /// Locked by whoever writes to the log.
-    writing: tokio::sync::Mutex<()>,
-    /// Since when and why no event is taken, while that is so.
-    stopped: watch::Sender<Option<Stopped>>,
-    /// What is to be told in the log of the times when it was so.
-    outages: Mutex<Vec<Outage>>,
-    /// Told once there is another.
-    resumed: Notify,
-    /// The number that tells this process from another of the same host.
-    process: u64,
-    /// The serial of the declaration by which this process last opened the log.
-    had: Mutex<Option<u64>>,
-}
-
-#[derive(Debug, Clone)]
-struct Stopped {
-    /// In milliseconds since the Unix epoch.
-    since: u64,
-    why: String,
 }
 
 /// The log and its files, opened.
@@ -142,99 +91,22 @@ struct Stopped {
 struct Open {
     store: Store,
     files: Files,
-    storage: Storage,
-    /// The last position of the log when it was last copied, and from when it is copied again.
-    copied: Mutex<Option<(Position, Instant)>>,
 }
 
 impl Open {
-    /// Opens the log of `storage` at `time` as `owner`, which `had` it already or not. The host's
-    /// `directory` has the `copy` of the log; if it has a `restore`, the log is made anew from that,
-    /// which then is the copy.
-    async fn new(
-        storage: Storage,
-        owner: Owner,
-        had: bool,
-        directory: &Path,
-        time: u64,
-    ) -> Result<Open, Error> {
-        let (copy, restore) = (directory.join("copy"), directory.join("restore"));
-        let held = Head::read(&storage).await?;
-        if let Some(held) = &held {
-            held.admit(&owner, had)?;
-        }
-        let mut head = Head {
-            owner,
-            log: held.as_ref().map_or(0, |held| held.log),
-        };
-        let is_restored = fs::exists(&restore)?;
-        let mut least = 0;
-        if is_restored {
-            head.renew(&storage, &fs::read(&restore)?).await?;
-        } else {
-            least = store::copied(&copy)?;
-            if held.is_none() && least > 0 {
-                return Err(Error::Lost {
-                    directory: directory.to_owned(),
-                });
-            }
-            if held.as_ref() != Some(&head) {
-                head.write(&storage).await?;
-            }
-        }
-        store::clean(&storage, head.log).await?;
-        let opened = async |log| {
-            let store = Store::open(&storage, log).await?;
-            if *store.stored().borrow() < Position::from(least) {
-                store.close().await;
-                return Err(Error::Lost {
-                    directory: directory.to_owned(),
-                });
-            }
-            store.begin(time).await?;
-            Ok(store)
-        };
-        let store = opened(head.log).await;
-        let store = store.map_err(|error| match error {
-            Error::Log(source) if source.kind() == slatedb::ErrorKind::Data => Error::Unreadable {
-                directory: directory.to_owned(),
-                source,
-            },
-            error => error,
-        })?;
-        let open = Open {
-            store,
-            files: Files::new(storage.clone())?,
-            storage,
-            copied: Mutex::new(None),
-        };
-        if is_restored {
-            // This ends after every log that went on without what was restored.
-            open.copy(&copy).await?;
-            fs::remove_file(&restore)?;
-        }
-        Ok(open)
+    /// Opens the log of `locket` in `storage`, and begins one if there is none.
+    async fn new(storage: Storage, locket: Id<Locket>) -> Result<Open, Error> {
+        storage.creates_once(locket).await?;
+        Ok(Open {
+            store: Store::open(&storage, locket).await?,
+            files: Files::new(storage, locket)?,
+        })
     }
 
-    /// Writes a copy of the log to `to`, and returns its size.
-    async fn copy(&self, to: &Path) -> Result<u64, Error> {
-        let mut file = AtomicWriteFile::open(to)?;
-        let size = self.store.copy(&mut file).await?;
-        blocking(|| file.commit())?;
-        Ok(size)
-    }
-
-    /// Writes a copy of the log to `directory` if one is due and there are events since the last, and deletes the
-    /// files that no event names.
-    async fn hourly(&self, time: u64, directory: &Path) -> Result<(), Error> {
-        let last = *self.store.stored().borrow();
-        let copied = *self.copied.lock();
-        if copied.is_none_or(|(copied, until)| copied != last && until <= Instant::now()) {
-            let size = self.copy(&directory.join("copy")).await?;
-            let fits = size <= store::HELD;
-            let until = Instant::now() + if fits { Duration::ZERO } else { DAILY };
-            *self.copied.lock() = Some((last, until));
-        }
+    /// Deletes what the retention of `declaration` no longer keeps at `time`, and the files that no event
+    /// names.
+    async fn sweep(&self, time: u64, declaration: &Declaration) -> Result<(), Error> {
+        self.store.retain(time, &declaration.topics()).await?;
         self.files.sweep(time, &self.store).await
     }
 }
@@ -273,14 +145,8 @@ impl Database {
             reach: Box::new(reach),
             open: watch::Sender::new(None),
             state: watch::Sender::new(State::Loading),
-            writing: tokio::sync::Mutex::default(),
-            stopped: watch::Sender::new(None),
-            outages: Mutex::default(),
-            resumed: Notify::new(),
-            process: random(),
-            had: Mutex::default(),
         });
-        let keeping = tokio::spawn(keep(Arc::downgrade(&shared)));
+        let keeping = tokio::spawn(keep(Arc::clone(&shared)));
         Database {
             shared,
             keeping: Mutex::new(Some(AbortOnDropHandle::new(keeping))),
@@ -308,10 +174,7 @@ impl kernel::Native for Database {
     fn close(&self) -> BoxFuture<'static, ()> {
         drop(self.keeping.lock().take());
         let shared = Arc::clone(&self.shared);
-        Box::pin(async move {
-            shared.close().await;
-            shared.stopped.send_replace(None);
-        })
+        Box::pin(async move { shared.close().await })
     }
 }
 
@@ -327,7 +190,7 @@ fn is<R: Request>(interface: &Interface, function: &str) -> bool {
 impl Shared {
     /// Answers `message`, the call by `by` of `function` of `interface`, which the kernel admitted.
     async fn answer(
-        self: Arc<Self>,
+        &self,
         by: Caller,
         interface: Interface,
         function: String,
@@ -384,61 +247,11 @@ impl Shared {
         self.open.borrow().clone().ok_or_else(|| self.closed())
     }
 
-    /// Returns why the log is not open: [`Error::Stopped`] if it did not open or closed, and
-    /// [`Error::Closed`] otherwise.
+    /// Returns why the log is not open.
     fn closed(&self) -> Error {
         match &*self.state.borrow() {
             State::Restarting(report) => Error::Stopped(report.clone()),
             _ => Error::Closed,
-        }
-    }
-
-    /// Has the state, the host's log and each caller say `why` no event is taken, which is so since
-    /// `since`.
-    fn stop(&self, since: u64, why: String) {
-        self.stopped.send_if_modified(|stopped| {
-            let first = stopped.is_none();
-            stopped.get_or_insert_with(|| Stopped {
-                since,
-                why: why.clone(),
-            });
-            first
-        });
-        let state = State::Restarting(why.clone());
-        let told = |before: &mut State| std::mem::replace(before, state.clone()) != state;
-        if self.state.send_if_modified(told) {
-            tracing::warn!("no event is taken until this is over: {why}");
-        }
-    }
-
-    /// Ends what [`Shared::stop`] began, once the log is open, which the log of the locket tells too.
-    fn resume(&self) {
-        if self.open.borrow().is_none() {
-            return;
-        }
-        let Some(Stopped { since, why }) = self.stopped.send_replace(None) else {
-            return;
-        };
-        self.state.send_replace(State::Running);
-        tracing::info!("events are taken again; they were not because of this: {why}");
-        let until = self.now();
-        self.outages.lock().push(Outage { since, until, why });
-        self.resumed.notify_one();
-    }
-
-    /// Returns why no event is taken, once it is so, or once `storage` takes none though it is asked
-    /// after [`SLOW`]. Whoever waits for it gives up what waits for the storage, so that a caller
-    /// is told, and what it brought is not held in memory for as long as the storage is away.
-    async fn stopped(&self, storage: &Storage) -> Error {
-        let mut stopped = self.stopped.subscribe();
-        tokio::select! {
-            biased;
-            Ok(stopped) = stopped.wait_for(Option::is_some) => {
-                Error::Stopped(stopped.as_ref().expect("it is so").why.clone())
-            }
-            error = silent(storage, Duration::ZERO) => {
-                Error::Stopped(report(storage.address(), &error))
-            }
         }
     }
 
@@ -450,32 +263,6 @@ impl Shared {
         }
     }
 
-    /// Awaits `write` to `open` for the holder of `writing`, and says that no event is taken while the
-    /// storage takes none. Ends with [`Error::Closed`] once `open` is closed.
-    async fn write<T>(
-        &self,
-        open: &Open,
-        write: impl Future<Output = Result<T, Error>>,
-    ) -> Result<T, Error> {
-        let storage = &open.storage;
-        let since = self.now();
-        let told = async {
-            let error = silent(storage, Duration::ZERO).await;
-            self.stop(since, report(storage.address(), &error));
-            std::future::pending().await
-        };
-        let written = tokio::select! {
-            biased;
-            written = write => written,
-            () = open.store.ended() => Err(Error::Closed),
-            never = told => never,
-        };
-        if written.is_ok() {
-            self.resume();
-        }
-        written
-    }
-
     /// Returns the kernel's time, in milliseconds since the Unix epoch.
     fn now(&self) -> u64 {
         let time = (self.kernel.now().duration_since(SystemTime::UNIX_EPOCH)).unwrap_or_default();
@@ -485,16 +272,12 @@ impl Shared {
     /// Stores `contents`, for an event to name.
     async fn store(&self, contents: Contents) -> Result<File, Error> {
         let open = self.open()?;
-        tokio::select! {
-            biased;
-            stored = open.files.store(contents, self.now(), &open.store) => stored,
-            stopped = self.stopped(&open.storage) => Err(stopped),
-        }
+        open.files.store(contents, self.now(), &open.store).await
     }
 
     /// Appends the puts of `append` to `topic` by `by`.
     async fn append(
-        self: Arc<Self>,
+        &self,
         by: Caller,
         topic: TopicName,
         append: Append,
@@ -503,16 +286,11 @@ impl Shared {
             id, puts, cause, ..
         } = append;
         admit::append(&by, &topic, &puts)?;
-        let open = self.open()?;
+        let (open, now) = (self.open()?, self.now());
         // A batch that is begun is written, also where the caller goes away.
         let appended = tokio::spawn(async move {
-            let _turn = tokio::select! {
-                biased;
-                turn = self.writing.lock() => turn,
-                stopped = self.stopped(&open.storage) => return Err(stopped),
-            };
-            let append = (open.store).append(&by, self.now(), id, &topic, &puts, cause);
-            self.write(&open, append).await
+            let store = &open.store;
+            store.append(&by, now, id, &topic, &puts, cause).await
         });
         appended.await.expect("an append does not panic")
     }
@@ -532,15 +310,11 @@ impl Shared {
         let opened = open.borrow_and_update().clone();
         let opened = opened.ok_or_else(|| self.closed())?;
         let mut stored = opened.store.stored();
-        let waited = tokio::time::sleep(WAIT);
+        let waited = sleep(WAIT);
         tokio::pin!(waited);
         loop {
             stored.mark_unchanged();
-            let page = tokio::select! {
-                biased;
-                page = opened.store.page(topic, key, start) => page?,
-                stopped = self.stopped(&opened.storage) => return Err(stopped),
-            };
+            let page = opened.store.page(topic, key, start).await?;
             if !page.events.is_empty() || !matches!(start, Start::After(_)) {
                 return Ok(page);
             }
@@ -565,16 +339,9 @@ impl Shared {
         start: u64,
     ) -> Result<Contents, Error> {
         let open = self.open()?;
-        let contents = async {
-            match open.store.file(topic, position).await? {
-                Some(file) => open.files.read(file, start).await,
-                None => Ok(None),
-            }
-        };
-        let contents = tokio::select! {
-            biased;
-            contents = contents => contents?,
-            stopped = self.stopped(&open.storage) => return Err(stopped),
+        let contents = match open.store.file(topic, position).await? {
+            Some(file) => open.files.read(file, start).await?,
+            None => None,
         };
         contents.ok_or_else(|| Error::Fileless {
             topic: topic.clone(),
@@ -583,189 +350,109 @@ impl Shared {
     }
 }
 
-/// Returns why `storage` takes no object, once it has taken none for `long`. It is asked each
-/// [`SLOW`].
-async fn silent(storage: &Storage, long: Duration) -> Error {
-    let mut since = None;
-    loop {
-        tokio::time::sleep(SLOW).await;
-        match storage.refusal().await {
-            None => since = None,
-            Some(error) if since.get_or_insert_with(Instant::now).elapsed() >= long => {
-                return error;
-            }
-            Some(_) => {}
-        }
+/// Returns the storage of the database that `declaration` places on `host`, if it does.
+fn placed(declaration: Option<&Arc<Declaration>>, host: &Name) -> Option<declaration::Storage> {
+    let placed = declaration.filter(|declaration| declaration.database == *host);
+    placed.map(|declaration| declaration.storage.clone())
+}
+
+/// Returns how long the log stays closed after `error`, the `failures`th in a row: a second, doubling
+/// to ten. Another process that opened the log has it for ten minutes, so that two that both believe
+/// that it is theirs do not take it from each other all the time.
+fn pause(error: &Error, failures: u32) -> Duration {
+    match error {
+        Error::Taken => Duration::from_secs(10 * 60),
+        _ => Duration::from_secs(1_u64 << failures.min(4)).min(Duration::from_secs(10)),
     }
 }
 
-/// Returns `error` and its sources on one line, after the address of the storage.
-fn report(address: &str, error: &Error) -> String {
-    format!("`{address}`: {}", Report::new(error))
-}
-
-/// Opens the database `shared` while a declaration places it on its kernel's host, opens it again
-/// whenever its log closes, and applies the topics' retention as it opens and each [`RETAIN`] after.
-/// Returns once the kernel is dropped.
-async fn keep(shared: Weak<Shared>) {
-    let Some(mut declarations) = shared.upgrade().map(|shared| shared.kernel.declarations()) else {
-        return;
-    };
-    let mut waits = WAITS.build();
-    let mut hourly = Instant::now();
+/// Has the log of `shared` open while a declaration places the database on its kernel's host. Returns
+/// once the kernel is dropped.
+async fn keep(shared: Arc<Shared>) {
+    let mut declarations = shared.kernel.declarations();
+    let host = shared.kernel.host();
+    let mut failures = 0;
     loop {
-        let declaration = declarations.borrow_and_update().clone();
-        let Some(shared) = shared.upgrade() else {
-            return;
-        };
-        let host = shared.kernel.host();
-        let placed = declaration.filter(|declaration| declaration.database == *host);
-        let was_open = shared.open.borrow().is_some();
-        let mut wait = RETAIN;
-        if let Some(declaration) = placed {
-            let kept = shared.kept(&declaration).await;
-            if kept.is_ok() && was_open {
-                waits = WAITS.build();
-            }
-            if let Err(error) = kept {
-                shared.stop(shared.now(), report(&declaration.storage.address, &error));
-                if matches!(error, Error::Owned) {
-                    // The database goes on elsewhere.
-                    shared.stopped.send_replace(None);
-                }
-                wait = waits.next().expect("the waits are without end");
-            }
-            if hourly <= Instant::now() && shared.stopped.borrow().is_none() {
-                hourly = Instant::now() + HOURLY;
-                shared.hourly().await;
-            }
-        } else if was_open {
-            shared.close().await;
-            shared.stopped.send_replace(None);
-            shared.state.send_replace(State::Loading);
-        }
-        let open = shared.open.borrow().clone();
-        let closed = async {
-            match &open {
-                Some(open) => (open.store.closed().await, open.storage.address()),
+        let storage = placed(declarations.borrow_and_update().as_ref(), host);
+        let served = async {
+            match &storage {
+                Some(_) => shared.serve(&mut failures).await,
                 None => std::future::pending().await,
             }
         };
+        let failed = tokio::select! {
+            biased;
+            moved = declarations.wait_for(|it| placed(it.as_ref(), host) != storage) => {
+                match moved.map(drop) {
+                    Ok(()) => None,
+                    Err(_) => return,
+                }
+            }
+            error = served => Some(error),
+        };
+        let Some((error, storage)) = failed.zip(storage) else {
+            shared.state.send_replace(State::Loading);
+            shared.close().await;
+            continue;
+        };
+        let why = format!("`{}`: {}", storage.address, Report::new(&error));
+        tracing::warn!("the database does not answer: {why}");
+        shared.state.send_replace(State::Restarting(why));
+        shared.close().await;
         tokio::select! {
             changed = declarations.changed() => if changed.is_err() {
                 return;
             },
-            () = tokio::time::sleep(wait) => {}
-            () = shared.resumed.notified() => {}
-            (reason, storage) = closed => {
-                let why = match reason {
-                    CloseReason::Fenced => {
-                        "another process opened the log, or it is unknown whether a write arrived"
-                    }
-                    _ => "the log closed after a failure",
-                };
-                shared.stop(shared.now(), format!("`{storage}`: {why}; it is opened again"));
-                shared.close().await;
-                let pause = waits.next().expect("the waits are without end");
-                tokio::time::sleep(pause).await;
-            }
+            () = sleep(pause(&error, failures)) => {}
         }
+        failures += 1;
     }
 }
 
 impl Shared {
-    /// Closes the log if it is in another storage than that of `declaration`, opens the one there if none
-    /// is open, and applies the retention of the declaration's topics to it. No call reads it before
-    /// the retention is applied or fails. Then it appends the outages that are to be told. After an
-    /// error of [`Shared::opened`] the log is closed, and after any other it is open.
-    async fn kept(&self, declaration: &Declaration) -> Result<(), Error> {
-        let opened = self.open.borrow().clone();
-        let address = &declaration.storage.address;
-        let opened = opened.filter(|open| open.storage.address() == address);
-        if opened.is_none() {
-            self.close().await;
-        }
-        let open = match &opened {
-            Some(open) => Arc::clone(open),
-            None => Arc::new(self.opened(declaration).await?),
+    /// Opens the log in the storage of the declaration, and has it answer the calls until something
+    /// fails, which it returns.
+    async fn serve(&self, failures: &mut u32) -> Error {
+        let declarations = self.kernel.declarations();
+        let declaration = || declarations.borrow().clone().expect("one is applied");
+        let opened = async {
+            let storage = (self.reach)(&declaration())?;
+            let opened = Open::new(storage, self.kernel.locket());
+            timeout(ANSWER, opened)
+                .await
+                .map_err(|_| Error::Unanswered)?
         };
-        let by = Caller::Component(Placement {
-            component: native::DATABASE,
-            host: self.kernel.host().clone(),
-        });
-        let topics = declaration.topics();
-        let retained = {
-            let _turn = self.writing.lock().await;
-            let retain = open.store.retain(self.now(), &topics);
-            self.write(&open, retain).await
+        let open = match opened.await {
+            Ok(open) => Arc::new(open),
+            Err(error) => return error,
         };
-        if opened.is_none() {
-            self.open.send_replace(Some(Arc::clone(&open)));
-            self.state.send_replace(State::Running);
-            self.resume();
-        }
-        retained?;
-        let outages = std::mem::take(&mut *self.outages.lock());
-        for outage in outages {
-            let _turn = self.writing.lock().await;
-            let put = Put {
-                key: None,
-                value: Some(schema::encode(&outage)),
-                file: None,
-            };
-            let (now, topic, puts) = (self.now(), Outage::TOPIC, [put]);
-            let append = (open.store).append(&by, now, Id(now, random()), &topic, &puts, None);
-            if let Err(error) = self.write(&open, append).await {
-                self.outages.lock().push(outage);
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
-    /// Does what is done each hour, and has the host's log say what of it failed: the next hour does
-    /// it again.
-    async fn hourly(&self) {
-        let Ok(open) = self.open() else {
-            return;
-        };
-        let hourly = async {
-            tokio::select! {
-                biased;
-                done = open.hourly(self.now(), self.kernel.directory()) => done,
-                stopped = self.stopped(&open.storage) => Err(stopped),
+        *failures = 0;
+        self.open.send_replace(Some(Arc::clone(&open)));
+        self.state.send_replace(State::Running);
+        let swept = async {
+            loop {
+                if let Err(error) = open.sweep(self.now(), &declaration()).await {
+                    return error;
+                }
+                sleep(SWEEP).await;
             }
         };
-        if let Err(error) = hourly.await {
-            let why = report(open.storage.address(), &error);
-            tracing::warn!("the log is not copied, or files that no event names are kept: {why}");
-        }
-    }
-
-    /// Opens the log in the storage of `declaration`. Gives up once that has taken nothing for
-    /// [`OPENING`].
-    async fn opened(&self, declaration: &Declaration) -> Result<Open, Error> {
-        let directory = self.kernel.directory();
-        fs::create_dir_all(directory)?;
-        let owner = Owner {
-            locket: self.kernel.locket(),
-            process: self.process,
-        };
-        let storage = (self.reach)(declaration)?;
-        let (had, time) = (*self.had.lock() == Some(declaration.serial), self.now());
-        let opening = Open::new(storage.clone(), owner, had, directory, time);
-        let told = async {
-            tokio::time::sleep(OPENING).await;
-            self.stop(time, format!("`{storage}`: the log is still being opened"));
-            std::future::pending().await
-        };
-        let open = tokio::select! {
+        tokio::select! {
             biased;
-            open = opening => open?,
-            error = silent(&storage, OPENING) => return Err(error),
-            never = told => never,
-        };
-        *self.had.lock() = Some(declaration.serial);
-        Ok(open)
+            error = swept => error,
+            closed = open.store.closed() => closed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_doubles_to_ten_seconds_and_is_ten_minutes_after_another_process_opened_the_log() {
+        let pauses = [0, 1, 2, 3, 4, 100].map(|failures| pause(&Error::Unanswered, failures));
+        assert_eq!(pauses.map(|pause| pause.as_secs()), [1, 2, 4, 8, 10, 10]);
+        assert_eq!(pause(&Error::Taken, 0).as_secs(), 600);
     }
 }

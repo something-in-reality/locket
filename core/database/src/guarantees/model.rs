@@ -13,7 +13,7 @@ use schema::test::user;
 use schema::{Retention, TopicName};
 use tokio::runtime::Runtime;
 
-use super::{Place, collected, contents};
+use super::{Place, collected, contents, locket};
 use crate::error::Error;
 use crate::files::Files;
 use crate::store::{Store, WEEK};
@@ -175,8 +175,7 @@ impl ReferenceStateMachine for Model {
             kept: BTreeMap::new(),
             files: Vec::new(),
             appends: Vec::new(),
-            // Its first opening gives one.
-            last: Position::from(1),
+            last: Position::ZERO,
             time: 0,
             answer: None,
         };
@@ -251,7 +250,6 @@ impl ReferenceStateMachine for Model {
             }
             Transition::Reopen { elapsed, .. } => {
                 state.time += elapsed;
-                state.last = state.last.next().max(Position::from(state.time));
                 state.retain();
             }
         }
@@ -330,15 +328,12 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
             true => Place::folder(),
             false => Place::memory(InMemory::new()),
         };
-        let store = runtime.block_on(async {
-            let store = Store::open(&place.storage, 0).await?;
-            store.begin(0).await.map(|()| store)
-        });
+        let store = runtime.block_on(Store::open(&place.storage, locket(0)));
         let store = store.expect("the store opens");
         Tested {
             runtime,
             store,
-            files: Files::new(place.storage.clone()).expect("the files"),
+            files: Files::new(place.storage.clone(), locket(0)).expect("the files"),
             stored: Vec::new(),
             appends: Vec::new(),
             place,
@@ -410,9 +405,8 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
                     if closes {
                         store.close().await;
                     }
-                    let opened = Store::open(&place.storage, 0).await;
+                    let opened = Store::open(&place.storage, locket(0)).await;
                     *store = opened.expect("the store opens again");
-                    store.begin(model.time).await.expect("it goes on");
                     let retained = store.retain(model.time, &topics()).await;
                     retained.expect("retained");
                 }

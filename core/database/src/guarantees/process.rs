@@ -3,7 +3,6 @@
 
 use std::assert_matches;
 use std::collections::BTreeSet;
-use std::fs;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, SystemTime};
 
@@ -12,19 +11,12 @@ use kernel::{Directories, Kernel, Native as _};
 use schema::database::Append;
 use schema::declaration::{Declaration, Envelope, Storage};
 use schema::kernel::State;
-use schema::outage::Outage;
 use schema::test::{LOCKET, root};
-use schema::{Event as _, Name, Retention, Transient as _, native};
+use schema::{Name, Retention, Transient as _, native};
 use tokio::time::{Instant, sleep, timeout};
 
 use super::*;
-use crate::{Database, HOURLY};
-
-/// What a caller is told while the storage is away.
-const AWAY: &str = "`file:///srv/locket`: the storage failed: Generic faulty error: no network";
-
-/// How long a command waits for the database before it says that it does.
-const SILENT: Duration = Duration::from_secs(10);
+use crate::Database;
 
 /// A kernel with the database, which reaches the storage of a [`Place`].
 struct Process {
@@ -39,7 +31,7 @@ fn declaration(place: &Place, serial: u64, host: Name) -> Declaration {
         serial,
         database: host.clone(),
         storage: Storage {
-            address: place.storage.address().to_owned(),
+            address: place.storage.to_string(),
             audience: None,
         },
         ..Declaration::default()
@@ -74,7 +66,7 @@ impl Process {
         let reach = move |declaration: &Declaration| {
             let address = declaration.storage.address.as_str();
             let mut storages = storages.iter();
-            let storage = storages.find(|storage| storage.address() == address);
+            let storage = storages.find(|storage| storage.to_string() == address);
             Ok(storage.expect("a storage of the test").clone())
         };
         let new = move |kernel| Database::reaching(kernel, reach);
@@ -110,13 +102,6 @@ impl Process {
 
     async fn runs(&self) {
         self.reaches(|state| *state == State::Running).await;
-    }
-
-    /// Waits until the database says that another has the log, by what `whose` says.
-    async fn gives_way(&self, whose: &str) {
-        let gives_way =
-            |state: &State| matches!(state, State::Restarting(why) if why.contains(whose));
-        self.reaches(gives_way).await;
     }
 
     /// Appends `puts` to [`NOTES`].
@@ -169,98 +154,79 @@ async fn an_append_that_is_repeated_until_it_is_answered_is_stored_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_append_waits_for_a_storage_that_is_away_and_a_log_opens_once_it_is_back() {
-    let place = Place::memory(InMemory::new());
-    let process = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
-    process.runs().await;
-    assert_matches!(process.append(vec![note("a", [0])]).await, Ok(_));
+async fn why_the_storage_does_not_answer_is_known_within_a_minute_and_the_log_opens_once_it_does() {
+    let minute = Duration::from_secs(60);
+    for silent in [false, true] {
+        let place = Place::memory(InMemory::new());
+        let why = match silent {
+            true => "`file:///srv/locket`: the storage does not answer",
+            false => "`file:///srv/locket`: the storage failed: Generic faulty error: no network",
+        };
+        let away = |away| match silent {
+            true => place.faults.silent.store(away, SeqCst),
+            false => place.faults.down.store(away, SeqCst),
+        };
+        let says = |state: &State| matches!(state, State::Restarting(said) if said == why);
+        let declaration = declaration(&place, 1, CLOUD);
+        let process = Process::start(&place, CLOUD, &declaration).await;
+        process.runs().await;
+        assert_matches!(process.append(vec![note("a", [0])]).await, Ok(_));
 
-    place.faults.down.store(true, SeqCst);
-    let began = Instant::now();
-    let returns = async {
-        sleep(Duration::from_secs(600)).await;
-        place.faults.down.store(false, SeqCst);
-    };
-    // One append waits; whoever comes after it, or reads, is told why it has to.
-    let others = async {
-        sleep(Duration::from_secs(1)).await;
-        let shared = &process.database().shared;
-        let read = async { shared.next(&NOTES, None, Start::All).await };
-        let (appended, read) = tokio::join!(process.append(vec![note("a", [9])]), read);
-        assert!(began.elapsed() < SILENT);
-        assert_matches!(appended, Err(Error::Stopped(why)) if why == AWAY);
-        assert_matches!(read, Err(Error::Stopped(why)) if why == AWAY);
-        assert_matches!(
-            process.append(vec![note("a", [9])]).await,
-            Err(Error::Stopped(_))
-        );
-    };
-    let append = process.append(vec![note("a", [1])]);
-    let (appended, (), ()) = tokio::join!(append, returns, others);
-    assert_matches!(appended, Ok(_));
-    assert!(began.elapsed() < Duration::from_secs(620));
-    assert_eq!(process.values().await, numbers(2));
-    sleep(Duration::from_secs(1)).await;
-    let topic = Outage::TOPIC;
-    let outages = process
-        .database()
-        .shared
-        .next(&topic, None, Start::All)
-        .await;
-    let outages = outages.expect("a page").events;
-    assert_eq!(outages.len(), 1);
-    let outage = outages[0].value.as_ref().expect("a value");
-    let outage: Outage = schema::decode(outage).expect("an outage");
-    assert_eq!(outage.why, AWAY);
-    drop(process);
+        away(true);
+        let began = Instant::now();
+        let refused = process.append(vec![note("a", [9])]).await;
+        assert!(refused.expect_err("refused").is_transient());
+        process.reaches(says).await;
+        assert!(began.elapsed() < minute, "{:?}", began.elapsed());
+        let refused = process.append(vec![note("a", [9])]).await;
+        assert_matches!(refused, Err(Error::Stopped(said)) if said == why);
+        sleep(10 * minute).await;
+        away(false);
+        let began = Instant::now();
+        process.runs().await;
+        assert!(began.elapsed() < minute, "{:?}", began.elapsed());
+        assert_matches!(process.append(vec![note("a", [1])]).await, Ok(_));
+        // The append that was refused may have arrived.
+        let held = process.values().await;
+        assert_eq!((&held[0], held.last()), (&vec![0], Some(&vec![1])));
+        drop(process);
 
-    place.faults.down.store(true, SeqCst);
-    let process = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
-    let state = process.reaches(|state| *state != State::Loading).await;
-    let State::Restarting(report) = &state else {
-        panic!("{state:?}");
-    };
-    assert_eq!(report, AWAY);
-    assert_matches!(
-        process.append(vec![note("a", [2])]).await,
-        Err(Error::Stopped(_))
-    );
-    sleep(Duration::from_secs(600)).await;
-    place.faults.down.store(false, SeqCst);
-    let began = Instant::now();
-    process.runs().await;
-    assert!(began.elapsed() <= Duration::from_secs(60));
-    assert_matches!(process.append(vec![note("a", [2])]).await, Ok(_));
-    assert_eq!(process.values().await, numbers(3));
+        away(true);
+        let began = Instant::now();
+        let process = Process::start(&place, CLOUD, &declaration).await;
+        process.reaches(says).await;
+        assert!(began.elapsed() < minute, "{:?}", began.elapsed());
+        away(false);
+        process.runs().await;
+        assert_eq!(process.values().await, held);
+    }
 }
 
 #[tokio::test(start_paused = true)]
-async fn of_two_processes_of_one_host_the_first_gives_way_for_good() {
+async fn two_processes_that_both_have_the_log_take_turns_and_lose_no_event() {
     let place = Place::memory(InMemory::new());
-    let first = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
+    let declaration = declaration(&place, 1, CLOUD);
+    let first = Process::start(&place, CLOUD, &declaration).await;
     first.runs().await;
-    assert_matches!(first.append(vec![note("a", [0])]).await, Ok(_));
-    let second = Process::start(&place, CLOUD, &declaration(&place, 1, CLOUD)).await;
+    let second = Process::start(&place, CLOUD, &declaration).await;
     second.runs().await;
-    first
-        .gives_way("another `locketd` of this locket took the log")
-        .await;
-    for value in 1..10 {
-        sleep(Duration::from_secs(600)).await;
-        assert_matches!(
-            first.append(vec![note("a", [9])]).await,
-            Err(Error::Stopped(_))
-        );
-        assert_matches!(second.append(vec![note("a", [value])]).await, Ok(_));
+    let mut stored = Vec::new();
+    for value in 0..60 {
+        for (process, value) in [(&first, value), (&second, 100 + value)] {
+            if process.append(vec![note("a", [value])]).await.is_ok() {
+                stored.push(vec![value]);
+            }
+        }
+        sleep(Duration::from_secs(60)).await;
     }
-    assert_eq!(second.values().await, numbers(10));
-    // A new declaration opens it again.
-    first.declare(&declaration(&place, 2, CLOUD));
-    first.runs().await;
-    second
-        .gives_way("another `locketd` of this locket took the log")
-        .await;
-    assert_eq!(first.values().await, numbers(10));
+    for of in [0..100, 100..200] {
+        let own = stored.iter().filter(|value| of.contains(&value[0]));
+        assert!(own.count() > 10, "{stored:?}");
+    }
+    first.kernel.stop().await;
+    second.kernel.stop().await;
+    let held = values(&place.open().await.store).await;
+    assert_eq!(held, stored);
 }
 
 #[tokio::test(start_paused = true)]
@@ -280,7 +246,7 @@ async fn a_process_takes_the_log_at_once_from_one_that_ended_without_a_word() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_log_stays_where_it_is_and_none_is_begun_in_another_storage() {
+async fn another_storage_has_a_log_of_its_own_and_the_one_before_keeps_its() {
     let places = ["gs://one", "gs://other"].map(|address| {
         let (storage, faults) = Faulty::bucket(address, InMemory::new());
         Place::new(storage, faults, None)
@@ -289,30 +255,16 @@ async fn a_log_stays_where_it_is_and_none_is_begun_in_another_storage() {
     let process = Process::among(&places, CLOUD, &declaration(one, 1, CLOUD)).await;
     process.runs().await;
     assert_matches!(process.append(vec![note("a", [0])]).await, Ok(_));
-    sleep(HOURLY).await;
-    assert_matches!(process.append(vec![note("a", [1])]).await, Ok(_));
-
     // It is left also where it does not answer.
     one.faults.down.store(true, SeqCst);
-    process.declare(&declaration(other, 2, CLOUD));
-    let lost = "`gs://other`: the storage has no log, or one that ends before";
-    process.gives_way(lost).await;
-    sleep(HOURLY).await;
-    let begun = other.storage.list(&Location::from("log")).await;
-    assert_eq!(begun.expect("listed"), []);
-    one.faults.down.store(false, SeqCst);
-    process.declare(&declaration(one, 3, CLOUD));
-    process.runs().await;
-    assert_eq!(process.values().await, numbers(2));
-
-    // It is gone for good: a person goes on from the host's copy.
-    process.declare(&declaration(other, 4, CLOUD));
-    process.gives_way(lost).await;
-    let directory = process.database().shared.kernel.directory().to_owned();
-    fs::rename(directory.join("copy"), directory.join("restore")).expect("renamed");
-    process.runs().await;
-    let values = process.values().await;
-    assert!(!values.is_empty() && numbers(2).starts_with(&values));
+    for (serial, place, before) in [(2, other, vec![]), (3, one, vec![vec![0]])] {
+        process.declare(&declaration(place, serial, CLOUD));
+        process.reaches(|state| *state != State::Running).await;
+        one.faults.down.store(false, SeqCst);
+        process.runs().await;
+        assert_eq!(process.values().await, before);
+        assert_matches!(process.append(vec![note("a", [1])]).await, Ok(_));
+    }
 }
 
 /// The requests that an idle database makes of its storage in an hour, at most.
@@ -372,7 +324,7 @@ async fn an_end_at_any_request_leaves_each_acknowledged_append_and_each_whole() 
     };
     let mut time = 1000;
     for opening in 0..3 {
-        let open = place.open(time).await;
+        let open = place.open().await;
         time += 1000;
         for number in opening * 5..opening * 5 + 5 {
             let file = open
@@ -394,7 +346,7 @@ async fn an_end_at_any_request_leaves_each_acknowledged_append_and_each_whole() 
     assert!(moments.len() > 60, "{}", moments.len());
     for moment in moments {
         let left = Place::memory(moment.objects);
-        let open = left.open(9000).await;
+        let open = left.open().await;
         let held = records(&open.store).await;
         let mut rest = held.iter();
         let mut whole = 0;

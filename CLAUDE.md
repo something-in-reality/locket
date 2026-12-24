@@ -27,8 +27,7 @@ the reference. Read this file whole before changing anything: it is short so tha
    closed to it.
 3. **A user is the same user everywhere**, on each host that lists them, and nobody anywhere else. Root is `sudo`
    there. Any host with a user can deploy. Locket's own key makes new hosts, and recovers one.
-4. **State is a fold of events**, in one database on one host. The log is in the locket's `storage`, and the host has a
-   second copy of it, in locket's own format.
+4. **State is a fold of events**, in one database on one host. The log is in the locket's `storage` alone.
 5. **Facts go through the database, bytes move by a call.** A build stays on the builder, and hosts copy it.
 6. **Everything that makes something works one way**: find what exists, plan with a pure function, make the plan.
    Doing it twice changes nothing the second time.
@@ -50,7 +49,7 @@ branch of its own, the model is wrong. Derive state instead of storing it.
 | `manifest` | What `SPECIFICATION.md` says of the files |
 | `net` | A message comes from the host whose key it carries, whole or not at all |
 | `kernel` | A component runs in a sandbox, and calls only what its world imports |
-| `database` | One total order; an acknowledged event survives a power cut; a copy taken while it runs opens |
+| `database` | One total order; an acknowledged event survives a power cut; an append is stored once |
 | `unsafe` | A program runs once, and its output and exit code come back whole; a login is exactly the user's own |
 | `builder` | A build marked ready is complete, and is what was declared |
 | `nixos`, `nix-darwin` | A host runs the declared system, or the one before it |
@@ -155,17 +154,19 @@ with any declaration or none, and that and handing over a declaration are all it
 
 ## The database
 
-A log in SlateDB, in `log/` of the storage, and the files that events carry, in `files/<hash>`. The storage is a bucket
-or a folder, and one path of the code writes both. One process at a time has the log: a later one closes it to the one
-before.
+A log in SlateDB, in `log/<locket>/` of the storage, and the files that events carry, in `files/<locket>/<id>`. The storage is a
+bucket or a folder, and one path of the code writes both. A process opens the log that is there, or begins one. Whoever
+opened it last has it. If anything fails, it closes the log, waits, and opens it.
 
-- `append` writes a batch, all or nothing. `next` returns a page: from the
+- `append` writes a batch, all or nothing. Its writer draws an id, and sends it again until it is answered: a known id is
+  not written twice. `store` stores a file, which an event then names. `next` returns a page: from the
   start, from each key's newest, or after a position, where it waits up to a minute. `file` streams a file, checked
   against its hash, from any byte on, so a transfer that breaks goes on where it stopped. A table is a fold over pages,
   by one type everywhere.
-- A position is never given twice, not even after a restore. A reader from before one folds again.
+- Positions are 1, 2, 3 and so on. A reader after a position that the log has not reached is refused, and starts anew.
 - A host's clock is right, as NTP keeps it. Nothing here corrects one.
-- A host writes only its own keys of `locket.*`. A topic says how long it keeps events. A changed shape is a new
+- A host writes only its own keys of `locket.*`. The newest event of a key stays, and a topic says how long
+  an older one does. A changed shape is a new
   major version of the topic.
 - What a program writes to its log is not a fact. It stays on its host, in the journal. A failure is a fact.
 
@@ -176,7 +177,6 @@ before.
 | `locket.resource.v1` | How a controller last found a resource, and what it does about it |
 | `locket.certificate.v1` | A hostname's certificate |
 | `locket.failure.v1` | Why a service failed, or that it runs again |
-| `locket.outage.v1` | From when to when the storage took no event, and why |
 | `locket.backup.v1` | A backup of a host, with its size |
 
 ## Controllers

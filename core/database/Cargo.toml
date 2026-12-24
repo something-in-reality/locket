@@ -26,7 +26,7 @@ async-trait = { workspace = true, optional = true }
 # The exchange of the database's token for access to the bucket.
 reqwest.workspace = true
 serde_json.workspace = true
-# The names of files, and the hash of the copy of the events.
+# The hash of a file.
 blake3.workspace = true
 # The topics and what each keeps, the requests, and the declaration.
 schema.workspace = true
@@ -34,16 +34,12 @@ schema.workspace = true
 kernel.workspace = true
 serde.workspace = true
 postcard.workspace = true
-postcard-schema.workspace = true
-# The copy of the events, written whole.
-atomic-write-file.workspace = true
-# The number that tells two processes of one host apart.
+# The names of files.
 getrandom.workspace = true
 bytes.workspace = true
 futures.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-backon.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 # A task aborted when dropped.
 tokio-util = { workspace = true, features = ["rt"] }
@@ -58,6 +54,5 @@ tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 tempfile.workspace = true
 # The host's log of a test that fails.
 tracing-subscriber.workspace = true
-expect-test.workspace = true
 proptest.workspace = true
 proptest-state-machine.workspace = true

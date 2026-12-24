@@ -8,8 +8,6 @@ use std::collections::BTreeSet;
 pub(crate) struct Book {
     pub(crate) acknowledged: Vec<(u64, String)>,
     pub(crate) tried: BTreeSet<String>,
-    /// The number of notes acknowledged that a restored backup does not have.
-    pub(crate) lost: BTreeSet<u64>,
 }
 
 /// What an app shows.
@@ -42,8 +40,7 @@ impl Book {
     /// note that is there was written, and is there once; and their positions rise.
     pub(crate) fn contradicts(&self, shown: &Shown) -> Option<String> {
         let kept: BTreeSet<&(u64, String)> = shown.notes.iter().collect();
-        let must = |(position, _): &&(u64, String)| !self.lost.contains(position);
-        for note in self.acknowledged.iter().filter(must) {
+        for note in &self.acknowledged {
             if !kept.contains(note) {
                 return Some(format!("the acknowledged note {note:?} is not there"));
             }

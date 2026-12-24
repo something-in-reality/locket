@@ -42,8 +42,7 @@ pub(crate) enum Step {
     PowerCut(&'static str, usize, u64),
     Lose(&'static str),
     BackUp,
-    /// The database's host loses its disk and the locket's storage the log, and the backup of the log is
-    /// restored.
+    /// The log is put back as it was at its backup, and every host restarts.
     Restore,
     Split(&'static str, &'static str),
     Heal(&'static str, &'static str),
@@ -108,10 +107,7 @@ impl fmt::Display for Step {
             }
             Step::Lose(host) => write!(f, "{host} loses its disk"),
             Step::BackUp => write!(f, "the database is backed up"),
-            Step::Restore => write!(
-                f,
-                "{CLOUD} and the log are lost, and the log is restored from its backup"
-            ),
+            Step::Restore => write!(f, "the log is put back as its backup has it"),
             Step::Split(a, b) => write!(f, "the network is cut between {a} and {b}"),
             Step::Heal(a, b) => write!(f, "the network heals between {a} and {b}"),
             Step::Weather(percent, delay) => {

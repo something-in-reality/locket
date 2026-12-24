@@ -3,7 +3,6 @@
 //! | Key | Value |
 //! |---|---|
 //! | `l` | the last position given |
-//! | `o`, a position that an opening went on from | the last position before that opening |
 //! | `e`, topic, 0, position | the event, a [`Record`] |
 //! | `n`, topic, 0, whether it has a key, key | the position of its newest event, and whether that has a value |
 //! | `i`, id | the position of the first event of the append |
@@ -15,12 +14,7 @@
 //! meanwhile, so nobody reads an event that a power cut then takes back.
 //!
 //! One process has the log: another that opens it shuts the first out at its next write, which
-//! SlateDB calls fencing. Which one may is what the log's [`Head`] says.
-//!
-//! A log may be made from a [`copy`](Store::copy) of itself after it went on without it, and its
-//! readers then have positions that the copy never gave. So each time it is opened, its positions go
-//! on from the time in milliseconds, which is past every position given before, and a read from a
-//! position that was given elsewhere is refused.
+//! SlateDB calls fencing.
 //!
 //! An event has the time that its host's clock says.
 
@@ -29,9 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use object_store::ObjectStoreExt as _;
 use object_store::path::Path as Location;
 use schema::database::{File, Id, Page, Position, Put, Record, Start};
+use schema::identity::{self, Locket};
 use schema::{Caller, Report, Retention, TopicName};
 use serde::de::DeserializeOwned;
 use slatedb::config::{
@@ -39,21 +33,16 @@ use slatedb::config::{
     GarbageCollectorOptions, ScanOptions, Settings,
 };
 use slatedb::db_cache::moka::{MokaCache, MokaCacheOptions};
-use slatedb::{CloseReason, Db, DbReadOps, WriteBatch};
+use slatedb::{CloseReason, Db, WriteBatch};
 use tokio::sync::{RwLock, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::ANSWER;
 use crate::error::Error;
 use crate::storage::{LOG, Storage};
 
-mod copy;
-mod head;
-
-pub(crate) use copy::copied;
-pub(crate) use head::{Head, Owner};
-
 /// How much of the log is kept in memory.
-pub(crate) const HELD: u64 = 128 << 20;
+const HELD: u64 = 128 << 20;
 
 /// How long the storage has to answer while the log is closed.
 const CLOSING: Duration = Duration::from_secs(10);
@@ -101,14 +90,13 @@ fn settings(storage: &Storage) -> Settings {
             boundary_files_enabled: storage.is_conditional(),
             ..GarbageCollectorOptions::default()
         }),
-        // A request that fails is made again until it is answered: an append waits out an outage,
-        // where a bound would close the log.
-        object_store_max_retries: None,
+        // A write that fails for longer than some seconds closes the log.
+        object_store_max_retries: Some(5),
         ..Settings::default()
     }
 }
 
-/// Returns what is kept in memory: all of a log for years, as each copy reads all of it, and a
+/// Returns what is kept in memory: all of a log for years, as a
 /// bucket elsewhere takes money for each byte.
 fn cache() -> MokaCacheOptions {
     MokaCacheOptions {
@@ -130,27 +118,6 @@ fn scanned() -> ScanOptions {
 /// The folders that SlateDB writes to in a log's.
 const FOLDERS: [&str; 4] = ["compacted", "compactions", "manifest", "wal"];
 
-/// Returns the folder of the log `number`.
-fn folder(number: u64) -> Location {
-    Location::from_iter([LOG.to_owned(), number.to_string()])
-}
-
-/// Deletes each log of `storage` but `number`: what an unfinished restore left, and what a finished
-/// one replaced.
-pub(crate) async fn clean(storage: &Storage, number: u64) -> Result<(), Error> {
-    let logs = storage
-        .objects
-        .list_with_delimiter(Some(&Location::from(LOG)))
-        .await?;
-    let others = logs.common_prefixes.into_iter();
-    for other in others.filter(|other| *other != folder(number)) {
-        for object in storage.list(&other).await? {
-            storage.objects.delete(&object).await?;
-        }
-    }
-    Ok(())
-}
-
 /// The events of the database.
 pub(crate) struct Store {
     db: Db,
@@ -161,6 +128,8 @@ pub(crate) struct Store {
     stored: watch::Sender<Position>,
     /// Told once the log is closed, whatever became of a batch that the storage did not answer.
     ended: CancellationToken,
+    /// Told where the storage did not answer a batch in time.
+    unanswered: CancellationToken,
 }
 
 impl std::fmt::Debug for Store {
@@ -207,10 +176,6 @@ fn named(id: Id, position: u64) -> Vec<u8> {
     [&stored(id)[..], &position.to_be_bytes()].concat()
 }
 
-fn opening(begun: u64) -> Vec<u8> {
-    [b"o", &begun.to_be_bytes()[..]].concat()
-}
-
 /// Returns the first key after all that begin with `prefix`, whose last byte is less than 255.
 fn past(mut prefix: Vec<u8>) -> Vec<u8> {
     *prefix.last_mut().expect("a prefix") += 1;
@@ -219,6 +184,12 @@ fn past(mut prefix: Vec<u8>) -> Vec<u8> {
 
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     schema::decode(bytes).map_err(Error::Undecodable)
+}
+
+/// Awaits `answer` for as long as the storage has ([`ANSWER`]).
+async fn answered<T>(answer: impl Future<Output = Result<T, slatedb::Error>>) -> Result<T, Error> {
+    let answer = tokio::time::timeout(ANSWER, answer).await;
+    Ok(answer.map_err(|_| Error::Unanswered)??)
 }
 
 /// Adds to `batch` the event `record` of `topic`, as the newest of its key.
@@ -230,87 +201,62 @@ fn add(batch: &mut Batch, topic: &TopicName, record: &Record) {
         Some(schema::encode(&newest_event)),
     );
     if let Some(file) = &record.file {
-        // A log that is made from its copy knows its files by its events.
-        batch.insert(stored(file.id), Some(schema::encode(file)));
         batch.insert(named(file.id, position), Some(Vec::new()));
     }
     batch.insert(event(topic, position), Some(schema::encode(record)));
 }
 
-/// Returns the pairs of `log` from `from` to before `to`: up to `count`, and until `bytes` of values.
-async fn scan(
-    log: &(impl DbReadOps + Sync),
-    from: Vec<u8>,
-    to: Vec<u8>,
-    count: usize,
-    bytes: usize,
-) -> Result<Vec<Pair>, Error> {
-    let mut found = log.scan_with_options(from..to, &scanned()).await?;
-    let (mut pairs, mut held) = (Vec::new(), 0);
-    while pairs.len() < count
-        && held < bytes
-        && let Some(pair) = found.next().await?
-    {
-        held += pair.value.len();
-        pairs.push((pair.key, pair.value));
-    }
-    Ok(pairs)
-}
-
-/// Returns the last position given in `log`, or 0 if it gave none.
-async fn last(log: &(impl DbReadOps + Sync)) -> Result<u64, Error> {
-    let last = log.get(b"l").await?;
-    let last: Option<u64> = last.map(|last| decode(&last)).transpose()?;
-    Ok(last.unwrap_or_default())
-}
-
 impl Store {
-    /// Opens the log `number` of `storage`, and makes an empty one, whose last position is 0, if there
-    /// is none. Whoever has it open is shut out. [`Store::begin`] comes before the first event.
-    /// Waits for a storage that does not answer.
-    pub(crate) async fn open(storage: &Storage, number: u64) -> Result<Store, Error> {
-        storage.make(&folder(number), &FOLDERS)?;
-        let db = Db::builder(folder(number), Arc::clone(&storage.objects))
+    /// Opens the log of `locket` in `storage`, and begins one, whose last position is 0, if there is none.
+    /// Whoever has it open is shut out.
+    pub(crate) async fn open(
+        storage: &Storage,
+        locket: identity::Id<Locket>,
+    ) -> Result<Store, Error> {
+        let folder = Location::from_iter([LOG.to_owned(), locket.to_string()]);
+        storage.make(&folder, &FOLDERS)?;
+        let db = Db::builder(folder, Arc::clone(&storage.objects))
             .with_settings(settings(storage))
             .with_system_clock(storage.clock.clone())
             .with_db_cache(Arc::new(MokaCache::new_with_opts(cache())), 0)
             .build()
             .await?;
-        let last = last(&db).await?;
-        Ok(Store {
+        let mut store = Store {
             db,
-            last: RwLock::new(last),
-            stored: watch::Sender::new(last.into()),
+            last: RwLock::default(),
+            stored: watch::Sender::new(Position::ZERO),
             ended: CancellationToken::new(),
-        })
+            unanswered: CancellationToken::new(),
+        };
+        let last: u64 = store.get(b"l".to_vec()).await?.unwrap_or_default();
+        store.last = RwLock::new(last);
+        store.stored.send_replace(last.into());
+        Ok(store)
     }
 
-    /// Has the positions go on from `time`. An error closes the log.
-    pub(crate) async fn begin(&self, time: u64) -> Result<(), Error> {
-        let mut last = self.last.write().await;
-        // The position after the last may be of an append that was never answered, and stays its.
-        let begun = time.max(*last + 1);
-        let batch = Batch::from([(opening(begun), Some(schema::encode(&*last)))]);
-        self.commit(&mut last, batch, begun).await
-    }
-
-    /// Returns a receiver of the position of the last event, or the one that positions go on from.
+    /// Returns a receiver of the position of the last event.
     pub(crate) fn stored(&self) -> watch::Receiver<Position> {
         self.stored.subscribe()
     }
 
     /// Returns why the log is closed, once it is: another process opened it, or SlateDB closed it
     /// after a failure that it cannot repair while it is open.
-    pub(crate) async fn closed(&self) -> CloseReason {
+    pub(crate) async fn closed(&self) -> Error {
         let mut status = self.db.subscribe();
-        let closed = status.wait_for(|status| status.close_reason.is_some());
-        let reason = closed.await.ok().and_then(|status| status.close_reason);
-        reason.unwrap_or(CloseReason::Clean)
+        tokio::select! {
+            biased;
+            () = self.unanswered.cancelled() => Error::Unanswered,
+            closed = status.wait_for(|status| status.close_reason.is_some()) => {
+                match closed.ok().and_then(|status| status.close_reason) {
+                    Some(CloseReason::Fenced) => Error::Taken,
+                    _ => Error::Ended,
+                }
+            }
+        }
     }
 
     /// Closes the log, and moves what is in its write-ahead log to its tables, so that the next
-    /// opening reads little. A storage that does not answer within [`CLOSING`] is left as it is. No
-    /// batch succeeds after this returns.
+    /// opening reads little. A storage that does not answer within [`CLOSING`] is left as it is.
     pub(crate) async fn close(&self) {
         if self.ended.is_cancelled() {
             return;
@@ -325,14 +271,12 @@ impl Store {
         self.ended.cancel();
     }
 
-    /// Returns once [`Store::close`] has.
-    pub(crate) async fn ended(&self) {
-        self.ended.cancelled().await;
-    }
-
     /// Writes `batch`, after which `end` is the last position. Returns once it is in the storage. A
     /// batch that fails closes the log, as it may be there.
     async fn commit(&self, last: &mut u64, mut batch: Batch, end: u64) -> Result<(), Error> {
+        if self.ended.is_cancelled() {
+            return Err(Error::Closed);
+        }
         batch.insert(b"l".to_vec(), Some(schema::encode(&end)));
         let mut written = WriteBatch::new();
         for (key, value) in batch {
@@ -341,23 +285,27 @@ impl Store {
                 None => written.delete(key),
             }
         }
-        let written = async {
+        let written = answered(async {
             // This returns once the batch is in memory, and the flush once it is stored.
             self.db.write(written).await?;
             self.db.flush().await
-        };
-        let written = tokio::select! {
-            biased;
-            written = written => written.map_err(Error::from),
-            () = self.ended.cancelled() => Err(Error::Closed),
-        };
-        if let Err(error) = written {
+        });
+        if let Err(error) = written.await {
+            if matches!(error, Error::Unanswered) {
+                self.unanswered.cancel();
+            }
             self.close().await;
             return Err(error);
         }
         *last = end;
         self.stored.send_replace(end.into());
         Ok(())
+    }
+
+    /// Returns the value of `key`, if there is one.
+    async fn get<T: DeserializeOwned>(&self, key: Vec<u8>) -> Result<Option<T>, Error> {
+        let found = answered(self.db.get(key)).await?;
+        found.map(|found| decode(&found)).transpose()
     }
 
     /// Returns the pairs from `from` to before `to`: up to `count`, and until `bytes` of values.
@@ -368,7 +316,19 @@ impl Store {
         count: usize,
         bytes: usize,
     ) -> Result<Vec<Pair>, Error> {
-        scan(&self.db, from, to, count, bytes).await
+        answered(async {
+            let mut found = self.db.scan_with_options(from..to, &scanned()).await?;
+            let (mut pairs, mut held) = (Vec::new(), 0);
+            while pairs.len() < count
+                && held < bytes
+                && let Some(pair) = found.next().await?
+            {
+                held += pair.value.len();
+                pairs.push((pair.key, pair.value));
+            }
+            Ok(pairs)
+        })
+        .await
     }
 
     /// Returns the position of the newest event of `key`, and whether that has a value.
@@ -377,8 +337,7 @@ impl Store {
         topic: &TopicName,
         key: Option<&str>,
     ) -> Result<Option<(u64, bool)>, Error> {
-        let found = self.db.get(newest(topic, key)).await?;
-        found.map(|found| decode(&found)).transpose()
+        self.get(newest(topic, key)).await
     }
 
     /// Returns the position of the newest event of `key`, if that event has a value.
@@ -407,8 +366,8 @@ impl Store {
         if id.0 < time.saturating_sub(WEEK) {
             return Err(Error::Old(id));
         }
-        if let Some(first) = self.db.get(appended(id)).await? {
-            return decode(&first);
+        if let Some(first) = self.get(appended(id)).await? {
+            return Ok(first);
         }
         for file in puts.iter().filter_map(|put| put.file) {
             if self.kept(file.id).await? != Some(file) {
@@ -435,8 +394,8 @@ impl Store {
         Ok(first)
     }
 
-    /// Deletes what the retention of each of `topics` no longer keeps at `time`. After an error some
-    /// topics may be done.
+    /// Deletes what the retention of each of `topics` no longer keeps at `time`. The removal of a key stays,
+    /// as a reader that has not come to it would keep the key. After an error some topics may be done.
     pub(crate) async fn retain(
         &self,
         time: u64,
@@ -496,7 +455,7 @@ impl Store {
             Start::All | Start::Newest => 0,
             Start::After(after) => after.into(),
         };
-        if after > last || (after > 0 && self.is_elsewhere(after).await?) {
+        if after > last {
             return Err(Error::Elsewhere(after.into()));
         }
         let (mut events, mut bytes) = (Vec::<Record>::new(), 0);
@@ -537,34 +496,14 @@ impl Store {
         }
     }
 
-    /// Returns whether `position` is between the last position before an opening and the one that
-    /// the opening went on from, where this log gave none.
-    async fn is_elsewhere(&self, position: u64) -> Result<bool, Error> {
-        let before = self.opened(position + 1).await?;
-        Ok(before.is_some_and(|before| before < position))
-    }
-
-    /// Returns the last position before the first opening that went on from `position` or later.
-    async fn opened(&self, position: u64) -> Result<Option<u64>, Error> {
-        let next = self.scan(opening(position), vec![b'o' + 1], 1, 1).await?;
-        next.first().map(|(_, before)| decode(before)).transpose()
-    }
-
-    async fn record(&self, topic: &TopicName, position: Position) -> Result<Option<Record>, Error> {
-        let found = self.db.get(event(topic, position.into())).await?;
-        found.map(|found| decode(&found)).transpose()
-    }
-
     /// Returns what the event of `topic` at `position` says of its file, if it is kept and has one.
     pub(crate) async fn file(
         &self,
         topic: &TopicName,
         position: Position,
     ) -> Result<Option<File>, Error> {
-        Ok(self
-            .record(topic, position)
-            .await?
-            .and_then(|event| event.file))
+        let event: Option<Record> = self.get(event(topic, position.into())).await?;
+        Ok(event.and_then(|event| event.file))
     }
 
     /// Keeps `file`, which is in the storage, so that an event may name it.
@@ -577,12 +516,11 @@ impl Store {
 
     /// Returns the file `id`, if it is kept.
     pub(crate) async fn kept(&self, id: Id) -> Result<Option<File>, Error> {
-        let found = self.db.get(stored(id)).await?;
-        found.map(|found| decode(&found)).transpose()
+        self.get(stored(id)).await
     }
 
     /// Forgets the id of each append that is over a week old at `time`, and each file as old that no
-    /// event names. Once it returns, no other process had opened the log when it was called.
+    /// event names. It always writes, so it fails if another process has opened the log.
     pub(crate) async fn forget(&self, time: u64) -> Result<(), Error> {
         let week_ago = Id(time.saturating_sub(WEEK), 0);
         let mut last = self.last.write().await;

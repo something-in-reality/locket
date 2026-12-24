@@ -311,7 +311,7 @@ fn system_seed() -> [u8; 32] {
 
 /// Runs the blocking function `f` in place, once a multi-threaded runtime has moved the thread's
 /// other tasks to another worker.
-pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
 
     match Handle::try_current().map(|handle| handle.runtime_flavor()) {

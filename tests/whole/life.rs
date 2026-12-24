@@ -8,6 +8,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use object_store::memory::InMemory;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -67,8 +68,8 @@ pub(crate) struct Life {
     seen_wrong: Rc<RefCell<Option<String>>>,
     /// The deploys that have not ended, by the host that each is typed at.
     deploying: RefCell<BTreeMap<String, JoinHandle<Ran>>>,
-    /// A copy of the database's log, and the last position in it.
-    backup: RefCell<Option<(Vec<u8>, u64)>>,
+    /// What the storage had once, and the number of notes that each app had acknowledged then.
+    backup: RefCell<Option<(InMemory, BTreeMap<String, usize>)>>,
     notes: Cell<u32>,
     began: Instant,
     told: RefCell<Vec<String>>,
@@ -359,22 +360,23 @@ impl Life {
         with(self.books.borrow_mut().entry(app.to_owned()).or_default())
     }
 
-    /// Remembers the copy of the log that the database's host has.
+    /// Remembers what the storage has.
     pub(crate) fn back_up(&self) {
-        *self.backup.borrow_mut() = self.world.back_up();
+        let books = self.books.borrow();
+        let acknowledged = books.iter();
+        let acknowledged = acknowledged.map(|(app, book)| (app.clone(), book.acknowledged.len()));
+        *self.backup.borrow_mut() = Some((self.world.back_up(), acknowledged.collect()));
     }
 
-    /// Takes the disk of the database's host and the log in the locket's storage, and restores the
-    /// last backup, if there is one. Returns whether there was.
+    /// Puts the log back as it was at the last backup, if there is one. Returns whether there was.
     pub(crate) async fn restore(&self) -> bool {
-        let Some((copy, last)) = self.backup.borrow().clone() else {
+        let Some((backup, acknowledged)) = self.backup.borrow().clone() else {
             return false;
         };
-        self.world.restore(&copy).await;
-        for book in self.books.borrow_mut().values_mut() {
-            let acknowledged = book.acknowledged.iter().map(|(position, _)| *position);
-            book.lost
-                .extend(acknowledged.filter(|position| *position > last));
+        self.world.restore(&backup).await;
+        for (app, book) in self.books.borrow_mut().iter_mut() {
+            let had = acknowledged.get(app).copied().unwrap_or_default();
+            book.acknowledged.truncate(had);
         }
         true
     }

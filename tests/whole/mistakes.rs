@@ -109,9 +109,6 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             it["locket"]["hosts"]["vm"]["users"] = json!(["user", "root"]);
         }),
         // What would delete a disk.
-        nix("the locket's events are on `cloud`, not on `vm`", |it| {
-            it["locket"]["database"] = json!("vm");
-        }),
         nix("the machine of `cloud` is in `google-cloud acme`", |it| {
             it["locket"]["hosts"]["cloud"]["machine"] = Value::Null;
         }),

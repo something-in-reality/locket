@@ -176,12 +176,11 @@ impl<D: Read> Pages<D> {
     }
 }
 
-/// A topic, or one of its keys, folded to a [`Table`] and kept up to date.
+/// A topic, or one of its keys, folded to a [`Table`] and kept up to date. It is folded again from the start
+/// where the database does not have the position that was reached.
 pub struct Followed<V, D> {
     pages: Pages<D>,
     table: Table<V>,
-    /// The table that is folded from the start, until it is complete.
-    fresh: Option<Table<V>>,
     /// Whether an event was folded since [`Followed::changed`] last returned.
     unseen: bool,
 }
@@ -200,12 +199,10 @@ impl<V: DeserializeOwned, D: Read> Followed<V, D> {
         let mut followed = Followed {
             pages: Pages::new(database, topic, key, Start::Newest),
             table: Table::default(),
-            fresh: Some(Table::default()),
             unseen: false,
         };
-        while followed.fresh.is_some() {
-            followed.turn().await?;
-        }
+        while !followed.turn().await? {}
+        followed.unseen = false;
         Ok(followed)
     }
 
@@ -215,7 +212,8 @@ impl<V: DeserializeOwned, D: Read> Followed<V, D> {
 
     /// Folds pages until the table has changed.
     pub async fn changed(&mut self) -> Result<()> {
-        while !self.turn().await? {}
+        while !(self.turn().await? && self.unseen) {}
+        self.unseen = false;
         Ok(())
     }
 
@@ -227,30 +225,24 @@ impl<V: DeserializeOwned, D: Read> Followed<V, D> {
         Ok(())
     }
 
+    /// Folds the next page. Returns whether it is the last for now.
     async fn turn(&mut self) -> Result<bool> {
         let page = match self.pages.next().await {
-            Err(crate::Error::Reject(_)) if self.fresh.is_none() => {
+            // Another log, which has not reached the position, has taken the place of the one that was read.
+            Err(crate::Error::Reject(_)) if self.table.position() > Position::ZERO => {
+                self.table = Table::default();
                 self.pages.begin(Start::Newest);
-                self.fresh = Some(Table::default());
-                return Ok(false);
+                self.pages.next().await?
             }
             page => page?,
         };
         let last = page.last;
         self.unseen |= !page.events.is_empty();
         let topic = &self.pages.topic;
-        let table = self.fresh.as_mut().unwrap_or(&mut self.table);
-        table.fold(page, |position, error| {
+        self.table.fold(page, |position, error| {
             eprintln!("the event of `{topic}` at {position} is not its type: {error}");
         });
-        if !last {
-            return Ok(false);
-        }
-        if let Some(fresh) = self.fresh.take() {
-            self.table = fresh;
-            self.unseen = true;
-        }
-        Ok(std::mem::take(&mut self.unseen))
+        Ok(last)
     }
 }
 
@@ -341,6 +333,23 @@ mod tests {
     }
 
     #[test]
+    fn a_followed_topic_is_folded_again_where_the_database_lacks_its_position() {
+        let declaration = Declaration::default();
+        let (cloud, vm) = (status(&declaration, &CLOUD), status(&declaration, &VM));
+        let topic = Topic::<Status, Memory>::new();
+        block_on(async {
+            for _ in 0..3 {
+                topic.set(&cloud).await.expect("appended");
+            }
+            let mut followed = topic.follow().await.expect("folded");
+            topic.database.events.lock().expect("unpoisoned").clear();
+            topic.set(&vm).await.expect("appended");
+            followed.changed().await.expect("folded again");
+            assert_eq!(keys(&followed), [Some("vm")]);
+        });
+    }
+
+    #[test]
     fn a_topic_reads_back_each_keys_newest_event_as_its_type() {
         let declaration = Declaration::default();
         let topic = Topic::<Status, Memory>::new();
@@ -382,23 +391,6 @@ mod tests {
             assert!(followed.changed().now_or_never().is_none(), "nothing new");
             let removed = topic.delete(&CLOUD).await.expect("appended");
             followed.reach(removed).await.expect("folded");
-            assert_eq!(keys(&followed), [Some("vm")]);
-        });
-    }
-
-    #[test]
-    fn a_followed_topic_is_folded_again_where_the_database_lacks_its_position() {
-        let declaration = Declaration::default();
-        let (cloud, vm) = (status(&declaration, &CLOUD), status(&declaration, &VM));
-        let topic = Topic::<Status, Memory>::new();
-        block_on(async {
-            for _ in 0..3 {
-                topic.set(&cloud).await.expect("appended");
-            }
-            let mut followed = topic.follow().await.expect("folded");
-            topic.database.events.lock().expect("unpoisoned").clear();
-            topic.set(&vm).await.expect("appended");
-            followed.changed().await.expect("folded again");
             assert_eq!(keys(&followed), [Some("vm")]);
         });
     }

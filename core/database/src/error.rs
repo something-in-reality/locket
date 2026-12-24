@@ -1,11 +1,10 @@
 //! [`Error`]: why the database did not perform an operation.
 
 use std::io;
-use std::path::PathBuf;
 
 use schema::database::Position;
-use schema::identity::{Id, Locket};
 use schema::{Caller, Interface, TopicName, Transient};
+use slatedb::{CloseReason, ErrorKind};
 
 use crate::admit::Invalid;
 use crate::storage::Unaddressed;
@@ -30,8 +29,8 @@ pub(crate) enum Error {
     /// ([`takes`](schema::declaration::takes)).
     #[error("`{topic}` does not take this event from {by}")]
     Untaken { topic: TopicName, by: Caller },
-    /// The read begins after a position that this database never gave, as one does after the
-    /// database is restored from an older copy.
+    /// The read begins after a position that this log has not reached, as where another log took the
+    /// place of the one before.
     #[error("position {0} is not of this database")]
     Elsewhere(Position),
     /// The event has no file, or the database no longer keeps the event or its file.
@@ -56,42 +55,16 @@ pub(crate) enum Error {
     /// The bytes of a file ended with an error.
     #[error("the file's bytes ended early")]
     Incomplete(#[source] schema::Error),
-    /// Another process took the log since this one had it.
-    #[error(
-        "another `locketd` of this locket took the log, as that of a copy of this machine does; it is \
-         opened here again at the next deploy, or once `locketd` starts again"
-    )]
-    Owned,
-    /// The storage's log is older than the host's copy of it, or gone.
-    #[error(
-        "the storage has no log, or one that ends before this host's copy of it. If the locket had \
-         another storage until now, the log is still there: stop `locketd` on this host, copy the \
-         folders `log` and `files` from there to here, and start it again. To have the log made from \
-         the copy: sudo mv \"{0}/copy\" \"{0}/restore\". To go on with what the storage has: sudo rm \
-         \"{0}/copy\"",
-        directory.display()
-    )]
-    Lost { directory: PathBuf },
-    /// The storage is another locket's.
-    #[error(
-        "the storage has the log of another locket, whose id is {locket}; give this one a storage of \
-         its own"
-    )]
-    Foreigner { locket: Id<Locket> },
-    /// The log is damaged, or in a format this version does not read.
-    #[error(
-        "this version cannot read the log. To have it made again from the last copy: sudo mv \
-         \"{0}/copy\" \"{0}/restore\"",
-        directory.display()
-    )]
-    Unreadable {
-        directory: PathBuf,
-        source: Box<slatedb::Error>,
-    },
-    /// The copy to restore cannot be read, for this reason.
-    #[error("the copy of the log cannot be restored: {0}")]
-    Copy(&'static str),
-    /// A value of the log or its copy is not what this version writes.
+    /// Another process opened the log since this one had it.
+    #[error("another process opened the log; it is opened here again in ten minutes")]
+    Taken,
+    /// SlateDB closed the log.
+    #[error("the log closed after a failure")]
+    Ended,
+    /// The storage lacks what keeps two processes from writing the log at once.
+    #[error("the storage creates an object that is there already (`If-None-Match: *`)")]
+    Unconditional,
+    /// A value of the log is not what this version writes.
     #[error("the log holds a value that this version does not read")]
     Undecodable(#[from] postcard::Error),
     /// The storage's address is wrong.
@@ -106,8 +79,8 @@ pub(crate) enum Error {
     /// The log closed, or SlateDB failed.
     #[error("the log failed")]
     Log(#[source] Box<slatedb::Error>),
-    /// The host's disk failed.
-    #[error("failed to access the database's directory")]
+    /// The storage is a folder, and the host's disk failed.
+    #[error("failed to access the storage's folder")]
     Io(#[from] io::Error),
     /// The request is none that the database answers.
     #[error("`database` has no function `{function}` of `{interface}`")]
@@ -125,7 +98,10 @@ impl From<object_store::Error> for Error {
 
 impl From<slatedb::Error> for Error {
     fn from(error: slatedb::Error) -> Error {
-        Error::Log(Box::new(error))
+        match error.kind() {
+            ErrorKind::Closed(CloseReason::Fenced) => Error::Taken,
+            _ => Error::Log(Box::new(error)),
+        }
     }
 }
 
@@ -136,7 +112,8 @@ impl Transient for Error {
         match self {
             Error::Closed
             | Error::Stopped(_)
-            | Error::Owned
+            | Error::Taken
+            | Error::Ended
             | Error::Unanswered
             | Error::Storage(_)
             | Error::Log(_)
@@ -150,10 +127,7 @@ impl Transient for Error {
             | Error::Past { .. }
             | Error::Old(_)
             | Error::Unstored(_)
-            | Error::Lost { .. }
-            | Error::Foreigner { .. }
-            | Error::Unreadable { .. }
-            | Error::Copy(_)
+            | Error::Unconditional
             | Error::Undecodable(_)
             | Error::Unaddressed(_)
             | Error::Unhandled { .. } => false,

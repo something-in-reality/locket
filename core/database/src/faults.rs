@@ -33,9 +33,11 @@ pub struct Moment {
 pub struct Faults {
     /// No request arrives.
     pub down: AtomicBool,
+    /// No request that is made meanwhile is ever answered.
+    pub silent: AtomicBool,
     /// So many more writes arrive, and then no request.
     pub left: Mutex<Option<usize>>,
-    /// How many milliseconds each read of an object, and each write, takes.
+    /// How many milliseconds each request takes.
     pub slow: AtomicU64,
     /// Every so manieth write arrives and is answered with an error; none for 0.
     pub lost: AtomicU64,
@@ -95,6 +97,9 @@ impl Faulty {
     }
 
     async fn take(&self) {
+        if self.faults.silent.load(SeqCst) {
+            std::future::pending::<()>().await;
+        }
         let slow = self.faults.slow.load(SeqCst);
         if slow > 0 {
             tokio::time::sleep(Duration::from_millis(slow)).await;
@@ -181,14 +186,18 @@ impl ObjectStore for Faulty {
     }
 
     fn list(&self, folder: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
-        match self.ask("list", folder) {
-            Ok(()) => self.objects.list(folder),
-            Err(error) => futures::stream::iter([Err(error)]).boxed(),
-        }
+        let asked = self.ask("list", folder);
+        let (this, listed) = (self.clone(), self.objects.list(folder));
+        let listed = async move {
+            this.take().await;
+            asked.map(|()| listed)
+        };
+        futures::stream::once(listed).try_flatten().boxed()
     }
 
     async fn list_with_delimiter(&self, folder: Option<&Path>) -> Result<ListResult> {
         self.ask("list", folder)?;
+        self.take().await;
         self.objects.list_with_delimiter(folder).await
     }
 

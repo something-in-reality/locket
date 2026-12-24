@@ -6,22 +6,12 @@ use schema::declaration::{self, Declaration};
 use crate::{Error, Locket};
 
 impl Locket {
-    /// Checks that no disk goes because a line of a file differs from the declaration that runs: the
-    /// database's, which has the events, or a machine's.
+    /// Checks that no machine's disk goes because a line of a file differs from the declaration that
+    /// runs.
     pub(crate) fn continues(&self, running: Option<&Declaration>) -> Result<(), Error> {
         let Some(running) = running else {
             return Ok(());
         };
-        if let Some(host) = self
-            .database
-            .as_ref()
-            .filter(|host| **host != running.database)
-        {
-            return Err(Error::Moved {
-                from: running.database.clone(),
-                to: host.clone(),
-            });
-        }
         for (name, host) in &self.hosts {
             let machine = declaration::machine(name);
             let places = running.resources.iter().flat_map(|(provider, places)| {

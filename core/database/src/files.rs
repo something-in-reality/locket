@@ -1,4 +1,4 @@
-//! The files of events, each in an object of its own, `files/<id>`.
+//! The files of events, each in an object of its own, `files/<locket>/<id>`.
 //!
 //! A file is in the storage before the log keeps it, and the log takes an event only if it keeps the
 //! file that the event names. A file that no event names is forgotten by the log once a week has
@@ -11,6 +11,7 @@ use object_store::buffered::BufWriter;
 use object_store::path::Path as Location;
 use object_store::{GetOptions, GetRange, ObjectStore as _, ObjectStoreExt as _};
 use schema::database::{File, Hash, Id};
+use schema::identity::{self, Locket};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::RwLock;
 
@@ -25,22 +26,25 @@ pub(crate) type Contents = BoxStream<'static, schema::Result<Bytes>>;
 #[derive(Debug)]
 pub(crate) struct Files {
     storage: Storage,
+    folder: Location,
     /// Shared by whoever has a file in the storage that the log is about to keep, and locked by the
     /// sweep.
     storing: RwLock<()>,
 }
 
-fn location(id: Id) -> Location {
-    Location::from_iter([FILES.to_owned(), id.to_string()])
-}
-
 impl Files {
-    pub(crate) fn new(storage: Storage) -> Result<Files, Error> {
-        storage.make(&Location::from(FILES), &[])?;
+    pub(crate) fn new(storage: Storage, locket: identity::Id<Locket>) -> Result<Files, Error> {
+        let folder = Location::from_iter([FILES.to_owned(), locket.to_string()]);
+        storage.make(&folder, &[])?;
         Ok(Files {
             storage,
+            folder,
             storing: RwLock::default(),
         })
+    }
+
+    fn location(&self, id: Id) -> Location {
+        self.folder.clone().join(id.to_string())
     }
 
     /// Stores `contents` at `time`, for an event of `store` to name. One part of 10 MiB goes after the
@@ -53,7 +57,7 @@ impl Files {
     ) -> Result<File, Error> {
         let id = Id(time, crate::random());
         let objects = self.storage.objects.clone();
-        let mut object = BufWriter::new(objects, location(id)).with_max_concurrency(1);
+        let mut object = BufWriter::new(objects, self.location(id)).with_max_concurrency(1);
         let mut hasher = blake3::Hasher::new();
         while let Some(chunk) = contents.next().await {
             let chunk = match chunk {
@@ -94,7 +98,7 @@ impl Files {
         }
         let range = (start > 0).then_some(GetRange::Offset(start));
         let how = GetOptions::new().with_range(range);
-        let object = match self.storage.objects.get_opts(&location(id), how).await {
+        let object = match self.storage.objects.get_opts(&self.location(id), how).await {
             Ok(object) => object.into_stream(),
             Err(object_store::Error::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -119,10 +123,13 @@ impl Files {
 
     /// Deletes each file that no event of `store` names at `time`, a week after it was stored, and what
     /// `store` does not keep.
+    ///
+    /// The order, list, forget, delete, is what makes it safe: `forget` fails if another process has opened
+    /// the log by then, so whatever is listed was stored before any later process could store or name it,
+    /// and a listed file that the log no longer keeps is one that no append can name again.
     pub(crate) async fn sweep(&self, time: u64, store: &Store) -> Result<(), Error> {
         let _sweeping = self.storing.write().await;
-        // Listed first: a process that opens the log after `forget` may store more.
-        let objects = self.storage.list(&Location::from(FILES)).await?;
+        let objects = self.storage.list(&self.folder).await?;
         store.forget(time).await?;
         for at in objects {
             let id: Option<Id> = at.filename().and_then(|name| name.parse().ok());

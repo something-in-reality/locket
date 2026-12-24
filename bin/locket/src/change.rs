@@ -84,6 +84,12 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
         let to = to.as_deref().unwrap_or("none");
         Line::change(Mark::Change, format!("{what}: {to}"))
     }));
+    let is_folder = to.storage.address.starts_with("file://");
+    if from.storage.address != to.storage.address || (is_folder && from.database != to.database) {
+        let text =
+            "the log begins empty, unless you copy `log` and `files` to its new storage first";
+        lines.push(Line::warning(text));
+    }
     let same = || {
         let serial = to.serial;
         let from = Declaration {

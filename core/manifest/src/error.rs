@@ -98,8 +98,6 @@ pub enum Error {
         on: String,
         provider: Name,
     },
-    #[error("the locket's events are on `{from}`, not on `{to}`")]
-    Moved { from: Name, to: Name },
     #[error("the machine of `{host}` is in `{place}`, and does not move")]
     Remade { host: Name, place: String },
     #[error("`{component}` is placed on unknown host `{host}`")]

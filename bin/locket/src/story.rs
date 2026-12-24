@@ -2,7 +2,6 @@
 //! these lines.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use anstream::adapter::strip_str;
 use anyhow::Result;
@@ -14,7 +13,6 @@ use schema::database::{Pages, Position, Record, Start};
 use schema::declaration::{Declaration, Envelope};
 use schema::kernel::{State, Status};
 use schema::nix::{BUILDER, SYSTEM};
-use schema::outage::Outage;
 use schema::resource::{self, Change, Resource, Stage};
 use schema::service::Failure;
 use schema::{Error, Event as _, Name, TopicName};
@@ -42,7 +40,6 @@ pub(crate) enum Says {
     Gone(resource::Key),
     Certified(Certificate),
     Failed(Failure),
-    Stopped(Outage),
     BackedUp(Backup),
 }
 
@@ -55,7 +52,6 @@ impl Event {
             (Some(value), _) if *topic == Resource::TOPIC => Says::Makes(read(value)?),
             (Some(value), _) if *topic == Certificate::TOPIC => Says::Certified(read(value)?),
             (Some(value), _) if *topic == Failure::TOPIC => Says::Failed(read(value)?),
-            (Some(value), _) if *topic == Outage::TOPIC => Says::Stopped(read(value)?),
             (Some(value), _) if *topic == Backup::TOPIC => Says::BackedUp(read(value)?),
             (None, Some(key)) if *topic == Resource::TOPIC => Says::Gone(key.parse().ok()?),
             _ => return None,
@@ -73,7 +69,7 @@ impl Event {
     pub(crate) fn concerns(&self, host: &Name) -> bool {
         let there = self.host.as_ref() == Some(host);
         match &self.says {
-            Says::Declared(_) | Says::Stopped(_) => true,
+            Says::Declared(_) => true,
             Says::Makes(Resource { key, .. }) | Says::Gone(key) => {
                 let place = key.resource.as_ref().map(|at| at.place.as_str());
                 there || place == Some(host.as_str())
@@ -87,33 +83,27 @@ fn read<T: serde::de::DeserializeOwned>(value: &[u8]) -> Option<T> {
     schema::decode(value).ok()
 }
 
-/// The events of a topic from `start`, each once. The database refuses the position that was reached if it
-/// becomes another one, or is restored from an older copy. The topic is then read from `start` again, but for
-/// what is at that position or before it: what is new there comes after it, as a database's positions go on from
-/// the time at which it is opened.
+/// The events of a topic from `start`. Where another log has taken the place of the one that was read, the
+/// database refuses the position that was reached, and the topic is read from `start` again.
 struct Reader {
     topic: TopicName,
     start: Start,
     pages: Pages<Locketd>,
-    reached: Position,
 }
 
 impl Reader {
     /// Returns the next page's events, and whether it is the last for now. Cancel safe.
     async fn next(&mut self) -> Result<(Vec<Event>, bool)> {
         let page = match self.pages.next().await {
-            Err(Error::Reject(_)) if self.reached > Position::ZERO => {
+            Err(Error::Reject(_)) => {
                 self.pages.begin(self.start);
                 self.pages.next().await?
             }
             page => page?,
         };
-        let new = page.events.into_iter();
-        let new = new.filter(|record| record.position > self.reached);
-        let events = new.filter_map(|record| Event::read(&self.topic, record));
-        let events = events.collect();
-        self.reached = self.reached.max(page.next);
-        Ok((events, page.last))
+        let events = page.events.into_iter();
+        let events = events.filter_map(|record| Event::read(&self.topic, record));
+        Ok((events.collect(), page.last))
     }
 }
 
@@ -125,7 +115,6 @@ impl Events {
             topic: topic.clone(),
             start,
             pages: Pages::new(locketd.clone(), topic.clone(), None, start),
-            reached: Position::ZERO,
         };
         Events(topics.iter().map(reader).collect())
     }
@@ -228,14 +217,6 @@ impl Story {
             Says::Certified(certificate) => {
                 let text = format!("certificate for {}", certificate.name);
                 vec![Line::status("Ordered", text).into()]
-            }
-            Says::Stopped(Outage { since, until, why }) => {
-                let lasted = Duration::from_secs(until.saturating_sub(*since).div_ceil(1000));
-                let lasted =
-                    jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&lasted);
-                vec![
-                    Line::warning(format!("the database took no event for {lasted}: {why}")).into(),
-                ]
             }
             Says::BackedUp(backup) => {
                 self.backups.insert(backup.host.clone(), backup.time);

@@ -47,6 +47,8 @@ pub(crate) struct Files {
     pub(crate) ports: BTreeMap<(String, u16), Port>,
     /// The other user's secret, which each of their hosts reads.
     pub(crate) secret: Option<String>,
+    /// The host of the database.
+    pub(crate) database: String,
     /// The address of the locket's storage.
     pub(crate) storage: String,
     /// The hostname of the locket's relay.
@@ -110,6 +112,7 @@ impl Default for Files {
             records: BTreeMap::new(),
             ports: BTreeMap::new(),
             secret: None,
+            database: CLOUD.to_owned(),
             storage: format!("gs://{BUCKET}"),
             relay: RELAY.to_owned(),
             abroad: false,

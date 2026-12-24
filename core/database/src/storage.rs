@@ -2,8 +2,8 @@
 //!
 //! | Below the address | |
 //! |---|---|
-//! | `log/` | the events ([`store`](crate::store)) |
-//! | `files/<id>` | the files of events ([`files`](crate::files)) |
+//! | `log/<locket>/` | the events ([`store`](crate::store)) |
+//! | `files/<locket>/<id>` | the files of events ([`files`](crate::files)) |
 //! | `backup/<host>/` | the backups of each host, which the database never opens |
 //!
 //! What a write returned for is there after a power cut: a bucket promises that, and a folder is
@@ -20,9 +20,8 @@ use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder, GoogleConfigKe
 use object_store::local::LocalFileSystem;
 use object_store::path::Path as Location;
 use object_store::prefix::PrefixStore;
-use object_store::{
-    ClientConfigKey, CredentialProvider, ObjectStore, ObjectStoreExt as _, RetryConfig,
-};
+use object_store::{ClientConfigKey, CredentialProvider, ObjectStore, PutMode, RetryConfig};
+use schema::identity::{Id, Locket};
 use serde::Deserialize;
 use slatedb_common::clock::DefaultSystemClock;
 use tokio::sync::Mutex;
@@ -51,9 +50,6 @@ const REQUEST: &str = "1 day";
 /// how long that has. A connection that is gone ends sooner: reqwest has Linux end one whose bytes are
 /// not acknowledged for 30 seconds (`TCP_USER_TIMEOUT`), and an idle one after a minute (keepalive).
 const SILENT: &str = "5 minutes";
-
-/// How long the storage has to answer when it is asked why it takes no event.
-const PROBE: Duration = Duration::from_secs(4);
 
 /// Returns a token that says who the database is, for the bucket's provider.
 pub type Token = Arc<dyn Fn() -> schema::Result<String> + Send + Sync>;
@@ -205,34 +201,26 @@ impl Storage {
         names.iter().try_for_each(|name| make(&folder.join(name)))
     }
 
-    /// Returns the storage's address.
-    pub(crate) fn address(&self) -> &str {
-        &self.address
-    }
-
     /// Returns the names of the objects in `folder` and below it.
     pub(crate) async fn list(&self, folder: &Location) -> object_store::Result<Vec<Location>> {
         let listed = self.objects.list(Some(folder));
         listed.map_ok(|object| object.location).try_collect().await
     }
 
-    /// Returns the bytes of the object `at`, or `None` if there is none.
-    pub(crate) async fn read(&self, at: &Location) -> object_store::Result<Option<bytes::Bytes>> {
-        match self.objects.get(at).await {
-            Ok(object) => Ok(Some(object.bytes().await?)),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error),
+    /// Checks that the storage refuses to create an object that is there. That is what keeps a process
+    /// that had the log of `locket` from writing to it once another has.
+    pub(crate) async fn creates_once(&self, locket: Id<Locket>) -> Result<(), Error> {
+        let at = Location::from_iter([LOG.to_owned(), locket.to_string(), "created".to_owned()]);
+        for _ in 0..2 {
+            let created = self
+                .objects
+                .put_opts(&at, "".into(), PutMode::Create.into());
+            match created.await {
+                Err(object_store::Error::AlreadyExists { .. }) => return Ok(()),
+                created => created?,
+            };
         }
-    }
-
-    /// Returns why the storage takes no object, or `None` if it takes one.
-    pub(crate) async fn refusal(&self) -> Option<Error> {
-        let probe = Location::from_iter([FILES, "probe"]);
-        let put = self.objects.put(&probe, "".into());
-        match tokio::time::timeout(PROBE, put).await {
-            Ok(put) => put.err().map(Error::Storage),
-            Err(_) => Some(Error::Unanswered),
-        }
+        Err(Error::Unconditional)
     }
 }
 
@@ -353,7 +341,8 @@ mod tests {
         let tests = Vec::from_iter(tests);
         eprintln!("{} objects, {} of tests", left.len(), tests.len());
         for at in tests {
-            storage.objects.delete(at).await.expect("deleted");
+            let deleted = object_store::ObjectStoreExt::delete(&storage.objects, at);
+            deleted.await.expect("deleted");
         }
         assert_eq!(storage.list(&every).await.expect("listed"), []);
 

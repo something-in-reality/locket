@@ -25,9 +25,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::{FutureExt as _, StreamExt as _};
+use object_store::ObjectStoreExt as _;
 use object_store::memory::InMemory;
 use object_store::path::Path as Location;
-use object_store::{ObjectStore as _, ObjectStoreExt as _};
 use schema::TopicName;
 use schema::database::{self, Position, Put, Record, Start};
 use schema::identity::{Id, Locket};
@@ -38,7 +38,7 @@ use tempfile::TempDir;
 use crate::error::Error;
 use crate::faults::{Faults, Faulty};
 use crate::files::Contents;
-use crate::store::{Owner, Store};
+use crate::store::Store;
 use crate::{Identity, Open, Storage};
 
 const NOTES: TopicName = TopicName::from_static("test.notes.v1");
@@ -74,11 +74,10 @@ pub(crate) fn identity() -> Option<Identity> {
     })
 }
 
-/// A storage of a test's own, and the directory of the database's host.
+/// A storage of a test's own.
 struct Place {
     storage: Storage,
     faults: Arc<Faults>,
-    host: TempDir,
     /// The folder, where the storage is one.
     folder: Option<TempDir>,
 }
@@ -88,7 +87,6 @@ impl Place {
         Place {
             storage,
             faults,
-            host: tempfile::tempdir().expect("a directory"),
             folder,
         }
     }
@@ -125,19 +123,15 @@ impl Place {
         vec![Place::at(&format!("{address}/test-{number:016x}"), None)]
     }
 
-    /// Opens the log at `time`, as the process of the locket's one host.
-    async fn try_open(&self, time: u64) -> Result<Open, Error> {
-        self.open_of(locket(0), time).await
+    /// Opens the log.
+    async fn open(&self) -> Open {
+        self.open_of(locket(0)).await
     }
 
-    /// Opens the log at `time`, as the process of the one host of `locket`.
-    async fn open_of(&self, locket: Id<Locket>, time: u64) -> Result<Open, Error> {
-        let owner = Owner { locket, process: 1 };
-        Open::new(self.storage.clone(), owner, false, self.host.path(), time).await
-    }
-
-    async fn open(&self, time: u64) -> Open {
-        self.try_open(time).await.expect("the log opens")
+    /// Opens the log of `locket`.
+    async fn open_of(&self, locket: Id<Locket>) -> Open {
+        let open = Open::new(self.storage.clone(), locket).await;
+        open.expect("the log opens")
     }
 
     /// Deletes every object of the storage.

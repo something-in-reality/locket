@@ -230,7 +230,7 @@ fn locket(files: &Files) -> Value {
         "storage": { "address": files.storage, "bucket": bucket },
         "relay": files.relay,
         "builder": VM,
-        "database": CLOUD,
+        "database": files.database,
         "proxy": CLOUD,
         "hosts": hosts.collect::<serde_json::Map<_, _>>(),
         "apps": apps.collect::<serde_json::Map<_, _>>(),
