@@ -11,8 +11,6 @@ pub(crate) enum Refused {
     Stopped,
     #[error("no declaration")]
     Undeclared,
-    #[error("the database returned no file")]
-    Streamless,
     #[error("`{0}` is not a member")]
     Stranger(EndpointId),
     #[error("permission denied to {caller}")]
@@ -93,7 +91,6 @@ impl Transient for Refused {
             Refused::Unreached { source, .. } => source.is_transient(),
             Refused::Stopped
             | Refused::Undeclared
-            | Refused::Streamless
             | Refused::Stranger(_)
             | Refused::Unready { .. }
             | Refused::Busy(_) => true,
@@ -109,7 +106,6 @@ fn why(state: &State) -> String {
         State::Missing { file } => format!("`{file}` is not on the host"),
         State::Restarting(ended) | State::Replacing(Some(ended)) => ended.to_string(),
         State::Replacing(None) => String::from("replacing"),
-        State::Failed(reason) => reason.clone(),
     }
 }
 

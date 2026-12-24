@@ -158,11 +158,6 @@ impl Open {
     /// Opens the log of `storage` at `time` as `owner`, which last had it as `before`. The host's
     /// `directory` has the `copy` of the log; if it has a `restore`, the log is made anew from that,
     /// which then is the copy.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Head::admit`], [`Error::Lost`] if the log ends before the copy,
-    /// [`Error::Unreadable`], and the errors of the storage, the copy and the disk.
     async fn new(
         storage: Storage,
         owner: &Owner,
@@ -243,10 +238,6 @@ impl Open {
 
     /// Writes a copy of the log to `directory` if one is due and there are events since the last, and deletes the
     /// files that no event names.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Store::copy`] and [`Files::sweep`], and the disk's.
     async fn hourly(&self, time: u64, directory: &Path) -> Result<(), Error> {
         let last = *self.store.stored().borrow();
         let copied = *self.copied.lock();
@@ -384,11 +375,6 @@ impl Shared {
 
     /// Returns the topic named `topic`, which is `by`'s. Every call asks this before it reads or
     /// writes one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Foreign`] if it is not, [`Error::Closed`] while the kernel has no
-    /// declaration to say, and the error of parsing the name.
     fn owned(&self, by: &Caller, topic: &str) -> schema::Result<TopicName> {
         let topic: TopicName = topic.parse()?;
         let declaration = self.kernel.declarations().borrow().clone();
@@ -401,10 +387,6 @@ impl Shared {
     }
 
     /// Returns the log and its files, if they are open.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of [`Shared::closed`] if they are not.
     fn open(&self) -> Result<Arc<Open>, Error> {
         self.open.borrow().clone().ok_or_else(|| self.closed())
     }
@@ -476,11 +458,7 @@ impl Shared {
     }
 
     /// Awaits `write` to `open` for the holder of `writing`, and says that no event is taken while the
-    /// storage takes none.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of `write`, and [`Error::Closed`] once `open` is closed.
+    /// storage takes none. Ends with [`Error::Closed`] once `open` is closed.
     async fn write<T>(
         &self,
         open: &Open,
@@ -512,11 +490,6 @@ impl Shared {
     }
 
     /// Appends `puts` to `topic` by `by`, their files before their events.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Shared::open`], [`admit::append`], [`Files::stage`] and
-    /// [`Shared::stored`].
     async fn append(
         self: Arc<Self>,
         by: Caller,
@@ -548,11 +521,6 @@ impl Shared {
 
     /// Appends `staged` to `topic` by `by` in `open`. Where the log closes before the storage
     /// answers, the log that is opened next says whether the events are there.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Files::keep`] and [`Store::append`]; after [`Error::Unknown`], the
-    /// events may be there.
     async fn stored(
         &self,
         mut open: Arc<Open>,
@@ -636,11 +604,6 @@ impl Shared {
     /// Returns the next page of `topic`, or of its key `key` alone, from `start`. After a position,
     /// it waits up to [`WAIT`] for an event, and less where the kernel applies another declaration,
     /// which may not admit the reader.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of [`Shared::closed`] if the log is closed, [`Error::Closed`] once it
-    /// closes, and the errors of [`Store::page`].
     async fn next(
         &self,
         topic: &TopicName,
@@ -679,10 +642,6 @@ impl Shared {
     }
 
     /// Returns the bytes of the file of the event of `topic` at `position`, from the `start`th on.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Shared::open`], [`Error::Fileless`], and the storage's error.
     async fn file(
         &self,
         topic: &TopicName,
@@ -709,10 +668,6 @@ impl Shared {
 }
 
 /// Returns `puts` with the file of each that has one: the next of `streams`, in order.
-///
-/// # Errors
-///
-/// Returns [`Error::Streamless`] where a put with a file has no stream.
 fn filed(puts: Vec<Put<()>>, streams: Vec<Contents>) -> Result<Vec<Put<Contents>>, Error> {
     let mut streams = streams.into_iter();
     let filed = |put: Put<()>| {
@@ -823,13 +778,9 @@ async fn keep(shared: Weak<Shared>) {
 impl Shared {
     /// Carries the log over to the storage that `declaration` says if it is in another, opens it if it
     /// is closed, and applies the retention of the declaration's topics to it. No call reads it before
-    /// the retention is applied or fails. Then it appends the outages that are to be told.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unmoved`], after which the log is where it was, the errors of
-    /// [`Shared::opened`], after which it is closed, and those of [`Store::retain`] and
-    /// [`Store::append`], after which it is open.
+    /// the retention is applied or fails. Then it appends the outages that are to be told. After
+    /// [`Error::Unmoved`] the log is where it was, after an error of [`Shared::opened`] it is
+    /// closed, and after any other it is open.
     async fn kept(&self, declaration: &Declaration) -> Result<(), Error> {
         let mut opened = self.open.borrow().clone();
         let is_replaced = fs::exists(self.kernel.directory().join("restore"))?;
@@ -891,11 +842,7 @@ impl Shared {
 
     /// Carries the log and the files of `open` over to the storage of `declaration`, the log as
     /// `restore`, from which it is made there, and closes it. `None` is for a `restore` that is there
-    /// already, and is the log.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of both storages and of the disk, after which the log is where it was.
+    /// already, and is the log. After an error the log is where it was.
     async fn moved(&self, open: Option<Arc<Open>>, declaration: &Declaration) -> Result<(), Error> {
         // Held until the log is closed, so that no event comes after its copy.
         let mut turn = None;
@@ -945,11 +892,8 @@ impl Shared {
         }
     }
 
-    /// Opens the log where it is, or else in the storage of `declaration`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Open::new`], and the storage's once it has taken nothing for [`OPENING`].
+    /// Opens the log where it is, or else in the storage of `declaration`. Gives up once the
+    /// storage has taken nothing for [`OPENING`].
     async fn opened(&self, declaration: &Declaration) -> Result<Open, Error> {
         let directory = self.kernel.directory();
         fs::create_dir_all(directory)?;

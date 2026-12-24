@@ -31,11 +31,6 @@ pub(crate) enum Invalid {
 }
 
 /// Returns whether `by` may append `batch` to `topic`.
-///
-/// # Errors
-///
-/// Returns [`Error::Invalid`] for a batch past a limit or a removal with a file, and
-/// [`Error::Untaken`] for a key or value that the topic does not take from the writer ([`takes`]).
 pub(crate) fn append<B>(by: &Caller, topic: &TopicName, batch: &[Put<B>]) -> Result<(), Error> {
     if batch.is_empty() || batch.len() > BATCH {
         return Err(Invalid::Puts.into());

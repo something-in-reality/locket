@@ -40,7 +40,7 @@ mod user;
 mod web;
 mod wire;
 
-pub use database::Database;
+pub use database::{Database, WAITS};
 pub use native::{Handle, Native};
 pub use net::Message;
 pub use state::State;

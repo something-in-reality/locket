@@ -367,7 +367,6 @@ impl Story {
                 Some(State::Restarting(ended) | State::Replacing(Some(ended))) => {
                     return Phase::Failed(format!("`{name}` does not start: {ended}"));
                 }
-                Some(State::Failed(why)) => return Phase::Failed(format!("`{name}`: {why}")),
                 _ => return Phase::Moves(format!("`{name}` is loading")),
             }
         }
@@ -405,11 +404,10 @@ fn runs_as(host: &Name, component: &Name, before: Option<&State>, state: &State)
         State::Restarting(ended) | State::Replacing(Some(ended)) => {
             Some(Line::warning(format!("{on} is started again: {ended}")).into())
         }
-        State::Failed(reason) => Some(Line::error(format!("{on} failed: {reason}")).into()),
         State::Running => {
             let failed = matches!(
                 before,
-                Some(State::Restarting(_) | State::Replacing(Some(_)) | State::Failed(_))
+                Some(State::Restarting(_) | State::Replacing(Some(_)))
             );
             failed.then(|| Line::status("Recovered", on).into())
         }

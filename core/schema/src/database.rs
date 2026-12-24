@@ -2,8 +2,8 @@
 //!
 //! A [`Topic`] is one of locket's topics, read and written as its event; [`Followed`] is a topic
 //! kept folded to its [`Table`]. The crate `kernel` implements [`Database`] for a kernel's own
-//! component, and the crate `locket` for a component. The file of each [`Put`] that has one is a
-//! stream of the request, in the order of the puts.
+//! component, and the crate `locket` for a component; the command only [reads](Read). The file of
+//! each [`Put`] that has one is a stream of the request, in the order of the puts.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -34,9 +34,20 @@ pub const KEY: usize = 1 << 10;
 /// The most puts in a batch.
 pub const BATCH: usize = 256;
 
+/// The database as one caller reads it.
+pub trait Read: Clone + Send + Sync + 'static {
+    /// Returns the next page of `topic`, or of its key `key` alone, from `start`.
+    fn next(
+        &self,
+        topic: &TopicName,
+        key: Option<&str>,
+        start: Start,
+    ) -> impl Future<Output = Result<Page>> + Send;
+}
+
 /// The database as one caller sees it, who writes every event that it appends.
-pub trait Database: Clone + Send + Sync + 'static {
-    /// The bytes of a file, written into a put or read.
+pub trait Database: Read {
+    /// The bytes of a file, written into a put.
     type Contents;
 
     /// Appends all of `puts` to `topic`, or none of them, and returns the position of the first, or
@@ -47,26 +58,6 @@ pub trait Database: Clone + Send + Sync + 'static {
         puts: Vec<Put<Self::Contents>>,
         cause: Option<Position>,
     ) -> impl Future<Output = Result<Result<Position, Conflict>>> + Send;
-
-    /// Returns the next page of `topic`, or of its key `key` alone, from `start`.
-    fn next(
-        &self,
-        topic: &TopicName,
-        key: Option<&str>,
-        start: Start,
-    ) -> impl Future<Output = Result<Page>> + Send;
-
-    /// Returns the bytes of the file of the event of `topic` at `position`, from the byte `start`.
-    fn file(
-        &self,
-        topic: &TopicName,
-        position: Position,
-        start: u64,
-    ) -> impl Future<Output = Result<Self::Contents>> + Send;
-
-    /// Reports an event whose value is not of the topic's type, which a [`Table`] folds as no
-    /// value.
-    fn undecodable(topic: &TopicName, position: Position, error: &postcard::Error);
 }
 
 #[derive(Debug, thiserror::Error)]

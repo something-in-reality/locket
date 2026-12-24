@@ -1,24 +1,15 @@
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
-use backon::{ExponentialBuilder, Retryable as _};
-use bytes::Bytes;
-use futures::stream::BoxStream;
-use kernel::Message;
+use backon::Retryable as _;
+use kernel::{Message, WAITS};
 use parking_lot::Mutex;
-use schema::database::{Append, Conflict, Database, Next, Page, Position, Put, ReadFile, Start};
+use schema::database::{Next, Page, Read, Start};
 use schema::declaration::Signed;
 use schema::kernel::Declared;
 use schema::{Error, Name, Request, Result, TopicName};
 
 use crate::machine::Kernels;
-
-/// The waits between attempts of a call that may pass later, without end.
-pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_millis(250))
-    .with_max_delay(Duration::from_secs(10))
-    .without_max_times();
 
 #[derive(Clone)]
 pub(crate) struct Locketd {
@@ -85,26 +76,7 @@ impl Locketd {
     }
 }
 
-impl Database for Locketd {
-    type Contents = BoxStream<'static, Result<Bytes>>;
-
-    async fn append(
-        &self,
-        topic: &TopicName,
-        puts: Vec<Put<Self::Contents>>,
-        cause: Option<Position>,
-    ) -> Result<std::result::Result<Position, Conflict>> {
-        let mut streams = Vec::new();
-        let puts = (puts.into_iter()).map(|put| put.map_file(|file| streams.push(file)));
-        let value = Append {
-            topic: topic.to_string(),
-            puts: puts.collect(),
-            cause,
-        };
-        let request = Message::<Append> { value, streams };
-        Ok(self.ask(None, None, request).await?.value)
-    }
-
+impl Read for Locketd {
     async fn next(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Page> {
         let read = || {
             let request = Next {
@@ -121,31 +93,12 @@ impl Database for Locketd {
         *self.unanswered.lock() = None;
         Ok(read?.value)
     }
-
-    async fn file(
-        &self,
-        topic: &TopicName,
-        position: Position,
-        start: u64,
-    ) -> Result<Self::Contents> {
-        let request = ReadFile {
-            topic: topic.to_string(),
-            position,
-            start,
-        };
-        let streams = self.call(None, request).await?.streams;
-        let file = streams.into_iter().next();
-        file.ok_or_else(|| Error::Retry("the database answered no file".to_owned()))
-    }
-
-    fn undecodable(topic: &TopicName, position: Position, error: &postcard::Error) {
-        tracing::warn!("the event of `{topic}` at {position} is not its type: {error}");
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::time::Duration;
 
     use futures::FutureExt as _;
     use futures::future::BoxFuture;

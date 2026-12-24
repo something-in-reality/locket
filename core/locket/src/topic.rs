@@ -4,9 +4,7 @@
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
-use schema::database::{
-    Conflict, Database as _, Expected, File, Hash, Page, Position, Put, Record, Start,
-};
+use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Read, Record, Start};
 use schema::{Caller, Placement, TopicName, Transient as _};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamResult, StreamWriter};
 
@@ -34,6 +32,27 @@ const WAITS: ExponentialBuilder = ExponentialBuilder::new()
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Database;
 
+impl Read for Database {
+    /// Asks again for as long as the database does not answer.
+    async fn next(
+        &self,
+        topic: &TopicName,
+        key: Option<&str>,
+        start: Start,
+    ) -> schema::Result<Page> {
+        let read = || {
+            let start = match start {
+                Start::All => read::Start::All,
+                Start::Newest => read::Start::Newest,
+                Start::After(position) => read::Start::After(position.into()),
+            };
+            read::next(topic.to_string(), key.map(str::to_owned), start)
+        };
+        let read = read.retry(WAITS).sleep(crate::sleep);
+        page_of(read.when(schema::Error::is_transient).await?)
+    }
+}
+
 impl schema::database::Database for Database {
     type Contents = Contents;
 
@@ -60,27 +79,15 @@ impl schema::database::Database for Database {
             newest: conflict.newest.map(Position::from),
         }))
     }
+}
 
-    /// Asks again for as long as the database does not answer.
-    async fn next(
-        &self,
-        topic: &TopicName,
-        key: Option<&str>,
-        start: Start,
-    ) -> schema::Result<Page> {
-        let read = || {
-            let start = match start {
-                Start::All => read::Start::All,
-                Start::Newest => read::Start::Newest,
-                Start::After(position) => read::Start::After(position.into()),
-            };
-            read::next(topic.to_string(), key.map(str::to_owned), start)
-        };
-        let read = read.retry(WAITS).sleep(crate::sleep);
-        page_of(read.when(schema::Error::is_transient).await?)
-    }
+/// The bytes of each read of a file.
+const CHUNK: usize = 64 * 1024;
 
-    async fn file(
+impl Database {
+    /// Returns the bytes of the file of the event of `topic` at `position`, from the byte `start`. From 0
+    /// they are verified as they are read.
+    pub async fn file(
         &self,
         topic: &TopicName,
         position: Position,
@@ -90,15 +97,6 @@ impl schema::database::Database for Database {
         Ok(Contents { stream, end })
     }
 
-    fn undecodable(topic: &TopicName, position: Position, error: &postcard::Error) {
-        eprintln!("the event of `{topic}` at {position} is not its type: {error}");
-    }
-}
-
-/// The bytes of each read of a file.
-const CHUNK: usize = 64 * 1024;
-
-impl Database {
     /// Hands the bytes of `file`, the file of the event of `topic` at `position`, to `take`, chunk
     /// by chunk. A transfer that is interrupted goes on where it stopped, once the database
     /// answers. Returns once the whole is verified against the file's hash.

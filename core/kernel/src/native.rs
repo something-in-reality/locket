@@ -102,12 +102,8 @@ impl Handle {
         self.declarations.clone()
     }
 
-    /// Returns the component's OIDC ID token for `audience`, issued now.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`schema::Error::Reject`] if the locket has no relay, which is what serves the keys
-    /// that verify the token.
+    /// Returns the component's OIDC ID token for `audience`, issued now. A locket with no relay has
+    /// none, as nothing serves the keys that verify it.
     pub fn token(&self, audience: &str) -> schema::Result<String> {
         self.tokens.token(audience)
     }

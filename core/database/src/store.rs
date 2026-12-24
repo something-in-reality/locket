@@ -255,10 +255,7 @@ async fn last(log: &(impl DbReadOps + Sync)) -> Result<u64, Error> {
 impl Store {
     /// Opens the log `number` of `storage`, and makes an empty one, whose last position is 0, if there
     /// is none. Whoever has it open is shut out. [`Store::begin`] comes before the first event.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of SlateDB, which waits for a storage that does not answer.
+    /// Waits for a storage that does not answer.
     pub(crate) async fn open(storage: &Storage, number: u64) -> Result<Store, Error> {
         storage.make(&folder(number), &FOLDERS)?;
         let db = Db::builder(folder(number), Arc::clone(&storage.objects))
@@ -276,11 +273,7 @@ impl Store {
         })
     }
 
-    /// Has the positions go on from `time`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of SlateDB, after which the log is closed.
+    /// Has the positions go on from `time`. An error closes the log.
     pub(crate) async fn begin(&self, time: u64) -> Result<(), Error> {
         let mut last = self.last.write().await;
         // The position after the last may be of an append that was never answered, and stays its.
@@ -388,11 +381,6 @@ impl Store {
 
     /// Appends `puts` to `topic` by `by` at `time`, which `cause` caused, at the positions after
     /// the last, if every put's condition holds.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unknown`] where the log closed before the storage answered: the events may
-    /// be there once it is opened again.
     pub(crate) async fn append(
         &self,
         by: &Caller,
@@ -446,11 +434,8 @@ impl Store {
     /// Deletes what `retention` no longer keeps of each topic at `time`: each event but its key's
     /// newest, or each older than the topic's period and than every event before it. A key whose newest
     /// event that deletes, and which had a value, gets a removal by `by`. An event of a time that is yet
-    /// to come, from a clock that was ahead, is kept until then, and keeps no other.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of SlateDB, after which some topics may be done.
+    /// to come, from a clock that was ahead, is kept until then, and keeps no other. After an error
+    /// some topics may be done.
     pub(crate) async fn retain(
         &self,
         by: &Caller,
@@ -526,11 +511,6 @@ impl Store {
     }
 
     /// Returns the next page of `topic`, or of its key `key` alone, from `start`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Elsewhere`] for a position that this log never gave, and the errors of
-    /// SlateDB.
     pub(crate) async fn page(
         &self,
         topic: &TopicName,

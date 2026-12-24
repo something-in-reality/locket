@@ -52,11 +52,7 @@ impl Head {
     }
 
     /// Makes the next log from `copy`, which is then the locket's, and deletes the one before.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Store::restored`] and of the storage, after which the log is the one
-    /// before.
+    /// After an error the log is the one before.
     pub(crate) async fn renew(&mut self, storage: &Storage, copy: &[u8]) -> Result<(), Error> {
         super::clean(storage, self.log).await?;
         let next = Head {
@@ -71,11 +67,6 @@ impl Head {
 
     /// Checks that `owner` may take the log, which last had it as `before`: it gives way to the host
     /// of a newer declaration, and to whoever took the log since `owner` itself did by no older one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Foreigner`] if the log is another locket's, and [`Error::Owned`] if `owner`
-    /// gives way.
     pub(crate) fn admit(&self, owner: &Owner, before: Option<&Owner>) -> Result<(), Error> {
         if self.owner.locket != owner.locket {
             return Err(Error::Foreigner {

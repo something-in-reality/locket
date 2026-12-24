@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
 
-use super::{Conflict, Database, Error, Expected, Page, Position, Put, Record, Start, Table};
+use super::{Conflict, Database, Error, Expected, Page, Position, Put, Read, Record, Start, Table};
 use crate::{Event, Result, TopicName};
 
 /// The topic of `E`, read and written as `E`s through `D`.
@@ -108,12 +108,6 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.put(Put::delete::<E>(key)).await
     }
 
-    /// Returns the bytes of the file of the event at `position`, from the byte `start`. From 0 they
-    /// are verified as they are read.
-    pub async fn file(&self, position: Position, start: u64) -> Result<D::Contents> {
-        self.database.file(&E::TOPIC, position, start).await
-    }
-
     pub fn pages(&self, start: Start) -> Pages<D> {
         Pages::new(self.database.clone(), E::TOPIC, None, start)
     }
@@ -162,7 +156,7 @@ impl<D> fmt::Debug for Pages<D> {
     }
 }
 
-impl<D: Database> Pages<D> {
+impl<D: Read> Pages<D> {
     pub fn new(database: D, topic: TopicName, key: Option<String>, start: Start) -> Pages<D> {
         Pages {
             database,
@@ -216,7 +210,7 @@ impl<V, D> fmt::Debug for Followed<V, D> {
     }
 }
 
-impl<V: DeserializeOwned, D: Database> Followed<V, D> {
+impl<V: DeserializeOwned, D: Read> Followed<V, D> {
     async fn fold(database: D, topic: TopicName, key: Option<String>) -> Result<Followed<V, D>> {
         let mut followed = Followed {
             pages: Pages::new(database, topic, key, Start::Newest),
@@ -262,7 +256,7 @@ impl<V: DeserializeOwned, D: Database> Followed<V, D> {
         let topic = &self.pages.topic;
         let table = self.fresh.as_mut().unwrap_or(&mut self.table);
         table.fold(page, |position, error| {
-            D::undecodable(topic, position, error);
+            eprintln!("the event of `{topic}` at {position} is not its type: {error}");
         });
         if !last {
             return Ok(false);
@@ -322,6 +316,13 @@ mod tests {
         }
     }
 
+    impl Read for Memory {
+        async fn next(&self, _: &TopicName, key: Option<&str>, start: Start) -> Result<Page> {
+            futures::future::poll_fn(|_| self.page(key, start).map_or(Poll::Pending, Poll::Ready))
+                .await
+        }
+    }
+
     impl Database for Memory {
         type Contents = ();
 
@@ -350,17 +351,6 @@ mod tests {
             }
             Ok(Ok(first))
         }
-
-        async fn next(&self, _: &TopicName, key: Option<&str>, start: Start) -> Result<Page> {
-            futures::future::poll_fn(|_| self.page(key, start).map_or(Poll::Pending, Poll::Ready))
-                .await
-        }
-
-        async fn file(&self, _: &TopicName, _: Position, _: u64) -> Result<()> {
-            Ok(())
-        }
-
-        fn undecodable(_: &TopicName, _: Position, _: &postcard::Error) {}
     }
 
     fn keys(followed: &Followed<Status, Memory>) -> Vec<Option<&str>> {

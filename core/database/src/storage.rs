@@ -113,10 +113,6 @@ impl fmt::Display for Storage {
 impl Storage {
     /// Returns the storage at `address`: a bucket, `gs://<bucket>`, reached as `identity` or, for a
     /// person, as Google's own programs are; or a folder, `file:///<folder>`, made if absent.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Unaddressed`] for any other address, and for a folder that cannot be made.
     pub fn open(address: &str, identity: Option<Identity>) -> Result<Storage, Unaddressed> {
         let failed = |source| Unaddressed::Store {
             address: address.to_owned(),
@@ -188,10 +184,6 @@ impl Storage {
 
     /// Makes the folders `names` in `at`, where the storage is a folder: a write syncs the folder that
     /// it writes to, and that folder's own name only if it makes it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the disk's error.
     pub(crate) fn make(&self, at: &Location, names: &[&str]) -> io::Result<()> {
         let Some(folder) = &self.folder else {
             return Ok(());

@@ -71,10 +71,6 @@ async fn finished(mut object: BufWriter) -> Result<(), Error> {
 
 impl Files {
     /// Returns the files in `storage`, opened at `time`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the disk's error, where the storage is a folder.
     pub(crate) fn new(storage: Storage, time: u64) -> Result<Files, Error> {
         storage.make(&Location::from(FILES), &[STAGING])?;
         Ok(Files {
@@ -86,10 +82,6 @@ impl Files {
     }
 
     /// Writes `contents` to the storage, and returns the file they are.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Incomplete`] if `contents` end with an error, and the storage's error.
     pub(crate) async fn stage(&self, mut contents: Contents) -> Result<Staged, Error> {
         let number = self.staged.fetch_add(1, Ordering::Relaxed);
         let name = format!("{}-{number}", self.opened);
@@ -117,10 +109,6 @@ impl Files {
 
     /// Names `staged` by its hash, for an event about to be appended, and returns what the event
     /// says of it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the storage's error.
     pub(crate) async fn keep(&self, staged: Staged) -> Result<File, Error> {
         let mut unnamed = self.unnamed.lock().await;
         let named = location(&staged.file.hash);
@@ -137,10 +125,6 @@ impl Files {
 
     /// Returns the bytes of `file` from the `start`th on, or `None` if it is not in the storage. A
     /// whole file is verified against its hash as it is read.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Past`] where the file ends before `start`, and the storage's error.
     pub(crate) async fn read(&self, file: File, start: u64) -> Result<Option<Contents>, Error> {
         let File { hash, size } = file;
         if start > size {
@@ -174,11 +158,7 @@ impl Files {
         Ok(Some(chunks.boxed()))
     }
 
-    /// Writes each file that `to` does not have to it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of both storages. What is in `to` by then is whole.
+    /// Writes each file that `to` does not have to it. What is there after an error is whole.
     pub(crate) async fn carry(&self, to: &Storage) -> Result<(), Error> {
         let files = Location::from(FILES);
         to.make(&files, &[])?;
@@ -202,10 +182,6 @@ impl Files {
 
     /// Deletes each file that no event of `store` has named since a sweep a day before `time`, and
     /// each that an earlier process staged and never named.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of the storage and of SlateDB.
     pub(crate) async fn sweep(&self, time: u64, store: &Store) -> Result<(), Error> {
         let mut unnamed = self.unnamed.lock().await;
         let mut found = BTreeMap::new();

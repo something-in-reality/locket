@@ -77,10 +77,6 @@ async fn write(log: &(impl DbReadOps + Sync), to: &mut impl Write) -> Result<u64
 }
 
 /// Returns the copy of the log `number` of `storage`, which no process has open.
-///
-/// # Errors
-///
-/// Returns the errors of SlateDB.
 pub(crate) async fn read(storage: &Storage, number: u64) -> Result<Vec<u8>, Error> {
     let log = DbReader::builder(folder(number), Arc::clone(&storage.objects))
         .with_reader_mode(DbReaderMode::FollowLatest)
@@ -94,10 +90,6 @@ pub(crate) async fn read(storage: &Storage, number: u64) -> Result<Vec<u8>, Erro
 
 impl Store {
     /// Writes the copy of the log as it is now to `to`, and returns its bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of SlateDB and of `to`.
     pub(crate) async fn copy(&self, to: &mut impl Write) -> Result<u64, Error> {
         let between = self.last.read().await;
         let log = self.db.snapshot()?;
@@ -105,12 +97,8 @@ impl Store {
         write(&*log, to).await
     }
 
-    /// Makes the log `number` of `storage`, which has no such, from `copy`, and closes it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Copy`] if `copy` is not whole or is of another format, before anything is
-    /// written, and the errors of SlateDB, after which a part of it is.
+    /// Makes the log `number` of `storage`, which has no such, from `copy`, and closes it. A copy
+    /// that is not whole, or is of another format, is refused before anything is written.
     pub(super) async fn restored(storage: &Storage, number: u64, copy: &[u8]) -> Result<(), Error> {
         let (copy, hash) = (copy.split_at_checked(copy.len().saturating_sub(HASH)))
             .filter(|(copy, hash)| Hash::of(copy).0 == *hash)
@@ -148,10 +136,6 @@ impl Store {
 }
 
 /// Returns the last position in the copy at `path`, or 0 if there is no copy.
-///
-/// # Errors
-///
-/// Returns [`Error::Copy`] if it is of another format, and the disk's error.
 pub(crate) fn copied(path: &Path) -> Result<u64, Error> {
     let copy = match File::open(path) {
         Ok(copy) => copy,

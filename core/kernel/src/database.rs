@@ -8,15 +8,15 @@ use std::time::Duration;
 use backon::{ExponentialBuilder, Retryable as _};
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use schema::database::{Append, Conflict, Next, Page, Position, Put, ReadFile, Start};
+use schema::database::{Append, Conflict, Next, Page, Position, Put, Read, Start};
 use schema::{Name, Request, Result, TopicName};
 
 use crate::Message;
 use crate::inner::{Imported, Inner};
-use crate::refused::Refused;
 
-/// The waits between attempts to reach the database.
-pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+/// The waits between attempts of a call that may be answered later, such as one to the database:
+/// without end.
+pub const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(250))
     .with_max_delay(Duration::from_secs(10))
     .without_max_times();
@@ -60,6 +60,22 @@ impl Database {
     }
 }
 
+impl Read for Database {
+    async fn next(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Page> {
+        let read = || {
+            self.call(Next {
+                topic: topic.to_string(),
+                key: key.map(str::to_owned),
+                start,
+            })
+        };
+        let read = (read.retry(WAITS))
+            .when(|error| error.is_transient() && self.runs())
+            .notify(|error, _| tracing::debug!("failed to read `{topic}`: {error}"));
+        Ok(read.await?.value)
+    }
+}
+
 impl schema::database::Database for Database {
     type Contents = BoxStream<'static, Result<Bytes>>;
 
@@ -77,39 +93,5 @@ impl schema::database::Database for Database {
             cause,
         };
         Ok(self.call::<Append>(Message { value, streams }).await?.value)
-    }
-
-    async fn next(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Page> {
-        let read = || {
-            self.call(Next {
-                topic: topic.to_string(),
-                key: key.map(str::to_owned),
-                start,
-            })
-        };
-        let read = (read.retry(WAITS))
-            .when(|error| error.is_transient() && self.runs())
-            .notify(|error, _| tracing::debug!("failed to read `{topic}`: {error}"));
-        Ok(read.await?.value)
-    }
-
-    async fn file(
-        &self,
-        topic: &TopicName,
-        position: Position,
-        start: u64,
-    ) -> Result<Self::Contents> {
-        let request = ReadFile {
-            topic: topic.to_string(),
-            position,
-            start,
-        };
-        let streams = self.call(request).await?.streams;
-        let file = streams.into_iter().next().ok_or(Refused::Streamless)?;
-        Ok(file)
-    }
-
-    fn undecodable(topic: &TopicName, position: Position, error: &postcard::Error) {
-        tracing::warn!("the event of `{topic}` at {position} is not its type: {error}");
     }
 }

@@ -85,7 +85,6 @@ pub enum State {
     /// The instance of an earlier declaration serves requests while the current one loads, or is
     /// tried again.
     Replacing(Option<Ended>),
-    Failed(String),
 }
 
 /// Why an instance of a component ended or did not load.
@@ -126,8 +125,8 @@ mod tests {
             Declare e5e0f45b0bfd7785
             Declared 5fccca861d485b3c
             Deploy 88f04ad78890e1d4
-            Status 6b27a514fe7defb5
-            State a7cc398a7e1257cb
+            Status b4b4d57085e416e6
+            State 56b8b13f1cf2003e
         "#]]
         .assert_eq(&schemas!(Declare, Declared, Deploy, Status, State));
     }

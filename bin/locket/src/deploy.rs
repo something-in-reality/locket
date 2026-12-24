@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, anyhow};
 use backon::Retryable as _;
 use futures::StreamExt as _;
 use futures::stream;
-use kernel::Message;
+use kernel::{Message, WAITS};
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Deploy, State, Status};
@@ -23,7 +23,7 @@ use tokio::time::Instant;
 use crate::diff::{Next, Plan, failures};
 use crate::files::Within;
 use crate::line::{Line, elapsed};
-use crate::locketd::{Locketd, WAITS};
+use crate::locketd::Locketd;
 use crate::story::{Event, Events, Phase, Says, Story};
 use crate::{Exit, Machine, Refusal};
 
