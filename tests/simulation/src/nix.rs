@@ -5,8 +5,7 @@
 //! - an evaluation instantiates derivations in the store of the machine that evaluates;
 //! - a build realises a derivation that is in the store;
 //! - `nix store sign` signs the closure of a path, what it refers to ([`Nix::refer`]) with it;
-//! - a copy adds paths from the store of another machine ([`serve`](crate::serve)), each once
-//!   ([`Nix::copied`]);
+//! - a copy adds paths from the store of another machine ([`serve`](crate::serve));
 //! - `nix build --out-link` links a root under the machine's roots;
 //! - nothing is substituted.
 //!
@@ -28,7 +27,6 @@ use schema::Name;
 use schema::declaration::Platform;
 use schema::nix::{Boots, PublicKey, StorePath};
 use serde_json::json;
-use tokio::sync::oneshot;
 
 use crate::programs::Output;
 use crate::serve::Info;
@@ -75,12 +73,6 @@ struct State {
     roots: BTreeMap<Name, Vec<PathBuf>>,
     builds: Vec<(Name, StorePath)>,
     failing: BTreeSet<StorePath>,
-    holding: bool,
-    /// The builds, and the paths of a copy, that wait for [`Nix::release`].
-    paused: Vec<oneshot::Sender<()>>,
-    /// The number of paths that copies from a machine's store send before the next waits for
-    /// [`Nix::release`].
-    sending: BTreeMap<Name, usize>,
     /// The public key of each key that signed a path in a machine's store, as nix writes it.
     signers: BTreeMap<(Name, StorePath), BTreeSet<String>>,
     /// What each system boots, if it is not what the images do ([`boots`]).
@@ -88,9 +80,6 @@ struct State {
     /// The release of locket that each system runs, if it is not that of the images.
     releases: BTreeMap<StorePath, PathBuf>,
     references: BTreeMap<StorePath, Vec<StorePath>>,
-    copied: Vec<(Name, StorePath)>,
-    /// The machines whose `nix copy` fails, as it does while the daemon does not answer.
-    unanswered: BTreeSet<Name>,
 }
 
 /// An in-memory nix.
@@ -168,65 +157,6 @@ impl Nix {
         self.state.lock().failing.insert(derivation.clone());
     }
 
-    /// Makes each `nix copy` on `machine` from now on fail, as it does while the daemon does not
-    /// answer, or succeed again.
-    pub fn answer_copies(&self, machine: &Name, answering: bool) {
-        let mut state = self.state.lock();
-        if answering {
-            state.unanswered.remove(machine);
-        } else {
-            state.unanswered.insert(machine.clone());
-        }
-    }
-
-    /// Pauses each build from now on until [`Nix::release`] is called.
-    pub fn hold(&self) {
-        self.state.lock().holding = true;
-    }
-
-    /// Lets copies from the store of `machine` send `paths` more paths, and pauses each path after
-    /// them until [`Nix::release`] is called.
-    pub fn hold_copies(&self, machine: &Name, paths: usize) {
-        self.state.lock().sending.insert(machine.clone(), paths);
-    }
-
-    /// Returns the number of builds and copies that wait for [`Nix::release`].
-    #[must_use]
-    pub fn waiting(&self) -> usize {
-        self.state.lock().paused.len()
-    }
-
-    pub(crate) async fn sent(&self, machine: &Name) {
-        let released = {
-            let mut state = self.state.lock();
-            match state.sending.get_mut(machine) {
-                None => return,
-                Some(0) => {}
-                Some(paths) => {
-                    *paths -= 1;
-                    return;
-                }
-            }
-            let (sender, receiver) = oneshot::channel();
-            state.paused.push(sender);
-            receiver
-        };
-        drop(released.await);
-    }
-
-    /// Ends each paused build and copy, and stops pausing later ones.
-    pub fn release(&self) {
-        let paused = {
-            let mut state = self.state.lock();
-            state.holding = false;
-            state.sending.clear();
-            std::mem::take(&mut state.paused)
-        };
-        for build in paused {
-            let _unheard = build.send(());
-        }
-    }
-
     /// Returns each realised derivation with the machine that built it, in order.
     #[must_use]
     pub fn builds(&self) -> Vec<(Name, StorePath)> {
@@ -243,14 +173,6 @@ impl Nix {
             .is_some_and(|store| store.contains(path))
     }
 
-    /// Returns each path that `nix copy` added to the store of `machine`, in order.
-    #[must_use]
-    pub fn copied(&self, machine: &Name) -> Vec<StorePath> {
-        let copied = self.state.lock().copied.clone().into_iter();
-        let copied = copied.filter(|(copier, _)| copier == machine);
-        copied.map(|(_, path)| path).collect()
-    }
-
     /// Returns each path in the store of `machine`.
     #[must_use]
     pub fn store(&self, machine: &Name) -> BTreeSet<StorePath> {
@@ -258,15 +180,10 @@ impl Nix {
         state.stores.get(machine).cloned().unwrap_or_default()
     }
 
-    pub(crate) fn answers(&self, machine: &Name) -> bool {
-        !self.state.lock().unanswered.contains(machine)
-    }
-
     /// Adds the path of `info` to the store of `machine`, as a copy that has received it does.
     pub(crate) fn copy(&self, machine: &Name, info: Info) -> io::Result<()> {
         let Info { path, signers, .. } = info;
         let mut state = self.state.lock();
-        state.copied.push((machine.clone(), path.clone()));
         state
             .signers
             .insert((machine.clone(), path.clone()), signers);
@@ -343,7 +260,7 @@ impl Nix {
         match words {
             ["eval", "--json", installable] => self.eval(machine, installable),
             ["build", "--no-link", "--print-out-paths", installable] => {
-                self.realise(machine, installable).await
+                self.realise(machine, installable)
             }
             ["build", "--out-link", link, path] => self.root_at(machine, link, path),
             [
@@ -418,7 +335,7 @@ impl Nix {
         }
     }
 
-    async fn realise(&self, machine: &Name, installable: &str) -> io::Result<Output> {
+    fn realise(&self, machine: &Name, installable: &str) -> io::Result<Output> {
         let derivation = (installable.strip_suffix("^*"))
             .or_else(|| installable.strip_suffix("^out"))
             .filter(|derivation| derivation.ends_with(".drv"));
@@ -426,29 +343,18 @@ impl Nix {
             let message = format!("error: '{installable}' is no installable");
             return Ok(Output::failed(&message, 1));
         };
-        self.build(machine, &derivation).await
+        self.build(machine, &derivation)
     }
 
-    async fn build(&self, machine: &Name, derivation: &StorePath) -> io::Result<Output> {
-        let waiting = {
-            let mut state = self.state.lock();
-            if let Some(output) = state.outputs.get(derivation)
-                && let Some(store) = state.stores.get(machine)
-                && store.contains(output)
-            {
-                return Ok(Output::ok(format!("{output}\n")));
-            }
-            state.builds.push((machine.clone(), derivation.clone()));
-            state.holding.then(|| {
-                let (sender, receiver) = oneshot::channel();
-                state.paused.push(sender);
-                receiver
-            })
-        };
-        if let Some(released) = waiting {
-            drop(released.await);
-        }
+    fn build(&self, machine: &Name, derivation: &StorePath) -> io::Result<Output> {
         let mut state = self.state.lock();
+        if let Some(output) = state.outputs.get(derivation)
+            && let Some(store) = state.stores.get(machine)
+            && store.contains(output)
+        {
+            return Ok(Output::ok(format!("{output}\n")));
+        }
+        state.builds.push((machine.clone(), derivation.clone()));
         let stored = state
             .stores
             .get(machine)

@@ -13,8 +13,7 @@
 //! entry for each of the newest generations of the profile, `ENTRIES` of them, whichever of them
 //! the machine booted.
 //!
-//! Each change is recorded as an [`Op`]. An
-//! invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
+//! An invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
 //! program rejects arguments it does not recognize, and `systemd-run` refuses a transient unit
 //! whose name is loaded, as systemd does: the rollback's timer while it is armed, and the
 //! activation while it runs, or after it failed until its failure is reset.
@@ -108,25 +107,13 @@ const JOB: &str = "system/org.nixos.locket-activate";
 /// How long launchd takes to start nix-darwin's activation job.
 const STARTS: Duration = Duration::from_secs(1);
 
-/// How long nix-darwin's activation job runs.
+/// How long an activation runs.
 const RUNS: Duration = Duration::from_secs(20);
 
 const OUTPUT: &str = "activate.log";
 
 /// The last line a failing activation writes.
 pub const FAILURE: &str = "error: the unit `sshd.service` failed to start";
-
-/// A change applied to a machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Op {
-    Profile(StorePath),
-    Activated(StorePath),
-    Armed(Duration),
-    Disarmed,
-    Reverted(StorePath),
-    Installed(StorePath),
-    Rebooted,
-}
 
 /// The systems a machine runs and boots.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,10 +173,7 @@ struct Inner {
     state: State,
     activation: Activation,
     activating: StorePath,
-    log: Option<PathBuf>,
     root: PathBuf,
-    /// Whether an activation waits for [`Machine::finish`].
-    holding: bool,
     /// Whether an activation fails and writes [`FAILURE`].
     failing: bool,
     timer: Option<AbortOnDropHandle<()>>,
@@ -202,12 +186,9 @@ struct Inner {
     job: Job,
     run: Option<AbortOnDropHandle<()>>,
     rebooting: bool,
-    /// Whether the first boot of the newest entry fails, and falls back to the entry before.
-    failing_boots: bool,
     /// Whether the machine runs NixOS, whose root is a memory filesystem.
     nixos: bool,
     clock: Paused,
-    ops: Vec<Op>,
     journal: Vec<Entry>,
     activations: Vec<(Duration, StorePath)>,
 }
@@ -256,9 +237,7 @@ impl Machine {
             entries: [(1, (system.clone(), Mark::Good))].into(),
             activation: Activation::Inactive,
             activating: system,
-            log: None,
             root,
-            holding: false,
             failing: false,
             timer: None,
             counted: None,
@@ -266,10 +245,8 @@ impl Machine {
             job: Job::Ended(None),
             run: None,
             rebooting: false,
-            failing_boots: false,
             nixos,
             clock,
-            ops: Vec::new(),
             journal: Vec::new(),
             activations: Vec::new(),
         };
@@ -328,26 +305,8 @@ impl Machine {
         self.inner.lock().timer.is_some()
     }
 
-    /// Returns each operation that changed the machine, in order.
-    #[must_use]
-    pub fn ops(&self) -> Vec<Op> {
-        self.inner.lock().ops.clone()
-    }
-
     pub(crate) fn activations(&self) -> Vec<(Duration, StorePath)> {
         self.inner.lock().activations.clone()
-    }
-
-    /// Pauses each activation started from now on until [`Machine::finish`] is called.
-    pub fn hold(&self) {
-        self.inner.lock().holding = true;
-    }
-
-    /// Ends the paused activation, and stops pausing later ones.
-    pub fn finish(&self) -> Result<()> {
-        let mut inner = self.inner.lock();
-        inner.holding = false;
-        Ok(end(&mut inner)?)
     }
 
     /// Makes each activation from now on fail and write [`FAILURE`].
@@ -386,12 +345,6 @@ impl Machine {
         } else {
             removed(&root.join(RUN))
         }
-    }
-
-    /// Makes the first boot of each entry installed from now on fail. systemd-boot falls back to
-    /// the entry before, with the machine's profile unchanged.
-    pub fn fail_boots(&self) {
-        self.inner.lock().failing_boots = true;
     }
 
     pub(crate) fn rebooting(&self) -> io::Result<bool> {
@@ -463,8 +416,7 @@ impl Machine {
                     let message = format!("error: path '{system}' is not in the Nix store");
                     return Ok(Output::failed(&message, 1));
                 };
-                inner.state.profile = system.clone();
-                inner.ops.push(Op::Profile(system));
+                inner.state.profile = system;
                 Output::ok(String::new())
             }
             ("systemctl", ["show", SHOWN, TIMER, REVERT, ACTIVATION]) => Output::ok(shown(&inner)),
@@ -481,15 +433,11 @@ impl Machine {
                 Output::ok(String::new())
             }
             ("systemctl", ["stop", TIMER]) => match inner.timer.take() {
-                Some(_) => {
-                    inner.ops.push(Op::Disarmed);
-                    Output::ok(String::new())
-                }
+                Some(_) => Output::ok(String::new()),
                 None => Output::failed(&format!("Unit {TIMER} not loaded."), 5),
             },
             ("systemctl", ["reboot"]) => {
                 inner.rebooting = true;
-                inner.ops.push(Op::Rebooted);
                 Output::ok(String::new())
             }
             ("systemctl", ["show", "--property=Job", "--value", CHECKING]) => {
@@ -594,7 +542,6 @@ impl Machine {
                     }
                 });
                 inner.timer = Some(AbortOnDropHandle::new(timer));
-                inner.ops.push(Op::Armed(period));
             }
             (BOOT, None) => {
                 // The entry of a generation keeps its mark.
@@ -602,21 +549,18 @@ impl Machine {
                 let (newest, (boots, _)) = newest.expect("a machine has an entry");
                 if *boots != system {
                     let generation = newest + 1;
-                    let entry = (system.clone(), Mark::Untried);
+                    let entry = (system, Mark::Untried);
                     inner.entries.insert(generation, entry);
                 }
                 while inner.entries.len() > ENTRIES {
                     inner.entries.pop_first();
                 }
-                inner.ops.push(Op::Installed(system));
             }
             (SWITCH, None) => {
                 inner.activation = Activation::Running;
                 inner.activating = system;
-                inner.log = log;
-                if !inner.holding {
-                    end(inner)?;
-                }
+                let run = switching(Arc::downgrade(&self.inner), log);
+                inner.run = Some(AbortOnDropHandle::new(tokio::spawn(run)));
             }
             _ => return refused(),
         }
@@ -668,23 +612,25 @@ fn journal(entries: &[Entry], words: &[&str]) -> Output {
 /// Reverts `inner` to the system named by its profile, as the rollback service does.
 fn revert(inner: &mut Inner) {
     let profile = inner.state.profile.clone();
-    switched(inner, profile.clone());
-    inner.ops.push(Op::Reverted(profile));
+    switched(inner, profile);
 }
 
-fn end(inner: &mut Inner) -> io::Result<()> {
-    if inner.activation != Activation::Running {
-        return Ok(());
-    }
+/// Ends the activation of a NixOS machine once it has run for [`RUNS`].
+async fn switching(machine: Weak<Mutex<Inner>>, log: Option<PathBuf>) {
+    tokio::time::sleep(RUNS).await;
+    let Some(inner) = machine.upgrade() else {
+        return;
+    };
+    let mut inner = inner.lock();
     if inner.failing {
         inner.activation = Activation::Failed;
-        return inner.log.as_deref().map_or(Ok(()), written);
+        let _ = log.as_deref().map(written);
+    } else {
+        let system = inner.activating.clone();
+        inner.activation = Activation::Inactive;
+        switched(&mut inner, system.clone());
+        activated(&mut inner, system);
     }
-    let system = inner.activating.clone();
-    switched(inner, system.clone());
-    inner.activation = Activation::Inactive;
-    activated(inner, system);
-    Ok(())
 }
 
 fn switched(inner: &mut Inner, system: StorePath) {
@@ -698,8 +644,7 @@ fn switched(inner: &mut Inner, system: StorePath) {
 
 fn activated(inner: &mut Inner, system: StorePath) {
     let now = inner.clock.now();
-    inner.activations.push((now, system.clone()));
-    inner.ops.push(Op::Activated(system));
+    inner.activations.push((now, system));
 }
 
 async fn activate(machine: Weak<Mutex<Inner>>) {
@@ -748,13 +693,7 @@ fn booted(inner: &mut Inner) -> io::Result<()> {
         {
             *mark = Mark::Good;
         }
-        let newest = inner.entries.last_key_value();
-        let untried = matches!(newest, Some((_, (_, Mark::Untried))));
-        let mut entry = picked(&mut inner.entries);
-        if inner.failing_boots && untried {
-            entry = picked(&mut inner.entries);
-        }
-        let (generation, system, mark) = entry;
+        let (generation, system, mark) = picked(&mut inner.entries);
         inner.counted = (mark != Mark::Good).then_some(generation);
         inner.state.current = system;
     } else {

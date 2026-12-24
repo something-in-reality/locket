@@ -50,7 +50,6 @@ pub(crate) async fn serve(
                 serde_json::to_string(&nix.closure(machine, &paths))?
             }
             Ask::Contents(path) => {
-                nix.sent(machine).await;
                 if !nix.holds(machine, &path) {
                     return Ok(Output::failed(&missing(&path), 1));
                 }
@@ -85,11 +84,6 @@ pub(crate) async fn copy(
         ["--option", "trusted-public-keys", key, paths @ ..] => (Some(*key), paths),
         paths => (None, paths),
     };
-    if !nix.answers(machine) {
-        let socket = "/nix/var/nix/daemon-socket/socket";
-        let refused = format!("error: cannot connect to socket at '{socket}'");
-        return Ok(Output::failed(&refused, 1));
-    }
     let paths = paths.iter().map(|path| path.parse());
     let paths = paths.collect::<Result<_, _>>().map_err(io::Error::other)?;
     let ended = || Ok(Output::failed("error: unexpected end-of-file", 1));
