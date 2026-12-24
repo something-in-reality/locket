@@ -2,9 +2,11 @@
 //! each, what holds at any moment is checked; once nothing fails any more, what holds in the end.
 
 use std::cell::RefCell;
+use std::num::NonZero;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::rc::Rc;
+use std::thread;
 
 use tokio::task::LocalSet;
 
@@ -142,15 +144,30 @@ pub(crate) fn seeds() -> Vec<u64> {
 
 /// Lives `story` with `files` in a new world for each seed, and panics with what happened if a
 /// guarantee is broken.
-pub(crate) fn live(files: Files, story: impl AsyncFn(&Life) -> Result<(), Broken>) {
+pub(crate) fn live(files: Files, story: impl AsyncFn(&Life) -> Result<(), Broken> + Sync) {
     with_each_seed(|seed| lived(seed, files.clone(), Over::Memory, None, &story));
 }
 
-/// Runs `lives` with each seed, and panics with every failure.
-pub(crate) fn with_each_seed(mut lives: impl FnMut(u64) -> Result<(), String>) {
-    let failed = seeds()
-        .into_iter()
-        .filter_map(|seed| Some((seed.to_string(), lives(seed).err()?)));
+/// Runs `lives` with each seed, on a thread of its own and as many at once as there are processors, and
+/// panics with every failure. Days that are told are lived one after the other.
+pub(crate) fn with_each_seed(lives: impl Fn(u64) -> Result<(), String> + Sync) {
+    let at_once = match telling() {
+        true => 1,
+        false => thread::available_parallelism().map_or(1, NonZero::get),
+    };
+    let (all, lives) = (seeds(), &lives);
+    let failed = all.chunks(at_once).flat_map(|seeds| {
+        thread::scope(|scope| {
+            let days = seeds.iter();
+            let days = days.map(|&seed| (seed, scope.spawn(move || lives(seed))));
+            let days: Vec<_> = days.collect();
+            let failed = days.into_iter().filter_map(|(seed, day)| {
+                let lived = day.join().expect("a day catches its panic");
+                Some((seed.to_string(), lived.err()?))
+            });
+            failed.collect::<Vec<_>>()
+        })
+    });
     let (seeds, failures): (Vec<_>, Vec<_>) = failed.unzip();
     assert!(
         seeds.is_empty(),

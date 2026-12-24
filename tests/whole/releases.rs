@@ -21,12 +21,12 @@ use crate::stories::{deploys, must};
 use crate::world::Over;
 
 /// Lives `story` for each seed on hosts that run the release before.
-fn before(story: impl AsyncFn(&Life) -> Result<(), Broken>) {
+fn before(story: impl AsyncFn(&Life) -> Result<(), Broken> + Sync) {
     before_with(&Files::default(), story);
 }
 
 /// Lives `story` for each seed on hosts that run the release before, which has deployed `files`.
-fn before_with(files: &Files, story: impl AsyncFn(&Life) -> Result<(), Broken>) {
+fn before_with(files: &Files, story: impl AsyncFn(&Life) -> Result<(), Broken> + Sync) {
     let before = std::env::var_os("LOCKET_BEFORE").map(PathBuf::from);
     with_each_seed(|seed| {
         let story = async |life: &Life| {
