@@ -468,6 +468,64 @@ impl World {
         self.hosts.hypervisor(&name(LAPTOP))
     }
 
+    /// Fills the accounts at Google and Cloudflare and the laptop with `held`, and installs each host whose
+    /// machine is there: no stand-in has a disk of it.
+    pub(crate) async fn begin_with(&self, held: &Value) {
+        let read = |what: &str| held["google-cloud"][what].clone();
+        let vendors = self.stand_ins();
+        {
+            let mut google = vendors.google_cloud.lock();
+            google.compute = from(read("compute"));
+            google.buckets = from(read("buckets"));
+            google.pools = from(read("pools"));
+            let providers: Vec<(String, String, Value)> = from(read("providers"));
+            let providers = providers.into_iter();
+            google.providers = providers
+                .map(|(pool, provider, value)| ((pool, provider), value))
+                .collect();
+            let buckets: Vec<String> = google.buckets.keys().cloned().collect();
+            for bucket in buckets {
+                let object = (bucket, "config".to_owned());
+                google.objects.insert(object, b"a backup".to_vec());
+            }
+        }
+        let records: Vec<Value> = from(held["cloudflare"].clone());
+        vendors.cloudflare.lock().records.extend(records);
+        let guests: BTreeMap<String, String> = from(held["hypervisor"].clone());
+        for (guest, config) in &guests {
+            (self.hypervisor().write(guest, Some(config))).expect("the guest is there");
+            self.hypervisor().started(guest);
+        }
+        let instance = format!("{}-{CLOUD}", nix::NAME);
+        if held["google-cloud"]["compute"]["instances"]
+            .get(instance)
+            .is_some()
+        {
+            self.install(CLOUD).await;
+        }
+        self.install(SPARE).await;
+    }
+
+    /// Returns what those hold, in the form in which [`World::begin_with`] reads it, with
+    /// the names of the objects of each bucket.
+    pub(crate) fn held(&self) -> Value {
+        let vendors = self.stand_ins();
+        let google = vendors.google_cloud.lock();
+        let providers = google.providers.iter();
+        let providers = providers.map(|((pool, provider), value)| json!([pool, provider, value]));
+        json!({
+            "google-cloud": {
+                "compute": google.compute,
+                "buckets": google.buckets,
+                "pools": google.pools,
+                "providers": providers.collect::<Vec<_>>(),
+                "objects": google.objects.keys().collect::<Vec<_>>(),
+            },
+            "cloudflare": vendors.cloudflare.lock().records,
+            "hypervisor": self.hypervisor().guests(),
+        })
+    }
+
     pub(crate) fn stand_ins(&self) -> &Vendors {
         self.hosts.vendors()
     }
@@ -1036,6 +1094,10 @@ impl Made {
         let hosts = named.filter_map(|name| name.strip_prefix(nix::NAME)?.strip_prefix('-'));
         hosts.map(str::to_owned).collect()
     }
+}
+
+fn from<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).expect("what an account holds")
 }
 
 fn short(path: &StorePath) -> &str {

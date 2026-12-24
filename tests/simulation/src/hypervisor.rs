@@ -60,6 +60,12 @@ impl Hypervisor {
         fs_err::write(directory.join("config.toml"), config)
     }
 
+    /// Has the guest `name` run with its present file, though the locket did not start it.
+    pub fn started(&self, name: &str) {
+        let config = self.guests().remove(name).unwrap_or_default();
+        self.running.lock().insert(name.to_owned(), config);
+    }
+
     pub(crate) async fn run(
         &self,
         hosts: &Hosts,
