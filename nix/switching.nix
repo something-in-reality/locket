@@ -225,9 +225,10 @@ in
               FILES = "/persist/switching"
               KEY = f"LOCKET_KEY_FILE={FILES}/key"
 
-              # The command of each release, whether it says that the machine may restart, and why it needs the key.
-              BEFORE = ("${lib.getExe (command before pkgs)}", False, "host `machine` is new")
-              THIS = ("${lib.getExe (command self pkgs)}", True, "so this one makes the hosts' keys again")
+              # The command of each release, whether it says that the machine may restart, why it needs the key, and
+              # the error that it ends with, where the database becomes the other release's as it reads it.
+              BEFORE = ("${lib.getExe (command before pkgs)}", False, "host `machine` is new", "is not of this database")
+              THIS = ("${lib.getExe (command self pkgs)}", True, "so this one makes the hosts' keys again", None)
 
               # A disk larger than the image, as a provider's is, so the machine grows `persist`.
               os.environ["NIX_DISK_IMAGE"] = os.path.abspath("machine.qcow2")
@@ -302,10 +303,10 @@ in
                   return machine.execute(f"{deploying(name, 'alone', locket, restarts)} 2>&1")
 
 
-              def installs(name: str, locket: str, restarts: bool, why: str) -> None:
+              def installs(name: str, locket: str, restarts: bool, why: str, error: str | None) -> None:
                   """Deploys the system `name` with the program `locket`, which is of another release than the
                   machine runs and cannot read its declaration. Without the key it says `why` and changes
-                  nothing."""
+                  nothing. With it the machine comes to run the system, though the command may end with `error`."""
                   had = "readlink -f /run/current-system; sha256sum /var/lib/locket/kernel/declarations"
                   before = machine.succeed(had)
                   ended, printed = deploy(name, locket, restarts)
@@ -316,11 +317,22 @@ in
 
                   ended, printed = deploy(name, f"{KEY} {locket}", restarts)
                   print(printed)
-                  t.assertEqual(ended, 0, printed)
+                  t.assertEqual(ended, 1 if error else 0, printed)
+                  t.assertIn(error or "Finished", printed)
+                  switched = f"test $(readlink -f /run/current-system) = {SYSTEMS[name]}"
+                  settled = "! systemctl is-active locket-rollback.timer"
+                  machine.wait_until_succeeds(f"{switched} && {settled}", timeout=dt.timedelta(minutes=3))
                   # The `nixos` of the release before does not say what it runs.
                   t.assertEqual("machine may restart: " in printed, restarts, printed)
                   runs(name)
-                  machine.fail("systemctl is-active locket-rollback.timer")
+
+
+              def stored() -> None:
+                  """Checks that the database has only ever written to the storage's folder as it is mounted."""
+                  t.assertNotIn("no event is taken", machine.succeed("journalctl --unit=locket"))
+                  machine.succeed("mkdir -p /tmp/root && mount --bind / /tmp/root")
+                  t.assertEqual(machine.succeed("find /tmp/root/srv/locket -mindepth 1; umount /tmp/root"), "")
+                  machine.succeed("test -n \"$(ls -A /srv/locket)\"")
 
 
               def begin(name: str, hosts: str, restarts: bool = False) -> None:
@@ -386,10 +398,12 @@ in
                   installs("next", *THIS)
                   t.assertEqual(entries("next"), ["+1"])
                   t.assertNotEqual(machine.succeed("systemctl show --property=MainPID locket"), before)
+                  stored()
 
               with subtest("the release before is deployed again, and this one after it"):
                   installs("first", *BEFORE)
                   installs("next", *THIS)
+                  stored()
 
               with subtest("a system whose activation fails is reverted"):
                   ended, printed = deploy("broken")

@@ -102,6 +102,8 @@ in
     locket.kept.excluded = [ "/var/lib/locket-restore" ];
 
     systemd.services = {
+      # The database opens the storage's folder, which a switch may have to mount first.
+      locket.unitConfig.RequiresMountsFor = lib.optional (programs.folder != null) programs.folder;
       locket-backup = run "backup of the host" programs.save;
       locket-backup-check = run "check of the host's backup" programs.check;
       locket-restore = {
