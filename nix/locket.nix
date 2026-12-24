@@ -11,6 +11,19 @@ let
   inherit (self.inputs.nixpkgs) lib;
 
   inherit (import ./module.nix { inherit lib directory; }) found modules sealed;
+  inherit (import ./options/types.nix lib) providers;
+
+  # Whether the component `provider` runs on each host of `class`.
+  runs =
+    provider: class:
+    lib.elem class (lib.importTOML (../infrastructure + "/${provider}/component.toml")).runs;
+
+  # The module `<kind>.nix` of each provider that is one `of`, a function of the inputs of locket's flake.
+  needs =
+    of: kind:
+    lib.mapAttrsToList (_: module: import module self.inputs) (
+      lib.filterAttrs (provider: _: of provider) (providers kind)
+    );
 
   # `value` without the options not set.
   set =
@@ -101,11 +114,10 @@ let
     ++ lib.concatMap (user: placed [ user ] (found "users/${user}")) users;
 
   # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
-  # kernel's module, with the kernel enabled, and its name, users, locket and relay; on a Mac, the
-  # app Hypervisor, whose program the component `hypervisor` runs, where the Mac has a primary user,
-  # whose guests they are; on a guest of a Mac, the app's guest module; on the proxy, where it runs
-  # NixOS, the relay, and the firewall admitting HTTP, HTTPS and every host's `locket.serve` public
-  # ports; hjem, where the host has users; and each module that it lists, and of its users.
+  # kernel's module, with the kernel enabled, and its name, users, locket and relay; what the providers that run on it
+  # need, and that of its own machine; on the proxy, where it runs NixOS, the relay, and the firewall admitting HTTP,
+  # HTTPS and every host's `locket.serve` public ports; hjem, where the host has users; and each module that it lists,
+  # and of its users.
   system =
     name: host:
     let
@@ -150,21 +162,8 @@ let
             );
           })
         ]
-        ++ lib.optionals (class == "darwin") [
-          self.inputs.hypervisor.darwinModules.default
-          (lib.setDefaultModuleLocation file (
-            { config, ... }:
-            {
-              services.hypervisor.enable = lib.mkDefault (config.system.primaryUser != null);
-              launchd.daemons.locket.path = lib.mkIf config.services.hypervisor.enable [
-                (dirOf config.services.hypervisor.command)
-              ];
-            }
-          ))
-        ]
-        ++ lib.optionals (class == "nixos" && host.machine.provider or null == "hypervisor") [
-          self.inputs.hypervisor.nixosModules.guest
-        ]
+        ++ needs (provider: runs provider class) "host"
+        ++ needs (provider: provider == host.machine.provider or null) "guest"
         ++ lib.optional (class == "nixos" && name == locket.proxy or null) (
           lib.setDefaultModuleLocation file {
             networking.firewall.allowedTCPPorts = [
