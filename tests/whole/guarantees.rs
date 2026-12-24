@@ -328,6 +328,7 @@ pub(crate) async fn made(life: &Life, shown: &BTreeSet<String>) -> BTreeSet<Stri
 /// - What a host makes once it has restarted, which is shown: it keeps the boot, and writes its files again.
 /// - A file whose secret is sealed again, which shows as a change of the declaration.
 /// - A system that a host still waited for, by the declaration before.
+/// - The end of a switch alone, of a host that restarts for it while the database's host does.
 /// - Each step of a switch that is shown: a host that boots another system than it runs first boots that one
 ///   again.
 async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
@@ -402,6 +403,15 @@ async fn a_deploy_makes_what_a_diff_shows(life: &Life) -> Result<(), String> {
         });
         its_own || sealed && made.contains(&format!(": file {PLACED}, "))
     };
+    if restarted.iter().any(|host| *host == CLOUD) {
+        let ends = |begun: &&String| {
+            let system = begun.split_once("system, ");
+            let tried = system.map(|(subject, _)| format!("{subject}system, tries "));
+            tried.is_some_and(|tried| made.iter().any(|made| made.starts_with(&tried)))
+        };
+        let ended: Vec<String> = shown.iter().filter(ends).cloned().collect();
+        made.extend(ended);
+    }
     made.retain(|made| shown.contains(made) || !follows(made));
     holds(shown == made, || {
         format!("it shows {shown:#?}, and makes {made:#?}: {diff:?}")
