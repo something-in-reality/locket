@@ -15,6 +15,11 @@
 #
 #   flake   `nix flake check`, whose dependency builds stay in the store for two weeks.
 #
+# A release needs one more, which runs by name alone:
+#
+#   mac     The flake's checks for macOS, on the host that `LOCKET_MAC` names, a Mac of the locket that this machine
+#           is in. The Mac builds the commit as GitHub has it.
+#
 # Steps given by name run alone. Each writes its output to target/gate/<step>.log.
 set -uo pipefail
 top=$(git rev-parse --show-toplevel)
@@ -111,6 +116,14 @@ step_flake() {
   nix build .#deps --out-link "$cache/deps-$(sha256sum Cargo.lock | cut -c 1-16)" || return
   find "$cache" -maxdepth 1 -name 'deps-*' -mtime +14 -delete
   nix flake check
+}
+
+step_mac() {
+  local checks builds
+  checks=github:something-in-reality/locket/$(git rev-parse HEAD)#checks.aarch64-darwin
+  builds=$(nix eval --raw "$checks" \
+    --apply "checks: toString (map (name: \"$checks.\${name}\") (builtins.attrNames checks))") || return
+  locket run "${LOCKET_MAC:?names no Mac}" "nix build --no-link $builds"
 }
 
 for step in "${steps[@]}"; do
