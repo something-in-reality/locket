@@ -1,14 +1,16 @@
-//! The locket's bucket: whom it admits, and that a locket changes none that it did not make.
+//! The locket's bucket: whom it admits, that a locket changes none that it did not make, and that a command goes
+//! on where the log in it begins again.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use simulation::vendors::google_cloud::StandIn;
 
 use crate::days::live;
-use crate::files::{CLOUD, Files, LAPTOP};
+use crate::files::{CLOUD, Files, LAPTOP, VM};
 use crate::guarantees::Broken;
-use crate::life::Life;
+use crate::life::{LONG, Life};
 use crate::nix::BUCKET;
 use crate::stories::{deploys, must};
 
@@ -155,5 +157,40 @@ fn a_locket_takes_no_pool_of_somebody_elses() {
         let google = google.lock();
         let kept = google.providers.is_empty() && google.folders.is_empty();
         must(kept && google.pools.len() == 1, guarantee, stored(&google))
+    });
+}
+
+#[test]
+fn a_command_goes_on_where_the_log_is_an_older_one() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_command_goes_on_where_the_log_is_an_older_one";
+        let revise = async || {
+            let edit = |files: &mut Files| files.host(VM).revision += 1;
+            life.world.edit(edit).await;
+        };
+        life.world.deploy_first();
+        deploys(life, 0).await?;
+        life.pass(LONG).await;
+        life.back_up();
+        let followed = life.world.command.follow(LAPTOP);
+        revise().await;
+        deploys(life, 0).await?;
+
+        revise().await;
+        let ended = life.deploy(LAPTOP, Duration::from_secs(2)).await;
+        let restored = life.restore().await;
+        must(ended.is_none() && restored, guarantee, (ended, restored))?;
+        let ended = life.ended(LAPTOP, LONG).await;
+        let right = ended.as_ref().is_some_and(|ended| ended.code == 0);
+        must(right, guarantee, &ended)?;
+
+        life.pass(LONG).await;
+        let (told, log) = (followed.text(), life.world.command.log(LAPTOP).await);
+        let lines: Vec<&str> = told.lines().collect();
+        let once = lines.iter().collect::<BTreeSet<_>>().len() == lines.len();
+        // The database's host switches once more, as it lost its disk.
+        let switched = log.out.lines().rfind(|line| line.contains("Switched"));
+        let goes_on = switched.is_some_and(|line| lines.contains(&line));
+        must(once && goes_on, guarantee, (told.as_str(), log))
     });
 }

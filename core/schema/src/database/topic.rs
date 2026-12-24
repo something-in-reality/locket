@@ -172,6 +172,11 @@ impl<D: Database> Pages<D> {
         }
     }
 
+    /// Has the next page be the first from `start` again.
+    pub fn begin(&mut self, start: Start) {
+        self.start = start;
+    }
+
     pub async fn next(&mut self) -> Result<Page> {
         let read = (self.database).next(&self.topic, self.key.as_deref(), self.start);
         let page = read.await?;
@@ -246,7 +251,7 @@ impl<V: DeserializeOwned, D: Database> Followed<V, D> {
     async fn turn(&mut self) -> Result<bool> {
         let page = match self.pages.next().await {
             Err(crate::Error::Reject(_)) if self.fresh.is_none() => {
-                self.pages.start = Start::Newest;
+                self.pages.begin(Start::Newest);
                 self.fresh = Some(Table::default());
                 return Ok(false);
             }

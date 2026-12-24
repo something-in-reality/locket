@@ -75,6 +75,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The log and its files go to another storage as soon as that answers, and take events where they are until then.
 - A log that is older than the host's copy of it, or gone, is not opened. The reason names the command that makes the log
   from the copy.
+- A command that reads the log goes on where the log is made again from the copy, or becomes another one. It tells no event
+  twice.
 - A storage that has the log of another locket is refused, and nothing in it is changed.
 - Two processes that both believe they have the log do not shut each other out for ever: that of the newer declaration
   keeps it, or else the one that opened it last.

@@ -14,7 +14,7 @@ use schema::nix::{BUILDER, SYSTEM};
 use schema::outage::Outage;
 use schema::service::Failure;
 use schema::thing::{self, Change, Stage, Thing};
-use schema::{Event as _, Name, TopicName};
+use schema::{Error, Event as _, Name, TopicName};
 use serde_json::Value;
 
 use crate::line::Line;
@@ -82,20 +82,59 @@ fn read<T: serde::de::DeserializeOwned>(value: &[u8]) -> Option<T> {
     schema::decode(value).ok()
 }
 
-pub(crate) struct Events(Vec<(TopicName, Pages<Locketd>)>);
+/// The events of a topic from `start`, each once. The database refuses the position that was reached if it
+/// becomes another one, or is restored from an older copy. The topic is then read from `start` again, but for
+/// what is at that position or before it: what is new there comes after it, as a database's positions go on from
+/// the time at which it is opened.
+struct Reader {
+    topic: TopicName,
+    start: Start,
+    pages: Pages<Locketd>,
+    reached: Position,
+}
+
+impl Reader {
+    /// Returns the next page's events, and whether it is the last for now. Cancel safe.
+    async fn next(&mut self) -> Result<(Vec<Event>, bool)> {
+        let page = match self.pages.next().await {
+            Err(Error::Reject(_)) if self.reached > Position::ZERO => {
+                self.pages.begin(self.start);
+                self.pages.next().await?
+            }
+            page => page?,
+        };
+        let new = page.events.into_iter();
+        let new = new.filter(|record| record.position > self.reached);
+        let events = new.filter_map(|record| Event::read(&self.topic, record));
+        let events = events.collect();
+        self.reached = self.reached.max(page.next);
+        Ok((events, page.last))
+    }
+}
+
+pub(crate) struct Events(Vec<Reader>);
 
 impl Events {
     pub(crate) fn new(locketd: &Locketd, topics: &[TopicName], start: Start) -> Events {
-        let pages = |topic: &TopicName| Pages::new(locketd.clone(), topic.clone(), None, start);
-        let topics = topics.iter().map(|topic| (topic.clone(), pages(topic)));
-        Events(topics.collect())
+        let reader = |topic: &TopicName| Reader {
+            topic: topic.clone(),
+            start,
+            pages: Pages::new(locketd.clone(), topic.clone(), None, start),
+            reached: Position::ZERO,
+        };
+        Events(topics.iter().map(reader).collect())
     }
 
     pub(crate) async fn held(&mut self) -> Result<Vec<Event>> {
         let mut events = Vec::new();
-        for (topic, pages) in &mut self.0 {
-            let held = pages.held().await?.into_iter();
-            events.extend(held.filter_map(|record| Event::read(topic, record)));
+        for reader in &mut self.0 {
+            loop {
+                let (held, last) = reader.next().await?;
+                events.extend(held);
+                if last {
+                    break;
+                }
+            }
         }
         events.sort_by_key(|event| event.position);
         Ok(events)
@@ -104,15 +143,8 @@ impl Events {
     /// Returns the next events, once there are any. Cancel safe.
     pub(crate) async fn next(&mut self) -> Result<Vec<Event>> {
         loop {
-            let next = self
-                .0
-                .iter_mut()
-                .map(|(topic, pages)| async move { (&*topic, pages.next().await) }.boxed());
-            let ((topic, page), _, _) = select_all(next).await;
-            let events = page?.events.into_iter();
-            let events: Vec<Event> = events
-                .filter_map(|record| Event::read(topic, record))
-                .collect();
+            let next = self.0.iter_mut().map(|reader| reader.next().boxed());
+            let (events, _) = select_all(next).await.0?;
             if !events.is_empty() {
                 return Ok(events);
             }

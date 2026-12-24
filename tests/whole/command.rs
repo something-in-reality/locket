@@ -108,6 +108,17 @@ impl Command {
         self.run(USER, host, &["log"], "").await
     }
 
+    /// Runs `locket log --follow` at `host`, and returns where it prints.
+    pub(crate) fn follow(&self, host: &'static str) -> Written {
+        let (command, terminal) = (self.clone(), Terminal::default());
+        let out = terminal.out.clone();
+        tokio::task::spawn_local(async move {
+            let words = ["log", "--follow"];
+            command.typed(USER, host, &words, terminal).await
+        });
+        out
+    }
+
     /// Seals `value` as the file `path` of the files.
     pub(crate) async fn seal(&self, host: &str, path: &str, value: &str) -> Ran {
         self.run(USER, host, &["seal", path], value).await
@@ -320,10 +331,10 @@ impl cli::Terminal for Terminal {
 }
 
 #[derive(Clone, Default)]
-struct Written(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Written(Arc<Mutex<Vec<u8>>>);
 
 impl Written {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let written = self.0.lock().expect("no writer panics");
         let text = String::from_utf8_lossy(&written);
         anstream::adapter::strip_str(&text).to_string()
