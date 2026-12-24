@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Method, StatusCode, header};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::vendors::{Failures, Refusal, Vendor, answer, bearer, body, numbered, with};
@@ -26,7 +26,7 @@ pub struct StandIn {
 }
 
 /// A zone of a [`StandIn`] account.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Zone {
     pub name: String,
     pub settings: BTreeMap<String, Value>,

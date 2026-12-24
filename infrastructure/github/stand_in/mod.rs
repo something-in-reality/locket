@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Method, StatusCode, header};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::vendors::{Failures, Refusal, Vendor, answer, bearer, body, empty, numbered, with};
@@ -25,7 +25,8 @@ pub struct StandIn {
 }
 
 /// An owner of repositories on [`StandIn`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Owner {
     pub organization: Option<Value>,
     pub members: BTreeMap<String, String>,
