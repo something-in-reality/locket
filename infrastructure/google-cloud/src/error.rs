@@ -5,7 +5,6 @@ use std::io;
 use aws_lc_rs::error::{KeyRejected, Unspecified};
 use http::uri::InvalidUri;
 use locket::schema::Transient;
-use locket::schema::declaration::Platform;
 use rustls_pki_types::pem;
 
 #[derive(Debug, thiserror::Error)]
@@ -67,8 +66,6 @@ pub(crate) enum Error {
     Uncredentialed(String),
     #[error("failed to archive a disk")]
     Archive(#[source] io::Error),
-    #[error("platform `{0}` does not run on Compute Engine")]
-    Platform(Platform),
     #[error(
         "the bucket still has objects: empty it, or configure it again, and run `locket deploy`"
     )]
@@ -99,7 +96,6 @@ impl Transient for Error {
             | Error::Session { .. }
             | Error::Project { .. }
             | Error::Archive(_)
-            | Error::Platform(_)
             | Error::Full(_)
             | Error::Jwk(_) => false,
         }

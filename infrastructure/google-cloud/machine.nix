@@ -3,8 +3,9 @@
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
-  # The families of machine types with Arm processors.
-  arm = builtins.match "(a4x|c4a|n4a|t2a)-.*" config.machine-type != null;
+  arm = types.strMatching "(a4x|c4a|n4a|t2a)-.*" // {
+    description = "machine type with Arm processors (a4x, c4a, n4a or t2a)";
+  };
 in
 {
   options = {
@@ -21,9 +22,9 @@ in
     };
 
     machine-type = mkOption {
-      type = types.str;
+      type = arm;
       example = "c4a-standard-1";
-      description = "The instance's machine type, whose family decides the host's platform.";
+      description = "The instance's machine type.";
     };
 
     disk = mkOption {
@@ -37,7 +38,7 @@ in
       internal = true;
       readOnly = true;
       default = {
-        platform = if arm then "aarch64-linux" else "x86_64-linux";
+        platform = "aarch64-linux";
         place = config.project;
         settings = { inherit (config) zone machine-type disk; };
       };

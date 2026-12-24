@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Found, Things};
-use locket::schema::declaration::{Platform, Ports};
+use locket::schema::declaration::Ports;
 use locket::schema::identity::{self, Id};
 
 use super::{Instance, Machine, NETWORK, Staged, thing};
@@ -19,9 +19,6 @@ pub(crate) const LOCKET: &str = "locket";
 
 /// The label of an instance or a staging bucket whose value is its host.
 pub(crate) const HOST: &str = "locket-host";
-
-/// The label of an instance whose value is its platform.
-pub(crate) const PLATFORM: &str = "locket-platform";
 
 /// The status of an image from which a disk can be made.
 const READY: &str = "READY";
@@ -161,9 +158,6 @@ pub(crate) fn found<'a>(
         };
         if locket.labels(&image.labels) {
             let ready = image.status.as_deref() == Some(READY);
-            let ready = ready
-                .then(|| platform(image.architecture.as_deref()?))
-                .flatten();
             of(name, true, &|machine| {
                 machine.staged = Staged {
                     image: true,
@@ -214,27 +208,11 @@ fn marked(state: State, ours: bool) -> Found<State> {
 fn read(instance: &wire::Instance) -> Option<Instance> {
     let boot = instance.disks.iter().find(|disk| disk.boot);
     Some(Instance {
-        platform: instance.labels.get(PLATFORM)?.parse().ok()?,
         zone: last(&instance.zone).parse().ok()?,
         machine_type: last(&instance.machine_type).to_owned(),
         disk: boot.and_then(|disk| disk.disk_size_gb.as_deref()?.parse().ok()),
         running: instance.status != STOPPED,
     })
-}
-
-fn platform(architecture: &str) -> Option<Platform> {
-    [Platform::Aarch64Linux, Platform::X8664Linux]
-        .into_iter()
-        .find(|&platform| self::architecture(platform) == Some(architecture))
-}
-
-/// Returns Compute Engine's name for the architecture of `platform`, or `None` for one it does not run.
-pub(crate) fn architecture(platform: Platform) -> Option<&'static str> {
-    match platform {
-        Platform::Aarch64Linux => Some("ARM64"),
-        Platform::X8664Linux => Some("X86_64"),
-        Platform::Aarch64Darwin => None,
-    }
 }
 
 fn admitted(rule: &wire::Firewall) -> Ports {

@@ -1,6 +1,6 @@
-//! The published image of a platform: where [`published`] says it is, and what the internet serves
-//! there, a redirect to the file, as GitHub serves a release's. A machine's disk begins as the image,
-//! and has the machine's credential on its ESP.
+//! The published image: where [`published`] says it is, and what the internet serves there, a redirect to
+//! the file, as GitHub serves a release's. A machine's disk begins as the image, and has the machine's
+//! credential on its ESP.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read as _};
@@ -15,24 +15,20 @@ use schema::declaration::Platform;
 /// The host of a release's files, and the one that it redirects to.
 pub(crate) const RELEASES: [&str; 2] = ["github.com", "release-assets.githubusercontent.com"];
 
-/// The image, a zstd frame of a raw GPT disk, one for every platform.
+/// The image, a zstd frame of a raw GPT disk.
 static IMAGE: LazyLock<Bytes> = LazyLock::new(|| frame(&disk()).into());
 
-/// Returns the published image of each Linux platform, as nix prints them.
+/// Returns the published image, as nix prints it.
 #[must_use]
 pub fn published() -> BTreeMap<Platform, manifest::Image> {
     let hash = digest(&SHA256, &IMAGE).as_ref().try_into();
     let hash = Digest(hash.expect("a SHA-256 digest of 32 bytes"));
-    [Platform::Aarch64Linux, Platform::X8664Linux]
-        .into_iter()
-        .map(|platform| {
-            let url = format!(
-                "https://{}/example/locket/releases/download/image/base-{platform}.raw.zst",
-                RELEASES[0]
-            );
-            (platform, manifest::Image { url, hash })
-        })
-        .collect()
+    let platform = Platform::Aarch64Linux;
+    let url = format!(
+        "https://{}/example/locket/releases/download/image/base-{platform}.raw.zst",
+        RELEASES[0]
+    );
+    [(platform, manifest::Image { url, hash })].into()
 }
 
 pub(crate) fn answer(request: &http::Request<Bytes>) -> http::Response<Bytes> {

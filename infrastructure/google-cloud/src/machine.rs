@@ -3,13 +3,13 @@
 //! A machine is the instance `<locket>-<host>` on the locket's network, `<locket>`, with a static address
 //! and a firewall rule of its own name. Its boot disk is made from the image `<locket>-<host>-boot`,
 //! imported from an archive in the staging bucket `<project>-<locket>-<host>`; both are deleted once the
-//! instance exists. What would need another disk, as another zone or platform does, is refused: a line of a
+//! instance exists. What would need another disk, as another zone does, is refused: a line of a
 //! file deletes nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Change, Found, Things, Whose};
-use locket::schema::declaration::{self, Platform, Ports};
+use locket::schema::declaration::{self, Ports};
 use provider::disk::CONTENTS;
 use serde::Serialize;
 
@@ -41,8 +41,8 @@ pub(crate) struct Machine {
 pub(crate) struct Staged {
     pub(crate) bucket: bool,
     pub(crate) image: bool,
-    /// The platform of the boot image, once a disk can be made from it.
-    pub(crate) ready: Option<Platform>,
+    /// Whether a disk can be made from the boot image.
+    pub(crate) ready: bool,
 }
 
 impl Staged {
@@ -54,7 +54,6 @@ impl Staged {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Instance {
-    pub(crate) platform: Platform,
     pub(crate) zone: Zone,
     pub(crate) machine_type: String,
     /// The size of its boot disk in GiB, or `None` for the image's.
@@ -179,7 +178,6 @@ fn change(host: &str, wanted: &Wanted, builder: bool, has: &Machine) -> Option<C
     let had = has.instance.as_ref();
     let to = Machine {
         instance: Some(Instance {
-            platform: wanted.platform,
             zone: zone.clone(),
             machine_type: machine_type.clone(),
             // A disk whose size is not configured keeps the one it has.
@@ -222,7 +220,7 @@ fn change(host: &str, wanted: &Wanted, builder: bool, has: &Machine) -> Option<C
             steps.push(Step::Resize { host, zone, gib });
         }
     } else {
-        if has.staged.ready != Some(wanted.platform) {
+        if !has.staged.ready {
             steps.push(Step::Stage {
                 host: host.clone(),
                 wanted: wanted.clone(),
@@ -275,15 +273,11 @@ fn deletion(host: &str, machine: &Machine) -> Vec<Step> {
     steps
 }
 
-/// The machine series whose disks are Hyperdisk, which have no Persistent Disk.
-const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
-
+/// Returns the type of a disk of `machine_type`: a Hyperdisk, which T2A alone of the Arm series does not take.
 pub(crate) fn disk_type(machine_type: &str) -> &'static str {
-    let series = machine_type.split('-').next().unwrap_or_default();
-    if HYPERDISK.contains(&series) {
-        "hyperdisk-balanced"
-    } else {
-        "pd-balanced"
+    match machine_type.starts_with("t2a-") {
+        true => "pd-balanced",
+        false => "hyperdisk-balanced",
     }
 }
 
@@ -295,12 +289,6 @@ fn unchangeable(had: &Instance, wanted: &Wanted, builder: bool) -> Option<String
         let (from, to) = (&had.zone, &settings.zone);
         return Some(format!(
             "the machine is in zone {from}; to move it to {to}, {again}"
-        ));
-    }
-    if had.platform != wanted.platform {
-        let (from, to) = (had.platform, wanted.platform);
-        return Some(format!(
-            "the machine is of platform {from}; to make it one of {to}, {again}"
         ));
     }
     if let (Some(from), Some(to)) = (had.disk, settings.disk)
@@ -350,7 +338,7 @@ mod tests {
         let over = settings.as_object().expect("settings").clone();
         all.as_object_mut().expect("settings").extend(over);
         let wanted = Wanted {
-            platform: Platform::Aarch64Linux,
+            platform: declaration::Platform::Aarch64Linux,
             settings: serde_json::from_value(all).expect("a machine's settings"),
             ports: Ports {
                 tcp: [80, 443].into(),
@@ -384,7 +372,6 @@ mod tests {
                 "labels": {
                     "locket": locket.id.to_z32(),
                     "locket-host": "host",
-                    "locket-platform": "aarch64-linux",
                 },
                 "disks": [{ "boot": true, "diskSizeGb": "50" }],
             })),
@@ -451,15 +438,11 @@ mod tests {
     fn a_machine_that_would_need_another_disk_is_refused() {
         for settings in [
             json!({ "disk": "20GiB" }),
-            json!({ "machine-type": "e2-medium" }),
+            json!({ "machine-type": "t2a-standard-1" }),
             json!({ "zone": "europe-west1-b" }),
         ] {
             assert!(steps(settings.clone(), &project()).is_err(), "{settings}");
         }
-        let mut other = project();
-        let labels = &mut other.instances[0].labels;
-        labels.insert("locket-platform".to_owned(), "x86_64-linux".to_owned());
-        assert!(steps(json!({}), &other).is_err());
     }
 
     #[test]

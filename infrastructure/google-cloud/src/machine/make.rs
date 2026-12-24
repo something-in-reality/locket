@@ -11,7 +11,7 @@ use provider::http::json;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
-use super::found::{HOST, LOCKET, Locket, PLATFORM, architecture};
+use super::found::{HOST, LOCKET, Locket};
 use super::{Step, Wanted, disk_type};
 use crate::archive::{Archive, MEDIA_TYPE};
 use crate::client::{Client, STORAGE, Upload};
@@ -120,8 +120,6 @@ impl Making<'_> {
     /// Imports the boot image of the machine of `host`: its disk, archived in a staging bucket, from which
     /// Compute Engine makes an image. One that is there but cannot be used is replaced.
     async fn stage(&self, host: &str, wanted: &Wanted) -> Result<()> {
-        let platform = wanted.platform;
-        let architecture = architecture(platform).ok_or(Error::Platform(platform))?;
         let name: Name = host.parse().map_err(schema::Error::from)?;
         let sealed = key::open::open(credential(&name)).await?;
         let sealed = sealed.ok_or_else(|| Error::Uncredentialed(host.to_owned()))?;
@@ -178,7 +176,7 @@ impl Making<'_> {
             "name": self.locket.boot(host),
             "labels": { LOCKET: self.locket.label() },
             "rawDisk": { "source": source },
-            "architecture": architecture,
+            "architecture": "ARM64",
             "guestOsFeatures": [{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }],
         });
         self.post("global/images", &image).await
@@ -210,7 +208,6 @@ impl Making<'_> {
             "labels": {
                 LOCKET: self.locket.label(),
                 HOST: host,
-                PLATFORM: wanted.platform.to_string(),
             },
             "tags": { "items": [name] },
             "disks": [{ "boot": true, "autoDelete": true, "initializeParams": disk }],

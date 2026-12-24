@@ -275,7 +275,6 @@ pub(crate) struct Address {
 pub(crate) struct Image {
     pub(crate) name: String,
     pub(crate) status: Option<String>,
-    pub(crate) architecture: Option<String>,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
 }
