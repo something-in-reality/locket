@@ -180,7 +180,8 @@ impl World {
         net.place(PHONE, BTreeSet::from([PHONES]));
         let network = net::Network::new(seed);
         let bucket = InMemory::new();
-        let (storage, faults) = storages(&files.storage, bucket.clone());
+        let vendors = Arc::new(Vendors::new(seed, acme));
+        let (storage, faults) = storages(&files.storage, bucket.clone(), Arc::clone(&vendors));
         let secret = files.secret.clone();
         let files = Files {
             secret: None,
@@ -202,7 +203,7 @@ impl World {
             skew: Duration::ZERO,
             nix: simulation::Nix::new(written.clone(), Arc::new(files.clone())),
             storage,
-            vendors: Arc::new(Vendors::new(seed, acme)),
+            vendors,
             net,
         });
         let other = format!("locket {}", root().child(&name("other")).id().to_z32());
@@ -1113,11 +1114,20 @@ pub(crate) fn record(kind: &str, name: &str, content: &str) -> String {
 }
 
 /// Returns the storages of the locket, that at the address `first` with `objects` and every other empty, and
-/// what goes wrong with the first.
-fn storages(first: &str, objects: InMemory) -> (Storages, Arc<Faults>) {
+/// what goes wrong with the first. A bucket is reached once Google admits the database to its folder of the log.
+fn storages(first: &str, objects: InMemory, vendors: Arc<Vendors>) -> (Storages, Arc<Faults>) {
     let (storage, faults) = Faulty::bucket(first, objects);
     let made = Mutex::new(BTreeMap::from([(first.to_owned(), storage)]));
     let storages = move |address: &str| {
+        let admits = |bucket| {
+            let google = vendors.google_cloud.lock();
+            google.admits_to(bucket, "log/", "database", CLOUD)
+        };
+        if !address.strip_prefix("gs://").is_none_or(admits) {
+            let (storage, faults) = Faulty::bucket(address, InMemory::new());
+            faults.down.store(true, SeqCst);
+            return storage;
+        }
         let mut made = made.lock().expect("not poisoned");
         let empty = || Faulty::bucket(address, InMemory::new()).0;
         made.entry(address.to_owned()).or_insert_with(empty).clone()

@@ -152,8 +152,14 @@ fn a_locket_takes_no_pool_of_somebody_elses() {
         life.world.deploy_first();
         let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
         let guarantee = "a_locket_takes_no_pool_of_somebody_elses";
-        let said = ran.out.contains("pool locket-example") && ran.code != 0;
-        must(said, guarantee, ran)?;
+        must(ran.code != 0, guarantee, ran)?;
+        // Nobody reaches the bucket, so the log says nothing: the provider itself does.
+        let edit = |files: &mut Files| files.host(VM).revision += 1;
+        life.world.edit(edit).await;
+        let shown = life.world.command.diff(LAPTOP).await;
+        let why = ["pool locket-example", "it exists, and is not this locket's"];
+        let said = why.iter().all(|why| shown.out.contains(why));
+        must(said, guarantee, shown)?;
         let google = google.lock();
         let kept = google.providers.is_empty() && google.folders.is_empty();
         must(kept && google.pools.len() == 1, guarantee, stored(&google))

@@ -507,6 +507,28 @@ impl StandIn {
             .collect()
     }
 
+    /// Returns whether the component `component` of `host` may write in the managed folder `folder` of `bucket`,
+    /// through a provider that is there.
+    #[must_use]
+    pub fn admits_to(&self, bucket: &str, folder: &str, component: &str, host: &str) -> bool {
+        let provider = format!("host-{host}");
+        let there = |(pool, id): &(String, String)| {
+            *id == provider && self.pools.get(pool).is_some_and(active)
+        };
+        let mut providers = self.providers.iter();
+        let folder = (self.folders).get(&(bucket.to_owned(), folder.to_owned()));
+        providers.any(|(key, provider)| {
+            let principal = format!(
+                "principal://iam.googleapis.com/{}/{}/subject/component:{component}@{host}",
+                self.pooled(),
+                key.0
+            );
+            there(key)
+                && active(provider)
+                && folder.is_some_and(|policy| grants(policy, &principal))
+        })
+    }
+
     /// Returns whether the sender of `request` has the managed folder of `bucket` that `object` is in.
     fn has(&self, request: &http::Request<Bytes>, bucket: &str, object: &str) -> bool {
         let principal = super::bearer(request).and_then(|token| self.tokens.get(token));
