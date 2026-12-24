@@ -107,7 +107,9 @@ impl Error {
         match self {
             Error::NoDatabase => Some("name its host: `database = \"<host>\";`".to_owned()),
             Error::NoStorage => Some(
-                "name it: `storage = \"gs://<bucket>\";` or `\"file:///srv/locket\"`".to_owned(),
+                "in `locket.nix`, name what keeps its events: `storage = \"gs://<bucket>\";`, or a \
+                 folder of the database's host: `storage = \"file:///srv/locket\";`"
+                    .to_owned(),
             ),
             Error::Unaccounted {
                 provider, account, ..
