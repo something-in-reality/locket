@@ -10,9 +10,6 @@ use schema::Retention;
 
 use super::*;
 
-/// A day, and a second, in milliseconds.
-const DAY: u64 = 24 * 60 * 60 * 1000 + 1000;
-
 #[tokio::test]
 async fn an_event_is_there_once_its_append_returns() {
     on_each(async |place| {
@@ -280,41 +277,11 @@ async fn a_page_of_the_newest_holds_each_keys_value_and_no_removal() {
 }
 
 #[tokio::test]
-async fn a_file_is_kept_while_an_event_names_it_and_for_a_day_after() {
-    on_each(async |place| {
-        let open = place.open(1000).await;
-        let keep = async |bytes: &'static [u8]| {
-            let staged = open.files.stage(contents(bytes)).await.expect("staged");
-            open.files.keep(staged).await.expect("kept")
-        };
-        let read = async |file| match open.files.read(file, 0).await.expect("read") {
-            Some(contents) => Some(collected(contents).await.expect("whole")),
-            None => None,
-        };
-        let sweep = async |time| open.files.sweep(time, &open.store).await.expect("swept");
-        let (named, unnamed) = (keep(b"named").await, keep(b"unnamed").await);
-        assert_eq!(keep(b"named").await, named);
-        let put = Put {
-            file: Some(named),
-            ..note("a", [0])
-        };
-        assert_matches!(append(&open.store, &[put]).await, Ok(_));
-        sweep(1000).await;
-        sweep(2000).await;
-        assert_eq!(read(unnamed).await.as_deref(), Some(&b"unnamed"[..]));
-        sweep(1000 + DAY).await;
-        assert_eq!(read(unnamed).await, None);
-        assert_eq!(read(named).await.as_deref(), Some(&b"named"[..]));
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_file_is_read_from_any_byte_on() {
     on_each(async |place| {
         let open = place.open(1000).await;
-        let staged = open.files.stage(contents("whole")).await.expect("staged");
-        let file = open.files.keep(staged).await.expect("kept");
+        let file = open.files.store(contents("whole"), 1000, &open.store).await;
+        let file = file.expect("stored");
         for start in 0..=5 {
             let read = open
                 .files
@@ -339,9 +306,12 @@ async fn a_file_that_is_written_in_parts_is_whole() {
         let open = place.open(1000).await;
         // More than one request takes.
         let mebibytes = (0..12).map(|number| Ok(Bytes::from(vec![number; 1 << 20])));
-        let staged = open.files.stage(futures::stream::iter(mebibytes).boxed());
-        let file = open.files.keep(staged.await.expect("staged")).await;
-        let file = file.expect("kept");
+        let mebibytes = futures::stream::iter(mebibytes).boxed();
+        let file = open
+            .files
+            .store(mebibytes, 1000, &open.store)
+            .await
+            .expect("stored");
         assert_eq!(file.size, 12 << 20);
         let read = open.files.read(file, 0).await.expect("read");
         let read = collected(read.expect("there")).await.expect("whole");
@@ -360,20 +330,15 @@ async fn a_file_that_is_not_whole_is_refused_and_leaves_nothing() {
             let part = (0..mebibytes).map(|_| Ok(Bytes::from_static(&[7; 1 << 20])));
             let part = futures::stream::iter(part.chain([Err(cut())]));
             assert_matches!(
-                open.files.stage(part.boxed()).await,
+                open.files.store(part.boxed(), 1000, &open.store).await,
                 Err(Error::Incomplete(_))
             );
         }
-        let left = open.files.stage(contents("left")).await.expect("staged");
-        drop(left);
-        // The next process deletes what this one staged.
-        let open = place.open(2000).await;
-        open.files.sweep(2000, &open.store).await.expect("swept");
         let files = place.storage.list(&Location::from("files")).await;
         assert_eq!(files.expect("listed"), []);
 
-        let staged = open.files.stage(contents("whole")).await.expect("staged");
-        let file = open.files.keep(staged).await.expect("kept");
+        let file = open.files.store(contents("whole"), 1000, &open.store).await;
+        let file = file.expect("stored");
         let files = place.storage.list(&Location::from("files")).await;
         let at = &files.expect("listed")[0];
         place
@@ -389,23 +354,6 @@ async fn a_file_that_is_not_whole_is_refused_and_leaves_nothing() {
             .expect("read")
             .expect("there");
         assert_matches!(collected(read).await, Err(schema::Error::Reject(_)));
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_file_that_comes_again_and_again_is_kept() {
-    on_each(async |place| {
-        let open = place.open(1000).await;
-        for _ in 0..20 {
-            let staged = open.files.stage(contents("again")).await.expect("staged");
-            open.files.keep(staged).await.expect("kept");
-        }
-        // A bucket takes about one write a second to one name.
-        let written = place.faults.asked.lock()["copy files"];
-        assert_eq!(written, 1);
-        let files = place.storage.list(&Location::from("files")).await;
-        assert_eq!(files.expect("listed").len(), 1);
     })
     .await;
 }

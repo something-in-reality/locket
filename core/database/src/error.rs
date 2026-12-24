@@ -47,10 +47,13 @@ pub(crate) enum Error {
         start: u64,
         size: u64,
     },
-    /// The request says a put has a file, and has no stream for it.
-    #[error("a put's file has no bytes")]
+    /// The event names a file that was never stored, or that was deleted as no event named it.
+    #[error("no file `{0}` is stored; store it again")]
+    Unstored(schema::database::Id),
+    /// The request to store a file has no stream.
+    #[error("the file has no bytes")]
     Streamless,
-    /// The bytes of a put's file ended with an error.
+    /// The bytes of a file ended with an error.
     #[error("the file's bytes ended early")]
     Incomplete(#[source] schema::Error),
     /// Another process took the log since this one had it.
@@ -153,6 +156,7 @@ impl Transient for Error {
             | Error::Elsewhere(_)
             | Error::Fileless { .. }
             | Error::Past { .. }
+            | Error::Unstored(_)
             | Error::Streamless
             | Error::Lost { .. }
             | Error::Foreigner { .. }

@@ -48,9 +48,10 @@ const TYPES: requests::Types<'static> = requests::Types {
             "position",
             "crate::database::Position",
         ),
+        ("locket:database/types", "file", "crate::database::File"),
         ("locket:database/read", "start", "crate::database::Start"),
         ("locket:database/read", "page", "crate::database::Page"),
-        ("locket:database/write", "put", "crate::database::Put<()>"),
+        ("locket:database/write", "put", "crate::database::Put"),
         (
             "locket:programs/unsafe",
             "command",

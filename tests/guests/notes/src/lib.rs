@@ -63,11 +63,6 @@ fn topic() -> locket::Result<TopicName> {
 /// Appends `note`, and returns its position.
 async fn write(note: &str) -> locket::Result<String> {
     let (contents, mut writer) = Contents::writer();
-    let put = Put {
-        key: None,
-        value: Some(note.as_bytes().to_vec()),
-        file: Some(contents),
-    };
     let topic = topic()?;
     let half = note.repeat(REPEATED / 2).into_bytes();
     let written = async {
@@ -75,8 +70,13 @@ async fn write(note: &str) -> locket::Result<String> {
             writer.finish().await;
         }
     };
-    let (appended, ()) = futures::join!(Database.append(&topic, vec![put], None), written);
-    let position = appended?;
+    let (stored, ()) = futures::join!(Database.store(contents), written);
+    let put = Put {
+        key: None,
+        value: Some(note.as_bytes().to_vec()),
+        file: Some(stored?),
+    };
+    let position = Database.append(&topic, vec![put], None).await?;
     eprintln!("kept {note}");
     Ok(u64::from(position).to_string())
 }

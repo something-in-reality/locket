@@ -35,7 +35,7 @@ use backon::BackoffBuilder as _;
 use futures::future::BoxFuture;
 use kernel::{Handle, Message, blocking};
 use parking_lot::Mutex;
-use schema::database::{Append, Next, Page, Position, Put, ReadFile, Start};
+use schema::database::{self, Append, File, Next, Page, Position, Put, ReadFile, Start};
 use schema::declaration::Declaration;
 use schema::kernel::State;
 use schema::outage::Outage;
@@ -56,7 +56,7 @@ mod storage;
 mod store;
 
 use error::Error;
-use files::{Contents, Files, Staged};
+use files::{Contents, Files};
 pub use storage::{Identity, Storage, Token, Unaddressed};
 use store::{Head, Owner, Store};
 
@@ -206,7 +206,7 @@ impl Open {
         })?;
         let open = Open {
             store,
-            files: Files::new(storage.clone(), time)?,
+            files: Files::new(storage.clone())?,
             storage,
             copied: Mutex::new(None),
         };
@@ -333,10 +333,13 @@ impl Shared {
     ) -> schema::Result<Message> {
         if is::<Append>(&interface, &function) {
             let Append { topic, puts, cause } = schema::decode(&message.value)?;
-            let puts = filed(puts, message.streams)?;
             let topic = self.owned(&by, &topic)?;
             let appended = self.append(by, &topic, puts, cause).await?;
             Ok(Message::from(schema::encode(&appended)))
+        } else if is::<database::Store>(&interface, &function) {
+            let contents = message.streams.into_iter().next();
+            let stored = self.store(contents.ok_or(Error::Streamless)?).await?;
+            Ok(Message::from(schema::encode(&stored)))
         } else if is::<Next>(&interface, &function) {
             let Next { topic, key, start } = schema::decode(&message.value)?;
             let topic = self.owned(&by, &topic)?;
@@ -478,58 +481,42 @@ impl Shared {
         u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Appends `puts` to `topic` by `by`, their files before their events.
+    /// Stores `contents`, for an event to name.
+    async fn store(&self, contents: Contents) -> Result<File, Error> {
+        let open = self.open()?;
+        tokio::select! {
+            biased;
+            stored = open.files.store(contents, self.now(), &open.store) => stored,
+            stopped = self.stopped(&open.storage) => Err(stopped),
+        }
+    }
+
+    /// Appends `puts` to `topic` by `by`.
     async fn append(
         self: Arc<Self>,
         by: Caller,
         topic: &TopicName,
-        puts: Vec<Put<Contents>>,
+        puts: Vec<Put>,
         cause: Option<Position>,
     ) -> Result<Position, Error> {
         admit::append(&by, topic, &puts)?;
         let open = self.open()?;
-        let mut staged = Vec::with_capacity(puts.len());
-        for put in puts {
-            let mut contents = None;
-            let put = put.map_file(|file| contents = Some(file));
-            let file = match contents {
-                Some(contents) => Some(tokio::select! {
-                    biased;
-                    staged = open.files.stage(contents) => staged?,
-                    stopped = self.stopped(&open.storage) => return Err(stopped),
-                }),
-                None => None,
-            };
-            staged.push((put, file));
-        }
         let topic = topic.clone();
         // A caller that goes away leaves no batch half accounted for.
-        let stored = tokio::spawn(async move { self.stored(open, by, topic, staged, cause).await });
+        let stored = tokio::spawn(async move { self.stored(open, by, topic, puts, cause).await });
         stored.await.expect("an append does not panic")
     }
 
-    /// Appends `staged` to `topic` by `by` in `open`. Where the log closes before the storage
+    /// Appends `puts` to `topic` by `by` in `open`. Where the log closes before the storage
     /// answers, the log that is opened next says whether the events are there.
     async fn stored(
         &self,
         mut open: Arc<Open>,
         by: Caller,
         topic: TopicName,
-        staged: Vec<(Put<()>, Option<Staged>)>,
+        puts: Vec<Put>,
         cause: Option<Position>,
     ) -> Result<Position, Error> {
-        let mut puts = Vec::with_capacity(staged.len());
-        for (put, staged) in staged {
-            let file = match staged {
-                Some(staged) => Some(open.files.keep(staged).await?),
-                None => None,
-            };
-            puts.push(Put {
-                key: put.key,
-                value: put.value,
-                file,
-            });
-        }
         let mut unknown = None;
         loop {
             let turn = tokio::select! {
@@ -653,18 +640,6 @@ impl Shared {
             position,
         })
     }
-}
-
-/// Returns `puts` with the file of each that has one: the next of `streams`, in order.
-fn filed(puts: Vec<Put<()>>, streams: Vec<Contents>) -> Result<Vec<Put<Contents>>, Error> {
-    let mut streams = streams.into_iter();
-    let filed = |put: Put<()>| {
-        let has = put.file.is_some();
-        let stream = has.then(|| streams.next().ok_or(Error::Streamless));
-        let stream = stream.transpose()?;
-        Ok(put.map_file(|()| stream.expect("a put with a file has a stream")))
-    };
-    puts.into_iter().map(filed).collect()
 }
 
 /// Returns why `storage` takes no object, once it has taken none for `long`. It is asked each

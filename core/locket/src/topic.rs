@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
-use schema::database::{File, Hash, Page, Position, Put, Read, Record, Start};
+use schema::database::{File, Hash, Id, Page, Position, Put, Read, Record, Start};
 use schema::{Caller, Placement, TopicName, Transient as _};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamResult, StreamWriter};
 
@@ -54,19 +54,21 @@ impl Read for Database {
 }
 
 impl schema::database::Database for Database {
-    type Contents = Contents;
-
     /// The batch may have been appended where the database did not answer.
     async fn append(
         &self,
         topic: &TopicName,
-        puts: Vec<Put<Contents>>,
+        puts: Vec<Put>,
         cause: Option<Position>,
     ) -> schema::Result<Position> {
         let puts = puts.into_iter().map(|put| write::Put {
             key: put.key,
             value: put.value,
-            file: put.file.map(Contents::into_parts),
+            file: put.file.map(|file| types::File {
+                id: (file.id.0, file.id.1),
+                hash: file.hash.0.to_vec(),
+                size: file.size,
+            }),
         });
         let cause = cause.map(u64::from);
         let appended = write::append(topic.to_string(), puts.collect(), cause).await?;
@@ -78,6 +80,11 @@ impl schema::database::Database for Database {
 const CHUNK: usize = 64 * 1024;
 
 impl Database {
+    /// Stores `contents`, for an event to name within a week.
+    pub async fn store(&self, contents: Contents) -> schema::Result<File> {
+        file_of(write::store(contents.into_parts()).await?)
+    }
+
     /// Returns the bytes of the file of the event of `topic` at `position`, from the byte `start`. From 0
     /// they are verified as they are read.
     pub async fn file(
@@ -207,6 +214,14 @@ fn page_of(page: read::Page) -> schema::Result<Page> {
     })
 }
 
+fn file_of(file: types::File) -> schema::Result<File> {
+    Ok(File {
+        id: Id(file.id.0, file.id.1),
+        hash: Hash::try_from(&file.hash[..])?,
+        size: file.size,
+    })
+}
+
 fn record_of(event: types::Event) -> schema::Result<Record> {
     let by = match event.by {
         types::Caller::Component(types::Placement { component, host }) => {
@@ -220,18 +235,11 @@ fn record_of(event: types::Event) -> schema::Result<Record> {
             host: host.parse()?,
         },
     };
-    let file = match event.file {
-        Some(file) => Some(File {
-            hash: Hash::try_from(&file.hash[..])?,
-            size: file.size,
-        }),
-        None => None,
-    };
     Ok(Record {
         position: event.position.into(),
         key: event.key,
         value: event.value,
-        file,
+        file: event.file.map(file_of).transpose()?,
         by,
         time: schema::database::millis(event.time.seconds, event.time.nanoseconds)?,
         cause: event.cause.map(Position::from),

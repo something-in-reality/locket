@@ -2,8 +2,7 @@
 //!
 //! A [`Topic`] is one of locket's topics, read and written as its event; [`Followed`] is a topic
 //! kept folded to its [`Table`]. The crate `kernel` implements [`Database`] for a kernel's own
-//! component, and the crate `locket` for a component; the command only [reads](Read). The file of
-//! each [`Put`] that has one is a stream of the request, in the order of the puts.
+//! component, and the crate `locket` for a component; the command only [reads](Read).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -47,14 +46,11 @@ pub trait Read: Clone + Send + Sync + 'static {
 
 /// The database as one caller sees it, who writes every event that it appends.
 pub trait Database: Read {
-    /// The bytes of a file, written into a put.
-    type Contents;
-
     /// Appends all of `puts` to `topic`, or none of them, and returns the position of the first.
     fn append(
         &self,
         topic: &TopicName,
-        puts: Vec<Put<Self::Contents>>,
+        puts: Vec<Put>,
         cause: Option<Position>,
     ) -> impl Future<Output = Result<Position>> + Send;
 }
@@ -168,10 +164,37 @@ impl FromStr for Hash {
     }
 }
 
+/// The name of a file: the time at which it was stored, in milliseconds since the Unix epoch, and a
+/// random number.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
+)]
+pub struct Id(pub u64, pub u64);
+
+impl fmt::Display for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}{:016x}", self.0, self.1)
+    }
+}
+
+impl FromStr for Id {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Id, ParseError> {
+        let half = |half| u64::from_str_radix(half, 16).ok();
+        let id = s.split_at_checked(16);
+        let id = id.and_then(|(time, number)| Some(Id(half(time)?, half(number)?)));
+        let id = id.filter(|id| id.to_string() == s);
+        id.ok_or_else(|| ParseError::new("id: 32 lowercase hex digits", s))
+    }
+}
+
+/// A file, as the database returned it once it was stored.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
 )]
 pub struct File {
+    pub id: Id,
     #[serde(with = "listed")]
     pub hash: Hash,
     pub size: u64,
@@ -258,18 +281,17 @@ impl<V> Record<V> {
     }
 }
 
-/// An event to append, with the bytes of its file, or the [`File`] that names them once they are
-/// stored.
+/// An event to append.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Put<B = File> {
+pub struct Put {
     pub key: Option<String>,
     pub value: Option<Vec<u8>>,
-    pub file: Option<B>,
+    pub file: Option<File>,
 }
 
-impl<B> Put<B> {
+impl Put {
     /// Returns the put of `event` as the newest of its key.
-    pub fn set<E: crate::Event>(event: &E) -> Put<B>
+    pub fn set<E: crate::Event>(event: &E) -> Put
     where
         E::Key: fmt::Display,
     {
@@ -281,7 +303,7 @@ impl<B> Put<B> {
     }
 
     /// Returns the put of `event`, which has no key.
-    pub fn publish<E: crate::Event<Key = ()>>(event: &E) -> Put<B> {
+    pub fn publish<E: crate::Event<Key = ()>>(event: &E) -> Put {
         Put {
             key: None,
             value: Some(crate::encode(event)),
@@ -290,7 +312,7 @@ impl<B> Put<B> {
     }
 
     /// Returns the removal of `key`.
-    pub fn delete<E: crate::Event>(key: &E::Key) -> Put<B>
+    pub fn delete<E: crate::Event>(key: &E::Key) -> Put
     where
         E::Key: fmt::Display,
     {
@@ -298,22 +320,6 @@ impl<B> Put<B> {
             key: Some(key.to_string()),
             value: None,
             file: None,
-        }
-    }
-
-    #[must_use]
-    pub fn file(self, file: B) -> Put<B> {
-        Put {
-            file: Some(file),
-            ..self
-        }
-    }
-
-    pub fn map_file<C>(self, f: impl FnOnce(B) -> C) -> Put<C> {
-        Put {
-            key: self.key,
-            value: self.value,
-            file: self.file.map(f),
         }
     }
 }
@@ -503,6 +509,18 @@ mod tests {
     }
 
     #[test]
+    fn an_id_is_written_as_32_hex_digits_which_sort_by_its_time() {
+        let (older, newer) = (Id(255, u64::MAX), Id(256, 0));
+        assert!(older.to_string() < newer.to_string());
+        for id in [older, newer] {
+            let text = id.to_string();
+            assert_eq!(text.len(), 32);
+            assert_matches!(text.parse::<Id>(), Ok(parsed) if parsed == id);
+            assert_matches!(text[1..].parse::<Id>(), Err(ParseError { .. }));
+        }
+    }
+
+    #[test]
     fn a_time_before_the_epoch_or_past_a_u64_of_milliseconds_is_refused() {
         assert_matches!(millis(2, 250_999_999), Ok(2250));
         assert_eq!(instant_of(2250), (2, 250_000_000));
@@ -515,11 +533,12 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Append f50ea071899352ce
+            Append e56a7df80fe7c844
             Next f2550ca15b9bcd6b
             ReadFile 6a8e4bd66a6422bb
             Start 6c10467ae7591d8e
+            Store ae7e02864c3264af
         "#]]
-        .assert_eq(&schemas!(Append, Next, ReadFile, Start));
+        .assert_eq(&schemas!(Append, Next, ReadFile, Start, Store));
     }
 }

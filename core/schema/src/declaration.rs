@@ -873,7 +873,7 @@ pub fn retention() -> [(TopicName, Retention); 7] {
 }
 
 /// Returns whether `topic` takes `put` from `caller`, whose topic it is ([`Declaration::owns`]).
-pub fn takes<B>(caller: &Caller, topic: &TopicName, put: &Put<B>) -> bool {
+pub fn takes(caller: &Caller, topic: &TopicName, put: &Put) -> bool {
     let mut own = own().into_iter();
     let Some(own) = own.find(|own| own.topic == *topic) else {
         return true;
@@ -1303,7 +1303,7 @@ mod tests {
         })
     }
 
-    fn put(key: Option<&str>, value: Option<Vec<u8>>) -> Put<()> {
+    fn put(key: Option<&str>, value: Option<Vec<u8>>) -> Put {
         Put {
             key: key.map(str::to_owned),
             value,
@@ -1328,7 +1328,7 @@ mod tests {
         };
         for host in [CLOUD, VM, LAPTOP] {
             for key in [CLOUD, VM, LAPTOP] {
-                let puts: [(TopicName, Put<()>); 4] = [
+                let puts: [(TopicName, Put); 4] = [
                     (
                         Status::TOPIC,
                         Put::set(&crate::test::status(&declaration, &key)),
@@ -1357,7 +1357,7 @@ mod tests {
 
     #[test]
     fn a_certificate_is_written_from_any_host() {
-        let certificate = Put::<()>::set(&Certificate {
+        let certificate = Put::set(&Certificate {
             name: crate::test::HOSTNAME,
             chain: String::new(),
         });

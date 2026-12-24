@@ -6,7 +6,8 @@
 //! | `o`, a position that an opening went on from | the last position before that opening |
 //! | `e`, topic, 0, position | the event, a [`Record`] |
 //! | `n`, topic, 0, whether it has a key, key | the position of its newest event, and whether that has a value |
-//! | `h`, hash, position | nothing: the event names the file |
+//! | `f`, id | the [`File`], which is in the storage |
+//! | `f`, id, position | nothing: the event names the file |
 //!
 //! An append, and what the retention deletes of a topic, is one batch: all of it is in the storage
 //! once the batch returns, or none of it is. Batches are written one at a time, and no page is read
@@ -29,7 +30,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use object_store::ObjectStoreExt as _;
 use object_store::path::Path as Location;
-use schema::database::{File, Hash, Page, Position, Put, Record, Start};
+use schema::database::{File, Id, Page, Position, Put, Record, Start};
 use schema::{Caller, Report, Retention, TopicName};
 use serde::de::DeserializeOwned;
 use slatedb::config::{
@@ -189,8 +190,12 @@ fn newest(topic: &TopicName, key: Option<&str>) -> Vec<u8> {
     at
 }
 
-fn named(hash: &Hash, position: u64) -> Vec<u8> {
-    [b"h", &hash.0[..], &position.to_be_bytes()].concat()
+fn stored(id: Id) -> Vec<u8> {
+    [b"f", id.to_string().as_bytes()].concat()
+}
+
+fn named(id: Id, position: u64) -> Vec<u8> {
+    [&stored(id)[..], &position.to_be_bytes()].concat()
 }
 
 fn opening(begun: u64) -> Vec<u8> {
@@ -216,7 +221,9 @@ fn add(batch: &mut Batch, topic: &TopicName, record: &Record) {
         Some(schema::encode(&newest_event)),
     );
     if let Some(file) = &record.file {
-        batch.insert(named(&file.hash, position), Some(Vec::new()));
+        // A log that is made from its copy knows its files by its events.
+        batch.insert(stored(file.id), Some(schema::encode(file)));
+        batch.insert(named(file.id, position), Some(Vec::new()));
     }
     batch.insert(event(topic, position), Some(schema::encode(record)));
 }
@@ -376,7 +383,7 @@ impl Store {
     }
 
     /// Appends `puts` to `topic` by `by` at `time`, which `cause` caused, at the positions after
-    /// the last. Returns the first of them.
+    /// the last. Returns the first of them. Each file that they name is one that is [kept](Store::keep).
     pub(crate) async fn append(
         &self,
         by: &Caller,
@@ -386,6 +393,11 @@ impl Store {
         cause: Option<Position>,
     ) -> Result<Position, Error> {
         let mut last = self.last.write().await;
+        for file in puts.iter().filter_map(|put| put.file) {
+            if self.kept(file.id).await? != Some(file) {
+                return Err(Error::Unstored(file.id));
+            }
+        }
         let mut position = *last;
         let first = Position::from(position + 1);
         let mut batch = Batch::new();
@@ -460,7 +472,7 @@ impl Store {
                     }
                     batch.insert(at.to_vec(), None);
                     if let Some(file) = old.file {
-                        batch.insert(named(&file.hash, old.position.into()), None);
+                        batch.insert(named(file.id, old.position.into()), None);
                     }
                     if is_newest {
                         batch.insert(newest(topic, old.key.as_deref()), None);
@@ -576,11 +588,45 @@ impl Store {
             .and_then(|event| event.file))
     }
 
-    /// Returns whether a kept event names the file `hash`.
-    pub(crate) async fn names(&self, hash: &Hash) -> Result<bool, Error> {
-        let names = self
-            .scan(named(hash, 0), named(hash, u64::MAX), 1, 1)
-            .await?;
-        Ok(!names.is_empty())
+    /// Keeps `file`, which is in the storage, so that an event may name it.
+    pub(crate) async fn keep(&self, file: File) -> Result<(), Error> {
+        let mut last = self.last.write().await;
+        let batch = Batch::from([(stored(file.id), Some(schema::encode(&file)))]);
+        let end = *last;
+        self.commit(&mut last, batch, end).await
+    }
+
+    /// Returns the file `id`, if it is kept.
+    pub(crate) async fn kept(&self, id: Id) -> Result<Option<File>, Error> {
+        let found = self.db.get(stored(id)).await?;
+        found.map(|found| decode(&found)).transpose()
+    }
+
+    /// Forgets each file that no event names and that was stored before `time`. Once it returns, no
+    /// other process had opened the log when it was called.
+    pub(crate) async fn forget(&self, time: u64) -> Result<(), Error> {
+        let mut last = self.last.write().await;
+        let mut unnamed = Vec::<Bytes>::new();
+        let mut from = b"f".to_vec();
+        loop {
+            let page = self
+                .scan(from, stored(Id(time, 0)), PAGE, PAGE_BYTES)
+                .await?;
+            let Some((end, _)) = page.last() else {
+                break;
+            };
+            from = [&end[..], &[0]].concat();
+            for (key, value) in page {
+                // The names of a file come after it, and have no value.
+                if !value.is_empty() {
+                    unnamed.push(key);
+                } else if unnamed.last().is_some_and(|file| key.starts_with(file)) {
+                    unnamed.pop();
+                }
+            }
+        }
+        let batch = unnamed.into_iter().map(|key| (key.to_vec(), None));
+        let end = *last;
+        self.commit(&mut last, batch.collect(), end).await
     }
 }

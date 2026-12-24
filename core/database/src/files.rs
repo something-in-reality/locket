@@ -1,12 +1,8 @@
-//! The files of events, each in the object `files/<hash>`, so that events with the same file share
-//! it.
+//! The files of events, each in an object of its own, `files/<id>`.
 //!
-//! A file is written to `files/staging/` while it is hashed, and takes its name before the event
-//! that names it is appended. One that no event names is deleted once a day has passed: an append
-//! may be about to name it.
-
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+//! A file is in the storage before the log keeps it, and the log takes an event only if it keeps the
+//! file that the event names. A file that no event names is forgotten by the log once a week has
+//! passed since it was stored, which its id says, and then deleted.
 
 use bytes::Bytes;
 use futures::StreamExt as _;
@@ -14,18 +10,16 @@ use futures::stream::BoxStream;
 use object_store::buffered::BufWriter;
 use object_store::path::Path as Location;
 use object_store::{GetOptions, GetRange, ObjectStore as _, ObjectStoreExt as _};
-use schema::database::{File, Hash};
+use schema::database::{File, Hash, Id};
 use tokio::io::AsyncWriteExt as _;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 use crate::error::Error;
 use crate::storage::{FILES, Storage};
 use crate::store::Store;
 
-/// How long a file that no event names is kept: a day, in milliseconds.
-const GRACE: u64 = 24 * 60 * 60 * 1000;
-
-const STAGING: &str = "staging";
+/// How long a file that no event names is kept: a week, in milliseconds.
+const GRACE: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// A file's bytes as a message carries them. They end with an error where the file is not whole.
 pub(crate) type Contents = BoxStream<'static, schema::Result<Bytes>>;
@@ -34,59 +28,35 @@ pub(crate) type Contents = BoxStream<'static, schema::Result<Bytes>>;
 #[derive(Debug)]
 pub(crate) struct Files {
     storage: Storage,
-    /// What names the next file staged: the time at which this was opened, and a number.
-    opened: u64,
-    staged: AtomicU64,
-    /// Each file that no event named at the last sweep, and when a sweep first found it so.
-    /// Locked while a file takes its name and while files are deleted.
-    unnamed: Mutex<BTreeMap<Hash, u64>>,
+    /// Shared by whoever has a file in the storage that the log is about to keep, and locked by the
+    /// sweep.
+    storing: RwLock<()>,
 }
 
-/// A file whose bytes are in the storage and which has no name yet.
-#[derive(Debug)]
-pub(crate) struct Staged {
-    file: File,
-    at: Location,
-}
-
-fn location(hash: &Hash) -> Location {
-    Location::from_iter([FILES.to_owned(), hash.to_string()])
-}
-
-/// Returns a writer of the object `at` of `storage`, which is there once the writer is [`finished`]. It
-/// sends one part of 10 MiB at a time, so that a slow line brings each in time, and holds two.
-fn writer(storage: &Storage, at: Location) -> BufWriter {
-    BufWriter::new(storage.objects.clone(), at).with_max_concurrency(1)
-}
-
-async fn finished(mut object: BufWriter) -> Result<(), Error> {
-    let written = object.shutdown().await;
-    written.map_err(|source| {
-        Error::Storage(object_store::Error::Generic {
-            store: "storage",
-            source: source.into(),
-        })
-    })
+fn location(id: Id) -> Location {
+    Location::from_iter([FILES.to_owned(), id.to_string()])
 }
 
 impl Files {
-    /// Returns the files in `storage`, opened at `time`.
-    pub(crate) fn new(storage: Storage, time: u64) -> Result<Files, Error> {
-        storage.make(&Location::from(FILES), &[STAGING])?;
+    pub(crate) fn new(storage: Storage) -> Result<Files, Error> {
+        storage.make(&Location::from(FILES), &[])?;
         Ok(Files {
             storage,
-            opened: time,
-            staged: AtomicU64::new(0),
-            unnamed: Mutex::default(),
+            storing: RwLock::default(),
         })
     }
 
-    /// Writes `contents` to the storage, and returns the file they are.
-    pub(crate) async fn stage(&self, mut contents: Contents) -> Result<Staged, Error> {
-        let number = self.staged.fetch_add(1, Ordering::Relaxed);
-        let name = format!("{}-{number}", self.opened);
-        let at = Location::from_iter([FILES, STAGING, &name]);
-        let mut object = writer(&self.storage, at.clone());
+    /// Stores `contents` at `time`, for an event of `store` to name. One part of 10 MiB goes after the
+    /// other, so that a slow line brings each in time.
+    pub(crate) async fn store(
+        &self,
+        mut contents: Contents,
+        time: u64,
+        store: &Store,
+    ) -> Result<File, Error> {
+        let id = Id(time, getrandom::u64().expect("the system has randomness"));
+        let objects = self.storage.objects.clone();
+        let mut object = BufWriter::new(objects, location(id)).with_max_concurrency(1);
         let mut hasher = blake3::Hasher::new();
         while let Some(chunk) = contents.next().await {
             let chunk = match chunk {
@@ -99,34 +69,26 @@ impl Files {
             hasher.update(&chunk);
             object.put(chunk).await?;
         }
-        finished(object).await?;
+        let _storing = self.storing.read().await;
+        object.shutdown().await.map_err(|source| {
+            Error::Storage(object_store::Error::Generic {
+                store: "storage",
+                source: source.into(),
+            })
+        })?;
         let file = File {
+            id,
             hash: Hash(hasher.finalize().into()),
             size: hasher.count(),
         };
-        Ok(Staged { file, at })
-    }
-
-    /// Names `staged` by its hash, for an event about to be appended, and returns what the event
-    /// says of it.
-    pub(crate) async fn keep(&self, staged: Staged) -> Result<File, Error> {
-        let mut unnamed = self.unnamed.lock().await;
-        let named = location(&staged.file.hash);
-        let objects = &self.storage.objects;
-        // A file that is there stays: a bucket takes about one write a second to one name.
-        match objects.head(&named).await {
-            Ok(_) => objects.delete(&staged.at).await?,
-            Err(object_store::Error::NotFound { .. }) => objects.rename(&staged.at, &named).await?,
-            Err(error) => return Err(error.into()),
-        }
-        unnamed.remove(&staged.file.hash);
-        Ok(staged.file)
+        store.keep(file).await?;
+        Ok(file)
     }
 
     /// Returns the bytes of `file` from the `start`th on, or `None` if it is not in the storage. A
     /// whole file is verified against its hash as it is read.
     pub(crate) async fn read(&self, file: File, start: u64) -> Result<Option<Contents>, Error> {
-        let File { hash, size } = file;
+        let File { id, hash, size } = file;
         if start > size {
             return Err(Error::Past { start, size });
         }
@@ -135,7 +97,7 @@ impl Files {
         }
         let range = (start > 0).then_some(GetRange::Offset(start));
         let how = GetOptions::new().with_range(range);
-        let object = match self.storage.objects.get_opts(&location(&hash), how).await {
+        let object = match self.storage.objects.get_opts(&location(id), how).await {
             Ok(object) => object.into_stream(),
             Err(object_store::Error::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -158,31 +120,23 @@ impl Files {
         Ok(Some(chunks.boxed()))
     }
 
-    /// Deletes each file that no event of `store` has named since a sweep a day before `time`, and
-    /// each that an earlier process staged and never named.
+    /// Deletes each file that no event of `store` names at `time`, a week after it was stored, and what
+    /// `store` does not keep.
     pub(crate) async fn sweep(&self, time: u64, store: &Store) -> Result<(), Error> {
-        let mut unnamed = self.unnamed.lock().await;
-        let mut found = BTreeMap::new();
-        let ours = format!("{}-", self.opened);
-        for at in self.storage.list(&Location::from(FILES)).await? {
-            let name = at.filename().unwrap_or_default();
-            let Ok(hash) = name.parse::<Hash>() else {
-                if !name.starts_with(&ours) {
-                    self.storage.objects.delete(&at).await?;
-                }
-                continue;
+        let _sweeping = self.storing.write().await;
+        // Listed first: a process that opens the log after `forget` may store more.
+        let objects = self.storage.list(&Location::from(FILES)).await?;
+        store.forget(time.saturating_sub(GRACE)).await?;
+        for at in objects {
+            let id: Option<Id> = at.filename().and_then(|name| name.parse().ok());
+            let is_kept = match id {
+                Some(id) => store.kept(id).await?.is_some(),
+                None => false,
             };
-            if store.names(&hash).await? {
-                continue;
-            }
-            let since = unnamed.get(&hash).copied().unwrap_or(time);
-            if since.saturating_add(GRACE) < time {
+            if !is_kept {
                 self.storage.objects.delete(&at).await?;
-            } else {
-                found.insert(hash, since);
             }
         }
-        *unnamed = found;
         Ok(())
     }
 }

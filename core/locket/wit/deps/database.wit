@@ -38,8 +38,10 @@ interface types {
     /// An event's place in the database; 0 is before every event.
     type position = u64;
 
-    /// What an event says of its file.
+    /// A file, as `store` returned it and an event names it.
     record file {
+        /// Its name: the time at which it was stored in milliseconds, and a random number.
+        id: tuple<u64, u64>,
         /// The BLAKE3 hash of its bytes: 32 bytes.
         hash: list<u8>,
         /// Its number of bytes.
@@ -112,7 +114,13 @@ interface read {
 /// Writing a topic.
 interface write {
     use locket:kernel/types@3.0.0.{error, contents};
-    use types.{position};
+    use types.{position, file};
+
+    /// Stores a file for an event to name. One that no event names is deleted after a week. Nothing
+    /// is stored where the future resolves an error.
+    ///
+    /// `retry` where the database did not answer.
+    store: async func(contents: contents) -> result<file, error>;
 
     /// One event to write.
     record put {
@@ -121,8 +129,8 @@ interface write {
         key: option<string>,
         /// The value; none removes the key.
         value: option<list<u8>>,
-        /// The file. The event is written only if the future resolves `ok`.
-        file: option<contents>,
+        /// The file, which `store` returned.
+        file: option<file>,
     }
 
     /// Writes `puts` to `topic`, all of them or none, at consecutive positions, and returns the

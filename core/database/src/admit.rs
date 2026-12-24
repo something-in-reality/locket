@@ -31,7 +31,7 @@ pub(crate) enum Invalid {
 }
 
 /// Returns whether `by` may append `batch` to `topic`.
-pub(crate) fn append<B>(by: &Caller, topic: &TopicName, batch: &[Put<B>]) -> Result<(), Error> {
+pub(crate) fn append(by: &Caller, topic: &TopicName, batch: &[Put]) -> Result<(), Error> {
     if batch.is_empty() || batch.len() > BATCH {
         return Err(Invalid::Puts.into());
     }
@@ -63,6 +63,7 @@ pub(crate) fn append<B>(by: &Caller, topic: &TopicName, batch: &[Put<B>]) -> Res
 mod tests {
     use std::assert_matches;
 
+    use schema::database::{File, Hash, Id};
     use schema::declaration::Declaration;
     use schema::kernel::Status;
     use schema::test::{CLOUD, VM, status, user};
@@ -73,7 +74,7 @@ mod tests {
     const NOTES: TopicName = TopicName::from_static("test.notes.v1");
 
     /// Returns the put of `value` as the key `a`, with a file if `file` is not `None`.
-    fn note(value: Option<Vec<u8>>, file: Option<()>) -> Put<()> {
+    fn note(value: Option<Vec<u8>>, file: Option<File>) -> Put {
         Put {
             key: Some("a".into()),
             value,
@@ -83,6 +84,11 @@ mod tests {
 
     #[test]
     fn a_batch_is_refused_whole_past_its_limits_or_with_a_removals_file() {
+        let file = File {
+            id: Id(0, 0),
+            hash: Hash::of(b""),
+            size: 0,
+        };
         let valued = || note(Some(vec![1]), None);
         let long = Put {
             key: Some("k".repeat(KEY + 1)),
@@ -96,7 +102,7 @@ mod tests {
             (heavy, Invalid::Bytes),
             (vec![valued(), long], Invalid::Key),
             (vec![large], Invalid::Value),
-            (vec![note(None, Some(()))], Invalid::Removal),
+            (vec![note(None, Some(file))], Invalid::Removal),
         ] {
             let refused = append(&user(), &NOTES, &batch);
             assert_matches!(refused, Err(Error::Invalid(found)) if found == invalid);
@@ -113,7 +119,7 @@ mod tests {
                 host,
             })
         };
-        let put = Put::<()>::set(&status(&Declaration::default(), &VM));
+        let put = Put::set(&status(&Declaration::default(), &VM));
         let batch = std::slice::from_ref(&put);
         assert_matches!(append(&kernel(VM), &Status::TOPIC, batch), Ok(()));
         assert_matches!(

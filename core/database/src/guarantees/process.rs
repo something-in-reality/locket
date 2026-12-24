@@ -120,13 +120,8 @@ impl Process {
 
     /// Appends `puts` to [`NOTES`].
     async fn append(&self, puts: Vec<Put>) -> Result<Position, Error> {
-        let puts = puts.into_iter().map(|put| Put {
-            key: put.key,
-            value: put.value,
-            file: None,
-        });
         let shared = Arc::clone(&self.database().shared);
-        shared.append(user(), &NOTES, puts.collect(), None).await
+        shared.append(user(), &NOTES, puts, None).await
     }
 
     /// Returns each value of [`NOTES`].
@@ -364,13 +359,12 @@ async fn an_end_at_any_request_leaves_each_acknowledged_append_and_each_whole() 
         let open = place.open(time).await;
         time += 1000;
         for number in opening * 5..opening * 5 + 5 {
-            let staged = open
+            let file = open
                 .files
-                .stage(contents(vec![number; 10]))
-                .await
-                .expect("staged");
+                .store(contents(vec![number; 10]), time, &open.store)
+                .await;
             let mut puts = puts(number);
-            puts[0].file = Some(open.files.keep(staged).await.expect("kept"));
+            puts[0].file = Some(file.expect("stored"));
             assert_matches!(append(&open.store, &puts).await, Ok(_));
             *place.faults.acknowledged.lock() += 1;
         }

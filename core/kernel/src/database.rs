@@ -6,12 +6,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
-use bytes::Bytes;
-use futures::stream::BoxStream;
 use schema::database::{Append, Next, Page, Position, Put, Read, Start};
 use schema::{Name, Request, Result, TopicName};
 
-use crate::Message;
 use crate::inner::{Imported, Inner};
 
 /// The waits between attempts of a call that may be answered later, such as one to the database:
@@ -44,14 +41,11 @@ impl Database {
         }
     }
 
-    async fn call<R: Request>(
-        &self,
-        request: impl Into<Message<R>>,
-    ) -> Result<Message<R::Response>> {
-        let request = request.into().map(|value| schema::encode(&value));
+    async fn call<R: Request>(&self, request: R) -> Result<R::Response> {
+        let request = schema::encode(&request);
         let target = Imported::new(self.kernel.clone(), self.component.clone(), R::INTERFACE);
-        let response = target.call(R::FUNCTION, request).await?;
-        Ok(response.try_map(|value| schema::decode(&value))?)
+        let response = target.call(R::FUNCTION, request.into()).await?;
+        Ok(schema::decode(&response.value)?)
     }
 
     fn runs(&self) -> bool {
@@ -72,26 +66,18 @@ impl Read for Database {
         let read = (read.retry(WAITS))
             .when(|error| error.is_transient() && self.runs())
             .notify(|error, _| tracing::debug!("failed to read `{topic}`: {error}"));
-        Ok(read.await?.value)
+        read.await
     }
 }
 
 impl schema::database::Database for Database {
-    type Contents = BoxStream<'static, Result<Bytes>>;
-
     async fn append(
         &self,
         topic: &TopicName,
-        puts: Vec<Put<Self::Contents>>,
+        puts: Vec<Put>,
         cause: Option<Position>,
     ) -> Result<Position> {
-        let mut streams = Vec::new();
-        let puts = (puts.into_iter()).map(|put| put.map_file(|file| streams.push(file)));
-        let value = Append {
-            topic: topic.to_string(),
-            puts: puts.collect(),
-            cause,
-        };
-        Ok(self.call::<Append>(Message { value, streams }).await?.value)
+        let topic = topic.to_string();
+        self.call(Append { topic, puts, cause }).await
     }
 }

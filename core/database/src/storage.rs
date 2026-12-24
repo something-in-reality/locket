@@ -3,7 +3,7 @@
 //! | Below the address | |
 //! |---|---|
 //! | `log/` | the events ([`store`](crate::store)) |
-//! | `files/<hash>` | the files of events ([`files`](crate::files)) |
+//! | `files/<id>` | the files of events ([`files`](crate::files)) |
 //! | `backup/<host>/` | the backups of each host, which the database never opens |
 //!
 //! What a write returned for is there after a power cut: a bucket promises that, and a folder is
@@ -227,7 +227,7 @@ impl Storage {
 
     /// Returns why the storage takes no object, or `None` if it takes one.
     pub(crate) async fn refusal(&self) -> Option<Error> {
-        let probe = Location::from_iter([FILES, "staging", "probe"]);
+        let probe = Location::from_iter([FILES, "probe"]);
         let put = self.objects.put(&probe, "".into());
         match tokio::time::timeout(PROBE, put).await {
             Ok(put) => put.err().map(Error::Storage),

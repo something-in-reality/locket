@@ -111,7 +111,7 @@ impl<E: Event, D: Database> Topic<E, D> {
         Followed::fold(self.database.clone(), E::TOPIC, Some(key.to_string())).await
     }
 
-    async fn put(&self, put: Put<D::Contents>) -> Result<Position> {
+    async fn put(&self, put: Put) -> Result<Position> {
         self.database.append(&E::TOPIC, vec![put], None).await
     }
 
@@ -309,12 +309,10 @@ mod tests {
     }
 
     impl Database for Memory {
-        type Contents = ();
-
         async fn append(
             &self,
             _: &TopicName,
-            puts: Vec<Put<()>>,
+            puts: Vec<Put>,
             cause: Option<Position>,
         ) -> Result<Position> {
             let mut events = self.events.lock().expect("unpoisoned");
