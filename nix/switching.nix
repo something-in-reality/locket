@@ -361,6 +361,19 @@ in
                   starts()
 
 
+              def answers() -> None:
+                  """Waits until each controller answers what a deploy would change, which takes the emulated machine a
+                  while after a start, and prints how long each took since the kernel's."""
+                  started = machine.succeed("systemctl show --property=ActiveEnterTimestampMonotonic --value locket")
+                  silent: set[str] = {"all"}
+                  while silent:
+                      printed = machine.execute(f"su - user -c 'locket -C {FILES}/locket diff' 2>&1")[1]
+                      now = float(machine.succeed("cut -d ' ' -f 1 /proc/uptime")) - int(started) / 1e6
+                      silent = set(re.findall(r"^note: (\S+ on \S+) cannot say yet .*: no answer$", printed, re.MULTILINE))
+                      print(f"{now:.0f} s after the kernel's start, no answer of: {', '.join(sorted(silent)) or 'none'}")
+                      t.assertLess(now, 180, printed)
+
+
               def assessment() -> str:
                   """Returns what systemd says of the counter of the entry that the machine booted."""
                   return machine.succeed("/run/current-system/systemd/lib/systemd/systemd-bless-boot status").strip()
@@ -420,6 +433,7 @@ in
 
               with subtest("a host reboots by itself out of a system in which nobody answers"):
                   # It falls back to a system that it has switched to in place, whose entry it never booted.
+                  answers()
                   ended, printed = deploy("later")
                   t.assertEqual(ended, 0, printed)
                   t.assertNotIn("restart", printed)
