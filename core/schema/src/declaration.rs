@@ -795,7 +795,8 @@ pub enum Refused {
 /// The namespace of locket's own topics.
 pub const NAMESPACE: &str = "locket";
 
-const PERIOD: u64 = 30 * 24 * 60 * 60;
+/// The seconds for which locket's own topics keep what is no longer true.
+pub const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 struct Own {
     topic: TopicName,

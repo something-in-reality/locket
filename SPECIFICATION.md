@@ -117,6 +117,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A `locketd` that starts takes the log at once, however the one before it ended.
 - A host's clock is right, as NTP keeps it.
 - An event has the time of the clock of the host that stored it.
+- What a host says of a unit's failure is deleted after thirty days, except the host's newest.
 
 ## What a host keeps (`nix/modules/kept.nix`)
 

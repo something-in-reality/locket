@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use host::Result;
 use host::files::masked;
@@ -14,7 +14,7 @@ use locket::schema::database::Position;
 use locket::schema::nix::tail;
 use locket::schema::programs::LOGIN;
 use locket::schema::service::{Failure, MESSAGE, STARTED, SUCCESS};
-use locket::schema::{Name, Report, setting::HOST};
+use locket::schema::{Event as _, Name, Report, declaration, setting::HOST};
 use locket::{Command, Process, Topic, setting, sleep};
 use serde::Deserialize;
 
@@ -66,21 +66,26 @@ pub(crate) async fn publishing() -> Infallible {
 
 /// Publishes the newest failure of each unit since the last round, with how many there were, in the
 /// order of the records, so that the newest event has the newest cursor. Then it publishes each
-/// unit that failed in an earlier round and has started since.
+/// unit that failed in an earlier round and has started since. What is [`expired`] is deleted.
 async fn publish() -> Result<()> {
     let host: Name = setting(HOST)?;
     let topic = Topic::<Failure>::new();
     let published = topic.follow().await?;
-    let mut known: Vec<(Position, Failure)> = (published.table().iter())
-        .filter_map(|(_, event)| Some((event.position, event.value.clone()?)))
-        .filter(|(_, failure)| failure.host == host)
+    let mut known: Vec<(Position, u64, Failure)> = (published.table().iter())
+        .filter_map(|(_, event)| Some((event.position, event.time, event.value.clone()?)))
+        .filter(|(.., failure)| failure.host == host)
         .collect();
-    known.sort_by_key(|(position, _)| *position);
-    let mut cursor = known.last().map(|(_, failure)| failure.cursor.clone());
+    known.sort_by_key(|(position, ..)| *position);
+    let mut cursor = known.last().map(|(.., failure)| failure.cursor.clone());
+    let time = |(_, millis, _): &_| UNIX_EPOCH + Duration::from_millis(*millis);
+    let times: Vec<SystemTime> = known.iter().map(time).collect();
+    for (.., failure) in known.drain(..expired(&times, SystemTime::now())) {
+        topic.delete(&failure.key()).await?;
+    }
     let read = Process::output(records(cursor.as_deref())).await?;
     let failed = failed(&String::from_utf8_lossy(&read));
     let again = |failure: &Failure| failed.iter().any(|new| new.record.unit == failure.unit);
-    known.retain(|(_, failure)| !failure.recovered() && !again(failure));
+    known.retain(|(.., failure)| !failure.recovered() && !again(failure));
     for Failed { record, times } in failed {
         let lines = Process::output(lines(&record.invocation)).await?;
         let failure = Failure {
@@ -94,7 +99,7 @@ async fn publish() -> Result<()> {
         topic.set(&failure).await?;
         cursor = Some(failure.cursor);
     }
-    for (_, failure) in known {
+    for (.., failure) in known {
         let read = Process::output(since(&failure)).await?;
         if !ran(&String::from_utf8_lossy(&read)) {
             continue;
@@ -109,6 +114,14 @@ async fn publish() -> Result<()> {
         topic.set(&recovered).await?;
     }
     Ok(())
+}
+
+/// Returns how many of a host's events, of the times `times` in the order of the log, are older than
+/// [`declaration::PERIOD`]. The newest is never one of them: its cursor is where the host reads on.
+fn expired(times: &[SystemTime], now: SystemTime) -> usize {
+    let older = times.split_last().map_or(times, |(_, older)| older);
+    let period = Duration::from_secs(declaration::PERIOD);
+    older.partition_point(|time| *time + period < now)
 }
 
 async fn backed_up() -> Result<()> {
@@ -188,4 +201,24 @@ fn ran(read: &str) -> bool {
     let mut runs = runs.map(|run| run.invocation).filter(|run| !run.is_empty());
     let failed = runs.next();
     runs.any(|run| Some(run) != failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_goes_after_thirty_days_unless_it_is_the_newest() {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        let count = |ages: &[u32]| {
+            let now = UNIX_EPOCH + 100 * DAY;
+            let times: Vec<SystemTime> = ages.iter().map(|age| now - *age * DAY).collect();
+            expired(&times, now)
+        };
+        assert_eq!(count(&[]), 0);
+        assert_eq!(count(&[60]), 0);
+        assert_eq!(count(&[60, 31]), 1);
+        assert_eq!(count(&[60, 31, 29, 1]), 2);
+        assert_eq!(count(&[30, 29]), 0);
+    }
 }
