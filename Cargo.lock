@@ -1952,6 +1952,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "controller",
+ "futures",
  "http",
  "locket",
  "proptest",

@@ -489,7 +489,7 @@ pub(crate) fn changed(key: &Key, change: &Change) -> Line {
 mod tests {
     use schema::declaration::{Item, Storage};
     use schema::nix::NIXOS;
-    use schema::resource::{At, Whose};
+    use schema::resource::At;
     use schema::test::{self, CLOUD, SITE, VM};
 
     use super::*;
@@ -560,7 +560,7 @@ mod tests {
                 key: own.clone(),
                 serial: running.serial,
                 found: None,
-                whose: Whose::Ours,
+                ours: true,
                 stage: logged,
             };
             let story = Story {

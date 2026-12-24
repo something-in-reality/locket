@@ -1,8 +1,9 @@
 //! `github`: makes the settings and members of an organization, and the repositories of an owner.
 //!
-//! A place is a user or an organization. GitHub has no place for a mark, so a member or a repository is the
-//! locket's once it was wanted: it is deleted when it no longer is. Any other is neither read nor changed,
-//! and a field that is left out keeps GitHub's value.
+//! A place is a user or an organization. A repository is the locket's if its variable [`LOCKET`], which only
+//! its collaborators can read, has the locket's mark. One without it that the files name gets it. The
+//! members are one resource, the whole list, so whoever it lacks is removed. A field that is left out keeps
+//! GitHub's value.
 
 mod client;
 
@@ -10,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Change, Controller, Found, Permit, Resources, changed, like};
+use futures::{StreamExt as _, TryStreamExt as _, stream};
 use http::Method;
 use locket::Declared;
 use locket::schema::{Error, Name, Result};
@@ -18,7 +20,8 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 
-const ORGANIZATION: &str = "organization";
+/// The resource that is all the members of an organization, each login with its role.
+const MEMBERS: &str = "members";
 
 /// What the name of a repository begins with as a resource.
 const REPOSITORY: &str = "repository ";
@@ -28,6 +31,15 @@ const ARCHIVED: &str = "archived";
 
 /// The field of a repository that is its owner and its name.
 const FULL_NAME: &str = "full_name";
+
+/// The variable of a repository's workflows that holds the locket's mark.
+const LOCKET: &str = "LOCKET";
+
+/// The field that says whether a repository has the mark.
+const MARKED: &str = "marked";
+
+/// How many repositories are asked for their mark at once.
+const AT_ONCE: usize = 8;
 
 /// The fields that are read of each repository.
 const FIELDS: [&str; 6] = [
@@ -50,18 +62,24 @@ struct Github {
 /// The fields of a resource, with GitHub's names.
 type Fields = Map<String, Value>;
 
-/// The resources of an owner, by name: `organization`, `member <login>` and `repository <name>`, each with
-/// its fields.
+/// The resources of an owner, by name: `organization`, [`MEMBERS`] and `repository <name>`, each with its
+/// fields.
 type Owner = BTreeMap<String, Fields>;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     /// Creates a private repository.
     Create(String),
-    /// Sends the fields to the resource with this name: PATCH sets those of the organization or of a
-    /// repository, PUT invites a member or gives them theirs, and DELETE removes a member or an
-    /// invitation, or deletes a repository.
-    Send(Method, String, Option<Fields>),
+    /// Gives a repository the mark.
+    Mark(String),
+    /// Deletes a repository.
+    Delete(String),
+    /// Sets the fields of the organization or of a repository.
+    Set(String, Fields),
+    /// Gives the user with this login the role, and invites them if they are no member.
+    Admit(String, Value),
+    /// Removes the member with this login, or takes their invitation back.
+    Remove(String),
 }
 
 /// A user or an organization.
@@ -80,15 +98,15 @@ impl Controller for Github {
     type Step = Step;
 
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Owner>> {
-        provider::wanted(declared, &Github::NAME)
+        let mut owners: BTreeMap<String, Owner> = provider::wanted(declared, &Github::NAME)?;
+        let resources = owners.values_mut().flatten();
+        for (_, fields) in resources.filter(|(name, _)| name.starts_with(REPOSITORY)) {
+            fields.insert(MARKED.to_owned(), json!(true));
+        }
+        Ok(owners)
     }
 
-    async fn find(
-        &self,
-        login: &str,
-        wanted: &Owner,
-        known: &BTreeSet<String>,
-    ) -> Result<Resources<Fields>> {
+    async fn find(&self, login: &str, wanted: &Owner) -> Result<Resources<Fields>> {
         let client = Client::open().await?;
         let owner: Option<Account> = client.find(&["users", login]).await?;
         let owner = owner.ok_or_else(|| Error::Reject(format!("GitHub has no owner `{login}`")))?;
@@ -101,26 +119,32 @@ impl Controller for Github {
                 "`{login}` is a user, not an organization"
             )));
         }
-        let names = names(wanted, known);
-        if !is_organization && names.iter().any(is_repository) {
+        if !is_organization {
             client.is_of(login).await?;
         }
-        let mut resources = Resources::new();
-        for name in names {
+        let mark = provider::mark()?;
+        let mut resources = others(&client, login, is_organization, wanted, &mark).await?;
+        for (name, wanted) in wanted {
+            if name == MEMBERS {
+                let members = client.members(login).await?;
+                resources.insert(name.clone(), Found::ours(spelled(members, wanted)));
+                continue;
+            }
             let Some(found) = client.find::<Value>(&path(login, name)).await? else {
                 continue;
             };
-            let found = match name.split_once(' ') {
-                Some(("repository", own)) => match renamed(&found, login, own) {
-                    None => Found::unmarked(read(&found, FIELDS)),
-                    Some(now) if wanted.contains_key(name) => Found::unmarked(now),
-                    Some(_) => continue,
+            let found = match name.strip_prefix(REPOSITORY) {
+                None => Found::ours(read(&found, wanted.keys())),
+                Some(own) => match renamed(&found, login, own) {
+                    Some(now) => Found::ours(now),
+                    None => {
+                        let has = client.mark(login, own).await?;
+                        Found {
+                            state: marked(&found, has.is_some()),
+                            ours: has.is_none_or(|has| has == mark),
+                        }
+                    }
                 },
-                Some(_) => Found::unmarked(read(&found, ["role"])),
-                None => Found::ours(read(
-                    &found,
-                    wanted.get(name).into_iter().flat_map(Map::keys),
-                )),
             };
             resources.insert(name.clone(), found);
         }
@@ -134,29 +158,34 @@ impl Controller for Github {
                 let why = format!("it was renamed to `{now}` on GitHub: name it so in the files");
                 return Some(Change::to(name, wanted, Vec::new()).refused(why));
             }
-            let send = |method, fields| vec![Step::Send(method, name.clone(), Some(fields))];
-            let differing = || {
-                let has = has.map_or(Value::Null, |has| Value::Object(has.clone()));
-                changed(&has, &Value::Object(wanted.clone()))
-            };
-            let steps = match name.split_once(' ') {
-                Some(("repository", own)) => repository(own, has, wanted),
-                _ if differing().is_empty() => Vec::new(),
-                Some(_) => send(Method::PUT, wanted.clone()),
-                None => send(Method::PATCH, differing()),
+            if name == MEMBERS {
+                return members(has.unwrap_or(&Fields::new()), wanted);
+            }
+            let steps = match name.strip_prefix(REPOSITORY) {
+                Some(own) => repository(own, has, wanted),
+                None => {
+                    let has = Value::Object(has.cloned().unwrap_or_default());
+                    let differing = changed(&has, &Value::Object(wanted.clone()));
+                    let set = || Step::Set(name.clone(), differing.clone());
+                    (!differing.is_empty()).then(set).into_iter().collect()
+                }
             };
             (!steps.is_empty()).then(|| Change::to(name, wanted, steps))
         });
-        let unwanted = found.keys().filter(|name| !owner.contains_key(*name));
-        let unwanted = unwanted.map(|name| {
-            let delete = Step::Send(Method::DELETE, name.clone(), None);
-            let deleted = Change::delete(name, vec![delete]);
-            match name.starts_with(REPOSITORY) {
-                true => deleted.losing("its code, issues and pull requests"),
-                false => deleted,
-            }
+        // What the files still call by the name that it had stays.
+        let renamed = found.values().filter_map(|found| {
+            let now = found.state.get(FULL_NAME)?.as_str()?;
+            now.rsplit('/').next()
         });
-        made.chain(unwanted).collect()
+        let renamed: BTreeSet<&str> = renamed.collect();
+        let unwanted = found.keys().filter(|name| !owner.contains_key(*name));
+        let deleted = unwanted.filter_map(|name| {
+            let own = name.strip_prefix(REPOSITORY);
+            let own = own.filter(|own| !renamed.contains(own))?;
+            let deleted = Change::delete(name, vec![Step::Delete(own.to_owned())]);
+            Some(deleted.losing("its code, issues and pull requests"))
+        });
+        made.chain(deleted).collect()
     }
 
     async fn make(&self, login: &str, step: &Step, permit: &Permit) -> Result<()> {
@@ -171,33 +200,112 @@ impl Controller for Github {
                 let body = body.as_object();
                 client.write(permit, Method::POST, path, body).await
             }
-            Step::Send(method, name, fields) => {
+            Step::Mark(name) => {
+                let body = json!({ "name": LOCKET, "value": provider::mark()? });
+                let path = ["repos", login, name, "actions", "variables"];
+                let body = body.as_object();
+                client.write(permit, Method::POST, &path, body).await
+            }
+            Step::Delete(name) => {
+                let path = ["repos", login, name];
+                client.write(permit, Method::DELETE, &path, None).await
+            }
+            Step::Set(name, fields) => {
                 let path = path(login, name);
-                let fields = fields.as_ref();
-                client.write(permit, method.clone(), &path, fields).await
+                client
+                    .write(permit, Method::PATCH, &path, Some(fields))
+                    .await
+            }
+            Step::Admit(user, role) => {
+                let role = Fields::from_iter([("role".to_owned(), role.clone())]);
+                let path = ["orgs", login, "memberships", user];
+                client.write(permit, Method::PUT, &path, Some(&role)).await
+            }
+            Step::Remove(user) => {
+                let path = ["orgs", login, "memberships", user];
+                client.write(permit, Method::DELETE, &path, None).await
             }
         }
     }
 }
 
-/// Returns the path of the resource `name` in GitHub's API.
+/// Returns each repository of `login` that has the `mark` and that `wanted` does not name.
+async fn others(
+    client: &Client,
+    login: &str,
+    is_organization: bool,
+    wanted: &Owner,
+    mark: &str,
+) -> Result<Resources<Fields>> {
+    let all = client.repositories(login, is_organization).await?;
+    let others = all.into_iter().filter_map(|repository| {
+        let name = repository["name"].as_str()?.to_owned();
+        let named = |it: &String| {
+            let it = it.strip_prefix(REPOSITORY);
+            it.is_some_and(|it| it.eq_ignore_ascii_case(&name))
+        };
+        (!wanted.keys().any(named)).then_some((name, repository))
+    });
+    let read = stream::iter(others).map(async |(name, repository)| {
+        let has = client.mark(login, &name).await?;
+        let ours = has.is_some_and(|has| has == mark);
+        let resource = || Found::ours(marked(&repository, true));
+        Ok::<_, Error>(ours.then(|| (format!("{REPOSITORY}{name}"), resource())))
+    });
+    let read = read.buffer_unordered(AT_ONCE);
+    read.try_filter_map(async |found| Ok(found))
+        .try_collect()
+        .await
+}
+
+/// Returns the fields of the repository `found`, which is `marked` or not.
+fn marked(found: &Value, marked: bool) -> Fields {
+    let mut fields = read(found, FIELDS);
+    fields.insert(MARKED.to_owned(), json!(marked));
+    fields
+}
+
+/// Returns the path of the resource `name`, a repository or the organization, in GitHub's API.
 fn path<'a>(login: &'a str, name: &'a str) -> Vec<&'a str> {
-    match name.split_once(' ') {
-        Some(("repository", name)) => vec!["repos", login, name],
-        Some((_, user)) => vec!["orgs", login, "memberships", user],
+    match name.strip_prefix(REPOSITORY) {
+        Some(name) => vec!["repos", login, name],
         None => vec!["orgs", login],
     }
 }
 
-/// Returns each name of `wanted`, and each other member and repository of `known`. GitHub compares names
-/// whatever their case, so one that `wanted` spells otherwise is not another.
-fn names<'a>(wanted: &'a Owner, known: &'a BTreeSet<String>) -> Vec<&'a String> {
-    let is_other = |name: &&String| {
-        let same = |wanted: &String| wanted.eq_ignore_ascii_case(name);
-        *name != ORGANIZATION && !wanted.keys().any(same)
+/// Returns `found`, the role of each member by login, each login spelled as `wanted` spells it: GitHub
+/// compares logins whatever their case.
+fn spelled(found: Fields, wanted: &Fields) -> Fields {
+    let spelled = found.into_iter().map(|(login, role)| {
+        let mut same = wanted.keys().filter(|it| it.eq_ignore_ascii_case(&login));
+        (same.next().cloned().unwrap_or(login), role)
+    });
+    spelled.collect()
+}
+
+/// Returns the change that turns the members `found` into those `wanted`, if they differ. Removing somebody
+/// takes a deploy that names it, so that who was added on GitHub is not removed unseen.
+fn members(found: &Fields, wanted: &Fields) -> Option<Change<Step>> {
+    let admitted = wanted
+        .iter()
+        .filter(|(login, role)| found.get(*login) != Some(role));
+    let admitted = admitted.map(|(login, role)| Step::Admit(login.clone(), role.clone()));
+    let removed: Vec<&String> = found
+        .keys()
+        .filter(|it| !wanted.contains_key(*it))
+        .collect();
+    let steps = admitted.chain(removed.iter().map(|&login| Step::Remove(login.clone())));
+    let change = Change::to(MEMBERS, wanted, steps.collect());
+    let names: Vec<String> = removed.iter().map(|login| format!("`{login}`")).collect();
+    let change = match names.is_empty() {
+        true => change,
+        false => change.losing(format!("the access of {}", names.join(", "))),
     };
-    let known = known.iter().filter(is_other);
-    wanted.keys().chain(known).collect()
+    change
+        .steps
+        .as_ref()
+        .is_ok_and(|steps| !steps.is_empty())
+        .then_some(change)
 }
 
 /// Returns the [`FULL_NAME`] of `found`, the repository to which the name `name` of `login` leads, if it is
@@ -210,26 +318,32 @@ fn renamed(found: &Value, login: &str, name: &str) -> Option<Fields> {
 }
 
 /// Returns the steps that turn `found` into the repository `wanted`, called `name`: it is created private,
-/// unarchived before its other fields change, and archived after them. One that is archived and stays so is
-/// not changed.
+/// unarchived before it gets the mark and its other fields, and archived after them. One that has the mark,
+/// is archived and stays so is not changed.
 fn repository(name: &str, found: Option<&Fields>, wanted: &Fields) -> Vec<Step> {
     let archive = |archived: bool| Fields::from_iter([(ARCHIVED.to_owned(), json!(archived))]);
     let mut created = archive(false);
     created.insert("visibility".to_owned(), json!("private"));
+    created.insert(MARKED.to_owned(), json!(false));
     let has = found.unwrap_or(&created);
     let archived = |fields: &Fields| fields.get(ARCHIVED) == Some(&json!(true));
-    if archived(has) && archived(wanted) {
+    let marked = has.get(MARKED) == wanted.get(MARKED);
+    if marked && archived(has) && archived(wanted) {
         return Vec::new();
     }
-    let set = |fields| Step::Send(Method::PATCH, format!("{REPOSITORY}{name}"), Some(fields));
+    let set = |fields| Step::Set(format!("{REPOSITORY}{name}"), fields);
     let mut differing = changed(&Value::Object(has.clone()), &Value::Object(wanted.clone()));
     differing.remove(ARCHIVED);
+    let unmarked = differing.remove(MARKED).is_some();
     let mut steps = Vec::new();
     if found.is_none() {
         steps.push(Step::Create(name.to_owned()));
     }
     if archived(has) {
         steps.push(set(archive(false)));
+    }
+    if unmarked {
+        steps.push(Step::Mark(name.to_owned()));
     }
     if !differing.is_empty() {
         steps.push(set(differing));

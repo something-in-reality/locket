@@ -2,10 +2,10 @@
 //! Mac's user, with a disk and a `config.toml`.
 //!
 //! It starts a guest once, as it makes it: from then on its user decides when it runs, and a changed
-//! `config.toml` counts from its next start. Hypervisor does not know who made a guest, so one is the
-//! locket's if this controller's newest event says that it made it.
+//! `config.toml` counts from its next start. A guest is the locket's if its directory has the file
+//! `.locket` with the locket's mark and the guest's name, so that a copy of a guest is its user's own.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use controller::{Change, Controller, Found, Permit, Resources};
@@ -27,6 +27,9 @@ const DISK: &str = "disk.raw";
 
 const CONFIG: &str = "config.toml";
 
+/// The file of a guest's directory that says whose the guest is.
+const MARK: &str = ".locket";
+
 struct Hypervisor;
 
 controller::export!(Hypervisor);
@@ -36,9 +39,6 @@ impl Controller for Hypervisor {
 
     /// A guest may be the database's host.
     const WAITS: bool = false;
-
-    /// A person's own guest is not the locket's because a declaration names it.
-    const ADOPTS: bool = false;
 
     type Wanted = BTreeMap<String, Wanted>;
     type State = Guest;
@@ -52,25 +52,26 @@ impl Controller for Hypervisor {
     }
 
     /// Returns every guest that the hypervisor lists, and each other of `wanted` that has a disk.
-    async fn find(
-        &self,
-        _: &str,
-        wanted: &Self::Wanted,
-        _: &BTreeSet<String>,
-    ) -> Result<Resources<Guest>> {
+    async fn find(&self, _: &str, wanted: &Self::Wanted) -> Result<Resources<Guest>> {
         let list = list().await?;
-        let guests = directory(&list.directory).await?;
-        let mut resources = list.resources();
-        for resource in wanted.keys() {
-            if !resources.contains_key(resource) && has_disk(&guests, guest::name(resource)).await?
-            {
+        let below = list.directory.clone();
+        let opened = directory(&below).await?;
+        let mut guests = list.guests();
+        for name in wanted.keys().map(|resource| guest::name(resource)) {
+            if !guests.contains_key(name) && has_disk(&opened, name).await? {
                 let guest = Guest {
                     memory: None,
                     disk: None,
                     state: State::Off,
                 };
-                resources.insert(resource.clone(), Found::unmarked(guest));
+                guests.insert(name.to_owned(), guest);
             }
+        }
+        let mut resources = Resources::new();
+        for (name, state) in guests {
+            let marked = read(&below, format!("{name}/{MARK}")).await?;
+            let ours = marked == Some(mark(&name)?.into_bytes());
+            resources.insert(format!("machine {name}"), Found { state, ours });
         }
         Ok(resources)
     }
@@ -105,7 +106,8 @@ impl Controller for Hypervisor {
                         let there = format!("`{directory}/{name}/{DISK}` is there, and stays");
                         return Err(Error::Reject(there));
                     }
-                    Ok(())
+                    let (path, mark) = (format!("{name}/{MARK}"), mark(name)?);
+                    Ok(locket::filesystem::write(&directory, path, mark.as_bytes()).await?)
                 })
                 .await
             }
@@ -149,6 +151,11 @@ impl Controller for Hypervisor {
 async fn list() -> Result<List> {
     let printed = Process::output(Command::new(HYPERVISOR, ["list", "--json"])).await;
     List::read(&printed.map_err(retried)?)
+}
+
+/// Returns what the [`MARK`] of the guest `name` holds: the locket's mark, and the guest's name.
+fn mark(name: &str) -> Result<String> {
+    Ok(format!("{} {name}", provider::mark()?))
 }
 
 /// Returns whether the guest `name` has a disk in its directory below `guests`.

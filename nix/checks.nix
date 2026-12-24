@@ -231,7 +231,7 @@ in
                 };
                 github.acme = {
                   organization.blog = "example.org";
-                  "member user".role = "admin";
+                  members.user = "admin";
                   "repository site" = {
                     archived = false;
                     visibility = "private";

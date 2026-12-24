@@ -6,7 +6,7 @@ mod command;
 mod failures;
 mod switch;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::pending;
 use std::pin::pin;
@@ -84,7 +84,6 @@ impl Controller for Nixos {
         &self,
         _: &str,
         wanted: &Wanted,
-        _: &BTreeSet<String>,
     ) -> locket::schema::Result<Resources<State<Own>>> {
         let host = settled().await?;
         let boot = boot(&host.systems).await?;

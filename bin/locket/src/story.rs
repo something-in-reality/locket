@@ -536,7 +536,7 @@ fn plain(value: &Value) -> String {
 mod tests {
     use schema::Name;
     use schema::database::Position;
-    use schema::resource::{At, Change, Key, Resource, Stage, Whose};
+    use schema::resource::{At, Change, Key, Resource, Stage};
 
     use super::{Event, Says, Story};
 
@@ -559,7 +559,7 @@ mod tests {
                     key: key.clone(),
                     serial: 1,
                     found: found.map(str::to_owned),
-                    whose: Whose::Ours,
+                    ours: true,
                     stage,
                 }),
             };

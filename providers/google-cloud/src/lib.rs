@@ -5,7 +5,7 @@
 //! locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a description.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use controller::{Change, Controller, Permit, Resources};
@@ -97,12 +97,7 @@ impl Controller for GoogleCloud {
         wanted(&declared.declaration)
     }
 
-    async fn find(
-        &self,
-        project: &str,
-        wanted: &Wanted,
-        _: &BTreeSet<String>,
-    ) -> Result<Resources<State>> {
+    async fn find(&self, project: &str, wanted: &Wanted) -> Result<Resources<State>> {
         let (client, locket) = (self.client(project).await?, locket()?);
         let listed = Listed::read(&client).await?;
         let mut resources = machine::found(&listed, &locket, wanted.machines.keys());

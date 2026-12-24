@@ -88,19 +88,9 @@ pub struct Resource {
     pub serial: u64,
     /// As JSON, or `None` where it does not exist.
     pub found: Option<String>,
-    pub whose: Whose,
+    /// Whether it is the locket's, which never changes what isn't.
+    pub ours: bool,
     pub stage: Stage,
-}
-
-/// Whose a resource is, which decides whether a controller may change it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub enum Whose {
-    Ours,
-    /// The locket never changes it.
-    Theirs,
-    /// Nothing says who made it, and no declaration has wanted it.
-    Unmarked,
 }
 
 /// Why a controller, asked what it would do, does not know all of it, where nothing else fails.
@@ -203,7 +193,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Resource 7d7943f1fbf51ac1
+            Resource 9a8fd620ca60df21
         "#]]
         .assert_eq(&schemas!(Resource));
     }

@@ -5,7 +5,7 @@
 mod backup;
 mod switch;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::pin::pin;
 use std::time::Duration;
@@ -65,7 +65,6 @@ impl Controller for Darwin {
         &self,
         _: &str,
         wanted: &Wanted,
-        _: &BTreeSet<String>,
     ) -> locket::schema::Result<Resources<State<Systems>>> {
         job().await?;
         let own = [(SYSTEM, host::systems().await?)];

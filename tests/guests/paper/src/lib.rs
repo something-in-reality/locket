@@ -1,7 +1,7 @@
 //! `paper`: a provider that is made up, which keeps sheets of text on desks. A place is a
 //! desk, and a sheet has a field for the locket's mark.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use controller::{Change, Controller, Found, Permit, Resources};
 use http::Method;
@@ -43,7 +43,7 @@ impl Controller for Paper {
         provider::wanted(declared, &Paper::NAME)
     }
 
-    async fn find(&self, desk: &str, _: &Desk, _: &BTreeSet<String>) -> Result<Resources<String>> {
+    async fn find(&self, desk: &str, _: &Desk) -> Result<Resources<String>> {
         let (client, url) = (client().await?, url(API, &[desk], &[]));
         let sheets: Option<BTreeMap<String, Sheet>> = client.find(url.as_str()).await?;
         let sheets = sheets.ok_or_else(|| Error::Reject(format!("there is no desk `{desk}`")))?;

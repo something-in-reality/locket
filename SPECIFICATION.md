@@ -59,7 +59,11 @@ What is wrong in the files is refused with its reason, and nothing changes.
 
 - Each deploy has a serial one above the last.
 - What cannot be made again, such as a machine's disk, a repository or the locket's bucket, goes only with a deploy that
-  names it: at the prompt, or with `--losing`. A controller refuses to lose anything else.
+  names it: at the prompt, or with `--losing`. So does the access of an organization's member. A controller refuses to lose
+  anything else.
+- What lies outside the hosts and has a name of its own is the locket's if it has the locket's mark. Nothing else is
+  changed, but for a repository that the files name, which gets the mark. What has the mark and is no longer in the files is
+  deleted.
 - A diff says which hosts restart, for their new system or another machine type, and why, or that one may where its `nixos`
   does not answer. The host that a person deploys from restarts only if they name it in the same way.
 - A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought

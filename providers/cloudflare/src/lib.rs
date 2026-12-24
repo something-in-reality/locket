@@ -12,7 +12,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use controller::{Change, Controller, Found, Permit, Resources, Whose, changed};
+use controller::{Change, Controller, Found, Permit, Resources, changed};
 use http::Method;
 use locket::schema::database::Position;
 use locket::schema::dns::Kind;
@@ -86,12 +86,7 @@ impl Controller for Cloudflare {
         zones.collect()
     }
 
-    async fn find(
-        &self,
-        name: &str,
-        wanted: &Zone,
-        _: &BTreeSet<String>,
-    ) -> Result<Resources<State>> {
+    async fn find(&self, name: &str, wanted: &Zone) -> Result<Resources<State>> {
         let client = Client::open().await?;
         let zone = client.zone(name).await?;
         let records: Vec<Stored> = client.list(&["zones", &zone, "dns_records"], &[]).await?;
@@ -203,10 +198,7 @@ fn excluding(set: &Set, found: &Resources<State>) -> Option<String> {
         Kind::Mx | Kind::Txt => &[],
     };
     let mut names = kinds.iter().map(|kind| resource(&set.name, kind.as_str()));
-    names.find(|name| {
-        let found = found.get(name);
-        found.is_some_and(|found| found.whose == Whose::Theirs)
-    })
+    names.find(|name| found.get(name).is_some_and(|found| !found.ours))
 }
 
 /// Returns the change of `resource` that writes those of its fields that differ from `wanted`.

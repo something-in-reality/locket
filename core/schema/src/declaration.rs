@@ -968,7 +968,7 @@ mod tests {
     use crate::interface::http::HANDLER as HTTP_HANDLER;
     use crate::kernel::Status;
     use crate::native::{DATABASE, KERNEL, UNSAFE};
-    use crate::resource::{Key, Resource, Stage, Whose};
+    use crate::resource::{Key, Resource, Stage};
     use crate::test::names::{OTHER_USER, USER};
     use crate::test::{CLOUD, LAPTOP, LOCKET, SITE, VM, built};
 
@@ -1323,7 +1323,7 @@ mod tests {
             key: controller(host),
             serial: declaration.serial,
             found: None,
-            whose: Whose::Ours,
+            ours: true,
             stage: Stage::Settled,
         };
         for host in [CLOUD, VM, LAPTOP] {

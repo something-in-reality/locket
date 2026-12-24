@@ -90,9 +90,7 @@ pub(crate) fn found(records: Vec<Stored>, locket: &Id<Locket>) -> Resources<Stat
             values.push(value);
             ids.push(record.id);
         }
-        if !ours {
-            set.whose = controller::Whose::Theirs;
-        }
+        set.ours &= ours;
     }
     sets
 }

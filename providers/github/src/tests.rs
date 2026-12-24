@@ -10,14 +10,6 @@ fn fields(fields: &Value) -> Fields {
     fields.as_object().cloned().expect("an object")
 }
 
-/// Returns `names` as resources that the locket made, each with `fields`.
-fn made(names: &[&str], fields: &Fields) -> Resources<Fields> {
-    let made = names
-        .iter()
-        .map(|&name| (name.to_owned(), Found::ours(fields.clone())));
-    made.collect()
-}
-
 /// Performs `step` on the repository `has`, as GitHub does: one that is archived takes no change but
 /// that it no longer is.
 fn perform(has: &mut Option<Fields>, step: &Step) {
@@ -26,9 +18,18 @@ fn perform(has: &mut Option<Fields>, step: &Step) {
             assert_eq!(*has, None, "it exists");
             *has = Some(fields(&json!({
                 "description": "", "visibility": "private", "has_wiki": true, "archived": false,
+                "marked": false,
             })));
         }
-        Step::Send(Method::PATCH, _, Some(body)) => {
+        Step::Mark(_) => {
+            let has = has.as_mut().expect("it exists");
+            assert_eq!(has[ARCHIVED], json!(false), "it is read-only");
+            assert_eq!(
+                has.insert(MARKED.to_owned(), json!(true)),
+                Some(json!(false))
+            );
+        }
+        Step::Set(_, body) => {
             let has = has.as_mut().expect("it exists");
             let archived = has[ARCHIVED] == json!(true);
             assert!(
@@ -44,23 +45,24 @@ fn perform(has: &mut Option<Fields>, step: &Step) {
 fn any_repository() -> impl Strategy<Value = Fields> {
     let description = select(vec!["", "old", "new"]);
     let visibility = select(vec!["public", "private"]);
-    (description, visibility, any::<bool>(), any::<bool>()).prop_map(
-        |(description, visibility, wiki, archived)| {
-            fields(&json!({
-                "description": description, "visibility": visibility, "has_wiki": wiki,
-                "archived": archived,
-            }))
-        },
-    )
+    let flags = any::<[bool; 3]>();
+    (description, visibility, flags).prop_map(|(description, visibility, flags)| {
+        let [wiki, archived, marked] = flags;
+        fields(&json!({
+            "description": description, "visibility": visibility, "has_wiki": wiki,
+            "archived": archived, "marked": marked,
+        }))
+    })
 }
 
 proptest! {
     #[test]
     fn the_steps_of_a_repository_leave_what_is_wanted_and_a_second_plan_has_none(
         mut has in prop::option::of(any_repository()),
-        wanted in any_repository(),
+        mut wanted in any_repository(),
     ) {
-        let stays = |fields: &Fields| fields[ARCHIVED] == json!(true);
+        wanted.insert(MARKED.to_owned(), json!(true));
+        let stays = |fields: &Fields| [ARCHIVED, MARKED].iter().all(|it| fields[*it] == json!(true));
         let kept = has.as_ref().filter(|has| stays(has) && stays(&wanted)).cloned();
         for step in repository("site", has.as_ref(), &wanted) {
             perform(&mut has, &step);
@@ -71,22 +73,27 @@ proptest! {
 }
 
 #[test]
-fn what_the_file_no_longer_names_is_deleted_and_a_repository_says_what_it_loses() {
-    let found = made(&["member user", "repository old"], &fields(&json!({})));
-    let changes = |owner: Owner| {
-        let plan = Github::plan(&owner, &found).into_iter();
-        let changes = plan.map(|change| (change.resource, change.steps, change.loses.is_some()));
-        changes.collect::<Vec<_>>()
-    };
-    let deleted = |name: &str, loses| {
-        let delete = Step::Send(Method::DELETE, name.to_owned(), None);
-        (name.to_owned(), Ok(vec![delete]), loses)
-    };
-    let dismissed = deleted("member user", false);
-    let deleted = deleted("repository old", true);
-    assert_eq!(changes(Owner::default()), [dismissed.clone(), deleted]);
-    let kept = [("repository old".to_owned(), Fields::new())].into();
-    assert_eq!(changes(kept), [dismissed]);
+fn a_repository_that_the_files_no_longer_name_is_deleted_by_name() {
+    let found = [("repository old".to_owned(), Found::ours(Fields::new()))].into();
+    let [change] = <[_; 1]>::try_from(Github::plan(&Owner::new(), &found)).expect("one change");
+    assert_eq!(change.steps, Ok(vec![Step::Delete("old".to_owned())]));
+    assert!(change.loses.is_some());
+}
+
+#[test]
+fn the_members_are_one_list_and_whoever_it_lacks_is_removed_by_name() {
+    let found = fields(&json!({ "User": "member", "stranger": "admin" }));
+    let wanted = fields(&json!({ "user": "admin", "new": "member" }));
+    let found = spelled(found, &wanted);
+    let change = members(&found, &wanted).expect("a change");
+    let steps = [
+        Step::Admit("new".to_owned(), json!("member")),
+        Step::Admit("user".to_owned(), json!("admin")),
+        Step::Remove("stranger".to_owned()),
+    ];
+    assert_eq!(change.steps, Ok(steps.into()));
+    assert_eq!(change.loses.as_deref(), Some("the access of `stranger`"));
+    assert_eq!(members(&wanted, &wanted), None);
 }
 
 #[test]
@@ -97,20 +104,12 @@ fn a_repository_that_was_renamed_is_not_made_again() {
     };
     assert_eq!(now("Example/Old"), None);
     let found = now("example/new").expect("it has another name");
-    let resources = [("repository old".to_owned(), Found::unmarked(found))].into();
+    let new = ("repository new".to_owned(), Found::ours(Fields::new()));
+    let resources = [("repository old".to_owned(), Found::ours(found)), new].into();
     let wanted = [("repository old".to_owned(), Fields::new())].into();
     let [change] = <[_; 1]>::try_from(Github::plan(&wanted, &resources)).expect("one change");
     let why = "it was renamed to `example/new` on GitHub: name it so in the files";
     assert_eq!(change.steps, Err(why.to_owned()));
-}
-
-#[test]
-fn a_name_that_the_file_spells_otherwise_is_no_other_name() {
-    let known = ["member user", "repository Site", "repository old"];
-    let known = known.map(str::to_owned).into();
-    let wanted = [("repository site".to_owned(), Fields::new())].into();
-    let expected = ["repository site", "member user", "repository old"];
-    assert_eq!(names(&wanted, &known), expected);
 }
 
 #[test]

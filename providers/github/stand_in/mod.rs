@@ -8,7 +8,7 @@ use http::{Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::providers::{Failures, Provider, Refusal, answer, bearer, body, empty, with};
+use crate::providers::{Failures, Provider, Refusal, answer, bearer, body, empty, numbered, with};
 
 /// The login of the organization in the GitHub account.
 pub const OWNER: &str = "example";
@@ -37,13 +37,18 @@ pub struct Owner {
 }
 
 impl Owner {
+    /// Returns the variable `LOCKET` of the repository `name`.
+    pub fn mark(&self, name: &str) -> Option<&str> {
+        self.repositories.get(name)?["variables"]["LOCKET"].as_str()
+    }
+
     /// Adds the repository `name`, archived if `archived` is true.
     pub fn add(&mut self, name: &str, archived: bool) {
         let ids = (self.repositories.values()).filter_map(|it| it["id"].as_u64());
         let repository = json!({
             "id": ids.max().unwrap_or(0) + 1, "name": name, "private": false,
             "visibility": "public", "description": null, "has_issues": true,
-            "has_projects": true, "has_wiki": true, "archived": archived,
+            "has_projects": true, "has_wiki": true, "archived": archived, "variables": {},
         });
         self.repositories.insert(name.to_owned(), repository);
         self.renamed.remove(name);
@@ -184,14 +189,61 @@ impl Provider for StandIn {
                 }
                 ok(&json!(owner.organization))
             }
-            (Method::GET, ["orgs", "memberships", user]) => {
-                let active = owner.members.get(*user).map(|role| (role, "active"));
-                let pending = owner.invitations.get(*user).map(|role| (role, "pending"));
-                match active.or(pending) {
-                    Some((role, state)) => ok(&json!({ "role": role, "state": state })),
+            (Method::GET, ["orgs", list @ ("members" | "invitations")]) => {
+                let query = request.uri().query().unwrap_or_default();
+                let items: Vec<Value> = match *list {
+                    "members" => {
+                        let asked = |role: &String| query.contains(&format!("role={role}"));
+                        let members = owner.members.iter().filter(|(_, role)| asked(role));
+                        let members = members.map(|(login, _)| json!({ "login": login }));
+                        members.collect()
+                    }
+                    _ => {
+                        let invited = owner.invitations.iter().map(|(login, role)| {
+                            let role = if role == "member" {
+                                "direct_member"
+                            } else {
+                                role
+                            };
+                            json!({ "login": login, "role": role })
+                        });
+                        invited.collect()
+                    }
+                };
+                ok(&page(request, items))
+            }
+            (Method::GET, ["orgs" | "user", "repos"]) => {
+                let repositories = owner.repositories.values();
+                let repositories = repositories.map(|repository| whole(&login, repository));
+                ok(&page(request, repositories.collect()))
+            }
+            (Method::GET, ["repos", name, "actions", "variables", variable]) => {
+                let repository = owner.repositories.get(*name);
+                match repository.and_then(|it| it["variables"].get(*variable)) {
+                    Some(value) => ok(&json!({ "name": variable, "value": value })),
                     None => missing(),
                 }
             }
+            (Method::POST, ["repos", name, "actions", "variables"]) => {
+                let Some(repository) = owner.repositories.get_mut(*name) else {
+                    return missing();
+                };
+                if repository["archived"] == json!(true) {
+                    return read_only();
+                }
+                let body = body(request);
+                let variable = body["name"].as_str().unwrap_or_default();
+                if repository["variables"].get(variable).is_some() {
+                    let message = json!({ "message": "Already exists - Variable already exists" });
+                    return answer(StatusCode::CONFLICT, &message);
+                }
+                repository["variables"][variable] = body["value"].clone();
+                answer(StatusCode::CREATED, &json!({}))
+            }
+            (Method::DELETE, ["repos", name]) => match owner.repositories.remove(*name) {
+                Some(_) => empty(StatusCode::NO_CONTENT),
+                None => missing(),
+            },
             (Method::PUT, ["orgs", "memberships", user]) => {
                 let role = body(request)["role"]
                     .as_str()
@@ -246,10 +298,6 @@ impl Provider for StandIn {
                     (None, None) => missing(),
                 }
             }
-            (Method::DELETE, ["repos", name]) => match owner.repositories.remove(*name) {
-                Some(_) => empty(StatusCode::NO_CONTENT),
-                None => missing(),
-            },
             (Method::PATCH, ["repos", name]) => {
                 let Some(repository) = owner.repositories.get_mut(*name) else {
                     return missing();
@@ -259,9 +307,7 @@ impl Provider for StandIn {
                 };
                 let frozen = repository["archived"] == json!(true);
                 if frozen && fields.keys().any(|field| field != "archived") {
-                    let read_only =
-                        json!({ "message": "Repository was archived so is read-only." });
-                    return answer(StatusCode::FORBIDDEN, &read_only);
+                    return read_only();
                 }
                 if let Some(visibility) = fields.get("visibility") {
                     if repository["visibility"] == *visibility {
@@ -283,9 +329,25 @@ impl Provider for StandIn {
     }
 }
 
-/// Returns `repository` of `login` with its full name.
+fn read_only() -> http::Response<Bytes> {
+    let message = json!({ "message": "Repository was archived so is read-only." });
+    answer(StatusCode::FORBIDDEN, &message)
+}
+
+/// Returns the page of `items` that `request` asks for.
+fn page(request: &http::Request<Bytes>, items: Vec<Value>) -> Value {
+    let page = numbered(request, "page").unwrap_or(1);
+    let size = numbered(request, "per_page").unwrap_or(30);
+    let items = items.into_iter().skip((page - 1) * size).take(size);
+    Value::Array(items.collect())
+}
+
+/// Returns `repository` of `login` as GitHub shows it: with its full name, and without its variables.
 fn whole(login: &str, repository: &Value) -> Value {
     let mut whole = repository.clone();
+    if let Some(fields) = whole.as_object_mut() {
+        fields.remove("variables");
+    }
     let name = repository["name"].as_str().unwrap_or_default();
     whole["full_name"] = json!(format!("{login}/{name}"));
     whole

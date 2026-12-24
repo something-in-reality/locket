@@ -8,7 +8,7 @@ use futures::future::{Either, select};
 use futures::{Stream, StreamExt as _};
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Signed};
-use locket::schema::resource::{self, Key, Resource, SILENT, Stage, Whose};
+use locket::schema::resource::{self, Key, Resource, SILENT, Stage};
 use locket::schema::setting::HOST;
 use locket::schema::{Error, Name, Result};
 use locket::{Declared, declarations, setting};
@@ -244,7 +244,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             key: self.journal.controller().clone(),
             serial,
             found: None,
-            whose: Whose::Ours,
+            ours: true,
             stage: stage(change),
         }
     }
@@ -257,7 +257,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             let made = resource.found.is_some()
                 || matches!(resource.stage, Stage::Making(_) | Stage::Failing(..));
             let left = matches!(resource.stage, Stage::Left(_));
-            !wanted.contains_key(&at.place) && resource.whose == Whose::Ours && made && !left
+            !wanted.contains_key(&at.place) && resource.ours && made && !left
         });
         let left = resources.map(|(at, resource)| Resource {
             serial,
@@ -324,13 +324,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         wanted: &M::Wanted,
         pass: &Pass<'_>,
     ) -> Result<Vec<Planned<M::Step>>> {
-        let known = self.journal.at(place);
-        let known = known.filter(|(_, resource)| {
-            resource.whose == Whose::Ours && !matches!(resource.stage, Stage::Left(_))
-        });
-        let known = known.map(|(name, _)| name.to_owned()).collect();
-        let mut found = self.controller.find(place, wanted, &known).await?;
-        let mut changes = plan::<M>(wanted, &mut found, &known);
+        let found = self.controller.find(place, wanted).await?;
+        let mut changes = plan::<M>(wanted, &found);
         if pass.refuses {
             let refused = changes.into_iter().map(|change| change.refused(UNDEPLOYED));
             changes = refused.collect();
@@ -374,7 +369,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 key: self.journal.key(place, &name),
                 serial: pass.serial,
                 found: shown.as_ref().map(Value::to_string),
-                whose: there.map_or(Whose::Ours, |found| found.whose),
+                ours: there.is_none_or(|found| found.ours),
                 stage,
             };
             Ok(Planned {

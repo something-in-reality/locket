@@ -36,7 +36,7 @@
 //! - An app whose proxy starts while the database does not open has no site until it opens: its
 //!   certificate is in the database alone.
 //! - A host that is removed and added again, whose provider in the pool Google keeps meanwhile.
-//! - An organization's settings and members on GitHub.
+//! - An organization's settings on GitHub.
 //! - What remains of a machine whose instance is gone is deleted.
 //! - Certificates and tokens over weeks.
 //!

@@ -146,8 +146,8 @@ impl List {
             .map_err(|error| Error::Retry(format!("`hypervisor list` is not a list: {error}")))
     }
 
-    /// Returns the guests of the list. Nothing says who made one but the controller's events.
-    pub(crate) fn resources(self) -> Resources<Guest> {
+    /// Returns each guest of the list, by its name.
+    pub(crate) fn guests(self) -> BTreeMap<String, Guest> {
         let guests = self.guests.into_iter().map(|guest| {
             let state = match (guest.running, guest.changed) {
                 (false, _) => State::Off,
@@ -159,7 +159,7 @@ impl List {
                 disk: guest.disk_size,
                 state,
             };
-            (format!("machine {}", guest.name), Found::unmarked(found))
+            (guest.name, found)
         });
         guests.collect()
     }
@@ -178,7 +178,10 @@ mod tests {
             r#"{{"directory":"/Users/user/.hypervisor","guests":[{{"name":"guest","running":{running},
                 "changed":false,"memory":"12GiB","disk_size":"100GiB","sound":{{"output":true}}}}]}}"#
         );
-        let found = List::read(list.as_bytes()).expect("a list").resources();
+        let guests = List::read(list.as_bytes()).expect("a list").guests();
+        let found = guests.into_iter();
+        let found = found.map(|(name, guest)| (format!("machine {name}"), Found::ours(guest)));
+        let found = found.collect();
         let settings = format!(r#"{{"memory":"{memory}","disk":"{disk}"}}"#);
         let wanted = Wanted {
             settings: serde_json::from_str(&settings).expect("a guest's settings"),

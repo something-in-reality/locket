@@ -13,6 +13,7 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+futures.workspace = true
 locket.workspace = true
 provider.workspace = true
 serde.workspace = true

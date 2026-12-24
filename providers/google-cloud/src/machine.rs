@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use controller::{Change, Found, Resources, Whose};
+use controller::{Change, Found, Resources};
 use locket::schema::declaration::{self, Ports};
 use provider::disk::CONTENTS;
 use serde::Serialize;
@@ -119,9 +119,7 @@ pub(crate) fn plan(
 ) -> Vec<Change<Step>> {
     let mut changes = Vec::new();
     let network = found.contains_key(NETWORK);
-    let foreign = found
-        .get(NETWORK)
-        .is_some_and(|network| network.whose != Whose::Ours);
+    let foreign = found.get(NETWORK).is_some_and(|network| !network.ours);
     if !wanted.is_empty() && !network {
         changes.push(Change::to(
             NETWORK,
@@ -134,9 +132,8 @@ pub(crate) fn plan(
         let (has, theirs) = match found.get(&resource(host)) {
             Some(Found {
                 state: State::Machine(machine),
-                whose,
-                ..
-            }) => (machine, *whose != Whose::Ours),
+                ours,
+            }) => (machine, !ours),
             _ => (&nothing, false),
         };
         let same = || Change::to(resource(host), &State::Machine(has.clone()), Vec::new());
@@ -468,9 +465,9 @@ mod tests {
         let mut project = project();
         project.firewalls[0].description = None;
         let resources = found(&project, &locket(), &["host".to_owned()]);
-        assert_eq!(resources["machine host"].whose, Whose::Theirs);
+        assert!(!resources["machine host"].ours);
         // Of a machine that is not wanted, only what is the locket's is read.
         let resources = found(&project, &locket(), []);
-        assert_eq!(resources["machine host"].whose, Whose::Ours);
+        assert!(resources["machine host"].ours);
     }
 }

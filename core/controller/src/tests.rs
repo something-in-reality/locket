@@ -2,7 +2,7 @@
 //! and stops at any point.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use crate::journal::World;
 use crate::run::{Following, LOOK, follow};
-use crate::{Change, Controller, Found, Permit, Resources, Whose};
+use crate::{Change, Controller, Found, Permit, Resources};
 
 /// A resource of the account: a number, which is reserved before it has a value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -31,9 +31,6 @@ struct Number {
 type Numbers = BTreeMap<String, u8>;
 
 type Places<T> = BTreeMap<String, BTreeMap<String, T>>;
-
-/// The place whose resources carry no mark.
-const UNMARKED: &str = "there";
 
 /// The number that cannot be made again.
 const KEPT: &str = "kept";
@@ -66,8 +63,6 @@ struct Toy {
     log: RefCell<Vec<Written>>,
     answers: RefCell<Vec<Answer>>,
     writes: Cell<usize>,
-    /// Each place and name that a declaration has wanted.
-    ever: RefCell<Vec<(String, String)>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,15 +132,6 @@ impl Toy {
 
     /// Runs the controller for the declaration of `serial` until it waits, or stops.
     fn run(&self, serial: u64) {
-        let wanted = &self.wanted[&serial];
-        // A place that is left takes with it who made what carries no mark.
-        self.ever
-            .borrow_mut()
-            .retain(|(place, _)| wanted.contains_key(place));
-        for (place, numbers) in wanted {
-            let names = numbers.keys().map(|name| (place.clone(), name.clone()));
-            self.ever.borrow_mut().extend(names);
-        }
         let declared = stream::iter([Ok::<_, Infallible>(Arc::new(self.declared(serial)))]);
         let run = follow(self, self, declared.chain(stream::pending()), LAPTOP);
         assert!(run.now_or_never().is_none(), "a controller never ends");
@@ -223,12 +209,7 @@ impl Controller for Toy {
         Ok(self.wanted[&declared.envelope.serial].clone())
     }
 
-    async fn find(
-        &self,
-        place: &str,
-        _: &Numbers,
-        _: &BTreeSet<String>,
-    ) -> Result<Resources<Number>> {
+    async fn find(&self, place: &str, _: &Numbers) -> Result<Resources<Number>> {
         let read = || {
             let account = self.account.borrow();
             let there = account.get(place).into_iter().flatten();
@@ -271,19 +252,12 @@ impl Controller for Toy {
             let mut account = self.account.borrow_mut();
             let numbers = account.entry(place.to_owned()).or_default();
             let (Step::Reserve(name) | Step::Set(name, _) | Step::Delete(name)) = step;
-            let ever = (place.to_owned(), name.clone());
-            let ours = numbers.get(name).is_none_or(|found| match found.whose {
-                Whose::Ours => true,
-                Whose::Theirs => false,
-                Whose::Unmarked => self.ever.borrow().contains(&ever),
-            });
+            let ours = numbers.get(name).is_none_or(|found| found.ours);
             assert!(ours, "`{name}` is not the locket's");
             self.writes.set(self.writes.get() + 1);
             match step {
                 Step::Reserve(name) => {
-                    let marks = place != UNMARKED;
-                    let made = if marks { Found::ours } else { Found::unmarked };
-                    let reserved = || made(Number { value: None });
+                    let reserved = || Found::ours(Number { value: None });
                     numbers.entry(name.clone()).or_insert_with(reserved);
                 }
                 Step::Set(_, REFUSED) => {
@@ -317,16 +291,11 @@ fn wanted() -> impl Strategy<Value = Places<u8>> {
 /// An account in any state, with resources that are not the locket's.
 fn account() -> impl Strategy<Value = Places<Found<Number>>> {
     let number = (prop::option::of(0..REFUSED), prop::bool::weighted(0.7));
-    let number = number.prop_map(|(value, ours)| {
-        let made = if ours { Found::ours } else { Found::theirs };
-        made(Number { value })
+    let number = number.prop_map(|(value, ours)| Found {
+        state: Number { value },
+        ours,
     });
-    let places = btree_map(place(), btree_map(name(), number, 0..4), 0..=2);
-    places.prop_map(|mut places| {
-        let unmarked = places.get_mut(UNMARKED).into_iter().flatten();
-        unmarked.for_each(|(_, found)| found.whose = Whose::Unmarked);
-        places
-    })
+    btree_map(place(), btree_map(name(), number, 0..4), 0..=2)
 }
 
 fn answers() -> impl Strategy<Value = Vec<Answer>> {
@@ -346,17 +315,8 @@ fn answers() -> impl Strategy<Value = Vec<Answer>> {
 fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), TestCaseError> {
     let account = toy.account.borrow();
     let wanted = &toy.wanted[&serial];
-    let ever = toy.ever.borrow();
-    let ours = |place: &String, name: &String, whose| match whose {
-        Whose::Ours => true,
-        Whose::Theirs => false,
-        Whose::Unmarked => ever.contains(&(place.clone(), name.clone())),
-    };
     for (place, numbers) in before {
-        for (name, found) in numbers
-            .iter()
-            .filter(|(name, found)| !ours(place, name, found.whose))
-        {
+        for (name, found) in numbers.iter().filter(|(_, found)| !found.ours) {
             prop_assert_eq!(
                 account[place].get(name),
                 Some(found),
@@ -370,12 +330,12 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
         let found = account.get(place).unwrap_or(&nothing);
         for (name, value) in numbers {
             let found = &found.get(name).expect("a wanted resource exists");
-            if found.whose != Whose::Theirs && *value != REFUSED {
+            if found.ours && *value != REFUSED {
                 prop_assert_eq!(found.state.value, Some(*value));
             }
         }
         for (name, found) in found {
-            let kept = !ours(place, name, found.whose) || numbers.contains_key(name);
+            let kept = !found.ours || numbers.contains_key(name);
             prop_assert!(kept, "{} is left", name);
         }
     }
@@ -492,45 +452,41 @@ fn a_change_that_is_refused_is_made_once_until_the_resource_is_found_otherwise()
 
 #[test]
 fn a_place_that_is_taken_out_is_left_as_it_is_and_nothing_is_made_twice_once_it_is_back() {
-    for place in ["here", UNMARKED] {
-        let both: Numbers = [("one".to_owned(), 1), ("two".to_owned(), 2)].into();
-        let one: Numbers = [("one".to_owned(), 1)].into();
-        let out = Places::new;
-        let with = |numbers: &Numbers| Places::from([(place.to_owned(), numbers.clone())]);
-        let toy = Toy {
-            wanted: [with(&both), out(), with(&both), out(), with(&one)]
-                .into_iter()
-                .zip(2..)
-                .map(|(wanted, serial)| (serial, wanted))
-                .collect(),
-            ..Toy::default()
-        };
-        let stages = || {
-            let newest = toy.newest().into_iter();
-            let stages =
-                newest.filter_map(|(key, resource)| Some((key.resource?.name, resource.stage)));
-            stages.collect::<Vec<_>>()
-        };
-        let all = |[one, two]: [Stage; 2]| vec![("one".to_owned(), one), ("two".to_owned(), two)];
-        toy.run(2);
-        let (account, writes) = (toy.account.borrow().clone(), toy.writes.get());
-        let left = [Stage::Left(Some(COUNTS.to_owned())), Stage::Left(None)];
-        for (serial, stages_after) in [
-            (3, left.clone()),
-            (4, [Stage::Settled, Stage::Settled]),
-            (5, left),
-        ] {
-            toy.run(serial);
-            assert_eq!(stages(), all(stages_after), "{serial}");
-            assert_eq!(*toy.account.borrow(), account, "{serial}");
-            assert_eq!(toy.writes.get(), writes, "{serial}");
-        }
-        // Only a mark still says whose the other is.
-        toy.run(6);
-        let marked = place != UNMARKED;
-        assert_eq!(!toy.account.borrow()[place].contains_key("two"), marked);
-        assert_eq!(toy.writes.get(), writes + usize::from(marked));
+    let both: Numbers = [("one".to_owned(), 1), ("two".to_owned(), 2)].into();
+    let one: Numbers = [("one".to_owned(), 1)].into();
+    let out = Places::new;
+    let with = |numbers: &Numbers| Places::from([("here".to_owned(), numbers.clone())]);
+    let toy = Toy {
+        wanted: [with(&both), out(), with(&both), out(), with(&one)]
+            .into_iter()
+            .zip(2..)
+            .map(|(wanted, serial)| (serial, wanted))
+            .collect(),
+        ..Toy::default()
+    };
+    let stages = || {
+        let newest = toy.newest().into_iter();
+        let stages =
+            newest.filter_map(|(key, resource)| Some((key.resource?.name, resource.stage)));
+        stages.collect::<Vec<_>>()
+    };
+    let all = |[one, two]: [Stage; 2]| vec![("one".to_owned(), one), ("two".to_owned(), two)];
+    toy.run(2);
+    let (account, writes) = (toy.account.borrow().clone(), toy.writes.get());
+    let left = [Stage::Left(Some(COUNTS.to_owned())), Stage::Left(None)];
+    for (serial, stages_after) in [
+        (3, left.clone()),
+        (4, [Stage::Settled, Stage::Settled]),
+        (5, left),
+    ] {
+        toy.run(serial);
+        assert_eq!(stages(), all(stages_after), "{serial}");
+        assert_eq!(*toy.account.borrow(), account, "{serial}");
+        assert_eq!(toy.writes.get(), writes, "{serial}");
     }
+    toy.run(6);
+    assert!(!toy.account.borrow()["here"].contains_key("two"));
+    assert_eq!(toy.writes.get(), writes + 1);
 }
 
 #[test]

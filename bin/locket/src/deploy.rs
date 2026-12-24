@@ -354,7 +354,7 @@ impl Following<'_> {
 
 #[cfg(test)]
 mod tests {
-    use schema::resource::{Change, Key, Whose};
+    use schema::resource::{Change, Key};
     use schema::test::{VM, status};
 
     use super::*;
@@ -388,7 +388,7 @@ mod tests {
                 },
                 serial: envelope.serial,
                 found: None,
-                whose: Whose::Ours,
+                ours: true,
                 stage,
             })
         };

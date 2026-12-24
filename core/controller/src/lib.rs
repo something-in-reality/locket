@@ -10,7 +10,7 @@
 //! # Examples
 //!
 //! ```
-//! use std::collections::{BTreeMap, BTreeSet};
+//! use std::collections::BTreeMap;
 //!
 //! use locket::Declared;
 //! use locket::schema::{Name, Result};
@@ -34,10 +34,9 @@
 //!         &self,
 //!         _: &str,
 //!         wanted: &Vec<String>,
-//!         _: &BTreeSet<String>,
 //!     ) -> Result<Resources<()>> {
 //!         let there = wanted.iter().filter(|path| std::path::Path::new(path).is_dir());
-//!         Ok(there.map(|path| (path.clone(), Found::unmarked(()))).collect())
+//!         Ok(there.map(|path| (path.clone(), Found::ours(()))).collect())
 //!     }
 //!
 //!     fn plan(wanted: &Vec<String>, found: &Resources<()>) -> Vec<Change<String>> {
@@ -63,7 +62,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use locket::Declared;
@@ -73,7 +72,6 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use json::{changed, like};
-pub use locket::schema::resource::Whose;
 pub use run::{LOOK, look, run};
 
 /// What makes one kind of resource, or a few that are read together. It works in *places*, such as
@@ -93,13 +91,8 @@ pub trait Controller {
     /// does. Nothing of that changes before a deploy, which shows it.
     const OUTSIDE: bool = true;
 
-    /// Whether a resource that nothing marks is the locket's from when a declaration first wants it.
-    /// Where this is false, it is the locket's only if the controller made it, as its newest event
-    /// says.
-    const ADOPTS: bool = true;
-
-    /// What is wanted in a place. What the locket made there and this no longer has is deleted. In a
-    /// place that the declaration no longer has, everything is left as it is.
+    /// What is wanted in a place. What the locket made there, as its mark says, and this no longer has
+    /// is deleted. In a place that the declaration no longer has, everything is left as it is.
     type Wanted;
 
     /// What there is to know of a resource that exists. It is published as JSON, so it holds no
@@ -113,16 +106,9 @@ pub trait Controller {
     /// yet, such as a machine's address.
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>>;
 
-    /// Returns each resource in `place` that the locket made or that `wanted` names, and any other
-    /// whose name it could come to need. `known` has the names of those that are the locket's as
-    /// their newest events say, for a place that marks nothing. `reject` says that the place
-    /// refuses to be read.
-    async fn find(
-        &self,
-        place: &str,
-        wanted: &Self::Wanted,
-        known: &BTreeSet<String>,
-    ) -> Result<Resources<Self::State>>;
+    /// Returns each resource in `place` that has the locket's mark or that `wanted` names, and any
+    /// other whose name it could come to need. `reject` says that the place refuses to be read.
+    async fn find(&self, place: &str, wanted: &Self::Wanted) -> Result<Resources<Self::State>>;
 
     /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
     /// look at whose a resource is: no change of someone else's is made.
@@ -159,33 +145,20 @@ pub type Resources<T> = BTreeMap<String, Found<T>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found<T> {
     pub state: T,
-    /// As far as the place says.
-    pub whose: Whose,
+    /// Whether the locket may change it, as the place says. Nothing else decides that.
+    pub ours: bool,
 }
 
 impl<T> Found<T> {
-    /// Returns a resource that the locket made, or may change as it is, as a setting of an account.
+    /// Returns a resource that has the locket's mark, or is a setting: it always exists, or stays once
+    /// it is there, and is changed for as long as a declaration names it.
     pub fn ours(state: T) -> Found<T> {
-        Found {
-            state,
-            whose: Whose::Ours,
-        }
+        Found { state, ours: true }
     }
 
-    /// Returns a resource that is marked as someone else's, or lacks the mark of the locket's.
+    /// Returns a resource that lacks the locket's mark.
     pub fn theirs(state: T) -> Found<T> {
-        Found {
-            state,
-            whose: Whose::Theirs,
-        }
-    }
-
-    /// Returns a resource of a kind that carries no mark.
-    pub fn unmarked(state: T) -> Found<T> {
-        Found {
-            state,
-            whose: Whose::Unmarked,
-        }
+        Found { state, ours: false }
     }
 }
 
@@ -280,32 +253,16 @@ pub struct Permit(());
 const THEIRS: &str = "it exists, and is not this locket's";
 
 /// Returns the plan of `M` that turns `found` into `wanted`, without a change of someone else's
-/// resource: a deletion is left out, and any other change refused. An unmarked resource is the locket's
-/// if `known` says that its name was before, or if it is wanted and `M`
-/// [adopts](Controller::ADOPTS), and `found` says so afterwards.
-fn plan<M: Controller>(
-    wanted: &M::Wanted,
-    found: &mut Resources<M::State>,
-    known: &BTreeSet<String>,
-) -> Vec<Change<M::Step>> {
-    let mut changes = M::plan(wanted, found);
-    let unmarked = found
-        .iter_mut()
-        .filter(|(_, found)| found.whose == Whose::Unmarked);
-    for (name, found) in unmarked {
-        let deleted = |change: &Change<_>| change.resource == *name && change.to.is_none();
-        if known.contains(name) || M::ADOPTS && !changes.iter().any(deleted) {
-            found.whose = Whose::Ours;
+/// resource: a deletion is left out, and any other change refused.
+fn plan<M: Controller>(wanted: &M::Wanted, found: &Resources<M::State>) -> Vec<Change<M::Step>> {
+    let changes = M::plan(wanted, found).into_iter();
+    let allowed = changes.filter_map(|change| {
+        let theirs = found.get(&change.resource).is_some_and(|found| !found.ours);
+        match (theirs, &change.to) {
+            (false, _) => Some(change),
+            (true, Some(_)) => Some(change.refused(THEIRS)),
+            (true, None) => None,
         }
-    }
-    let whose = |change: &Change<_>| found.get(&change.resource).map(|found| found.whose);
-    changes.retain(|change| match whose(change) {
-        Some(Whose::Theirs | Whose::Unmarked) => change.to.is_some(),
-        Some(Whose::Ours) | None => true,
     });
-    let checked = changes.into_iter().map(|change| match whose(&change) {
-        Some(Whose::Theirs) => change.refused(THEIRS),
-        _ => change,
-    });
-    checked.collect()
+    allowed.collect()
 }

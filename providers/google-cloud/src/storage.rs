@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
-use controller::{Change, Found, Resources, Whose};
+use controller::{Change, Found, Resources};
 use http::{Method, StatusCode};
 use locket::schema::{Name, declaration};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -197,11 +197,10 @@ pub(crate) fn plan(wanted: Option<&Wanted>, found: &Resources<State>) -> Vec<Cha
     if let Some(Wanted { name, bucket }) = wanted {
         let pool = &bucket.settings.pool;
         let resources = [format!("{POOL}{pool}"), format!("{BUCKET}{name}")];
-        let theirs =
-            |resource| (found.get(resource)).is_some_and(|found| found.whose != Whose::Ours);
+        let theirs = |resource| found.get(resource).is_some_and(|found| !found.ours);
         let theirs = resources.iter().any(theirs);
         let [pooled, stored] = resources;
-        if !matches!(found.get(&pooled), Some(found) if found.whose == Whose::Ours) {
+        if !found.get(&pooled).is_some_and(|found| found.ours) {
             let steps = vec![Step::MakePool(pool.clone())];
             changes.push(Change::to(pooled, &State::Pool {}, steps));
         }
@@ -708,7 +707,7 @@ mod tests {
             let mut found = made(&wanted);
             found.retain(|resource, _| resource == theirs);
             let found_there = found.get_mut(theirs).expect("it is found");
-            found_there.whose = Whose::Theirs;
+            found_there.ours = false;
             if let State::Bucket(stored) = &mut found_there.state {
                 stored.owner = Owner::Other;
             }

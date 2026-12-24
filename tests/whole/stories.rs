@@ -41,9 +41,10 @@ pub(crate) const STORIES: [&[Story]; 2] = [
         ("the vm switches often, and restarts", |life| {
             often(life).boxed_local()
         }),
-        ("a machine and repositories are taken out", |life| {
-            lost(life).boxed_local()
-        }),
+        (
+            "a machine, repositories and members are taken out",
+            |life| lost(life).boxed_local(),
+        ),
         ("a host is to restart", |life| restarted(life).boxed_local()),
         ("a configuration is bad", |life| bad(life).boxed_local()),
         ("two deploys are made at once", |life| {
@@ -264,6 +265,7 @@ async fn lost(life: &Life) -> Result<(), Broken> {
     deploys(life, 0).await?;
     let left = has(false, &[REPOSITORY]);
     must(there() == left, guarantee, there())?;
+    members(life).await?;
     life.world.edit(|files| github(files, None)).await;
     deploys(life, 0).await.map(drop)
 }
@@ -281,6 +283,42 @@ fn github(files: &mut Files, repositories: Option<&[&str]>) {
         Some(owner) => files.accounts.insert("github".to_owned(), owner),
         None => files.accounts.remove("github"),
     };
+}
+
+/// The files name all the members of an organization, and one that they lack is removed only by name.
+async fn members(life: &Life) -> Result<(), Broken> {
+    let guarantee = "whoever_the_files_do_not_name_is_removed_by_name";
+    let command = &life.world.command;
+    let owner = || life.world.stand_ins().github.lock().owner().clone();
+    let named = |files: &mut Files, members: serde_json::Value| {
+        let account = json!({ OWNER: { "members": members } });
+        drop(files.accounts.insert("github".to_owned(), account));
+    };
+    {
+        let mut provider = life.world.stand_ins().github.lock();
+        let members = &mut provider.owner().members;
+        members.extend(["user", "guest"].map(|login| (login.to_owned(), "admin".to_owned())));
+    }
+    let all = json!({ "User": "admin", "guest": "member", "new": "member" });
+    life.world.edit(|files| named(files, all)).await;
+    deploys(life, 0).await?;
+    let expected = [("guest", "member"), ("user", "admin")];
+    let expected = expected.map(|(login, role)| (login.to_owned(), role.to_owned()));
+    let invited = owner().invitations.contains_key("new");
+    must(
+        owner().members == expected.into() && invited,
+        guarantee,
+        owner(),
+    )?;
+    let one = json!({ "user": "admin" });
+    life.world.edit(|files| named(files, one)).await;
+    let ran = command.deploy_losing(LAPTOP, &[]).await;
+    let shown = ran.err.contains("--losing \"members\"") && owner().members.len() == 2;
+    must(ran.code == 1 && shown, guarantee, ran)?;
+    deploys(life, 0).await?;
+    let left = owner();
+    let alone = left.members.keys().eq(["user"]) && left.invitations.is_empty();
+    must(alone, guarantee, left)
 }
 
 /// The account on GitHub is taken out, which loses nothing: what was made there stays, and is named
@@ -410,7 +448,7 @@ async fn away(life: &Life) -> Result<(), Broken> {
     Ok(())
 }
 
-/// A guest that a person made is configured once it is declared, and never started or deleted.
+/// A guest that a person made is never changed, also where the files name it.
 async fn guest(life: &Life) -> Result<(), Broken> {
     if life.world.files().abroad {
         return Ok(());
@@ -428,20 +466,19 @@ async fn guest(life: &Life) -> Result<(), Broken> {
     };
     life.world.edit(edit).await;
     let diff = life.world.command.diff(LAPTOP).await;
-    let changes = "~ hypervisor laptop: machine spare, ";
-    must(diff.out.contains(changes), guarantee, diff)?;
+    let refused = diff.out.contains("machine spare") && diff.out.contains("is not this locket's");
+    must(refused && diff.code == 1, guarantee, diff)?;
     life.deploy(LAPTOP, LONG).await;
     life.pass(LONG).await;
     let config = || hypervisor.guests().remove(SPARE).unwrap_or_default();
-    let configured = config();
-    let right = configured.starts_with(sound) && configured.contains("memory = ");
-    must(right && !life.world.runs(SPARE), guarantee, &configured)?;
+    let kept = config() == sound && !life.world.runs(SPARE);
+    must(kept, guarantee, config())?;
     life.world
         .edit(|files| drop(files.hosts.remove(SPARE)))
         .await;
     deploys(life, 0).await?;
     life.pass(LONG).await;
-    must(config() == configured, guarantee, config())?;
+    must(config() == sound, guarantee, config())?;
     hypervisor.write(SPARE, None).expect("they delete it");
     Ok(())
 }
