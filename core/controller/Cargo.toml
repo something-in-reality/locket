@@ -10,8 +10,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# `test-utils`: what holds of every controller's plan (`test`), for unit tests.
-test-utils = []
+# `test-utils`: a controller that runs without a locket, and what holds of every plan (`test`), for unit tests.
+test-utils = ["locket/test-utils"]
 
 [dependencies]
 locket.workspace = true

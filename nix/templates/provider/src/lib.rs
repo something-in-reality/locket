@@ -113,3 +113,6 @@ fn reason(answer: &Answer) -> Option<Reason> {
     let means = Means::Failed;
     Some(Reason { message, means })
 }
+
+#[cfg(test)]
+mod tests;

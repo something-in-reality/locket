@@ -4204,6 +4204,7 @@ dependencies = [
 name = "paper"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "controller",
  "http",
  "locket",

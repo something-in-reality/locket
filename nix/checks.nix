@@ -1032,6 +1032,7 @@ in
         inherit launcher;
         app = loads "app" template;
         provider = loads "provider" paper;
+        provider-tests = paper.checks.${system}.tests;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         inherit boots;

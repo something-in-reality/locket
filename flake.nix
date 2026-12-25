@@ -85,13 +85,15 @@
           # - `packages.<system>.default`, its component as the release's are built, its world
           #   resolved against this locket's WIT, and its dependencies `locket`, `controller` and `provider` this
           #   locket's crates, in place of the revision its Cargo.lock names.
+          # - `checks.<system>`, that component and the app's tests.
           # - `component`, what it says of the component, with its `world`, from which a locket's flake sets the
           #   component of the app's name (nix/locket.nix).
           # - `devShells.<system>.default`, the toolchain and the C toolchain of wasm32-wasip3, which
           #   links that WIT at `deps`, has cargo use the same crates (`.cargo/config.toml`), and in which cargo writes
           #   the app's Cargo.lock.
           lib.app = app: component: {
-            packages = each ({ workspace, ... }: { default = workspace.app app.self; });
+            packages = each ({ workspace, ... }: { default = (workspace.app app.self).component; });
+            checks = each ({ workspace, ... }: { inherit (workspace.app app.self) component tests; });
             component = {
               world = "${app.self}/world.wit";
             }

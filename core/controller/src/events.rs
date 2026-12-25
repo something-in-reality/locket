@@ -150,6 +150,12 @@ impl Events {
         self.state.borrow().newest.get(key).cloned()
     }
 
+    /// Returns the newest event of each key.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn all(&self) -> BTreeMap<Key, Resource> {
+        self.state.borrow().newest.clone()
+    }
+
     /// Returns why a resource is refused in the declaration of `serial`, if one is.
     pub(crate) fn refusal(&self, serial: u64) -> Option<String> {
         let state = self.state.borrow();

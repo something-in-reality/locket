@@ -180,11 +180,12 @@
           lib.optionalAttrs (patched != { }) { patch.${repository} = patched; }
         );
 
-      # The app of the flake source `source`: its one package, a component laid out as the output itself, from
+      # The app of the flake source `source`: `component`, its one package, laid out as the output itself, from
       # its Cargo sources and its WIT, with `wit` in its `deps/`. Each of its dependencies that is of `crates`
       # is that crate of the workspace's sources `src`, linked at `locket/`, in place of the revision of
       # locket's repository its Cargo.lock names, so the crates and `wit` are of one revision. The lock is
-      # resolved again among the registry's crates that it and the workspace's Cargo.lock name.
+      # resolved again among the registry's crates that it and the workspace's Cargo.lock name. And `tests`, its
+      # tests, run where they are built.
       app =
         source:
         let
@@ -222,35 +223,47 @@
             )
           );
           lock = "${appSrc}/Cargo.lock";
-        in
-        component {
-          src = appSrc;
-          crates.${pname} = ".";
-          into = _: "$out";
-          cargoVendorDir = craneLib.vendorMultipleCargoDeps {
-            cargoLockParsedList = [
-              (lib.importTOML ../Cargo.lock)
-            ]
-            ++ lib.optional (builtins.pathExists lock) {
-              package = lib.filter (
-                crate: !lib.hasPrefix "git+${repository}" (crate.source or "")
-              ) (lib.importTOML lock).package;
+          sources = {
+            src = appSrc;
+            cargoVendorDir = craneLib.vendorMultipleCargoDeps {
+              cargoLockParsedList = [
+                (lib.importTOML ../Cargo.lock)
+              ]
+              ++ lib.optional (builtins.pathExists lock) {
+                package = lib.filter (
+                  crate: !lib.hasPrefix "git+${repository}" (crate.source or "")
+                ) (lib.importTOML lock).package;
+              };
             };
+            postUnpack = ''
+              mkdir -p "$sourceRoot/deps"
+              cp -r --no-preserve=mode ${wit}/. "$sourceRoot/deps/"
+            ''
+            + lib.optionalString (used manifest != [ ]) ''
+              ln -s ${src} "$sourceRoot/locket"
+              cp --no-preserve=mode ${written} "$sourceRoot/Cargo.toml"
+            '';
+            # The artifacts have a stand-in for the app's own crate. Its sources have to be newer than those for
+            # cargo to compile them, and in the store every file is of one age.
+            preBuild = ''
+              find . -path ./target -prune -o -name '*.rs' -exec touch {} +
+              cargo update --offline --workspace
+            '';
           };
-          postUnpack = ''
-            mkdir -p "$sourceRoot/deps"
-            cp -r --no-preserve=mode ${wit}/. "$sourceRoot/deps/"
-          ''
-          + lib.optionalString (used manifest != [ ]) ''
-            ln -s ${src} "$sourceRoot/locket"
-            cp --no-preserve=mode ${written} "$sourceRoot/Cargo.toml"
-          '';
-          # The artifacts have a stand-in for the app's own crate. Its sources have to be newer than those for
-          # cargo to compile them, and in the store every file is of one age.
-          preBuild = ''
-            find . -path ./target -prune -o -name '*.rs' -exec touch {} +
-            cargo update --offline --workspace
-          '';
+          tested = sources // {
+            pname = "${pname}-tests";
+            strictDeps = true;
+          };
+        in
+        {
+          component = component (
+            sources
+            // {
+              crates.${pname} = ".";
+              into = _: "$out";
+            }
+          );
+          tests = craneLib.cargoTest (tested // { cargoArtifacts = dependencies tested; });
         };
 
       # The format of the release's declarations: a number of its sources, which are the same on every

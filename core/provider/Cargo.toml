@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `test-utils`: a client whose requests a function answers (`http::Client::to`), for unit tests.
+test-utils = []
+
 [dependencies]
 locket.workspace = true
 # The permit that a write takes.

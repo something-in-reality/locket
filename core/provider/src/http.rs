@@ -4,6 +4,8 @@
 //! may have acted on it.
 
 use std::fmt;
+use std::future::ready;
+use std::rc::Rc;
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _, Sleeper};
@@ -125,13 +127,7 @@ pub enum Means {
     Done,
 }
 
-async fn send(
-    request: Request<Bytes>,
-    reason: impl Fn(&Answer) -> Option<Reason>,
-) -> Result<Answer, Error> {
-    resent(request, reason, sent, locket::sleep).await
-}
-
+/// Sends `request` by `send`, and again after a wait each time that the host refuses it.
 async fn resent<F>(
     request: Request<Bytes>,
     reason: impl Fn(&Answer) -> Option<Reason>,
@@ -313,7 +309,11 @@ pub struct Client {
     token: Option<String>,
     headers: HeaderMap,
     reason: fn(&Answer) -> Option<Reason>,
+    /// What answers in place of the internet, if anything does.
+    stand_in: Option<StandIn>,
 }
+
+type StandIn = Rc<dyn Fn(Request<Bytes>) -> http::Response<Bytes>>;
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -331,6 +331,7 @@ impl Client {
             token: Some(token),
             headers: HeaderMap::new(),
             reason,
+            stand_in: None,
         }
     }
 
@@ -341,6 +342,33 @@ impl Client {
             token: None,
             headers: HeaderMap::new(),
             reason,
+            stand_in: None,
+        }
+    }
+
+    /// Returns the client with each of its requests answered by `answer`, and sent again at once where that
+    /// refuses one: what a unit test has in place of a provider's API.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use futures::FutureExt as _;
+    /// use http::{Request, Response};
+    /// use provider::http::Client;
+    /// use serde_json::{Value, json};
+    ///
+    /// let answer = |request: Request<_>| Response::new(format!("{:?}", request.uri().path()).into());
+    /// let client = Client::new("token".to_owned(), |_| None).to(answer);
+    /// let found = client.find::<Value>("https://api.example.org/desk");
+    /// let found = found.now_or_never().expect("the answer is there at once");
+    /// assert_eq!(found.expect("a success"), Some(json!("/desk")));
+    /// ```
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn to(self, answer: impl Fn(Request<Bytes>) -> http::Response<Bytes> + 'static) -> Client {
+        Client {
+            stand_in: Some(Rc::new(answer)),
+            ..self
         }
     }
 
@@ -356,7 +384,20 @@ impl Client {
     pub async fn send(&self, method: Method, url: &str, body: Bytes) -> Result<Answer, Error> {
         let mut request = request(method, url, self.token.as_deref(), body)?;
         request.headers_mut().extend(self.headers.clone());
-        send(request, self.reason).await
+        let Some(stand_in) = &self.stand_in else {
+            return resent(request, self.reason, sent, locket::sleep).await;
+        };
+        let answered = |request: Request<Bytes>| {
+            let host = request.uri().host().unwrap_or_default().to_owned();
+            let (parts, body) = stand_in(request).into_parts();
+            ready(Ok(Answer {
+                host,
+                status: parts.status,
+                headers: parts.headers,
+                body,
+            }))
+        };
+        resent(request, self.reason, answered, |_| ready(())).await
     }
 
     /// Sends `method` to `url` with `body` as JSON, and returns the response decoded as `T`, an empty one
@@ -436,7 +477,6 @@ fn after(headers: &HeaderMap) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
 
     use super::*;
 
@@ -458,7 +498,7 @@ mod tests {
         let (answers, sends) = (RefCell::new(answers.into_iter()), Cell::new(0));
         let send = |_| {
             sends.set(sends.get() + 1);
-            std::future::ready(
+            ready(
                 answers
                     .borrow_mut()
                     .next()
@@ -469,7 +509,7 @@ mod tests {
         let waited = Rc::clone(&waits);
         let sleep = move |wait: Duration| {
             waited.borrow_mut().push(wait.as_secs());
-            std::future::ready(())
+            ready(())
         };
         let last = match resent(request.expect("a request"), |_| None, send, sleep).await {
             Ok(Answer { status, .. }) | Err(Error::Refused { status, .. }) => Some(status),
