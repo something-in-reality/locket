@@ -16,7 +16,8 @@
 //! An invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
 //! program rejects arguments it does not recognize, and `systemd-run` refuses a transient unit
 //! whose name is loaded, as systemd does: the rollback's timer while it is armed, and the
-//! activation while it runs, or after it failed until its failure is reset.
+//! activation while it runs, or after it failed until its failure is reset. While somebody else activates a
+//! system, a unit that does not wait for that fails.
 //!
 //! The job of its backup writes what `locket-backup-save` does, to the journal on NixOS and to its file on
 //! a Mac.
@@ -96,7 +97,7 @@ const LOGS: &str = "var/log/locket";
 
 /// The options that `systemd-run` accepts in addition to `--unit=`, `--on-active=` and the limit of
 /// an activation, which every simulated one ends within.
-const OPTIONS: [&str; 7] = [
+const OPTIONS: [&str; 8] = [
     "--timer-property=RemainAfterElapse=no",
     "--service-type=exec",
     "--quiet",
@@ -104,7 +105,17 @@ const OPTIONS: [&str; 7] = [
     "--wait",
     "--pipe",
     "--collect",
+    "--property=TimeoutStartSec=infinity",
 ];
+
+/// The file that `switch-to-configuration` locks while it runs.
+const LOCK: &str = "/run/nixos/switch-to-configuration.lock";
+
+/// What `switch-to-configuration` writes, and exits with, where another has the lock.
+const LOCKED: (&str, u8) = ("Could not acquire lock", 11);
+
+/// What it writes where it cannot install the boot entry.
+const FULL: &str = "OSError: [Errno 28] No space left on device";
 
 const JOB: &str = "system/org.nixos.locket-activate";
 
@@ -189,6 +200,10 @@ struct Inner {
     root: PathBuf,
     /// Whether an activation fails and writes [`FAILURE`].
     failing: bool,
+    /// Whether somebody else activates a system.
+    locked: bool,
+    /// Whether the ESP has no room for another boot entry.
+    full: bool,
     /// Whether a backup fails and writes [`UNSAVED`].
     unsaved: bool,
     /// How often a Mac has run the job of its backup since it booted, and how that last exited.
@@ -256,6 +271,8 @@ impl Machine {
             activating: system,
             root,
             failing: false,
+            locked: false,
+            full: false,
             unsaved: false,
             backups: (0, 0),
             timer: None,
@@ -336,6 +353,24 @@ impl Machine {
     /// Makes each activation from now on succeed, as before [`Machine::fail`].
     pub fn succeed(&self) {
         self.inner.lock().failing = false;
+    }
+
+    /// Begins somebody else's activation, or ends it.
+    pub fn lock(&self, locked: bool) {
+        self.inner.lock().locked = locked;
+    }
+
+    /// Fills the ESP, or empties it.
+    pub fn fill(&self, full: bool) {
+        self.inner.lock().full = full;
+    }
+
+    /// Waits, for a unit that `words` start and that does so, until nobody else activates a system.
+    pub(crate) async fn unlocked(&self, words: &[&str]) {
+        let timer = words.iter().any(|word| word.starts_with("--on-active="));
+        if !timer && words.iter().any(|word| waits(word)) {
+            unlocked(&Arc::downgrade(&self.inner)).await;
+        }
     }
 
     /// Makes each backup from now on fail, or, if not `failing`, succeed.
@@ -555,15 +590,21 @@ impl Machine {
             let error = format!("error: not modelled: systemd-run {}", words.join(" "));
             Ok(Output::failed(&error, 1))
         };
-        let [options @ .., switch, action] = words else {
-            return refused();
-        };
         let known = |option: &&str| {
             OPTIONS.contains(option)
+                || waits(option)
                 || option.starts_with("--unit=")
                 || option.starts_with("--on-active=")
                 || option.starts_with("--property=RuntimeMaxSec=")
                 || output(option).iter().any(Option::is_some)
+        };
+        if let [options @ .., "true"] = words
+            && options.iter().all(known)
+        {
+            return Ok(Output::ok(String::new()));
+        }
+        let [options @ .., switch, action] = words else {
+            return refused();
         };
         if !options.iter().all(known) {
             return refused();
@@ -613,6 +654,7 @@ impl Machine {
                 let elapsing = Arc::downgrade(&self.inner);
                 let timer = tokio::spawn(async move {
                     tokio::time::sleep(period).await;
+                    unlocked(&elapsing).await;
                     if let Some(inner) = elapsing.upgrade() {
                         let mut inner = inner.lock();
                         inner.timer = None;
@@ -620,6 +662,12 @@ impl Machine {
                     }
                 });
                 inner.timer = Some(AbortOnDropHandle::new(timer));
+            }
+            (BOOT, None) if inner.locked => return Ok(Output::failed(LOCKED.0, LOCKED.1)),
+            (BOOT, None) if inner.full => return Ok(Output::failed(FULL, 1)),
+            (SWITCH, None) if inner.locked => {
+                inner.activation = Activation::Failed;
+                log.as_deref().map(|log| write(log, LOCKED.0)).transpose()?;
             }
             (BOOT, None) => {
                 // The entry of a generation keeps its mark.
@@ -845,6 +893,21 @@ fn shown(inner: &Inner) -> String {
         format!("Id={ACTIVATION}\nActiveState={activation}\nResult={result}\n"),
     ]
     .join("\n")
+}
+
+/// Returns whether `option` has a unit wait until no `switch-to-configuration` has the [`LOCK`].
+fn waits(option: &str) -> bool {
+    let command = option.strip_prefix("--property=ExecStartPre=-");
+    let words: Vec<&str> = command.unwrap_or_default().split(' ').collect();
+    matches!(words.as_slice(), [flock, LOCK, ends]
+        if flock.ends_with("/sw/bin/flock") && ends.ends_with("/sw/bin/true"))
+}
+
+/// Waits until nobody else activates a system on `machine`.
+async fn unlocked(machine: &Weak<Mutex<Inner>>) {
+    while machine.upgrade().is_some_and(|inner| inner.lock().locked) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 fn output(option: &str) -> [Option<&str>; 2] {

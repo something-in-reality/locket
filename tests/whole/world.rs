@@ -1019,6 +1019,16 @@ impl World {
         }
     }
 
+    /// Begins an activation on `host` by somebody else, or ends it.
+    pub(crate) fn activate_by_hand(&self, host: &str, begins: bool) {
+        self.hosts.machine(&name(host)).lock(begins);
+    }
+
+    /// Leaves no room for another boot entry on `host`, or makes room.
+    pub(crate) fn fill_boot(&self, host: &str, full: bool) {
+        self.hosts.machine(&name(host)).fill(full);
+    }
+
     /// Makes each backup of `host` fail, or, if not `failing`, succeed.
     pub(crate) fn break_backup(&self, host: &str, failing: bool) {
         self.hosts.machine(&name(host)).break_backup(failing);

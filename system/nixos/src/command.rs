@@ -1,6 +1,7 @@
 //! The commands of a switch. A system is activated by its own `switch-to-configuration`, in a
 //! transient unit of `systemd-run` as `nixos-rebuild` does it, so an activation survives the kernel
-//! that it restarts, and what it writes is in its file in [`LOGS`].
+//! that it restarts, and what it writes is in its file in [`LOGS`]. One activation of a host runs at a time,
+//! whoever started it, and the unit of each waits for the one before.
 
 use host::log::LOGS;
 use host::store::READLINK;
@@ -34,8 +35,33 @@ impl Checks {
     }
 }
 
-fn switch_to_configuration(system: &str) -> String {
-    format!("{system}/bin/switch-to-configuration")
+/// The file that `switch-to-configuration` locks while it runs. It fails at once where another has the lock.
+const LOCK: &str = "/run/nixos/switch-to-configuration.lock";
+
+/// Returns the command that runs `words` in a transient unit with `options`, once no activation has the
+/// [`LOCK`]. It waits with the programs of `system`, a toplevel or a link to one.
+fn transient(options: &[&str], system: &str, words: &[&str]) -> Command {
+    let programs = format!("{system}/sw/bin");
+    let wait = format!("--property=ExecStartPre=-{programs}/flock {LOCK} {programs}/true");
+    let own = [
+        "--service-type=exec",
+        "--quiet",
+        "--property=TimeoutStartSec=infinity",
+        &wait,
+    ];
+    Command::new(SYSTEMD_RUN, [&own, options, words].concat())
+}
+
+/// Returns the command that does `action`, such as `test`, with the `switch-to-configuration` of `system`,
+/// in a transient unit with `options`.
+fn activation(options: &[&str], system: &str, action: &str) -> Command {
+    let switch = format!("{system}/bin/switch-to-configuration");
+    transient(options, system, &[&switch, action])
+}
+
+/// Returns the command that ends once no activation runs.
+pub(crate) fn wait() -> Command {
+    transient(&["--wait", "--collect"], CURRENT, &["true"])
 }
 
 pub(crate) fn show() -> Command {
@@ -80,49 +106,29 @@ pub(crate) fn trial(period: ConfirmTimeout) -> Command {
         format!("--unit={ROLLBACK}"),
         format!("--on-active={}", period.0.as_secs()),
     );
-    let revert = switch_to_configuration(PROFILE);
-    let options = [
+    let timer = [
+        unit.as_str(),
+        &after,
         "--timer-property=RemainAfterElapse=no",
-        "--service-type=exec",
-        "--quiet",
     ];
-    let words = [unit.as_str(), &after]
-        .into_iter()
-        .chain(options)
-        .chain(Checks::Skip.options().iter().copied());
-    Command::new(SYSTEMD_RUN, words.chain([revert.as_str(), "test"]))
+    activation(&[&timer, Checks::Skip.options()].concat(), PROFILE, "test")
 }
 
-/// Returns the command that activates `system` under the rollback that starts after `period`.
-/// `switch-to-configuration` fails at once while another runs, the rollback's too, so systemd ends
-/// the activation before that starts.
+/// Returns the command that activates `system` under the rollback that starts after `period`, and ends once
+/// that has started. The rollback waits for the activation, so systemd ends that before.
 pub(crate) fn switch(system: &StorePath, period: ConfirmTimeout) -> Command {
-    let limit = (period.0 * 9 / 10).as_secs();
-    let limit = format!("--property=RuntimeMaxSec={limit}");
-    activate(SWITCH, system.as_str(), &[&limit])
-}
-
-/// Returns the command that activates the system that the profile names, in the rollback's unit. It
-/// has no limit, as nothing comes after it.
-pub(crate) fn restore() -> Command {
-    activate(ROLLBACK, PROFILE, Checks::Skip.options())
-}
-
-/// Returns the command that activates `system`, a toplevel or a profile, in the unit `unit`, and
-/// ends once that has started.
-fn activate(unit: &str, system: &str, options: &[&str]) -> Command {
-    let file = format!("{LOGS}/{}", log(unit));
-    let output = [
+    let file = format!("{LOGS}/{}", log(SWITCH));
+    let options = [
+        format!("--unit={SWITCH}"),
+        format!("--property=RuntimeMaxSec={}", (period.0 * 9 / 10).as_secs()),
         format!("--property=StandardOutput=truncate:{file}"),
         format!("--property=StandardError=truncate:{file}"),
     ];
-    let (unit, activate) = (format!("--unit={unit}"), switch_to_configuration(system));
-    let words = [unit.as_str(), "--service-type=exec", "--quiet"]
-        .into_iter()
-        .chain(output.iter().map(String::as_str))
-        .chain(options.iter().copied())
-        .chain([activate.as_str(), "test"]);
-    Command::new(SYSTEMD_RUN, words)
+    activation(
+        &options.each_ref().map(String::as_str),
+        system.as_str(),
+        "test",
+    )
 }
 
 pub(crate) fn revert() -> [Command; 2] {
@@ -136,23 +142,13 @@ pub(crate) fn stop() -> Command {
 /// Returns the command that installs the boot entry of `system`, which the profile must name
 /// already, and ends once it is there.
 pub(crate) fn boot(system: &StorePath, checks: Checks) -> Command {
-    let (unit, install) = (
-        format!("--unit={BOOT}"),
-        switch_to_configuration(system.as_str()),
-    );
-    let options = [
-        "--wait",
-        "--pipe",
-        "--collect",
-        "--service-type=exec",
-        "--quiet",
-    ];
-    let words = [unit.as_str()]
-        .into_iter()
-        .chain(options)
-        .chain(checks.options().iter().copied())
-        .chain([install.as_str(), "boot"]);
-    Command::new(SYSTEMD_RUN, words)
+    let unit = format!("--unit={BOOT}");
+    let options = [unit.as_str(), "--wait", "--pipe", "--collect"];
+    activation(
+        &[&options, checks.options()].concat(),
+        system.as_str(),
+        "boot",
+    )
 }
 
 pub(crate) fn reboot() -> Command {
@@ -176,5 +172,23 @@ mod tests {
             switch(&path("new"), period),
             "--property=RuntimeMaxSec=540"
         ));
+    }
+
+    #[test]
+    fn whatever_activates_a_system_waits_until_no_other_activation_runs() {
+        let (new, period) = (path("new"), ConfirmTimeout(Duration::from_secs(600)));
+        for (command, system) in [
+            (wait(), CURRENT),
+            (trial(period), PROFILE),
+            (switch(&new, period), new.as_str()),
+            (boot(&new, Checks::Run), new.as_str()),
+        ] {
+            let bin = format!("{system}/sw/bin");
+            let flock = format!("--property=ExecStartPre=-{bin}/flock {LOCK} {bin}/true");
+            for word in [flock.as_str(), "--property=TimeoutStartSec=infinity"] {
+                let has = command.arguments.iter().any(|argument| argument == word);
+                assert!(has, "{word}: {command:?}");
+            }
+        }
     }
 }

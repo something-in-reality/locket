@@ -43,6 +43,10 @@ pub(crate) const STORIES: [&[Story]; 2] = [
             often(life).boxed_local()
         }),
         (
+            "a person activates a system of the vm, whose ESP is full",
+            |life| uninstalled(life).boxed_local(),
+        ),
+        (
             "a machine, repositories and members are taken out",
             |life| lost(life).boxed_local(),
         ),
@@ -663,6 +667,43 @@ async fn often(life: &Life) -> Result<(), Broken> {
     }
     revise(life, VM, false).await;
     deploys(life, 0).await.map(drop)
+}
+
+/// The vm waits with its switch until an activation that a person began has ended. Then its boot entry cannot be
+/// written: it runs the new system, and restarts into the old one, until a deploy after that is mended.
+async fn uninstalled(life: &Life) -> Result<(), Broken> {
+    let guarantee = "a_host_waits_for_an_activation_that_a_person_began";
+    life.world.activate_by_hand(VM, true);
+    let (before, after) = revise(life, VM, false).await;
+    life.deploy(LAPTOP, Duration::ZERO).await;
+    // Longer than a switch may take to be confirmed.
+    life.pass(Duration::from_secs(15 * 60)).await;
+    must(runs(life, VM) == before, guarantee, runs(life, VM))?;
+    life.world.activate_by_hand(VM, false);
+    let ended = life.ended(LAPTOP, LONG).await;
+    let right = ended.as_ref().is_some_and(|ended| ended.code == 0);
+    must(right && runs(life, VM) == after, guarantee, ended)?;
+
+    let guarantee = "a_host_whose_boot_entry_cannot_be_written_runs_the_new_system";
+    let (before, after) = revise(life, VM, false).await;
+    life.world.fill_boot(VM, true);
+    let said = deploys(life, 75).await?;
+    let why = "the host runs the new system, but a restart starts the old one until the boot entry of the new \
+               is written: ";
+    must(
+        said.contains(why) && said.contains("No space left on device"),
+        guarantee,
+        said,
+    )?;
+    must(runs(life, VM) == after, guarantee, runs(life, VM))?;
+    life.world.stop(VM).await;
+    life.world.start(VM).await;
+    must(runs(life, VM) == before, guarantee, runs(life, VM))?;
+    life.world.fill_boot(VM, false);
+    // It gives the new system up, as that may have brought it down.
+    life.pass(SOON).await;
+    deploys(life, 0).await?;
+    must(runs(life, VM) == after, guarantee, runs(life, VM))
 }
 
 /// A configuration that does not build or start is refused, and its host runs what it ran. It is not

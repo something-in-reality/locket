@@ -204,6 +204,7 @@ in
               import json
               import os
               import re
+              import shlex
               import shutil
               import subprocess
               import tarfile
@@ -364,6 +365,17 @@ in
                   machine.wait_until_fails("grep '\"ended\":null' /var/lib/locket/nixos/trial")
 
 
+              def held(name: str) -> None:
+                  """Has a unit take the lock of `switch-to-configuration` as the activation of the system `name` ends,
+                  and keep it until the unit that installs the boot entry has waited for it for three seconds."""
+                  waits = "systemctl show --property=ActiveState --value locket-boot.service"
+                  keeps = f'until [ "$({waits})" = activating ]; do sleep 0.1; done; sleep 3; touch /run/waited'
+                  activates = f"until [ $(readlink -f /run/current-system) = {SYSTEMS[name]} ]; do sleep 0.1; done"
+                  takes = f"flock /run/nixos/switch-to-configuration.lock bash -c {shlex.quote(keeps)}"
+                  script = shlex.quote(f"{activates}; {takes}")
+                  machine.succeed(f'systemd-run --unit=holds --setenv=PATH="$PATH" bash -c {script}')
+
+
               def kernel() -> str:
                   """Returns what tells a start of `locketd`, and of a service beside it, from another."""
                   return machine.succeed("systemctl show --property=InvocationID locket beside")
@@ -444,6 +456,15 @@ in
                   t.assertEqual(kernel(), before)
                   machine.fail("systemctl is-active locket-rollback.timer")
                   machine.fail("systemctl cat broken.service")
+
+              with subtest("a system is kept once somebody else's activation has ended"):
+                  held("next")
+                  ended, printed = deploy("next")
+                  t.assertEqual(ended, 0, printed)
+                  machine.succeed("test -e /run/waited")
+                  runs("next")
+                  ended, printed = deploy("successor")
+                  t.assertEqual(ended, 0, printed)
 
               with subtest("a host restarts into a system it switched to in place, though nobody answers"):
                   unanswered("successor")

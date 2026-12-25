@@ -186,16 +186,27 @@ impl Nixos {
                 reboot(&need.system.path).await
             }
             Act::Try(need) => {
+                // The time of the trial begins once the host can activate it.
+                ran(command::wait()).await?;
                 ran(command::trial(self.period)).await?;
                 begin(need).await?;
                 activate(&need.system.path, self.period).await
             }
             Act::Activate(target) => activate(target, self.period).await,
             Act::Reboot(target) => reboot(target).await,
-            Act::Commit(target) => {
-                let previous = host::systems().await?.boots;
-                let committed = install(target, Checks::Run).await;
-                undone(committed, Undo::Activate(previous)).await?;
+            Act::Commit(need) => {
+                let target = &need.system.path;
+                let installed = async {
+                    begin(need).await?;
+                    install(target, Checks::Run).await
+                };
+                installed.await.map_err(|error| {
+                    transient(format!(
+                        "the host runs the new system, but a restart starts the old one until the boot entry \
+                         of the new is written: {}",
+                        Report::new(&error)
+                    ))
+                })?;
                 keep(target).await
             }
             Act::End => keep(&host::systems().await?.runs).await,
@@ -282,10 +293,6 @@ async fn give_up(why: &str, undo: &Undo) -> Result<()> {
                         eprintln!("reverting: {}", Report::new(&error));
                     }
                 }
-            }
-            Undo::Activate(system) => {
-                install(system, Checks::Skip).await?;
-                ran(command::restore()).await?;
             }
         }
         let found = settled().await?;

@@ -82,6 +82,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A diff says which hosts restart, for their new system or another machine type, and why, or that one may where its `nixos`
   does not answer. The host that a person deploys from restarts only if they name it in the same way.
 - A host commits to a system once the system's own `nixos` runs. Where that does not start, the host goes back.
+- A host waits with its switch until an activation that a person began by hand has ended.
+- A host whose boot entry cannot be written runs the new system, says that a restart starts the old one, and tries again
+  until it is.
 - A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought
   it down. The log says so.
 - What the builder's nix refuses of what the command gives it, or cannot store, ends the deploy with nix's reason. A copy

@@ -117,7 +117,8 @@ pub(crate) enum Act {
     Try(Need),
     Activate(StorePath),
     Reboot(StorePath),
-    Commit(StorePath),
+    /// Has the host boot the declared system, which runs, from now on. The trial is recorded until then.
+    Commit(Need),
     End,
     GiveUp(String, Undo),
 }
@@ -129,7 +130,6 @@ pub(crate) enum Undo {
     Revert,
     /// The profile and the boot entry of this system, which the host runs.
     Install(StorePath),
-    Activate(StorePath),
 }
 
 const UNCONFIRMED: &str = "switch not confirmed before the timeout; reverted";
@@ -143,14 +143,20 @@ pub(crate) fn steps(need: &Need, found: &Host) -> Vec<Act> {
     } = &found.systems;
     let (running, booting) = (runs == target, boots == target);
     let stop = || found.reverts.then_some(Act::Stop);
+    let reset = || {
+        let units = [(ACTIVATION, &found.activation), (REVERT, &found.revert)];
+        let failed = units.into_iter().filter(|(_, failure)| failure.is_some());
+        let failed: Vec<&str> = failed.map(|(unit, _)| unit).collect();
+        (!failed.is_empty()).then_some(Act::Reset(failed))
+    };
     // The timer is stopped once a host has answered, and a timer that has elapsed does not stop.
     // A system commits itself: one whose own version of this component does not start is reverted.
     let commit = || {
         if found.replaced {
             return vec![Act::Await];
         }
-        let reached = [Act::Reach].into_iter().chain(stop());
-        reached.chain([Act::Commit(target.clone())]).collect()
+        let reached = [Act::Reach].into_iter().chain(stop()).chain(reset());
+        reached.chain([Act::Commit(need.clone())]).collect()
     };
     let rest = match (running, booting) {
         _ if tries.as_ref() == Some(target) => {
@@ -166,11 +172,7 @@ pub(crate) fn steps(need: &Need, found: &Host) -> Vec<Act> {
             // The profile names the system to revert to, unless a reboot into another was tried.
             let restores = boots != runs && tries.as_ref() != Some(runs);
             let restore = restores.then(|| Act::Restore(runs.clone()));
-            let units = [(ACTIVATION, &found.activation), (REVERT, &found.revert)];
-            let failed = units.into_iter().filter(|(_, failure)| failure.is_some());
-            let failed: Vec<&str> = failed.map(|(unit, _)| unit).collect();
-            let reset = (!failed.is_empty()).then_some(Act::Reset(failed));
-            let steps = restore.into_iter().chain(reset);
+            let steps = restore.into_iter().chain(reset());
             steps.chain([Act::Try(need.clone())]).collect()
         }
     };
@@ -272,8 +274,12 @@ mod tests {
             rebooted: true,
             ..host("new", "new", Some("new"))
         };
-        let (again, commit) = (Act::Try(need.clone()), Act::Commit(path("new")));
+        let (again, commit) = (Act::Try(need.clone()), Act::Commit(need.clone()));
         let why = "revert failed: timeout".to_owned();
+        let gone = format!(
+            "host restarted while it switched, and runs `{}` until the next deploy",
+            path("old")
+        );
         for (found, expected) in [
             // In place: before the activation, after it, and once the system is installed.
             (
@@ -296,6 +302,14 @@ mod tests {
                 vec![Act::Reboot(path("new"))],
             ),
             (booted, vec![Act::End]),
+            // The power went as the system was installed: the profile names it, and its entry is missing.
+            (
+                Host {
+                    rebooted: true,
+                    ..host("old", "new", Some("new"))
+                },
+                vec![Act::GiveUp(gone, Undo::Install(path("old")))],
+            ),
             // The trial of another system: the profile names the one to revert to.
             (
                 armed("tried", "old", Some("tried")),
@@ -306,9 +320,13 @@ mod tests {
                 vec![Act::Restore(path("old")), again],
             ),
             (host("new", "new", Some("tried")), vec![Act::End]),
+            // A person activated the declared system, after a trial of it that failed.
             (
-                armed("new", "old", None),
-                vec![Act::Reach, Act::Stop, commit],
+                Host {
+                    activation: Some("exit-code".to_owned()),
+                    ..host("new", "old", None)
+                },
+                vec![Act::Reach, Act::Reset(vec![ACTIVATION]), commit],
             ),
         ] {
             assert_eq!(steps(&need, &found), expected, "{found:?}");
