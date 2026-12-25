@@ -61,6 +61,12 @@ let
         ))
       ];
 
+      # An emulated machine beside other work takes minutes for its devices, one of which the driver talks to it by, and
+      # for a new `locketd` to compile its components, before which no host answers.
+      systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 3600;
+      boot.initrd.systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 3600;
+      locket.components.nixos.settings.confirm-timeout = lib.mkForce "3600";
+
       systemd.services.beside = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
@@ -174,6 +180,7 @@ in
       packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isAarch64 {
         switching = pkgs.testers.runNixOSTest {
           name = "switching";
+          globalTimeout = 4 * 3600;
 
           # QEMU's machine, which boots `disk` and nothing of this configuration.
           nodes.machine.virtualisation = {
@@ -218,6 +225,9 @@ in
               # What a deploy reads on the machine: the locket's files, its key, and what nix prints.
               FILES = "/persist/switching"
               KEY = f"LOCKET_KEY_FILE={FILES}/key"
+
+              # The longest that an emulated machine takes to start, or to go off.
+              BOOT = dt.timedelta(hours=1)
 
               # A disk larger than the image, as a provider's is, so the machine grows `persist`.
               os.environ["NIX_DISK_IMAGE"] = os.path.abspath("machine.qcow2")
@@ -316,13 +326,13 @@ in
               def starts() -> None:
                   """Starts the machine, which is off, and waits until it serves."""
                   machine.start()
-                  machine.wait_for_unit("multi-user.target")
+                  machine.wait_for_unit("multi-user.target", timeout=BOOT)
                   machine.wait_for_unit("locket.service")
 
 
               def reboots() -> None:
                   """Waits until the machine has rebooted by itself, and serves."""
-                  machine.wait_for_shutdown(dt.timedelta(minutes=15))
+                  machine.wait_for_shutdown(BOOT)
                   starts()
 
 
@@ -394,7 +404,7 @@ in
 
 
               machine.start()
-              machine.wait_for_unit("basic.target")
+              machine.wait_for_unit("basic.target", timeout=BOOT)
               runs("first")
               evaluate()
               machine.succeed(f"mkdir {FILES}/locket && echo '{{ }}' > {FILES}/locket/locket.nix")
@@ -406,7 +416,7 @@ in
               machine.succeed("install -D /root/first/declarations /var/lib/locket/kernel/declarations")
               machine.wait_for_unit("locket.service")
               # A new host has no login until its storage has answered, which has no backup of it.
-              machine.wait_for_unit("multi-user.target")
+              machine.wait_for_unit("multi-user.target", timeout=BOOT)
               machine.fail("test -e /var/lib/locket-restore/new")
 
               with subtest("a system is switched to in place, and `locketd` starts again"):
