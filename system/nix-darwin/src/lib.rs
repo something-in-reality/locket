@@ -7,10 +7,11 @@ use std::collections::BTreeMap;
 
 use controller::{Change, Controller, Facts, Permit, Resources};
 use host::{Need, State, Step, Wanted, trial};
+use locket::controller::Part;
 use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{self, Name};
-use locket::{Declared, setting};
+use locket::setting;
 
 controller::export!(Darwin::here()?, backup::publishing(setting(HOST)?));
 
@@ -33,12 +34,8 @@ impl Controller for Darwin {
     /// Its own is the switch.
     type Step = Step<Need>;
 
-    async fn wanted(
-        &self,
-        declared: &Declared,
-        _: &Facts,
-    ) -> schema::Result<BTreeMap<String, Wanted>> {
-        let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host).await?;
+    async fn wanted(&self, part: &Part, _: &Facts) -> schema::Result<BTreeMap<String, Wanted>> {
+        let wanted = Wanted::of(part, &self.host).await?;
         Ok([(self.host.to_string(), wanted)].into())
     }
 

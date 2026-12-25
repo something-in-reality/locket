@@ -76,7 +76,10 @@ the proxy forwards mail.vm.example.org:443 to vm:1443, passthrough
 the proxy forwards mail.vm.example.org:993 to vm:1993, terminate
 the proxy serves dns.example.org:443 from dns
 the proxy serves example.org:443 from site
-user:other-user@cloud calls locket:controller/look@3.0.0 of dns@vm
+user:other-user@cloud calls locket:controller/look@4.0.0 of dns@vm
+user:other-user@cloud calls locket:controller/resources@4.0.0 of kernel@cloud
+user:other-user@cloud calls locket:controller/resources@4.0.0 of kernel@laptop
+user:other-user@cloud calls locket:controller/resources@4.0.0 of kernel@vm
 user:other-user@cloud calls locket:database/read@3.0.0 of database@cloud
 user:other-user@cloud calls locket:database/write@3.0.0 of database@cloud
 user:other-user@cloud calls locket:kernel/deploy@3.0.0 of kernel@cloud
@@ -108,7 +111,10 @@ user:other-user@cloud calls wasi:sockets/types@0.3.2 of kernel@cloud
 user:other-user@cloud calls wasi:sockets/types@0.3.2 of kernel@laptop
 user:other-user@cloud calls wasi:sockets/types@0.3.2 of kernel@vm
 user:other-user@cloud deploys
-user:other-user@laptop calls locket:controller/look@3.0.0 of dns@vm
+user:other-user@laptop calls locket:controller/look@4.0.0 of dns@vm
+user:other-user@laptop calls locket:controller/resources@4.0.0 of kernel@cloud
+user:other-user@laptop calls locket:controller/resources@4.0.0 of kernel@laptop
+user:other-user@laptop calls locket:controller/resources@4.0.0 of kernel@vm
 user:other-user@laptop calls locket:database/read@3.0.0 of database@cloud
 user:other-user@laptop calls locket:database/write@3.0.0 of database@cloud
 user:other-user@laptop calls locket:kernel/deploy@3.0.0 of kernel@cloud
@@ -140,7 +146,10 @@ user:other-user@laptop calls wasi:sockets/types@0.3.2 of kernel@cloud
 user:other-user@laptop calls wasi:sockets/types@0.3.2 of kernel@laptop
 user:other-user@laptop calls wasi:sockets/types@0.3.2 of kernel@vm
 user:other-user@laptop deploys
-user:other-user@vm calls locket:controller/look@3.0.0 of dns@vm
+user:other-user@vm calls locket:controller/look@4.0.0 of dns@vm
+user:other-user@vm calls locket:controller/resources@4.0.0 of kernel@cloud
+user:other-user@vm calls locket:controller/resources@4.0.0 of kernel@laptop
+user:other-user@vm calls locket:controller/resources@4.0.0 of kernel@vm
 user:other-user@vm calls locket:database/read@3.0.0 of database@cloud
 user:other-user@vm calls locket:database/write@3.0.0 of database@cloud
 user:other-user@vm calls locket:kernel/deploy@3.0.0 of kernel@cloud
@@ -172,7 +181,10 @@ user:other-user@vm calls wasi:sockets/types@0.3.2 of kernel@cloud
 user:other-user@vm calls wasi:sockets/types@0.3.2 of kernel@laptop
 user:other-user@vm calls wasi:sockets/types@0.3.2 of kernel@vm
 user:other-user@vm deploys
-user:user@cloud calls locket:controller/look@3.0.0 of dns@vm
+user:user@cloud calls locket:controller/look@4.0.0 of dns@vm
+user:user@cloud calls locket:controller/resources@4.0.0 of kernel@cloud
+user:user@cloud calls locket:controller/resources@4.0.0 of kernel@laptop
+user:user@cloud calls locket:controller/resources@4.0.0 of kernel@vm
 user:user@cloud calls locket:database/read@3.0.0 of database@cloud
 user:user@cloud calls locket:database/write@3.0.0 of database@cloud
 user:user@cloud calls locket:kernel/deploy@3.0.0 of kernel@cloud
@@ -204,7 +216,10 @@ user:user@cloud calls wasi:sockets/types@0.3.2 of kernel@cloud
 user:user@cloud calls wasi:sockets/types@0.3.2 of kernel@laptop
 user:user@cloud calls wasi:sockets/types@0.3.2 of kernel@vm
 user:user@cloud deploys
-user:user@laptop calls locket:controller/look@3.0.0 of dns@vm
+user:user@laptop calls locket:controller/look@4.0.0 of dns@vm
+user:user@laptop calls locket:controller/resources@4.0.0 of kernel@cloud
+user:user@laptop calls locket:controller/resources@4.0.0 of kernel@laptop
+user:user@laptop calls locket:controller/resources@4.0.0 of kernel@vm
 user:user@laptop calls locket:database/read@3.0.0 of database@cloud
 user:user@laptop calls locket:database/write@3.0.0 of database@cloud
 user:user@laptop calls locket:kernel/deploy@3.0.0 of kernel@cloud
@@ -236,7 +251,10 @@ user:user@laptop calls wasi:sockets/types@0.3.2 of kernel@cloud
 user:user@laptop calls wasi:sockets/types@0.3.2 of kernel@laptop
 user:user@laptop calls wasi:sockets/types@0.3.2 of kernel@vm
 user:user@laptop deploys
-user:user@vm calls locket:controller/look@3.0.0 of dns@vm
+user:user@vm calls locket:controller/look@4.0.0 of dns@vm
+user:user@vm calls locket:controller/resources@4.0.0 of kernel@cloud
+user:user@vm calls locket:controller/resources@4.0.0 of kernel@laptop
+user:user@vm calls locket:controller/resources@4.0.0 of kernel@vm
 user:user@vm calls locket:database/read@3.0.0 of database@cloud
 user:user@vm calls locket:database/write@3.0.0 of database@cloud
 user:user@vm calls locket:kernel/deploy@3.0.0 of kernel@cloud

@@ -1,26 +1,23 @@
 //! The laws of [`run`](crate::run), of a controller of numbers in a world that fails, loses answers
 //! and stops at any point.
 
-use std::assert_matches;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _, stream};
-use locket::Declared;
+use locket::controller::{Outcome, Part};
 use locket::schema::database::Position;
-use locket::schema::declaration::{Declaration, Envelope};
-use locket::schema::resource::{self, At, Key, Resource, Stage};
-use locket::schema::test::{LAPTOP, LOCKET, root};
+use locket::schema::resource::{self, Key, Resource, Stage};
+use locket::schema::test::LAPTOP;
 use locket::schema::{Error, Name, Result};
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 use serde::Serialize;
 
 use crate::events::{Events, World};
-use crate::run::{Following, LOOK, follow, own};
+use crate::run::{Following, LOOK, own};
 use crate::{Change, Controller, Facts, Found, Permit, Resources};
 
 /// A resource of the account: a number, which is reserved before it has a value.
@@ -32,6 +29,9 @@ struct Number {
 type Numbers = BTreeMap<String, u8>;
 
 type Places<T> = BTreeMap<String, BTreeMap<String, T>>;
+
+/// The version of the controller.
+const VERSION: &str = "one";
 
 const TOY: Name = Name::from_static("toy");
 
@@ -111,32 +111,26 @@ impl Toy {
         newest
     }
 
-    fn declared(&self, serial: u64) -> Declared {
+    /// Returns the part of the declaration of `serial`.
+    fn part(&self, serial: u64) -> Part {
         let losing = self.losing.get(&serial).into_iter().flatten();
-        let losing = losing.map(|name| Key {
-            host: LAPTOP,
-            controller: TOY,
-            resource: Some(At {
-                place: "here".to_owned(),
-                name: (*name).to_owned(),
-            }),
-        });
-        let declaration = Declaration {
+        Part {
             serial,
-            losing: losing.collect(),
-            ..Declaration::default()
-        };
-        Declared {
-            envelope: Envelope::seal(&declaration, &root(0).child(&LOCKET)).envelope,
-            declaration: Arc::new(declaration),
+            losing: losing.map(|name| format!("here/{name}")).collect(),
+            ..Part::default()
         }
     }
 
     /// Runs the controller for the declaration of `serial` until it waits, or stops.
     fn run(&self, serial: u64) {
-        let declared = stream::iter([Ok::<_, Infallible>(Arc::new(self.declared(serial)))]);
         let events = Events::new(own(LAPTOP, TOY));
-        let run = follow(self, self, declared.chain(stream::pending()), &events);
+        self.follow(serial, &events);
+    }
+
+    fn follow(&self, serial: u64, events: &Events) {
+        let parts = stream::iter([Ok::<_, Infallible>(self.part(serial))]);
+        let mut following = Following::new(self, self, events, VERSION.to_owned());
+        let run = following.follow(parts.chain(stream::pending()));
         assert!(run.now_or_never().is_none(), "a controller never ends");
     }
 
@@ -209,8 +203,8 @@ impl Controller for Toy {
     type State = Number;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<Places<u8>> {
-        Ok(self.wanted[&declared.envelope.serial].clone())
+    async fn wanted(&self, part: &Part, _: &Facts) -> Result<Places<u8>> {
+        Ok(self.wanted[&part.serial].clone())
     }
 
     async fn open(&self, place: &str) -> Result<String> {
@@ -534,20 +528,36 @@ fn a_look_says_why_a_place_is_not_read() {
         ..Toy::default()
     };
     let events = Events::new(own(LAPTOP, TOY));
-    let declared = toy.declared(2);
-    let following = Following::new(&toy, &toy, &events);
-    let resources = following.look(&declared).now_or_never();
-    let resources = resources.expect("a look ends");
-    let [
-        Resource {
-            stage: Stage::Failing(_, why),
-            ..
-        },
-    ] = &resources[..]
-    else {
-        panic!("{resources:?}");
+    let following = Following::new(&toy, &toy, &events, VERSION.to_owned());
+    let plan = following.look(&toy.part(2)).now_or_never();
+    let plan = plan.expect("a look ends");
+    assert_eq!(plan.changes, []);
+    assert_eq!(plan.lacks, Some(Error::Retry("here: away".to_owned())));
+}
+
+#[test]
+fn a_part_that_is_written_for_another_version_is_not_read() {
+    let one: Numbers = [("one".to_owned(), 1)].into();
+    let toy = Toy {
+        wanted: [(2, [("here".to_owned(), one)].into())].into(),
+        ..Toy::default()
     };
-    assert_eq!(why, "here: away");
+    let part = |version: &str| Part {
+        version: Some(version.to_owned()),
+        ..toy.part(2)
+    };
+    let events = Events::new(own(LAPTOP, TOY));
+    let following = Following::new(&toy, &toy, &events, VERSION.to_owned());
+    let look = |version| {
+        let plan = following.look(&part(version)).now_or_never();
+        plan.expect("a look ends")
+    };
+    assert_eq!(look(VERSION).changes.len(), 1);
+    for other in ["two", ""] {
+        let plan = look(other);
+        assert_eq!(plan.changes, []);
+        assert!(matches!(plan.lacks, Some(Error::Retry(_))), "{plan:?}");
+    }
 }
 
 #[test]
@@ -561,18 +571,16 @@ fn a_look_says_what_became_of_the_same_change_before() {
         ..Toy::default()
     };
     let events = Events::new(own(LAPTOP, TOY));
-    let declared = stream::iter([Ok::<_, Infallible>(Arc::new(toy.declared(2)))]);
-    let run = follow(&toy, &toy, declared.chain(stream::pending()), &events);
-    assert!(run.now_or_never().is_none(), "a controller never ends");
+    toy.follow(2, &events);
     let look = |serial| {
-        let following = Following::new(&toy, &toy, &events);
-        let resources = following.look(&toy.declared(serial)).now_or_never();
-        let mut resources = resources.expect("a look ends");
-        resources.pop().expect("the number").stage
+        let following = Following::new(&toy, &toy, &events, VERSION.to_owned());
+        let plan = following.look(&toy.part(serial)).now_or_never();
+        let mut changes = plan.expect("a look ends").changes;
+        changes.pop().expect("the number").outcome
     };
     let says = "the account refuses 9";
-    assert_matches!(look(2), Stage::Refused(_, why) if why == says);
-    assert_matches!(look(3), Stage::Failing(_, why) if why == says);
+    assert_eq!(look(2), Outcome::Refused(says.to_owned()));
+    assert_eq!(look(3), Outcome::Failing(says.to_owned()));
 }
 
 #[test]

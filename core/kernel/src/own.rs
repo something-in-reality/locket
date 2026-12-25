@@ -7,11 +7,12 @@ use std::time::Duration;
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use schema::controller::{Next, Part};
 use schema::database::Topic;
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Ping, Status};
 use schema::key::Open;
-use schema::{Error, Hostname, Name, Request, Result, native};
+use schema::{Caller, Error, Hostname, Name, Placement, Request, Result, native};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -61,6 +62,11 @@ async fn answer(inner: &Inner, called: Called) -> Result<Message> {
         let current: Vec<Signed> = newest.into_iter().collect();
         return Ok(Message::from(schema::encode(&current)));
     }
+    if let Some(Next { after }) = called.read()? {
+        return Ok(Message::from(schema::encode(
+            &part(inner, &called.caller, after).await?,
+        )));
+    }
     if let Some(Deploy { envelope, body }) = called.read()? {
         inner.deploy(&called.caller, Signed { envelope, body })?;
         return Ok(Message::from(schema::encode(&())));
@@ -78,6 +84,31 @@ async fn answer(inner: &Inner, called: Called) -> Result<Message> {
         return Ok(Message::from(schema::encode(&*opened)));
     }
     declare(inner, called.request, &called.message)
+}
+
+/// Returns the part of `caller`, a component of the kernel's own host, of the declaration that the kernel runs, once that
+/// is another than that of the digest `after`.
+async fn part(inner: &Inner, caller: &Caller, after: Option<Vec<u8>>) -> Result<Part> {
+    let component = match caller {
+        Caller::Component(Placement { component, host }) if host == inner.host() => component,
+        _ => {
+            let why = format!("`{caller}` is no component of `{}`", inner.host());
+            return Err(Error::Reject(why));
+        }
+    };
+    let mut stored = inner.watch_stored();
+    let another = |stored: &Stored| {
+        let newest = stored.newest().map(|newest| &newest.digest);
+        newest.is_some() && newest != after.as_ref()
+    };
+    let stored = stored.wait_for(another).await;
+    let stored = stored.map_err(|_| Refused::Stopped)?;
+    let newest = stored.newest().zip(stored.declaration());
+    let (envelope, declaration) = newest.expect("it was waited for");
+    Ok(Part {
+        digest: envelope.digest.clone(),
+        ..declaration.part(component, inner.host())
+    })
 }
 
 /// Answers a [`Declare`], the one call that a kernel with no declaration takes.

@@ -9,13 +9,15 @@ use bindings::exports::locket::builder::store::{self as served, Contents};
 use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use host::log;
 use host::store;
+use locket::controller::{Build, DERIVATION, Part};
 use locket::key::derive::{Kind, derive};
-use locket::schema::declaration::{Declaration, System};
+use locket::schema::declaration::System;
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
 use locket::schema::resource::{Resource, Stage};
 use locket::schema::setting::HOST;
 use locket::types::Error;
-use locket::{Declared, Process, setting};
+use locket::{Process, setting};
+use serde_json::Value;
 use wit_bindgen::StreamReader;
 use zeroize::Zeroizing;
 
@@ -37,26 +39,24 @@ enum Step {
 }
 
 impl Work {
+    /// Returns the work of the resource `name` with its `settings`, a [`Build`].
+    fn of(name: &str, settings: Value) -> Result<Work, Error> {
+        let build: Result<Build, _> = serde_json::from_value(settings);
+        let Build { system, key } = build.map_err(|error| {
+            Error::Reject(format!("the settings of `{name}` do not decode: {error}"))
+        })?;
+        Ok(match name.starts_with(DERIVATION) {
+            true => Work::Await(system.derivation, key),
+            false => Work::Build(system, key),
+        })
+    }
+
     fn path(&self) -> &StorePath {
         match self {
             Work::Build(system, _) => &system.path,
             Work::Await(derivation, _) => derivation,
         }
     }
-}
-
-/// Returns what the builder keeps for `declaration`, by the name of its resource.
-fn wanted(declaration: &Declaration) -> BTreeMap<String, Work> {
-    let systems = declaration.systems().into_iter().map(|(host, system)| {
-        let key = declaration.builder.key.clone();
-        if declaration.builds_own(&host) {
-            let derivation = Work::Await(system.derivation, key);
-            (host::derivation(&host), derivation)
-        } else {
-            (host::system(&host), Work::Build(system, key))
-        }
-    });
-    systems.collect()
 }
 
 impl Controller for Builder {
@@ -67,11 +67,17 @@ impl Controller for Builder {
 
     async fn wanted(
         &self,
-        declared: &Declared,
+        part: &Part,
         _: &Facts,
     ) -> locket::schema::Result<BTreeMap<String, Self::Wanted>> {
-        let host = &declared.declaration.builder.host;
-        Ok([(host.to_string(), wanted(&declared.declaration))].into())
+        let places = part.resources()?.into_iter().map(|(host, resources)| {
+            let works = resources.into_iter().map(|(name, settings)| {
+                let work = Work::of(&name, settings)?;
+                Ok((name, work))
+            });
+            Ok((host, works.collect::<Result<_, Error>>()?))
+        });
+        places.collect()
     }
 
     async fn open(&self, _: &str) -> locket::schema::Result<()> {

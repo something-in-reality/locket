@@ -42,7 +42,7 @@
       },
       "world": {
         "exports": [
-          "locket:controller/look@3.0.0"
+          "locket:controller/look@4.0.0"
         ],
         "imports": [
           "wasi:http/client@0.3.2",
@@ -66,6 +66,7 @@
         "exports": [
           "locket:kernel/host@3.0.0",
           "locket:kernel/deploy@3.0.0",
+          "locket:controller/resources@4.0.0",
           "locket:key/derive@3.0.0",
           "locket:key/open@3.0.0",
           "wasi:filesystem/preopens@0.3.2",

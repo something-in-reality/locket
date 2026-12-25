@@ -12,7 +12,7 @@
 //! ```
 //! use std::collections::BTreeMap;
 //!
-//! use locket::Declared;
+//! use locket::controller::Part;
 //! use locket::schema::Result;
 //! use controller::{Change, Controller, Facts, Found, Permit, Resources};
 //!
@@ -27,7 +27,7 @@
 //!
 //!     async fn wanted(
 //!         &self,
-//!         _: &Declared,
+//!         _: &Part,
 //!         _: &Facts,
 //!     ) -> Result<BTreeMap<String, Vec<String>>> {
 //!         Ok([("cloud".to_owned(), vec!["/srv".to_owned()])].into())
@@ -74,7 +74,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use locket::Declared;
+use locket::controller::Part;
 use locket::schema::Result;
 use serde::Serialize;
 
@@ -105,13 +105,9 @@ pub trait Controller {
     /// One step of a change. It may be made twice.
     type Step;
 
-    /// Returns what `declared` wants in each place, or `retry` where that needs what is not among the
+    /// Returns what `part`, that of the component in a declaration, wants in each place, or `retry` where that needs what is not among the
     /// `facts` yet, such as a host's address.
-    async fn wanted(
-        &self,
-        declared: &Declared,
-        facts: &Facts,
-    ) -> Result<BTreeMap<String, Self::Wanted>>;
+    async fn wanted(&self, part: &Part, facts: &Facts) -> Result<BTreeMap<String, Self::Wanted>>;
 
     /// Opens the place `name`, once for all that is found and made there in a pass. `reject` says that it refuses to be
     /// read.

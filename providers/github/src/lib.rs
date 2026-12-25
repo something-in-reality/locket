@@ -13,7 +13,7 @@ use controller::{Change, Controller, Facts, Found, Permit, Resources, changed, l
 use futures::future::try_join_all;
 use futures::try_join;
 use http::Method;
-use locket::Declared;
+use locket::controller::Part;
 use locket::schema::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -109,8 +109,8 @@ impl Controller for Github {
     type State = Fields;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Owner>> {
-        let mut owners: BTreeMap<String, Owner> = provider::wanted(declared)?;
+    async fn wanted(&self, part: &Part, _: &Facts) -> Result<BTreeMap<String, Owner>> {
+        let mut owners: BTreeMap<String, Owner> = provider::wanted(part)?;
         let resources = owners.values_mut().flatten();
         for (_, fields) in resources.filter(|(name, _)| name.starts_with(REPOSITORY)) {
             fields.insert(MARKED.to_owned(), json!(true));

@@ -59,6 +59,8 @@ const TYPES: requests::Types<'static> = requests::Types {
             "crate::programs::Command",
         ),
         ("locket:programs/login", "screen", "crate::programs::Screen"),
+        ("locket:controller/types", "part", "crate::controller::Part"),
+        ("locket:controller/types", "plan", "crate::controller::Plan"),
     ],
 };
 

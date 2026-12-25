@@ -15,11 +15,12 @@ use identity::{Root, Seed};
 use kernel::{Message, WAITS};
 use manifest::Versions;
 use schema::backup::Backup;
+use schema::controller::{Look, Plan as Planned};
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
 use schema::nix::{NIXOS, SYSTEM};
-use schema::resource::{At, Change, Key, Look, Resource, Stage};
+use schema::resource::{At, Change, Key, Resource, Stage};
 use schema::setting::TOKEN;
 use schema::{Error, Event as _, Name};
 use tokio::time::{sleep, timeout};
@@ -263,15 +264,29 @@ fn controllers(running: &Declaration, to: &Declaration) -> Vec<Key> {
     controllers.collect()
 }
 
-/// Asks the controller `own` what it would do with `to`.
-async fn ask(locketd: &Locketd, own: &Key, to: &Declaration) -> Result<Vec<Resource>, Error> {
-    let look = Look {
-        declaration: to.to_body(),
-    };
-    let asked = locketd.ask(Some(&own.controller), Some(&own.host), Message::from(look));
-    let events = asked.await?.value;
-    let resources = events.iter().map(|event| schema::decode(event));
-    Ok(resources.collect::<Result<_, _>>()?)
+/// Asks the controller `own` what it would do with `to`. Its own key is among the resources where it cannot say all, or a
+/// place refuses to be read.
+async fn ask(
+    locketd: &Locketd,
+    own: &Key,
+    to: &Declaration,
+) -> Result<BTreeMap<Key, Stage>, Error> {
+    let part = to.part(&own.controller, &own.host);
+    let look = Message::from(Look { part });
+    let asked = locketd.ask(Some(&own.controller), Some(&own.host), look);
+    let Planned { changes, lacks } = asked.await?.value;
+    let lacks = lacks.map(|lacks| match lacks {
+        Error::Retry(why) => Stage::Failing(Change::default(), why),
+        Error::Reject(why) => Stage::Refused(Change::default(), why),
+    });
+    let changes = changes.into_iter().map(|change| {
+        let (at, stage) = change.into();
+        let resource = Some(at);
+        let own = own.clone();
+        (Key { resource, ..own }, stage)
+    });
+    let lacks = lacks.map(|stage| (own.clone(), stage));
+    Ok(changes.chain(lacks).collect())
 }
 
 /// Asks each controller that runs, and that `to` keeps, what it would do with `to`. One that does
@@ -283,16 +298,11 @@ async fn looked(
 ) -> BTreeMap<Key, Stage> {
     let looks = controllers(running, to).into_iter().map(async |own| {
         let why = match timeout(PATIENCE, ask(locketd, &own, to)).await {
-            Ok(Ok(resources)) => {
-                let resources = resources.into_iter();
-                return resources
-                    .map(|resource| (resource.key, resource.stage))
-                    .collect();
-            }
+            Ok(Ok(stages)) => return stages,
             Ok(Err(error)) => error.to_string(),
             Err(_) => "no answer".to_owned(),
         };
-        vec![(own, Stage::Failing(Change::default(), why))]
+        [(own, Stage::Failing(Change::default(), why))].into()
     });
     join_all(looks).await.into_iter().flatten().collect()
 }
@@ -303,9 +313,9 @@ pub(crate) fn failures<'a>(
     locketd: &'a Locketd,
     declaration: &'a Declaration,
 ) -> impl Stream<Item = (Key, Vec<Line>)> + 'a {
-    let fails = |resource: &Resource| match &resource.stage {
-        stage @ Stage::Refused(..) => planned((&resource.key, stage)),
-        Stage::Failing(_, why) => Some(failing(&resource.key, why)),
+    let fails = |(key, stage): (&Key, &Stage)| match stage {
+        Stage::Refused(..) => planned((key, stage)),
+        Stage::Failing(_, why) => Some(failing(key, why)),
         _ => None,
     };
     let waits = WAITS.with_max_delay(ASKS);

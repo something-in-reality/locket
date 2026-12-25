@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
+use locket::controller::Target;
 use locket::schema;
 use locket::schema::declaration::{Builder, System};
 use locket::schema::nix::{PublicKey, StorePath};
@@ -47,6 +48,27 @@ pub struct Need {
     pub own: bool,
     pub builder: Builder,
     pub serial: u64,
+}
+
+impl Need {
+    /// Returns what a host needs for `target`, its system in the declaration of `serial`.
+    #[must_use]
+    pub fn of(target: &Target, serial: u64) -> Need {
+        let Target {
+            system,
+            own,
+            resource,
+            builder,
+            boots: _,
+        } = target.clone();
+        Need {
+            system,
+            resource,
+            own,
+            builder,
+            serial,
+        }
+    }
 }
 
 /// The longest wait before a builder that does not answer is asked again.

@@ -12,10 +12,11 @@ use controller::{Change, Controller, Facts, Permit, Resources};
 use futures::future::{Either, select};
 use host::store::READLINK;
 use host::{CURRENT, Error, Need, Result, State, Step, Wanted, trial};
+use locket::controller::Part;
 use locket::schema::nix::{Boots, NIXOS, STORE, SYSTEM, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{self, Name};
-use locket::{Command, Declared, Process, setting, sleep};
+use locket::{Command, Process, setting, sleep};
 
 use crate::boots::{BOOTSPEC, FSTAB};
 
@@ -88,12 +89,8 @@ impl Controller for Nixos {
     type State = State<Own>;
     type Step = Step<Act>;
 
-    async fn wanted(
-        &self,
-        declared: &Declared,
-        _: &Facts,
-    ) -> schema::Result<BTreeMap<String, Wanted>> {
-        let wanted = Wanted::of(declared, &NIXOS, &self.host).await?;
+    async fn wanted(&self, part: &Part, _: &Facts) -> schema::Result<BTreeMap<String, Wanted>> {
+        let wanted = Wanted::of(part, &self.host).await?;
         Ok([(self.host.to_string(), wanted)].into())
     }
 

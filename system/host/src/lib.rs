@@ -10,21 +10,6 @@ mod resources;
 pub mod store;
 pub mod trial;
 
-use locket::schema::Name;
-
 pub use error::{Error, Result};
 pub use fetch::{Need, builder, fetch, realise};
 pub use resources::{CURRENT, State, Step, Wanted, files, find, make, switch};
-
-/// Returns the name of the builder's resource that is the system of `host`.
-#[must_use]
-pub fn system(host: &Name) -> String {
-    format!("system {host}")
-}
-
-/// Returns the name of the builder's resource that is the derivation of the system of `host`, for a
-/// host that builds it itself.
-#[must_use]
-pub fn derivation(host: &Name) -> String {
-    format!("derivation {host}")
-}

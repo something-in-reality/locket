@@ -1,5 +1,5 @@
 //! The library that locket components are written against: the bindings of the interfaces that they
-//! import, and on top of them [settings](setting), [declarations](fn@declarations),
+//! import, and on top of them [settings](setting), [declarations](fn@declarations), a controller's [part](parts) of them,
 //! [topics](Topic), [programs](Process) and [files](filesystem). The types that a component signs,
 //! logs or sends are those of [`schema`].
 //!
@@ -40,6 +40,7 @@ mod bindings {
                 import locket:key/derive@3.0.0;
                 import locket:key/open@3.0.0;
                 import locket:kernel/host@3.0.0;
+                import locket:controller/resources@4.0.0;
             }
         "#,
         path: ["wit"],
@@ -47,6 +48,7 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "locket:kernel/types@3.0.0/error": ::schema::Error,
             "locket:kernel/types@3.0.0/exit": ::schema::kernel::Exit,
+            "locket:controller/types@4.0.0/part": ::schema::controller::Part,
             "locket:programs/types@3.0.0/output": ::schema::programs::Output,
             "locket:programs/unsafe@3.0.0/command": ::schema::programs::Command,
         },
@@ -54,6 +56,7 @@ mod bindings {
     });
 }
 
+pub use bindings::locket::controller::resources;
 pub use bindings::locket::database;
 pub use bindings::locket::kernel::host;
 pub use bindings::locket::key;
@@ -61,6 +64,11 @@ pub use bindings::locket::key;
 /// `locket:programs/unsafe`, which runs any program of the host, as `root`.
 pub mod programs {
     pub use crate::bindings::locket::programs::unsafe_::*;
+}
+
+/// `locket:controller/types`, which are those of [`schema::controller`].
+pub mod controller {
+    pub use schema::controller::*;
 }
 
 /// `locket:kernel/types`. Its `error` is [`schema::Error`] itself, so an export returns a
@@ -74,11 +82,13 @@ pub mod types {
 mod declarations;
 mod error;
 pub mod filesystem;
+mod parts;
 pub mod sockets;
 mod topic;
 
 pub use declarations::{Declarations, Declared, answered, declarations};
 pub use error::{Error, Result};
+pub use parts::parts;
 pub use topic::{Contents, Database, End, Followed, Pages, Topic, Writer};
 
 use bindings::{wit_future, wit_stream};

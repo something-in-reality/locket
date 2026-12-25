@@ -9,11 +9,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use controller::{Change, Controller, Facts, Found, Permit, Resources};
+use locket::controller::Part;
 use locket::filesystem::{create, directory, read, write_at};
 use locket::schema::declaration::credential;
 use locket::schema::setting::HOST;
 use locket::schema::{Error, Name, Report, Result};
-use locket::{Command, Declared, Process, key, setting};
+use locket::{Command, Process, key, setting};
 use provider::disk;
 use wasip3::filesystem::types::{Descriptor, ErrorCode, PathFlags};
 
@@ -40,13 +41,9 @@ impl Controller for Hypervisor {
     type State = Guest;
     type Step = Step;
 
-    async fn wanted(
-        &self,
-        declared: &Declared,
-        _: &Facts,
-    ) -> Result<BTreeMap<String, Self::Wanted>> {
+    async fn wanted(&self, part: &Part, _: &Facts) -> Result<BTreeMap<String, Self::Wanted>> {
         let mac: String = setting(HOST)?;
-        let mut places = provider::wanted(declared)?;
+        let mut places = provider::wanted(part)?;
         let guests = places.remove(&mac).unwrap_or_default();
         Ok([(mac, guests)].into())
     }

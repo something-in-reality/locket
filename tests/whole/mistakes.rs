@@ -163,7 +163,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             },
         ),
         nix(
-            "`notes` imports `locket:controller/look@3.0.0`, which no one component exports",
+            "`notes` imports `locket:controller/look@4.0.0`, which no one component exports",
             |it| imports(it).push(json!(schema::interface::controller::LOOK)),
         ),
         nix(

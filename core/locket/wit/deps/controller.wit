@@ -1,26 +1,106 @@
-package locket:controller@3.0.0;
+package locket:controller@4.0.0;
+
+/// What a controller is asked for, and what it answers.
+interface types {
+    use locket:kernel/types@3.0.0.{error};
+
+    /// What a declaration has one component make. It holds nothing of any other component.
+    record part {
+        /// The declaration's serial, one above that of the declaration it was made from.
+        serial: u64,
+
+        /// The declaration's digest, which tells it from another of the same serial.
+        digest: list<u8>,
+
+        /// The version of the component that the part is written for, as its setting `version` names it. Another
+        /// one could take a resource that is named otherwise now for one that is no longer wanted, so it makes
+        /// nothing. No version equals an empty one: the declaration has the component on no such host. `none` for a
+        /// component that reads the part of any version.
+        version: option<string>,
+
+        /// The resources of each place, as JSON: an object of each place by name, which is an object of the
+        /// settings of each resource by name.
+        places: string,
+
+        /// Each resource, as `<place>/<name>`, that a person named as lost when they deployed. No other is changed
+        /// in a way that loses what cannot be made again.
+        losing: list<string>,
+    }
+
+    /// What a controller does about a resource.
+    variant outcome {
+        /// Nothing, as it is as wanted.
+        settled,
+
+        /// It makes the change.
+        makes,
+
+        /// It makes the change, which failed before, for this reason.
+        failing(string),
+
+        /// It does not make the change, for this reason.
+        refused(string),
+    }
+
+    /// A resource, and how it changes.
+    record change {
+        place: string,
+
+        /// Its kind and name, such as `record www.example.org A`.
+        name: string,
+
+        /// What it is before the change, of what `to` has, as JSON; `none` where it does not exist.
+        was: option<string>,
+
+        /// What it is after the change, as JSON; `none` where it is deleted.
+        to: option<string>,
+
+        /// What is deleted with it and cannot be made again, such as `everything on its disk`.
+        loses: option<string>,
+
+        /// Why a host restarts for it, such as `its kernel changes`.
+        restarts: option<string>,
+
+        outcome: outcome,
+    }
+
+    /// What a controller would do.
+    record plan {
+        changes: list<change>,
+
+        /// Why resources are missing from `changes`, if any are: `retry` where something is not known yet, and
+        /// `reject` where a place refuses to be read.
+        lacks: option<error>,
+    }
+}
+
+/// What a controller makes. Native in every kernel.
+interface resources {
+    use locket:kernel/types@3.0.0.{error};
+    use types.{part};
+
+    /// Returns the caller's part of the declaration that its host's kernel runs. With `after`, the digest of a
+    /// declaration, returns once the kernel runs another.
+    next: async func(after: option<list<u8>>) -> result<part, error>;
+}
 
 /// Asking a controller what it would do. Every controller exports it, through the library
 /// `controller`.
 interface look {
     use locket:kernel/types@3.0.0.{error};
+    use types.{part, plan};
 
-    /// Returns what the controller would do if `declaration`, a declaration's body, were deployed:
-    /// each resource that it finds or would make, as the encoding of an event of `locket.resource.v1`
-    /// with the declaration's serial. The event is `settled` where nothing changes, `making` with
-    /// the change, or `refused`. A change that did not succeed before is `failing`, with why, or `refused`
-    /// where that was for the same declaration. The controller's own event is among them where something is not
-    /// known, `failing`, or where a place refuses to be read, `refused`, and says why. It makes and
-    /// publishes nothing.
-    look: async func(declaration: list<u8>) -> result<list<list<u8>>, error>;
+    /// Returns what the controller would do with `part`, its part of a declaration that need not be deployed. It
+    /// makes and publishes nothing.
+    look: async func(part: part) -> result<plan, error>;
 }
 
-/// What the world of every controller includes: it follows its kernel's declarations, and publishes what it
+/// What the world of every controller includes: it makes its part of each declaration, and publishes what it
 /// finds and makes on `locket.resource.v1`.
 world controller {
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
-    import locket:kernel/host@3.0.0;
+    import resources;
 
     export wasi:cli/run@0.3.2;
     export look;

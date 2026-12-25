@@ -14,13 +14,14 @@ use controller::{Change, Controller, Facts, Found, Permit, Resources, changed};
 use futures::future::try_join_all;
 use futures::try_join;
 use http::Method;
+use locket::controller::Part;
 use locket::schema::dns::Kind;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::kernel::Status;
 use locket::schema::proxy::local;
 use locket::schema::setting::LOCKET_ID;
 use locket::schema::{Error, Name, Result};
-use locket::{Declared, setting};
+use locket::setting;
 use provider::http::Write;
 use provider::settings;
 use serde::Serialize;
@@ -70,11 +71,10 @@ impl Controller for Cloudflare {
     type State = State;
     type Step = Write;
 
-    async fn wanted(&self, declared: &Declared, facts: &Facts) -> Result<BTreeMap<String, Zone>> {
-        let zones = provider::places(declared)?;
-        let zones: Vec<_> = zones.into_iter().flatten().collect();
+    async fn wanted(&self, part: &Part, facts: &Facts) -> Result<BTreeMap<String, Zone>> {
+        let zones = part.resources()?;
         let mut addresses = BTreeMap::new();
-        for (name, host) in zones.iter().flat_map(|(_, resources)| *resources) {
+        for (name, host) in zones.values().flatten() {
             if name.starts_with("address ") {
                 let host: Name = settings(name, host)?;
                 if let Entry::Vacant(unknown) = addresses.entry(host) {
@@ -85,8 +85,8 @@ impl Controller for Cloudflare {
         }
         let mark = provider::mark()?;
         let zones = zones.into_iter();
-        let zones = zones
-            .map(|(zone, resources)| Ok((zone.clone(), wanted(resources, &addresses, &mark)?)));
+        let zones =
+            zones.map(|(zone, resources)| Ok((zone, wanted(&resources, &addresses, &mark)?)));
         zones.collect()
     }
 

@@ -5,7 +5,7 @@ package locket:cloudflare-component;
 /// through `locket:key`, calls Cloudflare's API through `wasi:http/client`, and publishes what it finds
 /// and makes on `locket.resource.v1`.
 world cloudflare {
-    include locket:controller/controller@3.0.0;
+    include locket:controller/controller@4.0.0;
     import wasi:http/client@0.3.2;
     import locket:key/open@3.0.0;
 }

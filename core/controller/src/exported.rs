@@ -14,7 +14,8 @@ pub mod bindings {
         default_bindings_module: "controller::exported::bindings",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:kernel/host@3.0.0": ::locket::host,
+            "locket:controller/types@4.0.0": ::locket::controller,
+            "locket:controller/resources@4.0.0": ::locket::resources,
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,
@@ -50,9 +51,9 @@ macro_rules! export {
 
             impl bindings::exports::locket::controller::look::Guest for Exported {
                 async fn look(
-                    declaration: ::std::vec::Vec<u8>,
-                ) -> $crate::exported::Result<::std::vec::Vec<::std::vec::Vec<u8>>> {
-                    $crate::look($controller, declaration).await
+                    part: $crate::exported::Part,
+                ) -> $crate::exported::Result<$crate::exported::Plan> {
+                    $crate::look($controller, part).await
                 }
             }
 
@@ -61,6 +62,7 @@ macro_rules! export {
     };
 }
 
+pub use locket::controller::{Part, Plan};
 pub use locket::schema::Result;
 
 /// Says why the component stopped, which it never does by itself.

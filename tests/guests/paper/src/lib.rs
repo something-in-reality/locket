@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use http::Method;
-use locket::Declared;
+use locket::controller::Part;
 use locket::schema::{Error, Result};
 use provider::http::{Answer, Client, Means, Reason, url};
 use serde::Deserialize;
@@ -45,8 +45,8 @@ impl Controller for Paper {
     type State = String;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Desk>> {
-        provider::wanted(declared)
+    async fn wanted(&self, part: &Part, _: &Facts) -> Result<BTreeMap<String, Desk>> {
+        provider::wanted(part)
     }
 
     async fn open(&self, desk: &str) -> Result<Place> {

@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Event, Name, ParseError, TopicName};
 
-include!(concat!(env!("OUT_DIR"), "/controller/look.rs"));
-
 /// A resource of a controller, or the controller itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]

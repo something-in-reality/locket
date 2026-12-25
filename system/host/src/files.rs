@@ -7,11 +7,12 @@ use std::fmt;
 use std::path::Path;
 
 use controller::{Change, Resources};
+use locket::controller::FILE;
 use locket::filesystem::write;
+use locket::key;
 use locket::key::derive::Kind;
+use locket::schema::Report;
 use locket::schema::declaration::BACKUP;
-use locket::schema::{Name, Report};
-use locket::{Declared, key};
 use serde::Serialize;
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
@@ -23,8 +24,6 @@ use crate::{Error, Result};
 
 /// The directory of the host's secrets, as `nix/module.nix` has it.
 pub const DIRECTORY: &str = "/run/secrets";
-
-const FILE: &str = "file ";
 
 const PASSWORD: &str = "storage/password";
 
@@ -60,15 +59,12 @@ pub struct Placed {
     pub current: bool,
 }
 
-/// Returns the files that `declared` has for `host`: the password of the host's backups, which `locket:key`
-/// derives for `controller`, the component that places them, and each secret, which it opens.
-pub(crate) async fn wanted(declared: &Declared, controller: &Name, host: &Name) -> Result<Files> {
-    let declaration = &declared.declaration;
+/// Returns the files that the host is to have: the password of its backups, which `locket:key` derives for the
+/// component that places them, and each secret at a path of `sealed`, which it opens.
+pub(crate) async fn wanted(sealed: impl Iterator<Item = String>) -> Result<Files> {
     let password = key::derive::derive(BACKUP.to_owned(), Kind::Password).await?;
     let mut files = Files::from([(PASSWORD.to_owned(), Ok(Content::Bytes(password)))]);
-    let placer = declaration.components.get(controller);
-    let sealed = placer.iter().flat_map(|placer| &placer.sealed);
-    for (path, _) in sealed.filter(|(_, item)| item.0.contains_key(host)) {
+    for path in sealed {
         let opened = match key::open::secret(path.clone()).await {
             Ok(Some(opened)) => Ok(Content::Bytes(opened)),
             // The kernel opens the secrets of the declaration that it runs, which may be another
@@ -79,7 +75,7 @@ pub(crate) async fn wanted(declared: &Declared, controller: &Name, host: &Name) 
             Err(error) if error.is_transient() => return Err(error.into()),
             Err(error) => Err(error.to_string()),
         };
-        files.insert(path.clone(), opened);
+        files.insert(path, opened);
     }
     for (path, content) in &mut files {
         if !plain_names(path) {

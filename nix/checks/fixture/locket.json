@@ -11,14 +11,14 @@
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
-          "locket:controller/look@3.0.0",
+          "locket:controller/look@4.0.0",
           "locket:builder/derivations@3.0.0",
           "locket:builder/store@3.0.0"
         ],
         "imports": [
           "locket:database/read@3.0.0",
           "locket:database/write@3.0.0",
-          "locket:kernel/host@3.0.0",
+          "locket:controller/resources@4.0.0",
           "wasi:filesystem/preopens@0.3.2",
           "locket:programs/unsafe@3.0.0",
           "locket:key/derive@3.0.0"
@@ -38,12 +38,12 @@
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
-          "locket:controller/look@3.0.0"
+          "locket:controller/look@4.0.0"
         ],
         "imports": [
           "locket:database/read@3.0.0",
           "locket:database/write@3.0.0",
-          "locket:kernel/host@3.0.0",
+          "locket:controller/resources@4.0.0",
           "wasi:http/client@0.3.2",
           "locket:key/open@3.0.0"
         ]
@@ -61,12 +61,12 @@
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
-          "locket:controller/look@3.0.0"
+          "locket:controller/look@4.0.0"
         ],
         "imports": [
           "locket:database/read@3.0.0",
           "locket:database/write@3.0.0",
-          "locket:kernel/host@3.0.0",
+          "locket:controller/resources@4.0.0",
           "wasi:http/client@0.3.2",
           "locket:key/open@3.0.0"
         ]
@@ -84,12 +84,12 @@
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
-          "locket:controller/look@3.0.0"
+          "locket:controller/look@4.0.0"
         ],
         "imports": [
           "locket:database/read@3.0.0",
           "locket:database/write@3.0.0",
-          "locket:kernel/host@3.0.0",
+          "locket:controller/resources@4.0.0",
           "wasi:http/client@0.3.2",
           "wasi:clocks/system-clock@0.3.2",
           "wasi:filesystem/types@0.3.2",
@@ -110,12 +110,12 @@
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
-          "locket:controller/look@3.0.0"
+          "locket:controller/look@4.0.0"
         ],
         "imports": [
           "locket:database/read@3.0.0",
           "locket:database/write@3.0.0",
-          "locket:kernel/host@3.0.0",
+          "locket:controller/resources@4.0.0",
           "wasi:clocks/system-clock@0.3.2",
           "wasi:filesystem/preopens@0.3.2",
           "wasi:http/client@0.3.2",
@@ -138,11 +138,12 @@
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
-          "locket:controller/look@3.0.0"
+          "locket:controller/look@4.0.0"
         ],
         "imports": [
           "locket:database/read@3.0.0",
           "locket:database/write@3.0.0",
+          "locket:controller/resources@4.0.0",
           "locket:kernel/host@3.0.0",
           "wasi:filesystem/preopens@0.3.2",
           "locket:key/derive@3.0.0",
@@ -167,11 +168,12 @@
       "world": {
         "exports": [
           "wasi:cli/run@0.3.2",
-          "locket:controller/look@3.0.0"
+          "locket:controller/look@4.0.0"
         ],
         "imports": [
           "locket:database/read@3.0.0",
           "locket:database/write@3.0.0",
+          "locket:controller/resources@4.0.0",
           "locket:kernel/host@3.0.0",
           "wasi:filesystem/preopens@0.3.2",
           "locket:key/derive@3.0.0",

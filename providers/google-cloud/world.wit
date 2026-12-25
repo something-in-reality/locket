@@ -7,7 +7,7 @@ package locket:google-cloud-component;
 /// `wasi:filesystem` because aws-lc's C code links libc's file functions for its error path; it writes no
 /// file.
 world google-cloud {
-    include locket:controller/controller@3.0.0;
+    include locket:controller/controller@4.0.0;
     import wasi:http/client@0.3.2;
     import wasi:clocks/system-clock@0.3.2;
     import wasi:filesystem/types@0.3.2;

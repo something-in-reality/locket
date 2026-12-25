@@ -1,15 +1,15 @@
 //! The host's files and its system, which `nixos` and `nix-darwin` find and plan alike.
 
 use controller::{Change, Found, Resources};
+use locket::controller::{FILE, Part, Target};
 use locket::schema::Name;
-use locket::schema::declaration::System;
 use locket::schema::nix::{Boots, SYSTEM, StorePath, Systems};
-use locket::{Command, Declared, Process};
+use locket::{Command, Process};
 use serde::Serialize;
 
 use crate::files::{self, Content, Files, Placed};
 use crate::store::{self, READLINK};
-use crate::{Error, Need, Result, derivation, fetch, system};
+use crate::{Error, Need, Result, fetch};
 
 pub(crate) const STATE: &str = "/state";
 
@@ -47,24 +47,24 @@ pub enum Step<A> {
 }
 
 impl Wanted {
-    /// Returns what `declared` wants of `host`, on which `controller` runs.
-    pub async fn of(declared: &Declared, controller: &Name, host: &Name) -> Result<Wanted> {
-        let declaration = &declared.declaration;
-        let need = |system: System, resource, own| Need {
-            system,
-            resource,
-            own,
-            builder: declaration.builder.clone(),
-            serial: declaration.serial,
-        };
-        let own = declaration.builds_own(host);
-        let built = if own { derivation(host) } else { system(host) };
-        let declares = declaration.hosts.get(host);
-        let named = declares.and_then(|host| host.system.clone());
+    /// Returns what `part`, that of the component which switches `host`, wants of it.
+    pub async fn of(part: &Part, host: &Name) -> Result<Wanted> {
+        let resources = part.resources()?.remove(host.as_str());
+        let mut resources = resources.unwrap_or_default();
+        let target = resources.remove(SYSTEM).map(serde_json::from_value);
+        let target: Option<Target> = target.transpose().map_err(|error| {
+            let why = format!("the settings of `{SYSTEM}` do not decode: {error}");
+            locket::schema::Error::Reject(why)
+        })?;
+        let (system, boots) = target
+            .map(|target| (Need::of(&target, part.serial), target.boots))
+            .unzip();
+        let sealed = resources.into_keys();
+        let sealed = sealed.filter_map(|name| Some(name.strip_prefix(FILE)?.to_owned()));
         Ok(Wanted {
-            system: named.map(|system| need(system, built, own)),
-            boots: declares.and_then(|host| host.boots.clone()),
-            files: files::wanted(declared, controller, host).await?,
+            system,
+            boots: boots.flatten(),
+            files: files::wanted(sealed).await?,
         })
     }
 }

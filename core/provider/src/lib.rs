@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use locket::schema::declaration::Places;
+use locket::controller::Part;
+use locket::key;
 use locket::schema::identity::{Id, Locket};
-use locket::schema::setting::{COMPONENT, HOST, LOCKET_ID, TOKEN, VERSION};
-use locket::schema::{self, Name, Result};
-use locket::{Declared, key};
+use locket::schema::setting::{LOCKET_ID, TOKEN};
+use locket::schema::{self, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -28,33 +28,15 @@ pub fn settings<T: DeserializeOwned>(what: &str, settings: &Value) -> Result<T, 
     })
 }
 
-/// Returns what `declared` has the component make, or `retry` where that is not written for this version of the provider,
-/// which the next one replaces once the host has switched.
-pub fn places(declared: &Declared) -> Result<Option<&Places>> {
-    let provider: Name = locket::setting(COMPONENT)?;
-    let Some(made) = declared.declaration.resources.get(&provider) else {
-        return Ok(None);
-    };
-    let (host, version) = (locket::setting(HOST)?, locket::setting::<String>(VERSION)?);
-    let written = made.versions.get::<Name>(&host);
-    if written.is_none_or(|written| written.as_str() != version) {
-        let why = "the declaration is written for another version, which comes with the host's next system";
-        return Err(schema::Error::Retry(why.to_owned()));
-    }
-    Ok(Some(&made.places))
-}
-
-/// Returns the [`places`] with the settings of each resource as `T`.
-pub fn wanted<T: DeserializeOwned>(
-    declared: &Declared,
-) -> Result<BTreeMap<String, BTreeMap<String, T>>> {
-    let places = places(declared)?;
-    let places = places.into_iter().flatten().map(|(place, resources)| {
-        let resources = resources.iter().map(|(name, made)| {
+/// Returns the resources of each place of `part`, by name, with the settings of each as `T`.
+pub fn wanted<T: DeserializeOwned>(part: &Part) -> Result<BTreeMap<String, BTreeMap<String, T>>> {
+    let places = part.resources()?.into_iter().map(|(place, resources)| {
+        let resources = resources.into_iter().map(|(name, made)| {
             let what = format!("`{name}` of `{place}`");
-            Ok((name.clone(), settings(&what, made)?))
+            Ok((name, settings(&what, &made)?))
         });
-        Ok((place.clone(), resources.collect::<Result<_>>()?))
+        let resources = resources.collect::<Result<_>>()?;
+        Ok((place, resources))
     });
     places.collect()
 }

@@ -7,9 +7,10 @@
 use std::collections::BTreeMap;
 
 use controller::{Change, Controller, Facts, Permit, Resources};
+use locket::controller::Part;
 use locket::schema::Result;
-use locket::schema::setting::{LOCKET, LOCKET_ID};
-use locket::{Declared, setting};
+use locket::schema::setting::{HOST, LOCKET, LOCKET_ID};
+use locket::setting;
 use serde::Serialize;
 
 use crate::client::Client;
@@ -70,8 +71,8 @@ impl Controller for GoogleCloud {
     type State = State;
     type Step = Step;
 
-    async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Wanted>> {
-        wanted(declared)
+    async fn wanted(&self, part: &Part, _: &Facts) -> Result<BTreeMap<String, Wanted>> {
+        wanted(part)
     }
 
     async fn open(&self, project: &str) -> Result<Place> {
@@ -117,20 +118,20 @@ impl Controller for GoogleCloud {
     }
 }
 
-fn wanted(declared: &Declared) -> Result<BTreeMap<String, Wanted>> {
+fn wanted(part: &Part) -> Result<BTreeMap<String, Wanted>> {
     let mut wanted: BTreeMap<String, Wanted> = BTreeMap::new();
-    let projects = provider::places(declared)?;
-    for (project, resources) in projects.into_iter().flatten() {
+    for (project, resources) in part.resources()? {
         let made = wanted.entry(project.clone()).or_default();
-        made.builder = declared.declaration.builder.host.to_string();
+        made.builder = setting(HOST)?;
         for (name, settings) in resources {
             match name.split_once(' ') {
                 Some(("machine", host)) => {
-                    let machine = provider::settings(name, settings)?;
+                    let machine = provider::settings(&name, &settings)?;
                     made.machines.insert(host.to_owned(), machine);
                 }
                 Some(("bucket", bucket)) => {
-                    let (name, settings) = (bucket.to_owned(), provider::settings(name, settings)?);
+                    let (name, settings) =
+                        (bucket.to_owned(), provider::settings(&name, &settings)?);
                     made.storage = Some(storage::Wanted { name, settings });
                 }
                 _ => {

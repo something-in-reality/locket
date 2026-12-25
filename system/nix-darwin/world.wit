@@ -1,14 +1,15 @@
 package locket:nix-darwin-component;
 
-/// Switches a Mac to the declaration. Its `run` follows its kernel's declarations through
-/// `locket:kernel/host`, and publishes what it finds of the Mac, and what it changes, on
+/// Switches a Mac to the declaration. Its `run` makes its part of each declaration,
+/// asks its kernel through `locket:kernel/host` whether another host answers, and publishes what it finds of the Mac, and what it changes, on
 /// `locket.resource.v1` through `locket:database`. It opens the Mac's sealed files through `locket:key`
 /// and writes them to `/run/secrets`. It copies with nix from
 /// the builder's `locket:builder/store` what the builder has published that it keeps, or builds the
 /// Mac's own system where the builder is of another platform. It sets the profile, and starts and
 /// observes the activation's launchd job, through `locket:programs/unsafe`.
 world nix-darwin {
-    include locket:controller/controller@3.0.0;
+    include locket:controller/controller@4.0.0;
+    import locket:kernel/host@3.0.0;
     import wasi:filesystem/preopens@0.3.2;
     import locket:key/derive@3.0.0;
     import locket:key/open@3.0.0;

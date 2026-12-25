@@ -32,6 +32,7 @@ macro_rules! schemas {
 
 pub mod backup;
 pub mod certificate;
+pub mod controller;
 pub mod database;
 pub mod declaration;
 pub mod dns;
