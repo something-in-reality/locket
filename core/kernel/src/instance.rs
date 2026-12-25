@@ -364,8 +364,13 @@ impl Task {
         }
     }
 
-    /// Returns the component linked, or why it does not load.
+    /// Returns the component linked, or why it does not load. The log says so before, as a host's first start
+    /// compiles each component, and nothing else is to be read on its console meanwhile.
     async fn load(&self) -> std::result::Result<Loaded, String> {
+        tracing::info!(
+            "loading `{}`, which is compiled first unless the cache has it",
+            self.handle.component()
+        );
         let common = &self.handle.common;
         let component = &self.installed.component;
         component
