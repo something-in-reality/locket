@@ -9,8 +9,8 @@ use std::sync::Arc;
 use expect_test::{expect, expect_file};
 use schema::declaration::Declaration;
 use schema::proxy::{Port, Route, Table};
-use schema::test::{fields, filled, later, read};
-use schema::{Caller, Interface, Name, Placement, UserName, native};
+use schema::test::{WORD, fields, filled, later, read, words};
+use schema::{Caller, Interface, Name, Placement, UserName, native, nix};
 use serde_json::{Value, json};
 
 use crate::fixture;
@@ -160,7 +160,7 @@ fn a_declaration_without_one_of_its_fields_allows_no_more_or_is_not_read() {
         let nothing = [json!(null), json!(""), json!([]), json!({})].contains(value);
         let at = if nothing { &mut empty } else { &mut said };
         at.insert(path.clone());
-        match read(&field.left_out(&json)) {
+        match read::<Declaration>(&field.left_out(&json)) {
             Err(_) => drop(always.insert(field.path)),
             Ok(less) => assert_eq!(beyond(&less, &whole), [""; 0], "without `{path}`"),
         }
@@ -170,7 +170,6 @@ fn a_declaration_without_one_of_its_fields_allows_no_more_or_is_not_read() {
     // What a host needs to reach its next system. No release may leave one out, so a new field is none of them.
     let always: Vec<String> = always.into_iter().collect();
     expect![[r#"
-        .builder
         .builder.host
         .builder.key
         .components
@@ -178,7 +177,6 @@ fn a_declaration_without_one_of_its_fields_allows_no_more_or_is_not_read() {
         .components.*.world
         .components.*.world.exports
         .components.*.world.imports
-        .database
         .hosts
         .hosts.*.id
         .hosts.*.platform
@@ -187,52 +185,66 @@ fn a_declaration_without_one_of_its_fields_allows_no_more_or_is_not_read() {
         .hosts.*.system.path
         .hosts.*.users
         .locket
-        .serial
-        .storage
-        .storage.address"#]]
+        .serial"#]]
     .assert_eq(&always.join("\n"));
 }
 
 #[test]
 fn a_later_release_that_renames_all_that_it_may_is_read_and_allows_no_more() {
     let whole = filled();
-    let later = read(&later(&whole)).expect("it is read");
+    let later: Declaration = read(&later(&whole)).expect("it is read");
     assert_eq!(beyond(&later, &whole), [""; 0]);
     assert_eq!(later.systems(), whole.systems());
 }
 
+/// Returns what `declaration` has `host` switch to, and where it gets that from.
+fn switches(declaration: &Declaration, host: &Name) -> Value {
+    let part = declaration.part(&nix::NIXOS, host);
+    let mut places = part.resources().expect("its places");
+    let mut own = places.remove(host.as_str()).expect("the host's");
+    let mut system = own.remove(nix::SYSTEM).expect("a system");
+    // What it boots tells whether it restarts, and is read of the system itself where nobody says it. Whether
+    // the host builds it follows from the two platforms.
+    let said = system.as_object_mut().expect("an object");
+    said.retain(|name, _| ["system", "builder"].contains(&name.as_str()));
+    system
+}
+
 #[test]
-fn a_word_that_a_release_does_not_know_leaves_out_what_it_says_alone() {
+fn a_word_that_a_release_does_not_know_is_as_if_nobody_had_said_it() {
     let whole = filled();
-    let (json, _) = fields(&whole);
-    let vm = |at: &str| format!("/hosts/vm/{at}");
-    for (at, word, lost) in [
-        (vm("platform"), "riscv64-linux", None),
-        (
-            vm("serve/mail.vm.example.org/443/tls"),
-            "quic",
-            Some("mail.vm.example.org:443"),
-        ),
-        (
-            "/components/site/topics/site.note.v1".to_owned(),
-            "10 events",
-            Some("site.note.v1"),
-        ),
-    ] {
-        let mut later = json.clone();
-        *later.pointer_mut(&at).expect("it is there") = json!(word);
-        let later = read(&later).expect("it is read");
-        assert_eq!(beyond(&later, &whole), [""; 0], "`{word}`");
-        let left = allows(&later, &whole);
-        let gone = allows(&whole, &whole);
-        let gone: Vec<&String> = gone.difference(&left).collect();
-        assert_eq!(gone.is_empty(), lost.is_none(), "`{word}`: {gone:?}");
-        assert!(
-            gone.iter().all(|it| it.contains(lost.unwrap_or_default())),
-            "{gone:?}"
-        );
-        assert_eq!(later.systems(), whole.systems());
+    let mut refused = BTreeSet::new();
+    for (path, json) in words(&whole) {
+        let Ok(later) = read::<Declaration>(&json) else {
+            refused.insert(path);
+            continue;
+        };
+        // A text that means nothing to this release is known, whatever it says.
+        if serde_json::json!(later).to_string().contains(WORD) {
+            continue;
+        }
+        assert_eq!(beyond(&later, &whole), [""; 0], "`{path}`");
+        for (host, system) in later.systems() {
+            assert_eq!(whole.systems()[&host], system, "`{path}`");
+        }
+        // No host stays behind for a word that is read: each is told of the same system, from the same
+        // builder.
+        for host in later.hosts.keys() {
+            assert_eq!(switches(&later, host), switches(&whole, host), "`{path}`");
+        }
+        let hosts = whole.hosts.len() - usize::from(path == ".hosts.* (name)");
+        assert_eq!(later.systems().len(), hosts, "`{path}`");
     }
+    // What a host needs of itself to reach its next system, and the locket.
+    let refused: Vec<String> = refused.into_iter().collect();
+    expect![[r#"
+        .builder.host
+        .builder.key
+        .hosts.*.id
+        .hosts.*.system.derivation
+        .hosts.*.system.path
+        .locket"#]]
+    .assert_eq(&refused.join("\n"));
 }
 
 fn saved() -> PathBuf {

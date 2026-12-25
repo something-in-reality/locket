@@ -40,6 +40,7 @@ mod hostname;
 pub mod interface;
 pub mod kernel;
 pub mod key;
+mod known;
 pub mod native;
 pub mod nix;
 pub mod programs;

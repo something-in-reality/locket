@@ -93,7 +93,7 @@ impl Keys<'_> {
     }
 
     pub(crate) fn builder(&self, host: &Name, component: &Name) -> Result<PublicKey, Error> {
-        let before = self.before.map(|before| &before.builder);
+        let before = self.before.and_then(|before| before.builder.as_ref());
         if let Some(before) = before.filter(|before| before.host == *host) {
             return Ok(before.key.clone());
         }

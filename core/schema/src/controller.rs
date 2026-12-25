@@ -15,7 +15,7 @@ use serde_with::{DisplayFromStr, serde_as};
 use crate::declaration::{Builder, Declaration, Places, System};
 use crate::nix::{BUILDER, Boots, NIX_DARWIN, NIXOS, PublicKey, SYSTEM};
 use crate::resource::{self, At, Stage};
-use crate::{Error, Name, Result};
+use crate::{Error, Name, Result, known};
 
 include!(concat!(env!("OUT_DIR"), "/controller/resources.rs"));
 include!(concat!(env!("OUT_DIR"), "/controller/look.rs"));
@@ -132,12 +132,14 @@ impl From<Change> for (At, Stage) {
 pub struct Target {
     pub system: System,
     /// What the system boots, or `None` for a Mac's.
+    #[serde(default, deserialize_with = "known::one")]
     pub boots: Option<Boots>,
     /// Whether the host builds it itself, from a derivation that the builder keeps.
     pub own: bool,
     /// The builder's resource that is the build, or its derivation.
     pub resource: String,
-    pub builder: Builder,
+    /// `None` where nobody builds.
+    pub builder: Option<Builder>,
 }
 
 /// The settings of a resource of the builder's: a host's system that it builds, `system <host>`, or its derivation, which it
@@ -188,11 +190,14 @@ impl Declaration {
 
     /// Returns the system of each host that the builder builds, or the derivation of that of each other.
     fn builds(&self) -> Places {
+        let Some(Builder { host: builder, key }) = &self.builder else {
+            return Places::new();
+        };
         let builds = self.systems().into_iter().map(|(host, system)| {
-            let key = self.builder.key.clone();
+            let key = key.clone();
             (self.built(&host), json!(Build { system, key }))
         });
-        [(self.builder.host.to_string(), builds.collect())].into()
+        [(builder.to_string(), builds.collect())].into()
     }
 
     /// Returns the name of the builder's resource from which `host` has its system.
@@ -222,5 +227,37 @@ impl Declaration {
         let files = sealed.map(|(path, _)| (format!("{FILE}{path}"), Value::Null));
         let resources: BTreeMap<_, _> = system.into_iter().chain(files).collect();
         [(host.to_string(), resources)].into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+    use crate::test::{CLOUD, LAPTOP, filled, shape};
+
+    // The command of a later release tells controllers of this one these, before it installs theirs. A field
+    // may be added, and none that they need.
+    #[test]
+    fn the_shape_of_what_builds_and_switches_a_system() {
+        let declaration = filled();
+        let resources = |component: &Name, host: &Name| {
+            let part = declaration.part(component, host);
+            let mut places = part.resources().expect("its places");
+            places.pop_first().expect("a place").1
+        };
+        let target = resources(&NIXOS, &CLOUD).remove(SYSTEM).expect("a system");
+        let target: Target = serde_json::from_value(target).expect("a target");
+        let builder = &declaration.builder.as_ref().expect("a builder").host;
+        let mut builds = resources(&BUILDER, builder);
+        let build = builds.remove(&format!("{DERIVATION}{LAPTOP}"));
+        let build: Build = serde_json::from_value(build.expect("a build")).expect("a build");
+        expect![[r#"
+            {"boots":{"fstab":"/dev/vda / ext4","initrd":"/nix/store/initrd","kernel":"/nix/store/linux","kernelParams":["quiet"]},"builder":{"host":"vm","key":"test-vm:Nnyqx9y/EP+snYnG3mgzrAhzwkoqGSIiIRikjj9tuIs="},"own":false,"resource":"system cloud","system":{"derivation":"/nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv","path":"/nix/store/kp4aprva622n91mjpqfanb6d32wamv47-system-cloud-1"}}
+              needs .builder.host .builder.key .own .resource .system .system.derivation .system.path
+            {"key":"test-vm:Nnyqx9y/EP+snYnG3mgzrAhzwkoqGSIiIRikjj9tuIs=","system":{"derivation":"/nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv","path":"/nix/store/z7asrw9nsykr0jl7ahp73ii7pkv8h4bl-system-laptop-1"}}
+              needs .key .system .system.derivation .system.path
+        "#]].assert_eq(&[shape(&target), shape(&build)].concat());
     }
 }

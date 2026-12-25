@@ -31,7 +31,7 @@ use crate::proxy::PROXY;
 use crate::resource::Key;
 use crate::{
     Caller, Event, Hostname, Interface, Name, ParseError, Placement, Request as _, Result,
-    Retention, TopicName, UserName, interface, nix,
+    Retention, TopicName, UserName, interface, known, nix,
 };
 
 /// The format of an envelope whose body is a declaration's JSON.
@@ -48,7 +48,8 @@ pub fn format(directory: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// What every version of locket reads of a declaration.
+/// What every version of locket reads of a declaration, before it knows who signed it. Whatever else a
+/// release has to say is in the body.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
@@ -65,6 +66,8 @@ pub struct Envelope {
     pub digest: Vec<u8>,
     /// Who deployed it, whose host signed it, or `None` if the locket's key signed it.
     pub signer: Option<Signer>,
+    /// An Ed25519 signature, 64 bytes. What a later release puts behind it, such as one of another kind, is
+    /// passed over.
     #[serde_as(as = "IfIsHumanReadable<Base64>")]
     pub signature: Vec<u8>,
 }
@@ -140,7 +143,7 @@ impl Signed {
             return Err(Unopened::Digest);
         }
         let declaration = Declaration::from_body(body).map_err(Unopened::Decode)?;
-        if declaration.serial != envelope.serial || declaration.systems() != envelope.systems {
+        if declaration.serial != envelope.serial {
             return Err(Unopened::Mismatch);
         }
         Ok(declaration)
@@ -196,9 +199,9 @@ impl Envelope {
         locket: &Id<Locket>,
         before: Option<&Declaration>,
     ) -> Result<(), Unopened> {
-        let signature = <[u8; 64]>::try_from(self.signature.as_slice())
-            .map_err(|_| Unopened::Signature(identity::Error::Signature))?;
-        let (message, signature) = (self.message(), Signature::from_bytes(&signature));
+        let signature = self.signature.first_chunk::<64>();
+        let signature = signature.ok_or(Unopened::Signature(identity::Error::Signature))?;
+        let (message, signature) = (self.message(), Signature::from_bytes(signature));
         let verified = match &self.signer {
             None => locket.verify(&message, &signature),
             Some(signer) => {
@@ -233,9 +236,14 @@ impl Event for Envelope {
     }
 }
 
-/// What the locket's files make. A release reads the declarations of others: it passes over a field that it does
-/// not know, and leaves out an entry of a map whose words it does not know. So a field that is missing never
-/// allows more than with it: a new field is optional, says what is allowed, and limits no other.
+/// What the locket's files make. A release reads the declarations of others: it passes over a field that it
+/// does not know, and a word that it does not know is as if nobody had said it (`known.rs`). So
+/// a field that is missing never allows more than with it: a new field is optional, says what is allowed, and
+/// limits no other.
+///
+/// But what a host needs to reach the next release refuses the whole declaration where it is not read: what
+/// is said of a host or a component whose name is read, and the builder. Without it the host would settle for
+/// what it has, or stop all that it runs, and stay behind for good.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declaration {
@@ -245,22 +253,33 @@ pub struct Declaration {
     pub recipient: String,
     /// One above that of the declaration it was made from.
     pub serial: u64,
+    #[serde(deserialize_with = "known::named")]
     pub hosts: BTreeMap<Name, Host>,
-    pub database: Name,
-    pub storage: Storage,
-    pub builder: Builder,
+    /// The host of the log. `None` for none.
+    #[serde(default, deserialize_with = "known::one")]
+    pub database: Option<Name>,
+    #[serde(default, deserialize_with = "known::one")]
+    pub storage: Option<Storage>,
+    /// `None` where nobody builds, and so no host gets another system. One that is not read refuses the
+    /// declaration, as a host needs it to reach its next system.
+    #[serde(default)]
+    pub builder: Option<Builder>,
     /// The host that the locket's hostnames point to.
+    #[serde(default, deserialize_with = "known::one")]
     pub proxy: Option<Name>,
     /// The hostname of the locket's relay, which each host's endpoint uses beside iroh's. `None` for iroh's
     /// alone.
+    #[serde(default, deserialize_with = "known::one")]
     pub relay: Option<Hostname>,
     /// What each provider makes.
+    #[serde_as(as = "MapSkipError<_, _>")]
     #[serde(default)]
     pub resources: BTreeMap<Name, Made>,
+    #[serde(deserialize_with = "known::named")]
     pub components: BTreeMap<Name, Component>,
     /// Each resource that whoever deployed it named as lost. A controller changes no other in a way
     /// that loses what cannot be made again.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known::list")]
     pub losing: BTreeSet<Key>,
 }
 
@@ -269,9 +288,11 @@ pub type Places = BTreeMap<String, BTreeMap<String, Value>>;
 
 /// What a provider makes, which only the version of the provider that it is written for reads: another one could take
 /// a resource that is named otherwise now for one that is no longer wanted.
+#[serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Made {
     /// The version of the provider in the system of each of its hosts: the store path of its file.
+    #[serde_as(as = "MapSkipError<_, _>")]
     #[serde(default)]
     pub versions: BTreeMap<Name, nix::StorePath>,
     #[serde(default)]
@@ -316,11 +337,13 @@ pub struct Host {
     #[serde(deserialize_with = "Option::deserialize")]
     pub system: Option<System>,
     /// What the system boots, or `None` for a Mac's or where there is none.
+    #[serde(default, deserialize_with = "known::one")]
     pub boots: Option<nix::Boots>,
     /// `locket.serve` of its modules: each public port of each hostname, and where it is forwarded.
-    #[serde_as(as = "BTreeMap<_, MapSkipError<DisplayFromStr, _>>")]
+    #[serde_as(as = "MapSkipError<_, MapSkipError<DisplayFromStr, _>>")]
     #[serde(default)]
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
+    #[serde(deserialize_with = "known::list")]
     pub users: BTreeSet<UserName>,
     /// The age recipient of what only the host opens.
     #[serde(default)]
@@ -490,10 +513,12 @@ pub fn credential(host: &Name) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Component {
     pub world: World,
+    #[serde(deserialize_with = "known::list")]
     pub hosts: Vec<Name>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known::list")]
     pub hostnames: Vec<Hostname>,
     /// The secrets that it opens through `locket:key`, by name.
+    #[serde_as(as = "MapSkipError<_, _>")]
     #[serde(default)]
     pub sealed: BTreeMap<String, Item>,
     /// The topics that it reads and writes: its own, which no other has, and those of locket's.
@@ -511,7 +536,9 @@ impl Component {
 /// The interfaces that a component imports and exports.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct World {
+    #[serde(deserialize_with = "known::list")]
     pub imports: Vec<Interface>,
+    #[serde(deserialize_with = "known::list")]
     pub exports: Vec<Interface>,
 }
 
@@ -547,7 +574,7 @@ impl World {
 /// that host among its readers.
 #[serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Item(#[serde_as(as = "BTreeMap<_, Base64>")] pub BTreeMap<Name, Vec<u8>>);
+pub struct Item(#[serde_as(as = "MapSkipError<_, Base64>")] pub BTreeMap<Name, Vec<u8>>);
 
 impl Declaration {
     /// Returns the declaration as the body of an envelope.
@@ -573,7 +600,8 @@ impl Declaration {
     /// the database's.
     #[must_use]
     pub fn backs_up(&self, host: &Name) -> bool {
-        !self.storage.is_folder() || *host == self.database
+        (self.storage.as_ref())
+            .is_some_and(|storage| !storage.is_folder() || self.database.as_ref() == Some(host))
     }
 
     /// Returns each component that runs on `host`.
@@ -585,7 +613,7 @@ impl Declaration {
     /// Returns whether `host` builds its own system, as it is not of the builder's platform.
     pub fn builds_own(&self, host: &Name) -> bool {
         let platform = |host| self.hosts.get(host).map(|host: &Host| host.platform);
-        platform(host) != platform(&self.builder.host)
+        platform(host) != self.builder.as_ref().and_then(|it| platform(&it.host))
     }
 
     /// Returns the app that has the hostname `name`.
@@ -897,6 +925,12 @@ mod tests {
         for before in [None, Some(&before)] {
             assert_eq!(opened(&sealed, before).expect("it opens"), next);
         }
+        // A later release may add a signature of another kind.
+        let mut longer = sealed.clone();
+        longer.envelope.signature.extend([0xff; 80]);
+        assert_eq!(opened(&longer, None).expect("it opens"), next);
+        longer.envelope.signature.truncate(63);
+        assert_matches!(opened(&longer, None), Err(Unopened::Signature(_)));
         let other = Envelope::seal(&next, &crate::test::root(1).child(&LOCKET));
         assert_matches!(opened(&other, Some(&before)), Err(Unopened::Signature(_)));
 
@@ -1203,9 +1237,9 @@ mod tests {
             recipient: String::new(),
             serial,
             hosts: BTreeMap::new(),
-            database: name("home"),
-            storage: Declaration::default().storage,
-            builder: Declaration::default().builder,
+            database: None,
+            storage: None,
+            builder: None,
             proxy: None,
             relay: None,
             resources: BTreeMap::new(),

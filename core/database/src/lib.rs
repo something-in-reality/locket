@@ -325,10 +325,10 @@ impl Shared {
 /// Returns the address of the storage of the database that `declaration` places on `host`, if it does, and the
 /// storage's key, sealed.
 fn placed(declaration: Option<&Arc<Declaration>>, host: &Name) -> Option<(String, Option<Item>)> {
-    let placed = declaration.filter(|declaration| declaration.database == *host)?;
+    let placed = declaration.filter(|declaration| declaration.database.as_ref() == Some(host))?;
     let database = placed.components.get(&native::DATABASE);
     let key = database.and_then(|database| database.sealed.get(declaration::Storage::KEY));
-    Some((placed.storage.address.clone(), key.cloned()))
+    Some((placed.storage.as_ref()?.address.clone(), key.cloned()))
 }
 
 /// Returns how long the log stays closed after `error`, the `failures`th in a row: a second, doubling
@@ -351,7 +351,7 @@ async fn keep(shared: Arc<Shared>) {
         let storage = placed(declarations.borrow_and_update().as_ref(), host);
         let served = async {
             match &storage {
-                Some(_) => shared.serve(&mut failures).await,
+                Some((address, _)) => shared.serve(address, &mut failures).await,
                 None => std::future::pending().await,
             }
         };
@@ -385,15 +385,14 @@ async fn keep(shared: Arc<Shared>) {
 }
 
 impl Shared {
-    /// Opens the log in the storage of the declaration, and has it answer the calls until something
-    /// fails, which it returns.
-    async fn serve(&self, failures: &mut u32) -> Error {
+    /// Opens the log in the storage at `address`, the declaration's, and has it answer the calls until
+    /// something fails, which it returns.
+    async fn serve(&self, address: &str, failures: &mut u32) -> Error {
         let declarations = self.kernel.declarations();
         let declaration = || declarations.borrow().clone().expect("one is applied");
         let opened = async {
             let key = self.kernel.secret(declaration::Storage::KEY.to_owned());
             let key = key.map_err(Error::Key)?.map(Zeroizing::new);
-            let address = &declaration().storage.address;
             let storage = (self.reach)(address, key.as_ref().map(|key| key.as_slice()))?;
             let opened = Open::new(storage, self.kernel.locket(), self.kernel.random());
             timeout(ANSWER, opened)

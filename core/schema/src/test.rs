@@ -132,11 +132,11 @@ impl Default for Declaration {
             recipient: format!("recipient of {LOCKET}"),
             serial: 1,
             hosts,
-            database: CLOUD,
-            storage: Storage {
+            database: Some(CLOUD),
+            storage: Some(Storage {
                 address: "file:///srv/locket".to_owned(),
-            },
-            builder: builder(),
+            }),
+            builder: Some(builder()),
             proxy: Some(CLOUD),
             relay: None,
             resources: BTreeMap::new(),
@@ -289,10 +289,10 @@ pub fn filled() -> Declaration {
         recipient,
         serial: 7,
         hosts,
-        database: CLOUD,
-        storage: Storage {
+        database: Some(CLOUD),
+        storage: Some(Storage {
             address: text("gs://example"),
-        },
+        }),
         builder,
         proxy: Some(CLOUD),
         relay: Some(Hostname::from_static("relay.example.org")),
@@ -365,6 +365,51 @@ pub fn fields<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> (Value,
         }
     }
     (json, fields)
+}
+
+/// A word that no release knows as anything but a text.
+pub const WORD: &str = "a word of a later release!";
+
+/// Returns the JSON of `value` with one of its words, or of the names in its maps, changed to [`WORD`], for
+/// each, with the path to it.
+#[must_use]
+pub fn words<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> Vec<(String, Value)> {
+    let (json, fields) = fields(value);
+    let typed: BTreeSet<String> = fields.into_iter().map(|field| field.of).collect();
+    let mut words = Vec::new();
+    let mut unread = vec![(String::new(), String::new())];
+    while let Some((path, pointer)) = unread.pop() {
+        let changed = |change: &dyn Fn(&mut Value)| {
+            let mut json = json.clone();
+            change(json.pointer_mut(&pointer).expect("it is there"));
+            json
+        };
+        match json.pointer(&pointer).expect("it is there") {
+            Value::String(_) => words.push((path, changed(&|word| *word = json!(WORD)))),
+            Value::Array(entries) => {
+                let entries = 0..entries.len();
+                unread.extend(entries.map(|at| (format!("{path}[]"), format!("{pointer}/{at}"))));
+            }
+            Value::Object(object) => {
+                for name in object.keys() {
+                    let map = !typed.contains(&pointer);
+                    let path = format!("{path}.{}", if map { "*" } else { name });
+                    if map {
+                        let renamed = changed(&|object| {
+                            let object = object.as_object_mut().expect("an object");
+                            let entry = object.remove(name).expect("it is there");
+                            object.insert(WORD.to_owned(), entry);
+                        });
+                        words.push((format!("{path} (name)"), renamed));
+                    }
+                    let escaped = name.replace('~', "~0").replace('/', "~1");
+                    unread.push((path, format!("{pointer}/{escaped}")));
+                }
+            }
+            _ => {}
+        }
+    }
+    words
 }
 
 /// Returns the JSON of `value`, and the fields without which it is not read.

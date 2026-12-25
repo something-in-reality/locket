@@ -38,10 +38,10 @@ struct Process {
 fn declaration(place: &Place, serial: u64, host: Name) -> Declaration {
     let mut declaration = Declaration {
         serial,
-        database: host.clone(),
-        storage: Storage {
+        database: Some(host.clone()),
+        storage: Some(Storage {
             address: place.storage.to_string(),
-        },
+        }),
         ..Declaration::default()
     };
     let users = &mut declaration.hosts.get_mut(&host).expect("a host").users;

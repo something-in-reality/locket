@@ -12,7 +12,7 @@ use backon::Retryable as _;
 use futures::StreamExt as _;
 use kernel::{Message, WAITS};
 use schema::database::Start;
-use schema::declaration::{Declaration, Envelope, Signed};
+use schema::declaration::{Builder, Declaration, Envelope, Signed};
 use schema::kernel::{Deploy, State, Status};
 use schema::nix::{Add, BUILDER};
 use schema::resource::{Resource, Stage};
@@ -105,8 +105,10 @@ pub(crate) async fn deploy(
             }
         }
     };
-    if exit == Exit::Unfinished && !given {
-        let builder = &declaration.builder.host;
+    if let Some(Builder { host: builder, .. }) = &declaration.builder
+        && exit == Exit::Unfinished
+        && !given
+    {
         let text = format!(
             "{builder} never got what it has to build; run `locket deploy` again once it answers"
         );
@@ -148,11 +150,13 @@ async fn hand(locketd: &Locketd, draft: Signed) -> Result<Envelope> {
 /// goes on from what the one before it added; the person is told why. What the builder's nix refuses
 /// is final.
 async fn copied(machine: &Machine, declaration: &Declaration) -> Result<()> {
+    let Some(Builder { host: builder, .. }) = &declaration.builder else {
+        return Ok(());
+    };
     let (locketd, nix) = (machine.locketd(), machine.nix());
     let systems = declaration.systems().into_values();
     let derivations = systems.map(|system| system.derivation.to_string());
     let derivations: BTreeSet<String> = derivations.collect();
-    let builder = &declaration.builder.host;
     let copy = || async {
         // What the builder's nix asks for is in the answer to the call that carries this one's store.
         let (mut asks, asked) = futures::channel::mpsc::channel(1);
@@ -222,10 +226,12 @@ async fn follow(locketd: &Locketd, goal: Goal<'_>, out: &mut (dyn Write + Send))
             () = tokio::time::sleep_until(advanced + SILENT), if !noted => {
                 noted = true;
                 if following.story.statuses.is_empty() {
-                    let database = &declaration.database;
-                    let text = format!(
-                        "the hosts go on without the database on {database}, which does not answer yet"
-                    );
+                    let text = match &declaration.database {
+                        Some(host) => format!(
+                            "the hosts go on without the database on {host}, which does not answer yet"
+                        ),
+                        None => "the hosts have no database, so nothing is known of them".to_owned(),
+                    };
                     writeln!(out, "{}", Line::note(locketd.unanswered(text)))?;
                 }
                 continue;
@@ -319,12 +325,14 @@ impl Following<'_> {
             declaration,
             ..
         } = self.goal;
-        let builder = &declaration.builder.host;
-        let built = self.story.stage(envelope, builder, &BUILDER) == Some(&Stage::Settled);
+        let builder = declaration.builder.as_ref().map(|it| &it.host);
+        let built = builder.is_none_or(|builder| {
+            self.story.stage(envelope, builder, &BUILDER) == Some(&Stage::Settled)
+        });
         let mut makes = self.resources();
         let makes = makes.any(|resource| {
             matches!(resource.stage, Stage::Making { .. })
-                && (built || resource.key.host == *builder)
+                && (built || Some(&resource.key.host) == builder)
         });
         if makes { LONG } else { QUIET }
     }

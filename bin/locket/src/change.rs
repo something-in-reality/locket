@@ -6,7 +6,7 @@ use anyhow::Result;
 use identity::{Root, Seed};
 use manifest::{Files, Manifest, Printed, SecretFile, Versions};
 use schema::Name;
-use schema::declaration::{Component, Declaration, Host, Made, World};
+use schema::declaration::{Component, Declaration, Host, Made, Storage, World};
 use schema::interface::http;
 use seal::Seal;
 use serde_json::Value;
@@ -127,9 +127,9 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration, inputs: &BTreeSet<Na
     }
     let places = |it: &Declaration| {
         [
-            ("database", Some(it.database.to_string())),
-            ("storage", Some(it.storage.address.clone())),
-            ("builder", Some(it.builder.host.to_string())),
+            ("database", it.database.as_ref().map(Name::to_string)),
+            ("storage", it.storage.as_ref().map(|it| it.address.clone())),
+            ("builder", it.builder.as_ref().map(|it| it.host.to_string())),
             ("proxy", it.proxy.as_ref().map(Name::to_string)),
         ]
     };
@@ -139,8 +139,8 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration, inputs: &BTreeSet<Na
         let to = to.as_deref().unwrap_or("none");
         Line::change(Mark::Change, format!("{what}: {to}"))
     }));
-    let is_folder = to.storage.address.starts_with("file://");
-    if from.storage.address != to.storage.address || (is_folder && from.database != to.database) {
+    let is_folder = to.storage.as_ref().is_some_and(Storage::is_folder);
+    if from.storage != to.storage || (is_folder && from.database != to.database) {
         let text =
             "the log begins empty, unless you copy `log` and `files` to its new storage first";
         lines.push(Line::warning(text));
@@ -362,7 +362,7 @@ mod tests {
         laptop.recipient.push('0');
         let vm = next.hosts.get_mut(&VM).expect("vm");
         vm.system = None;
-        next.builder.host = LAPTOP;
+        next.builder.as_mut().expect("a builder").host = LAPTOP;
         let site = next.components.get_mut(&SITE).expect("site");
         site.topics.clear();
         site.world

@@ -1262,8 +1262,12 @@ fn said(declaration: &Declaration) -> Files {
         records: records.collect(),
         ports: ports.collect(),
         secret: None,
-        database: declaration.database.to_string(),
-        storage: declaration.storage.address.clone(),
+        database: (declaration.database.iter())
+            .map(ToString::to_string)
+            .collect(),
+        storage: (declaration.storage.iter())
+            .map(|it| it.address.as_str())
+            .collect(),
         relay: declaration.relay.iter().map(ToString::to_string).collect(),
         abroad: false,
         large: (declaration

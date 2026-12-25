@@ -266,7 +266,7 @@ fn deployed(inner: &Inner) -> Option<Envelope> {
     let declaration = stored.declaration()?;
     let envelope = stored.newest();
     envelope
-        .filter(|_| declaration.database == *inner.host())
+        .filter(|_| declaration.database.as_ref() == Some(inner.host()))
         .cloned()
 }
 

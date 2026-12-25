@@ -114,8 +114,14 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
 - Any host with a user can deploy everything but a new host, a new builder and a guest on another Mac, which take the
   locket's key. Without it the deploy says why, and changes nothing.
-- A host runs the declaration of any later release, and installs the system that it names. What it does not know of it
-  allows nothing. A command of an older release says which fields it does not know, and leaves them out of what it deploys.
+- A host runs the declaration of any later release, and installs the system that it names. What it does not
+  know of it allows nothing. But what it needs to get to that system, its own entry and the builder, it must
+  be able to read, or it refuses the declaration and says so: no host stays behind and says that it is
+  settled. A command of an older release says which fields it does not know, and leaves them out of what it
+  deploys.
+- An event that a release cannot read counts as none.
+- The names `builder`, `proxy`, `nixos`, `nix-darwin`, `kernel` and `unsafe` never change: secrets are derived
+  by them, sealed files name them, and they decide who writes an event.
 - A provider makes only what is written for its own version. The one before leaves everything as it is until its host has
   switched.
 - A deploy that removes a host ends every call that the host has open on another, such as a shell, and one that no longer

@@ -51,9 +51,12 @@ pub(crate) async fn fetch(need: &Need) -> Result<()> {
         return Ok(());
     }
     let copied = if target.own { derivation } else { path };
+    let Some(builder) = &target.builder else {
+        return Err(Error::Unbuilt(copied.clone()));
+    };
     if !missing(std::slice::from_ref(copied)).await?.is_empty() {
         built(need, copied).await?;
-        copy(copied, &target.builder.key).await?;
+        copy(copied, &builder.key).await?;
     }
     if target.own {
         realise(&target.system).await?;

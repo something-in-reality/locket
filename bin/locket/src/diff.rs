@@ -154,7 +154,7 @@ impl Plan {
             .into_iter()
             .partition(|own| answers(running, &declaration, own));
         let looks = looked(&locketd, asked, &declaration);
-        let (looked, story) = futures::join!(looks, told(&locketd, &running.database));
+        let (looked, story) = futures::join!(looks, told(&locketd, running.database.as_ref()));
 
         let story = story.unwrap_or_else(|silent| {
             notes.push(silent);
@@ -446,7 +446,8 @@ fn restarted(key: &Key) -> &str {
 
 /// Returns what the database holds of the hosts and their controllers, or a line that says why it
 /// does not answer.
-async fn told(locketd: &Locketd, database: &Name) -> Result<Story, Line> {
+async fn told(locketd: &Locketd, database: Option<&Name>) -> Result<Story, Line> {
+    let database = database.map_or("no host", Name::as_str);
     let text = format!(
         "this lacks what was refused before, which hosts lag and which have no new backup, as the database on \
          {database} does not answer"
@@ -725,9 +726,9 @@ mod tests {
         story.backups = [(CLOUD, days(1)), (VM, days(2))].into();
         let [cloud, laptop] = ["the newest backup of cloud is ", "no backup of laptop is "];
         assert_eq!(shown(&running, &story), [cloud], "a folder of cloud");
-        running.storage = Storage {
+        running.storage = Some(Storage {
             address: "gs://example".to_owned(),
-        };
+        });
         assert_eq!(shown(&running, &story), [cloud, laptop]);
     }
 }

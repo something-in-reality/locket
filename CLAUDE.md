@@ -45,7 +45,7 @@ branch of its own, the model is wrong. Derive state instead of storing it.
 | Part | Guarantee |
 |---|---|
 | `identity` | The same key and name always derive the same secret |
-| `schema` | Changing the shape of anything stored or sent changes its hash, which a test pins |
+| `schema` | What outlives a release may grow, and a release leaves out what it cannot read of a later one's |
 | `manifest` | What `SPECIFICATION.md` says of the files |
 | `net` | A message comes from the host whose key it carries, whole or not at all |
 | `kernel` | A component runs in a sandbox, and calls only what its world imports |
@@ -97,22 +97,29 @@ person writes.
 
 ## The declaration
 
-A declaration is JSON, and is signed as its *envelope*: the serial, the digest of the declaration it was made from, each
-host's system, the BLAKE3 hash of the JSON's bytes, who deployed it. The layout of the envelope never changes.
+A declaration is JSON, and is signed as its *envelope*: the serial, the digest of the declaration it was made
+from, each host's system, the BLAKE3 hash of the JSON's bytes, who deployed it. The layout of the envelope
+never changes: what is new goes into the JSON. Only behind the 64 bytes of the signature may a later release
+put another one, which this one passes over.
 
-- **Every release reads the declarations of every other.** A host runs the newest, whichever release made it, and so
-  installs the next release. It passes over a field that it does not know, keeps the bytes as it was handed them, and
-  hands them on.
-- **A field that is missing allows less, never more, and nothing is deleted for good because it is missing.** So a new field is optional, says what is allowed, and limits no
-  other field; and none changes its meaning. `core/kernel/src/rights.rs` holds that for every field: it leaves each out,
-  and compares what the declaration allows. It also reads the declaration that each release has saved in
+- **Every release reads the declarations of every other.** A host runs the newest, whichever release made it,
+  and so installs the next release. It passes over a field that it does not know, keeps the bytes as it was
+  handed them, and hands them on. A word that it does not know is as if nobody had said it: a hostname, a
+  user, an interface, a host's name. But what a host needs to reach the next release refuses the whole where
+  it cannot be read: the entry of a host or a component whose name it knows, and the builder. Else a host
+  would stay behind for good and say that it is settled.
+- **A field that is missing allows less, never more, and nothing is deleted for good because it is missing.**
+  So a new field is optional, says what is allowed, and limits no other field; and none changes its meaning.
+  `core/kernel/src/rights.rs` holds that for every field: it leaves each out, and changes each word, and
+  compares what the declaration allows. It also reads the declaration that each release has saved in
   `core/kernel/declarations`, where a release copies `current.*` to the name of its version.
 - What a provider makes names the version of the provider that it is written for, and another version leaves everything
   as it is.
 - The release that the files lock makes the declaration: a command of another one runs `nix run .#locket` in its
   place.
 - What crosses a release keeps its layout: the envelope, `locket/kernel/8` between kernels, the interfaces of
-  `core/locket/wit` that a kernel serves, what is on the hosts' disks, and the events.
+  `core/locket/wit` that a kernel serves, and what is on the hosts' disks. The events are JSON by the
+  declaration's rule.
 
 - `locket deploy` hands it to the `locketd` of its own machine, which signs it with the host's key, for the user who
   asks. A kernel accepts what the locket's key signed, or a host that has that user in the declaration before.
@@ -176,11 +183,13 @@ opened it last has it. If anything fails, it closes the log, waits, and opens it
   database does not answer. So no component keeps a copy, and none waits for the database to act on what it knew.
 - Positions are 1, 2, 3 and so on. A reader after a position that the log has not reached is refused, and starts anew.
 - A host's clock is right, as NTP keeps it. Nothing here corrects one.
-- Each event of `locket.*` has one writer, by its component and host, which the database checks (`takes`): the kernel for
-  the first two topics below, a controller for its own resources, `proxy` for the certificates, and the component that
-  switches a host for its failures and backups. Any other component that has the topic reads it. The newest event of a key stays, and a topic says how long
-  an older one does. A changed shape is a new
-  major version of the topic.
+- Each event of `locket.*` is JSON, by the declaration's rule. It has one writer, by its component and host,
+  and the database checks that alone (`takes`), as an event of a later release may say what it cannot read:
+  the kernel for the first two topics below, a controller for its own resources, `proxy` for the certificates,
+  and the component that switches a host for its failures and backups. Any other component that has the topic
+  reads it. The newest event of a key stays, and a topic says how long an older one does. A new field is
+  optional, and any other change a new major version of the topic, which a database that does not know it
+  refuses.
 - What a program writes to its log is not a fact. It stays on its host, in the journal. A failure is a fact.
 
 | Topic | What it says |

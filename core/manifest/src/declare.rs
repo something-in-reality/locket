@@ -96,14 +96,14 @@ impl Manifest<'_> {
             recipient: keys.recipient()?,
             serial: 1,
             hosts,
-            database: database.clone(),
-            storage: declaration::Storage {
+            database: Some(database.clone()),
+            storage: Some(declaration::Storage {
                 address: storage.address,
-            },
-            builder: declaration::Builder {
+            }),
+            builder: Some(declaration::Builder {
                 host: builder.clone(),
                 key: keys.builder(builder, signer)?,
-            },
+            }),
             proxy: locket.proxy.clone(),
             relay: locket.relay.clone(),
             resources: BTreeMap::new(),
