@@ -105,6 +105,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A diff asks each controller what a deploy would do, and that asks its provider: nothing is answered from what was found
   before. One that does not answer in 20 seconds, or cannot say all, is a warning. A deploy goes on without its answer, and
   its controller still refuses to lose what nobody named.
+- The builder builds no system that its store has, such as that of a host that a person installed with it.
 - The builder signs each system that it builds, and each derivation that it keeps for a host of another platform. A host
   takes from it whatever has that signature.
 - Files that are deployed already are deployed again where something was refused or failed before, or where a controller

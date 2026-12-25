@@ -88,6 +88,21 @@ fn a_deploy_does_not_wait_for_a_builder_that_refuses_a_derivation() {
     });
 }
 
+/// Nobody has given the builder what derives its own system.
+#[test]
+fn a_builder_that_is_installed_with_its_system_builds_nothing() {
+    live(Files::default(), async |life| {
+        let guarantee = "a_builder_keeps_a_system_that_it_has_without_building_it";
+        life.pass(Duration::from_secs(60)).await;
+        let early = life.world.keeps_system(VM, VM);
+        must(!early, guarantee, "it keeps what it lacks")?;
+        life.world.hold_system(VM);
+        let keeps = async || life.world.keeps_system(VM, VM).then_some(());
+        let kept = life.until(LONG, keeps).await;
+        must(kept.is_some(), guarantee, "it waits for a derivation")
+    });
+}
+
 /// A provider's answer takes as long as Google's do. What the diff takes is a wait for them alone.
 #[test]
 fn a_diff_asks_the_providers_for_all_that_it_needs_at_once() {

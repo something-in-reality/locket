@@ -105,9 +105,12 @@ pub async fn copy(
     log::start(copying(paths, trusted), Some(answered)).await
 }
 
-/// Builds the path of `system` from its derivation, which must be in the store.
+/// Builds the path of `system`, unless it is in the store, from its derivation, which then must be there.
 pub async fn realise(system: &System) -> Result<()> {
     let System { path, derivation } = system;
+    if missing(std::slice::from_ref(path)).await?.is_empty() {
+        return Ok(());
+    }
     if !missing(std::slice::from_ref(derivation)).await?.is_empty() {
         return Err(Error::Uncopied(derivation.clone()));
     }

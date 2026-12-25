@@ -1068,6 +1068,21 @@ impl World {
         self.hosts.nix().address(&derivation, addressed);
     }
 
+    /// Puts the system that the files have for `host` in its store without what derives it, as a person does who
+    /// installs the host with that system.
+    pub(crate) fn hold_system(&self, host: &str) {
+        let (system, _) = nix::system(&self.files(), host);
+        let added = self.hosts.nix().add(&name(host), [system]);
+        added.expect("it is added");
+    }
+
+    /// Returns whether the builder on `host` keeps the system of `of`.
+    pub(crate) fn keeps_system(&self, host: &str, of: &str) -> bool {
+        let root = self.hosts.directories(&name(host)).root;
+        let link = format!("nix/var/nix/gcroots/locket/builder/system {of}");
+        root.join(link).is_symlink()
+    }
+
     /// Makes each activation on `host` fail, or, if not `failing`, succeed.
     pub(crate) fn break_activation(&self, host: &str, failing: bool) {
         let machine = self.hosts.machine(&name(host));
