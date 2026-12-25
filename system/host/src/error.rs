@@ -25,6 +25,9 @@ pub enum Error {
     Uncopied(StorePath),
     #[error("{0}")]
     GivenUp(String),
+    /// The program that switches the host stops at the same file.
+    #[error("failed to read `{path}`: {error}; once it is removed, the host can switch again")]
+    Unreadable { path: String, error: String },
 }
 
 impl schema::Transient for Error {
@@ -32,9 +35,11 @@ impl schema::Transient for Error {
         match self {
             Error::Locket(error) => error.is_transient(),
             Error::Fetch(_) | Error::Uncopied(_) => true,
-            Error::Invalid { .. } | Error::Unbuilt(_) | Error::Unnamed(_) | Error::GivenUp(_) => {
-                false
-            }
+            Error::Invalid { .. }
+            | Error::Unbuilt(_)
+            | Error::Unnamed(_)
+            | Error::GivenUp(_)
+            | Error::Unreadable { .. } => false,
         }
     }
 }

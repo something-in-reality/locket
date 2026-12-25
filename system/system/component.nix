@@ -14,5 +14,7 @@ name:
     # The confirm timeout in seconds, after which an unconfirmed switch rolls back, and an unconfirmed boot
     # (`locket-boot-check`) restarts the host.
     settings.confirm-timeout = "600";
+    # The component's folder on the host, for a person who has to look at a file there.
+    settings.folder = "${config.services.locket.stateDirectory}/${name}";
   };
 }

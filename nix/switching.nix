@@ -357,7 +357,7 @@ in
                   """Waits until the switch to the system `name` is at `stage`, and returns what is said of that."""
                   with machine.nested(f"waiting until the switch to `{name}` is at `{stage}`"):
                       while True:
-                          trial = json.loads(machine.execute("cat /var/lib/locket/nixos/trial")[1] or "{}")
+                          trial = json.loads(machine.execute("cat /var/lib/locket/nixos/switch")[1] or "{}")
                           now = trial.get("stage")
                           if trial.get("system") == SYSTEMS[name] and stage in ([now] if isinstance(now, str) else now):
                               return None if isinstance(now, str) else now[stage]

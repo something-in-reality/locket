@@ -13,10 +13,9 @@ use host::{Error, Result};
 use locket::schema::Name;
 use locket::schema::nix::{Refusal, StorePath, Systems, tail};
 use locket::schema::setting::{COMPONENT, VERSION};
-use locket::schema::trial::{ANSWERED, ASKED, Asked, KEPT, Stage, TRIAL, Trial};
+use locket::schema::trial::{ANSWERED, ASKED, Asked, KEPT, SWITCH, Stage, Told, Trial};
 use locket::{Command, Process, setting, sleep};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use crate::fetch::Need;
 use crate::files::masked;
@@ -24,6 +23,9 @@ use crate::{CURRENT, links};
 
 /// The component's folder.
 const STATE: &str = "/state";
+
+/// The setting that is the path of the component's folder on the host.
+const FOLDER: &str = "folder";
 
 /// The program of the system that runs that starts `locket-trial`, unless it runs.
 const TRY: &str = "etc/locket/try";
@@ -42,7 +44,7 @@ pub(crate) async fn found() -> Result<Systems> {
         runs,
         boots,
     };
-    Ok(match read::<Trial>(TRIAL).await? {
+    Ok(match last().await? {
         Some(Trial {
             asked: Asked { serial, system, .. },
             stage: Stage::Ended(Some(why)),
@@ -80,13 +82,11 @@ pub(crate) async fn switch(need: &Need, restarts: bool) -> Result<()> {
     };
     write(ASKED, &asked).await?;
     for poll in 0_u32.. {
-        let done = read::<Asked>(ASKED).await?.is_none();
-        let trial = read::<Trial>(TRIAL).await?;
-        let trial = trial.filter(|trial| trial.asked == asked);
-        match trial.map(|trial| trial.stage) {
-            Some(Stage::Ended(None)) if done => break,
-            Some(Stage::Ended(Some(why))) if done => return Err(Error::GivenUp(told(&why).await)),
-            Some(Stage::Keeping(Some(why))) => {
+        let trial = last().await?;
+        match asked.told(trial.as_ref(), &links().await?[0]) {
+            Told::Kept => break,
+            Told::GaveUp(why) => return Err(Error::GivenUp(told(&why).await)),
+            Told::Unwritten(why) => {
                 let why = told(&why).await;
                 let why = format!(
                     "the host runs the new system, but a restart starts the old one until the boot entry of \
@@ -94,12 +94,8 @@ pub(crate) async fn switch(need: &Need, restarts: bool) -> Result<()> {
                 );
                 return Err(locket::schema::Error::Retry(why).into());
             }
-            Some(Stage::Waiting | Stage::Restarting)
-                if links().await?[0] == *system && installed().await? =>
-            {
-                answer(system).await?;
-            }
-            _ => {}
+            Told::Answer if installed().await? => answer(&asked).await?,
+            Told::Answer | Told::Wait => {}
         }
         if poll.is_multiple_of(STARTS) {
             let start = format!("{CURRENT}/{TRY}");
@@ -121,16 +117,13 @@ async fn installed() -> Result<bool> {
 }
 
 /// Waits until another host of the locket has answered, and says so, unless the switch goes on before.
-async fn answer(system: &StorePath) -> Result<()> {
+async fn answer(asked: &Asked) -> Result<()> {
+    let system = &asked.system;
     let over = async {
         loop {
             sleep(POLL).await;
-            let trial = read::<Trial>(TRIAL).await?;
-            let waits = trial.is_some_and(|trial| {
-                trial.asked.system == *system
-                    && matches!(trial.stage, Stage::Waiting | Stage::Restarting)
-            });
-            if !waits {
+            let trial = last().await?;
+            if asked.told(trial.as_ref(), system) != Told::Answer {
                 return Ok(());
             }
         }
@@ -149,10 +142,17 @@ async fn told(why: &str) -> String {
     masked(&tail(why.lines())).await
 }
 
-async fn read<T: DeserializeOwned>(name: &str) -> Result<Option<T>> {
-    let read = locket::filesystem::read(STATE, name).await?;
-    // A file of another release is none.
-    Ok(read.and_then(|read| serde_json::from_slice(&read).ok()))
+/// Returns the last switch of the host.
+async fn last() -> Result<Option<Trial>> {
+    let read = locket::filesystem::read(STATE, SWITCH).await?;
+    let read = read.map(|read| serde_json::from_slice(&read)).transpose();
+    read.map_err(|error| match setting::<String>(FOLDER) {
+        Ok(folder) => Error::Unreadable {
+            path: format!("{folder}/{SWITCH}"),
+            error: error.to_string(),
+        },
+        Err(error) => error.into(),
+    })
 }
 
 async fn write(name: &str, value: &impl Serialize) -> Result<()> {

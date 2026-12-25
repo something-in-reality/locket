@@ -71,7 +71,7 @@ let
     export PATH=${programs}
     if [ "$(systemctl show --property=ActiveState --value locket-trial)" != inactive ]; then exit 0; fi
     exec systemd-run --unit=locket-trial --collect --quiet --service-type=exec --setenv=PATH=${programs} \
-      --property=Restart=on-failure --property=RestartSec=1 --property=StartLimitIntervalSec=0 \
+      --property=Restart=on-failure --property=RestartSec=10 --property=StartLimitIntervalSec=0 \
       ${lib.getExe' cfg.package "locket-trial"} --folder ${cfg.stateDirectory}/nixos \
       --log /var/log/locket/trial.log --limit ${confirmTimeout} \
       --idle ${pkgs.writeShellScript "locket-idle" idle} \

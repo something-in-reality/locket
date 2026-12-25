@@ -1,5 +1,6 @@
 //! `locket-trial`, as a host's system starts it: the platform's own commands do what [`trial::Host`] says.
 
+use std::fs::{File, TryLockError};
 use std::io;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,16 @@ const CURRENT: &str = "/run/current-system";
 
 /// The profile, which names the system that the host boots.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
+
+/// The file of the folder that is locked while the host switches.
+const LOCK: &str = "lock";
+
+/// Runs the program in its arguments as a child that has no input: the shell alone has the lock, and not what the
+/// program leaves running.
+const RUN: &str = r#""$@" < /dev/null; exit"#;
+
+/// The wait before the lock is tried again.
+const POLL: Duration = Duration::from_millis(200);
 
 /// Switches a host to the system that its controller asks for.
 #[derive(Debug, Parser)]
@@ -64,15 +75,40 @@ impl Drop for Group {
 }
 
 impl Arguments {
+    /// Runs `program` for `system` once no other does that this program or one before it started, as one that was
+    /// killed leaves an activation behind on a Mac.
+    async fn alone(&self, program: &Path, system: &StorePath) -> Result<(), String> {
+        let failed = |error: io::Error| format!("failed to lock `{LOCK}`: {error}");
+        let mut options = File::options();
+        let options = options.read(true).write(true).create(true).truncate(false);
+        let lock = options.open(self.folder.join(LOCK)).map_err(failed)?;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => tokio::time::sleep(POLL).await,
+                Err(TryLockError::Error(error)) => return Err(failed(error)),
+            }
+        }
+        // The shell of `RUN` holds it as its input.
+        self.ran(program, Some(system), lock.into()).await
+    }
+
     /// Runs `program`, and returns the last lines that it writes where it fails.
-    async fn ran(&self, program: &Path, system: Option<&StorePath>) -> Result<(), String> {
+    async fn ran(
+        &self,
+        program: &Path,
+        system: Option<&StorePath>,
+        input: Stdio,
+    ) -> Result<(), String> {
         let failed = |error: io::Error| format!("failed to run `{}`: {error}", program.display());
         let log = fs_err::File::create(&self.log).map_err(failed)?;
-        let mut command = std::process::Command::new(program);
+        let mut command = std::process::Command::new("/bin/sh");
         command
+            .args(["-c", RUN, "locket-trial"])
+            .arg(program)
             .args(system.map(StorePath::as_str))
             .process_group(0)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(log.file().try_clone().map_err(failed)?)
             .stderr(log.into_file());
         let mut child = tokio::process::Command::from(command)
@@ -111,19 +147,19 @@ impl trial::Host for Arguments {
     }
 
     async fn idle(&self) -> Result<(), String> {
-        self.ran(&self.idle, None).await
+        self.ran(&self.idle, None, Stdio::null()).await
     }
 
     async fn activate(&self, system: &StorePath) -> Result<(), String> {
-        self.ran(&self.activate, Some(system)).await
+        self.alone(&self.activate, system).await
     }
 
     async fn keep(&self, system: &StorePath) -> Result<(), String> {
-        self.ran(&self.keep, Some(system)).await
+        self.alone(&self.keep, system).await
     }
 
     async fn restart(&self) -> Result<(), String> {
-        self.ran(&self.restart, None).await?;
+        self.ran(&self.restart, None, Stdio::null()).await?;
         // It ends with the host.
         std::future::pending().await
     }

@@ -1,9 +1,11 @@
-use std::cell::RefCell;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use proptest::collection::vec;
 use proptest::prelude::*;
 use schema::test::path;
+use schema::trial::Told;
+use tokio::sync::Notify;
+use tokio::task::AbortHandle;
 
 use super::*;
 
@@ -61,7 +63,7 @@ fn a_switch_goes_on_from_what_is_found() {
             "new",
             false,
             None,
-            Act::Revert,
+            Act::Revert(String::new()),
         ),
         // The boot is counted, so whether the system came up is seen by which one runs.
         (Stage::Restarting, "new", false, None, Act::Wait),
@@ -143,20 +145,30 @@ fn a_newer_declaration_goes_on_with_a_switch_that_has_not_ended_and_begins_anoth
     assert_eq!(super::next(Some(&ended), &seen, LIMIT), Act::Rest);
 }
 
+/// How long after the one before something is asked for.
+#[derive(Debug, Clone, Copy)]
+enum After {
+    Seconds(u64),
+    /// While the program looks so many times which system runs, as it does between two steps.
+    Looks(u32),
+}
+
 /// What befalls a host that switches.
 #[derive(Debug, Clone)]
 struct Life {
     /// Whether it is a Mac, whose profile is what it boots, or counts its boots.
     mac: bool,
-    restarts: bool,
+    /// Whether the activation of `new` fails.
     fails: bool,
     /// Whether the boot entry cannot be written at first.
     full: bool,
     /// For how many seconds somebody else activates a system.
     busy: u64,
-    /// Whether the system's `locketd` reaches another host, after so many seconds.
+    /// Whether another host is reached, after so many seconds of a system.
     answers: Option<u64>,
-    /// After how many seconds each program is stopped, and whether the host is.
+    /// The systems that are asked for, and whether the host restarts into it.
+    asks: Vec<(After, &'static str, bool)>,
+    /// After how many seconds each program is killed, and whether the host is.
     stops: Vec<(u64, bool)>,
 }
 
@@ -164,39 +176,86 @@ struct Life {
 struct Machine {
     life: Life,
     runs: StorePath,
+    /// The system of the newest boot entry, and of the last that came up.
     boots: StorePath,
+    good: StorePath,
     /// Those that were activated whole.
     whole: StorePath,
     full: bool,
-    /// Since when it runs `new`.
-    since: Option<Instant>,
+    /// Since when it runs the system.
+    since: Instant,
+    activation: Option<AbortHandle>,
+    looks: u32,
+    /// Whether nothing else will be asked for.
+    asked: bool,
+    /// Whether the program is killed.
+    killed: bool,
 }
 
-struct Platform(Mutex<Machine>);
+#[derive(Clone)]
+struct Platform {
+    machine: Arc<Mutex<Machine>>,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    restarted: Arc<Notify>,
+    looked: Arc<Notify>,
+}
+
+/// A process of the program, which ends with it, but on a Mac where the program is killed.
+struct Process(Platform, AbortHandle);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if !self.0.with(|machine| machine.killed && machine.life.mac) {
+            self.1.abort();
+        }
+    }
+}
 
 impl Platform {
     fn with<T>(&self, act: impl FnOnce(&mut Machine) -> T) -> T {
-        act(&mut self.0.lock().expect("one thread"))
+        act(&mut self.machine.lock().expect("one thread"))
     }
 
-    fn restarted(&self) {
+    fn restart(&self) {
         self.with(|machine| {
+            if let Some(activation) = machine.activation.take() {
+                activation.abort();
+            }
+            // A boot that nobody confirms goes back to the entry before.
+            if machine.life.mac || machine.life.answers.is_some() {
+                machine.good = machine.boots.clone();
+            }
+            machine.boots = machine.good.clone();
             machine.runs = machine.boots.clone();
             if !machine.life.mac {
                 machine.whole = machine.runs.clone();
             }
-            // A boot that nobody confirms goes back to the entry before.
-            if !machine.life.mac && machine.life.answers.is_none() {
-                machine.runs = path("old");
-                machine.whole = path("old");
-            }
-            machine.since = (machine.runs == path("new")).then(Instant::now);
+            machine.since = Instant::now();
         });
+        self.restarted.notify_waiters();
+    }
+
+    /// Runs `process` once no other does.
+    async fn alone(
+        &self,
+        process: impl Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Result<(), String> {
+        let lock = Arc::clone(&self.lock).lock_owned().await;
+        let process = tokio::spawn(async move {
+            let _lock = lock;
+            process.await
+        });
+        let _process = Process(self.clone(), process.abort_handle());
+        self.with(|machine| machine.activation = Some(process.abort_handle()));
+        process.await.unwrap_or_else(|error| Err(error.to_string()))
     }
 }
 
 impl Host for Platform {
     async fn runs(&self) -> io::Result<StorePath> {
+        self.with(|machine| machine.looks += 1);
+        self.looked.notify_waiters();
+        sleep(Duration::from_millis(100)).await;
         Ok(self.with(|machine| machine.runs.clone()))
     }
 
@@ -205,141 +264,234 @@ impl Host for Platform {
     }
 
     async fn idle(&self) -> Result<(), String> {
-        sleep(Duration::from_secs(self.with(|machine| machine.life.busy))).await;
+        let busy = self.with(|machine| std::mem::take(&mut machine.life.busy));
+        sleep(Duration::from_secs(busy)).await;
         Ok(())
     }
 
     async fn activate(&self, system: &StorePath) -> Result<(), String> {
-        let new = *system == path("new");
-        self.with(|machine| {
-            machine.whole = path("neither");
-            if machine.life.mac {
-                machine.boots = system.clone();
-            }
-        });
-        sleep(Duration::from_secs(20)).await;
-        self.with(|machine| {
-            machine.runs = system.clone();
-            machine.since = new.then(Instant::now);
-            if new && machine.life.fails {
-                return Err("a unit failed".to_owned());
-            }
-            machine.whole = system.clone();
-            Ok(())
+        let (platform, system) = (self.clone(), system.clone());
+        self.alone(async move {
+            platform.with(|machine| {
+                machine.whole = path("neither");
+                if machine.life.mac {
+                    machine.boots = system.clone();
+                }
+            });
+            sleep(Duration::from_secs(20)).await;
+            platform.with(|machine| {
+                machine.runs = system.clone();
+                machine.since = Instant::now();
+                if machine.life.fails && system == path("new") {
+                    return Err("a unit failed".to_owned());
+                }
+                machine.whole = system;
+                Ok(())
+            })
         })
+        .await
     }
 
     async fn keep(&self, system: &StorePath) -> Result<(), String> {
-        sleep(Duration::from_secs(2)).await;
-        self.with(|machine| {
-            if !machine.life.mac {
-                if std::mem::take(&mut machine.full) {
-                    return Err("no space left on device".to_owned());
+        let (platform, system) = (self.clone(), system.clone());
+        self.alone(async move {
+            sleep(Duration::from_secs(2)).await;
+            platform.with(|machine| {
+                if !machine.life.mac {
+                    if std::mem::take(&mut machine.full) {
+                        return Err("no space left on device".to_owned());
+                    }
+                    machine.boots = system;
                 }
-                machine.boots = system.clone();
-            }
-            Ok(())
+                Ok(())
+            })
         })
+        .await
     }
 
     async fn restart(&self) -> Result<(), String> {
-        self.restarted();
+        self.restart();
         std::future::pending().await
     }
 }
 
 fn life() -> impl Strategy<Value = Life> {
-    let flags = (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>());
+    let flags = (any::<bool>(), any::<bool>(), any::<bool>());
     let stops = vec((0..700_u64, any::<bool>()), 0..4);
     let answers = proptest::option::of(0..900_u64);
     let busy = prop_oneof![Just(0), 0..1500_u64];
-    (flags, busy, answers, stops).prop_map(
-        |((mac, restarts, fails, full), busy, answers, stops)| Life {
-            busy,
-            mac,
-            restarts: restarts && !mac,
-            fails,
-            full,
-            answers,
-            stops,
+    let system = prop_oneof![Just("new"), Just("newer"), Just("old")];
+    let after = prop_oneof![
+        (0..900_u64).prop_map(After::Seconds),
+        (1..20_u32).prop_map(After::Looks),
+    ];
+    let asks = vec((after, system, any::<bool>()), 0..3);
+    (flags, busy, answers, asks, stops, any::<bool>()).prop_map(
+        |((mac, fails, full), busy, answers, mut asks, stops, restarts)| {
+            asks.insert(0, (After::Seconds(0), "new", restarts));
+            let asks = asks.into_iter();
+            Life {
+                busy,
+                mac,
+                fails,
+                full,
+                answers,
+                asks: asks
+                    .map(|(after, to, it)| (after, to, it && !mac))
+                    .collect(),
+                stops,
+            }
         },
     )
 }
 
-/// Lives `life`, and returns the host and the switch as they are in the end.
-async fn lived(life: Life) -> (Machine, Trial) {
+/// The controllers of the systems: they write what they ask for, one after the other, and that it is answered.
+async fn controls(platform: &Platform, folder: &Path) {
+    let asks = platform.with(|machine| machine.life.asks.clone());
+    let mut asks = (1..).zip(asks).peekable();
+    let (mut since, mut looked) = (Instant::now(), 0);
+    let mut newest = None;
+    loop {
+        let looks = platform.with(|machine| machine.looks);
+        let due = asks.next_if(|(_, (after, ..))| match *after {
+            After::Seconds(after) => since.elapsed() >= Duration::from_secs(after),
+            After::Looks(after) => looks >= looked + after,
+        });
+        if let Some((serial, (_, system, restarts))) = due {
+            newest = Some(asked(serial, system, restarts));
+            write(folder, ASKED, &newest).expect("it is asked");
+            (since, looked) = (Instant::now(), looks);
+            platform.with(|machine| machine.asked = asks.peek().is_none());
+        }
+        let (runs, answers) = platform.with(|machine| {
+            let answers = machine.life.answers.map(Duration::from_secs);
+            let answers = answers.is_some_and(|after| machine.since.elapsed() >= after);
+            (machine.runs.clone(), answers)
+        });
+        let trial: Option<Trial> = read(folder, SWITCH).expect("a switch");
+        let told = newest
+            .as_ref()
+            .map(|asked| asked.told(trial.as_ref(), &runs));
+        if answers && told == Some(Told::Answer) {
+            write(folder, ANSWERED, &runs).expect("it is answered");
+        }
+        let _ = timeout(POLL, platform.looked.notified()).await;
+    }
+}
+
+/// The program, which its host starts again and again, until it has nothing left to do.
+async fn runs(platform: &Platform, folder: &Path) {
+    let life = platform.with(|machine| machine.life.clone());
+    let mut stops = life.stops.into_iter();
+    loop {
+        let stop = stops.next();
+        // Long after what is asked for last, where nobody answers what the host ran already.
+        let (after, host) = stop.unwrap_or((10_000, false));
+        let program = async {
+            loop {
+                let asked = platform.with(|machine| machine.asked);
+                run(platform, folder, LIMIT)
+                    .await
+                    .expect("it reads its files");
+                if stop.is_none() && asked {
+                    return true;
+                }
+                // The controller starts it again.
+                sleep(Duration::from_secs(30)).await;
+            }
+        };
+        let mut program = Box::pin(program);
+        let ended = tokio::select! {
+            ended = &mut program => ended,
+            () = platform.restarted.notified() => false,
+            () = sleep(Duration::from_secs(after)) => {
+                platform.with(|machine| machine.killed = true);
+                drop(program);
+                platform.with(|machine| machine.killed = false);
+                if host {
+                    platform.restart();
+                }
+                stop.is_none()
+            }
+        };
+        if ended {
+            return;
+        }
+    }
+}
+
+/// Lives `life`, and returns the host as it is in the end, the switch, and what it kept last.
+async fn lived(life: Life) -> (Machine, Trial, StorePath) {
     let folder = tempfile::tempdir().expect("a folder");
     let folder = folder.path();
-    write(folder, ASKED, &asked(1, "new", life.restarts)).expect("it is asked");
     let machine = Machine {
         runs: path("old"),
         boots: path("old"),
+        good: path("old"),
         whole: path("old"),
         full: life.full,
-        since: None,
-        life: life.clone(),
+        since: Instant::now(),
+        activation: None,
+        looks: 0,
+        asked: false,
+        killed: false,
+        life,
     };
-    let platform = Platform(Mutex::new(machine));
-    let answering = async {
-        loop {
-            sleep(Duration::from_millis(500)).await;
-            let answered = platform.with(|machine| {
-                let since = machine.since.zip(machine.life.answers);
-                since.is_some_and(|(since, after)| since.elapsed().as_secs() >= after)
-            });
-            let trial: Option<Trial> = read(folder, TRIAL).expect("a trial");
-            let waits = trial
-                .is_some_and(|trial| matches!(trial.stage, Stage::Waiting | Stage::Restarting));
-            if answered && waits {
-                write(folder, ANSWERED, &path("new")).expect("it is answered");
-            }
-        }
-    };
-    let ended = RefCell::new(false);
-    let trying = async {
-        for (seconds, host) in &life.stops {
-            let stop = Duration::from_secs(*seconds);
-            if timeout(stop, run(&platform, folder, LIMIT)).await.is_ok() {
-                break;
-            }
-            if *host {
-                platform.restarted();
-            }
-        }
-        let ends = Duration::from_secs(3600);
-        while timeout(ends, run(&platform, folder, LIMIT)).await.is_err() {}
-        *ended.borrow_mut() = true;
+    let platform = Platform {
+        machine: Arc::new(Mutex::new(machine)),
+        lock: Arc::default(),
+        restarted: Arc::default(),
+        looked: Arc::default(),
     };
     tokio::select! {
-        () = trying => {}
-        () = answering => {}
+        () = runs(&platform, folder) => {}
+        () = controls(&platform, folder) => {}
     }
-    let trial = read(folder, TRIAL).expect("a trial").expect("it began");
-    let machine = platform.0.into_inner().expect("one thread");
-    (machine, trial)
+    let trial = read(folder, SWITCH).expect("a switch").expect("it began");
+    let kept = std::fs::read_to_string(folder.join(KEPT)).ok();
+    let kept = kept.map_or_else(|| path("old"), |kept| kept.parse().expect("a system"));
+    let Platform { machine, .. } = platform;
+    let machine = Arc::into_inner(machine).expect("nothing else runs");
+    (machine.into_inner().expect("one thread"), trial, kept)
 }
 
 proptest! {
     #[test]
-    fn a_switch_ends_whatever_stops_it_and_only_an_answered_system_is_kept(life in life()) {
+    fn what_is_asked_for_last_ends_whatever_stops_it_and_only_an_answered_system_is_kept(life in life()) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
             .build()
             .expect("a runtime");
-        let (machine, trial) = runtime.block_on(lived(life));
+        let (machine, trial, kept) = runtime.block_on(lived(life));
+        let life = &machine.life;
+        let (last, &(_, asked, _)) = life.asks.iter().enumerate().next_back().expect("one");
+        prop_assert_eq!(trial.asked.serial, last as u64 + 1, "{:?}", &trial);
+        prop_assert_eq!(&trial.asked.system, &path(asked), "{:?}", &trial);
+        let whole = machine.runs == machine.whole;
         let Stage::Ended(why) = &trial.stage else {
-            return Err(TestCaseError::fail(format!("it does not end: {trial:?}")));
+            // It is what the host kept before, and nobody answers.
+            prop_assert!(whole, "it is half switched: {:?}", &trial);
+            prop_assert!(matches!(trial.stage, Stage::Waiting | Stage::Restarting), "{:?}", &trial);
+            prop_assert_eq!(&trial.from, &trial.asked.system);
+            prop_assert_eq!(life.answers, None);
+            return Ok(());
         };
-        let kept = if why.is_none() { path("new") } else { path("old") };
         prop_assert_eq!(&machine.runs, &kept, "{:?}", &trial);
-        prop_assert_eq!(&machine.whole, &kept, "it is half switched: {:?}", &trial);
-        prop_assert!(why.is_some() || machine.life.answers.is_some(), "nobody answered: {:?}", &trial);
-        let stopped = !machine.life.stops.is_empty() || machine.life.fails || machine.life.full;
-        let answered = machine.life.answers.is_some_and(|after| after < 500);
-        prop_assert!(why.is_none() || stopped || !answered, "it is answered, and goes back: {:?}", &trial);
-        prop_assert!(why.is_some() || !machine.life.fails || machine.life.restarts, "{:?}", &trial);
         let refused = why.as_ref().is_some_and(|why| why.contains("revert failed"));
+        // The system before may fail as it did, which is said.
+        prop_assert!(refused || whole, "it is half switched: {:?}", &trial);
         prop_assert!(refused || machine.boots == kept, "it boots {}: {:?}", &machine.boots, &trial);
+        match why {
+            None => {
+                prop_assert_eq!(&kept, &trial.asked.system);
+                prop_assert!(life.answers.is_some(), "nobody answered: {:?}", &trial);
+            }
+            Some(_) => {
+                let stopped = !life.stops.is_empty() || life.fails || life.full;
+                let answered = life.answers.is_some_and(|after| after < 590);
+                prop_assert!(stopped || !answered, "it is answered, and goes back: {:?}", &trial);
+            }
+        }
     }
 }

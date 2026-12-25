@@ -3,10 +3,10 @@
 //!
 //! It runs beside `locketd`, which an activation may restart. The host's controller asks for a system, and says
 //! that another host has answered; the program activates the system, waits for that, and keeps the system or goes
-//! back ([`schema::trial`]). It writes each step before it begins. So whatever ends it, the program that the
-//! host then starts finds a switch that has not ended, and goes back.
+//! back ([`schema::trial`]). It writes each step before it begins, and what it is asked for stays as it is. So
+//! whatever ends it, the program that the host then starts finds a switch that has not ended, and goes back.
 //!
-//! [`next`] decides, and [`run`] does it on a [`Host`].
+//! [`run`] does it on a [`Host`], and `next` decides.
 
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use atomic_write_file::AtomicWriteFile;
 use schema::nix::StorePath;
-use schema::trial::{ANSWERED, ASKED, Asked, KEPT, Stage, TRIAL, Trial};
+use schema::trial::{ANSWERED, ASKED, Asked, KEPT, SWITCH, Stage, Trial};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::time::{Instant, sleep, timeout};
@@ -30,7 +30,8 @@ pub trait Host {
     /// Waits until no activation runs that somebody else began.
     fn idle(&self) -> impl Future<Output = Result<(), String>> + Send;
 
-    /// Activates `system`. It ends where the future is dropped.
+    /// Activates `system`, once no activation runs that this program or one before it began. It ends where the future
+    /// is dropped.
     fn activate(&self, system: &StorePath) -> impl Future<Output = Result<(), String>> + Send;
 
     /// Has the host boot `system` from now on.
@@ -46,29 +47,29 @@ const POLL: Duration = Duration::from_secs(1);
 /// The wait before what failed is tried again.
 const AGAIN: Duration = Duration::from_secs(60);
 
-pub const UNCONFIRMED: &str = "switch not confirmed before the timeout; reverted";
+const UNCONFIRMED: &str = "switch not confirmed before the timeout; reverted";
 
 /// What the program finds as it looks.
 #[derive(Debug, Clone, Copy)]
-pub struct Seen<'a> {
-    pub runs: &'a StorePath,
-    pub asked: Option<&'a Asked>,
+struct Seen<'a> {
+    runs: &'a StorePath,
+    asked: Option<&'a Asked>,
     /// The system in which another host has answered.
-    pub answered: Option<&'a StorePath>,
-    /// How long ago this program began the activation, if it did.
-    pub since: Option<Duration>,
+    answered: Option<&'a StorePath>,
+    /// How long ago the activation ended, if this program made it.
+    since: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Act {
+enum Act {
     /// Writes that the switch is so far.
     Write(Trial),
     Activate,
     /// Has the host boot the system, and restarts into it.
     Install,
     Keep,
-    /// Activates the system before, and has the host boot that.
-    Revert,
+    /// Activates the system before, and has the host boot that, for this reason.
+    Revert(String),
     Wait,
     /// Nothing is left to do.
     Rest,
@@ -78,8 +79,7 @@ pub enum Act {
 ///
 /// A system to which the host was switched by hand has nothing to go back to: it waits for its answer without
 /// end. So does one into which the host restarted, as the boot itself is counted.
-#[must_use]
-pub fn next(trial: Option<&Trial>, seen: &Seen<'_>, limit: Duration) -> Act {
+fn next(trial: Option<&Trial>, seen: &Seen<'_>, limit: Duration) -> Act {
     let begin = |asked: &Asked, from: &StorePath| {
         Act::Write(Trial {
             asked: asked.clone(),
@@ -100,16 +100,17 @@ pub fn next(trial: Option<&Trial>, seen: &Seen<'_>, limit: Duration) -> Act {
         })
     };
     let system = &asked.system;
-    let another = seen.asked.filter(|another| *another != asked);
+    let another = seen.asked.filter(|another| !another.is(asked));
     match stage {
-        Stage::Ended(_) => {
-            return seen
-                .asked
-                .map_or(Act::Rest, |asked| begin(asked, seen.runs));
+        Stage::Ended(why) => {
+            // A kept system that does not run, as after a boot of the entry before, is switched to again.
+            let again = why.is_none() && seen.runs != system;
+            let asked = if again { seen.asked } else { another };
+            return asked.map_or(Act::Rest, |asked| begin(asked, seen.runs));
         }
-        Stage::Reverting(_) => return Act::Revert,
+        Stage::Reverting(why) => return Act::Revert(why.clone()),
         // This program would have written how it ended.
-        Stage::Activating => return to(Stage::Reverting(interrupted(from))),
+        Stage::Activating | Stage::Other(_) => return to(Stage::Reverting(interrupted(from))),
         Stage::Begun | Stage::Waiting | Stage::Restarting | Stage::Keeping(_) => {}
     }
     if let Some(another) = another.filter(|another| another.system != *system) {
@@ -158,22 +159,23 @@ fn interrupted(from: &StorePath) -> String {
     format!("host restarted while it switched, and runs `{from}` until the next deploy")
 }
 
-/// Does what is asked for in `folder` on `host`, until nothing is left to do.
+/// Does what is asked for in `folder` on `host`, until nothing is left to do. Another host must have answered within
+/// `limit` of an activation, and each thing that the host does ends within it.
 ///
 /// # Errors
 ///
 /// Fails if a file cannot be read or written, or the system that runs is not known.
 pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result<()> {
-    let mut began: Option<Instant> = None;
+    let mut activated: Option<Instant> = None;
     loop {
-        let trial: Option<Trial> = read(folder, TRIAL)?;
+        let trial: Option<Trial> = read(folder, SWITCH)?;
         let runs = host.runs().await?;
         let (asked, answered) = (read::<Asked>(folder, ASKED)?, read(folder, ANSWERED)?);
         let seen = Seen {
             runs: &runs,
             asked: asked.as_ref(),
             answered: answered.as_ref(),
-            since: began.map(|began| began.elapsed()),
+            since: activated.map(|activated| activated.elapsed()),
         };
         let (act, trial) = match (next(trial.as_ref(), &seen, limit), trial) {
             (Act::Write(trial), _) => {
@@ -181,7 +183,7 @@ pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result
                 if trial.stage == Stage::Begun {
                     remove(folder, ANSWERED)?;
                 }
-                record(folder, &trial)?;
+                write(folder, SWITCH, &trial)?;
                 continue;
             }
             (Act::Rest, _) | (_, None) => return Ok(()),
@@ -197,12 +199,12 @@ pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result
                 stage,
                 ..trial.clone()
             };
-            record(folder, &trial)
+            write(folder, SWITCH, &trial)
         };
         if matches!(act, Act::Activate | Act::Install) && host.named().await? != *from {
             // As after a boot that went back to the entry before. The host boots `from` if the switch is cut off, and
             // the system then has an entry of its own, whose one try is not used.
-            if let Err(why) = host.keep(from).await {
+            if let Err(why) = within(limit, host.keep(from)).await {
                 eprintln!("failed to have the host boot `{from}`: {why}");
             }
         }
@@ -213,14 +215,14 @@ pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result
                     continue;
                 }
                 is(Stage::Activating)?;
-                began = Some(Instant::now());
-                is(match timeout(limit, host.activate(system)).await {
-                    Ok(Ok(())) => Stage::Waiting,
-                    Ok(Err(why)) => Stage::Reverting(format!("activation failed: {why}")),
-                    Err(_) => Stage::Reverting("activation did not end; reverted".to_owned()),
+                let ended = within(limit, host.activate(system)).await;
+                activated = Some(Instant::now());
+                is(match ended {
+                    Ok(()) => Stage::Waiting,
+                    Err(why) => Stage::Reverting(format!("activation failed: {why}")),
                 })?;
             }
-            Act::Install => match host.keep(system).await {
+            Act::Install => match within(limit, host.keep(system)).await {
                 Err(why) => is(Stage::Reverting(why))?,
                 Ok(()) => {
                     is(Stage::Restarting)?;
@@ -229,7 +231,7 @@ pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result
                     }
                 }
             },
-            Act::Keep => match host.keep(system).await {
+            Act::Keep => match within(limit, host.keep(system)).await {
                 Ok(()) => {
                     atomic(folder, KEPT, system.as_str().as_bytes())?;
                     is(Stage::Ended(None))?;
@@ -239,18 +241,14 @@ pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result
                     sleep(AGAIN).await;
                 }
             },
-            Act::Revert => {
-                let went = host.activate(from).await;
+            Act::Revert(why) => {
+                let went = within(limit, host.activate(from)).await;
                 if host.runs().await? != *from {
                     eprintln!("failed to go back to `{from}`, and tries again: {went:?}");
                     sleep(AGAIN).await;
                     continue;
                 }
-                let kept = host.keep(from).await;
-                let why = match &trial.stage {
-                    Stage::Reverting(why) => why.clone(),
-                    _ => UNCONFIRMED.to_owned(),
-                };
+                let kept = within(limit, host.keep(from)).await;
                 is(Stage::Ended(Some(match went.and(kept) {
                     Ok(()) => why,
                     Err(error) => format!("{why}; revert failed: {error}"),
@@ -261,22 +259,27 @@ pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result
     }
 }
 
-/// Writes how far `trial` is. What it was asked for is done as it ends.
-fn record(folder: &Path, trial: &Trial) -> io::Result<()> {
-    let ends = matches!(trial.stage, Stage::Ended(_));
-    if ends && read(folder, ASKED)?.as_ref() == Some(&trial.asked) {
-        remove(folder, ASKED)?;
-    }
-    write(folder, TRIAL, trial)
+/// Does `step` of a host, which fails once `limit` is over.
+async fn within(
+    limit: Duration,
+    step: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let ended = timeout(limit, step).await;
+    ended.unwrap_or_else(|_| Err(format!("it did not end within {} s", limit.as_secs())))
 }
 
-/// Returns what the file `name` of `folder` holds, or `None` if there is none, or it is another release's.
+/// Returns what the file `name` of `folder` holds, or `None` if there is none.
 fn read<T: DeserializeOwned>(folder: &Path, name: &str) -> io::Result<Option<T>> {
-    match fs_err::read(folder.join(name)) {
-        Ok(read) => Ok(serde_json::from_slice(&read).ok()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    let path = folder.join(name);
+    let read = match fs_err::read(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        read => read?,
+    };
+    let read = serde_json::from_slice(&read);
+    read.map(Some).map_err(|error| {
+        let why = format!("failed to read `{}`: {error}", path.display());
+        io::Error::new(io::ErrorKind::InvalidData, why)
+    })
 }
 
 fn write(folder: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {

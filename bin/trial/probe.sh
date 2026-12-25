@@ -34,10 +34,12 @@ ln -s "$old" "$at/current"
 # How an activation goes: `fails`, or `hangs`, for the new system alone.
 cat > "$at/activate" <<ACTIVATE
 #!/bin/bash
+echo begins >> "$at/done"
 sleep 3
 if [ "\$1" = "$new" ] && [ -e "$at/hangs" ]; then sleep 1000; fi
 ln -sfn "\$1" "$at/current"
 if [ "\$1" = "$new" ] && [ -e "$at/fails" ]; then echo "a job does not start"; exit 1; fi
+echo ends >> "$at/done"
 ACTIVATE
 cat > "$at/run" <<RUN
 #!/bin/bash
@@ -59,14 +61,14 @@ PLIST
 serial=0
 fail() {
   echo "NOT SHOWN: $*" >&2
-  tail "$at/trial" "$at/log" "$at/errors" >&2 || true
+  tail "$at/switch" "$at/log" "$at/errors" >&2 || true
   exit 1
 }
 # Waits at most $1 seconds until the switch is at the stage $2.
 until_at() {
   local waited
   for ((waited = 0; waited < $1; waited++)); do
-    if grep -q "\"serial\":$serial,.*\"stage\":.*$2" "$at/trial" 2> /dev/null; then return; fi
+    if grep -q "\"serial\":$serial,.*\"stage\":.*$2" "$at/switch" 2> /dev/null; then return; fi
     sleep 1
   done
   fail "the switch is not at $2 after $1 s"
@@ -81,7 +83,7 @@ back() {
   until_at "$1" '"ended":"'
   [ "$(readlink "$at/current")" = "$old" ] || fail "it does not run the old system"
   if pgrep -f "sleep 1000" > /dev/null; then fail "the activation still runs"; fi
-  grep -qF "$2" "$at/trial" || fail "it does not say \"$2\""
+  grep -qF "$2" "$at/switch" || fail "it does not say \"$2\""
   echo "SHOWN: $3"
 }
 
@@ -102,6 +104,13 @@ touch "$at/hangs"
 ask
 back 70 "did not end" "it ends an activation that hangs, and goes back"
 rm "$at/hangs"
+
+rm "$at/done"
+ask
+until_at 20 '"activating"'
+pkill -KILL -f "$trial --folder $at"
+back 40 "host restarted while it switched" "it goes back once it was killed as it activated"
+[ "$(uniq "$at/done" | wc -l)" -eq 4 ] || fail "it goes back while the activation still runs"
 
 ask
 until_at 20 '"waiting"'

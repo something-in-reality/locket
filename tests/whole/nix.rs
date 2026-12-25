@@ -163,7 +163,9 @@ fn settings(name: &str, revision: u32, roots: &str) -> Value {
             "relay-access": "7841",
             "roots": roots,
         }),
-        "nixos" | "nix-darwin" => json!({ "confirm-timeout": "600" }),
+        "nixos" | "nix-darwin" => {
+            json!({ "confirm-timeout": "600", "folder": format!("/var/lib/locket/{name}") })
+        }
         GREETER => json!({ "greeting": "hello" }),
         name if is_own(name) => json!({}),
         name => json!({ "release": revision.to_string(), "topic": App::topic(name) }),
