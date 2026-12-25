@@ -4,11 +4,12 @@
 //! Compute Admin, Storage Admin and Workload Identity Pool Admin there. What the component makes is the
 //! locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a description.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use controller::{Change, Controller, Facts, Permit, Resources};
+use futures::lock::Mutex;
+use futures::try_join;
 use locket::schema::declaration::Declaration;
 use locket::schema::{Name, Result};
 use locket::{Declared, setting};
@@ -32,7 +33,7 @@ controller::export!(GoogleCloud::default());
 #[derive(Default)]
 struct GoogleCloud {
     /// The access token in use, which every look and every step shares.
-    access: Rc<RefCell<Option<Access>>>,
+    access: Rc<Mutex<Option<Rc<Access>>>>,
 }
 
 impl GoogleCloud {
@@ -96,10 +97,12 @@ impl Controller for GoogleCloud {
 
     async fn find(&self, project: &str, wanted: &Wanted) -> Result<Resources<State>> {
         let (client, locket) = (self.client(project).await?, locket()?);
-        let listed = Listed::read(&client).await?;
-        let mut resources = machine::found(&listed, &locket, wanted.machines.keys());
         let storage = wanted.storage.as_ref();
-        resources.extend(storage::find(&client, &locket, storage, &listed.buckets).await?);
+        let pool = storage::pool(&client, &locket, storage);
+        let (listed, pool) = try_join!(Listed::read(&client), pool)?;
+        let mut resources = machine::found(&listed, &locket, wanted.machines.keys());
+        resources.extend(pool);
+        resources.extend(storage::buckets(&client, &locket, storage, &listed.buckets).await?);
         Ok(resources)
     }
 

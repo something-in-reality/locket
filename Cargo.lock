@@ -772,6 +772,7 @@ name = "cloudflare"
 version = "0.0.0"
 dependencies = [
  "controller",
+ "futures",
  "http",
  "locket",
  "proptest",
@@ -2091,6 +2092,7 @@ dependencies = [
  "bytesize",
  "controller",
  "flate2",
+ "futures",
  "http",
  "locket",
  "percent-encoding",

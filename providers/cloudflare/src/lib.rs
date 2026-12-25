@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use controller::{Change, Controller, Facts, Found, Permit, Resources, changed};
+use futures::future::try_join_all;
+use futures::try_join;
 use http::Method;
 use locket::schema::dns::Kind;
 use locket::schema::kernel::Status;
@@ -88,16 +90,19 @@ impl Controller for Cloudflare {
     async fn find(&self, name: &str, wanted: &Zone) -> Result<Resources<State>> {
         let client = Client::open().await?;
         let zone = client.zone(name).await?;
-        let records: Vec<Stored> = client.list(&["zones", &zone, "dns_records"], &[]).await?;
-        let mut resources = dns::found(records, &setting(LOCKET_ID)?);
         let fields = wanted.iter();
         let fields = fields.filter(|(_, wanted)| matches!(wanted, Wanted::Fields(_)));
-        for (resource, _) in fields {
+        let fields = fields.map(async |(resource, _)| {
             let path = [&["zones", &zone][..], &path(resource).1].concat();
-            if let Some(found) = client.find(&path).await? {
-                resources.insert(resource.clone(), Found::ours(State::Fields(found)));
-            }
-        }
+            let found = client.find(&path).await?;
+            let found = found.map(|found| Found::ours(State::Fields(found)));
+            Ok::<_, Error>(found.map(|found| (resource.clone(), found)))
+        });
+        let path = ["zones", zone.as_str(), "dns_records"];
+        let records = client.list::<Stored>(&path, &[]);
+        let (records, fields) = try_join!(records, try_join_all(fields))?;
+        let mut resources = dns::found(records, &setting(LOCKET_ID)?);
+        resources.extend(fields.into_iter().flatten());
         self.zones.borrow_mut().insert(name.to_owned(), zone);
         Ok(resources)
     }

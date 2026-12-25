@@ -4,7 +4,7 @@ use std::pin::pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use futures::future::{Either, select};
+use futures::future::{Either, join_all, select};
 use futures::{Stream, StreamExt as _};
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Signed};
@@ -174,9 +174,13 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             Err(Error::Retry(why)) => drop(unknown.get_or_insert(why)),
             Err(Error::Reject(why)) => refused = Some(why),
             Ok(wanted) => {
-                for (place, wanted) in &wanted {
+                let planned = wanted.iter().map(async |(place, wanted)| {
+                    let planned = self.planned(place, wanted, &pass).await;
+                    (place, planned)
+                });
+                for (place, planned) in join_all(planned).await {
                     let named = |why| format!("{place}: {why}");
-                    match self.planned(place, wanted, &pass).await {
+                    match planned {
                         Ok(planned) => {
                             let planned = planned.into_iter();
                             resources.extend(planned.map(|planned| self.tried(planned.resource)));

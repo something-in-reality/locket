@@ -42,10 +42,9 @@ impl Access {
         }
     }
 
-    /// Returns the client that sends the token, if that is of `key` and may be used.
-    pub(crate) fn api(&self, key: &Key, now: u64) -> Option<Client> {
-        let usable = self.key == *key && now.saturating_add(MARGIN) < self.expires;
-        usable.then(|| self.api.clone())
+    /// Returns whether the token is of `key` and may be used.
+    pub(crate) fn is_usable(&self, key: &Key, now: u64) -> bool {
+        self.key == *key && now.saturating_add(MARGIN) < self.expires
     }
 }
 

@@ -1,6 +1,7 @@
 //! GitHub's REST API.
 
 use controller::Permit;
+use futures::try_join;
 use http::header::{HeaderName, HeaderValue};
 use http::{Method, StatusCode, header};
 use locket::schema::{Error, Report, Result, Transient as _};
@@ -167,13 +168,16 @@ impl Client {
     /// their login.
     pub(crate) async fn members(&self, login: &str) -> Result<Map<String, Value>> {
         let mut members = Map::new();
-        for role in ["admin", "member"] {
-            let listed: Vec<Account> = self
-                .list(&["orgs", login, "members"], &[("role", role)])
-                .await?;
+        let [path, invited] = ["members", "invitations"].map(|of| ["orgs", login, of]);
+        let [admins, others] = [[("role", "admin")], [("role", "member")]];
+        let (admins, others, invited) = try_join!(
+            self.list::<Account>(&path, &admins),
+            self.list::<Account>(&path, &others),
+            self.list::<Invitation>(&invited, &[]),
+        )?;
+        for (role, listed) in [("admin", admins), ("member", others)] {
             members.extend(listed.into_iter().map(|it| (it.login, role.into())));
         }
-        let invited: Vec<Invitation> = self.list(&["orgs", login, "invitations"], &[]).await?;
         members.extend(invited.into_iter().filter_map(|invited| {
             let role = match invited.role.as_str() {
                 "admin" => "admin",

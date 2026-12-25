@@ -88,6 +88,42 @@ fn a_deploy_does_not_wait_for_a_builder_that_refuses_a_derivation() {
     });
 }
 
+/// A provider's answer takes as long as Google's do. What the diff takes is a wait for them alone.
+#[test]
+fn a_diff_asks_the_providers_for_all_that_it_needs_at_once() {
+    live(Files::default(), async |life| {
+        let names: Vec<String> = (1..=12).map(|number| format!("site-{number}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        life.world
+            .edit(|files| stories::github(files, Some(&names)))
+            .await;
+        stories::deploys(life, 0).await?;
+        life.world.answer_in(Duration::from_millis(500));
+        let command = &life.world.command;
+        let began = Instant::now();
+        let diff = command.diff(LAPTOP).await;
+        let took = began.elapsed();
+        life.tell(format!("the diff takes {took:.1?}"));
+        let soon = took < Duration::from_secs(7) && diff.code == 0;
+        must(
+            soon,
+            "a_diff_asks_for_all_that_it_needs_at_once",
+            (took, &diff),
+        )?;
+
+        life.world.answer_in(LONG);
+        let diff = command.diff(LAPTOP).await;
+        let silent = "warning: google-cloud on vm cannot say yet all that it would do: no answer\n";
+        let means = "its other changes are made without having been shown";
+        let says = diff.out.contains(silent) && diff.out.matches(means).count() == 1;
+        let guarantee = "a_diff_says_which_controller_does_not_answer";
+        must(says, guarantee, &diff)?;
+        let named = command.deploy_losing(LAPTOP, &["machine web"]).await;
+        let says = named.err.contains("`machine web` cannot be named yet");
+        must(named.code == 1 && says, guarantee, &named)
+    });
+}
+
 #[test]
 fn a_host_takes_every_derivation_that_the_builder_keeps_for_it() {
     live(Files::default(), async |life| {

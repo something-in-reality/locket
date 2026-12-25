@@ -24,13 +24,15 @@ pub(crate) struct Loss {
 pub(crate) struct Losses {
     changes: BTreeMap<Key, Loss>,
     named: BTreeSet<Key>,
+    /// The controllers that cannot say yet all that is lost.
+    pub(crate) unknown: Vec<String>,
 }
 
 impl Losses {
     pub(crate) fn new(changes: BTreeMap<Key, Loss>) -> Losses {
         Losses {
             changes,
-            named: BTreeSet::new(),
+            ..Losses::default()
         }
     }
 
@@ -43,12 +45,15 @@ impl Losses {
         }
     }
 
-    /// Names each resource whose words are among `losing`, of which each must be lost.
+    /// Names each resource whose words are among `losing`, of which each must be known to be lost.
     pub(crate) fn name(&mut self, losing: &[String]) -> Result<(), Refusal> {
         for named in losing {
             let mut keys = self.changes.keys();
             let Some(key) = keys.find(|key| self.words(key) == *named || subject(key) == *named)
             else {
+                if !self.unknown.is_empty() {
+                    return Err(Refusal::Unknown(named.clone(), self.unknown.clone()));
+                }
                 let lost = self.changes.keys().map(|key| self.words(key)).collect();
                 return Err(Refusal::Unlost(named.clone(), lost));
             };
@@ -166,6 +171,18 @@ mod tests {
             let help = refused.help().expect("it shows the words");
             assert!(WORDS.iter().all(|words| help.contains(words)), "{help}");
         }
+    }
+
+    #[test]
+    fn a_loss_that_no_controller_has_shown_is_not_denied_while_one_cannot_say() {
+        let mut losses = losses(&LOST[..1]);
+        losses.unknown = vec!["google-cloud on vm".to_owned()];
+        let refused = losses.name(&[WORDS[3].to_owned()]);
+        let refused = refused.expect_err("nobody has shown it").to_string();
+        let expected = "`machine web` cannot be named yet: google-cloud on vm cannot say what the deploy loses";
+        assert_eq!(refused, expected);
+        let shown = losses.name(&[WORDS[0].to_owned()]);
+        shown.expect("what is shown is named all the same");
     }
 
     #[test]

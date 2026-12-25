@@ -16,6 +16,7 @@ use locket::schema::identity::VERSION;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::Semaphore;
 use url::Url;
 use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{Response, http_from_wasi_response, http_into_wasi_request};
@@ -30,6 +31,13 @@ const RESENDS: ExponentialBuilder = ExponentialBuilder::new()
 
 /// The most that the waits of a request total.
 const RESENT: Duration = Duration::from_secs(60);
+
+/// The most requests that a component has open at once, so a provider may ask for all that it needs.
+/// GitHub refuses more than 100, and advises to make few
+/// (<https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api>).
+const AT_ONCE: usize = 4;
+
+static OPEN: Semaphore = Semaphore::const_new(AT_ONCE);
 
 fn request(
     method: Method,
@@ -159,6 +167,7 @@ where
 }
 
 async fn sent(request: Request<Bytes>) -> Result<Answer, Error> {
+    let _open = OPEN.acquire().await.expect("nothing closes it");
     let (host, response) = opened(request).await?;
     let (parts, body) = response.into_parts();
     let body = body.collect().await;

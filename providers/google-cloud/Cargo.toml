@@ -23,6 +23,7 @@ thiserror.workspace = true
 backon.workspace = true
 bytesize.workspace = true
 bytes.workspace = true
+futures.workspace = true
 http.workspace = true
 url.workspace = true
 percent-encoding.workspace = true

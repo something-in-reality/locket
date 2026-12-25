@@ -334,7 +334,7 @@ in
                   while silent:
                       printed = machine.execute(f"su - user -c 'locket -C {FILES}/locket diff' 2>&1")[1]
                       now = float(machine.succeed("cut -d ' ' -f 1 /proc/uptime")) - int(started) / 1e6
-                      silent = set(re.findall(r"^note: (\S+ on \S+) cannot say yet .*: no answer$", printed, re.MULTILINE))
+                      silent = set(re.findall(r"^warning: (\S+ on \S+) cannot say yet .*: no answer$", printed, re.MULTILINE))
                       print(f"{now:.0f} s after the kernel's start, no answer of: {', '.join(sorted(silent)) or 'none'}")
 
 

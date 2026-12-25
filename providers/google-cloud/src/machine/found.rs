@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Found, Resources};
+use futures::try_join;
 use locket::schema::declaration::Ports;
 use locket::schema::identity::{self, Id};
 
@@ -84,22 +85,25 @@ impl Listed {
             client.aggregated("instances"),
             client.aggregated("addresses"),
         );
+        let global = |collection| client.compute(&format!("global/{collection}"));
+        let (firewalls, networks) = (global("firewalls"), global("networks"));
+        let (images, buckets) = (global("images"), format!("{STORAGE}b?project={project}"));
+        let (instances, firewalls, addresses, networks, images, buckets) = try_join!(
+            client.list::<Aggregated<_>>(&instances),
+            client.list::<Vec<_>>(&firewalls),
+            client.list::<Aggregated<_>>(&addresses),
+            client.list::<Vec<_>>(&networks),
+            client.list::<Vec<_>>(&images),
+            client.list::<Vec<_>>(&buckets),
+        )?;
         Ok(Listed {
-            instances: client.list::<Aggregated<_>>(&instances).await?,
-            firewalls: client
-                .list::<Vec<_>>(&client.compute("global/firewalls"))
-                .await?,
-            addresses: client.list::<Aggregated<_>>(&addresses).await?,
-            networks: client
-                .list::<Vec<_>>(&client.compute("global/networks"))
-                .await?,
-            images: client
-                .list::<Vec<_>>(&client.compute("global/images"))
-                .await?,
-            buckets: client
-                .list::<Vec<_>>(&format!("{STORAGE}b?project={project}"))
-                .await?,
             project,
+            instances,
+            firewalls,
+            addresses,
+            networks,
+            images,
+            buckets,
         })
     }
 }

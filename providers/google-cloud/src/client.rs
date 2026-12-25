@@ -1,7 +1,6 @@
 //! Calls to Google's APIs with the service account's access token: the JSON APIs, and Cloud Storage's
 //! resumable upload.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
@@ -9,6 +8,7 @@ use std::time::Duration;
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use bytes::Bytes;
 use controller::Permit;
+use futures::lock::Mutex;
 use http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use locket::schema::Transient as _;
 use provider::http::Answer;
@@ -108,7 +108,7 @@ pub(crate) struct Client {
     project: String,
     key: Key,
     /// The access token in use, which the clients share.
-    access: Rc<RefCell<Option<Access>>>,
+    access: Rc<Mutex<Option<Rc<Access>>>>,
 }
 
 impl fmt::Debug for Client {
@@ -120,7 +120,7 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    pub(crate) fn new(project: String, key: Key, access: Rc<RefCell<Option<Access>>>) -> Client {
+    pub(crate) fn new(project: String, key: Key, access: Rc<Mutex<Option<Rc<Access>>>>) -> Client {
         Client {
             project,
             key,
@@ -144,13 +144,16 @@ impl Client {
         ))
     }
 
-    /// Returns the client that sends the access token, which another replaces shortly before it expires.
-    async fn api(&self) -> Result<provider::http::Client> {
+    /// Returns the access token, which another replaces shortly before it expires. Who asks while that is
+    /// fetched waits for it.
+    async fn access(&self) -> Result<Rc<Access>> {
         let now = u64::try_from(wasip3::clocks::system_clock::now().seconds).unwrap_or(0);
-        let held = |access: &Access| access.api(&self.key, now);
-        let held = self.access.borrow().as_ref().and_then(held);
-        if let Some(api) = held {
-            return Ok(api);
+        let mut held = self.access.lock().await;
+        if let Some(access) = held
+            .as_ref()
+            .filter(|access| access.is_usable(&self.key, now))
+        {
+            return Ok(Rc::clone(access));
         }
         let assertion = auth::assertion(&self.key, now)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -162,10 +165,9 @@ impl Client {
             .header(header::CONTENT_TYPE, form_type);
         let token: Token =
             (exchange.call(Method::POST, &self.key.token_uri, Bytes::from(form))).await?;
-        let access = Access::new(self.key.clone(), token, now);
-        let api = access.api.clone();
-        *self.access.borrow_mut() = Some(access);
-        Ok(api)
+        let access = Rc::new(Access::new(self.key.clone(), token, now));
+        *held = Some(Rc::clone(&access));
+        Ok(access)
     }
 
     /// Makes `request` with the access token, and once more with a new one where Google refuses that, as
@@ -174,13 +176,17 @@ impl Client {
         &self,
         request: impl AsyncFn(provider::http::Client) -> Result<T, provider::Error>,
     ) -> Result<T> {
-        match request(self.api().await?).await {
+        let used = self.access().await?;
+        match request(used.api.clone()).await {
             Err(provider::Error::Status {
                 status: StatusCode::UNAUTHORIZED,
                 ..
             }) => {
-                self.access.take();
-                Ok(request(self.api().await?).await?)
+                // Another request that was refused with it may have replaced it already.
+                let mut held = self.access.lock().await;
+                held.take_if(|held| Rc::ptr_eq(held, &used));
+                drop(held);
+                Ok(request(self.access().await?.api.clone()).await?)
             }
             answer => Ok(answer?),
         }

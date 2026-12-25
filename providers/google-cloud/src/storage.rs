@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
 use controller::{Change, Found, Resources};
+use futures::future::try_join_all;
 use http::{Method, StatusCode};
 use locket::schema::{Name, declaration};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -340,40 +341,53 @@ fn principals(Settings { number, pool, .. }: &Settings) -> String {
     )
 }
 
-/// Returns the locket's buckets among those `listed`, and of the bucket `wanted` its pool, whom that admits and
-/// which component has each folder. A pool or a bucket with the name of the one that is wanted is found too, if it
-/// is not the locket's.
-pub(crate) async fn find(
+fn whose(ours: bool, state: State) -> Found<State> {
+    match ours {
+        true => Found::ours(state),
+        false => Found::theirs(state),
+    }
+}
+
+/// Returns the pool of the bucket `wanted`, and whom it admits. One with its name that is not the locket's is
+/// found too.
+pub(crate) async fn pool(
+    client: &Client,
+    locket: &Locket,
+    wanted: Option<&Wanted>,
+) -> Result<Resources<State>> {
+    let mut resources = Resources::new();
+    let Some(wanted) = wanted else {
+        return Ok(resources);
+    };
+    let settings = &wanted.bucket.settings;
+    let (pool, found) = (&settings.pool, pooled(client, settings).await?);
+    let Some(found) = found.filter(|found| found["state"] != DELETED) else {
+        return Ok(resources);
+    };
+    let ours = locket.marks(found["description"].as_str());
+    resources.insert(format!("{POOL}{pool}"), whose(ours, State::Pool {}));
+    if ours {
+        let providers = format!("{}/{pool}/providers", pools(client));
+        let providers: Vec<Value> = client.list::<Vec<_>>(&providers).await?;
+        let access = providers.iter().filter_map(access);
+        let access = access.map(|(host, access)| {
+            let found = Found::ours(State::Access(access));
+            (format!("{ACCESS}{host}"), found)
+        });
+        resources.extend(access);
+    }
+    Ok(resources)
+}
+
+/// Returns the locket's buckets among those `listed`, and which component has each folder of the bucket `wanted`.
+/// One with its name that is not the locket's is found too.
+pub(crate) async fn buckets(
     client: &Client,
     locket: &Locket,
     wanted: Option<&Wanted>,
     listed: &[wire::Bucket],
 ) -> Result<Resources<State>> {
     let mut resources = Resources::new();
-    let whose = |ours: bool, state| match ours {
-        true => Found::ours(state),
-        false => Found::theirs(state),
-    };
-    if let Some(wanted) = wanted {
-        let settings = &wanted.bucket.settings;
-        let (pool, found) = (&settings.pool, pooled(client, settings).await?);
-        if let Some(found) = found.filter(|found| found["state"] != DELETED) {
-            let ours = locket.marks(found["description"].as_str());
-            resources.insert(format!("{POOL}{pool}"), whose(ours, State::Pool {}));
-            if ours {
-                let providers = format!("{}/{pool}/providers", pools(client));
-                let providers: Vec<Value> = client.list::<Vec<_>>(&providers).await?;
-                let access = providers.iter().filter_map(access);
-                let access = access.map(|(host, access)| {
-                    (
-                        format!("{ACCESS}{host}"),
-                        Found::ours(State::Access(access)),
-                    )
-                });
-                resources.extend(access);
-            }
-        }
-    }
     if let Some(Wanted { name, .. }) = wanted
         && !listed.iter().any(|bucket| bucket.name == *name)
         && is_elsewhere(client, name).await?
@@ -395,12 +409,14 @@ pub(crate) async fn find(
         if let Some(wanted) = named.filter(|_| ours) {
             let principals = principals(&wanted.bucket.settings);
             let folders = format!("{STORAGE}b/{}/managedFolders", bucket.name);
-            for folder in client.list::<Vec<wire::Folder>>(&folders).await? {
+            let folders = client.list::<Vec<wire::Folder>>(&folders).await?;
+            let folders = folders.iter().map(async |folder| {
                 let folder = format!("{}/", folder.name.trim_end_matches('/'));
                 let policy = policy(client, &bucket.name, &folder).await?;
                 let state = State::Folder(granted(&policy, &principals));
-                resources.insert(format!("{FOLDER}{folder}"), Found::ours(state));
-            }
+                Ok::<_, Error>((format!("{FOLDER}{folder}"), Found::ours(state)))
+            });
+            resources.extend(try_join_all(folders).await?);
         }
     }
     Ok(resources)

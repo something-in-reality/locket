@@ -161,6 +161,11 @@ impl Plan {
                 key.resource.is_none() && matches!(stage, Stage::Failing(..))
             });
         notes.extend(unknown.iter().filter_map(planned));
+        if !unknown.is_empty() {
+            let text = "what a controller that cannot say would lose is not shown, and a deploy refuses that \
+                        until it is named; its other changes are made without having been shown";
+            notes.push(Line::warning(text));
+        }
         notes.extend(makes.iter().filter_map(tried));
         let mut lines = changes(running, &declaration);
         lines.extend(stale.lines());
@@ -192,6 +197,7 @@ impl Plan {
             }
         }
         lines.extend(notes);
+        losses.unknown = unknown.keys().map(subject).collect();
         Ok(Plan {
             before,
             next: match moves {
@@ -486,7 +492,7 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
     match stage {
         Stage::Settled => None,
         Stage::Failing(change, _) if key.resource.is_some() => Some(changed(key, change)),
-        Stage::Failing(_, why) => Some(Line::note(format!(
+        Stage::Failing(_, why) => Some(Line::warning(format!(
             "{subject} cannot say yet all that it would do: {why}"
         ))),
         Stage::Refused(change, why) => {

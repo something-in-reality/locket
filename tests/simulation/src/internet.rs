@@ -252,6 +252,12 @@ impl Internet {
             parts.uri = uri;
         }
         let request = http::Request::from_parts(parts, body.unwrap_or_default());
+        let provider = request
+            .uri()
+            .host()
+            .and_then(|host| self.providers.at(host));
+        let takes = provider.map(|provider| provider.lock().failures().takes());
+        tokio::time::sleep(takes.unwrap_or_default()).await;
         let answered = self.answer(&request).unwrap_or_else(|| {
             let mut response = http::Response::new(Bytes::new());
             *response.status_mut() = http::StatusCode::NOT_FOUND;

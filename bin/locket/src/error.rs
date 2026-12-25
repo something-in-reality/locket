@@ -43,6 +43,9 @@ pub enum Refusal {
     /// The person named this, and the deploy loses these.
     #[error("the deploy loses nothing named `{0}`")]
     Unlost(String, Vec<String>),
+    /// The person named this, and these controllers cannot say yet what the deploy loses.
+    #[error("`{0}` cannot be named yet: {silent} cannot say what the deploy loses", silent = .1.join(", "))]
+    Unknown(String, Vec<String>),
     #[error("deploy cancelled")]
     Cancelled,
 }
@@ -90,6 +93,9 @@ impl Refusal {
             }
             Refusal::Unlost(_, resources) => {
                 return Some(format!("it loses {}", listed(resources)));
+            }
+            Refusal::Unknown(..) => {
+                "run `locket diff` again: once every controller answers, it shows what is lost and how to name it"
             }
             Refusal::Elsewhere(_, locket) => {
                 return Some(format!("run the command on a host of `{locket}`"));

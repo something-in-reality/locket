@@ -17,6 +17,7 @@ locket.workspace = true
 provider.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+futures.workspace = true
 http.workspace = true
 controller.workspace = true
 

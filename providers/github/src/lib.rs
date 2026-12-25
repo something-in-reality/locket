@@ -11,7 +11,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Change, Controller, Facts, Found, Permit, Resources, changed, like};
-use futures::{StreamExt as _, TryStreamExt as _, stream};
+use futures::future::try_join_all;
+use futures::try_join;
 use http::Method;
 use locket::Declared;
 use locket::schema::{Error, Name, Result};
@@ -37,9 +38,6 @@ const LOCKET: &str = "LOCKET";
 
 /// The field that says whether a repository has the mark.
 const MARKED: &str = "marked";
-
-/// How many repositories are asked for their mark at once.
-const AT_ONCE: usize = 8;
 
 /// The fields that are read of each repository.
 const FIELDS: [&str; 6] = [
@@ -135,31 +133,13 @@ impl Controller for Github {
             client.is_of(login).await?;
         }
         let mark = provider::mark()?;
-        let mut resources = others(&client, login, is_organization, wanted, &mark).await?;
-        for (name, wanted) in wanted {
-            if name == MEMBERS {
-                let members = client.members(login).await?;
-                resources.insert(name.clone(), Found::ours(spelled(members, wanted)));
-                continue;
-            }
-            let Some(found) = client.find::<Value>(&path(login, name)).await? else {
-                continue;
-            };
-            let found = match name.strip_prefix(REPOSITORY) {
-                None => Found::ours(read(&found, wanted.keys())),
-                Some(own) => match renamed(&found, login, own) {
-                    Some(now) => Found::ours(now),
-                    None => {
-                        let has = client.mark(login, own).await?;
-                        Found {
-                            state: marked(&found, has.is_some()),
-                            ours: has.is_none_or(|has| has == mark),
-                        }
-                    }
-                },
-            };
-            resources.insert(name.clone(), found);
-        }
+        let others = others(&client, login, is_organization, wanted, &mark);
+        let named = wanted.iter().map(async |(name, wanted)| {
+            let found = found(&client, login, name, wanted, &mark).await?;
+            Ok::<_, Error>(found.map(|found| (name.clone(), found)))
+        });
+        let (mut resources, named) = try_join!(others, try_join_all(named))?;
+        resources.extend(named.into_iter().flatten());
         Ok(resources)
     }
 
@@ -263,6 +243,34 @@ impl Controller for Github {
     }
 }
 
+/// Returns the resource `name` of `login`, of which `wanted` are fields, if it exists.
+async fn found(
+    client: &Client,
+    login: &str,
+    name: &str,
+    wanted: &Fields,
+    mark: &str,
+) -> Result<Option<Found<Fields>>> {
+    if name == MEMBERS {
+        let members = client.members(login).await?;
+        return Ok(Some(Found::ours(spelled(members, wanted))));
+    }
+    let Some(found) = client.find::<Value>(&path(login, name)).await? else {
+        return Ok(None);
+    };
+    let Some(own) = name.strip_prefix(REPOSITORY) else {
+        return Ok(Some(Found::ours(read(&found, wanted.keys()))));
+    };
+    if let Some(now) = renamed(&found, login, own) {
+        return Ok(Some(Found::ours(now)));
+    }
+    let has = client.mark(login, own).await?;
+    Ok(Some(Found {
+        state: marked(&found, has.is_some()),
+        ours: has.is_none_or(|has| has == mark),
+    }))
+}
+
 /// Returns each repository of `login` that has the `mark` and that `wanted` does not name.
 async fn others(
     client: &Client,
@@ -280,16 +288,13 @@ async fn others(
         };
         (!wanted.keys().any(named)).then_some((name, repository))
     });
-    let read = stream::iter(others).map(async |(name, repository)| {
+    let read = others.map(async |(name, repository)| {
         let has = client.mark(login, &name).await?;
         let ours = has.is_some_and(|has| has == mark);
         let resource = || Found::ours(marked(&repository, true));
         Ok::<_, Error>(ours.then(|| (format!("{REPOSITORY}{name}"), resource())))
     });
-    let read = read.buffer_unordered(AT_ONCE);
-    read.try_filter_map(async |found| Ok(found))
-        .try_collect()
-        .await
+    Ok(try_join_all(read).await?.into_iter().flatten().collect())
 }
 
 /// Returns the fields of the repository `found`, which is `marked` or not.

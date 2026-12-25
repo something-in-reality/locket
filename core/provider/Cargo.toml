@@ -19,6 +19,8 @@ http.workspace = true
 http-body-util.workspace = true
 wasip3 = { workspace = true, features = ["http-compat"] }
 futures.workspace = true
+# How many requests are open at once.
+tokio = { workspace = true, features = ["sync"] }
 url.workspace = true
 # A machine's image: decompressed, and checked against its digest.
 ruzstd.workspace = true

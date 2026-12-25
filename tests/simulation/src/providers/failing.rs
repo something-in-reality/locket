@@ -20,6 +20,8 @@ pub struct Failing {
     /// is lost on the way back: the client receives `502 Bad Gateway`, as from a proxy in front of
     /// the provider.
     pub lost: u8,
+    /// How long the provider takes to answer a request.
+    pub takes: Duration,
 }
 
 impl Failing {
@@ -33,6 +35,7 @@ impl Failing {
             page: random.random_range(1..=2),
             running: random.random_range(1..=3),
             lost: 0,
+            takes: Duration::ZERO,
         }
     }
 }
@@ -141,6 +144,10 @@ impl Failures {
         let certain = self.losing == Some(0);
         self.losing = self.losing.and_then(|losing| losing.checked_sub(1));
         certain || self.random.random_range(0..100) < self.failing.lost
+    }
+
+    pub(crate) fn takes(&self) -> Duration {
+        self.failing.takes
     }
 
     pub(crate) fn polls(&self) -> u32 {

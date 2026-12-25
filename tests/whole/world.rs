@@ -994,6 +994,17 @@ impl World {
         }
     }
 
+    /// Makes each provider take `takes` to answer a request.
+    pub(crate) fn answer_in(&self, takes: Duration) {
+        for (_, provider) in self.stand_ins().all() {
+            let failing = Failing {
+                takes,
+                ..Failing::default()
+            };
+            provider.lock().fail(failing);
+        }
+    }
+
     /// Makes the build of `host`'s configuration at `revision`, which the files get next, fail.
     pub(crate) fn break_build(&self, host: &str, revision: u32) {
         self.broken.borrow_mut().insert((host.to_owned(), revision));
