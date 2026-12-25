@@ -67,17 +67,13 @@ impl<L: Level> Seed<L> {
         text
     }
 
-    /// Returns the key that signs the tokens of the seed's principal.
-    #[must_use]
-    pub fn p256_key(&self) -> p256::ecdsa::SigningKey {
-        self.p256(P256_KEY, &[])
-    }
-
     /// Returns the P-256 key of `name`, such as that of a certificate.
     #[must_use]
     pub fn named_p256_key(&self, name: &str) -> p256::ecdsa::SigningKey {
         let length = (name.len() as u64).to_le_bytes();
-        self.p256(NAMED_P256_KEY, &[&length, name.as_bytes()])
+        let level = L::ENDPOINT_KEY.as_bytes();
+        let material = [level, &self.bytes[..], &length, name.as_bytes()];
+        scalar(NAMED_P256_KEY, &material)
     }
 
     /// Returns the secret of the ed25519 key of `name`.
@@ -112,11 +108,6 @@ impl<L: Level> Seed<L> {
             Kind::Password => self.password(name).as_bytes().to_vec(),
         })
     }
-
-    fn p256(&self, context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
-        let seed = [L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice()];
-        scalar(context, &[seed.as_slice(), material].concat())
-    }
 }
 
 impl<L: Parent> Seed<L> {
@@ -131,8 +122,6 @@ impl<L: Parent> Seed<L> {
 const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
 const AGE_IDENTITY: &str = "locket 2026-12-25 age identity";
-
-const P256_KEY: &str = "locket 2026-12-11 p256 key";
 
 const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
 

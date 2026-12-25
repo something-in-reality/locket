@@ -13,7 +13,6 @@ mod generated {
             world kernel {
                 import locket:key/derive@3.0.0;
                 import locket:key/open@3.0.0;
-                import locket:key/token@3.0.0;
             }
         ",
         imports: { default: trappable },

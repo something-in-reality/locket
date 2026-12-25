@@ -7,7 +7,7 @@
 //! | Who may call whom? | `routes` |
 //! | What does a declaration allow in all, also to a release that does not know all of it? | `rights`, a list for its tests alone |
 //! | How does a call get there, and what ends it? | `calls`, and `wire` between hosts |
-//! | What does a component have of its kernel? | `handle`, with its log in `database`, its secrets and tokens in `signer` |
+//! | What does a component have of its kernel? | `handle`, with its log in `database`, its secrets in `signer` |
 //! | What is a native component? | `native`, and `own` for the kernel's own functions |
 //! | What runs here? | `routes` decides, `inner` starts and replaces |
 //! | How does an instance start, fail and end? | `instance` |

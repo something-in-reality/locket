@@ -2623,7 +2623,6 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 name = "identity"
 version = "0.0.0"
 dependencies = [
- "base64 0.23.1",
  "bech32",
  "bip39",
  "blake3",
@@ -2636,9 +2635,7 @@ dependencies = [
  "postcard-schema",
  "proptest",
  "serde",
- "serde_json",
  "serde_with",
- "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "zeroize",
@@ -3251,7 +3248,6 @@ dependencies = [
  "http-serde",
  "identity",
  "net",
- "p256",
  "parking_lot 0.12.5",
  "postcard",
  "proptest",

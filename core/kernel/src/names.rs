@@ -3,11 +3,7 @@
 use schema::{Interface, interface};
 
 /// Besides every WASI interface. Each is answered at its version or an earlier compatible one.
-const SERVED: [Interface; 3] = [
-    interface::key::DERIVE,
-    interface::key::OPEN,
-    interface::key::TOKEN,
-];
+const SERVED: [Interface; 2] = [interface::key::DERIVE, interface::key::OPEN];
 
 pub(crate) fn served(import: &Interface) -> bool {
     import.namespace() == "wasi" || SERVED.iter().any(|served| served.serves(import))

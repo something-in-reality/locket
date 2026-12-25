@@ -1,15 +1,14 @@
-//! `locket:key`: a component's named secrets, derived from its own seed, a child of its host's; what is
-//! sealed to it; and its tokens, signed with its host's P-256 key, whose public half the declaration has.
+//! `locket:key`: a component's named secrets, derived from its own seed, a child of its host's, and what is
+//! sealed to it.
 
-use identity::{Claims, Kind};
-use schema::{Hostname, Name, Path};
+use identity::Kind;
+use schema::{Name, Path};
 use seal::Sealed;
 use wasmtime::component::{Accessor, HasData, Linker};
-use wasmtime_wasi::HostWallClock;
 use zeroize::Zeroizing;
 
 use crate::Handle;
-use crate::bindings::key::{derive, open as opening, token};
+use crate::bindings::key::{derive, open as opening};
 use crate::inner::Identity;
 use crate::refused::Refused;
 use crate::state::State;
@@ -29,19 +28,6 @@ pub(crate) fn open(
 }
 
 impl Handle {
-    /// Returns the component's OIDC ID token for `audience`, issued now and signed with its host's key. A
-    /// locket with no relay has none, as nothing serves the keys that verify it.
-    pub fn token(&self, audience: &str) -> schema::Result<String> {
-        let relay = (self.common.declarations.borrow().as_ref())
-            .and_then(|declaration| declaration.relay.as_ref().map(Hostname::relay));
-        let issuer = identity::issuer(&relay.ok_or(Refused::Unissued)?);
-        let issued = HostWallClock::now(&self.common.clock).as_secs();
-        let subject = self.caller().to_string();
-        let claims = Claims::new(issuer, subject, audience.to_owned(), issued);
-        let key = self.common.identity.seed().p256_key();
-        Ok(identity::token(&key, &claims))
-    }
-
     fn derive(&self, name: &str, kind: Kind) -> Vec<u8> {
         let seed = self.common.identity.seed().component(self.component());
         seed.derive(name, kind).to_vec()
@@ -76,8 +62,7 @@ impl Handle {
 
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
     derive::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.handle)?;
-    opening::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.handle)?;
-    token::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.handle)
+    opening::add_to_linker::<State, Served>(linker, |state: &mut State| &mut state.handle)
 }
 
 struct Served;
@@ -116,13 +101,5 @@ impl<T> opening::HostWithStore<T> for Served {
 
     async fn open(accessor: &Accessor<T, Self>, sealed: Vec<u8>) -> Answer<Vec<u8>> {
         Ok(accessor.with(|mut access| access.get().open(sealed)))
-    }
-}
-
-impl token::Host for &mut Handle {}
-
-impl<T> token::HostWithStore<T> for Served {
-    async fn token(accessor: &Accessor<T, Self>, audience: String) -> Answer<String> {
-        Ok(accessor.with(|mut access| access.get().token(&audience)))
     }
 }

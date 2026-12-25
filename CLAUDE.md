@@ -151,7 +151,7 @@ of its file.
 | `wasi:clocks`, `random`, `cli`, whose environment has the component's settings, and `filesystem` for its own directory | the kernel |
 | `wasi:http/client` | `proxy`: any site over HTTPS, no local address |
 | `wasi:sockets` | the kernel, on the network of its host. Of locket's own only `proxy` imports it. A diff names each component that begins to |
-| `locket:key/{derive, open, token}` | the kernel, for the component's own name |
+| `locket:key/{derive, open}` | the kernel, for the component's own name |
 | `locket:kernel/{host, deploy}` | the kernel of its own host |
 | `locket:database/{read, write}` | `database` |
 | `locket:programs/unsafe` | `unsafe` on its own host: any program, as root, with the host's disk at `/` |

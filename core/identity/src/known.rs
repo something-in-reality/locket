@@ -3,8 +3,6 @@
 
 use std::assert_matches;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use zeroize::Zeroizing;
 
 use crate::{Component, Credential, Error, Host, Id, Locket, Name, Names, Root, Seed};
@@ -55,13 +53,11 @@ fn a_seed_has_its_age_identity() {
 fn each_kind_of_secret_is_derived_as_ever() {
     let proxy = component("proxy");
     let secrets = [
-        hex::encode(proxy.p256_key().to_bytes()),
         hex::encode(proxy.named_p256_key("example.org").to_bytes()),
         hex::encode(*proxy.named_ed25519_key("builds")),
         (*host().password("rustic-password")).clone(),
     ];
     let known = [
-        "3e4b0451ed46bd6e283546f7e5a2f797595994173b0ef22ad912c1d690edcf31",
         "532ca2fa4528c07871fa5e5a86f24037876aec5b007562d6f550978610265887",
         "43729c31261218902a42534f755e6ce3c5cac840efe02d0673607ed32990c9ea",
         "6ed364f7807f2111582c70962162d3e5c42fae04ba8f40d52d53f2c425d84075",
@@ -123,13 +119,4 @@ fn an_id_is_written_in_z_base_32() {
     let known = "47pjoycnsrfmxikm95jh13y88e8qnhzu5kungjpxyepgt7a8krpy";
     assert_eq!(id.to_z32(), known);
     assert_eq!(Id::from_z32(known).expect("an id"), id);
-}
-
-/// The key of RFC 7515, appendix A.3, and its thumbprint by RFC 7638.
-#[test]
-fn a_public_key_has_its_thumbprint() {
-    let scalar = URL_SAFE_NO_PAD.decode("jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI");
-    let key = p256::ecdsa::SigningKey::from_slice(&scalar.expect("base64url")).expect("a key");
-    let thumbprint = r#""kid":"oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U""#;
-    assert!(crate::jwk(&key).contains(thumbprint));
 }

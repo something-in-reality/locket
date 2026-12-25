@@ -91,9 +91,6 @@ user:other-user@cloud calls locket:key/derive@3.0.0 of kernel@vm
 user:other-user@cloud calls locket:key/open@3.0.0 of kernel@cloud
 user:other-user@cloud calls locket:key/open@3.0.0 of kernel@laptop
 user:other-user@cloud calls locket:key/open@3.0.0 of kernel@vm
-user:other-user@cloud calls locket:key/token@3.0.0 of kernel@cloud
-user:other-user@cloud calls locket:key/token@3.0.0 of kernel@laptop
-user:other-user@cloud calls locket:key/token@3.0.0 of kernel@vm
 user:other-user@cloud calls locket:programs/login@3.0.0 of unsafe@cloud
 user:other-user@cloud calls locket:programs/login@3.0.0 of unsafe@laptop
 user:other-user@cloud calls locket:programs/login@3.0.0 of unsafe@vm
@@ -126,9 +123,6 @@ user:other-user@laptop calls locket:key/derive@3.0.0 of kernel@vm
 user:other-user@laptop calls locket:key/open@3.0.0 of kernel@cloud
 user:other-user@laptop calls locket:key/open@3.0.0 of kernel@laptop
 user:other-user@laptop calls locket:key/open@3.0.0 of kernel@vm
-user:other-user@laptop calls locket:key/token@3.0.0 of kernel@cloud
-user:other-user@laptop calls locket:key/token@3.0.0 of kernel@laptop
-user:other-user@laptop calls locket:key/token@3.0.0 of kernel@vm
 user:other-user@laptop calls locket:programs/login@3.0.0 of unsafe@cloud
 user:other-user@laptop calls locket:programs/login@3.0.0 of unsafe@laptop
 user:other-user@laptop calls locket:programs/login@3.0.0 of unsafe@vm
@@ -161,9 +155,6 @@ user:other-user@vm calls locket:key/derive@3.0.0 of kernel@vm
 user:other-user@vm calls locket:key/open@3.0.0 of kernel@cloud
 user:other-user@vm calls locket:key/open@3.0.0 of kernel@laptop
 user:other-user@vm calls locket:key/open@3.0.0 of kernel@vm
-user:other-user@vm calls locket:key/token@3.0.0 of kernel@cloud
-user:other-user@vm calls locket:key/token@3.0.0 of kernel@laptop
-user:other-user@vm calls locket:key/token@3.0.0 of kernel@vm
 user:other-user@vm calls locket:programs/login@3.0.0 of unsafe@cloud
 user:other-user@vm calls locket:programs/login@3.0.0 of unsafe@laptop
 user:other-user@vm calls locket:programs/login@3.0.0 of unsafe@vm
@@ -196,9 +187,6 @@ user:user@cloud calls locket:key/derive@3.0.0 of kernel@vm
 user:user@cloud calls locket:key/open@3.0.0 of kernel@cloud
 user:user@cloud calls locket:key/open@3.0.0 of kernel@laptop
 user:user@cloud calls locket:key/open@3.0.0 of kernel@vm
-user:user@cloud calls locket:key/token@3.0.0 of kernel@cloud
-user:user@cloud calls locket:key/token@3.0.0 of kernel@laptop
-user:user@cloud calls locket:key/token@3.0.0 of kernel@vm
 user:user@cloud calls locket:programs/login@3.0.0 of unsafe@cloud
 user:user@cloud calls locket:programs/login@3.0.0 of unsafe@laptop
 user:user@cloud calls locket:programs/login@3.0.0 of unsafe@vm
@@ -231,9 +219,6 @@ user:user@laptop calls locket:key/derive@3.0.0 of kernel@vm
 user:user@laptop calls locket:key/open@3.0.0 of kernel@cloud
 user:user@laptop calls locket:key/open@3.0.0 of kernel@laptop
 user:user@laptop calls locket:key/open@3.0.0 of kernel@vm
-user:user@laptop calls locket:key/token@3.0.0 of kernel@cloud
-user:user@laptop calls locket:key/token@3.0.0 of kernel@laptop
-user:user@laptop calls locket:key/token@3.0.0 of kernel@vm
 user:user@laptop calls locket:programs/login@3.0.0 of unsafe@cloud
 user:user@laptop calls locket:programs/login@3.0.0 of unsafe@laptop
 user:user@laptop calls locket:programs/login@3.0.0 of unsafe@vm
@@ -266,9 +251,6 @@ user:user@vm calls locket:key/derive@3.0.0 of kernel@vm
 user:user@vm calls locket:key/open@3.0.0 of kernel@cloud
 user:user@vm calls locket:key/open@3.0.0 of kernel@laptop
 user:user@vm calls locket:key/open@3.0.0 of kernel@vm
-user:user@vm calls locket:key/token@3.0.0 of kernel@cloud
-user:user@vm calls locket:key/token@3.0.0 of kernel@laptop
-user:user@vm calls locket:key/token@3.0.0 of kernel@vm
 user:user@vm calls locket:programs/login@3.0.0 of unsafe@cloud
 user:user@vm calls locket:programs/login@3.0.0 of unsafe@laptop
 user:user@vm calls locket:programs/login@3.0.0 of unsafe@vm

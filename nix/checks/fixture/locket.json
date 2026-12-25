@@ -147,7 +147,6 @@
           "wasi:filesystem/preopens@0.3.2",
           "locket:key/derive@3.0.0",
           "locket:key/open@3.0.0",
-          "locket:key/token@3.0.0",
           "locket:programs/unsafe@3.0.0",
           "locket:builder/store@3.0.0"
         ]
@@ -177,7 +176,6 @@
           "wasi:filesystem/preopens@0.3.2",
           "locket:key/derive@3.0.0",
           "locket:key/open@3.0.0",
-          "locket:key/token@3.0.0",
           "locket:programs/unsafe@3.0.0",
           "locket:builder/store@3.0.0"
         ]

@@ -65,8 +65,6 @@ pub(crate) enum Refused {
         #[source]
         source: seal::Error,
     },
-    #[error("no `relay` configured to issue tokens")]
-    Unissued,
 }
 
 impl Refused {

@@ -39,7 +39,6 @@ mod bindings {
                 import locket:programs/unsafe@3.0.0;
                 import locket:key/derive@3.0.0;
                 import locket:key/open@3.0.0;
-                import locket:key/token@3.0.0;
                 import locket:kernel/host@3.0.0;
             }
         "#,

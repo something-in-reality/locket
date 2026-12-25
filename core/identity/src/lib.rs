@@ -24,7 +24,6 @@ mod name;
 mod path;
 mod seed;
 mod text;
-mod token;
 
 pub use credential::{Credential, Names};
 pub use encoding::Format;
@@ -35,7 +34,6 @@ pub use level::{Component, Host, Level, Locket, Parent, Root};
 pub use name::Name;
 pub use path::Path;
 pub use seed::{Kind, Seed};
-pub use token::{Claims, issuer, jwk, token};
 
 /// The release of locket.
 pub const VERSION: &str = include_str!("../../../version").trim_ascii();

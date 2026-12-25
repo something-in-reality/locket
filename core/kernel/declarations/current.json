@@ -68,7 +68,6 @@
           "locket:kernel/deploy@3.0.0",
           "locket:key/derive@3.0.0",
           "locket:key/open@3.0.0",
-          "locket:key/token@3.0.0",
           "wasi:filesystem/preopens@0.3.2",
           "wasi:sockets/types@0.3.2",
           "wasi:sockets/ip-name-lookup@0.3.2"

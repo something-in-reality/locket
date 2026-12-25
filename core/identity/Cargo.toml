@@ -13,8 +13,6 @@ workspace = true
 test-utils = ["dep:proptest"]
 
 [dependencies]
-# The text form of a JWK and a token.
-base64.workspace = true
 # The text form of an age identity.
 bech32.workspace = true
 # The root key as 24 BIP-39 words.
@@ -27,10 +25,8 @@ getrandom.workspace = true
 hex.workspace = true
 iroh-base.workspace = true
 postcard.workspace = true
-# A principal's P-256 key, its JWK, its OIDC tokens and its signatures.
+# A named P-256 key.
 p256.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
 # The structural hash of a `Name` and an `Id`, which `schema` pins.
 postcard-schema.workspace = true
 serde.workspace = true

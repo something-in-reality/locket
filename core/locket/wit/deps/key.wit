@@ -45,14 +45,3 @@ interface open {
     /// `reject` for a file that does not open, that has no such reader, and for any other caller.
     open: async func(sealed: list<u8>) -> result<list<u8>, error>;
 }
-
-/// The component's identity to what is outside the locket.
-interface token {
-    use locket:kernel/types@3.0.0.{error};
-
-    /// Returns an OIDC ID token (RFC 7519, ES256) for `audience`, valid an hour: its issuer the
-    /// locket's relay, `https://<relay>`, and its subject the component, as
-    /// `component:nixos@vm`. Its host's key signs it, whose public half the declaration has. A locket
-    /// that states no relay issues no token.
-    token: async func(audience: string) -> result<string, error>;
-}
