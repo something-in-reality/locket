@@ -1,7 +1,6 @@
 //! What the component `kernel` answers, and the kernel's own work: it keeps every other host at the
 //! declarations it stores, and publishes those it applies and its status.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,7 +57,8 @@ async fn answer(inner: &Inner, called: Called) -> Result<Message> {
                 .is_none_or(|after| newest.unwrap_or_default() != after)
         };
         let waited = stored.wait_for(another).await;
-        let current = waited.map_err(|_| Refused::Stopped)?.current();
+        let newest = waited.map_err(|_| Refused::Stopped)?.all().pop();
+        let current: Vec<Signed> = newest.into_iter().collect();
         return Ok(Message::from(schema::encode(&current)));
     }
     if let Some(Deploy { envelope, body }) = called.read()? {
@@ -94,8 +94,8 @@ pub(crate) fn declare(inner: &Inner, request: Head, message: &Message) -> Result
 pub(crate) async fn hand(kernel: Handle, mut stored: watch::Receiver<Stored>) {
     loop {
         let declarations = stored.borrow_and_update().clone();
-        let hosts = declarations.applied().map(|declaration| &declaration.hosts);
-        let hosts = hosts.into_iter().flat_map(BTreeMap::keys);
+        let declaration = declarations.declaration();
+        let hosts = declaration.iter().flat_map(|it| it.hosts.keys());
         let kept = hosts.map(|host| keep(&kernel, host, declarations.all()));
         let kept = futures::future::join_all(kept);
         let changed = tokio::select! {
@@ -235,9 +235,11 @@ pub(crate) async fn publish(kernel: Handle) {
 /// Returns the envelope of the declaration that `inner` runs, if its host is the database's.
 fn deployed(inner: &Inner) -> Option<Envelope> {
     let stored = inner.stored();
-    let database = &stored.applied()?.database;
-    let envelope = stored.envelope().filter(|_| database == inner.host());
-    envelope.cloned()
+    let declaration = stored.declaration()?;
+    let envelope = stored.newest();
+    envelope
+        .filter(|_| declaration.database == *inner.host())
+        .cloned()
 }
 
 #[cfg(test)]

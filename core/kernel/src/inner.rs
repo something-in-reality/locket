@@ -31,6 +31,13 @@ use crate::{Builder, Handle};
 /// The state of a native component that the declaration places on the host and its program lacks.
 const NATIVE: &str = "native component not loaded";
 
+/// The kernel's file of the declaration among a host's first files, which `locket key credential` writes. The kernel
+/// only reads it, so a release that writes this one finds it as it left it, once the host goes back to that.
+const FIRST: &str = "declarations";
+
+/// The kernel's file of the declarations that it stores.
+const STORED: &str = "stored";
+
 pub(crate) struct Identity(pub(crate) Credential<Host>);
 
 impl Identity {
@@ -89,7 +96,6 @@ impl Inner {
             identity,
             endpoint,
             directories,
-            format,
             clock,
             seed,
             network,
@@ -135,7 +141,7 @@ impl Inner {
                 slots: Mutex::new(Some(BTreeMap::new())),
             }
         });
-        match Stored::kept(inner.read_stored(), &inner.common.identity.locket(), format) {
+        match Stored::kept(inner.read_stored(), &inner.common.identity.locket()) {
             Ok(stored) => inner.apply(stored),
             Err(error) => tracing::warn!("failed to apply the stored declarations: {error}"),
         }
@@ -151,26 +157,31 @@ impl Inner {
         Handle::new(Arc::clone(&self.common), self.me.clone(), component)
     }
 
-    /// Returns the declarations in the kernel's file, or none, with a warning, if it cannot be read
-    /// or decoded.
+    /// Returns the declarations of the host's first files, and those that the kernel has stored since.
     fn read_stored(&self) -> Vec<Signed> {
-        let bytes = match std::fs::read(self.stored_file()) {
+        [FIRST, STORED].map(|file| self.read(file)).concat()
+    }
+
+    /// Returns the declarations in `file` of the kernel's own, or none, with a warning, if it cannot be read or
+    /// decoded.
+    fn read(&self, file: &str) -> Vec<Signed> {
+        let bytes = match std::fs::read(self.own_file(file)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
             Err(error) => {
-                tracing::warn!("failed to read the stored declaration: {error}");
+                tracing::warn!("failed to read `{file}`: {error}");
                 return Vec::new();
             }
         };
         schema::decode(&bytes).unwrap_or_else(|error| {
-            tracing::warn!("failed to decode the stored declaration: {error}");
+            tracing::warn!("failed to decode `{file}`: {error}");
             Vec::new()
         })
     }
 
-    fn stored_file(&self) -> PathBuf {
+    fn own_file(&self, file: &str) -> PathBuf {
         let state = &self.common.directories.state;
-        state.join(native::KERNEL.as_str()).join("declarations")
+        state.join(native::KERNEL.as_str()).join(file)
     }
 
     pub(crate) fn stop(&self) {
@@ -265,7 +276,7 @@ impl Inner {
         let taken = self.stored().take(handed, &self.common.identity.locket());
         if let Some(stored) = taken.map_err(Refused::Invalid)? {
             let bytes = schema::encode(&stored.all());
-            if let Err(error) = save(&self.stored_file(), &bytes) {
+            if let Err(error) = save(&self.own_file(STORED), &bytes) {
                 tracing::warn!("failed to store the declarations: {error}");
             }
             self.apply(stored);
@@ -286,10 +297,9 @@ impl Inner {
     }
 
     fn apply(&self, stored: Stored) {
-        let applied = self.stored.borrow().envelope() == stored.envelope();
         let declaration = stored.declaration();
         self.stored.send_replace(stored);
-        if let Some(declaration) = declaration.filter(|_| !applied) {
+        if let Some(declaration) = declaration {
             self.run(Arc::clone(&declaration));
             self.applied.send_replace(Some(declaration));
         }
@@ -321,7 +331,7 @@ impl Inner {
             host: host.clone(),
             version: identity::VERSION.to_owned(),
             serial: declaration.as_ref().map(|declaration| declaration.serial),
-            digest: (self.stored.borrow().envelope()).map(|envelope| envelope.digest.clone()),
+            digest: (self.stored.borrow().newest()).map(|envelope| envelope.digest.clone()),
             components: natives.chain(placed).collect(),
             addresses: self.endpoint.addresses().borrow().clone(),
         }

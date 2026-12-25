@@ -11,7 +11,7 @@ use host::log;
 use host::store;
 use locket::key::derive::{Kind, derive};
 use locket::schema::Name;
-use locket::schema::declaration::System;
+use locket::schema::declaration::{Declaration, System};
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
 use locket::schema::resource::{Resource, Stage};
 use locket::schema::setting::HOST;
@@ -46,18 +46,15 @@ impl Work {
     }
 }
 
-/// Returns what the builder keeps for `declared`, by the name of its resource. A host that only the
-/// envelope names, which another release made, builds its own system.
-fn wanted(declared: &Declared) -> BTreeMap<String, Work> {
-    let declaration = &declared.declaration;
-    let systems = declared.envelope.systems.iter().map(|(host, system)| {
+/// Returns what the builder keeps for `declaration`, by the name of its resource.
+fn wanted(declaration: &Declaration) -> BTreeMap<String, Work> {
+    let systems = declaration.systems().into_iter().map(|(host, system)| {
         let key = declaration.builder.key.clone();
-        if declaration.builds_own(host) {
-            let derivation = system.derivation.clone();
-            (host::derivation(host), Work::Await(derivation, key))
+        if declaration.builds_own(&host) {
+            let derivation = Work::Await(system.derivation, key);
+            (host::derivation(&host), derivation)
         } else {
-            let build = Work::Build(system.clone(), key);
-            (host::system(host), build)
+            (host::system(&host), Work::Build(system, key))
         }
     });
     systems.collect()
@@ -76,7 +73,7 @@ impl Controller for Builder {
         _: &Facts,
     ) -> locket::schema::Result<BTreeMap<String, Self::Wanted>> {
         let host = &declared.declaration.builder.host;
-        Ok([(host.to_string(), wanted(declared))].into())
+        Ok([(host.to_string(), wanted(&declared.declaration))].into())
     }
 
     async fn find(&self, _: &str, _: &Self::Wanted) -> locket::schema::Result<Resources<Kept>> {

@@ -78,7 +78,7 @@ pub(crate) async fn credential(
     for line in stale.write()? {
         writeln!(machine.terminal.err(), "{line}")?;
     }
-    let Signed { envelope, body } = Signed::draft(&declaration, None, evaluated.format());
+    let Signed { envelope, body } = Signed::draft(&declaration, None);
     let envelope = envelope.sign(None, &root.child(&locket.name));
     let signed = Signed { envelope, body };
     let credential = locket.credential(&root, host);

@@ -1,8 +1,8 @@
 # The Cargo workspace through crane, on the toolchain rust-toolchain.toml names:
 #
 # - `default`: locket, the one package a machine installs: `bin/locket`, the command, with its
-#   bash, fish and zsh completions, and `bin/locketd`, a host's kernel, each built by itself. Both
-#   name the release at compile time as `LOCKET_COMPONENTS`. Its version is the file `version`.
+#   bash, fish and zsh completions, and `bin/locketd`, a host's kernel, each built by itself. The
+#   command names the release at compile time as `LOCKET_COMPONENTS`. Its version is the file `version`.
 # - `iroh-relay`: iroh's relay server, the version the workspace's `iroh` speaks.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
 #
@@ -219,7 +219,7 @@
           { postInstall = "echo ${toString format} > $out/format"; };
 
       # The program of the workspace's package `crate`, built by itself, as cargo gives the packages it
-      # builds together each other's features. It names the release at compile time.
+      # builds together each other's features. The command names the release at compile time.
       program =
         crate:
         let

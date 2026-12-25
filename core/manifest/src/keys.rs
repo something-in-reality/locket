@@ -1,8 +1,8 @@
 //! [`Keys`]: what the locket's key alone makes of a declaration.
 //!
 //! A machine that deploys need not have the locket's key: what the key made for the declaration that
-//! runs, a later one has the same. So the key is needed only for a host that is new, or for a host that
-//! is newly given another's credential.
+//! runs, a later one has the same. So the key is needed only for a host that is new, for a host that
+//! is newly given another's credential, or for what the release that made the declaration did not know.
 
 use identity::{Id, Root, Seed};
 use schema::declaration::{self, Declaration};
@@ -33,22 +33,29 @@ impl Keys<'_> {
 
     /// Returns the recipient of the locket's key.
     pub(crate) fn recipient(&self) -> Result<String, Error> {
-        if let Some(before) = self.before {
-            return Ok(before.recipient.clone());
+        let before = self.before.map(|before| &before.recipient);
+        if let Some(before) = before.filter(|before| !before.is_empty()) {
+            return Ok(before.clone());
         }
         let root = self.root(|| "the locket is new".to_owned())?;
         Ok(recipient(&root.child(&self.locket.name)).to_string())
     }
 
     pub(crate) fn host(&self, name: &Name) -> Result<HostKeys, Error> {
-        if let Some(host) = self.before.and_then(|before| before.hosts.get(name)) {
+        let before = self.before.and_then(|before| before.hosts.get(name));
+        let whole =
+            |host: &&declaration::Host| !host.recipient.is_empty() && !host.tokens.is_empty();
+        if let Some(host) = before.filter(whole) {
             return Ok(HostKeys {
                 id: host.id,
                 recipient: host.recipient.clone(),
                 tokens: host.tokens.clone(),
             });
         }
-        let root = self.root(|| format!("host `{name}` is new"))?;
+        let root = self.root(|| match before {
+            None => format!("host `{name}` is new"),
+            Some(_) => format!("host `{name}` lacks a key"),
+        })?;
         let host = root.child(&self.locket.name).child(name);
         Ok(HostKeys {
             id: host.id(),

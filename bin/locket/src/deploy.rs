@@ -83,7 +83,7 @@ pub(crate) async fn deploy(
             copied?;
             given = true;
         }
-        let draft = Signed::draft(&declaration, Some(&before), machine.format?);
+        let draft = Signed::draft(&declaration, Some(&before));
         hand(&locketd, draft).await?
     } else {
         before
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn a_deploy_gets_further_by_each_step_once_however_often_it_fails() {
         let declaration = Declaration::default();
-        let envelope = Signed::draft(&declaration, None, 0).envelope;
+        let envelope = Signed::draft(&declaration, None).envelope;
         let versions = versions(&declaration);
         let mut following = Following {
             goal: Goal {

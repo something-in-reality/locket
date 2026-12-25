@@ -1,10 +1,8 @@
 //! The configuration of the whole system, signed.
 //!
 //! A [`Declaration`] is the locket's files and the worlds of its components, evaluated and built.
-//! It is the body of an [`Envelope`]. The layout of the envelope never changes, so that a kernel of
-//! any version verifies it and learns its host's system. The body is what one release says to
-//! itself ([`format()`]): a host whose newest declaration another release made installs the system
-//! of the envelope, whose kernel runs it.
+//! It is the body of an [`Envelope`], whose layout never changes. The body is JSON, and every release reads that of
+//! every other ([`Declaration`]), so each host runs the newest, whichever release made it, and installs the next.
 //!
 //! The locket's key signs a locket's first declaration, and each that makes a host; the host that a
 //! user deploys from signs any other ([`Signer`]). A component may call what its [`World`] imports,
@@ -32,8 +30,11 @@ use crate::{
     UserName, interface, nix,
 };
 
-/// Returns the `format` of the declarations that the release in `directory` makes and runs, which
-/// nix computes from the release's sources, or 0 for a release that nix did not build.
+/// The format of an envelope whose body is a declaration's JSON.
+const JSON: u32 = 1;
+
+/// Returns the number of the release in `directory`, by which its command knows files that lock another one: nix
+/// computes it from the release's sources. It is 0 for a release that nix did not build.
 #[must_use]
 pub fn format(directory: &Path) -> u32 {
     let format = std::fs::read_to_string(directory.join("format"));
@@ -51,7 +52,7 @@ pub struct Envelope {
     /// The digest of the declaration it was made from.
     pub base: Option<Vec<u8>>,
     pub systems: BTreeMap<Name, System>,
-    /// The format of the body ([`format()`]).
+    /// 1 where the body is a declaration's JSON, as every release since the first of them makes it.
     pub format: u32,
     /// The BLAKE3 hash of the body, 32 bytes.
     pub digest: Vec<u8>,
@@ -108,15 +109,15 @@ pub struct Signed {
 }
 
 impl Signed {
-    /// Returns `declaration`, made from that of `base` by the release of `format`, and not signed.
+    /// Returns `declaration`, made from that of `base`, and not signed.
     #[must_use]
-    pub fn draft(declaration: &Declaration, base: Option<&Envelope>, format: u32) -> Signed {
+    pub fn draft(declaration: &Declaration, base: Option<&Envelope>) -> Signed {
         let body = declaration.to_body();
         let envelope = Envelope {
             serial: declaration.serial,
             base: base.map(|base| base.digest.clone()),
             systems: declaration.systems(),
-            format,
+            format: JSON,
             digest: Hash::of(&body).0.to_vec(),
             signer: None,
             signature: Vec::new(),
@@ -153,7 +154,7 @@ impl Envelope {
     #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub fn seal(declaration: &Declaration, locket: &Seed<Locket>) -> Signed {
-        let Signed { envelope, body } = Signed::draft(declaration, None, 0);
+        let Signed { envelope, body } = Signed::draft(declaration, None);
         let envelope = envelope.sign(None, locket);
         Signed { envelope, body }
     }
@@ -206,7 +207,12 @@ impl Envelope {
     /// host takes the same one.
     #[must_use]
     pub fn newer(&self, other: &Envelope) -> bool {
-        (self.serial, &self.digest) > (other.serial, &other.digest)
+        self.order() > other.order()
+    }
+
+    #[must_use]
+    pub fn order(&self) -> (u64, &[u8]) {
+        (self.serial, &self.digest)
     }
 }
 
@@ -288,6 +294,8 @@ pub struct Builder {
 pub struct Host {
     pub id: Id<identity::Host>,
     pub platform: Platform,
+    /// `None` where the host has none yet, which a declaration says.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub system: Option<System>,
     /// What the system boots, or `None` for a Mac's or where there is none.
     pub boots: Option<nix::Boots>,
@@ -879,7 +887,7 @@ mod tests {
         let mut next = before.clone();
         next.serial += 1;
         next.hosts.values_mut().for_each(|host| host.users.clear());
-        let draft = || Signed::draft(&next, None, 0);
+        let draft = || Signed::draft(&next, None);
         let signed = |signer: Option<Signer>, seed: &Seed<identity::Host>| Signed {
             envelope: draft().envelope.sign(signer, seed),
             body: draft().body,
@@ -911,7 +919,7 @@ mod tests {
     fn a_body_opens_only_as_its_envelope_says() {
         let locket = canonical();
         let sealed = |edit: fn(&mut Signed)| {
-            let mut draft = Signed::draft(&with_proxy(), None, 0);
+            let mut draft = Signed::draft(&with_proxy(), None);
             edit(&mut draft);
             Signed {
                 envelope: draft.envelope.sign(None, &locket),
@@ -928,7 +936,7 @@ mod tests {
             opened(sealed(|signed| signed.envelope.serial += 1)),
             Err(Unopened::Mismatch)
         );
-        // The shape of another release's: with a field that this one's does not have.
+        // No JSON.
         let longer = opened(sealed(|signed| {
             signed.body.push(0);
             signed.envelope.digest = Hash::of(&signed.body).0.to_vec();
@@ -941,7 +949,7 @@ mod tests {
         let envelope = |serial: u64, digest: u8| Envelope {
             serial,
             digest: vec![digest; 32],
-            ..Signed::draft(&with_proxy(), None, 0).envelope
+            ..Signed::draft(&with_proxy(), None).envelope
         };
         let ordered = [
             envelope(1, 9),

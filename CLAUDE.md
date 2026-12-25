@@ -97,19 +97,22 @@ person writes.
 
 ## The declaration
 
-A declaration is signed as its *envelope*: the serial, the digest of the declaration it was made from, each host's
-system, the format and BLAKE3 hash of the body, who deployed it. A kernel of any version reads any envelope, whose
-layout never changes.
+A declaration is JSON, and is signed as its *envelope*: the serial, the digest of the declaration it was made from, each
+host's system, the BLAKE3 hash of the JSON's bytes, who deployed it. The layout of the envelope never changes.
 
-Each release of locket has a *format* of its own, a number that nix computes from its sources, and its kernel runs
-the declarations of that format alone. One that another release made it stores beside the one it runs, and its host
-installs the system that the envelope names, whose kernel runs it: that is how one release installs the next.
-
+- **Every release reads the declarations of every other.** A host runs the newest, whichever release made it, and so
+  installs the next release. It passes over a field that it does not know, keeps the bytes as it was handed them, and
+  hands them on.
+- **A field that is missing allows less, never more, and nothing is deleted for good because it is missing.** So a new field is optional, says what is allowed, and limits no
+  other field; and none changes its meaning. `core/kernel/src/rights.rs` holds that for every field: it leaves each out,
+  and compares what the declaration allows. It also reads the declaration that each release has saved in
+  `core/kernel/declarations`, where a release copies `current.*` to the name of its version.
+- What a provider makes names the version of the provider that it is written for, and another version leaves everything
+  as it is.
 - The release that the files lock makes the declaration: a command of another one runs `nix run .#locket` in its
-  place. `nix flake update locket` is deployed by itself, as a host switches while it runs the declaration before.
+  place.
 - What crosses a release keeps its layout: the envelope, `locket/kernel/8` between kernels, the interfaces of
-  `core/locket/wit` that a kernel serves, what is on the hosts' disks, and the events. The body need not: where the
-  command cannot read what runs, it says so and compares nothing.
+  `core/locket/wit` that a kernel serves, what is on the hosts' disks, and the events.
 
 - `locket deploy` hands it to the `locketd` of its own machine, which signs it with the host's key, for the user who
   asks. A kernel accepts what the locket's key signed, or a host that has that user in the declaration before.

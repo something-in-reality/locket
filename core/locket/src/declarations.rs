@@ -8,21 +8,11 @@ use schema::declaration::{Declaration, Envelope, Signed, Signer, System};
 
 use crate::{Result, host};
 
-/// The declaration that the host's kernel runs, and the newest envelope that it stores.
+/// The declaration that the host's kernel runs, and its envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
-    /// The declaration's own, unless another release of locket made the newest.
     pub envelope: Envelope,
     pub declaration: Arc<Declaration>,
-}
-
-impl Declared {
-    /// Returns whether another release of locket made the newest declaration: this one follows its
-    /// envelope alone, which names the system that brings that release to the host.
-    #[must_use]
-    pub fn by_another_release(&self) -> bool {
-        self.envelope.serial != self.declaration.serial
-    }
 }
 
 /// Returns the declarations that the host's kernel stores, all of which it has checked: the newest,
@@ -93,10 +83,10 @@ impl Stream for Declarations {
 }
 
 fn declared(stored: &[Signed]) -> Option<Declared> {
-    let (runs, newest) = (stored.first()?, stored.last()?);
+    let newest = stored.last()?;
     Some(Declared {
         envelope: newest.envelope.clone(),
-        declaration: Arc::new(runs.read().ok()?),
+        declaration: Arc::new(newest.read().ok()?),
     })
 }
 

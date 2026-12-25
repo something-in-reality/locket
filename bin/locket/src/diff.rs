@@ -24,7 +24,7 @@ use schema::setting::TOKEN;
 use schema::{Error, Event as _, Name};
 use tokio::time::{sleep, timeout};
 
-use crate::change::{Evaluated, changes, unlike};
+use crate::change::{Evaluated, changes, unknown};
 use crate::files::{Stale, Within};
 use crate::line::{Line, Mark, time};
 use crate::locketd::Locketd;
@@ -81,7 +81,7 @@ impl Plan {
         let mut declared = locketd.declared(None).await.map_err(Refusal::Locketd)?;
         let newest = declared.pop().ok_or(Refusal::Undeclared)?;
         let running = newest.read().ok();
-        let before = newest.envelope;
+        let before = newest.envelope.clone();
         let locket = &evaluated.files.locket.name;
         let versions = evaluated.versions();
         if let Some(own) = running.as_ref().map(|running| &running.locket)
@@ -141,11 +141,13 @@ impl Plan {
                 losses,
             });
         };
-        if before.format != evaluated.format()
-            && let Some(what) = unlike(running, &declaration)
-        {
-            return Err(Refusal::Together(what).into());
-        }
+        let unknown = unknown(&newest.body, running).into_iter();
+        notes.extend(unknown.map(|field| {
+            Line::warning(format!(
+                "deploy {} has `{field}`, which this release does not know, and a deploy leaves out",
+                running.serial
+            ))
+        }));
         // Both at once, since a controller may need the database to answer.
         let looks = looked(&locketd, running, &declaration);
         let (looked, story) = futures::join!(looks, told(&locketd, &running.database));
@@ -178,10 +180,7 @@ impl Plan {
         if moves {
             let made;
             (made, losses) = shown(&makes, unsaid, here.as_ref());
-            // Another release has another version of each.
-            if before.format == evaluated.format() {
-                lines.extend(replaced(&story, &versions));
-            }
+            lines.extend(replaced(&story, &versions));
             lines.extend(made);
             lines.extend(leaves(running, &declaration));
             notes.extend(again.map(Line::note));

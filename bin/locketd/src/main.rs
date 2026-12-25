@@ -10,7 +10,6 @@ use clap::{Args, Parser, Subcommand};
 use database::Database;
 use identity::{Credential, Host};
 use kernel::{Component, Directories, Kernel};
-use schema::declaration::format;
 use schema::{Report, native};
 use sd_notify::NotifyState;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -58,8 +57,6 @@ struct Run {
 
 #[derive(Debug, thiserror::Error)]
 enum Failure {
-    #[error("`LOCKET_COMPONENTS` is not set")]
-    Release,
     #[error("failed to read credential at `{}`", path.display())]
     Credential {
         path: PathBuf,
@@ -124,7 +121,6 @@ async fn run(arguments: Run) -> Result<(), Failure> {
     let mut interrupt = signal(SignalKind::interrupt()).map_err(Failure::Signal)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(Failure::Signal)?;
     let mut hangup = signal(SignalKind::hangup()).map_err(Failure::Signal)?;
-    let release = installed().ok_or(Failure::Release)?;
     let credential =
         Credential::<Host>::read(&arguments.credential).map_err(|source| Failure::Credential {
             path: arguments.credential.clone(),
@@ -140,7 +136,6 @@ async fn run(arguments: Run) -> Result<(), Failure> {
     let kernel = Kernel::host(credential, endpoint, directories)
         .native(native::DATABASE, Database::new)
         .native(native::UNSAFE, Unsafe::new)
-        .format(format(&release))
         .start()
         .await
         .map_err(Failure::Start)?;
@@ -169,12 +164,4 @@ async fn reload(kernel: &Kernel, hangup: &mut Signal) -> Result<(), Failure> {
         reloading.map_err(Failure::Ready)?;
         kernel.reload().map_err(Failure::Reload)?;
     }
-}
-
-/// Returns the directory of the release, which `LOCKET_COMPONENTS` names as this is built, or else
-/// as it runs.
-fn installed() -> Option<PathBuf> {
-    option_env!("LOCKET_COMPONENTS")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
 }

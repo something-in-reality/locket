@@ -15,9 +15,6 @@ pub enum Refusal {
     /// The files in this directory lock another release than this one.
     #[error("the files in `{}` lock another release of locket", .0.display())]
     Another(PathBuf),
-    /// The files lock another release than made the running declaration, and this differs too.
-    #[error("the files bring another release of locket, and {0} differ too")]
-    Together(&'static str),
     #[error("neither `locket.nix` nor `chain/<name>.nix` in this directory or above it")]
     Unfound,
     #[error("failed to read what this machine runs")]
@@ -57,10 +54,6 @@ impl Refusal {
             Refusal::Manifest(error) => return error.help(),
             Refusal::Another(directory) => {
                 return Some(format!("run `nix run {}#locket`", directory.display()));
-            }
-            Refusal::Together(_) => {
-                "deploy the release by itself: put back everything but `flake.lock`, and deploy the rest \
-                 once every host runs it"
             }
             Refusal::Unfound => "pass `-C <DIR>` with the locket's directory",
             Refusal::Locketd(_) => {

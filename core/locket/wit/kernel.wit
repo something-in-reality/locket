@@ -64,7 +64,7 @@ interface host {
         /// The system of each host that has one, by the host's name.
         systems: list<tuple<string, system>>,
 
-        /// The format of the body: that of the release of locket that made it.
+        /// 1, where the body is a declaration's JSON, which every release since the first of them reads.
         format: u32,
 
         /// The BLAKE3 hash of the body, 32 bytes.
@@ -87,12 +87,12 @@ interface host {
     /// after those that say its signer may sign it. Of two declarations, the newer has the higher
     /// serial, or the higher digest at the same one. The kernel stores and runs the newest that the
     /// locket's key signed, or a host that has the user who deployed it in the declaration before.
-    /// One whose format it does not read, it stores beside the one it runs. Returns what the kernel
-    /// stores, in the same order, if that is newer than what it was handed, and otherwise none.
+    /// It hands on the bytes that it was handed. Returns what the kernel stores, in the same order, if
+    /// that is newer than what it was handed, and otherwise none.
     declare: async func(declarations: list<signed>) -> result<list<signed>, error>;
 
-    /// Returns the declaration the kernel runs, then a newer one whose format it does not read, if
-    /// any. With `after`, the digest of a declaration, returns once the newest is another.
+    /// Returns the declaration the kernel runs, or none where it has none. With `after`, the digest of
+    /// a declaration, returns once it runs another.
     declared: async func(after: option<list<u8>>) -> result<list<signed>, error>;
 
     /// Returns at once, as a kernel that is reached does.

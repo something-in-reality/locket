@@ -863,7 +863,7 @@ impl World {
     pub(crate) async fn damage_declaration(&self, host: &str) {
         self.stop(host).await;
         let state = self.hosts.directories(&name(host)).state;
-        let stored = state.join("kernel/declarations");
+        let stored = state.join("kernel/stored");
         assert!(stored.exists(), "`{host}` has stored a declaration");
         std::fs::write(stored, b"no declaration").expect("it is damaged");
         self.start(host).await;
@@ -902,16 +902,21 @@ impl World {
         self.start(host).await;
     }
 
-    /// Declares again what the laptop runs, as a release does whose declarations no other reads.
-    pub(crate) async fn deploy_unreadable(&self) {
+    /// Declares on the laptop what it runs, but with the systems of the declaration of `serial`, as a later release may:
+    /// this one knows no field but those that are always there ([`schema::test::later`]).
+    pub(crate) async fn declare_later(&self, serial: u64) {
         let kernel = self.hosts.kernel(&name(LAPTOP)).expect("the laptop is on");
-        let mut same = (*kernel.declaration().expect("a declaration")).clone();
-        same.serial += 1;
-        let Signed { envelope, mut body } = Signed::draft(&same, None, u32::MAX);
-        body.push(0);
+        let mut later = (*kernel.declaration().expect("a declaration")).clone();
+        later.serial += 1;
+        let before = self.declarations.borrow()[&serial].clone();
+        for (host, declared) in &mut later.hosts {
+            let system = before.hosts.get(host).and_then(|host| host.system.clone());
+            declared.system = system.or(declared.system.take());
+        }
+        let body = schema::test::later(&later).to_string().into_bytes();
         let envelope = Envelope {
             digest: Hash::of(&body).0.to_vec(),
-            ..envelope
+            ..Signed::draft(&later, None).envelope
         };
         let key = schema::test::root(self.seed).child(&name(nix::NAME));
         let envelope = envelope.sign(None, &key);

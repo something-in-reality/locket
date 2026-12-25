@@ -66,16 +66,15 @@ impl Wanted {
             resource,
             own,
             builder: declaration.builder.clone(),
-            serial: declared.envelope.serial,
+            serial: declaration.serial,
         };
         let own = declaration.builds_own(host);
         let built = if own { derivation(host) } else { system(host) };
-        let named = declared.envelope.systems.get(host);
-        let readable = !declared.by_another_release();
-        let boots = declaration.hosts.get(host).filter(|_| readable);
+        let declares = declaration.hosts.get(host);
+        let named = declares.and_then(|host| host.system.clone());
         Ok(Wanted {
-            system: named.map(|system| need(system.clone(), built, own)),
-            boots: boots.and_then(|declared| declared.boots.clone()),
+            system: named.map(|system| need(system, built, own)),
+            boots: declares.and_then(|host| host.boots.clone()),
             files: files::wanted(declared, controller, host).await?,
         })
     }

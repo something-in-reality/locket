@@ -2,16 +2,14 @@
 //! one.
 //!
 //! The hosts begin with the components of the release before, whose directory `LOCKET_BEFORE` is.
-//! Without it, two releases have the same components, and differ in their format alone. What runs the
-//! components is this release's kernel in both, so the gate sets it only where the two releases have the
-//! same `Declaration` and worlds. A declaration that nothing here reads stands in for that of a release with
-//! another one.
+//! Without it, two releases have the same components, and differ in their number alone. What runs the
+//! components is this release's kernel in both.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::days::{lived, with_each_seed};
-use crate::files::{CLOUD, Files, Host, LAPTOP, SPARE, VM};
+use crate::files::{CLOUD, Files, HOSTS, Host, LAPTOP, SPARE, VM};
 use crate::guarantees::{Broken, as_shown, in_the_end, once_mended, the_first_two};
 use crate::life::{LONG, Life};
 use crate::nix::{NEXT, RELEASED};
@@ -158,39 +156,45 @@ fn a_host_that_fails_to_switch_to_the_next_release_goes_on_with_the_one_before()
 }
 
 #[test]
-fn another_release_of_locket_is_deployed_by_itself() {
+fn a_host_installs_what_a_later_release_declares_and_deletes_nothing_for_what_it_does_not_know() {
     before(async |life| {
-        let files = life.world.files();
-        life.world.edit(next).await;
+        let first = life.world.seen(LAPTOP).and_then(|seen| seen.serial());
+        let first = first.expect("the laptop runs a declaration");
+        let runs = |host| life.world.seen(host).and_then(|seen| seen.runs);
+        let before = HOSTS.map(runs);
         life.world
-            .edit(|files| drop(files.apps.remove("notes")))
+            .edit(|files| {
+                for host in files.hosts.values_mut() {
+                    host.revision += 1;
+                }
+            })
             .await;
-        let refused = life.world.command.deploy(LAPTOP).await;
-        if refused.code != 1 || !refused.err.contains("and the apps differ too") {
-            return Err(Broken {
-                guarantee: "another_release_of_locket_is_deployed_by_itself",
-                why: format!("{refused:?}"),
-            });
-        }
-        life.world.edit(|it| *it = files).await;
-        life.world.edit(next).await;
         deploys(life, 0).await?;
-        runs_the_next(life).await
-    });
-}
-
-#[test]
-fn a_release_that_cannot_read_the_declaration_takes_the_lockets_key() {
-    before(async |life| {
-        life.world.deploy_unreadable().await;
-        life.pass(Duration::from_secs(60)).await;
-        life.world.edit(next).await;
-        let refused = life.world.command.deploy(VM).await;
-        let why = "another release of locket made deploy 3, so this one makes the hosts' keys again, \
-                   which takes the locket's key";
-        let says = refused.code == 1 && refused.err.contains(why);
-        must(says, "a_deploy_without_the_lockets_key_says_why", refused)?;
+        life.settle().await;
+        let made = || {
+            let made = life.world.made();
+            let made = (made.records, made.machines, made.repositories);
+            (made, life.world.hypervisor().guests())
+        };
+        let there = made();
+        life.world.declare_later(first).await;
+        life.pass(LONG).await;
+        must(
+            made() == there,
+            "nothing_is_deleted_because_it_is_missing",
+            made(),
+        )?;
+        let now = HOSTS.map(runs);
+        must(
+            now == before,
+            "a_host_installs_what_a_later_release_declares",
+            (now, before),
+        )?;
+        let diff = life.world.command.diff(LAPTOP).await;
+        let says = diff.err.contains("which this release does not know")
+            || diff.out.contains("which this release does not know");
+        must(says, "a_diff_says_what_it_does_not_know", diff)?;
         deploys(life, 0).await?;
-        runs_the_next(life).await
+        in_the_end(life).await
     });
 }

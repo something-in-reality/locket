@@ -78,8 +78,8 @@ impl Locketd {
         Ok(answer.try_map(|value| schema::decode(&value))?)
     }
 
-    /// Returns the declaration that this machine runs, then a newer one of another release, if any;
-    /// with `after`, the digest of one, once the newest is another.
+    /// Returns the declaration that this machine runs, and before it an older one that a release before runs, if that
+    /// one is there; with `after`, the digest of one, once the newest is another.
     pub(crate) async fn declared(&self, after: Option<Vec<u8>>) -> Result<Vec<Signed>> {
         Ok(self.call(None, Declared { after }).await?.value)
     }

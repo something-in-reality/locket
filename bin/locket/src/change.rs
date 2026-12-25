@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Debug};
+use std::fmt;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -7,7 +7,7 @@ use identity::{Root, Seed};
 use manifest::{Files, Manifest, Printed, SecretFile, Versions};
 use schema::Name;
 use schema::declaration::{Component, Declaration, Host, Made, World};
-use schema::nix::{NIX_DARWIN, NIXOS};
+use serde_json::Value;
 
 use crate::files::{self, Again, Opener, Stale, Within};
 use crate::line::{Line, Mark};
@@ -32,10 +32,6 @@ impl Evaluated {
             printed,
             directory: directory.path,
         })
-    }
-
-    pub(crate) fn format(&self) -> u32 {
-        self.printed.format
     }
 
     /// Returns what the modules of each host warn of.
@@ -151,47 +147,26 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
     lines
 }
 
-/// Returns the first thing in which `to` differs from `from` that no release of locket changes.
-pub(crate) fn unlike(from: &Declaration, to: &Declaration) -> Option<&'static str> {
-    let said = |it: &Declaration| {
-        let hosts = it.hosts.iter().map(|(name, host)| (name, &host.users));
-        let components = it.components.iter();
-        let apps = components.filter(|(_, component)| !component.hostnames.is_empty());
-        let apps = apps.map(|(name, app)| (name, &app.hosts, &app.hostnames));
-        let placed = [NIXOS, NIX_DARWIN].into_iter().filter_map(|name| {
-            let sealed = it.components.get(&name)?.sealed.iter();
-            Some(sealed.map(|(name, item)| (name, item.0.keys().collect::<Vec<_>>())))
-        });
-        let resources = it.resources.iter().flat_map(|(provider, made)| {
-            let resources =
-                (made.places.iter()).flat_map(|(place, it)| it.iter().map(move |it| (place, it)));
-            resources.map(move |(place, (name, settings))| {
-                // A release has the images of its machines.
-                let settings = (!name.starts_with("machine ")).then_some(settings);
-                (provider, place, name, settings)
-            })
-        });
-        [
-            (
-                "the hosts of the builder, the database or the proxy",
-                shown((&it.builder.host, &it.database, &it.proxy)),
-            ),
-            ("the hosts or their users", shown(hosts.collect::<Vec<_>>())),
-            ("the apps", shown(apps.collect::<Vec<_>>())),
-            (
-                "the resources of the providers",
-                shown(resources.collect::<Vec<_>>()),
-            ),
-            ("the secrets", shown(placed.flatten().collect::<Vec<_>>())),
-        ]
-    };
-    let both = said(from).into_iter().zip(said(to));
-    let mut differs = both.filter(|(from, to)| from != to);
-    differs.next().map(|((what, _), _)| what)
+/// Returns each field of `body`, that of the declaration `read`, that this release does not know, by the names on the way
+/// to it.
+pub(crate) fn unknown(body: &[u8], read: &Declaration) -> Vec<String> {
+    let [body, read] = [body, &read.to_body()].map(serde_json::from_slice);
+    let mut unknown = Vec::new();
+    if let (Ok(body), Ok(read)) = (body, read) {
+        lacking(String::new(), &body, &read, &mut unknown);
+    }
+    unknown
 }
 
-fn shown(value: impl Debug) -> String {
-    format!("{value:?}")
+/// Adds to `unknown` what `there` has below `at` and `read` has not.
+fn lacking(at: String, there: &Value, read: &Value, unknown: &mut Vec<String>) {
+    for (name, there) in there.as_object().into_iter().flatten() {
+        let below = format!("{at}{name}");
+        match read.get(name) {
+            Some(read) => lacking(format!("{below}."), there, read, unknown),
+            None => unknown.push(below),
+        }
+    }
 }
 
 /// Returns a line for each component whose world `reaches` out of it, to `what`, and did not, or no longer does.

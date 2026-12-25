@@ -9,15 +9,12 @@ use std::sync::Arc;
 use expect_test::{expect, expect_file};
 use schema::declaration::Declaration;
 use schema::proxy::{Port, Route, Table};
-use schema::test::filled;
+use schema::test::{fields, filled, later, read};
 use schema::{Caller, Interface, Name, Placement, UserName, native};
 use serde_json::{Value, json};
 
 use crate::fixture;
 use crate::routes::{Routes, admit};
-
-/// The name of a field that no release has.
-const UNKNOWN: &str = "x-unknown";
 
 /// Returns the rights that `declaration` gives, a line each, on hosts whose systems have the components of `systems`.
 /// It asks what the kernel, the database, the proxy and the controllers ask.
@@ -148,64 +145,6 @@ fn allows(declaration: &Declaration, systems: &Declaration) -> BTreeSet<String> 
     rights
 }
 
-/// A field of a type of the declaration, in the JSON of one.
-struct Field {
-    /// The names on the way to it, with `*` for each key of a map.
-    path: String,
-    /// The JSON pointer to what has it, and its own name.
-    of: String,
-    name: String,
-}
-
-impl Field {
-    /// Returns `json` without it.
-    fn left_out(&self, json: &Value) -> Value {
-        let mut json = json.clone();
-        fields_at(&mut json, &self.of).remove(&self.name);
-        json
-    }
-}
-
-fn fields_at<'a>(json: &'a mut Value, pointer: &str) -> &'a mut serde_json::Map<String, Value> {
-    let of = json.pointer_mut(pointer).expect("it is there");
-    of.as_object_mut().expect("an object")
-}
-
-fn read(json: &Value) -> Result<Declaration, serde_json::Error> {
-    Declaration::from_body(json.to_string().as_bytes())
-}
-
-/// Returns each field in the JSON of `declaration`. An object is a type's, and no map, if one more name in it changes
-/// nothing.
-fn fields(declaration: &Declaration) -> (Value, Vec<Field>) {
-    let json: Value = serde_json::from_slice(&declaration.to_body()).expect("JSON");
-    let mut fields = Vec::new();
-    let mut unread = vec![(String::new(), String::new())];
-    while let Some((path, pointer)) = unread.pop() {
-        let at = json.pointer(&pointer).expect("it is there");
-        let Some(object) = at.as_object() else {
-            continue;
-        };
-        let mut more = json.clone();
-        fields_at(&mut more, &pointer).insert(UNKNOWN.to_owned(), json!([{ UNKNOWN: 1 }]));
-        let typed = read(&more).is_ok_and(|read| read == *declaration);
-        for name in object.keys() {
-            let shown = if typed { name } else { "*" };
-            let path = format!("{path}.{shown}");
-            if typed {
-                fields.push(Field {
-                    path: path.clone(),
-                    of: pointer.clone(),
-                    name: name.clone(),
-                });
-            }
-            let escaped = name.replace('~', "~0").replace('/', "~1");
-            unread.push((path, format!("{pointer}/{escaped}")));
-        }
-    }
-    (json, fields)
-}
-
 /// Returns what `declaration` allows and `whole` does not.
 fn beyond(declaration: &Declaration, whole: &Declaration) -> Vec<String> {
     let allowed = allows(declaration, whole);
@@ -246,6 +185,7 @@ fn a_declaration_without_one_of_its_fields_allows_no_more_or_is_not_read() {
         .hosts
         .hosts.*.id
         .hosts.*.platform
+        .hosts.*.system
         .hosts.*.system.derivation
         .hosts.*.system.path
         .hosts.*.users
@@ -254,6 +194,14 @@ fn a_declaration_without_one_of_its_fields_allows_no_more_or_is_not_read() {
         .storage
         .storage.address"#]]
     .assert_eq(&always.join("\n"));
+}
+
+#[test]
+fn a_later_release_that_renames_all_that_it_may_is_read_and_allows_no_more() {
+    let whole = filled();
+    let later = read(&later(&whole)).expect("it is read");
+    assert_eq!(beyond(&later, &whole), [""; 0]);
+    assert_eq!(later.systems(), whole.systems());
 }
 
 #[test]

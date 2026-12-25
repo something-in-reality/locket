@@ -152,7 +152,6 @@ pub struct Builder {
     identity: Identity,
     endpoint: net::Endpoint,
     directories: Directories,
-    format: u32,
     clock: Clock,
     seed: [u8; 32],
     network: Option<Box<Network>>,
@@ -176,7 +175,6 @@ impl Builder {
             identity,
             endpoint,
             directories,
-            format: 0,
             clock: Clock::new(SystemWall),
             seed: system_seed(),
             network: None,
@@ -184,11 +182,6 @@ impl Builder {
             ordered: false,
             natives: BTreeMap::new(),
         }
-    }
-
-    /// Has the kernel run the declarations of `format`, those that its own release makes.
-    pub fn format(self, format: u32) -> Builder {
-        Builder { format, ..self }
     }
 
     /// Reads the wall time from `wall` instead of the system's wall clock. The monotonic time is

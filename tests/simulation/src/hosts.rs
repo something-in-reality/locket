@@ -509,7 +509,6 @@ impl Hosts {
                 Unsafe::with(kernel, programs, system)
             })
             .output(output)
-            .format(self.format(host))
             .clock(self.clock)
             .seed(self.seed)
             .network(self.network(host.as_str()))

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::declaration::{
     Builder, Component, Declaration, Forward, Host, Item, Made, Platform, Signed, Storage, System,
@@ -181,7 +181,7 @@ pub fn status(declaration: &Declaration, host: &Name) -> Status {
         host: host.clone(),
         version: identity::VERSION.to_owned(),
         serial: Some(declaration.serial),
-        digest: Some(Signed::draft(declaration, None, 0).envelope.digest),
+        digest: Some(Signed::draft(declaration, None).envelope.digest),
         components: (declaration.runs(host))
             .map(|(name, _)| {
                 let version = (!native::is(name)).then(|| version(name));
@@ -301,4 +301,89 @@ pub fn filled() -> Declaration {
         components,
         losing: [lost].into(),
     }
+}
+
+/// The name of a field that no release has.
+pub const UNKNOWN: &str = "x-unknown";
+
+/// A field of a type of the declaration, in the JSON of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    /// The names on the way to it, with `*` for each key of a map.
+    pub path: String,
+    /// The JSON pointer to what has it, and its own name.
+    pub of: String,
+    pub name: String,
+}
+
+impl Field {
+    /// Returns `json` without it.
+    #[must_use]
+    pub fn left_out(&self, json: &Value) -> Value {
+        let mut json = json.clone();
+        fields_at(&mut json, &self.of).remove(&self.name);
+        json
+    }
+}
+
+fn fields_at<'a>(json: &'a mut Value, pointer: &str) -> &'a mut Map<String, Value> {
+    let of = json.pointer_mut(pointer).expect("it is there");
+    of.as_object_mut().expect("an object")
+}
+
+/// Returns the declaration whose JSON is `json`.
+pub fn read(json: &Value) -> Result<Declaration, serde_json::Error> {
+    Declaration::from_body(json.to_string().as_bytes())
+}
+
+/// Returns each field in the JSON of `declaration`. An object is a type's, and no map, if one more name in it changes
+/// nothing.
+#[must_use]
+pub fn fields(declaration: &Declaration) -> (Value, Vec<Field>) {
+    let json: Value = serde_json::from_slice(&declaration.to_body()).expect("JSON");
+    let mut fields = Vec::new();
+    let mut unread = vec![(String::new(), String::new())];
+    while let Some((path, pointer)) = unread.pop() {
+        let at = json.pointer(&pointer).expect("it is there");
+        let Some(object) = at.as_object() else {
+            continue;
+        };
+        let mut more = json.clone();
+        fields_at(&mut more, &pointer).insert(UNKNOWN.to_owned(), json!([{ UNKNOWN: 1 }]));
+        let typed = read(&more).is_ok_and(|read| read == *declaration);
+        for name in object.keys() {
+            let shown = if typed { name } else { "*" };
+            let path = format!("{path}.{shown}");
+            if typed {
+                fields.push(Field {
+                    path: path.clone(),
+                    of: pointer.clone(),
+                    name: name.clone(),
+                });
+            }
+            let escaped = name.replace('~', "~0").replace('/', "~1");
+            unread.push((path, format!("{pointer}/{escaped}")));
+        }
+    }
+    (json, fields)
+}
+
+/// Returns the JSON of `declaration` as a later release may write it at most: each type has a field that this one does
+/// not know, and each field that need not be there has another name.
+#[must_use]
+pub fn later(declaration: &Declaration) -> Value {
+    let (json, fields) = fields(declaration);
+    let mut later = json.clone();
+    // What is deeper has its new name first, and is still found.
+    let mut fields: Vec<Field> = fields.into_iter().collect();
+    fields.sort_by_key(|field| std::cmp::Reverse(field.of.matches('/').count()));
+    for field in &fields {
+        let renamed = read(&field.left_out(&json)).is_ok();
+        let of = fields_at(&mut later, &field.of);
+        of.insert(UNKNOWN.to_owned(), json!([{ UNKNOWN: 1 }]));
+        if let Some(value) = renamed.then(|| of.remove(&field.name)).flatten() {
+            of.insert(format!("{UNKNOWN}-{}", field.name), value);
+        }
+    }
+    later
 }

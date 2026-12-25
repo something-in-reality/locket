@@ -102,9 +102,12 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A diff of files that are deployed already names each host that does not run them, and what it waits for or what failed.
   Where that is its system, also in a deploy that was refused, the line begins with the one that the host runs.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
-- Any host with a user can deploy everything but a new host, a new builder, a guest on another Mac and a release of locket
-  that cannot read the declaration of the one before, which take the locket's key. Without it the deploy says why, and
-  changes nothing.
+- Any host with a user can deploy everything but a new host, a new builder and a guest on another Mac, which take the
+  locket's key. Without it the deploy says why, and changes nothing.
+- A host runs the declaration of any later release, and installs the system that it names. What it does not know of it
+  allows nothing. A command of an older release says which fields it does not know, and leaves them out of what it deploys.
+- A provider makes only what is written for its own version. The one before leaves everything as it is until its host has
+  switched.
 - A deploy that removes a host ends every call that the host has open on another, such as a shell, and one that no longer
   lists a user on a host ends that user's logins to it, as soon as the host they are on runs the declaration.
 - A client whose TLS the proxy ends sees that a connection was cut where the service resets it, whichever host the service

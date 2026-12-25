@@ -46,9 +46,8 @@ that need it.
 | `locket new [name]` | A new locket in this directory |
 | `locket new app <name>` | A new app, in the directory of its name |
 
-It runs on any of your hosts, as you. Only `key`, `new` and a new machine need the locket's key, and a deploy from one
-release of locket to another, or back, if they write declarations in another format: it says so and changes nothing until
-you run it on the machine that has the key.
+It runs on any of your hosts, as you. Only `key`, `new` and a new machine need the locket's key. The command says so, and
+changes nothing until you run it on the machine that has the key.
 
 ## Beginning
 
