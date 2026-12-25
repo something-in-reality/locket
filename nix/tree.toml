@@ -1,5 +1,5 @@
 # The tree's crates, each by its folder, and the crates of the tree it may depend on, as a library
-# or to build: `CLAUDE.md`'s "The tree". nix/gate's step `tree` refuses an arrow cargo's metadata
+# or to build: `DESIGN.md`'s "The tree". nix/gate's step `tree` refuses an arrow cargo's metadata
 # has that this file does not (nix/tree.nix). Each name is a regular expression, in which `*` is
 # any text. A tool's folder depends on `core` alone.
 
