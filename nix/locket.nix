@@ -252,7 +252,8 @@ let
 
   # The host whose system is `system` as the command reads it: its system's store path and derivation, what
   # a NixOS system boots, its platform, the records of `locket.records`, the forwards of `locket.serve`, each
-  # sealed file by the path below /run/secrets where it is opened, and the ports its own firewall admits.
+  # sealed file by the path below /run/secrets where it is opened, the ports its own firewall admits, and what its
+  # modules warn of.
   hostOf =
     system:
     let
@@ -289,6 +290,7 @@ let
         tcp = ports (firewall.allowedTCPPorts or [ ]);
         udp = ports (firewall.allowedUDPPorts or [ ]);
       };
+      inherit (config) warnings;
     };
 
   # What every host knows of the component `name`: the hosts in whose systems it is, and what they configure of it.

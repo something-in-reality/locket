@@ -38,6 +38,12 @@ impl Evaluated {
         self.printed.format
     }
 
+    /// Returns what the modules of each host warn of.
+    pub(crate) fn warnings(&self) -> impl Iterator<Item = (&Name, &str)> {
+        let hosts = self.printed.hosts.iter();
+        hosts.flat_map(|(name, host)| host.warnings.iter().map(move |it| (name, it.as_str())))
+    }
+
     pub(crate) fn versions(&self) -> Versions {
         self.printed.versions()
     }

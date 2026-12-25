@@ -25,8 +25,8 @@
 # root's and listed by root alone; the directory of a user there, `users/<user>`, carries a default ACL
 # that gives the user what is written in it to read.
 #
-# A service that `LoadCredential` gives such a file, or a certificate of `locket.serve`, is restarted
-# each time the file is written: for its credential <n>, the path unit `locket-restart-<service>-<n>`
+# A service whose unit, environment, scripts or `restartTriggers` name such a file, or a certificate of
+# `locket.serve`, is restarted each time the file is written: for its file <n>, the path unit `locket-restart-<service>-<n>`
 # starts `locket-restart@<service>:<n>.service`, a unit of its own, as systemd forgets what is written
 # while the unit that a path unit starts runs. A service that failed, as those do that start before the
 # first files are written, starts then; one that does not run, as its timer has not started it, does not.
@@ -56,13 +56,35 @@ let
     ) "${secrets}/${path}"
   ) sealed;
 
-  # The files that the `LoadCredential` of each service names, by service.
-  loaded = lib.mapAttrs (
+  services = lib.filterAttrs (_: service: service.enable) config.systemd.services;
+
+  # Each absolute path that `value`, of what a service says, names. A path ends before a space, a quote, or what
+  # divides words for a shell or systemd.
+  paths =
+    value:
+    let
+      text = builtins.unsafeDiscardStringContext (builtins.toJSON value);
+      words = builtins.split "(/[^][:space:]\"'\\:;,()<>|&{}`[]+)" text;
+    in
+    lib.unique (map (word: lib.removeSuffix "/" (lib.head word)) (lib.filter lib.isList words));
+
+  # The paths that each service names, by service.
+  named = lib.mapAttrs (
     _: service:
-    map (credential: lib.concatStringsSep ":" (lib.tail (lib.splitString ":" credential))) (
-      lib.toList (service.serviceConfig.LoadCredential or [ ])
-    )
-  ) (lib.filterAttrs (_: service: service.enable) config.systemd.services);
+    paths {
+      inherit (service)
+        environment
+        postStart
+        postStop
+        preStart
+        preStop
+        reload
+        restartTriggers
+        script
+        serviceConfig
+        ;
+    }
+  ) services;
 
   # The first directory of the `StateDirectory` of `service`, of which systemd keeps those of a dynamic
   # user in /var/lib/private.
@@ -77,12 +99,17 @@ let
       map (directory: "/var/lib/${if dynamic then "private" else first directory}") stated
     );
 
-  # Whether `path` is one of `files`, or a directory of any.
-  holds = files: path: lib.any (file: file == path || lib.hasPrefix "${path}/" file) files;
-  isSealed = holds (lib.attrValues opened);
+  # Whether `path` is where a sealed file is opened, or a directory of any below /run/secrets.
+  isSealed =
+    path:
+    lib.hasPrefix "${secrets}/" path
+    && lib.any (file: file == path || lib.hasPrefix "${path}/" file) (lib.attrValues opened);
   isStorage = lib.hasPrefix "${secrets}/storage/";
 
-  # What is written last where the credential at `path` changes: the sealed file, or the certificate's chain.
+  # Whether systemd completes `path`, as it does `%i`.
+  isPattern = lib.hasInfix "%";
+
+  # What is written last where the file at `path` changes: the sealed file, or the certificate's chain.
   written =
     path:
     let
@@ -93,7 +120,7 @@ let
     ++ lib.optional (lib.hasPrefix "${certificates}/" path) "${certificates}/${hostname}/chain.pem";
 
   restarts = lib.filterAttrs (_: files: files != [ ]) (
-    lib.mapAttrs (_: files: lib.unique (lib.concatMap written files)) loaded
+    lib.mapAttrs (_: files: lib.unique (lib.concatMap written files)) named
   );
 
   # The longest a counted boot waits for its confirmation.
@@ -200,10 +227,25 @@ in
         lib.mapAttrsToList (
           service:
           map (path: {
-            assertion = !lib.hasPrefix "${secrets}/" path || isSealed path || isStorage path;
-            message = "the service `${service}` loads `${path}`, a sealed file that no module of the host has: `locket seal <module>/root/run/secrets/${lib.removePrefix "${secrets}/" path}.secret`";
+            assertion = !lib.hasPrefix "${secrets}/" path || isSealed path || isStorage path || isPattern path;
+            message = "the service `${service}` reads `${path}`, a sealed file that no module of the host has: `locket seal <module>/root/run/secrets/${lib.removePrefix "${secrets}/" path}.secret`";
           })
-        ) loaded
+        ) (lib.mapAttrs (_: service: paths service.serviceConfig) services)
+      );
+
+      # A module puts a sealed file below /run/secrets itself for a service.
+      warnings = lib.concatLists (
+        lib.mapAttrsToList (
+          path: file:
+          lib.optional
+            (
+              lib.hasInfix "/root/run/secrets/" file
+              && !lib.any (lib.any (named: lib.hasPrefix "${named}/" "${secrets}/${path}/")) (
+                lib.attrValues restarts
+              )
+            )
+            "no service names `${secrets}/${path}`, so none restarts when `${file}` changes: say which reads it, by `systemd.services.<service>.restartTriggers = [ \"${secrets}/${path}\" ];`"
+        ) sealed
       );
 
       systemd.tmpfiles.settings.locket =

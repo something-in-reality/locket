@@ -55,6 +55,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
 **Secrets**
 
 - A sealed file is opened on each host that has its module, or its user, at the path that nix gives it.
+- On NixOS a service that names one, or a served certificate, restarts when it changes. One that a module opens below
+  `/run/secrets` and that no service names is a warning, with the line that names it. Whatever else a host's modules warn
+  of is told with the diff too.
 - One that nix knows and that is not among the files is refused. One that no locket of the directory reads is a warning.
 - The folder of a provider's accounts has its token.
 - A sealed file, the password of a host's backups, a certificate's key and a machine's credential open for the component

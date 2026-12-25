@@ -294,7 +294,8 @@
       "system": {
         "derivation": "/nix/store/09kfh62pq6b8bvlrwza36psn4dg9iciw-system-cloud.drv",
         "path": "/nix/store/04fda3s362ywyzvmyvjvn4rxz5ya0v24-system-cloud"
-      }
+      },
+      "warnings": []
     },
     "laptop": {
       "boots": null,
@@ -318,7 +319,8 @@
       "system": {
         "derivation": "/nix/store/11kx2ywr228rq5afkaism6fqmyp0jzqq-system-laptop.drv",
         "path": "/nix/store/1r4qv1fcds8zghx9mxj2mn28m97q8vmg-system-laptop"
-      }
+      },
+      "warnings": []
     },
     "vm": {
       "boots": {
@@ -367,7 +369,8 @@
       "system": {
         "derivation": "/nix/store/19a4cjd3n0b439k0iqcfz2gbnnjsgbir-system-vm.drv",
         "path": "/nix/store/0p8dhx30bjssj4gvn2amy74s7hl3dmyh-system-vm"
-      }
+      },
+      "warnings": []
     }
   },
   "images": {

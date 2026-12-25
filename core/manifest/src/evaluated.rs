@@ -95,6 +95,8 @@ pub struct Evaluation {
     pub secrets: BTreeMap<String, SecretFile>,
     /// The ports the host's own firewall admits from any address.
     pub firewall: Ports,
+    /// What the host's modules warn of.
+    pub warnings: Vec<String>,
 }
 
 /// The store path of a system's toplevel, and the derivation that builds it.

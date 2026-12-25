@@ -218,5 +218,8 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
                 |_| {},
             )
         },
+        nix("warning: vm: no service names it", |it| {
+            it["hosts"]["vm"]["warnings"] = json!(["no service names it"]);
+        }),
     ]
 }

@@ -85,7 +85,7 @@ person writes.
   it before any service with a `StateDirectory` starts. One without, which reads such a folder, is `after`
   `locket-restore.service`.
 - A file `<path>.secret` of a module stands opened at `<path>`: in memory, with a link to it. A systemd service restarts
-  when a file that its `LoadCredential` names changes.
+  when a file changes whose path its unit, its environment, its scripts or its `restartTriggers` name.
 - A sealed file, `*.secret`, is an age file whose header names its readers: each component that uses it, on its host,
   and each host with a user. A deploy seals a file again where other readers use it, with no key but its own host's.
 - An app is a flake over `lib.app`, which has its settings, a `world.wit` and a `src/lib.rs`: a component that exports

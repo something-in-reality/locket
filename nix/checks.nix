@@ -718,6 +718,67 @@ in
           holds = lib.hasInfix "/home/user/notes" cloud.system.preSwitchChecks.locket-persistence;
           got = cloud.system.preSwitchChecks.locket-persistence;
         };
+        "a service restarts for each sealed file that it names, wherever it does, and one that none names is warned of" =
+          let
+            files = [
+              "a"
+              "a-b"
+              "folder/of/one"
+              "env"
+              "etc/key"
+              "script"
+              "trigger"
+              "unread"
+            ];
+            system = nixos [
+              self.nixosModules.host
+              {
+                services.locket.enable = true;
+                locket.sealed = lib.genAttrs files (
+                  path: "modules/m/root/${if path == "etc/key" then path else "run/secrets/${path}"}.secret"
+                );
+                systemd.services = lib.mapAttrs (_: service: { script = "true"; } // service) {
+                  argument.serviceConfig.ExecStartPre = "/bin/test --key=/run/secrets/a-b,x";
+                  credential.serviceConfig.LoadCredential = "folder:/run/secrets/folder/";
+                  environment.environment.KEY_FILE = "/etc/key";
+                  file.serviceConfig.EnvironmentFile = [ "-/run/secrets/env" ];
+                  pattern.serviceConfig.LoadCredential = "key:/run/secrets/%i";
+                  runtime.serviceConfig.ReadWritePaths = [ "/run" ];
+                  secrets.script = "ls /run/secrets /run/secrets/$name";
+                  script.script = ''
+                    key=$(cat "/run/secrets/script")
+                  '';
+                  trigger.restartTriggers = [ "/run/secrets/trigger" ];
+                };
+              }
+            ];
+            got = {
+              restarts = lib.mapAttrs' (_: path: {
+                name = path.pathConfig.Unit;
+                value = path.pathConfig.PathChanged;
+              }) (lib.filterAttrs (name: _: lib.hasPrefix "locket-restart-" name) system.systemd.paths);
+              unread = lib.filter (path: lib.any (lib.hasInfix "`/run/secrets/${path}`") system.warnings) files;
+              refused = map (failed: failed.message) (lib.filter (it: !it.assertion) system.assertions);
+            };
+          in
+          {
+            holds =
+              got.restarts == {
+                "locket-restart@argument:1.service" = "/run/secrets/a-b";
+                "locket-restart@credential:1.service" = "/run/secrets/folder";
+                "locket-restart@environment:1.service" = "/run/secrets/etc/key";
+                "locket-restart@file:1.service" = "/run/secrets/env";
+                "locket-restart@script:1.service" = "/run/secrets/script";
+                "locket-restart@trigger:1.service" = "/run/secrets/trigger";
+              }
+              &&
+                got.unread == [
+                  "a"
+                  "unread"
+                ]
+              && !lib.any (lib.hasInfix "/run/secrets") got.refused;
+            inherit got;
+          };
         "a service restarts when a sealed file or a certificate that its `LoadCredential` names is written, and no other does" =
           let
             restarts = lib.filterAttrs (name: _: lib.hasPrefix "locket-" name) cloud.systemd.paths;

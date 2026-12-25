@@ -113,7 +113,10 @@ impl Plan {
                 "no host reads the sealed file `{file}`: none lists its module, or git does not track it"
             ))
         });
-        let mut notes: Vec<Line> = warnings.collect();
+        let warned = evaluated
+            .warnings()
+            .map(|(host, warning)| Line::warning(format!("{host}: {warning}")));
+        let mut notes: Vec<Line> = warnings.chain(warned).collect();
         let next = |declaration| keyless.map_or(Next::Deploys(declaration), Next::Keyless);
         let here = machine.host_file()?.map(|file| file.host);
         let Some(running) = running else {

@@ -363,6 +363,7 @@ fn printed(files: &Files) -> Value {
             "serve": serve,
             "secrets": secrets,
             "firewall": firewall(files, name),
+            "warnings": [],
         });
         (name.clone(), evaluated)
     });
