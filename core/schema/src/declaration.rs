@@ -4,9 +4,9 @@
 //! It is the body of an [`Envelope`], whose layout never changes. The body is JSON, and every release reads that of
 //! every other ([`Declaration`]), so each host runs the newest, whichever release made it, and installs the next.
 //!
-//! The locket's key signs a locket's first declaration, and each that makes a host; the host that a
-//! user deploys from signs any other ([`Signer`]). A component may call what its [`World`] imports,
-//! of a component whose world exports it.
+//! The locket's key signs the declaration that a host starts with; the host that a user deploys from
+//! signs any other ([`Signer`]). A component may call what its [`World`] imports, of a component whose
+//! world exports it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
