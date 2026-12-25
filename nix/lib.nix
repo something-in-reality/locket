@@ -2,8 +2,8 @@
 # `nix run .#locket`, and each Linux platform's image; and each locket, as the command reads it.
 #
 # The directory holds the file of one locket, `locket.nix`, or one of each, `chain/<name>.nix`, or both,
-# evaluated with nix/options; and what they share, `modules/` and `users/<user>/` (module.nix), and the
-# folders of their accounts. The system of a host of `locket.nix` is named `<host>`, and that of any other
+# evaluated with nix/options; and what they share: the modules that their hosts list and
+# `users/<user>/` (module.nix), and the folders of their accounts. The system of a host of `locket.nix` is named `<host>`, and that of any other
 # locket `<locket>/<host>`.
 { self, platforms }:
 inputs:

@@ -9,6 +9,6 @@
 
   hosts.machine = {
     platform = "aarch64-linux";
-    modules = [ "state" ];
+    modules = [ ./modules/state ];
   };
 }

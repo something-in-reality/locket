@@ -5,8 +5,8 @@
   hosts.server = {
     platform = "aarch64-linux";
     modules = [
-      "one"
-      "service"
+      ../modules/one
+      ../modules/service.nix
     ];
     users = [ "user" ];
   };

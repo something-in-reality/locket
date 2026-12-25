@@ -11,7 +11,7 @@ let
   inherit (self.inputs.nixpkgs) lib;
 
   inherit (import ./module.nix { inherit lib directory; }) found modules sealed;
-  inherit (import ./options/types.nix lib) providers;
+  inherit (import ./options/types.nix lib) located providers;
 
   # `value` without the options not set.
   set =
@@ -57,7 +57,7 @@ let
       } of ${lib.concatStringsSep ", " options}: exactly one says what its machine is"
     else
       {
-        inherit (configured) modules users;
+        inherit (configured) users;
       }
       // (
         if kind == "platform" then
@@ -125,28 +125,31 @@ let
 
   classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
 
-  # The modules that the host `name` lists and those of each of its users, each with the users in whose homes
-  # it places files.
+  # What the host `name` lists as `modules`: each path, and each module that is none.
+  listed = name: lib.partition located evaluated.config.hosts.${name}.modules;
+
+  # The modules at the paths that the host `name` lists and those of each of its users, each with the users in whose
+  # homes it places files.
   taken =
     name:
     let
       inherit (hosts.${name}) users;
-      listed =
-        entry:
-        let
-          at = found "modules/${entry}";
-        in
-        lib.throwIf (
-          at == [ ]
-        ) "`hosts.${name}.modules` in `${file}` lists `${entry}`: no module at `modules/${entry}`" at;
+      at =
+        path:
+        lib.throwIfNot (builtins.pathExists path)
+          "`hosts.${name}.modules` in `${file}` has `${lib.removePrefix "${directory}/" (toString path)}`, which does not exist"
+          (found (toString path));
       placed =
         users:
         map (module: {
           inherit module users;
         });
+      own = user: "${directory}/users/${user}";
     in
-    placed users (lib.unique (lib.concatMap listed hosts.${name}.modules))
-    ++ lib.concatMap (user: placed [ user ] (found "users/${user}")) users;
+    placed users (lib.unique (lib.concatMap at (listed name).right))
+    ++ lib.concatMap (
+      user: placed [ user ] (lib.optionals (builtins.pathExists (own user)) (found (own user)))
+    ) users;
 
   # What a machine of `provider` needs in its system: the provider's module `guest.nix`, if it has one, a function of
   # the inputs of locket's flake.
@@ -331,6 +334,7 @@ let
             };
           }
         ]
+        ++ (listed name).wrong
         ++ lib.concatMap ({ module, users }: modules class users module) (taken name);
       };
 
@@ -472,7 +476,7 @@ in
         "users"
       ]
       // {
-        hosts = lib.mapAttrs (_: host: removeAttrs host [ "modules" ]) hosts;
+        inherit hosts;
         accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) accounts;
       }
       // lib.optionalAttrs (locket ? storage) { inherit storage; };

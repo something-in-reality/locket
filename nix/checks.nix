@@ -242,11 +242,12 @@ in
           };
         "a new locket with a host of each class evaluates, and warns of nothing" =
           let
+            directory = "${./templates/locket}";
             file = builtins.toFile "locket.nix" ''
               {
                 name = "example";
                 users = [ "user" "other-user" ];
-                hosts = builtins.mapAttrs (_: platform: { inherit platform; modules = [ "base" ]; }) {
+                hosts = builtins.mapAttrs (_: platform: { inherit platform; modules = [ "${directory}/modules/base" ]; }) {
                   laptop = "aarch64-darwin";
                   server = "x86_64-linux";
                 };
@@ -256,7 +257,7 @@ in
               inherit self;
               platforms = systems;
               inputs = { };
-              directory = "${./templates/locket}";
+              inherit directory;
             } "../${baseNameOf file}";
             got = {
               evaluates = evaluates new.printed.hosts;
@@ -497,6 +498,20 @@ in
                   found = true;
                 };
                 module = true;
+              };
+            inherit got;
+          };
+        "a module of another flake is in the system of the host that lists it" =
+          let
+            got = lib.mapAttrs (_: { config, ... }: config.systemd.services ? notes) (
+              lib.getAttrs [ "home/cloud" "home/vm" ] chain.nixosConfigurations
+            );
+          in
+          {
+            holds =
+              got == {
+                "home/cloud" = false;
+                "home/vm" = true;
               };
             inherit got;
           };

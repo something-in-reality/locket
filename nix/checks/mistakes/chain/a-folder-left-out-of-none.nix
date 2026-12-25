@@ -2,7 +2,7 @@
 {
   hosts.server = {
     platform = "aarch64-linux";
-    modules = [ "state/glob" ];
+    modules = [ ../modules/state/glob.nix ];
     users = [ "user" ];
   };
 }

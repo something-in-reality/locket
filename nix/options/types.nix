@@ -37,8 +37,14 @@ rec {
     in
     types.coercedTo written bytes types.ints.positive;
 
-  # A path below `modules/`.
-  entry = word "[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*" "path of a module below `modules/`, or of a folder of modules";
+  # Whether a module is given by where it is.
+  located = it: builtins.isPath it || builtins.isString it && types.pathInStore.check it;
+
+  # A file, a folder, or a module as NixOS and nix-darwin take it, whose text nobody else reads.
+  module = types.raw // {
+    description = "path such as `./modules/base`, or a module";
+    check = it: located it || lib.isAttrs it || lib.isFunction it;
+  };
 
   # The module of each provider of locket's own that declares options of `kind`,
   # `providers/<provider>/<kind>.nix`, by provider.

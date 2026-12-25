@@ -1,5 +1,6 @@
 # A whole locket: every word a person writes, once. It is one of two that share a directory; the file of a
-# directory's only locket is `locket.nix`, which has its `name` too.
+# directory's only locket is `locket.nix`, which has its `name` too. `inputs` are those of its flake.
+{ inputs, ... }:
 {
   # On each host, unless the host lists its own. A host vouches for what runs as each of its users, so a
   # user has no key: they log in to each host that lists them too, as themselves.
@@ -20,10 +21,11 @@
   accounts.paper = ../accounts/paper; # one that locket has not: the flake input of its name
 
   # The machines, each with one of `platform`, for a machine that a person installs, and the provider that
-  # makes it. A host of another platform than the builder's, as the Mac is, builds its own system.
+  # makes it. A host of another platform than the builder's, as the Mac is, builds its own system. Its modules are
+  # files, folders, and those of other flakes.
   hosts.laptop = {
     platform = "aarch64-darwin";
-    modules = [ "base" ];
+    modules = [ ../modules/base.nix ];
   };
   hosts.vm = {
     hypervisor = {
@@ -31,7 +33,10 @@
       memory = "12GiB";
       disk = "100GiB";
     };
-    modules = [ "base" ];
+    modules = [
+      ../modules/base.nix
+      inputs.notes.nixosModules.default
+    ];
   };
   hosts.cloud = {
     google-cloud = {
@@ -40,7 +45,7 @@
       machine-type = "c4a-standard-1";
       disk = "50GiB";
     };
-    modules = [ "base" ];
+    modules = [ ../modules/base.nix ];
     users = [ ];
   };
 

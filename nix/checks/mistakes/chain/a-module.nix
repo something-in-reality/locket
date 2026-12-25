@@ -2,6 +2,6 @@
 {
   hosts.server = {
     platform = "aarch64-linux";
-    modules = [ "oen" ];
+    modules = [ ../modules/oen ];
   };
 }

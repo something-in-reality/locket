@@ -2,7 +2,7 @@
 {
   hosts.server = {
     platform = "aarch64-linux";
-    modules = [ "state/key" ];
+    modules = [ ../modules/state/key.nix ];
     users = [ "user" ];
   };
 }

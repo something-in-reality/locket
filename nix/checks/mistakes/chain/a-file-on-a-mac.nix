@@ -3,7 +3,7 @@
   hosts.server = {
     platform = "aarch64-darwin";
     modules = [
-      "mac"
+      ../modules/mac
     ];
     users = [ "user" ];
   };

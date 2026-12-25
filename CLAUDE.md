@@ -67,7 +67,7 @@ person writes.
 | `locket.nix` | The name; the `storage`; the hosts of the `builder`, the `database` and the `proxy`; each host, by its platform or by the provider that makes its machine; each app's hosts and hostnames |
 | `chain/<name>.nix` | The same for each of several lockets, which share everything below. A command takes the locket's name |
 | `accounts/<provider>/` | `default.nix`, the accounts that the provider works in and their settings, `token.secret`, and `storage.secret`, the key of the locket's bucket |
-| `modules/<module>/`, `modules/<module>.nix` | Plain NixOS or nix-darwin; `home/` is placed in the home of each of the host's users, and `root/` at `/` |
+| `modules/` | By habit, the modules that the hosts list by their paths: a file or a folder of plain NixOS or nix-darwin, or a folder of these; a module's `home/` is placed in the home of each of the host's users, and its `root/` at `/` |
 | `users/<user>/` | A module of one user, whose `home/` is theirs alone |
 
 - Nix's option types check the shape (`nix/options`, and in each provider's folder). `manifest`, a pure

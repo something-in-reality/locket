@@ -5,7 +5,7 @@
 
   # hosts.server = {
   #   platform = "x86_64-linux";
-  #   modules = [ "base" ];
+  #   modules = [ ./modules/base ];
   # };
 
   # builder = "server";

@@ -3,7 +3,7 @@
 { lib, platforms, ... }:
 let
   inherit (lib) mkOption types;
-  inherit (import ./types.nix lib) entry providers user;
+  inherit (import ./types.nix lib) module providers user;
 in
 {
   options = {
@@ -15,13 +15,10 @@ in
     };
 
     modules = mkOption {
-      type = types.listOf entry;
+      type = types.listOf module;
       default = [ ];
-      example = [
-        "base"
-        "mail/server"
-      ];
-      description = "The modules of the host's system, by their paths below `modules/`: a file `<path>.nix`, a folder of one module, or a folder of modules, which is each module in it.";
+      example = lib.literalExpression "[ ./modules/base ./modules/music.nix inputs.disko.nixosModules.default ]";
+      description = "The modules of the host's system: a file, a folder of one module, or a folder of modules, which is each module in it; or a module of another flake.";
     };
 
     users = mkOption {
@@ -31,9 +28,9 @@ in
     };
   }
   // lib.mapAttrs (
-    provider: module:
+    provider: options:
     mkOption {
-      type = types.nullOr (types.submodule module);
+      type = types.nullOr (types.submodule options);
       default = null;
       description = "A machine that `${provider}` makes.";
     }

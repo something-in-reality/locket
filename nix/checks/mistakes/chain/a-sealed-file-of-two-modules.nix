@@ -3,8 +3,8 @@
   hosts.server = {
     platform = "aarch64-linux";
     modules = [
-      "one"
-      "sealed"
+      ../modules/one
+      ../modules/sealed
     ];
     users = [ "user" ];
   };

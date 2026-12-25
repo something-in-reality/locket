@@ -16,20 +16,20 @@
   hosts.cloud = {
     platform = "x86_64-linux";
     modules = [
-      "base"
-      "mail"
+      ./modules/base
+      ./modules/mail
     ];
   };
   hosts.vm = {
     platform = "aarch64-linux";
     modules = [
-      "base"
-      "web/site"
+      ./modules/base
+      ./modules/web/site.nix
     ];
     users = [ ];
   };
   hosts.laptop = {
     platform = "aarch64-darwin";
-    modules = [ "base" ];
+    modules = [ ./modules/base ];
   };
 }
