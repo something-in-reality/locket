@@ -9,7 +9,6 @@
 use std::fmt;
 use std::str::FromStr;
 
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
@@ -27,7 +26,7 @@ pub struct Key {
     pub resource: Option<At>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct At {
     /// Such as `example.org`, or a host's name.

@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::base64::Base64;
 use serde_with::{MapSkipError, serde_as};
@@ -16,7 +15,7 @@ include!(concat!(env!("OUT_DIR"), "/kernel/host.rs"));
 include!(concat!(env!("OUT_DIR"), "/kernel/deploy.rs"));
 
 /// How a program ended: the `exit` of `locket:kernel/types`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 #[cfg_attr(
     feature = "wasmtime",
@@ -104,21 +103,4 @@ pub enum State {
     /// One of a later release, that this one does not know.
     #[serde(other)]
     Unknown,
-}
-
-#[cfg(test)]
-mod tests {
-    use expect_test::expect;
-
-    use super::*;
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Declare e5e0f45b0bfd7785
-            Declared 5fccca861d485b3c
-            Deploy 88f04ad78890e1d4
-        "#]]
-        .assert_eq(&schemas!(Declare, Declared, Deploy));
-    }
 }

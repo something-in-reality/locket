@@ -86,10 +86,5 @@ macro_rules! text {
                 f.pad(&self.0)
             }
         }
-
-        impl ::postcard_schema::Schema for $name {
-            const SCHEMA: &'static ::postcard_schema::schema::NamedType =
-                <::std::string::String as ::postcard_schema::Schema>::SCHEMA;
-        }
     };
 }

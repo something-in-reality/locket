@@ -7,14 +7,13 @@ use std::str::FromStr;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::SigningKey;
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::kernel::Exit;
 use crate::{Name, ParseError, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct StorePath(String);
 
@@ -246,20 +245,3 @@ pub struct Exited {
 
 include!(concat!(env!("OUT_DIR"), "/builder/derivations.rs"));
 include!(concat!(env!("OUT_DIR"), "/builder/store.rs"));
-
-#[cfg(test)]
-mod tests {
-    use expect_test::expect;
-
-    use super::*;
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            StorePath 97b293b607ff250a
-            Add 34dfdb3d8d7db043
-            Serve ae7e02864c3264af
-        "#]]
-        .assert_eq(&schemas!(StorePath, Add, Serve));
-    }
-}

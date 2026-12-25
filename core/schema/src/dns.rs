@@ -1,12 +1,11 @@
 use std::fmt;
 use std::str::FromStr;
 
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::ParseError;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     #[serde(rename = "type")]
@@ -15,9 +14,7 @@ pub struct Record {
     pub value: String,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Kind {
     A,

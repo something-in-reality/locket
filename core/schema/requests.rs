@@ -46,8 +46,7 @@ impl Types<'_> {
         let mut code = format!("/// Calls `{}` of `{id}`.\n///\n", function.name);
         code.push_str(&docs(&function.docs));
         code.push_str(
-            "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, \
-             postcard_schema::Schema)]\n",
+            "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]\n",
         );
         if fields.is_empty() {
             writeln!(code, "pub struct {name};").expect("a string is written");

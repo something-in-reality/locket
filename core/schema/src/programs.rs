@@ -4,7 +4,6 @@
 //! [`Input`]. Each chunk of the answer to either is an [`Output`], the last one
 //! [`Output::Ended`].
 
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::kernel::Exit;
@@ -15,7 +14,7 @@ include!(concat!(env!("OUT_DIR"), "/programs/login.rs"));
 /// What the name of a login's unit begins with.
 pub const LOGIN: &str = "locket-login-";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
     /// Found on the host's path.
     pub program: String,
@@ -40,14 +39,14 @@ impl Command {
 }
 
 /// In characters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Size {
     pub columns: u16,
     pub rows: u16,
 }
 
 /// A terminal for a program to run on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Screen {
     /// What it understands, as `TERM` names it.
     pub kind: String,
@@ -55,7 +54,7 @@ pub struct Screen {
 }
 
 /// What a program writes, and then how it ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "wasmtime",
     derive(
@@ -75,29 +74,8 @@ pub enum Output {
 }
 
 /// What a user does at their end of a login.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Input {
     Bytes(Vec<u8>),
     Resize(Size),
-}
-
-#[cfg(test)]
-mod tests {
-    use expect_test::expect;
-
-    use super::*;
-
-    #[test]
-    fn schema_hashes_are_pinned() {
-        expect![[r#"
-            Run 57739acdccbce67a
-            Login cbce97f6b2b65b23
-            Command 7d26d46546384730
-            Screen bbee6fc4f7f893d0
-            Size 2cafa71f25e90410
-            Output 9ff2edbf36eb01c0
-            Input 70ed317a4556a929
-        "#]]
-        .assert_eq(&schemas!(Run, Login, Command, Screen, Size, Output, Input));
-    }
 }

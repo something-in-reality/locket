@@ -1,12 +1,13 @@
 //! The types that locket signs, logs and sends.
 //!
-//! Each is encoded as postcard on the wire and at rest, and a test next to each pins its
-//! [`schema_hash`]. The names, ids and seeds are the crate [`identity`]'s.
+//! What outlives a release is JSON, which may grow: a [`declaration`]'s body, each [`Event`], and what a
+//! controller is told to make. Requests are postcard, each of the shape that its WIT has at its version. The
+//! bytes of the rest never change: those of an envelope and of a call. The names, ids and seeds are the crate
+//! [`identity`]'s.
 
 use std::fmt;
 use std::str::FromStr;
 
-pub use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -17,18 +18,6 @@ pub use interface::Interface;
 pub use report::Report;
 pub use topic::{Retention, TopicName};
 pub use user::UserName;
-
-#[cfg(test)]
-macro_rules! schemas {
-    ($($ty:ty),* $(,)?) => {{
-        let mut schemas = String::new();
-        $(
-            let hash = hex::encode($crate::schema_hash::<$ty>());
-            schemas.push_str(&format!("{} {hash}\n", stringify!($ty)));
-        )*
-        schemas
-    }};
-}
 
 pub mod backup;
 pub mod certificate;
@@ -56,14 +45,14 @@ mod user;
 pub mod wire;
 
 /// A call to one function of an interface.
-pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
+pub trait Request: Serialize + DeserializeOwned + Send + 'static {
     const INTERFACE: Interface;
     const FUNCTION: &'static str;
-    type Response: Serialize + DeserializeOwned + Schema + Send + 'static;
+    type Response: Serialize + DeserializeOwned + Send + 'static;
 }
 
 /// Who makes a call, as the kernel that delivers it has verified.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Caller {
     Component(Placement),
     /// Whatever runs as that user on the host.
@@ -155,14 +144,14 @@ pub mod setting {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Placement {
     pub component: Name,
     pub host: Name,
 }
 
 /// Why a request has no response: the `error` of `locket:kernel/types`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[cfg_attr(
     feature = "wasmtime",
     derive(
@@ -318,11 +307,6 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
         return Err(postcard::Error::DeserializeBadEncoding);
     }
     Ok(value)
-}
-
-/// Returns the hash of the names and types that `T` is made of.
-pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
-    postcard_schema::key::Key::for_path::<T>("").to_bytes()
 }
 
 #[cfg(test)]
@@ -615,15 +599,5 @@ mod tests {
             postcard::to_allocvec(&envelope),
             postcard::to_allocvec(&wit)
         );
-    }
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Caller 14cc80e73e0333c4
-            Placement 2db939e9575e3023
-            Error 85f31568386043f4
-        "#]]
-        .assert_eq(&schemas!(Caller, Placement, Error));
     }
 }

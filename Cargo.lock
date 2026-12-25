@@ -2648,7 +2648,6 @@ dependencies = [
  "iroh-base",
  "p256",
  "postcard",
- "postcard-schema",
  "proptest",
  "serde",
  "serde_with",
@@ -4473,16 +4472,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "postcard-schema"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2408087cb64d6c79af5674063d6ab4308cf11ca26d5c151ea3602cb36beec5a2"
-dependencies = [
- "postcard-derive",
- "serde",
-]
-
-[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5338,7 +5327,6 @@ dependencies = [
  "identity",
  "jiff 1.1.0",
  "postcard",
- "postcard-schema",
  "proptest",
  "proptest-derive",
  "semver",

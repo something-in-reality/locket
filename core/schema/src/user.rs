@@ -1,7 +1,6 @@
 use std::fmt;
 use std::str::FromStr;
 
-use postcard_schema::Schema;
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::ParseError;
@@ -11,10 +10,6 @@ use crate::ParseError;
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub struct UserName(String);
-
-impl Schema for UserName {
-    const SCHEMA: &'static postcard_schema::schema::NamedType = String::SCHEMA;
-}
 
 impl UserName {
     #[must_use]

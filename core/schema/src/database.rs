@@ -10,7 +10,6 @@ use std::future::Future;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Caller, Event, ParseError, Result, TopicName};
@@ -69,18 +68,7 @@ pub enum Unread {
 /// An event's place in the one sequence of all topics, which goes on from the time in milliseconds
 /// each time the database is opened.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    Schema,
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub struct Position(u64);
 
@@ -117,7 +105,7 @@ impl fmt::Display for Position {
 }
 
 /// The BLAKE3 hash of a file, which names it.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Hash(pub [u8; 32]);
 
 impl Hash {
@@ -165,9 +153,7 @@ impl FromStr for Hash {
 
 /// The name of an append or a file: the time at which it was drawn, in milliseconds since the Unix
 /// epoch, and a random number.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Id(pub u64, pub u64);
 
 impl Id {
@@ -197,9 +183,7 @@ impl FromStr for Id {
 }
 
 /// A file, as the database returned it once it was stored.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct File {
     pub id: Id,
     #[serde(with = "listed")]
@@ -208,7 +192,7 @@ pub struct File {
 }
 
 /// An event, with its value as the bytes that were appended, or decoded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record<V = Vec<u8>> {
     pub position: Position,
     pub key: Option<String>,
@@ -298,7 +282,7 @@ impl<V> Record<V> {
 }
 
 /// An event to append.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Put {
     pub key: Option<String>,
     pub value: Option<Vec<u8>>,
@@ -325,7 +309,7 @@ impl Put {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Start {
     All,
     Newest,
@@ -334,7 +318,7 @@ pub enum Start {
 }
 
 /// Some of a topic's events, in order: at most 256, or 1 MiB of values.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page {
     pub events: Vec<Record>,
     pub next: Position,
@@ -410,8 +394,6 @@ impl<E: Event> Table<E> {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-
-    use expect_test::expect;
 
     use super::*;
     use crate::declaration::Declaration;
@@ -524,19 +506,5 @@ mod tests {
         assert_eq!(instant_of(2250), (2, 250_000_000));
         assert_matches!(millis(-1, 0), Err(ParseError { .. }));
         assert_matches!(millis(i64::MAX, 0), Err(ParseError { .. }));
-    }
-
-    // Kernels of two versions send each other these requests during a deploy, so their schemas are
-    // pinned. The crate `kernel` pins the bytes of a page against the WIT's.
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Append 3b2167efc409f9b3
-            Next f2550ca15b9bcd6b
-            ReadFile 6a8e4bd66a6422bb
-            Start 6c10467ae7591d8e
-            Store ae7e02864c3264af
-        "#]]
-        .assert_eq(&schemas!(Append, Next, ReadFile, Start, Store));
     }
 }

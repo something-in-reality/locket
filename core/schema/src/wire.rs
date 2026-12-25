@@ -32,7 +32,6 @@
 use std::fmt;
 use std::str::FromStr;
 
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
@@ -44,7 +43,7 @@ pub const ALPN: &[u8] = b"locket/kernel/8";
 /// How a body ended: whole, or with its sender's error.
 pub type Ended = Result<(), Error>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Head {
     /// That of the declaration which the sending kernel applies.
     pub serial: Option<u64>,
@@ -61,10 +60,6 @@ pub struct Head {
 pub enum Sender {
     Component(Name),
     User(UserName),
-}
-
-impl Schema for Sender {
-    const SCHEMA: &'static postcard_schema::schema::NamedType = String::SCHEMA;
 }
 
 impl fmt::Display for Sender {
@@ -94,7 +89,7 @@ impl FromStr for Sender {
 }
 
 /// A call of a program of a host, whose kernel adds the user who runs it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Call {
     /// `None` for the one component that answers the interface.
     pub component: Option<Name>,
@@ -105,7 +100,7 @@ pub struct Call {
     pub values: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub head: Head,
     pub values: Vec<u8>,
@@ -119,6 +114,47 @@ mod tests {
 
     use super::*;
 
+    // A kernel and a command of the release before read these bytes.
+    #[test]
+    fn the_bytes_of_a_call_and_its_answer() {
+        let interface: Interface = "a:b/c@1.0.0".parse().expect("an interface");
+        let head = Head {
+            serial: Some(300),
+            sender: Sender::Component(Name::from_static("site")),
+            target: Name::from_static("kernel"),
+            interface: interface.clone(),
+            function: "next".to_owned(),
+        };
+        let call = Call {
+            component: Some(Name::from_static("kernel")),
+            host: None,
+            interface,
+            function: "next".to_owned(),
+            values: vec![1, 2],
+        };
+        let failed = |error: fn(String) -> Error| error("no".to_owned());
+        let (retry, reject) = (failed(Error::Retry), failed(Error::Reject));
+        let bytes = [
+            crate::encode(&Request {
+                head,
+                values: vec![1, 2],
+            }),
+            crate::encode(&call),
+            crate::encode(&Answer::Ok(vec![1, 2])),
+            crate::encode(&Answer::Err(retry)),
+            crate::encode(&Ended::Ok(())),
+            crate::encode(&Ended::Err(reject)),
+        ];
+        expect![[r#"
+            01ac020473697465066b65726e656c0b613a622f6340312e302e30046e657874020102
+            01066b65726e656c000b613a622f6340312e302e30046e657874020102
+            00020102
+            0100026e6f
+            00
+            0101026e6f"#]]
+        .assert_eq(&bytes.map(hex::encode).join("\n"));
+    }
+
     #[test]
     fn a_component_is_sent_as_its_name_and_a_user_as_no_component_is_named() {
         let component = Sender::Component(Name::from_static("nixos"));
@@ -130,17 +166,5 @@ mod tests {
         }
         assert!("user:user".parse::<Name>().is_err());
         assert!("user:User".parse::<Sender>().is_err());
-    }
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Ended 248459019bc76d0f
-            Head a7b011d8b04cb042
-            Request cc3f92aa0449365f
-            Call faaf4fd5f401049a
-            Answer abf9e5ecd34c1a43
-        "#]]
-        .assert_eq(&schemas!(Ended, Head, Request, Call, Answer));
     }
 }

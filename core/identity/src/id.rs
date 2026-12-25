@@ -3,8 +3,6 @@ use std::marker::PhantomData;
 use std::str::FromStr;
 
 use iroh_base::{EndpointId, Signature};
-use postcard_schema::Schema;
-use postcard_schema::schema::NamedType;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -84,10 +82,6 @@ impl<L: Level> FromStr for Id<L> {
             source: Some(source),
         })
     }
-}
-
-impl<L> Schema for Id<L> {
-    const SCHEMA: &'static NamedType = <[u8; 32]>::SCHEMA;
 }
 
 impl<L: Level> fmt::Debug for Id<L> {

@@ -27,8 +27,6 @@ iroh-base.workspace = true
 postcard.workspace = true
 # A named P-256 key.
 p256.workspace = true
-# The structural hash of a `Name` and an `Id`, which `schema` pins.
-postcard-schema.workspace = true
 serde.workspace = true
 # `Name` through its `Display` and `FromStr`.
 serde_with.workspace = true

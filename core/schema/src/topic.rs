@@ -5,7 +5,6 @@ use std::fmt;
 use std::str::FromStr;
 
 use jiff::{Span, SpanRelativeTo};
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
@@ -96,7 +95,7 @@ impl TopicName {
 
 /// How long a topic keeps an event once there is a newer one of its key. Events without a key count as
 /// those of one key. The newest of each key is always kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Retention {
     Forever,
     /// This many seconds; with 0 a topic keeps the newest event of each key alone.
@@ -135,8 +134,6 @@ impl FromStr for Retention {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-
-    use expect_test::expect;
 
     use super::*;
 
@@ -187,13 +184,5 @@ mod tests {
         for refused in ["-1 day", "1500ms", "1.5s", "a month or so"] {
             assert_matches!(refused.parse::<Retention>(), Err(ParseError { .. }));
         }
-    }
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Retention b5e16b409c9d6b1b
-        "#]]
-        .assert_eq(&schemas!(Retention));
     }
 }

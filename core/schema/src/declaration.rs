@@ -17,7 +17,6 @@ use std::str::FromStr;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use identity::{Id, Level, Locket, Seed, Signature};
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_with::base64::Base64;
@@ -51,7 +50,7 @@ pub fn format(directory: &Path) -> u32 {
 /// What every version of locket reads of a declaration, before it knows who signed it. Whatever else a
 /// release has to say is in the body.
 #[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Envelope {
     pub serial: u64,
@@ -72,7 +71,7 @@ pub struct Envelope {
     pub signature: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Signer {
     pub user: UserName,
@@ -85,7 +84,7 @@ impl fmt::Display for Signer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct System {
     pub path: nix::StorePath,
@@ -113,7 +112,7 @@ pub enum Unopened {
 }
 
 /// A declaration as it is signed, stored and handed over: the body is its JSON, whose bytes nobody writes anew.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signed {
     pub envelope: Envelope,
     pub body: Vec<u8>,
@@ -1278,14 +1277,5 @@ mod tests {
                 prop_assert!(matches!(forged.open(&id, None), Err(Unopened::Signature(_))));
             }
         }
-    }
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Envelope b93a32c69dd0cc80
-            System 041a81326827d4dc
-        "#]]
-        .assert_eq(&schemas!(Envelope, System));
     }
 }

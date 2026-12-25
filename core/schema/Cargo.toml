@@ -22,7 +22,6 @@ wasmtime = ["dep:wasmtime"]
 identity.workspace = true
 serde.workspace = true
 postcard.workspace = true
-postcard-schema.workspace = true
 thiserror.workspace = true
 blake3.workspace = true
 # A period a topic keeps, as `30 days`.

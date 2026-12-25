@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use serde_with::{DisplayFromStr, serde_as};
@@ -21,7 +20,7 @@ include!(concat!(env!("OUT_DIR"), "/controller/resources.rs"));
 include!(concat!(env!("OUT_DIR"), "/controller/look.rs"));
 
 /// The `part` of `locket:controller/types`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     pub serial: u64,
     /// Tells the declaration from another of the same serial.
@@ -49,7 +48,7 @@ impl Part {
 }
 
 /// The `plan` of `locket:controller/types`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     pub changes: Vec<Change>,
     /// Why resources are missing from `changes`, if any are.
@@ -57,7 +56,7 @@ pub struct Plan {
 }
 
 /// The `change` of `locket:controller/types`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub place: String,
     pub name: String,
@@ -71,7 +70,7 @@ pub struct Change {
 }
 
 /// The `outcome` of `locket:controller/types`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Settled,
     Makes,
