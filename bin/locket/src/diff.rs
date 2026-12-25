@@ -432,8 +432,8 @@ async fn told(locketd: &Locketd, database: &Name) -> Result<Story, Line> {
     Ok(story)
 }
 
-/// Returns why the same files are worth deploying again: something was refused, or a controller now finds
-/// otherwise what it had settled.
+/// Returns why the same files are worth deploying again: something was refused, a controller now finds
+/// otherwise what it had settled, or it says of a change that it failed before.
 fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> Option<String> {
     let serial = running.serial;
     let mut resources = story.resources.values().filter(|it| it.serial == serial);
@@ -453,7 +453,13 @@ fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> 
         own.is_some_and(|own| own.serial == serial && own.stage == Stage::Settled)
     });
     let drifted = drifted.map(|controller| format!("`{controller}` finds otherwise now"));
-    let why = refused.or(drifted)?;
+    let mut failing = makes
+        .iter()
+        .filter(|(_, stage)| matches!(stage, Stage::Failing(..)));
+    let failed = failing
+        .next()
+        .map(|(key, _)| format!("`{key}` failed before"));
+    let why = refused.or(drifted).or(failed)?;
     Some(format!("the files are those of deploy {serial}, but {why}"))
 }
 
@@ -597,7 +603,8 @@ mod tests {
     }
 
     #[test]
-    fn a_declaration_is_deployed_again_where_it_was_refused_or_what_was_settled_changes() {
+    fn a_declaration_is_deployed_again_where_it_was_refused_or_failed_or_what_was_settled_changes()
+    {
         let running = Declaration {
             serial: 2,
             ..Declaration::default()
@@ -639,6 +646,9 @@ mod tests {
         assert_eq!(again(Stage::Settled, makes()), drifted);
         let refused = again(refused(), Stage::Settled);
         assert_eq!(refused, because("`vm/nixos` was refused"));
+        let failing = Stage::Failing(Change::default(), "no".to_owned());
+        let failed = because("`vm/nixos/vm/system` failed before");
+        assert_eq!(again(makes(), failing), failed);
     }
 
     #[test]

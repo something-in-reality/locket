@@ -94,6 +94,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   its controller still refuses to lose what nobody named.
 - The builder signs each system that it builds, and each derivation that it keeps for a host of another platform. A host
   takes from it whatever has that signature.
+- Files that are deployed already are deployed again where something was refused or failed before, or where a controller
+  finds otherwise what it had settled.
 - A diff of files that are deployed already names each host that does not run them, and what it waits for or what failed.
   Where that is its system, also in a deploy that was refused, the line begins with the one that the host runs.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.
@@ -133,7 +135,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - Each host keeps the newest events that its components read. Where the database does not answer, a component gets those,
   also after a restart, and each component only what is its own to read. `locket log` reads the database alone.
 - The proxy orders a certificate only once the database itself has answered that it has none which lasts.
-- A host that restarts for its new system while the database does not answer tells only the end of that switch.
+- A host that restarts before the database has taken its events tells only the end of that switch, and the builder on it
+  nothing of the build.
 - A command that reads the log reads it from the beginning where another log takes its place.
 - Each locket of a storage has a log and files of its own there.
 - Of two processes that both believe they have the log, the one that opened it last has it, for ten minutes at least.

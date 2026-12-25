@@ -701,11 +701,18 @@ async fn uninstalled(life: &Life) -> Result<(), Broken> {
     life.world.stop(VM).await;
     life.world.start(VM).await;
     must(runs(life, VM) == before, guarantee, runs(life, VM))?;
-    life.world.fill_boot(VM, false);
     // It gives the new system up, as that may have brought it down.
     life.pass(SOON).await;
-    deploys(life, 0).await?;
-    must(runs(life, VM) == after, guarantee, runs(life, VM))
+    deploys(life, 75).await?;
+    must(runs(life, VM) == after, guarantee, runs(life, VM))?;
+    life.world.fill_boot(VM, false);
+    let said = deploys(life, 0).await?;
+    let guarantee = "what_failed_is_tried_at_once_by_another_deploy_of_the_same_files";
+    must(
+        said.contains("but `vm/nixos/vm/system` failed before"),
+        guarantee,
+        said,
+    )
 }
 
 /// A configuration that does not build or start is refused, and its host runs what it ran. It is not
