@@ -6,16 +6,18 @@
 # nix/nextest.toml, and its tests create their temporary files in memory, where a store's sync
 # does not wait on the disk.
 set -euo pipefail
+# What cargo gets in place of the variable of the same name that the dev shell sets.
+temporary=
 top=$(git rev-parse --show-toplevel)
 builds="${CARGO_HOME:-$HOME/.cargo}/build"
 mkdir -p "$builds"
 if [ "${1-}" = nextest ] && [ $# -ge 2 ]; then
   set -- "$1" "$2" --config-file "$top/nix/nextest.toml" "${@:3}"
   if [ -d /dev/shm ]; then
-    export TMPDIR=/dev/shm
+    temporary=TMPDIR=/dev/shm
   fi
 fi
 # The build directory is also the environment's, which cargo-nextest's own cargo reads.
 export CARGO_BUILD_BUILD_DIR="$builds/locket-$(basename "$top")"
 exec flock "$builds/cargo.lock" direnv exec "$top" \
-  cargo --config "build.build-dir='$CARGO_BUILD_BUILD_DIR'" "$@"
+  env ${temporary:+"$temporary"} cargo --config "build.build-dir='$CARGO_BUILD_BUILD_DIR'" "$@"
