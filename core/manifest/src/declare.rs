@@ -3,13 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
+use schema::controller::Look;
 use schema::declaration::{self, Declaration, Made, NAMESPACE};
 use schema::dns::{Kind, Record};
 use schema::interface::builder::STORE;
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::http::CLIENT;
 use schema::proxy::{PROXY, Table};
-use schema::{Hostname, Name, native};
+use schema::resource::Resource;
+use schema::{Event as _, Hostname, Name, Request as _, native};
 
 use crate::keys::{HostKeys, Keys};
 use crate::locket::BUILDER;
@@ -152,11 +154,20 @@ impl Manifest<'_> {
     }
 }
 
-/// Checks that each topic is of one component, or one of locket's own, kept as locket does.
+/// Checks that each topic is of one component, or one of locket's own, kept as locket does, and that each controller
+/// has that of what it makes.
 fn owned(components: &BTreeMap<Name, declaration::Component>) -> Result<(), Error> {
     let lockets = BTreeMap::from(declaration::retention());
     let mut defined = BTreeSet::new();
     for (name, component) in components {
+        if component.world.exports(&Look::INTERFACE)
+            && !component.topics.contains_key(&Resource::TOPIC)
+        {
+            return Err(Error::Silent {
+                component: name.clone(),
+                topic: Resource::TOPIC,
+            });
+        }
         for (topic, kept) in &component.topics {
             if topic.namespace() == NAMESPACE {
                 if lockets.get(topic) == Some(kept) {

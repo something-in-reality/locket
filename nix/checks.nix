@@ -347,6 +347,33 @@ in
               };
             inherit got;
           };
+        "a provider with a topic of its own has those of every provider too" =
+          let
+            topics =
+              zones:
+              (self.lib.provider { self = self.templates.provider.path; } {
+                account = { };
+                topics."paper.note.v1" = "30 days";
+                inherit zones;
+              }).component.topics;
+            got = lib.genAttrs' [ true false ] (
+              zones: lib.nameValuePair (lib.boolToString zones) (topics zones)
+            );
+            both = {
+              "locket.resource.v1" = "forever";
+              "paper.note.v1" = "30 days";
+            };
+          in
+          {
+            holds =
+              got == {
+                false = both;
+                true = both // {
+                  "locket.status.v1" = "0s";
+                };
+              };
+            inherit got;
+          };
         "the account that says where buckets are made makes the storage" =
           let
             got = (lockets chain).home.locket.storage;

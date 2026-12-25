@@ -56,6 +56,10 @@ pub enum Error {
     Zoneless(Hostname),
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
+    #[error(
+        "`{component}` is a controller, and lacks the topic `{topic}`, on which it says what it makes"
+    )]
+    Silent { component: Name, topic: TopicName },
     #[error("`{component}` has the topic `{topic}` kept `{kept}`, and locket has none that is")]
     Reserving {
         component: Name,

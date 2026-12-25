@@ -153,6 +153,10 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         nix("app name `locket` is reserved for locket", |it| {
             it["components"]["locket"] = it["components"]["notes"].clone();
         }),
+        nix(
+            "`builder` is a controller, and lacks the topic `locket.resource.v1`",
+            |it| it["components"]["builder"]["topics"] = json!({}),
+        ),
         nix("topic `notes.note.v1` is defined more than once", |it| {
             it["components"]["copy"] = it["components"]["notes"].clone();
         }),

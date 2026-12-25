@@ -232,9 +232,15 @@ impl Events {
     /// Brings the log to what is recorded, whenever the database answers.
     pub(crate) async fn send<W: World>(&self, world: &W) -> Infallible {
         loop {
-            let Ok(held) = world.read(&self.controller).await else {
-                world.sleep(AGAIN).await;
-                continue;
+            let held = match world.read(&self.controller).await {
+                Ok(held) => held,
+                Err(error) => {
+                    if let Error::Reject(why) = error {
+                        eprintln!("the events of `{}` are not read: {why}", self.controller);
+                    }
+                    world.sleep(AGAIN).await;
+                    continue;
+                }
             };
             let held = held.into_iter();
             let held = held.map(|(position, it)| (it.key.clone(), (Some(position), it)));

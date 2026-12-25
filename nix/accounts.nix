@@ -17,10 +17,12 @@ said@{
     topics = {
       "locket.resource.v1" = "forever";
     }
-    // (if zones then { "locket.status.v1" = "0s"; } else { });
+    // (if zones then { "locket.status.v1" = "0s"; } else { })
+    // said.topics or { };
   }
   // removeAttrs said [
     "account"
+    "topics"
     "zones"
   ];
   provider = { inherit account zones; };
