@@ -255,10 +255,9 @@ impl Inner {
         Ok(if newer { stored.all() } else { Vec::new() })
     }
 
-    /// Signs `draft`, a declaration that nobody has signed, with the host's key as `caller`, and
-    /// stores and runs it.
-    pub(crate) fn deploy(&self, caller: &Caller, draft: Signed) -> Result<()> {
-        let signer = self.user(caller)?;
+    /// Signs `draft`, a declaration that nobody has signed, with the host's key as that of `signer`, a user
+    /// of the host, and stores and runs it.
+    pub(crate) fn deploy(&self, signer: Signer, draft: Signed) -> Result<()> {
         let _declaring = self.declaring.lock();
         let stored = self.stored();
         let Signed { envelope, body } = draft;
@@ -282,18 +281,6 @@ impl Inner {
             self.apply(stored);
         }
         Ok(())
-    }
-
-    /// Returns `caller` if it is a user of the kernel's own host, for whom alone the kernel
-    /// vouches.
-    pub(crate) fn user(&self, caller: &Caller) -> Result<Signer, Refused> {
-        match caller {
-            Caller::User { user, host } if self.host() == host => Ok(Signer {
-                user: user.clone(),
-                host: host.clone(),
-            }),
-            _ => Err(Refused::Foreign(caller.clone())),
-        }
     }
 
     fn apply(&self, stored: Stored) {

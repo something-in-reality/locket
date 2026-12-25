@@ -126,6 +126,7 @@ impl Routes {
                 self.declaration.has(host, user).map_err(denied)?;
             }
         }
+        (self.declaration.lets(caller, host, interface)).map_err(denied)?;
         match self.world(target, host) {
             Some(world) if world.exports(interface) => Ok(()),
             Some(_) => Err(denied(declaration::Refused::Unexported {

@@ -8,7 +8,7 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use schema::kernel::State;
 use schema::wire::Head;
-use schema::{Caller, Error, Interface, Name, Request};
+use schema::{Caller, Error, Name, Request};
 
 use crate::refused::Refused;
 use crate::{Handle, Message};
@@ -16,14 +16,7 @@ use crate::{Handle, Message};
 /// A native component: code that the kernel runs in its own process, which handles the requests
 /// sent to it.
 pub trait Native: Send + Sync + 'static {
-    /// Returns why `from`, whom the declaration lets call `interface`, may not do so on this host, if
-    /// it may not. It is asked as a call arrives, and at each new declaration while the call is open,
-    /// which ends the call once `from` may not.
-    fn admits(&self, _from: &Caller, _interface: &Interface) -> schema::Result<()> {
-        Ok(())
-    }
-
-    /// Answers `called`, whose caller is admitted.
+    /// Answers `called`, whose caller the declaration admits. The call ends once a newer one does not.
     fn handle(&self, called: Called) -> BoxFuture<'static, schema::Result<Message>>;
 
     /// Returns the component's state, as its host's status reports it. It tells of each change

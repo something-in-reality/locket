@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use futures::future::{self, BoxFuture};
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, Stream, StreamExt as _, TryFutureExt as _, TryStreamExt as _};
-use kernel::{Body, Called, Handle, Message, Native, body_of, items_of};
+use kernel::{Body, Called, Message, Native, body_of, items_of};
 use schema::kernel::Exit;
 use schema::programs::{Command, Input, LOGIN, Login, Output, Run};
-use schema::{Caller, Error, Interface, Name, Request as _, Transient, declaration};
+use schema::{Caller, Error, Transient};
 
 mod proc;
 mod system;
@@ -33,7 +33,6 @@ const ROOT: &str = "root";
 
 /// The native component `unsafe` of a host.
 pub struct Unsafe {
-    kernel: Handle,
     proc: Arc<dyn Proc>,
     system: System,
     /// How many logins this process has opened, which tells their units apart.
@@ -50,14 +49,8 @@ impl fmt::Debug for Unsafe {
 
 #[derive(Debug, thiserror::Error)]
 enum Refused {
-    #[error(transparent)]
-    User(declaration::Refused),
-    #[error("this host has no declaration")]
-    Undeclared,
     #[error("`{0}` is not a user")]
     Component(Caller),
-    #[error("`{0}` is not a component of this host")]
-    Elsewhere(Caller),
     #[error("failed to start `{program}`")]
     Unstarted {
         program: String,
@@ -69,9 +62,8 @@ enum Refused {
 impl Transient for Refused {
     fn is_transient(&self) -> bool {
         match self {
-            Refused::Undeclared => true,
             Refused::Unstarted { source, .. } => source.is_transient(),
-            _ => false,
+            Refused::Component(_) => false,
         }
     }
 }
@@ -79,15 +71,14 @@ impl Transient for Refused {
 impl Unsafe {
     /// Returns the component of the host this process runs on.
     #[must_use]
-    pub fn new(kernel: Handle) -> Unsafe {
-        Unsafe::with(kernel, SystemProc, System::this())
+    pub fn this() -> Unsafe {
+        Unsafe::with(SystemProc, System::this())
     }
 
     /// Returns the component of a host that runs `system` and whose programs `proc` runs.
     #[must_use]
-    pub fn with(kernel: Handle, proc: impl Proc, system: System) -> Unsafe {
+    pub fn with(proc: impl Proc, system: System) -> Unsafe {
         Unsafe {
-            kernel,
             proc: Arc::new(proc),
             system,
             logins: AtomicU64::new(0),
@@ -123,7 +114,11 @@ impl Unsafe {
         login: Login,
         input: BoxStream<'static, schema::Result<Input>>,
     ) -> Result<Body, Refused> {
-        let user = self.user(caller)?;
+        let user = match caller {
+            Caller::Holder => ROOT.to_owned(),
+            Caller::User { user, .. } => user.to_string(),
+            Caller::Component(_) => return Err(Refused::Component(caller.clone())),
+        };
         let Login { program, screen } = login;
         let kind = screen.as_ref().map(|screen| screen.kind.as_str());
         let opened = self.logins.fetch_add(1, Ordering::Relaxed);
@@ -157,43 +152,11 @@ impl Unsafe {
                 .map_err(|error| Error::Retry(error.to_string())),
         ))
     }
-
-    /// Returns the user of this host that `caller` is.
-    fn user(&self, caller: &Caller) -> Result<String, Refused> {
-        let user = match caller {
-            Caller::Holder => return Ok(ROOT.to_owned()),
-            Caller::Component(_) => return Err(Refused::Component(caller.clone())),
-            Caller::User { user, .. } => user,
-        };
-        let declaration = self.kernel.declarations().borrow().clone();
-        let declaration = declaration.ok_or(Refused::Undeclared)?;
-        let host = self.kernel.host();
-        declaration.has(host, user).map_err(Refused::User)?;
-        Ok(user.to_string())
-    }
 }
 
 impl Native for Unsafe {
-    fn admits(&self, from: &Caller, interface: &Interface) -> schema::Result<()> {
-        if interface.serves(&Login::INTERFACE) {
-            self.user(from)?;
-        } else {
-            local(self.kernel.host(), from)?;
-        }
-        Ok(())
-    }
-
     fn handle(&self, called: Called) -> BoxFuture<'static, schema::Result<Message>> {
         future::ready(self.answer(called)).boxed()
-    }
-}
-
-/// Checks that `caller` is a component of `host`, this one. A component may call what its world
-/// imports on any host, and a host runs nothing as `root` for another.
-fn local(host: &Name, caller: &Caller) -> Result<(), Refused> {
-    match caller.placement() {
-        Some(placement) if placement.host == *host => Ok(()),
-        _ => Err(Refused::Elsewhere(caller.clone())),
     }
 }
 
@@ -220,30 +183,4 @@ fn ending(
     ended: impl Future<Output = schema::Result<Exit>> + Send + 'static,
 ) -> Body {
     body_of(output.chain(stream::once(ended.map_ok(Output::Ended))))
-}
-
-#[cfg(test)]
-mod tests {
-    use schema::Placement;
-
-    use super::*;
-
-    #[test]
-    fn a_host_runs_programs_as_root_for_its_own_components_alone() {
-        let [this, other] = ["this-host", "other-host"].map(Name::from_static);
-        let component = |host: &Name| {
-            Caller::Component(Placement {
-                component: Name::from_static("component"),
-                host: host.clone(),
-            })
-        };
-        let user = Caller::User {
-            user: "user".parse().expect("a user's name"),
-            host: this.clone(),
-        };
-        assert!(local(&this, &component(&this)).is_ok());
-        for caller in [component(&other), Caller::Holder, user] {
-            assert!(local(&this, &caller).is_err(), "{caller}");
-        }
-    }
 }

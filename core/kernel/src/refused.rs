@@ -53,8 +53,6 @@ pub(crate) enum Refused {
     },
     #[error("invalid declaration")]
     Invalid(#[source] Unopened),
-    #[error("`{0}` is not a user of this host")]
-    Foreign(Caller),
     #[error("overtaken by declaration {serial}{}", by(.signer.as_ref()))]
     Overtaken { serial: u64, signer: Option<Signer> },
     #[error("failed to open what is sealed")]

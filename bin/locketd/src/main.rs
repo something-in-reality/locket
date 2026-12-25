@@ -135,7 +135,7 @@ async fn run(arguments: Run) -> Result<(), Failure> {
     };
     let kernel = Kernel::host(credential, endpoint, directories)
         .native(native::DATABASE, Database::new)
-        .native(native::UNSAFE, Unsafe::new)
+        .native(native::UNSAFE, |_| Unsafe::this())
         .start()
         .await
         .map_err(Failure::Start)?;

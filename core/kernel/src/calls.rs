@@ -3,8 +3,6 @@
 //!
 //! A kernel vouches for its host's own users and components alone, by the host's key.
 
-use std::sync::Arc;
-
 use backon::BackoffBuilder as _;
 use bytes::Bytes;
 use futures::stream::{self, FuturesUnordered};
@@ -19,7 +17,7 @@ use schema::wire::Call;
 use schema::{Caller, Error, Interface, Name, Placement, Request as _, Result, UserName, native};
 
 use crate::inner::Inner;
-use crate::native::{Called, Native};
+use crate::native::Called;
 use crate::own::CALLS;
 use crate::refused::Refused;
 use crate::routes::{self, Routes, Target};
@@ -181,8 +179,8 @@ impl Inner {
         wire::answers(&self.endpoint, peer, head).await
     }
 
-    /// Has the target of `request` handle it for as long as the declaration, and the target if it is
-    /// native, admit it: the call, and the body of its answer, end once a new one does not.
+    /// Has the target of `request` handle it for as long as the declaration admits it: the call, and the body
+    /// of its answer, end once a new one does not.
     async fn deliver(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
         if self.is_stopped() {
             return Err(Refused::Stopped.into());
@@ -190,7 +188,6 @@ impl Inner {
         let (target, interface) = (request.target.clone(), request.interface.clone());
         let mut refused = Box::pin(refusal(
             self.watch_routes(),
-            self.natives.get(&target).cloned(),
             caller.clone(),
             target,
             interface,
@@ -306,11 +303,9 @@ impl Inner {
     }
 }
 
-/// Returns why `caller` may not call `interface` of `target`, which is `native` if that is one, once the
-/// routes of `watch` or the native component do not admit it.
+/// Returns why `caller` may not call `interface` of `target`, once the routes of `watch` do not admit it.
 async fn refusal(
     mut watch: routes::Watch,
-    native: Option<Arc<dyn Native>>,
     caller: Caller,
     target: Name,
     interface: Interface,
@@ -320,9 +315,6 @@ async fn refusal(
         let to = (&target, &watch.host);
         if let Err(refused) = routes::admit(routes.as_ref(), &caller, to, &interface) {
             return refused.into();
-        }
-        if let Some(Err(refused)) = native.as_ref().map(|it| it.admits(&caller, &interface)) {
-            return refused;
         }
         if watch.changed().await.is_err() {
             return Refused::Stopped.into();

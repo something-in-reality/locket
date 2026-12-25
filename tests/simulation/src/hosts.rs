@@ -507,9 +507,7 @@ impl Hosts {
             .native(native::DATABASE, move |kernel| {
                 Database::reaching(kernel, move |address, key| Ok(storage(address, key)))
             })
-            .native(native::UNSAFE, move |kernel| {
-                Unsafe::with(kernel, programs, system)
-            })
+            .native(native::UNSAFE, move |_| Unsafe::with(programs, system))
             .output(output)
             .clock(self.clock)
             .seed(self.seed)

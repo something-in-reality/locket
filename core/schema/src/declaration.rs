@@ -632,7 +632,42 @@ impl Declaration {
             user: user.clone(),
         })
     }
+
+    /// Checks that `caller` is one for whom `interface` is, on `host`, beside what the worlds say of both.
+    /// What makes the host's software do as it is told is for the host's own components and users alone.
+    /// Whoever holds the locket's key is not asked about here: what they may call is [`held`].
+    pub fn lets(&self, caller: &Caller, host: &Name, interface: &Interface) -> Result<(), Refused> {
+        let is = |of: &[Interface]| of.iter().any(|own| own.eq_ignore_version(interface));
+        let there = caller.host() == Some(host);
+        let who = match caller {
+            Caller::User { user, .. } if is(&[programs::LOGIN]) => {
+                return self.has(host, user).map(drop);
+            }
+            _ if is(&[programs::LOGIN]) => "a user of the host",
+            Caller::User { .. } if there && is(&[interface::kernel::DEPLOY]) => return Ok(()),
+            _ if is(&[interface::kernel::DEPLOY]) => "a user from the host itself",
+            Caller::Component(_) if there && is(&LOCAL) => return Ok(()),
+            _ if is(&LOCAL) => "a component of the host itself",
+            _ if !there && is(&[interface::key::OPEN]) => "whoever is on the host itself",
+            _ => return Ok(()),
+        };
+        Err(Refused::Reserved {
+            interface: interface.clone(),
+            who,
+        })
+    }
 }
+
+/// What only a component of the same host calls: what runs programs as root, and what the kernel has of a
+/// component.
+const LOCAL: [Interface; 6] = [
+    programs::UNSAFE,
+    interface::controller::RESOURCES,
+    interface::key::DERIVE,
+    interface::filesystem::PREOPENS,
+    interface::sockets::TYPES,
+    interface::sockets::IP_NAME_LOOKUP,
+];
 
 /// Returns whether whoever holds the locket's key may call `interface` of any host, whatever
 /// declaration it has.
@@ -653,6 +688,11 @@ pub enum Refused {
     Unheld(Interface),
     #[error("`{target}` does not export `{interface}`")]
     Unexported { target: Name, interface: Interface },
+    #[error("only {who} calls `{interface}`")]
+    Reserved {
+        interface: Interface,
+        who: &'static str,
+    },
 }
 
 /// The namespace of locket's own topics.
@@ -1035,6 +1075,31 @@ mod tests {
         assert!(owns(KERNEL, &Status::TOPIC));
         assert!(!owns(name("absent"), &Status::TOPIC));
         assert_eq!(declaration.topics().get(&notes), Some(&Retention::Forever));
+    }
+
+    #[test]
+    fn a_host_does_as_its_own_components_and_users_tell_it_and_as_nobody_elses() {
+        let mut declaration = Declaration::default();
+        let laptop = declaration.hosts[&LAPTOP].users.clone();
+        declaration.hosts.get_mut(&VM).expect("a host").users = laptop;
+        let component = |host: &Name| kernel(host);
+        let user = |host: &Name| Caller::User {
+            user: USER.parse().expect("a user"),
+            host: host.clone(),
+        };
+        let lets = |interface: Interface| {
+            let callers = [component(&VM), component(&LAPTOP), user(&VM), user(&LAPTOP)];
+            callers.map(|caller| declaration.lets(&caller, &VM, &interface).is_ok())
+        };
+        for interface in LOCAL {
+            assert_eq!(lets(interface), [true, false, false, false]);
+        }
+        assert_eq!(lets(interface::kernel::DEPLOY), [false, false, true, false]);
+        assert_eq!(lets(interface::key::OPEN), [true, false, true, false]);
+        assert_eq!(lets(programs::LOGIN), [false, false, true, true]);
+        assert_eq!(lets(HTTP_HANDLER), [true; 4]);
+        let to = |host| declaration.lets(&user(&LAPTOP), host, &programs::LOGIN);
+        assert_matches!(to(&CLOUD), Err(Refused::User { host, .. }) if host == CLOUD);
     }
 
     fn kernel(host: &Name) -> Caller {
