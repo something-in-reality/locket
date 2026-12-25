@@ -136,8 +136,7 @@ pub(crate) struct Seen {
     /// for the other user's secret.
     pub(crate) follows: Option<(u64, Files)>,
     pub(crate) runs: Option<u32>,
-    /// The revision of the configuration that it keeps, to which it goes back from one that it tries,
-    /// once it is known to.
+    /// The revision of the configuration that it keeps, unless it switches to another.
     pub(crate) keeps: Option<u32>,
     pub(crate) boots: u32,
     /// Whether a boot of what it runs was confirmed. If its power goes before, it may start with what it
@@ -388,12 +387,6 @@ impl World {
         let name = name(host);
         let kernel = self.hosts.kernel(&name)?;
         let state = self.hosts.machine(&name).state();
-        // A system is kept once its activation is, or once the boot into it is confirmed.
-        let activated = self.hosts.activations().remove(&name).unwrap_or_default();
-        let activated = activated
-            .last()
-            .is_some_and(|(_, last)| *last == state.profile);
-        let kept = (activated || state.confirmed).then_some(&state.profile);
         Some(Seen {
             follows: (kernel.declaration()).map(|declaration| {
                 (
@@ -405,7 +398,9 @@ impl World {
                 )
             }),
             runs: nix::revision(&state.current),
-            keeps: kept.and_then(nix::revision),
+            keeps: (!self.hosts.machine(&name).switches())
+                .then_some(&state.kept)
+                .and_then(nix::revision),
             boots: state.boots,
             settled: self.hosts.machine(&name).settled(),
             lost: self.hosts.applied().get(&name).map_or(0, |applied| {
@@ -570,7 +565,7 @@ impl World {
             }
             says(format!("runs {}", short(&state.current)));
             says(format!("boots {} from now on", short(&state.profile)));
-            if self.hosts.machine(&host).tries() {
+            if self.hosts.machine(&host).switches() && state.activating.is_none() {
                 says(format!("tries {}", short(&state.current)));
             }
             if state.confirmed {
@@ -806,6 +801,12 @@ impl World {
                 .any(|made| made == host)
         };
         known && (host != SPARE || made())
+    }
+
+    /// Returns whether an activation runs on `host`.
+    pub(crate) fn activates(&self, host: &str) -> bool {
+        let state = self.hosts.machine(&name(host)).state();
+        state.activating.is_some()
     }
 
     pub(crate) fn runs(&self, host: &str) -> bool {

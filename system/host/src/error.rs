@@ -23,11 +23,6 @@ pub enum Error {
     /// is made again.
     #[error("derivation `{0}` is not in the store yet")]
     Uncopied(StorePath),
-    #[error("activation failed: {0}")]
-    Activation(String),
-    /// The host runs this system, and not the one that it was to switch to.
-    #[error("host is running `{0}` instead")]
-    Runs(StorePath),
     #[error("{0}")]
     GivenUp(String),
 }
@@ -37,12 +32,9 @@ impl schema::Transient for Error {
         match self {
             Error::Locket(error) => error.is_transient(),
             Error::Fetch(_) | Error::Uncopied(_) => true,
-            Error::Invalid { .. }
-            | Error::Unbuilt(_)
-            | Error::Unnamed(_)
-            | Error::Activation(_)
-            | Error::Runs(_)
-            | Error::GivenUp(_) => false,
+            Error::Invalid { .. } | Error::Unbuilt(_) | Error::Unnamed(_) | Error::GivenUp(_) => {
+                false
+            }
         }
     }
 }

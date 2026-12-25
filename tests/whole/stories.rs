@@ -485,7 +485,39 @@ async fn cut_off(life: &Life) -> Result<(), Broken> {
     life.world
         .edit(|files| drop(files.apps.remove(VISITS)))
         .await;
-    deploys(life, 0).await.map(drop)
+    deploys(life, 0).await?;
+    away_as_it_switches(life).await
+}
+
+/// The network of the laptop goes away as it switches. It goes back once its time is over, or as it starts again.
+async fn away_as_it_switches(life: &Life) -> Result<(), Broken> {
+    let guarantee = "a_mac_goes_back_from_a_system_that_no_other_host_answers";
+    for restarts in [false, true] {
+        let (before, after) = revise(life, LAPTOP, false).await;
+        life.deploy(LAPTOP, Duration::ZERO).await;
+        let activates = async || life.world.activates(LAPTOP).then_some(());
+        let activates = life.until(LONG, activates).await.is_some();
+        must(activates, guarantee, "it does not switch")?;
+        alone(life, LAPTOP, true);
+        let tries = comes_to(life, LAPTOP, after, SOON).await;
+        must(tries, guarantee, ("it does not try", after))?;
+        let limit = if restarts {
+            life.world.stop(LAPTOP).await;
+            life.world.start(LAPTOP).await;
+            SOON
+        } else {
+            LONG
+        };
+        let undone = comes_to(life, LAPTOP, before, limit).await;
+        must(undone, guarantee, ("it keeps", after))?;
+        alone(life, LAPTOP, false);
+        let again = comes_to(life, LAPTOP, after, LONG).await;
+        must(!again, guarantee, ("it tries again", after))?;
+        life.settle().await;
+        deploys(life, 0).await?;
+        must(runs(life, LAPTOP) == after, guarantee, runs(life, LAPTOP))?;
+    }
+    Ok(())
 }
 
 /// A deploy waits for no host that is off, and says which. The host catches up by itself, but for what

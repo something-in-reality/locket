@@ -1,28 +1,16 @@
-//! `nix-darwin`: switches a Mac to its declared system, as `darwin-rebuild switch` does, and places
-//! its files, a guest's credential among them. Beside that it publishes its
-//! backups.
+//! `nix-darwin`: switches a Mac to its declared system, and places its files, a guest's credential among them.
+//! Beside that it publishes its backups.
 
 mod backup;
-mod switch;
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use controller::{Change, Controller, Facts, Permit, Resources};
-use host::{Error, Need, Result};
-use host::{State, Step, Unit, Wanted};
+use host::{Need, State, Step, Wanted, trial};
 use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
 use locket::schema::setting::HOST;
-use locket::schema::{Name, Report, Transient as _};
-use locket::{Command, Declared, Process, setting, sleep};
-
-use crate::switch::{Act, LABEL};
-
-const LAUNCHCTL: &str = "launchctl";
-
-const ACTIVATION: &str = "activate.log";
-
-const POLL: Duration = Duration::from_secs(5);
+use locket::schema::{self, Name};
+use locket::{Declared, setting};
 
 controller::export!(Darwin::here()?, backup::publishing(setting(HOST)?));
 
@@ -42,28 +30,24 @@ impl Controller for Darwin {
     type Place = ();
     type Wanted = Wanted;
     type State = State<Systems>;
-    type Step = Step<Act>;
+    /// Its own is the switch.
+    type Step = Step<Need>;
 
     async fn wanted(
         &self,
         declared: &Declared,
         _: &Facts,
-    ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
+    ) -> schema::Result<BTreeMap<String, Wanted>> {
         let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host).await?;
         Ok([(self.host.to_string(), wanted)].into())
     }
 
-    async fn open(&self, _: &str) -> locket::schema::Result<()> {
+    async fn open(&self, _: &str) -> schema::Result<()> {
         Ok(())
     }
 
-    async fn find(
-        &self,
-        _: &(),
-        wanted: &Wanted,
-    ) -> locket::schema::Result<Resources<State<Systems>>> {
-        job().await?;
-        let own = [(SYSTEM, host::systems().await?)];
+    async fn find(&self, _: &(), wanted: &Wanted) -> schema::Result<Resources<State<Systems>>> {
+        let own = [(SYSTEM, trial::found().await?)];
         Ok(host::find(wanted, own).await?)
     }
 
@@ -71,85 +55,21 @@ impl Controller for Darwin {
     fn plan(
         wanted: &Wanted,
         found: &Resources<State<Systems>>,
-    ) -> Vec<Change<State<Systems>, Step<Act>>> {
+    ) -> Vec<Change<State<Systems>, Step<Need>>> {
         let mut changes = host::files(wanted, found);
         let system = found.get(SYSTEM).map(|found| &found.state);
         let (Some(need), Some(State::Own(systems))) = (&wanted.system, system) else {
             return changes;
         };
-        if let Some(act) = switch::next(need, systems) {
-            let begins = matches!(act, Act::Activate(_));
-            let fetch = begins.then(|| Step::Fetch(need.clone()));
-            let steps = fetch.into_iter().chain([Step::Own(act)]).collect();
-            let change = Change::to(SYSTEM, State::Own(Systems::of(&need.system.path)), steps);
-            changes.push(if begins {
-                host::unless_refused(change, need, systems)
-            } else {
-                change
-            });
-        }
+        let to = State::Own(Systems::of(&need.system.path));
+        changes.extend(host::switch(need, systems, to, [Step::Own(need.clone())]));
         changes
     }
 
-    async fn make(&self, _: &(), step: &Step<Act>, _: &Permit) -> locket::schema::Result<()> {
-        match host::make(step).await? {
-            None => {}
-            Some(Act::Activate(need)) => activate(need).await?,
-            Some(Act::End) => host::end().await?,
-            Some(Act::Fail(runs)) => {
-                let why = job().await?;
-                let why = why.map_or_else(|| Error::Runs(runs.clone()), Error::Activation);
-                return Err(give_up(&why).await.into());
-            }
+    async fn make(&self, _: &(), step: &Step<Need>, _: &Permit) -> schema::Result<()> {
+        if let Some(need) = host::make(step).await? {
+            trial::switch(need, false, &NIX_DARWIN).await?;
         }
         Ok(())
-    }
-}
-
-/// Activates the system that `need` names, and waits until the activation has ended.
-async fn activate(need: &Need) -> Result<()> {
-    let target = &need.system.path;
-    host::begin(need).await?;
-    let activated = async {
-        Process::output(host::set_profile(target)).await?;
-        Process::output(kickstart()).await?;
-        if let Some(why) = job().await? {
-            return Err(Error::Activation(why));
-        }
-        let runs = host::systems().await?.runs;
-        if runs == *target {
-            Ok(())
-        } else {
-            Err(Error::Runs(runs))
-        }
-    };
-    match activated.await {
-        Ok(()) => host::end().await,
-        Err(error) if error.is_transient() => Err(error),
-        Err(error) => Err(give_up(&error).await),
-    }
-}
-
-async fn give_up(why: &Error) -> Error {
-    host::give_up(Report::new(why).to_string()).await
-}
-
-fn service() -> String {
-    format!("system/{LABEL}")
-}
-
-fn kickstart() -> Command {
-    Command::new(LAUNCHCTL, ["kickstart".to_owned(), service()])
-}
-
-/// Waits until the activation's job is not running, and returns why its last run failed, if it did.
-async fn job() -> Result<Option<String>> {
-    loop {
-        let print = Command::new(LAUNCHCTL, ["print".to_owned(), service()]);
-        let printed = Process::output(print).await?;
-        match switch::job(&String::from_utf8_lossy(&printed)) {
-            Unit::Active => sleep(POLL).await,
-            ended => return ended.failure(ACTIVATION).await,
-        }
     }
 }

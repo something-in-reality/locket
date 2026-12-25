@@ -75,7 +75,6 @@ impl Proc for Programs {
             "/bin/sh",
             "nix",
             "nix-store",
-            "nix-env",
             "readlink",
             "systemctl",
             TRY,
@@ -157,8 +156,7 @@ async fn run(
         "nix" => hosts.nix().nix(machine, directory, words, &stdin).await?,
         "nix-store" => hosts.nix().nix_store(machine, words),
         TRY => {
-            let folder = hosts.directories(machine).state.join("nixos");
-            hosts.machine(machine).try_on(folder);
+            hosts.machine(machine).try_on();
             Output::default()
         }
         "hypervisor" | "stat" | "chown" | "rm" => {

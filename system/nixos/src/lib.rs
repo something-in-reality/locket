@@ -12,8 +12,8 @@ use controller::{Change, Controller, Facts, Permit, Resources};
 use futures::future::{Either, select};
 use host::store::READLINK;
 use host::{CURRENT, Error, Need, Result, State, Step, Wanted, trial};
-use locket::schema::nix::{Boots, NIXOS, STORE, SYSTEM, StorePath, Systems};
-use locket::schema::setting::{HOST, VERSION};
+use locket::schema::nix::{Boots, NIXOS, STORE, SYSTEM, Systems};
+use locket::schema::setting::HOST;
 use locket::schema::{self, Name};
 use locket::{Command, Declared, Process, setting, sleep};
 
@@ -138,25 +138,16 @@ impl Controller for Nixos {
         else {
             return changes;
         };
-        let target = &need.system.path;
-        if *systems == Systems::of(target) {
-            return changes;
-        }
-        let begins = systems.runs != *target && systems.tries.as_ref() != Some(target);
-        let to = wanted.boots.as_ref().filter(|_| begins);
+        let to = wanted.boots.as_ref();
+        let to = to.filter(|_| systems.begins(&need.system.path));
         let restarts = to.and_then(|to| boots::restarts(boots, to));
-        let fetch = begins.then(|| Step::Fetch(need.clone()));
-        let acts = confirm.into_iter().chain([Act::Switch(need.clone())]);
-        let steps = fetch.into_iter().chain(acts.map(Step::Own)).collect();
         let to = State::Own(Own::System {
-            systems: Systems::of(target),
+            systems: Systems::of(&need.system.path),
             boots: boots.clone(),
         });
-        let switch = Change::to(SYSTEM, to, steps).restarting(restarts);
-        changes.push(match begins {
-            true => host::unless_refused(switch, need, systems),
-            false => switch,
-        });
+        let acts = confirm.into_iter().chain([Act::Switch(need.clone())]);
+        let switch = host::switch(need, systems, to, acts.map(Step::Own));
+        changes.extend(switch.map(|switch| switch.restarting(restarts)));
         changes
     }
 
@@ -180,20 +171,11 @@ impl Controller for Nixos {
                     boots(need.system.path.as_str()).await?,
                 );
                 let restarts = boots::restarts(&from, &to).is_some();
-                trial::switch(need, restarts, own_version).await?;
+                trial::switch(need, restarts, &NIXOS).await?;
             }
         }
         Ok(())
     }
-}
-
-/// Returns whether the system that the host runs has this version of the component. Another takes over once it
-/// starts.
-async fn own_version() -> Result<bool> {
-    let file = format!("{CURRENT}/etc/locket/components/{NIXOS}.json");
-    let installed = Process::output(Command::new(READLINK, ["-f".to_owned(), file])).await?;
-    let version: StorePath = setting(VERSION)?;
-    Ok(installed.trim_ascii() == version.as_str().as_bytes())
 }
 
 async fn boot(systems: &Systems) -> Result<Boot> {

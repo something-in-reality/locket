@@ -14,10 +14,7 @@ use locket::schema::Name;
 
 pub use error::{Error, Result};
 pub use fetch::{Need, builder, fetch, realise};
-pub use resources::{
-    CURRENT, PROFILE, State, Step, Unit, Wanted, begin, end, files, find, give_up, make,
-    set_profile, systems, unless_refused,
-};
+pub use resources::{CURRENT, State, Step, Wanted, files, find, make, switch};
 
 /// Returns the name of the builder's resource that is the system of `host`.
 #[must_use]

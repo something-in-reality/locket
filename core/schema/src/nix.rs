@@ -198,9 +198,6 @@ pub struct Systems {
     pub boots: StorePath,
     /// The system that the host has begun to switch to, and has neither committed to nor given up.
     pub tries: Option<StorePath>,
-    /// The serial of the declaration for which it began to.
-    #[serde(skip)]
-    pub began: Option<u64>,
     pub refused: Option<Refusal>,
 }
 
@@ -213,6 +210,12 @@ pub struct Refusal {
 }
 
 impl Systems {
+    /// Returns whether the host has yet to begin its switch to `system`.
+    #[must_use]
+    pub fn begins(&self, system: &StorePath) -> bool {
+        self.runs != *system && self.tries.as_ref() != Some(system)
+    }
+
     /// Returns the systems of a host that has switched to `system`.
     #[must_use]
     pub fn of(system: &StorePath) -> Systems {
@@ -220,7 +223,6 @@ impl Systems {
             runs: system.clone(),
             boots: system.clone(),
             tries: None,
-            began: None,
             refused: None,
         }
     }

@@ -6,13 +6,11 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use host::{Result, Unit};
+use host::Result;
 use locket::schema::backup::JOB;
 use locket::schema::service::{Failure, SUCCESS};
 use locket::schema::{Name, Report};
 use locket::{Command, Process, Topic, sleep};
-
-use crate::{LAUNCHCTL, switch};
 
 const CHECK: &str = "locket-backup-check";
 
@@ -37,14 +35,14 @@ pub(crate) async fn publishing(host: Name) -> Infallible {
 /// again as the Mac starts, so a failure in the run that has the count of the last one told is not told.
 async fn publish(host: &Name, job: &str) -> Result<()> {
     let service = format!("system/org.nixos.{job}");
-    let print = Command::new(LAUNCHCTL, ["print".to_owned(), service]);
+    let print = Command::new("launchctl", ["print".to_owned(), service]);
     // A Mac that has no backup has no such job.
     let Ok(printed) = Process::output(print).await else {
         return Ok(());
     };
     let printed = String::from_utf8_lossy(&printed);
-    let runs = switch::property(&printed, "runs").unwrap_or("0");
-    let ended = switch::job(&printed);
+    let runs = property(&printed, "runs").unwrap_or("0");
+    let ended = unit(&printed);
     if runs == "0" || ended == Unit::Active {
         return Ok(());
     }
@@ -72,4 +70,68 @@ async fn publish(host: &Name, job: &str) -> Result<()> {
         topic.set(&recovered).await?;
     }
     host::backup::publish(&written).await
+}
+
+/// How a launchd job is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unit {
+    Inactive,
+    Active,
+    /// Its last run failed, for this reason of launchd's.
+    Failed(String),
+}
+
+/// Returns the state of the job that `launchctl print` describes. It is active from when it has a
+/// process, which is before launchd says that it is running.
+fn unit(printed: &str) -> Unit {
+    if property(printed, "pid").is_some() {
+        return Unit::Active;
+    }
+    match property(printed, "last exit code") {
+        None | Some("0" | "(never exited)") => Unit::Inactive,
+        Some(code) => Unit::Failed(format!("exit code {code}")),
+    }
+}
+
+/// Returns the property `name` of the job that `launchctl print` describes.
+fn property<'a>(printed: &'a str, name: &str) -> Option<&'a str> {
+    let mut lines = printed.lines();
+    lines.find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(" = "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_has_failed_once_it_runs_no_more_and_did_not_exit_with_0() {
+        let printed = |runs: u32, pid: &str, code: &str| {
+            let state = if pid.is_empty() {
+                "not running"
+            } else {
+                "running"
+            };
+            let job = format!(
+                "system/org.nixos.locket-backup = {{\n\tactive count = 0\n\tstate = {state}\n\n\t\
+                 program = /bin/sh\n\truns = {runs}\n{pid}\tlast exit code = {code}\n}}\n"
+            );
+            (unit(&job), property(&job, "runs").map(str::to_owned))
+        };
+        let failed = |code: &str| Unit::Failed(format!("exit code {code}"));
+        for (runs, pid, code, expected) in [
+            (0, "", "(never exited)", Unit::Inactive),
+            (1, "\tpid = 75022\n", "(never exited)", Unit::Active),
+            (13, "\tpid = 75022\n", "1", Unit::Active),
+            (13, "", "0", Unit::Inactive),
+            (13, "", "1", failed("1")),
+            (13, "", "78: EX_CONFIG", failed("78: EX_CONFIG")),
+            (13, "", "-15", failed("-15")),
+        ] {
+            assert_eq!(
+                printed(runs, pid, code),
+                (expected, Some(runs.to_string())),
+                "{code}"
+            );
+        }
+    }
 }

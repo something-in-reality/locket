@@ -8,14 +8,17 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures::future::{Either, select};
+use locket::schema::Name;
 use locket::schema::nix::{Refusal, StorePath, Systems, tail};
+use locket::schema::setting::VERSION;
 use locket::schema::trial::{ANSWERED, ASKED, Asked, KEPT, Stage, TRIAL, Trial};
-use locket::{Command, Process, sleep};
+use locket::{Command, Process, setting, sleep};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::files::masked;
 use crate::resources::{CURRENT, STATE, links};
+use crate::store::READLINK;
 use crate::{Error, Need, Result};
 
 /// The program of the system that runs that starts `locket-trial`, unless it runs.
@@ -32,7 +35,6 @@ pub async fn found() -> Result<Systems> {
     let found = Systems {
         tries: None,
         refused: None,
-        began: None,
         runs,
         boots,
     };
@@ -64,13 +66,8 @@ pub async fn kept() -> Result<Option<StorePath>> {
 }
 
 /// Switches the host to the system that `need` names, by a restart if it `restarts`, and returns once the host
-/// keeps it. `own` is whether the system that runs has this version of the controller, which alone may say that the
-/// host is answered.
-pub async fn switch(
-    need: &Need,
-    restarts: bool,
-    own: impl AsyncFn() -> Result<bool>,
-) -> Result<()> {
+/// keeps it. Only the version of `controller` that the system has may say that the host is answered.
+pub async fn switch(need: &Need, restarts: bool, controller: &Name) -> Result<()> {
     let system = &need.system.path;
     let asked = Asked {
         serial: need.serial,
@@ -94,7 +91,7 @@ pub async fn switch(
                 return Err(locket::schema::Error::Retry(why).into());
             }
             Some(Stage::Waiting | Stage::Restarting)
-                if links().await?[0] == *system && own().await? =>
+                if links().await?[0] == *system && installed(controller).await? =>
             {
                 answer(system).await?;
             }
@@ -107,6 +104,15 @@ pub async fn switch(
         sleep(POLL).await;
     }
     Ok(())
+}
+
+/// Returns whether the system that the host runs has this version of `controller`. Another takes over once it
+/// starts.
+async fn installed(controller: &Name) -> Result<bool> {
+    let file = format!("{CURRENT}/etc/locket/components/{controller}.json");
+    let installed = Process::output(Command::new(READLINK, ["-f".to_owned(), file])).await?;
+    let version: StorePath = setting(VERSION)?;
+    Ok(installed.trim_ascii() == version.as_str().as_bytes())
 }
 
 /// Waits until another host of the locket has answered, and says so, unless the switch goes on before.

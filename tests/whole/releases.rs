@@ -121,7 +121,7 @@ fn the_power_goes_as_the_next_release_is_installed() {
             life.settle().await;
             life.pass(LONG).await;
             // What it was switching to may be what brought it down.
-            let given_up = format!("nixos {host}: system: host restarted while it switched");
+            let given_up = format!(" {host}: system: host restarted while it switched");
             if life.world.command.log(LAPTOP).await.out.contains(&given_up) {
                 deploys(life, 0).await?;
             }

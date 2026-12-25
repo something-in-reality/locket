@@ -11,11 +11,10 @@
 # the kernel, and that of each user, `users/<user>`, whose inherited entry gives the user what is written
 # in it to read. launchd's own `WatchPaths` restarts a daemon that reads such a file once.
 #
-# The `nix-darwin` component switches the host's system through `proc`, with nix and launchctl
-# from the daemon's PATH. It sets the profile and starts the launchd job `locket-activate`, which
-# runs the profile's `activate` apart from the kernel, so an activation that reloads the daemon
-# `locket` runs to its end; the job writes its output to /var/log/locket/activate.log, which the
-# component reads.
+# `locket-trial` switches the Mac's system beside `locketd`, as the launchd job `locket-trial`, which the `nix-darwin`
+# component starts by /etc/locket/try of the system that runs. launchd starts the job at each boot too, and again
+# if it is killed: a switch that has not ended then goes back. A boot alone does not undo one, as it starts what
+# the activation copied to /Library/LaunchDaemons. What the last activation wrote is in /var/log/locket/trial.log.
 #
 # launchd runs the launcher, which runs the kernel or the activation as its child. The launcher is
 # then the responsible process of each, so macOS's privacy permissions (TCC) are granted to the
@@ -36,6 +35,20 @@ let
   support = "/Library/Application Support/locket";
   secrets = "/run/secrets";
   output = "/var/log/locket";
+
+  profile = "/nix/var/nix/profiles/system";
+  job = "org.nixos.locket-trial";
+
+  # The profile names the system before it is activated: nix-darwin's daemon `activate-system`, which an activation
+  # may start, makes what the profile names the current system.
+  activate = pkgs.writeShellScript "locket-activate" ''
+    if ! [ -e "$1/Library/LaunchDaemons/${job}.plist" ]; then
+      echo "error: \`$1\` has no \`locket-trial\`, with which its activation would end half done: activate it by hand" >&2
+      exit 1
+    fi
+    nix-env --profile ${profile} --set "$1" || exit
+    exec "$1/activate"
+  '';
 
   # The kernel, as the launcher runs it.
   kernel = lib.escapeShellArgs [
@@ -70,6 +83,11 @@ in
     (lib.mkIf cfg.enable {
       system.activationScripts.preActivation.text = ''
         install -d -m 0700 "${support}" "${cfg.stateDirectory}" "${output}"
+        # An activation starts each job again whose file changes, and this one runs it: launchd reads the new file
+        # as the Mac starts.
+        if [ -e /Library/LaunchDaemons/${job}.plist ]; then
+          cp -f ${config.system.build.launchd}/Library/LaunchDaemons/${job}.plist /Library/LaunchDaemons/${job}.plist
+        fi
       '';
 
       # The kernel runs the components of the new system, as its launcher passes on no signal but SIGTERM.
@@ -112,6 +130,33 @@ in
         };
       };
 
+      environment.etc = {
+        "locket/try".source = pkgs.writeShellScript "locket-try" ''
+          if /bin/launchctl print system/${job} | /usr/bin/grep -q 'pid = '; then exit 0; fi
+          exec /bin/launchctl kickstart system/${job}
+        '';
+        # What the job runs. launchd gives it no `PATH`.
+        "locket/trial".source = pkgs.writeShellScript "locket-trial" ''
+          export PATH=${lib.makeBinPath [ config.nix.package ]}:/usr/bin:/bin:/usr/sbin:/sbin
+          exec ${lib.getExe' cfg.package "locket-trial"} --folder "${cfg.stateDirectory}/nix-darwin" \
+            --log ${output}/trial.log --limit 600 \
+            --idle /usr/bin/true --activate ${activate} --keep /usr/bin/true --restart /usr/bin/false
+        '';
+      };
+
+      launchd.daemons.locket-trial = {
+        command = lib.escapeShellArgs [
+          launcher
+          "${profile}/etc/locket/trial"
+        ];
+        serviceConfig = {
+          RunAtLoad = true;
+          KeepAlive.SuccessfulExit = false;
+          StandardErrorPath = "/Library/Logs/locket.log";
+        };
+      };
+
+      # The job by which release 5.0 activates this system, which would end with it.
       launchd.daemons.locket-activate = {
         command = lib.escapeShellArgs [
           launcher
