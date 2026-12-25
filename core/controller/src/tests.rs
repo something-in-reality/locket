@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::events::{Events, World};
 use crate::run::{Following, LOOK, own};
+use crate::test::settle;
 use crate::{Change, Controller, Facts, Found, Permit, Resources};
 
 /// A resource of the account: a number, which is reserved before it has a value.
@@ -449,6 +450,47 @@ fn a_change_that_is_refused_is_made_once_until_the_resource_is_found_otherwise()
     assert_eq!(writes(vec![]), 2, "it is reserved, and refused");
     assert_eq!(writes(vec![same]), 2);
     assert_eq!(writes(vec![Places::new()]), 4);
+}
+
+/// A resource that is never found as it is made: a number that is one more at each look.
+#[derive(Debug, Default)]
+struct Counter(Cell<u32>);
+
+impl Controller for Counter {
+    type Place = ();
+    type Wanted = ();
+    type State = u32;
+    type Step = ();
+
+    async fn wanted(&self, _: &Part, _: &Facts) -> Result<BTreeMap<String, ()>> {
+        Ok(BTreeMap::new())
+    }
+
+    async fn open(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn find(&self, (): &(), (): &()) -> Result<Resources<u32>> {
+        self.0.update(|found| found + 1);
+        Ok([("count".to_owned(), Found::ours(self.0.get()))].into())
+    }
+
+    fn plan((): &(), _: &Resources<u32>) -> Vec<Change<u32, ()>> {
+        vec![Change::to("count", 0, vec![()])]
+    }
+
+    async fn make(&self, (): &(), (): &(), _: &Permit) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_change_that_is_found_otherwise_each_time_fails_and_waits() {
+    let counter = Counter::default();
+    let left = settle(&counter, &(), &(), &[]);
+    assert!(matches!(left.resources["count"], Stage::Failing(..)));
+    assert!(matches!(left.controller, Stage::Failing(..)));
+    assert_eq!(counter.0.get(), 2);
 }
 
 #[test]

@@ -31,7 +31,7 @@ const ENDLESS: &str = "the parts never end";
 const ANOTHER: &str =
     "the declaration is written for another version, which comes with the host's next system";
 
-const UNCHANGED: &str = "it was made, and is found as it was before";
+const OTHERWISE: &str = "it was made, and is found otherwise";
 
 /// The events of the controller that the component runs, of which there is one. All calls of the component's
 /// exports share them, as a `static`: each call has thread-locals of its own.
@@ -390,6 +390,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         // Each resource whose change was refused here, after steps that may have changed what is
         // found.
         let mut refused = BTreeSet::new();
+        // What each resource was made to be here.
+        let mut made: BTreeMap<String, Option<String>> = BTreeMap::new();
         let opened = self.controller.open(place).await?;
         loop {
             let planned = self.planned(place, &opened, wanted, pass).await?;
@@ -424,9 +426,9 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                         self.events.record(at(Stage::Refused(change, why)), cause);
                         continue;
                     }
-                    Some(Stage::Making(made)) if made == change => {
-                        failed.get_or_insert(format!("{name}: {UNCHANGED}"));
-                        let failing = Stage::Failing(change, UNCHANGED.to_owned());
+                    _ if made.get(&name) == Some(&change.to) => {
+                        failed.get_or_insert(format!("{name}: {OTHERWISE}"));
+                        let failing = Stage::Failing(change, OTHERWISE.to_owned());
                         self.events.record(at(failing), cause);
                         continue;
                     }
@@ -434,7 +436,10 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                     _ => self.events.record(resource.clone(), cause),
                 }
                 match self.steps(&opened, &steps).await {
-                    Ok(()) => again = true,
+                    Ok(()) => {
+                        made.insert(name, change.to);
+                        again = true;
+                    }
                     Err(Error::Retry(why)) => {
                         failed.get_or_insert(format!("{name}: {why}"));
                         self.events.record(at(Stage::Failing(change, why)), None);
