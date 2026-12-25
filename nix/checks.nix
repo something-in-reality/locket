@@ -234,11 +234,17 @@ in
               };
             inherit got;
           };
-        "a chain's locket has the name of its file, and its own accounts" =
+        "a chain's locket has the name of its file, and the tokens of its own accounts on its builder" =
           let
             got = lib.mapAttrs (_: printed: {
               inherit (printed.locket) name;
-              inherit (printed) tokens;
+              secrets = lib.mapAttrs (
+                _: host:
+                lib.removeAttrs host.secrets [
+                  "nixos"
+                  "nix-darwin"
+                ]
+              ) printed.hosts;
             }) (lockets chain);
           in
           {
@@ -246,15 +252,19 @@ in
               got == {
                 home = {
                   name = "home";
-                  tokens = {
-                    cloudflare = "accounts/cloudflare/token.secret";
-                    github = "accounts/github/token.secret";
-                    google-cloud = "accounts/google-cloud/token.secret";
+                  secrets = {
+                    cloud.notes.token = "modules/notes.secret";
+                    laptop = { };
+                    vm = {
+                      cloudflare.token = "accounts/cloudflare/token.secret";
+                      github.token = "accounts/github/token.secret";
+                      google-cloud.token = "accounts/google-cloud/token.secret";
+                    };
                   };
                 };
                 lab = {
                   name = "lab";
-                  tokens.cloudflare = "accounts/lab/token.secret";
+                  secrets.server.cloudflare.token = "accounts/lab/token.secret";
                 };
               };
             inherit got;
@@ -330,7 +340,9 @@ in
             key = "accounts/google-cloud/storage.secret";
             of = lib.mapAttrs (
               _: printed: {
-                hosts = lib.mapAttrs (_: host: host.secrets."storage/key.json" or null) printed.hosts;
+                hosts = lib.mapAttrs (
+                  _: host: (host.secrets.nixos or { } // host.secrets.nix-darwin or { })."storage/key.json" or null
+                ) printed.hosts;
                 sealed = lib.elem key printed.sealed;
               }
             );
@@ -433,7 +445,16 @@ in
                 } "chain/home.nix").systems.cloud.extendModules
                   { modules = [ module ]; }
               ).config.locket.components.notes;
-            says = component: evaluates (builtins.toJSON (removeAttrs (on component { }) [ "file" ]));
+            says =
+              component:
+              evaluates (
+                builtins.toJSON (
+                  removeAttrs (on component { }) [
+                    "file"
+                    "secrets"
+                  ]
+                )
+              );
             got = {
               replaced =
                 (on {
@@ -445,6 +466,7 @@ in
               taken = lib.filterAttrs (_: says) {
                 itself = { };
                 zones.zones = true;
+                secrets.secrets.token = ./checks/chain/modules/notes.secret;
                 module.imports = [ { hostnames = [ "other.example.org" ]; } ];
                 world.world = "/etc/hosts";
                 forced-world.world = lib.mkForce notes.component.world;

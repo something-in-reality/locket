@@ -10,6 +10,7 @@ use crate::guarantees::{Broken, changes_nothing};
 use crate::life::Life;
 use crate::nix::{PLACED, SECRET};
 use crate::stories::{deploys, must};
+use crate::world::Answer;
 
 fn readers(life: &Life) -> Vec<String> {
     let sealed = Sealed::try_from(life.world.command.file(SECRET)).expect("a sealed file");
@@ -64,6 +65,31 @@ fn a_secret_is_sealed_again_for_its_new_readers_without_the_lockets_key() {
         must(told, guarantee, &diff)?;
         deploys(life, 0).await?;
         must(readers(life) == laptops, guarantee, readers(life))
+    });
+}
+
+#[test]
+fn an_app_opens_the_secrets_that_the_files_give_it() {
+    live(servers(), async |life| {
+        let guarantee = "an_app_opens_the_secrets_that_the_files_give_it";
+        deploys(life, 0).await?;
+        let opened = async || life.world.get("notes", "/secret").await;
+        let none = Answer::Ok(String::new());
+        must(opened().await == none, guarantee, opened().await)?;
+        let opens = |opens| {
+            move |files: &mut Files| {
+                files.apps.get_mut("notes").expect("the app").opens = opens;
+            }
+        };
+        life.world.edit(opens(true)).await;
+        deploys(life, 0).await?;
+        let secret = Answer::Ok("the secret".to_owned());
+        must(opened().await == secret, guarantee, opened().await)?;
+        let with = ["cloud/notes", "laptop", "laptop/nix-darwin"];
+        must(readers(life) == with, guarantee, readers(life))?;
+        life.world.edit(opens(false)).await;
+        deploys(life, 0).await?;
+        must(opened().await == none, guarantee, opened().await)
     });
 }
 

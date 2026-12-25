@@ -48,5 +48,6 @@
   apps.notes = {
     hosts = [ "cloud" ];
     hostnames = [ "notes.example.org" ];
+    secrets.token = ../modules/notes.secret; # a sealed file, by the name that the app has for it
   };
 }

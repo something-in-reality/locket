@@ -58,6 +58,13 @@ let
           description = "The topics that the component reads and writes in the database, each with how long it keeps an event: `forever`, or a period such as `30 days`. The newest event of each key always stays, and `0s` keeps no other. A topic is of one component, but one of locket's own, `locket.…`, of each that has it.";
         };
 
+        secrets = mkOption {
+          type = types.attrsOf types.path;
+          default = { };
+          example.api-key = lib.literalExpression "./api-key.secret";
+          description = "The secrets that the component opens through `locket:key/open`, by the name that it has for each: a sealed file of the locket's directory. An app's flake sets none, as a secret is of who wrote the locket's files (`apps.<app>.secrets`).";
+        };
+
         # Its file, which a build of it checks by loading the component.
         file = mkOption {
           type = types.package;

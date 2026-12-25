@@ -76,14 +76,19 @@ let
 
   inherit (locket) hosts;
 
-  # The sealed file `<name>.secret` in the folder that `accounts.<provider>` names.
-  sealedOf =
-    provider: name:
+  # The path in the locket's directory of the sealed file at `path`, which `of` is given.
+  sealedFile =
+    of: path:
     let
-      folder = lib.last evaluated.options.accounts.${provider}.definitions;
-      relative = lib.removePrefix "${directory}/" (toString folder);
+      file = builtins.unsafeDiscardStringContext (toString path);
+      root = builtins.unsafeDiscardStringContext "${directory}/";
     in
-    "${builtins.unsafeDiscardStringContext relative}/${name}.secret";
+    lib.throwIfNot (lib.hasPrefix root file && lib.hasSuffix ".secret" file)
+      "${of} is `${file}`: it is a sealed file of the locket's directory, `<path>.secret`"
+      (lib.removePrefix root file);
+
+  # The folder that `accounts.<provider>` names.
+  folder = provider: lib.last evaluated.options.accounts.${provider}.definitions;
 
   # What `storage` names: a folder, or a bucket with the one account that makes it.
   storage =
@@ -97,7 +102,7 @@ let
             place: account:
             lib.optional (account.storage ? ${scheme}) ({
               inherit provider place;
-              key = sealedOf provider "storage";
+              key = sealedFile "the key of a bucket" (folder provider + "/storage.secret");
               settings = account.storage.${scheme};
             })
           )
@@ -162,7 +167,7 @@ let
     name:
     lib.mapAttrs (
       app:
-      { hostnames, ... }:
+      { hostnames, secrets, ... }:
       let
         input = inputs.${app} or (throw "no flake input `${app}` for the app `${app}`");
         component =
@@ -181,12 +186,20 @@ let
         (
           lib.mapAttrsRecursive (_: lib.mkDefault) (removeAttrs component [ "world" ])
           // lib.mapAttrs (_: lib.mkOverride lib.modules.defaultOverridePriority) {
-            inherit hostnames;
+            inherit hostnames secrets;
             inherit (component) world;
             package = input.packages.${hosts.${name}.platform}.default;
           }
         )
     ) (lib.filterAttrs (_: app: lib.elem name app.hosts) locket.apps);
+
+  # The token of each provider that has an account, as a secret of the component, on the builder's host, which
+  # runs it.
+  tokens =
+    name:
+    lib.mapAttrs (provider: _: { secrets.token = folder provider + "/token.secret"; }) (
+      lib.optionalAttrs (name == locket.builder or null) used
+    );
 
   # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
   # kernel's module, with the kernel enabled, and its name, users, apps, locket and relay; what its machine needs; on the
@@ -222,7 +235,10 @@ let
             networking.hostName = name;
             services.locket.enable = true;
             locket = {
-              components = apps name;
+              components = lib.mkMerge [
+                (apps name)
+                (tokens name)
+              ];
               inherit (locket) name;
               inherit (host) users;
               builder.enable = name == locket.builder or null;
@@ -265,16 +281,24 @@ let
 
   systems = lib.mapAttrs system hosts;
 
-  # The host whose system is `system` as the command reads it: its system's store path and derivation, what
-  # a NixOS system boots, its platform, the records of `locket.records`, the forwards of `locket.serve`, each
-  # sealed file by the path below /run/secrets where it is opened, the ports its own firewall admits, and what its
-  # modules warn of.
+  # The host whose system is `system` as the command reads it: its system's store path and derivation, what a
+  # NixOS system boots, its platform, the records of `locket.records`, the forwards of `locket.serve`, the
+  # sealed files of each component by its names for them, which are for the component that switches the host
+  # the paths below /run/secrets where it opens them, the ports its own firewall admits, and what its modules
+  # warn of.
   hostOf =
     system:
     let
       inherit (system) config;
       toplevel = config.system.build.toplevel;
       firewall = config.networking.firewall or { };
+      switcher = if config.nixpkgs.hostPlatform.isDarwin then "nix-darwin" else "nixos";
+      own = lib.mapAttrs (
+        name: component:
+        lib.mapAttrs (
+          secret: sealedFile "the secret `${secret}` of the component `${name}`"
+        ) component.secrets
+      ) config.locket.components;
       ports = configured: lib.sort lib.lessThan (lib.unique configured);
       record =
         type:
@@ -300,7 +324,9 @@ let
           inherit (forward) port tls proxy;
         }) served.tcp
       ) config.locket.serve;
-      secrets = config.locket.sealed;
+      secrets = lib.filterAttrs (_: files: files != { }) (
+        own // { ${switcher} = own.${switcher} // config.locket.sealed; }
+      );
       firewall = {
         tcp = ports (firewall.allowedTCPPorts or [ ]);
         udp = ports (firewall.allowedUDPPorts or [ ]);
@@ -342,8 +368,8 @@ let
       )) component
     );
 
-  # The file of each provider's token.
-  tokens = lib.mapAttrs (provider: _: sealedOf provider "token") locket.accounts;
+  # The providers that have an account.
+  used = lib.filterAttrs (_: accounts: accounts != { }) locket.accounts;
 in
 {
   inherit file systems;
@@ -351,8 +377,15 @@ in
 
   # The sealed files that the locket reads.
   sealed =
-    lib.attrValues tokens
+    lib.mapAttrsToList (
+      provider: _: sealedFile "the token of `${provider}`" (folder provider + "/token.secret")
+    ) used
     ++ keys
+    ++ lib.concatLists (
+      lib.mapAttrsToList (
+        app: { secrets, ... }: map (sealedFile "a secret of the app `${app}`") (lib.attrValues secrets)
+      ) locket.apps
+    )
     ++ lib.concatMap (name: lib.concatMap ({ module, users }: sealed users module) (taken name)) (
       lib.attrNames hosts
     );
@@ -375,7 +408,6 @@ in
         accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) locket.accounts;
       }
       // lib.optionalAttrs (locket ? storage) { inherit storage; };
-    inherit tokens;
     hosts = lib.mapAttrs (_: hostOf) systems;
     inherit components;
     images = lib.importJSON ./images.json;

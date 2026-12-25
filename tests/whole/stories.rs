@@ -451,11 +451,14 @@ async fn cut_off(life: &Life) -> Result<(), Broken> {
     let visits = |revision| {
         let hosts = vec![VM.to_owned()];
         move |files: &mut Files| {
-            drop(
-                files
-                    .apps
-                    .insert(VISITS.to_owned(), App { revision, hosts }),
-            )
+            drop(files.apps.insert(
+                VISITS.to_owned(),
+                App {
+                    revision,
+                    hosts,
+                    ..App::default()
+                },
+            ))
         }
     };
     life.world.edit(visits(1)).await;

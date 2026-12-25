@@ -323,6 +323,13 @@ fn printed(files: &Files) -> Value {
     let mut components = own(files);
     let apps = files.apps.iter();
     components.extend(apps.map(|(name, declared)| (name.clone(), app(name, declared))));
+    let locket = locket(files);
+    let providers = locket["accounts"].as_object().into_iter().flatten();
+    let tokens = providers.map(|(provider, _)| {
+        let file = format!("accounts/{provider}/token.secret");
+        (provider.clone(), json!({ "token": file }))
+    });
+    let tokens: serde_json::Map<_, _> = tokens.collect();
     let hosts = files.hosts.iter().map(|(name, host)| {
         let records = (files.records.iter())
             .filter(|_| name == CLOUD)
@@ -336,12 +343,23 @@ fn printed(files: &Files) -> Value {
             }
         }
         let secret = files.secret.is_some() && host.users.contains(OTHER_USER);
-        let mut secrets = serde_json::Map::new();
+        let switcher = match name.as_str() {
+            LAPTOP => "nix-darwin",
+            _ => "nixos",
+        };
+        let mut of_system = serde_json::Map::new();
         if secret {
-            secrets.insert(PLACED.to_owned(), json!(SECRET));
+            of_system.insert(PLACED.to_owned(), json!(SECRET));
         }
         if files.storage.starts_with("gs://") {
-            secrets.insert(Storage::KEY.to_owned(), json!(KEY));
+            of_system.insert(Storage::KEY.to_owned(), json!(KEY));
+        }
+        let mut secrets = serde_json::Map::from_iter([(switcher.to_owned(), of_system.into())]);
+        if name == VM {
+            secrets.extend(tokens.clone());
+        }
+        for (app, _) in files.apps_on(name).filter(|(_, app)| app.opens) {
+            secrets.insert(app.clone(), json!({ "token": SECRET }));
         }
         if name == CLOUD {
             let relaying = json!({ "443": schema::test::RELAYING });
@@ -371,24 +389,16 @@ fn printed(files: &Files) -> Value {
         });
         (name.clone(), evaluated)
     });
-    let locket = locket(files);
-    let providers = locket["accounts"].as_object().into_iter().flatten();
-    let tokens = providers.map(|(provider, _)| {
-        let file = format!("accounts/{provider}/token.secret");
-        (provider.clone(), Value::from(file))
-    });
-    let tokens: serde_json::Map<_, _> = tokens.collect();
+    let sealed = tokens.values().map(|of| of["token"].clone());
     let secret = files.secret.is_some().then(|| json!(SECRET));
     let key = files.storage.starts_with("gs://").then(|| json!(KEY));
-    let sealed = tokens.values().cloned().chain(secret).chain(key);
-    let sealed: Vec<Value> = sealed.collect();
+    let sealed: Vec<Value> = sealed.chain(secret).chain(key).collect();
     let images = simulation::published().into_iter();
     let images = images.map(|(platform, image)| (platform.to_string(), json!(image)));
     let hosts: serde_json::Map<_, _> = hosts.collect();
     json!({
         "format": release(files),
         "locket": locket,
-        "tokens": tokens,
         "sealed": sealed,
         "hosts": hosts,
         "components": components,

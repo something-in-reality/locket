@@ -41,7 +41,11 @@ const TRIES: [(&str, Result<&str, &str>); 10] = [
 fn with(name: &str, hosts: &[&str]) -> Files {
     let mut files = Files::default();
     let hosts = hosts.iter().map(|&host| host.to_owned()).collect();
-    let app = App { revision: 1, hosts };
+    let app = App {
+        revision: 1,
+        hosts,
+        ..App::default()
+    };
     files.apps.insert(name.to_owned(), app);
     files
 }

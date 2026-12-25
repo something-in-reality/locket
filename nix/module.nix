@@ -133,9 +133,23 @@ rec {
   # The sealed files that `module` has for a system that has `users`.
   sealed =
     users: module:
-    map (file: file.name) (
-      lib.filter (file: file.sealed) (
-        lib.optionals (users != [ ]) (files module "home") ++ files module "root"
-      )
-    );
+    let
+      placed = lib.optionals (users != [ ]) (files module "home") ++ files module "root";
+      parts = map (part: "${directory}/${module}/${part}/") [
+        "home"
+        "root"
+      ];
+      beside =
+        lib.filter
+          (file: lib.hasSuffix ".secret" file && !lib.any (part: lib.hasPrefix part (toString file)) parts)
+          (
+            lib.optionals (lib.pathIsDirectory "${directory}/${module}") (
+              lib.filesystem.listFilesRecursive "${directory}/${module}"
+            )
+          );
+    in
+    map (file: file.name) (lib.filter (file: file.sealed) placed)
+    ++ map (
+      file: builtins.unsafeDiscardStringContext (lib.removePrefix "${directory}/" (toString file))
+    ) beside;
 }

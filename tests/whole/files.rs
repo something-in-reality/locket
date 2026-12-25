@@ -70,10 +70,12 @@ pub(crate) struct Host {
 }
 
 /// An app, which keeps notes in a topic of its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct App {
     pub(crate) revision: u32,
     pub(crate) hosts: Vec<String>,
+    /// Whether the other user's secret is one of its own too, `token`.
+    pub(crate) opens: bool,
 }
 
 /// Where a public port of a hostname leads: to a port of a host's loopback address.
@@ -105,6 +107,7 @@ impl Default for Files {
         let notes = App {
             revision: 1,
             hosts: vec![CLOUD.to_owned()],
+            ..App::default()
         };
         Files {
             hosts: BTreeMap::from([LAPTOP, VM, CLOUD].map(host)),

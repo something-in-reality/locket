@@ -1215,6 +1215,7 @@ fn said(declaration: &Declaration) -> Files {
         let app = App {
             revision: nix::revision_of(name.as_str(), &on.system.as_ref()?.path)?,
             hosts: app.hosts.iter().map(ToString::to_string).collect(),
+            opens: app.sealed.contains_key("token"),
         };
         Some((name.to_string(), app))
     });

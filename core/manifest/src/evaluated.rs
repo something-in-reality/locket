@@ -19,8 +19,6 @@ pub struct Printed {
     /// The format of the declarations that the release of locket which the files lock makes.
     pub format: u32,
     pub locket: Locket,
-    /// The file of the token of each provider whose accounts the locket has.
-    pub tokens: BTreeMap<Name, SecretFile>,
     /// Each file that a locket of the directory reads.
     pub sealed: BTreeSet<SecretFile>,
     pub hosts: BTreeMap<Name, Evaluation>,
@@ -91,8 +89,9 @@ pub struct Evaluation {
     pub records: BTreeMap<Hostname, Vec<Record>>,
     #[serde_as(as = "BTreeMap<_, BTreeMap<DisplayFromStr, _>>")]
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
-    /// Each sealed file, by the path at which the host opens it, below its secrets directory.
-    pub secrets: BTreeMap<String, SecretFile>,
+    /// The sealed files of each component, by its name for each: for the one that switches the host the path
+    /// at which it opens it, below its secrets directory.
+    pub secrets: BTreeMap<Name, BTreeMap<String, SecretFile>>,
     /// The ports the host's own firewall admits from any address.
     pub firewall: Ports,
     /// What the host's modules warn of.

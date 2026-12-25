@@ -202,6 +202,9 @@ The tree says who somebody is. The declaration says whether they are admitted, a
 
 - A secret that somebody else issued is a file `*.secret` beside what uses it. It is an age file, whose header names its
   readers by path, and any age tool opens it with a reader's identity.
+- Any component has secrets, each a sealed file by a name of the component's: the token of an account is its provider's, a
+  file of a module is that of what switches the host, and an app has those that the locket's files give it. What an app's
+  flake says of one is refused.
 - Its readers are each component that uses it, on each host where it does, and each host with a user. It opens for them and
   for the locket's key, and for nobody else.
 - A deploy seals a file again whose readers are others than it names, without the locket's key. The diff names the file and

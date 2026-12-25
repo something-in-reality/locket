@@ -179,11 +179,12 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             "nothing makes the machine of `cloud`: `google-cloud` has no `acme`",
             |it| {
                 it["locket"]["accounts"] = json!({});
-                it["tokens"] = json!({});
+                it["hosts"]["vm"]["secrets"] = json!({});
             },
         ),
         nix("sealed file `accounts/work/token.secret` not found", |it| {
-            it["tokens"]["google-cloud"] = json!("accounts/work/token.secret");
+            it["hosts"]["vm"]["secrets"]["google-cloud"]["token"] =
+                json!("accounts/work/token.secret");
         }),
         nix(
             "sealed file `accounts/work/storage.secret` not found",
@@ -194,7 +195,8 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         nix(
             "sealed file `modules/base/root/etc/key.secret` not found",
             |it| {
-                it["hosts"]["vm"]["secrets"]["etc/key"] = json!("modules/base/root/etc/key.secret");
+                it["hosts"]["vm"]["secrets"]["nixos"]["etc/key"] =
+                    json!("modules/base/root/etc/key.secret");
             },
         ),
         nix(
@@ -209,7 +211,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             ..nix(
                 "failed to open `modules/base/root/etc/key.secret` for the locket `home`",
                 |it| {
-                    it["hosts"]["vm"]["secrets"]["etc/key"] =
+                    it["hosts"]["vm"]["secrets"]["nixos"]["etc/key"] =
                         json!("modules/base/root/etc/key.secret");
                 },
             )

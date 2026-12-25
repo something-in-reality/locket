@@ -19,5 +19,12 @@ in
       example = [ "example.org" ];
       description = "The hostnames the app serves.";
     };
+
+    secrets = mkOption {
+      type = types.attrsOf types.path;
+      default = { };
+      example.api-key = lib.literalExpression "./apps/site/api-key.secret";
+      description = "The sealed files that the app opens, each by the name that the app has for it.";
+    };
   };
 }

@@ -4,6 +4,7 @@ package test:notes;
 world notes {
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
+    import locket:key/open@3.0.0;
 
     export wasi:http/handler@0.3.2;
 }

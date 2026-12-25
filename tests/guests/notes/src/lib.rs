@@ -7,6 +7,7 @@
 //! | `GET /` | The release, then a line for each note, in order: its position and its text |
 //! | `GET /files` | As `GET /`, with the notes alone whose file is whole |
 //! | `GET /of/<topic>` | The number of events of another topic |
+//! | `GET /secret` | What its secret `token` holds, or nothing where it has none |
 //! | `GET /grown` | Whether it gets as much memory again as an app has |
 //!
 //! A request that the database does not answer, or refuses, is answered with
@@ -39,6 +40,7 @@ impl wasip3::exports::http::handler::Guest for Notes {
         let answer = match (request.method(), path) {
             (&Method::PUT, note) => write(note).await,
             (_, "files") => show(true).await,
+            (_, "secret") => secret().await,
             (_, "grown") => Ok(grows().to_string()),
             (_, path) => match path.strip_prefix("of/") {
                 Some(topic) => count(topic).await,
@@ -53,6 +55,12 @@ impl wasip3::exports::http::handler::Guest for Notes {
         *response.status_mut() = status;
         http_into_wasi_response(response)
     }
+}
+
+/// Returns what the secret `token` of the app holds.
+async fn secret() -> locket::Result<String> {
+    let secret = locket::key::open::secret("token".to_owned()).await?;
+    Ok(String::from_utf8_lossy(&secret.unwrap_or_default()).into_owned())
 }
 
 /// Returns the topic of the app's notes.

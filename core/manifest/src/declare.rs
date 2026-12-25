@@ -125,7 +125,7 @@ impl Manifest<'_> {
             let component = declaration.components.get_mut(&component);
             let component = component.expect("a component is declared on each host it runs on");
             let sealed = files.sealed[file].as_bytes().to_vec();
-            give(component, name, host.clone(), sealed);
+            give(component, name.to_owned(), host.clone(), sealed);
         }
         Ok(Declared {
             declaration,
