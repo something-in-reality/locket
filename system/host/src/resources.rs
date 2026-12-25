@@ -18,7 +18,7 @@ use crate::files::{self, Content, Files, Placed};
 use crate::store::{self, READLINK};
 use crate::{Error, Need, Result, derivation, fetch, system};
 
-const STATE: &str = "/state";
+pub(crate) const STATE: &str = "/state";
 
 const TRIAL: &str = "trial";
 
@@ -180,10 +180,21 @@ pub fn unless_refused<S, A>(
     }
 }
 
-/// Returns the systems of the host.
-pub async fn systems() -> Result<Systems> {
+/// Returns the system that the host runs, and the one that its profile names.
+pub(crate) async fn links() -> Result<[StorePath; 2]> {
     let read = Command::new(READLINK, ["-f", CURRENT, PROFILE]);
     let printed = Process::output(read).await?;
+    store::paths(&printed)?
+        .try_into()
+        .map_err(|_| Error::Invalid {
+            what: "links",
+            value: String::from_utf8_lossy(&printed).into_owned(),
+        })
+}
+
+/// Returns the systems of the host.
+pub async fn systems() -> Result<Systems> {
+    let [runs, boots] = links().await?;
     let (mut tries, mut began, mut refused) = (None, None, None);
     if let Some(Trial {
         serial,
@@ -202,19 +213,13 @@ pub async fn systems() -> Result<Systems> {
             }
         }
     }
-    match store::paths(&printed)?.as_slice() {
-        [runs, boots] => Ok(Systems {
-            runs: runs.clone(),
-            boots: boots.clone(),
-            tries,
-            began,
-            refused,
-        }),
-        _ => Err(Error::Invalid {
-            what: "links",
-            value: String::from_utf8_lossy(&printed).into_owned(),
-        }),
-    }
+    Ok(Systems {
+        runs,
+        boots,
+        tries,
+        began,
+        refused,
+    })
 }
 
 /// Returns the command that sets the system profile to `system`, which must be in the store.

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "bin/locket",
   "bin/locketd",
+  "bin/trial",
   "core/*",
   "providers/*",
   "nix/templates/app",
@@ -14,7 +15,7 @@ members = [
 ]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # and a test guest build with `--target wasm32-wasip3`.
-default-members = ["bin/locket", "bin/locketd", "core/*", "system/host", "tests/simulation", "tests/whole"]
+default-members = ["bin/locket", "bin/locketd", "bin/trial", "core/*", "system/host", "tests/simulation", "tests/whole"]
 
 [workspace.package]
 edition = "2024"
@@ -59,6 +60,7 @@ kernel = { path = "core/kernel" }
 database = { path = "core/database" }
 simulation = { path = "tests/simulation" }
 unsafe = { path = "core/unsafe" }
+trial = { path = "bin/trial" }
 host = { path = "system/host" }
 provider = { path = "core/provider" }
 controller = { path = "core/controller" }

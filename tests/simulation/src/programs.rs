@@ -21,6 +21,7 @@ use unsafe_::{Proc, Process, Screen, Shown};
 
 use crate::hosts::Hosts;
 use crate::logins::Login;
+use crate::machine::TRY;
 use crate::serve;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -77,7 +78,7 @@ impl Proc for Programs {
             "nix-env",
             "readlink",
             "systemctl",
-            "systemd-run",
+            TRY,
             "journalctl",
             "launchctl",
             "hypervisor",
@@ -155,20 +156,18 @@ async fn run(
     Ok(match program {
         "nix" => hosts.nix().nix(machine, directory, words, &stdin).await?,
         "nix-store" => hosts.nix().nix_store(machine, words),
+        TRY => {
+            let folder = hosts.directories(machine).state.join("nixos");
+            hosts.machine(machine).try_on(folder);
+            Output::default()
+        }
         "hypervisor" | "stat" | "chown" | "rm" => {
             let hypervisor = hosts.hypervisor(machine);
             hypervisor.run(hosts, (program, words)).await?
         }
         program => {
             let machined = hosts.machine(machine);
-            if program == "systemd-run" {
-                machined.unit(words).await?;
-            }
-            let output = machined.run(program, words, root)?;
-            if machined.rebooting()? {
-                hosts.rebooted(machine);
-            }
-            output
+            machined.run(program, words, root)?
         }
     })
 }

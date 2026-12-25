@@ -571,6 +571,7 @@ impl Hosts {
             }
         }
         self.hypervisors.lock().remove(host);
+        self.machine(host).off();
         self.stop(host).await;
         self.applied
             .lock()

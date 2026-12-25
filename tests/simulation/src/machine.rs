@@ -1,11 +1,10 @@
 //! [`Machine`]: a host's machine, as operated on by `nixos` and `nix-darwin`.
 //!
-//! The machine runs a system, and its profile names the system it boots. It runs the programs a
-//! switch invokes: `readlink` on the system's links, `nix-env` on the profile, systemd's
-//! `systemd-run` and `systemctl` on NixOS, and `launchctl` on the
-//! activation job on a Mac. systemd's units are modelled under the names the switch uses; the
-//! rollback timer elapses on tokio's clock. A boot empties `/run`, and on NixOS each path the host's
-//! profile does not persist.
+//! The machine runs a system, and its profile names the system it boots. On NixOS `locket-trial` switches it, the
+//! real one on tokio's clock, whose platform is `Nixos`. The rest is the programs that a switch invokes: `readlink`
+//! on the system's links, `systemctl` for the check of a boot, and on a Mac `nix-env` on the profile and
+//! `launchctl` on the activation job. A boot empties `/run`, and on NixOS each path the host's profile does not
+//! persist.
 //!
 //! A NixOS machine boots as systemd-boot does: the newest entry that has a try left or is marked
 //! good. The entry of a system is counted for one boot, and marked good once the file that confirms the
@@ -14,11 +13,7 @@
 //! the machine booted.
 //!
 //! An invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
-//! program rejects arguments it does not recognize, and `systemd-run` refuses a transient unit
-//! whose name is loaded, as systemd does: the rollback's timer while it is armed, and the
-//! activation while it runs, or after it failed until its failure is reset, and the install of a boot entry
-//! while that runs. While somebody else activates a
-//! system, a unit that does not wait for that fails.
+//! program rejects arguments it does not recognize.
 //!
 //! The job of its backup writes what `locket-backup-save` does, to the journal on NixOS and to its file on
 //! a Mac.
@@ -45,19 +40,10 @@ const CURRENT: &str = "/run/current-system";
 
 const PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// The name of the timer and service that revert an unconfirmed switch.
-const ROLLBACK: &str = "locket-rollback";
+/// The program of the system that runs that starts `locket-trial`.
+pub(crate) const TRY: &str = "/run/current-system/etc/locket/try";
 
-/// The name of the transient unit an activation runs in.
-const SWITCH: &str = "locket-switch";
-
-const TIMER: &str = "locket-rollback.timer";
-
-const REVERT: &str = "locket-rollback.service";
-
-const ACTIVATION: &str = "locket-switch.service";
-
-/// How long the host's check of a counted boot waits: `confirm-timeout`'s default.
+/// How long the host's check of a counted boot waits, and a trial for its answer: `confirm-timeout`'s default.
 const CHECK: Duration = Duration::from_secs(600);
 
 /// The generations that the boot menu has an entry of: `nixosModules.host`'s `configurationLimit`.
@@ -86,36 +72,11 @@ const PERSISTED: [&str; 10] = [
     "var/lib/hjem",
 ];
 
-const BOOT: &str = "locket-boot";
-
 const CHECKING: &str = "locket-boot-check.service";
-
-const UNITS: [&str; 3] = [TIMER, REVERT, ACTIVATION];
-
-const SHOWN: &str = "--property=Id,ActiveState,Result";
 
 const LOGS: &str = "var/log/locket";
 
-/// The options that `systemd-run` accepts in addition to `--unit=`, `--on-active=` and the limit of
-/// an activation, which every simulated one ends within.
-const OPTIONS: [&str; 8] = [
-    "--timer-property=RemainAfterElapse=no",
-    "--service-type=exec",
-    "--quiet",
-    "--setenv=NIXOS_NO_CHECK=1",
-    "--wait",
-    "--pipe",
-    "--collect",
-    "--property=TimeoutStartSec=infinity",
-];
-
-/// The file that `switch-to-configuration` locks while it runs.
-const LOCK: &str = "/run/nixos/switch-to-configuration.lock";
-
-/// What `switch-to-configuration` writes, and exits with, where another has the lock.
-const LOCKED: (&str, u8) = ("Could not acquire lock", 11);
-
-/// What it writes where it cannot install the boot entry.
+/// What `switch-to-configuration` writes where it cannot install the boot entry.
 const FULL: &str = "OSError: [Errno 28] No space left on device";
 
 const JOB: &str = "system/org.nixos.locket-activate";
@@ -131,7 +92,7 @@ const UNSAVED: &str = "error: the storage does not answer";
 /// How long launchd takes to start nix-darwin's activation job.
 const STARTS: Duration = Duration::from_secs(1);
 
-/// How long the unit runs that installs a boot entry.
+/// How long the install of a boot entry takes.
 const INSTALLS: Duration = Duration::from_secs(2);
 
 /// How long an activation runs.
@@ -151,14 +112,6 @@ pub struct State {
     pub confirmed: bool,
     pub boots: u32,
     pub boot_id: String,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Activation {
-    #[default]
-    Inactive,
-    Running,
-    Failed,
 }
 
 #[derive(Debug)]
@@ -199,22 +152,19 @@ struct Inner {
     host: Name,
     hosts: Weak<Hosts>,
     state: State,
-    activation: Activation,
-    activating: StorePath,
     root: PathBuf,
     /// Whether an activation fails and writes [`FAILURE`].
     failing: bool,
     /// Whether somebody else activates a system.
     locked: bool,
-    /// Whether the unit runs that installs a boot entry.
-    installing: bool,
     /// Whether the ESP has no room for another boot entry.
     full: bool,
     /// Whether a backup fails and writes [`UNSAVED`].
     unsaved: bool,
     /// How often a Mac has run the job of its backup since it booted, and how that last exited.
     backups: (u32, u8),
-    timer: Option<AbortOnDropHandle<()>>,
+    /// `locket-trial`, while it runs.
+    trial: Option<AbortOnDropHandle<()>>,
     entries: BTreeMap<u32, (StorePath, Mark)>,
     /// The generation of the current boot's entry if that is counted, that is, was not marked good
     /// when it booted.
@@ -223,7 +173,6 @@ struct Inner {
     check: Option<AbortOnDropHandle<()>>,
     job: Job,
     run: Option<AbortOnDropHandle<()>>,
-    rebooting: bool,
     /// Whether the machine runs NixOS, whose root is a memory filesystem.
     nixos: bool,
     clock: Paused,
@@ -272,22 +221,18 @@ impl Machine {
             host: host.clone(),
             hosts: hosts.clone(),
             state,
-            entries: [(1, (system.clone(), Mark::Good))].into(),
-            activation: Activation::Inactive,
-            activating: system,
+            entries: [(1, (system, Mark::Good))].into(),
             root,
             failing: false,
             locked: false,
-            installing: false,
             full: false,
             unsaved: false,
             backups: (0, 0),
-            timer: None,
+            trial: None,
             counted: None,
             check: None,
             job: Job::Ended(None),
             run: None,
-            rebooting: false,
             nixos,
             clock,
             journal: Vec::new(),
@@ -305,7 +250,6 @@ impl Machine {
     pub fn state(&self) -> State {
         let inner = self.inner.lock();
         State {
-            activating: (inner.activation == Activation::Running).then(|| inner.activating.clone()),
             confirmed: inner.root.join(CONFIRMED).exists(),
             ..inner.state.clone()
         }
@@ -341,11 +285,34 @@ impl Machine {
         });
     }
 
-    /// Returns whether the rollback timer is armed, as it is while a switch in place awaits its
-    /// confirmation.
+    /// Returns whether the machine tries a system, which it runs.
     #[must_use]
-    pub fn armed(&self) -> bool {
-        self.inner.lock().timer.is_some()
+    pub fn tries(&self) -> bool {
+        let inner = self.inner.lock();
+        let trial = inner.trial.as_ref();
+        inner.state.activating.is_none() && trial.is_some_and(|trial| !trial.is_finished())
+    }
+
+    /// Ends what runs beside `locketd`, as when its power goes.
+    pub fn off(&self) {
+        let mut inner = self.inner.lock();
+        (inner.trial, inner.state.activating) = (None, None);
+    }
+
+    /// Starts `locket-trial`, unless it runs.
+    pub(crate) fn try_on(&self, folder: PathBuf) {
+        let mut inner = self.inner.lock();
+        let runs = inner
+            .trial
+            .as_ref()
+            .is_some_and(|trial| !trial.is_finished());
+        if !runs {
+            let nixos = Nixos(self.clone());
+            inner.trial = Some(AbortOnDropHandle::new(tokio::spawn(async move {
+                let tried = trial::run(&nixos, &folder, CHECK).await;
+                tried.unwrap_or_else(|error| panic!("`locket-trial` fails: {error}"));
+            })));
+        }
     }
 
     pub(crate) fn activations(&self) -> Vec<(Duration, StorePath)> {
@@ -362,7 +329,7 @@ impl Machine {
         self.inner.lock().failing = false;
     }
 
-    /// Begins somebody else's activation, or ends it.
+    /// Begins somebody else's activation, for which `switch-to-configuration` waits, or ends it.
     pub fn lock(&self, locked: bool) {
         self.inner.lock().locked = locked;
     }
@@ -370,25 +337,6 @@ impl Machine {
     /// Fills the ESP, or empties it.
     pub fn fill(&self, full: bool) {
         self.inner.lock().full = full;
-    }
-
-    /// Lets the time pass that `systemd-run` takes with `words`: until nobody else activates a system, for a
-    /// unit that waits for that, and until a boot entry is installed. Fails if the machine restarts meanwhile.
-    pub(crate) async fn unit(&self, words: &[&str]) -> io::Result<()> {
-        let boots = self.state().boots;
-        let timer = words.iter().any(|word| word.starts_with("--on-active="));
-        if !timer && words.iter().any(|word| waits(word)) {
-            unlocked(&Arc::downgrade(&self.inner)).await;
-        }
-        let installs = words.contains(&format!("--unit={BOOT}").as_str());
-        if installs && !std::mem::replace(&mut self.inner.lock().installing, true) {
-            tokio::time::sleep(INSTALLS).await;
-            self.inner.lock().installing = false;
-        }
-        match self.state().boots == boots {
-            true => Ok(()),
-            false => Err(io::Error::other("the machine restarted")),
-        }
     }
 
     /// Makes each backup from now on fail, or, if not `failing`, succeed.
@@ -456,14 +404,6 @@ impl Machine {
         } else {
             removed(&root.join(RUN))
         }
-    }
-
-    pub(crate) fn rebooting(&self) -> io::Result<bool> {
-        let rebooting = std::mem::take(&mut self.inner.lock().rebooting);
-        if rebooting {
-            self.restart()?;
-        }
-        Ok(rebooting)
     }
 
     /// Boots the machine: a Mac into the system that its profile names, and NixOS from the entry
@@ -537,32 +477,10 @@ impl Machine {
                 inner.state.profile = system;
                 Output::ok(String::new())
             }
-            ("systemctl", ["show", SHOWN, TIMER, REVERT, ACTIVATION]) => Output::ok(shown(&inner)),
-            ("systemctl", ["reset-failed", units @ ..])
-                if !units.is_empty() && units.iter().all(|unit| UNITS.contains(unit)) =>
-            {
-                if units.contains(&ACTIVATION) {
-                    inner.activation = Activation::Inactive;
-                }
-                Output::ok(String::new())
-            }
-            ("systemctl", ["start", REVERT]) => {
-                revert(&mut inner);
-                Output::ok(String::new())
-            }
-            ("systemctl", ["stop", TIMER]) => match inner.timer.take() {
-                Some(_) => Output::ok(String::new()),
-                None => Output::failed(&format!("Unit {TIMER} not loaded."), 5),
-            },
-            ("systemctl", ["reboot"]) => {
-                inner.rebooting = true;
-                Output::ok(String::new())
-            }
             ("systemctl", ["show", "--property=Job", "--value", CHECKING]) => {
                 let runs = inner.counted.is_some() && !root.join(CONFIRMED).exists();
                 Output::ok(if runs { "1\n" } else { "\n" })
             }
-            ("systemd-run", _) => self.transient(&mut inner, words)?,
             ("journalctl", words) => journal(&inner.journal, words),
             ("launchctl", ["kickstart", JOB]) => {
                 if let Job::Ended(_) = inner.job {
@@ -602,114 +520,67 @@ impl Machine {
             }
         })
     }
+}
 
-    fn transient(&self, inner: &mut Inner, words: &[&str]) -> io::Result<Output> {
-        let refused = || {
-            let error = format!("error: not modelled: systemd-run {}", words.join(" "));
-            Ok(Output::failed(&error, 1))
-        };
-        let known = |option: &&str| {
-            OPTIONS.contains(option)
-                || waits(option)
-                || option.starts_with("--unit=")
-                || option.starts_with("--on-active=")
-                || option.starts_with("--property=RuntimeMaxSec=")
-                || output(option).iter().any(Option::is_some)
-        };
-        if let [options @ .., "true"] = words
-            && options.iter().all(known)
-        {
-            return Ok(Output::ok(String::new()));
+/// The platform of a NixOS machine.
+struct Nixos(Machine);
+
+impl trial::Host for Nixos {
+    async fn runs(&self) -> io::Result<StorePath> {
+        Ok(self.0.inner.lock().state.current.clone())
+    }
+
+    async fn named(&self) -> io::Result<StorePath> {
+        Ok(self.0.inner.lock().state.profile.clone())
+    }
+
+    async fn idle(&self) -> Result<(), String> {
+        while self.0.inner.lock().locked {
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        let [options @ .., switch, action] = words else {
-            return refused();
-        };
-        if !options.iter().all(known) {
-            return refused();
+        Ok(())
+    }
+
+    async fn activate(&self, system: &StorePath) -> Result<(), String> {
+        self.0.inner.lock().state.activating = Some(system.clone());
+        tokio::time::sleep(RUNS).await;
+        let mut inner = self.0.inner.lock();
+        inner.state.activating = None;
+        // Only the new system fails, which the profile does not name yet.
+        if inner.failing && *system != inner.state.profile {
+            return Err(FAILURE.to_owned());
         }
-        let Some(unit) = options.iter().find_map(|word| word.strip_prefix("--unit=")) else {
-            return refused();
-        };
-        let logs = options.iter().map(|option| output(option));
-        let [stdout, stderr] = logs.fold([None, None], |files, named| {
-            [files[0].or(named[0]), files[1].or(named[1])]
-        });
-        let named = format!("{LOGS}/{unit}.log");
-        let logged = [stdout, stderr] == [Some(named.as_str()); 2];
-        let log = logged.then(|| inner.root.join(&named));
-        let after = options
-            .iter()
-            .find_map(|word| word.strip_prefix("--on-active="));
-        let system = switch
-            .strip_suffix("/bin/switch-to-configuration")
-            .and_then(|system| match system {
-                PROFILE => Some(inner.state.profile.clone()),
-                system => system.parse().ok(),
-            });
-        let Some(system) = system else {
-            return refused();
-        };
-        if *action != if unit == BOOT { "boot" } else { "test" } {
-            return refused();
+        switched(&mut inner, system.clone());
+        activated(&mut inner, system.clone());
+        Ok(())
+    }
+
+    async fn keep(&self, system: &StorePath) -> Result<(), String> {
+        self.0.inner.lock().state.profile = system.clone();
+        tokio::time::sleep(INSTALLS).await;
+        let mut inner = self.0.inner.lock();
+        if inner.full {
+            return Err(FULL.to_owned());
         }
-        let loaded = match unit {
-            ROLLBACK => inner.timer.is_some(),
-            SWITCH => inner.activation != Activation::Inactive,
-            BOOT => inner.installing,
-            _ => false,
-        };
-        if loaded {
-            let message = format!(
-                "Failed to start transient unit: Unit {unit} was already loaded or has a fragment file."
-            );
-            return Ok(Output::failed(&message, 1));
+        // The entry of a generation keeps its mark.
+        let newest = inner.entries.last_key_value();
+        let (newest, (boots, _)) = newest.expect("a machine has an entry");
+        if boots != system {
+            let entry = (newest + 1, (system.clone(), Mark::Untried));
+            inner.entries.extend([entry]);
         }
-        match (unit, after) {
-            (ROLLBACK, Some(seconds)) => {
-                let Ok(seconds) = seconds.parse() else {
-                    return refused();
-                };
-                let period = Duration::from_secs(seconds);
-                let elapsing = Arc::downgrade(&self.inner);
-                let timer = tokio::spawn(async move {
-                    tokio::time::sleep(period).await;
-                    unlocked(&elapsing).await;
-                    if let Some(inner) = elapsing.upgrade() {
-                        let mut inner = inner.lock();
-                        inner.timer = None;
-                        revert(&mut inner);
-                    }
-                });
-                inner.timer = Some(AbortOnDropHandle::new(timer));
-            }
-            (BOOT, None) if inner.locked => return Ok(Output::failed(LOCKED.0, LOCKED.1)),
-            (BOOT, None) if inner.full => return Ok(Output::failed(FULL, 1)),
-            (SWITCH, None) if inner.locked => {
-                inner.activation = Activation::Failed;
-                log.as_deref().map(|log| write(log, LOCKED.0)).transpose()?;
-            }
-            (BOOT, None) => {
-                // The entry of a generation keeps its mark.
-                let newest = inner.entries.last_key_value();
-                let (newest, (boots, _)) = newest.expect("a machine has an entry");
-                if *boots != system {
-                    let generation = newest + 1;
-                    let entry = (system, Mark::Untried);
-                    inner.entries.insert(generation, entry);
-                }
-                while inner.entries.len() > ENTRIES {
-                    inner.entries.pop_first();
-                }
-            }
-            (SWITCH, None) => {
-                inner.activation = Activation::Running;
-                inner.activating = system;
-                let run = switching(Arc::downgrade(&self.inner), log);
-                inner.run = Some(AbortOnDropHandle::new(tokio::spawn(run)));
-            }
-            _ => return refused(),
+        while inner.entries.len() > ENTRIES {
+            inner.entries.pop_first();
         }
-        Ok(Output::ok(String::new()))
+        Ok(())
+    }
+
+    async fn restart(&self) -> Result<(), String> {
+        self.0.restart().map_err(|error| error.to_string())?;
+        if let Some(hosts) = self.0.hosts.upgrade() {
+            hosts.rebooted(&self.0.host);
+        }
+        std::future::pending().await
     }
 }
 
@@ -765,30 +636,6 @@ fn journal(entries: &[Entry], words: &[&str]) -> Output {
         format!("{record}\n")
     });
     Output::ok(records.collect::<String>())
-}
-
-/// Reverts `inner` to the system named by its profile, as the rollback service does.
-fn revert(inner: &mut Inner) {
-    let profile = inner.state.profile.clone();
-    switched(inner, profile);
-}
-
-/// Ends the activation of a NixOS machine once it has run for [`RUNS`].
-async fn switching(machine: Weak<Mutex<Inner>>, log: Option<PathBuf>) {
-    tokio::time::sleep(RUNS).await;
-    let Some(inner) = machine.upgrade() else {
-        return;
-    };
-    let mut inner = inner.lock();
-    if inner.failing {
-        inner.activation = Activation::Failed;
-        let _ = log.as_deref().map(|log| write(log, FAILURE));
-    } else {
-        let system = inner.activating.clone();
-        inner.activation = Activation::Inactive;
-        switched(&mut inner, system.clone());
-        activated(&mut inner, system);
-    }
 }
 
 fn switched(inner: &mut Inner, system: StorePath) {
@@ -856,9 +703,7 @@ fn booted(inner: &mut Inner) -> io::Result<()> {
     } else {
         inner.state.current = inner.state.profile.clone();
     }
-    inner.timer = None;
-    inner.installing = false;
-    inner.activation = Activation::Inactive;
+    (inner.trial, inner.state.activating) = (None, None);
     (inner.job, inner.run) = (Job::Ended(None), None);
     inner.backups = (0, 0);
     removed(&inner.root.join(CONFIRMED))?;
@@ -894,49 +739,6 @@ fn removed(path: &Path) -> io::Result<()> {
         Ok(_) => fs_err::remove_file(path),
         Err(_) => Ok(()),
     }
-}
-
-fn shown(inner: &Inner) -> String {
-    let timer = if inner.timer.is_some() {
-        "active"
-    } else {
-        "inactive"
-    };
-    let (activation, result) = match inner.activation {
-        Activation::Inactive => ("inactive", "success"),
-        Activation::Running => ("activating", "success"),
-        Activation::Failed => ("failed", "exit-code"),
-    };
-    [
-        format!("Id={TIMER}\nActiveState={timer}\nResult=success\n"),
-        format!("Id={REVERT}\nActiveState=inactive\nResult=success\n"),
-        format!("Id={ACTIVATION}\nActiveState={activation}\nResult={result}\n"),
-    ]
-    .join("\n")
-}
-
-/// Returns whether `option` has a unit wait until no `switch-to-configuration` has the [`LOCK`].
-fn waits(option: &str) -> bool {
-    let command = option.strip_prefix("--property=ExecStartPre=-");
-    let words: Vec<&str> = command.unwrap_or_default().split(' ').collect();
-    matches!(words.as_slice(), [flock, LOCK, ends]
-        if flock.ends_with("/sw/bin/flock") && ends.ends_with("/sw/bin/true"))
-}
-
-/// Waits until nobody else activates a system on `machine`.
-async fn unlocked(machine: &Weak<Mutex<Inner>>) {
-    while machine.upgrade().is_some_and(|inner| inner.lock().locked) {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-}
-
-fn output(option: &str) -> [Option<&str>; 2] {
-    ["StandardOutput", "StandardError"].map(|stream| {
-        option
-            .strip_prefix("--property=")
-            .and_then(|property| property.strip_prefix(stream))
-            .and_then(|property| property.strip_prefix("=truncate:/"))
-    })
 }
 
 fn write(log: &Path, line: &str) -> io::Result<()> {

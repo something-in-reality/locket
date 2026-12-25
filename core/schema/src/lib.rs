@@ -49,6 +49,7 @@ pub mod service;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 mod topic;
+pub mod trial;
 mod user;
 pub mod wire;
 

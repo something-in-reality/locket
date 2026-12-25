@@ -8,6 +8,7 @@ pub mod files;
 pub mod log;
 mod resources;
 pub mod store;
+pub mod trial;
 
 use locket::schema::Name;
 

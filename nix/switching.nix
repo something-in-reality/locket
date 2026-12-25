@@ -17,8 +17,8 @@
 # - Its command's `nix` evaluates nothing: it answers with what the driver evaluated of the flake,
 #   whose derivations the driver writes to the machine's store, as an evaluation does.
 #
-# Nothing here depends on the machine's speed. Where a system is to be given up, the test ends its time: it starts the
-# service of the rollback's timer, or kills the check of the boot.
+# Nothing here depends on the machine's speed. Where nobody answers a system, the test doesn't wait for its time to
+# end: it kills `locket-trial`, which then goes back, or the check of the boot.
 #
 # It is a package and no check, so neither the gate nor `nix flake check` runs it: QEMU needs
 # hardware virtualization, and the machine's systems and its disk an aarch64-linux builder. A Mac
@@ -353,23 +353,35 @@ in
                   t.assertIn("", entries(name))
 
 
-              def elapses() -> None:
-                  """Has the host revert as it does once the time for the trial is over: the activation has ended, and the
-                  timer that starts the way back is gone."""
-                  machine.wait_until_fails("systemctl is-active locket-switch.service")
-                  machine.succeed("systemctl start locket-rollback.service && systemctl stop locket-rollback.timer")
+              def tried(name: str, stage: str) -> str | None:
+                  """Waits until the switch to the system `name` is at `stage`, and returns what is said of that."""
+                  with machine.nested(f"waiting until the switch to `{name}` is at `{stage}`"):
+                      while True:
+                          trial = json.loads(machine.execute("cat /var/lib/locket/nixos/trial")[1] or "{}")
+                          now = trial.get("stage")
+                          if trial.get("system") == SYSTEMS[name] and stage in ([now] if isinstance(now, str) else now):
+                              return None if isinstance(now, str) else now[stage]
+                          time.sleep(1)
 
 
-              def given_up() -> None:
-                  """Waits until the machine has given up the system that it tried."""
-                  machine.wait_until_fails("grep '\"ended\":null' /var/lib/locket/nixos/trial")
+              def killed(name: str) -> None:
+                  """Kills `locket-trial` as the system `name` waits for another host's answer."""
+                  tried(name, "waiting")
+                  machine.succeed("systemctl kill --kill-whom=main --signal=KILL locket-trial.service")
+
+
+              def given_up(name: str) -> str:
+                  """Waits until the machine has given up the system `name`, and returns why."""
+                  why = tried(name, "ended")
+                  assert why is not None, f"the machine keeps `{name}`"
+                  return why
 
 
               def held(name: str) -> None:
                   """Has a unit take the lock of `switch-to-configuration` as the activation of the system `name` ends,
-                  and keep it until the unit that installs the boot entry has waited for it for three seconds."""
-                  waits = "systemctl show --property=ActiveState --value locket-boot.service"
-                  keeps = f'until [ "$({waits})" = activating ]; do sleep 0.1; done; sleep 3; touch /run/waited'
+                  and keep it until what installs the boot entry has waited for it for three seconds."""
+                  waits = "pgrep -f 'switch-to-configuration.loc[k] true$'"
+                  keeps = f"until {waits}; do sleep 0.1; done; sleep 3; touch /run/waited"
                   activates = f"until [ $(readlink -f /run/current-system) = {SYSTEMS[name]} ]; do sleep 0.1; done"
                   takes = f"flock /run/nixos/switch-to-configuration.lock bash -c {shlex.quote(keeps)}"
                   script = shlex.quote(f"{activates}; {takes}")
@@ -379,15 +391,6 @@ in
               def kernel() -> str:
                   """Returns what tells a start of `locketd`, and of a service beside it, from another."""
                   return machine.succeed("systemctl show --property=InvocationID locket beside")
-
-
-              def activation() -> float:
-                  """Returns how many seconds the last activation took, by what systemd logged of its unit."""
-                  logged = machine.succeed("journalctl --unit=locket-switch _PID=1 --output=json").splitlines()
-                  entries = [json.loads(entry) for entry in logged]
-                  last = [entry for entry in entries if entry["INVOCATION_ID"] == entries[-1]["INVOCATION_ID"]]
-                  times = [int(entry["__MONOTONIC_TIMESTAMP"]) for entry in last]
-                  return (max(times) - min(times)) / 1e6
 
 
               machine.start()
@@ -419,7 +422,7 @@ in
                   before, began = kernel(), time.monotonic()
                   ended, printed = deploy("successor")
                   t.assertEqual(ended, 0, printed)
-                  print(f"the deploy took {time.monotonic() - began:.1f} s, and its activation {activation():.1f} s")
+                  print(f"the deploy took {time.monotonic() - began:.1f} s")
                   runs("successor")
                   t.assertEqual(kernel(), before)
 
@@ -429,20 +432,15 @@ in
                   t.assertEqual(machine.succeed("readlink -f /run/current-system").strip(), SYSTEMS["silent"])
                   profile = machine.succeed("readlink -f /nix/var/nix/profiles/system").strip()
                   t.assertEqual(profile, SYSTEMS["successor"])
-                  machine.succeed("systemctl is-active locket-rollback.timer")
-                  elapses()
-                  given_up()
+                  killed("silent")
+                  t.assertIn("host restarted while it switched", given_up("silent"))
                   runs("successor")
                   t.assertEqual(kernel(), before)
 
               with subtest("a system whose `locketd` does not start is reverted, and the one before goes on"):
                   begin("gone", "alone")
-                  machine.wait_until_succeeds("systemctl is-failed locket-switch.service")
-                  t.assertEqual(machine.succeed("readlink -f /run/current-system").strip(), SYSTEMS["gone"])
-                  machine.fail("pgrep -x locketd")
-                  elapses()
+                  t.assertIn("activation failed", given_up("gone"))
                   machine.wait_for_unit("locket.service")
-                  given_up()
                   runs("successor")
 
               with subtest("a system whose activation fails is reverted, and its components with it"):
@@ -454,7 +452,7 @@ in
                   ended, printed = deploy("successor")
                   t.assertEqual(ended, 0, printed)
                   t.assertEqual(kernel(), before)
-                  machine.fail("systemctl is-active locket-rollback.timer")
+                  machine.fail("systemctl is-active locket-trial.service")
                   machine.fail("systemctl cat broken.service")
 
               with subtest("a system is kept once somebody else's activation has ended"):
@@ -494,9 +492,7 @@ in
                   reboots()
                   stays("later")
                   t.assertEqual(entries("rebooted"), ["+0-1"])
-                  given_up()
-                  trial = json.loads(machine.succeed("cat /var/lib/locket/nixos/trial"))
-                  t.assertEqual((trial["system"], trial["ended"] is None), (SYSTEMS["rebooted"], False), trial)
+                  t.assertIn("host restarted while it switched", given_up("rebooted"))
 
               with subtest("a host tries the system again in a newer deploy, and keeps it once answered"):
                   begin("rebooted", "alone", restarts=True)

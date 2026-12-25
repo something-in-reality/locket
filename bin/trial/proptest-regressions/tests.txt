@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 84ff75be27eb06fae87eb64a65c52bb962da9c5f8d570262c89d4290a3b16d8f # shrinks to life = Life { mac: false, restarts: false, fails: false, full: false, answers: None, stops: [] }

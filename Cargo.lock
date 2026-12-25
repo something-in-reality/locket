@@ -5810,6 +5810,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "toml 1.2.3+spec-1.1.0",
+ "trial",
  "unsafe",
  "url",
  "wasmtime",
@@ -6569,6 +6570,22 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "trial"
+version = "0.0.0"
+dependencies = [
+ "atomic-write-file",
+ "clap",
+ "fs-err",
+ "nix 0.31.4",
+ "proptest",
+ "schema",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

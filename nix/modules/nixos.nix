@@ -1,8 +1,7 @@
 # A NixOS host's kernel, `nixosModules.locket`: `locketd`, the host's one locket process, the
 # systemd service `locket`, started at boot and restarted whenever it exits. Importing the module
 # changes nothing until `services.locket.enable` is set; host.nix is the profile of the disk and
-# boot a host of a locket has. It runs as root: the `nixos` component switches the host's system
-# through `proc` with nix and systemctl from the service's PATH. Each file it creates is root's
+# boot a host of a locket has. It runs as root. Each file it creates is root's
 # alone; its state directory holds the kernel's declaration and store and each component's state.
 #
 # Its credential is systemd's credential `locket`, which the unit loads (`LoadCredential=`) from
@@ -18,8 +17,9 @@
 # host reboots, so systemd-boot falls back to the entry before. It exists only where systemd-boot counts boots.
 # /run/locket is the service's runtime directory, kept until the next boot.
 #
-# Each transient unit that activates a system writes its output to /var/log/locket/<unit>.log, the
-# service's logs directory, which the `nixos` component reads when the unit fails.
+# `locket-trial` switches the host's system beside `locketd`, in a transient unit of its own, which no activation
+# touches. The `nixos` component starts it by /etc/locket/try of the system that runs. What the last activation wrote
+# is in /var/log/locket/trial.log.
 #
 # The `nixos` component opens each sealed file of the host's modules below /run/secrets (nix/module.nix),
 # root's and listed by root alone; the directory of a user there, `users/<user>`, carries a default ACL
@@ -43,6 +43,51 @@ let
 
   secrets = "/run/secrets";
   certificates = "${cfg.stateDirectory}/proxy/certificates";
+
+  profile = "/nix/var/nix/profiles/system";
+
+  # Waits until nobody else runs `switch-to-configuration`, as a second one fails at once.
+  idle = ''
+    lock=/run/nixos/switch-to-configuration.lock
+    if [ -e $lock ]; then flock $lock true; fi
+  '';
+
+  # Before `switch-to-configuration` of the system `$1`. The system that the profile names was checked as it was
+  # installed, and nothing may keep the host from going back to it.
+  switches = ''
+    ${idle}
+    if [ "$(readlink -f ${profile})" = "$1" ]; then export NIXOS_NO_CHECK=1; fi
+  '';
+
+  # The programs of the scripts of `locket-trial`, whose unit has no others.
+  programs = lib.makeBinPath [
+    pkgs.coreutils
+    pkgs.util-linux
+    config.systemd.package
+    config.nix.package
+  ];
+
+  try = pkgs.writeShellScript "locket-try" ''
+    export PATH=${programs}
+    if [ "$(systemctl show --property=ActiveState --value locket-trial)" != inactive ]; then exit 0; fi
+    exec systemd-run --unit=locket-trial --collect --quiet --service-type=exec --setenv=PATH=${programs} \
+      --property=Restart=on-failure --property=RestartSec=1 --property=StartLimitIntervalSec=0 \
+      ${lib.getExe' cfg.package "locket-trial"} --folder ${cfg.stateDirectory}/nixos \
+      --log /var/log/locket/trial.log --limit ${confirmTimeout} \
+      --idle ${pkgs.writeShellScript "locket-idle" idle} \
+      --activate ${pkgs.writeShellScript "locket-activate" ''
+        ${switches}
+        exec "$1/bin/switch-to-configuration" test
+      ''} \
+      --keep ${pkgs.writeShellScript "locket-keep" ''
+        ${switches}
+        # The timer by which release 5.0 goes back.
+        systemctl --quiet stop locket-rollback.timer 2> /dev/null || true
+        nix-env --profile ${profile} --set "$1" || exit
+        exec "$1/bin/switch-to-configuration" boot
+      ''} \
+      --restart ${pkgs.writeShellScript "locket-reboot" "exec systemctl reboot"}
+  '';
 
   # Each sealed file's place on the machine, with where it is opened.
   opened = lib.mapAttrs' (
@@ -144,6 +189,8 @@ in
     }
 
     (lib.mkIf cfg.enable {
+      environment.etc."locket/try".source = try;
+
       systemd.services = {
         locket = {
           description = "locket kernel";
@@ -177,7 +224,7 @@ in
             RuntimeDirectory = "locket";
             RuntimeDirectoryMode = "0700";
             RuntimeDirectoryPreserve = "yes";
-            # The output of each transient unit that activates a system.
+            # What an activation wrote.
             LogsDirectory = "locket";
             LogsDirectoryMode = "0700";
             UMask = "0077";

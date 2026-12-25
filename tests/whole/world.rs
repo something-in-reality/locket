@@ -570,7 +570,7 @@ impl World {
             }
             says(format!("runs {}", short(&state.current)));
             says(format!("boots {} from now on", short(&state.profile)));
-            if self.hosts.machine(&host).armed() {
+            if self.hosts.machine(&host).tries() {
                 says(format!("tries {}", short(&state.current)));
             }
             if state.confirmed {
@@ -819,6 +819,7 @@ impl World {
     }
 
     pub(crate) async fn stop(&self, host: &str) {
+        self.hosts.machine(&name(host)).off();
         self.hosts.stop(&name(host)).await;
     }
 
