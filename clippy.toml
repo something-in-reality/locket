@@ -8,3 +8,8 @@ disallowed-methods = [
   { path = "backon::ConstantBuilder::with_jitter", reason = "use `with_jitter_seed` with a seed from the kernel's" },
   { path = "backon::FibonacciBuilder::with_jitter", reason = "use `with_jitter_seed` with a seed from the kernel's" },
 ]
+
+# Each call of a component's export has thread-locals of its own.
+disallowed-macros = [
+  { path = "std::thread_local", reason = "a component's calls share a `static`, such as a `OnceLock`, and no thread-local" },
+]
