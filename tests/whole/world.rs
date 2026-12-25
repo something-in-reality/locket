@@ -498,6 +498,38 @@ impl World {
         self.log().iter().any(|line| line.contains(text))
     }
 
+    /// Returns what the world has written: the bytes of each file of the hosts and of the person, and the length of each
+    /// object of the locket's storage, in which SlateDB notes the system's time.
+    pub(crate) async fn written(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut written = BTreeMap::new();
+        let mut unread = vec![self.directory.path().to_owned()];
+        while let Some(directory) = unread.pop() {
+            for entry in std::fs::read_dir(&directory).expect("a directory") {
+                let entry = entry.expect("an entry");
+                let kind = entry.file_type().expect("its type");
+                if kind.is_dir() {
+                    unread.push(entry.path());
+                } else if kind.is_file() {
+                    let path = entry.path();
+                    let name = path
+                        .strip_prefix(self.directory.path())
+                        .expect("it is below");
+                    let bytes = std::fs::read(&path).expect("a file");
+                    written.insert(name.display().to_string(), bytes);
+                }
+            }
+        }
+        for object in self.objects(None).await {
+            let bytes = self.bucket.get(&object).await.expect("an object").bytes();
+            let length = bytes.await.expect("its bytes").len();
+            written.insert(
+                format!("the storage: {object}"),
+                length.to_le_bytes().into(),
+            );
+        }
+        written
+    }
+
     /// Returns the objects of the locket's storage in `folder`.
     async fn objects(&self, folder: Option<&str>) -> Vec<Location> {
         let objects = self.bucket.list(folder.map(Location::from).as_ref());

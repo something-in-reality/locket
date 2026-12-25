@@ -13,7 +13,7 @@ use schema::test::user;
 use schema::{Retention, TopicName};
 use tokio::runtime::Runtime;
 
-use super::{Place, collected, contents, locket};
+use super::{Place, collected, contents, drawn, locket, random};
 use crate::error::Error;
 use crate::files::Files;
 use crate::store::{Store, WEEK};
@@ -328,7 +328,7 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
             true => Place::folder(),
             false => Place::memory(InMemory::new()),
         };
-        let store = runtime.block_on(Store::open(&place.storage, locket(0)));
+        let store = runtime.block_on(Store::open(&place.storage, locket(0), random()));
         let store = store.expect("the store opens");
         Tested {
             runtime,
@@ -387,7 +387,7 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
                 }
                 Transition::Store { .. } => {
                     let bytes = stored.len().to_string();
-                    let file = files.store(contents(bytes), model.time, store).await;
+                    let file = files.store(contents(bytes), drawn(model.time), store).await;
                     stored.push(file.expect("stored"));
                 }
                 Transition::Sweep { ends: true, .. } => {
@@ -405,7 +405,7 @@ impl<const FOLDER: bool> StateMachineTest for Modelled<FOLDER> {
                     if closes {
                         store.close().await;
                     }
-                    let opened = Store::open(&place.storage, locket(0)).await;
+                    let opened = Store::open(&place.storage, locket(0), random()).await;
                     *store = opened.expect("the store opens again");
                     let retained = store.retain(model.time, &topics()).await;
                     retained.expect("retained");

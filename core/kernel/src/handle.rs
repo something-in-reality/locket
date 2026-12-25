@@ -93,6 +93,12 @@ impl Handle {
         UNIX_EPOCH + HostWallClock::now(&self.common.clock)
     }
 
+    /// Returns a random number, another at each call.
+    #[must_use]
+    pub fn random(&self) -> u64 {
+        u64::from_le_bytes(self.randomness()[..8].try_into().expect("8 bytes"))
+    }
+
     /// Returns the randomness of a new instance of the component, or of one append. No two of a kernel are
     /// the same: neither a replacement's and that of the one it replaces nor two that follow a trap.
     pub(crate) fn randomness(&self) -> [u8; 32] {

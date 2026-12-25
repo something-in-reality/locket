@@ -95,11 +95,12 @@ struct Open {
 }
 
 impl Open {
-    /// Opens the log of `locket` in `storage`, and begins one if there is none.
-    async fn new(storage: Storage, locket: Id<Locket>) -> Result<Open, Error> {
+    /// Opens the log of `locket` in `storage`, and begins one if there is none. The names of its objects are drawn
+    /// from `seed`.
+    async fn new(storage: Storage, locket: Id<Locket>, seed: u64) -> Result<Open, Error> {
         storage.creates_once(locket).await?;
         Ok(Open {
-            store: Store::open(&storage, locket).await?,
+            store: Store::open(&storage, locket, seed).await?,
             files: Files::new(storage, locket)?,
         })
     }
@@ -162,10 +163,6 @@ impl kernel::Native for Database {
         let shared = Arc::clone(&self.shared);
         Box::pin(async move { shared.close().await })
     }
-}
-
-fn random() -> u64 {
-    getrandom::u64().expect("the system has randomness")
 }
 
 impl Shared {
@@ -246,7 +243,8 @@ impl Shared {
     /// Stores `contents`, for an event to name.
     async fn store(&self, contents: Contents) -> Result<File, Error> {
         let open = self.open()?;
-        open.files.store(contents, self.now(), &open.store).await
+        let id = database::Id(self.now(), self.kernel.random());
+        open.files.store(contents, id, &open.store).await
     }
 
     /// Appends the puts of `append` to `topic` by `by`.
@@ -397,7 +395,7 @@ impl Shared {
             let key = key.map_err(Error::Key)?.map(Zeroizing::new);
             let address = &declaration().storage.address;
             let storage = (self.reach)(address, key.as_ref().map(|key| key.as_slice()))?;
-            let opened = Open::new(storage, self.kernel.locket());
+            let opened = Open::new(storage, self.kernel.locket(), self.kernel.random());
             timeout(ANSWER, opened)
                 .await
                 .map_err(|_| Error::Unanswered)?

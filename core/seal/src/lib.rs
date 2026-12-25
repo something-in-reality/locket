@@ -15,6 +15,9 @@ use age_core::format::{FileKey, Stanza};
 use identity::{Host, Level, Locket, Name, Path, Seed};
 use zeroize::Zeroizing;
 
+#[cfg(feature = "test-utils")]
+mod once;
+
 pub use age::pq::Recipient;
 
 /// The type of the stanza that names the readers.
@@ -87,7 +90,11 @@ impl Recipients {
             recipients: recipients.collect::<Result<_, _>>()?,
             readers,
         };
-        let bytes = age::encrypt(&named, value).expect("recipients of one kind go together");
+        let seal = || age::encrypt(&named, value).expect("recipients of one kind go together");
+        #[cfg(not(feature = "test-utils"))]
+        let bytes = seal();
+        #[cfg(feature = "test-utils")]
+        let bytes = once::sealed(&named, value, seal);
         Ok(Sealed {
             bytes,
             readers: readers.clone(),

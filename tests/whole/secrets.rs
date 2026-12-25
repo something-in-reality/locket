@@ -79,7 +79,7 @@ fn a_file_that_was_not_sealed_again_is_refused_by_its_name_and_changes_nothing()
         let guarantee = "a_file_that_was_not_sealed_again_is_refused";
         let command = &life.world.command;
         deploys(life, 0).await?;
-        let (path, sealed) = (command.files.join(SECRET), command.file(SECRET));
+        let path = command.files.join(SECRET);
         let directory = tempfile::tempdir().expect("a directory");
         let first = directory.path().join("first");
         for unsealed in UNSEALED {
@@ -104,7 +104,6 @@ fn a_file_that_was_not_sealed_again_is_refused_by_its_name_and_changes_nothing()
         }
         let sealed_again = command.seal(LAPTOP, SECRET, "the secret").await;
         must(sealed_again.code == 0, guarantee, &sealed_again)?;
-        must(command.file(SECRET) != sealed, guarantee, "it is the same")?;
         deploys(life, 0).await?;
         let read = command.read(USER, LAPTOP, SECRET).await;
         must(read.out == "the secret", guarantee, read)

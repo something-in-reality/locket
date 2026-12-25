@@ -94,7 +94,7 @@ impl Place {
         let Ok(address) = std::env::var("STORAGE") else {
             return vec![Place::memory(InMemory::new()), Place::folder()];
         };
-        let number = getrandom::u64().expect("the system has randomness");
+        let number = random();
         vec![Place::at(&format!("{address}/test-{number:016x}"), None)]
     }
 
@@ -105,7 +105,7 @@ impl Place {
 
     /// Opens the log of `locket`.
     async fn open_of(&self, locket: Id<Locket>) -> Open {
-        let open = Open::new(self.storage.clone(), locket).await;
+        let open = Open::new(self.storage.clone(), locket, random()).await;
         open.expect("the log opens")
     }
 
@@ -144,6 +144,15 @@ fn locket(seed: u64) -> Id<Locket> {
     root(seed).child(&LOCKET).id()
 }
 
+fn random() -> u64 {
+    getrandom::u64().expect("the system has randomness")
+}
+
+/// Returns an id that is drawn at `time`.
+fn drawn(time: u64) -> database::Id {
+    database::Id(time, random())
+}
+
 /// Returns a put of `value` as the newest value of `key`.
 fn note(key: &str, value: impl Into<Vec<u8>>) -> Put {
     Put {
@@ -155,7 +164,7 @@ fn note(key: &str, value: impl Into<Vec<u8>>) -> Put {
 
 /// Appends `puts` to [`NOTES`] at time 1000.
 async fn append(store: &Store, puts: &[Put]) -> Result<Position, Error> {
-    append_as(database::Id(1000, crate::random()), store, puts).await
+    append_as(drawn(1000), store, puts).await
 }
 
 /// Makes the append `id` of `puts` to [`NOTES`] at time 1000.

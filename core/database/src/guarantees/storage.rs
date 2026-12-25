@@ -60,7 +60,9 @@ async fn two_lockets_in_one_storage_have_each_a_log_and_files_of_their_own() {
         let opened = [place.open().await, place.open_of(locket(1)).await];
         let mut files = Vec::new();
         for (open, value) in opened.iter().zip([0, 1]) {
-            let file = open.files.store(contents(vec![value]), 1000, &open.store);
+            let file = open
+                .files
+                .store(contents(vec![value]), drawn(1000), &open.store);
             let file = file.await.expect("stored");
             let put = Put {
                 file: Some(file),
@@ -84,7 +86,9 @@ async fn two_lockets_in_one_storage_have_each_a_log_and_files_of_their_own() {
 async fn a_sweep_deletes_the_files_that_no_event_names_and_nothing_that_it_does_not_know() {
     on_each(async |place| {
         let open = place.open().await;
-        let file = open.files.store(contents(vec![0]), 1000, &open.store);
+        let file = open
+            .files
+            .store(contents(vec![0]), drawn(1000), &open.store);
         let file = file.await.expect("stored");
         let there = async || place.storage.list(&Location::from("files")).await;
         let [stored] = &there().await.expect("listed")[..] else {
@@ -171,7 +175,10 @@ async fn a_page_of_the_newest_holds_each_keys_value_and_no_removal() {
 async fn a_file_is_read_from_any_byte_on() {
     on_each(async |place| {
         let open = place.open().await;
-        let file = open.files.store(contents("whole"), 1000, &open.store).await;
+        let file = open
+            .files
+            .store(contents("whole"), drawn(1000), &open.store)
+            .await;
         let file = file.expect("stored");
         for start in 0..=5 {
             let read = open
@@ -200,7 +207,7 @@ async fn a_file_that_is_written_in_parts_is_whole() {
         let mebibytes = futures::stream::iter(mebibytes).boxed();
         let file = open
             .files
-            .store(mebibytes, 1000, &open.store)
+            .store(mebibytes, drawn(1000), &open.store)
             .await
             .expect("stored");
         assert_eq!(file.size, 12 << 20);
@@ -221,14 +228,19 @@ async fn a_file_that_is_not_whole_is_refused_and_leaves_nothing() {
             let part = (0..mebibytes).map(|_| Ok(Bytes::from_static(&[7; 1 << 20])));
             let part = futures::stream::iter(part.chain([Err(cut())]));
             assert_matches!(
-                open.files.store(part.boxed(), 1000, &open.store).await,
+                open.files
+                    .store(part.boxed(), drawn(1000), &open.store)
+                    .await,
                 Err(Error::Incomplete(_))
             );
         }
         let files = place.storage.list(&Location::from("files")).await;
         assert_eq!(files.expect("listed"), []);
 
-        let file = open.files.store(contents("whole"), 1000, &open.store).await;
+        let file = open
+            .files
+            .store(contents("whole"), drawn(1000), &open.store)
+            .await;
         let file = file.expect("stored");
         let files = place.storage.list(&Location::from("files")).await;
         let at = &files.expect("listed")[0];

@@ -2,6 +2,7 @@
 //! each, what holds at any moment is checked; once nothing fails any more, what holds in the end.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::num::NonZero;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -31,7 +32,7 @@ fn whatever_happens_every_guarantee_holds() {
 #[test]
 fn a_deploy_a_restart_and_a_split_lose_nothing() {
     let live = |seed| {
-        let ended = RefCell::new(String::new());
+        let ended = RefCell::default();
         lived(seed, Files::default(), Over::Memory, None, async |life| {
             for (number, step) in steps::short(seed).iter().enumerate() {
                 life.tell(format!("{}. {step}", number + 1));
@@ -40,24 +41,33 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
             life.settle().await;
             life.tell("the owner deploys again");
             drop(life.deploy(LAPTOP, LONG).await);
-            *ended.borrow_mut() = life.everything().await;
+            *ended.borrow_mut() = (life.everything().await, life.world.written().await);
             the_first_two(life).await
         })?;
         Ok::<_, String>(ended.into_inner())
     };
     with_each_seed(|seed| {
         let ended = live(seed)?;
-        // The first seed is lived twice, to see that a seed is all that decides what happens.
+        // The first seed is lived twice, to see that a seed is all that decides what happens, and what is written:
+        // also a length decides which of two hosts is first.
         if seeds().first() != Some(&seed) {
             return Ok(());
         }
-        let again = live(seed)?;
-        let mut lines = ended.lines().zip(again.lines());
-        let differs = lines.find(|(before, now)| before != now);
-        match ended == again {
+        let ((told, written), (again, rewritten)) = (ended, live(seed)?);
+        let mut lines = told.lines().zip(again.lines());
+        if let Some(differs) = lines.find(|(before, now)| before != now) {
+            return Err(format!(
+                "seed {seed} is lived twice, and differs: {differs:#?}"
+            ));
+        }
+        let names = written.keys().chain(rewritten.keys());
+        let differ: BTreeSet<_> = names
+            .filter(|name| written.get(*name) != rewritten.get(*name))
+            .collect();
+        match differ.is_empty() && told == again {
             true => Ok(()),
             false => Err(format!(
-                "seed {seed} is lived twice, and differs: {differs:#?}"
+                "seed {seed} is lived twice, and writes something else: {differ:#?}"
             )),
         }
     });

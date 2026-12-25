@@ -208,16 +208,18 @@ fn add(batch: &mut Batch, topic: &TopicName, record: &Record) {
 
 impl Store {
     /// Opens the log of `locket` in `storage`, and begins one, whose last position is 0, if there is none.
-    /// Whoever has it open is shut out.
+    /// Whoever has it open is shut out. SlateDB draws the names of its objects from `seed`.
     pub(crate) async fn open(
         storage: &Storage,
         locket: identity::Id<Locket>,
+        seed: u64,
     ) -> Result<Store, Error> {
         let folder = Location::from_iter([LOG.to_owned(), locket.to_string()]);
         storage.make(&folder, &FOLDERS)?;
         let db = Db::builder(folder, Arc::clone(&storage.objects))
             .with_settings(settings(storage))
             .with_system_clock(storage.clock.clone())
+            .with_seed(seed)
             .with_db_cache(Arc::new(MokaCache::new_with_opts(cache())), 0)
             .build()
             .await?;

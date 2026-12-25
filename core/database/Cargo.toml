@@ -34,8 +34,6 @@ schema.workspace = true
 kernel.workspace = true
 serde.workspace = true
 postcard.workspace = true
-# The names of files.
-getrandom.workspace = true
 bytes.workspace = true
 futures.workspace = true
 thiserror.workspace = true
@@ -46,6 +44,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 async-trait.workspace = true
+getrandom.workspace = true
 # What a bucket has of uploads that did not end.
 reqwest.workspace = true
 schema = { workspace = true, features = ["test-utils"] }

@@ -47,15 +47,14 @@ impl Files {
         self.folder.clone().join(id.to_string())
     }
 
-    /// Stores `contents` at `time`, for an event of `store` to name. One part of 10 MiB goes after the
+    /// Stores `contents` as `id`, for an event of `store` to name. One part of 10 MiB goes after the
     /// other, so that a slow line brings each in time.
     pub(crate) async fn store(
         &self,
         mut contents: Contents,
-        time: u64,
+        id: Id,
         store: &Store,
     ) -> Result<File, Error> {
-        let id = Id(time, crate::random());
         let objects = self.storage.objects.clone();
         let mut object = BufWriter::new(objects, self.location(id)).with_max_concurrency(1);
         let mut hasher = blake3::Hasher::new();

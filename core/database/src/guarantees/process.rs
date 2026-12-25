@@ -143,7 +143,7 @@ impl Process {
 
     /// Appends `puts` to [`NOTES`].
     async fn append(&self, puts: Vec<Put>) -> Result<Position, Error> {
-        let id = database::Id::new(SystemTime::now(), crate::random());
+        let id = database::Id::new(SystemTime::now(), random());
         self.append_as(id, puts).await
     }
 
@@ -366,7 +366,7 @@ async fn an_end_at_any_request_leaves_each_acknowledged_append_and_each_whole() 
         for number in opening * 5..opening * 5 + 5 {
             let file = open
                 .files
-                .store(contents(vec![number; 10]), time, &open.store)
+                .store(contents(vec![number; 10]), drawn(time), &open.store)
                 .await;
             let mut puts = puts(number);
             puts[0].file = Some(file.expect("stored"));

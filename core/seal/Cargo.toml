@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# `test-utils`: a value is sealed once in a process, and to one length in each, for simulations that repeat.
+test-utils = []
+
 [lints]
 workspace = true
 
