@@ -9,7 +9,7 @@ use identity::{Id, Locket};
 use schema::database::Next;
 use schema::declaration::Declaration;
 use schema::{Caller, Interface, Name, Request as _, Result, TopicName};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use wasmtime_wasi::HostWallClock;
 
 use crate::clock::Clock;
@@ -32,6 +32,8 @@ pub(crate) struct Common {
     pub(crate) seed: [u8; 32],
     /// How often randomness was drawn from the seed, which sets each draw apart.
     pub(crate) drawn: AtomicU64,
+    /// Notified at each change to what the status of the kernel says of its components.
+    pub(crate) changed: Notify,
     /// The declaration that the kernel admits requests by, until the kernel is gone.
     pub(crate) declarations: watch::Receiver<Option<Arc<Declaration>>>,
 }
@@ -79,6 +81,11 @@ impl Handle {
     /// Returns a receiver of each declaration the kernel applies.
     pub fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
         self.common.declarations.clone()
+    }
+
+    /// Says that the component's state is another.
+    pub fn changed(&self) {
+        self.common.changed.notify_one();
     }
 
     /// Returns the time of the kernel's wall clock.

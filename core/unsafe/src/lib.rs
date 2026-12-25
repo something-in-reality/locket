@@ -17,10 +17,9 @@ use futures::future::{self, BoxFuture};
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, Stream, StreamExt as _, TryFutureExt as _, TryStreamExt as _};
 use kernel::{Body, Called, Handle, Message, Native, body_of, items_of};
-use schema::kernel::{Exit, State};
+use schema::kernel::Exit;
 use schema::programs::{Command, Input, LOGIN, Login, Output, Run};
 use schema::{Caller, Error, Interface, Name, Request as _, Transient, declaration};
-use tokio::sync::watch;
 
 mod proc;
 mod system;
@@ -39,7 +38,6 @@ pub struct Unsafe {
     system: System,
     /// How many logins this process has opened, which tells their units apart.
     logins: AtomicU64,
-    state: watch::Sender<State>,
 }
 
 impl fmt::Debug for Unsafe {
@@ -93,7 +91,6 @@ impl Unsafe {
             proc: Arc::new(proc),
             system,
             logins: AtomicU64::new(0),
-            state: watch::Sender::new(State::Running),
         }
     }
 
@@ -188,14 +185,6 @@ impl Native for Unsafe {
 
     fn handle(&self, called: Called) -> BoxFuture<'static, schema::Result<Message>> {
         future::ready(self.answer(called)).boxed()
-    }
-
-    fn state(&self) -> watch::Receiver<State> {
-        self.state.subscribe()
-    }
-
-    fn close(&self) -> BoxFuture<'static, ()> {
-        future::ready(()).boxed()
     }
 }
 

@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use schema::kernel::State;
 use schema::wire::Head;
 use schema::{Caller, Error, Interface, Name, Request};
-use tokio::sync::watch;
 
 use crate::refused::Refused;
 use crate::{Handle, Message};
@@ -25,11 +26,16 @@ pub trait Native: Send + Sync + 'static {
     /// Answers `called`, whose caller is admitted.
     fn handle(&self, called: Called) -> BoxFuture<'static, schema::Result<Message>>;
 
-    /// Returns a receiver of the component's state, as its host's status reports it.
-    fn state(&self) -> watch::Receiver<schema::kernel::State>;
+    /// Returns the component's state, as its host's status reports it. It tells of each change
+    /// ([`Handle::changed`]).
+    fn state(&self) -> State {
+        State::Running
+    }
 
     /// Stops the component: nothing it serves is answered again.
-    fn close(&self) -> BoxFuture<'static, ()>;
+    fn close(&self) -> BoxFuture<'static, ()> {
+        std::future::ready(()).boxed()
+    }
 }
 
 /// A call that a native component answers.

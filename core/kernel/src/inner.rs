@@ -7,8 +7,8 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
 
+use backon::BackoffBuilder as _;
 use bytes::Bytes;
 use futures::stream::{self, FuturesUnordered};
 use futures::{Stream, StreamExt as _};
@@ -27,6 +27,7 @@ use crate::handle::Common;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::kept::Kept;
 use crate::native::{Called, Native, Natives};
+use crate::own::{CALLS, Own};
 use crate::refused::Refused;
 use crate::routes::{self, Routes, Target};
 use crate::stored::Stored;
@@ -34,9 +35,6 @@ use crate::wire::{self, Head, Sender};
 use crate::{Builder, Handle, Message, web};
 
 type Raw = Message<Vec<u8>>;
-
-/// The wait before a kernel that no other host answers asks them again.
-const ASK: Duration = Duration::from_secs(5);
 
 /// The state of a native component that the declaration places on the host and its program lacks.
 const NATIVE: &str = "native component not loaded";
@@ -96,8 +94,6 @@ pub(crate) struct Inner {
     declaring: Mutex<()>,
     /// `None` once the kernel has stopped.
     slots: Mutex<Option<BTreeMap<Name, Placed>>>,
-    /// Notified at each change to what the kernel runs.
-    pub(crate) changed: Arc<Notify>,
 }
 
 impl fmt::Debug for Inner {
@@ -137,13 +133,17 @@ impl Inner {
             ordered,
             seed,
             drawn: AtomicU64::new(0),
+            changed: Notify::new(),
             declarations: applied.subscribe(),
         });
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
+            let handle = |name: &Name| Handle::new(Arc::clone(&common), me.clone(), name.clone());
+            let own: Arc<dyn Native> = Arc::new(Own(handle(&native::KERNEL)));
             let natives = natives.into_iter().map(|(name, new)| {
-                let handle = Handle::new(Arc::clone(&common), me.clone(), name.clone());
+                let handle = handle(&name);
                 (name, new(handle))
             });
+            let natives = natives.chain([(native::KERNEL, own)]);
             Inner {
                 me: me.clone(),
                 natives: natives.collect(),
@@ -155,7 +155,6 @@ impl Inner {
                 stored: watch::Sender::new(Stored::default()),
                 declaring: Mutex::default(),
                 slots: Mutex::new(Some(BTreeMap::new())),
-                changed: Arc::default(),
             }
         });
         match Stored::kept(inner.read_stored(), &inner.common.identity.locket(), format) {
@@ -199,7 +198,7 @@ impl Inner {
     pub(crate) fn stop(&self) {
         let slots = self.slots.lock().take();
         drop(slots);
-        self.changed.notify_one();
+        self.common.changed.notify_one();
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
@@ -243,7 +242,7 @@ impl Inner {
         if let Some(declaration) = self.declaration() {
             self.run(declaration);
         }
-        self.changed.notify_one();
+        self.common.changed.notify_one();
         Ok(())
     }
 
@@ -316,7 +315,7 @@ impl Inner {
             self.run(Arc::clone(&declaration));
             self.applied.send_replace(Some(declaration));
         }
-        self.changed.notify_one();
+        self.common.changed.notify_one();
     }
 
     pub(crate) fn status(&self) -> Status {
@@ -327,8 +326,7 @@ impl Inner {
             .filter(|(name, _)| native::is(name))
             .map(|(name, _)| {
                 let state = match self.natives.get(name) {
-                    Some(native) => native.state().borrow().clone(),
-                    None if *name == native::KERNEL => State::Running,
+                    Some(native) => native.state(),
                     None => State::Restarting(NATIVE.to_owned()),
                 };
                 let version = None;
@@ -359,14 +357,8 @@ impl Inner {
             host: self.host().clone(),
         };
         let installed = routes.running();
-        let start = |name: &Name| {
-            let changed = Arc::clone(&self.changed);
-            Slot::start(
-                self.handle_of(name.clone()),
-                installed[name].clone(),
-                changed,
-            )
-        };
+        let start =
+            |name: &Name| Slot::start(self.handle_of(name.clone()), installed[name].clone());
         let mut slots = self.slots.lock();
         let Some(slots) = slots.as_mut() else {
             return;
@@ -394,14 +386,15 @@ impl Inner {
         }
     }
 
-    /// Reports that the instance whose state is `shown` runs, and, if it is a replacement, has it
+    /// Reports that the instance whose state is `state` runs, and, if it is a replacement, has it
     /// answer `name`'s requests from now on.
-    pub(crate) fn loaded(&self, name: &Name, shown: &Shown) {
+    pub(crate) fn loaded(&self, name: &Name, state: &Shown) {
         let mut slots = self.slots.lock();
-        shown.set(State::Running);
+        *state.lock() = State::Running;
         if let Some(placed) = slots.as_mut().and_then(|slots| slots.get_mut(name)) {
-            placed.loaded(shown);
+            placed.loaded(state);
         }
+        self.common.changed.notify_one();
     }
 
     fn host_of(&self, peer: EndpointId) -> Option<Name> {
@@ -478,8 +471,9 @@ impl Inner {
     }
 
     /// Returns once another host has answered the kernel, or at once if the declaration lists no
-    /// other. It asks all of them at once, and again after [`ASK`] while none answers.
+    /// other. It asks all of them at once, and again while none answers.
     pub(crate) async fn answered(&self) -> Result<()> {
+        let mut waits = CALLS.build();
         loop {
             if self.is_stopped() {
                 return Err(Refused::Stopped.into());
@@ -498,7 +492,7 @@ impl Inner {
                     return Ok(());
                 }
             }
-            tokio::time::sleep(ASK).await;
+            tokio::time::sleep(waits.next().expect("the waits are without end")).await;
         }
     }
 
@@ -536,14 +530,6 @@ impl Inner {
     }
 
     async fn handle(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
-        if request.target == native::KERNEL {
-            let called = Called {
-                caller,
-                message,
-                request,
-            };
-            return crate::own::handle(self, called).await;
-        }
         if let Some(native) = self.natives.get(&request.target) {
             let called = Called {
                 caller,
@@ -686,6 +672,7 @@ pub(crate) fn save(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    use std::time::Duration;
 
     use schema::Error;
     use schema::declaration::{Envelope, World};

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
-use futures::stream::BoxStream;
-use futures::{Stream, StreamExt as _, stream};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use schema::database::Topic;
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Ping, Status};
@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use crate::database::WAITS;
 use crate::inner::Inner;
 use crate::instance::LONGEST;
-use crate::native::{Called, read};
+use crate::native::{Called, Native, read};
 use crate::refused::Refused;
 use crate::signer;
 use crate::stored::Stored;
@@ -30,14 +30,24 @@ use crate::{Handle, Message};
 /// the locket's storage, and a deploy gives up on a host that says nothing for twice as long.
 const STATUS: Duration = Duration::from_secs(600);
 
-/// The waits between the calls that keep another host at the newest declaration. They stay short,
-/// as one that somebody just made knows no other host and starts with what it is handed.
-const CALLS: ExponentialBuilder = ExponentialBuilder::new()
+/// The waits between the calls that keep another host at the newest declaration, or ask it to answer.
+/// They stay short, as one that somebody just made knows no other host and starts with what it is handed.
+pub(crate) const CALLS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(5))
     .without_max_times();
 
-pub(crate) async fn handle(inner: &Inner, called: Called) -> Result<Message> {
+/// The kernel's own functions, as a component.
+pub(crate) struct Own(pub(crate) Handle);
+
+impl Native for Own {
+    fn handle(&self, called: Called) -> BoxFuture<'static, Result<Message>> {
+        let kernel = self.0.clone();
+        async move { answer(&*kernel.running()?, called).await }.boxed()
+    }
+}
+
+async fn answer(inner: &Inner, called: Called) -> Result<Message> {
     if let Some(Declared { after }) = called.read()? {
         let mut stored = inner.watch_stored();
         // A kernel that stores none has the empty digest.
@@ -165,8 +175,14 @@ pub(crate) async fn relay(
 pub(crate) async fn publish(kernel: Handle) {
     let statuses = Topic::<Status, _>::from(kernel.clone());
     let declared = Topic::<Envelope, _>::from(kernel.clone());
-    let Ok(mut changes) = kernel.running().map(|inner| changes(&inner)) else {
+    let Ok(mut addresses) = kernel.running().map(|inner| inner.endpoint.addresses()) else {
         return;
+    };
+    let mut changed = async || {
+        tokio::select! {
+            () = kernel.common.changed.notified() => {}
+            Ok(()) = addresses.changed() => {}
+        }
     };
     let publish = async |status: &Status, envelope: Option<Envelope>| {
         if let Some(envelope) = envelope {
@@ -188,7 +204,7 @@ pub(crate) async fn publish(kernel: Handle) {
         if published.as_ref() != Some(&status) || due <= Instant::now() {
             let made = tokio::select! {
                 biased;
-                Some(()) = changes.next() => {
+                () = changed() => {
                     published = None;
                     continue;
                 }
@@ -210,7 +226,7 @@ pub(crate) async fn publish(kernel: Handle) {
         }
         tokio::select! {
             biased;
-            Some(()) = changes.next() => {}
+            () = changed() => {}
             () = tokio::time::sleep_until(due) => {}
         }
     }
@@ -224,30 +240,8 @@ fn deployed(inner: &Inner) -> Option<Envelope> {
     envelope.cloned()
 }
 
-/// Returns a stream of the times at which the status of `inner` may be another.
-fn changes(inner: &Inner) -> impl Stream<Item = ()> + use<> {
-    let changed = stream::unfold(inner.changed.clone(), async |changed| {
-        changed.notified().await;
-        Some(((), changed))
-    });
-    let addresses = updates(inner.endpoint.addresses());
-    let natives = inner.natives.values().map(|native| updates(native.state()));
-    stream::select_all(natives.chain([changed.boxed(), addresses]))
-}
-
-/// Returns a stream of the times at which `watched` changes.
-fn updates<T: Send + Sync + 'static>(watched: watch::Receiver<T>) -> BoxStream<'static, ()> {
-    let updates = stream::unfold(watched, async |mut watched| {
-        watched.changed().await.ok()?;
-        Some(((), watched))
-    });
-    updates.boxed()
-}
-
 #[cfg(test)]
 mod tests {
-    use futures::FutureExt as _;
-    use futures::future::BoxFuture;
     use parking_lot::Mutex;
     use schema::Event as _;
     use schema::database::{Append, Next, Page, Position};
@@ -255,7 +249,7 @@ mod tests {
     use schema::test::{CLOUD, LOCKET, root};
 
     use super::*;
-    use crate::{Native, fixture};
+    use crate::fixture;
 
     /// A database that answers while its state is [`State::Running`], and keeps each status.
     struct Storage {
@@ -290,12 +284,8 @@ mod tests {
             futures::future::ready(answer().map(Message::from)).boxed()
         }
 
-        fn state(&self) -> watch::Receiver<State> {
-            self.state.subscribe()
-        }
-
-        fn close(&self) -> BoxFuture<'static, ()> {
-            futures::future::ready(()).boxed()
+        fn state(&self) -> State {
+            self.state.borrow().clone()
         }
     }
 
@@ -320,6 +310,7 @@ mod tests {
         assert_eq!(statuses.lock().len(), 0);
 
         state.send_replace(State::Running);
+        kernel.inner.handle_of(native::DATABASE).changed();
         tokio::time::sleep(Duration::from_secs(60)).await;
         let statuses = statuses.lock();
         let said = |status: &Status| status.components[&native::DATABASE].state.clone();

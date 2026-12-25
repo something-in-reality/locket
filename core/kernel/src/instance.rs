@@ -24,7 +24,7 @@ use schema::interface::cli::RUN;
 use schema::interface::http::{CLIENT, HANDLER};
 use schema::kernel;
 use schema::{Error, Interface, Name, Result};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{Accessor, Func, Instance, Val};
 use wasmtime::{AsContextMut, format_err};
@@ -102,14 +102,14 @@ type Job = Box<dyn for<'a> FnOnce(&'a Accessor<State>, &'a Exports) -> Call<'a> 
 pub(crate) struct Jobs {
     name: Name,
     jobs: mpsc::Sender<Job>,
-    shown: Shown,
+    state: Shown,
 }
 
 impl Jobs {
     fn unready(&self) -> Refused {
         Refused::Unready {
             component: self.name.clone(),
-            state: self.shown.state.lock().clone(),
+            state: self.state.lock().clone(),
         }
     }
 
@@ -188,23 +188,20 @@ impl Jobs {
 pub(crate) struct Slot {
     installed: Installed,
     jobs: Jobs,
-    shown: Shown,
+    state: Shown,
     _task: AbortOnDropHandle<()>,
 }
 
 impl Slot {
-    /// Starts the component of `handle` as it is `installed`. `changed` is notified as its state changes.
-    pub(crate) fn start(handle: Handle, installed: Installed, changed: Arc<Notify>) -> Slot {
+    /// Starts the component of `handle` as it is `installed`.
+    pub(crate) fn start(handle: Handle, installed: Installed) -> Slot {
         let (jobs, received) = mpsc::channel(QUEUED);
-        let shown = Shown {
-            state: Arc::new(Mutex::new(kernel::State::Loading)),
-            changed,
-        };
+        let state = Shown::new(Mutex::new(kernel::State::Loading));
         let name = handle.component().clone();
         let task = Task {
             handle,
             installed: installed.clone(),
-            shown: shown.clone(),
+            state: state.clone(),
             jobs: received,
         };
         Slot {
@@ -212,9 +209,9 @@ impl Slot {
             jobs: Jobs {
                 name,
                 jobs,
-                shown: shown.clone(),
+                state: state.clone(),
             },
-            shown,
+            state,
             _task: AbortOnDropHandle::new(tokio::spawn(task.supervise())),
         }
     }
@@ -224,7 +221,7 @@ impl Slot {
     }
 
     fn state(&self) -> kernel::State {
-        self.shown.state.lock().clone()
+        self.state.lock().clone()
     }
 
     fn ended(&self) -> Option<String> {
@@ -234,6 +231,9 @@ impl Slot {
         }
     }
 }
+
+/// The state of one instance, which its slot and its task share.
+pub(crate) type Shown = Arc<Mutex<kernel::State>>;
 
 pub(crate) struct Placed {
     serving: Slot,
@@ -261,10 +261,10 @@ impl Placed {
         self.next = None;
     }
 
-    /// Makes the next slot the serving one if it is the slot whose state is `shown`. The task of
+    /// Makes the next slot the serving one if it is the slot whose state is `state`. The task of
     /// the one before then ends.
-    pub(crate) fn loaded(&mut self, shown: &Shown) {
-        let loaded = |next: &mut Slot| Arc::ptr_eq(&next.shown.state, &shown.state);
+    pub(crate) fn loaded(&mut self, state: &Shown) {
+        let loaded = |next: &mut Slot| Arc::ptr_eq(&next.state, state);
         if let Some(next) = self.next.take_if(loaded) {
             self.serving = next;
         }
@@ -295,19 +295,6 @@ impl Placed {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct Shown {
-    state: Arc<Mutex<kernel::State>>,
-    changed: Arc<Notify>,
-}
-
-impl Shown {
-    pub(crate) fn set(&self, state: kernel::State) {
-        *self.state.lock() = state;
-        self.changed.notify_one();
-    }
-}
-
 /// Each function that a request can call, by its interface and name, and WASI's three, which the
 /// kernel calls.
 pub(crate) struct Exports {
@@ -320,7 +307,7 @@ pub(crate) struct Exports {
 struct Task {
     handle: Handle,
     installed: Installed,
-    shown: Shown,
+    state: Shown,
     jobs: mpsc::Receiver<Job>,
 }
 
@@ -360,7 +347,8 @@ impl Task {
     fn ended(&self, what: &str, ended: String) {
         let output = &self.handle.common.output;
         output(self.handle.component(), &format!("{what}: {ended}"));
-        self.shown.set(kernel::State::Restarting(ended));
+        *self.state.lock() = kernel::State::Restarting(ended);
+        self.handle.changed();
     }
 
     /// Runs `future`, and drops each job that arrives meanwhile, which makes it fail with
@@ -398,7 +386,7 @@ impl Task {
         let exports = exports(&loaded.component, instance, &mut store)
             .map_err(|error| because("resolve exports", error))?;
         let kernel = self.handle.running().map_err(report)?;
-        kernel.loaded(self.handle.component(), &self.shown);
+        kernel.loaded(self.handle.component(), &self.state);
         drop(kernel);
         let jobs = &mut self.jobs;
         let served = store
@@ -564,10 +552,7 @@ mod tests {
         let jobs = Jobs {
             name: SITE,
             jobs: sender,
-            shown: Shown {
-                state: Arc::new(Mutex::new(kernel::State::Loading)),
-                changed: Arc::new(Notify::new()),
-            },
+            state: Shown::new(Mutex::new(kernel::State::Loading)),
         };
         for _ in 0..QUEUED {
             let queued: Job = Box::new(|_, _| Box::pin(async {}));

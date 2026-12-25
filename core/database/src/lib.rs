@@ -160,8 +160,8 @@ impl kernel::Native for Database {
         Box::pin(async move { shared.answer(called).await })
     }
 
-    fn state(&self) -> watch::Receiver<State> {
-        self.shared.state.subscribe()
+    fn state(&self) -> State {
+        self.shared.state.borrow().clone()
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
@@ -229,6 +229,11 @@ impl Shared {
             State::Restarting(report) => Error::Stopped(report.clone()),
             _ => Error::Closed,
         }
+    }
+
+    fn becomes(&self, state: State) {
+        self.state.send_replace(state);
+        self.kernel.changed();
     }
 
     /// Closes the log.
@@ -367,13 +372,13 @@ async fn keep(shared: Arc<Shared>) {
             error = served => Some(error),
         };
         let Some((error, storage)) = failed.zip(storage) else {
-            shared.state.send_replace(State::Loading);
+            shared.becomes(State::Loading);
             shared.close().await;
             continue;
         };
         let why = format!("`{}`: {}", storage.address, Report::new(&error));
         tracing::warn!("the database does not answer: {why}");
-        shared.state.send_replace(State::Restarting(why));
+        shared.becomes(State::Restarting(why));
         shared.close().await;
         tokio::select! {
             changed = declarations.changed() => if changed.is_err() {
@@ -404,7 +409,7 @@ impl Shared {
         };
         *failures = 0;
         self.open.send_replace(Some(Arc::clone(&open)));
-        self.state.send_replace(State::Running);
+        self.becomes(State::Running);
         let swept = async {
             loop {
                 if let Err(error) = open.sweep(self.now(), &declaration()).await {
