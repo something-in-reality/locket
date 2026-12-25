@@ -431,7 +431,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_new_version_takes_over_once_it_runs_and_its_new_exports_are_refused_until_then() {
-        const EXPORT: Interface = Interface::from_static("test:x/x@1.0.0");
+        let export: Interface = "test:x/x@1.0.0".parse().expect("an interface");
         let directory = tempfile::tempdir().expect("a directory");
         let directory = directory.path();
         let exports = |exports: &[Interface]| World {
@@ -444,13 +444,19 @@ mod tests {
         let kernel = kernel.expect("the kernel starts");
         let mut declaration = Declaration::default();
         let calls = declaration.components.get_mut(&native::KERNEL);
-        calls.expect("the kernel is declared").world.imports = vec![EXPORT];
+        calls.expect("the kernel is declared").world.imports = vec![export.clone()];
         (kernel.inner)
             .declare(vec![Envelope::seal(&declaration, &root(0).child(&LOCKET))])
             .expect("the declaration applies");
         becomes(&kernel, State::Running).await;
 
-        fixture::install(directory, &SITE, "two", exports(&[EXPORT]), "(module)");
+        fixture::install(
+            directory,
+            &SITE,
+            "two",
+            exports(std::slice::from_ref(&export)),
+            "(module)",
+        );
         kernel.reload().expect("the system's components are read");
         tokio::time::sleep(Duration::from_secs(1)).await;
         let site = kernel.inner.status().components[&SITE].clone();
@@ -458,7 +464,7 @@ mod tests {
         assert_matches!(site.state, State::Replacing(Some(_)));
         let sender = Sender::Component(native::KERNEL);
         let answered = (kernel.inner)
-            .send(sender, (&SITE, &CLOUD), &EXPORT, "call", Vec::new().into())
+            .send(sender, (&SITE, &CLOUD), &export, "call", Vec::new().into())
             .await;
         assert_matches!(answered, Err(Error::Retry(_)));
 

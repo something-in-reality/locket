@@ -62,7 +62,7 @@ impl Types<'_> {
         write!(
             code,
             "\nimpl {} for {name} {{\n    \
-             const INTERFACE: {interface} = {interface}::from_static({id:?});\n    \
+             const INTERFACE: {interface} = {interface}::read({id:?});\n    \
              const FUNCTION: &'static str = {:?};\n    \
              type Response = {response};\n}}\n\n",
             self.request,

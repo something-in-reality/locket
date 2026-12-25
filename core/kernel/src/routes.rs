@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn an_interface_that_two_components_export_is_answered_by_neither() {
-        let greeter = Interface::from_static("test:greeter/greeter@1.0.0");
+        let greeter: Interface = "test:greeter/greeter@1.0.0".parse().expect("an interface");
         let mut declaration = Declaration::default();
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.world.exports.push(greeter.clone());

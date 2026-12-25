@@ -290,7 +290,6 @@ mod tests {
     use std::assert_matches;
 
     use futures::StreamExt as _;
-    use schema::Interface;
     use schema::test::{LAPTOP, LOCKET, SITE, VM, root};
     use schema::wire::{Head, Request, Sender};
 
@@ -320,7 +319,7 @@ mod tests {
                 serial: None,
                 sender: Sender::Component(SITE),
                 target: SITE,
-                interface: Interface::from_static("test:x/x@1.0.0"),
+                interface: "test:x/x@1.0.0".parse().expect("an interface"),
                 function: "f".to_owned(),
             },
             values: Vec::new(),

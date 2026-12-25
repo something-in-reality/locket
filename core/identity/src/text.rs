@@ -1,4 +1,5 @@
-//! What every text type shares: `Name`, and `schema`'s `Hostname` and `TopicName`.
+//! What every text type shares: `Name`, and `schema`'s `Hostname`, `TopicName` and `Interface`. A type that is
+//! given `$invalid`, the words for an invalid constant, has `from_static`.
 
 #[doc(hidden)]
 #[macro_export]
@@ -7,10 +8,15 @@ macro_rules! text {
         impl $name {
             #[must_use]
             pub const fn from_static(text: &'static str) -> $name {
-                assert!($valid(text.as_bytes()), $invalid);
+                assert!($valid(text), $invalid);
                 $name(::std::borrow::Cow::Borrowed(text))
             }
+        }
 
+        $crate::text!($name, $valid, $err, $error);
+    };
+    ($name:ident, $valid:path, $err:ty, $error:expr) => {
+        impl $name {
             #[must_use]
             pub fn as_str(&self) -> &str {
                 &self.0
@@ -29,7 +35,7 @@ macro_rules! text {
             type Error = $err;
 
             fn try_from(text: ::std::string::String) -> ::std::result::Result<$name, $err> {
-                if $valid(text.as_bytes()) {
+                if $valid(&text) {
                     Ok($name(::std::borrow::Cow::Owned(text)))
                 } else {
                     Err(($error)(text))

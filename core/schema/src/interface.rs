@@ -15,15 +15,17 @@ include!(concat!(env!("OUT_DIR"), "/interface.rs"));
 )]
 pub struct Interface(Cow<'static, str>);
 
-identity::text!(
-    Interface,
-    is_interface,
-    "an interface is `<namespace>:<package>/<interface>`, then `@<version>` if versioned",
-    ParseError,
-    |text| ParseError::new("interface", text)
-);
+identity::text!(Interface, is_interface, ParseError, |text| ParseError::new(
+    "interface",
+    text
+));
 
 impl Interface {
+    /// Returns the interface `text`, which the build script has read from the WIT.
+    pub(crate) const fn read(text: &'static str) -> Interface {
+        Interface(Cow::Borrowed(text))
+    }
+
     #[must_use]
     pub fn namespace(&self) -> &str {
         (self.0.split_once(':')).map_or(&self.0, |(namespace, _)| namespace)
@@ -75,149 +77,33 @@ fn caret(wanted: &str, at: &str) -> bool {
     requirement.matches(&at)
 }
 
-const fn is_interface(bytes: &[u8]) -> bool {
-    let Some(colon) = position(bytes, b':', 0) else {
-        return false;
+fn is_interface(text: &str) -> bool {
+    let (unversioned, version) = match text.split_once('@') {
+        Some((unversioned, version)) => (unversioned, Some(version)),
+        None => (text, None),
     };
-    let Some(slash) = position(bytes, b'/', colon + 1) else {
-        return false;
-    };
-    let end = match position(bytes, b'@', slash + 1) {
-        Some(at) => at,
-        None => bytes.len(),
-    };
-    is_label(bytes, 0, colon)
-        && is_label(bytes, colon + 1, slash)
-        && is_label(bytes, slash + 1, end)
-        && (end == bytes.len() || is_version(bytes, end + 1))
+    let names = unversioned
+        .split_once('/')
+        .and_then(|(package, interface)| Some((package.split_once(':')?, interface)));
+    names.is_some_and(|((namespace, package), interface)| {
+        [namespace, package, interface].into_iter().all(is_label)
+    }) && version.is_none_or(|version| Version::parse(version).is_ok())
 }
 
-const fn position(bytes: &[u8], byte: u8, from: usize) -> Option<usize> {
-    let mut at = from;
-    while at < bytes.len() {
-        if bytes[at] == byte {
-            return Some(at);
-        }
-        at += 1;
-    }
-    None
-}
-
-/// Whether `bytes[start..end]` is a label of the component model: words joined by `-`, each a
-/// letter followed by letters and digits, all lowercase or all uppercase.
-const fn is_label(bytes: &[u8], start: usize, end: usize) -> bool {
-    let mut at = start;
-    loop {
-        if at >= end {
-            return false;
-        }
-        let upper = bytes[at].is_ascii_uppercase();
-        if !upper && !bytes[at].is_ascii_lowercase() {
-            return false;
-        }
-        at += 1;
-        while at < end && bytes[at] != b'-' {
-            let byte = bytes[at];
-            let cased = if upper {
-                byte.is_ascii_uppercase()
-            } else {
-                byte.is_ascii_lowercase()
-            };
-            if !cased && !byte.is_ascii_digit() {
-                return false;
-            }
-            at += 1;
-        }
-        if at == end {
-            return true;
-        }
-        at += 1;
-    }
-}
-
-/// Whether `bytes` from `start` are a semantic version as `semver` parses it.
-const fn is_version(bytes: &[u8], start: usize) -> bool {
-    let mut at = start;
-    let mut part = 0;
-    while part < 3 {
-        if part > 0 {
-            if at >= bytes.len() || bytes[at] != b'.' {
-                return false;
-            }
-            at += 1;
-        }
-        at = match number(bytes, at) {
-            Some(end) => end,
-            None => return false,
+/// Returns whether `text` is a label of the component model: words joined by `-`, each a letter followed by
+/// letters and digits, all lowercase or all uppercase.
+fn is_label(text: &str) -> bool {
+    text.split('-').all(|word| {
+        let is = |cased: fn(&char) -> bool| {
+            word.starts_with(|first: char| cased(&first))
+                && word.chars().all(|it| cased(&it) || it.is_ascii_digit())
         };
-        part += 1;
-    }
-    if at < bytes.len() && bytes[at] == b'-' {
-        at = match identifiers(bytes, at + 1, true) {
-            Some(end) => end,
-            None => return false,
-        };
-    }
-    if at < bytes.len() && bytes[at] == b'+' {
-        at = match identifiers(bytes, at + 1, false) {
-            Some(end) => end,
-            None => return false,
-        };
-    }
-    at == bytes.len()
-}
-
-const LARGEST: &[u8] = b"18446744073709551615";
-
-const fn number(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut end = start;
-    while end < bytes.len() && bytes[end].is_ascii_digit() {
-        end += 1;
-    }
-    let digits = end - start;
-    if digits == 0 || (digits > 1 && bytes[start] == b'0') || digits > LARGEST.len() {
-        return None;
-    }
-    if digits == LARGEST.len() {
-        let mut at = 0;
-        while at < digits {
-            if bytes[start + at] != LARGEST[at] {
-                return if bytes[start + at] < LARGEST[at] {
-                    Some(end)
-                } else {
-                    None
-                };
-            }
-            at += 1;
-        }
-    }
-    Some(end)
-}
-
-const fn identifiers(bytes: &[u8], start: usize, numbered: bool) -> Option<usize> {
-    let mut at = start;
-    loop {
-        let begin = at;
-        let mut digits = true;
-        while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'-') {
-            digits = digits && bytes[at].is_ascii_digit();
-            at += 1;
-        }
-        if at == begin || (numbered && digits && at - begin > 1 && bytes[begin] == b'0') {
-            return None;
-        }
-        if at < bytes.len() && bytes[at] == b'.' {
-            at += 1;
-            continue;
-        }
-        return Some(at);
-    }
+        is(char::is_ascii_lowercase) || is(char::is_ascii_uppercase)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
 
     fn interface(text: &str) -> Interface {
@@ -305,26 +191,5 @@ mod tests {
         for text in refused {
             assert!(text.parse::<Interface>().is_err(), "{text}");
         }
-    }
-
-    proptest! {
-        // A version is an interface's exactly when `semver` parses it, so `serves` reads the
-        // version of every interface.
-        #[test]
-        fn a_version_is_an_interfaces_exactly_when_semver_parses_it(
-            version in "[0-9]{1,21}\\.[0-9]{1,3}\\.[0-9]{1,3}(-[0-9a-zA-Z.-]{0,6})?(\\+[0-9a-zA-Z.-]{0,6})?",
-        ) {
-            let parsed = format!("a:b/c@{version}").parse::<Interface>();
-            prop_assert_eq!(parsed.is_ok(), Version::parse(&version).is_ok(), "{}", version);
-        }
-    }
-
-    #[test]
-    fn the_largest_number_of_a_version_is_u64_max() {
-        let at = |number: &str| format!("a:b/c@{number}.0.0").parse::<Interface>().is_ok();
-        assert!(at("18446744073709551615"));
-        assert!(!at("18446744073709551616"));
-        assert!(!at("99999999999999999999"));
-        assert!(at("9999999999999999999"));
     }
 }

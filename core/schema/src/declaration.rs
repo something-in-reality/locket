@@ -1002,7 +1002,7 @@ mod tests {
 
     #[test]
     fn a_hosts_exporter_of_an_interface_is_its_one_component_that_exports_it() {
-        let greeter = &Interface::from_static("test:greeter/greeter@1.0.0");
+        let greeter: &Interface = &"test:greeter/greeter@1.0.0".parse().expect("an interface");
         let mut declaration = with_proxy();
         let site = declaration
             .components

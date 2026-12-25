@@ -166,7 +166,7 @@ fn constant(resolve: &Resolve, interface: InterfaceId) -> String {
         .as_deref()
         .expect("a named interface");
     format!(
-        "/// `{id}`.\npub const {}: super::Interface = super::Interface::from_static({id:?});\n",
+        "/// `{id}`.\npub const {}: super::Interface = super::Interface::read({id:?});\n",
         name.to_shouty_snake_case()
     )
 }
@@ -175,7 +175,7 @@ fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str
     let (imports, exports) = world::interfaces(resolve, world);
     let list = |names: Vec<String>| {
         let interfaces: Vec<String> = (names.iter())
-            .map(|name| format!("Interface::from_static({name:?})"))
+            .map(|name| format!("Interface::read({name:?})"))
             .collect();
         interfaces.join(", ")
     };

@@ -268,7 +268,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
     use iroh::address_lookup::memory::MemoryLookup;
-    use schema::Interface;
     use schema::test::{LAPTOP, LOCKET, SITE, VM, root};
     use schema::wire::{Head, Request, Sender};
     use tokio::sync::Notify;
@@ -329,7 +328,7 @@ mod tests {
                     serial: None,
                     sender: Sender::Component(SITE),
                     target: SITE,
-                    interface: Interface::from_static("test:x/x@1.0.0"),
+                    interface: "test:x/x@1.0.0".parse().expect("an interface"),
                     function: "f".to_owned(),
                 },
                 values: values.to_vec(),

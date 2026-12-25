@@ -19,7 +19,8 @@ const MAX_TOPIC: usize = 228;
 )]
 pub struct TopicName(Cow<'static, str>);
 
-const fn is_topic(bytes: &[u8]) -> bool {
+const fn is_topic(text: &str) -> bool {
+    let bytes = text.as_bytes();
     if bytes.len() > MAX_TOPIC {
         return false;
     }

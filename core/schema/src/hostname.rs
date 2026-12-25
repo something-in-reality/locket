@@ -25,7 +25,8 @@ impl Hostname {
     }
 }
 
-const fn is_hostname(bytes: &[u8]) -> bool {
+const fn is_hostname(text: &str) -> bool {
+    let bytes = text.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_LEN {
         return false;
     }

@@ -15,7 +15,8 @@ const EXPECTED: &str = "a DNS label of lowercase letters, digits and `-`, beginn
 )]
 pub struct Name(Cow<'static, str>);
 
-const fn is_label(bytes: &[u8]) -> bool {
+const fn is_label(text: &str) -> bool {
+    let bytes = text.as_bytes();
     let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
         return false;
     };
