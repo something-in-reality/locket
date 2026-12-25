@@ -6,6 +6,7 @@
 #
 #   fmt     Formats the Rust and the nix in place.
 #   tree    Each crate's dependencies against nix/tree.toml, and what no source may hold (tests/whole/tree.rs).
+#   wit     The version of each interface against the release before (nix/scripts/wit.sh).
 #   wasm    The components as a release builds them, laid out in target/components, and the apps of the tests.
 #   clippy  Clippy, with warnings denied.
 #   test    The workspace's tests and its doc tests. The seeds of `whole` are those of `LOCKET_SEEDS`, or 1.
@@ -28,7 +29,7 @@ out=target/gate
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/locket
 mkdir -p "$out" "$cache"
 
-steps=(fmt tree wasm clippy test doc)
+steps=(fmt tree wit wasm clippy test doc)
 export LOCKET_SEEDS=${LOCKET_SEEDS:-1}
 if [ "${1-}" = --full ]; then
   shift
@@ -60,6 +61,16 @@ step_tree() {
     return 1
   fi
   nix/cg test -p whole --test whole --locked -- tree::
+}
+
+step_wit() {
+  local release before=target/before
+  release=$(git log -1 --format=%H --grep='^chore: release ' v5.0.0..HEAD^) || return
+  # What the hosts run that got no release since 5.0.0.
+  release=${release:-96e1ba1f}
+  mkdir -p "$before/$release" &&
+    git archive "$release" core/locket/wit | tar -x -C "$before/$release" &&
+    direnv exec "$top" bash nix/scripts/wit.sh "$before/$release/core/locket/wit" core/locket/wit
 }
 
 step_wasm() {

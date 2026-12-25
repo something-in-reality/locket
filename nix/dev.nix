@@ -45,6 +45,7 @@
         packages = [
           workspace.toolchain
           pkgs.cargo-nextest
+          pkgs.jq
           pkgs.wasm-tools
           config.treefmt.build.wrapper
           (command "locket-gate" "gate")
