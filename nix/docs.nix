@@ -32,7 +32,10 @@
       file =
         removeAttrs
           (lib.evalModules {
-            specialArgs.platforms = config.systems;
+            specialArgs = {
+              platforms = config.systems;
+              inputs = { };
+            };
             modules = [ ./options ];
           }).options
           [ "_module" ];

@@ -40,8 +40,8 @@ rec {
   # A path below `modules/`.
   entry = word "[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*" "path of a module below `modules/`, or of a folder of modules";
 
-  # The module of each provider that declares options of `kind`, `providers/<provider>/<kind>.nix`,
-  # by provider.
+  # The module of each provider of locket's own that declares options of `kind`,
+  # `providers/<provider>/<kind>.nix`, by provider.
   providers =
     kind:
     let
@@ -52,23 +52,29 @@ rec {
       lib.filterAttrs declares (builtins.readDir ../../providers)
     );
 
-  # A folder whose `default.nix` is `{ <account> = { … }; }`, each account with the options of `module`.
+  # A folder whose `default.nix` is `{ <account> = { … }; }`, each account with the options of the module that
+  # `module` returns of the name of the folder's option: its `accounts`, and its `path`.
   folder =
     module:
     let
-      accounts = types.submodule {
-        freeformType = types.attrsWith {
-          placeholder = "account";
-          elemType = types.submodule module;
+      accounts =
+        loc:
+        types.submodule {
+          freeformType = types.attrsWith {
+            placeholder = "account";
+            elemType = types.submodule (module (lib.last loc));
+          };
         };
-      };
     in
     lib.mkOptionType {
       name = "folder";
       description = "folder with a `default.nix`";
       check = path: types.path.check path && builtins.pathExists (path + "/default.nix");
-      merge = loc: accounts.merge loc;
-      inherit (accounts) getSubOptions;
+      merge = loc: definitions: {
+        accounts = (accounts loc).merge loc definitions;
+        path = (lib.last definitions).value;
+      };
+      getSubOptions = loc: (accounts loc).getSubOptions loc;
     };
 
   # An attribute set of the submodule `modules`' values by name, shown as `<placeholder>`.

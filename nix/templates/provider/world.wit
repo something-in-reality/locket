@@ -1,4 +1,4 @@
-package guest:paper;
+package paper:paper;
 
 /// Makes the sheets of each desk that `accounts.paper` has.
 world paper {

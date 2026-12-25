@@ -80,47 +80,69 @@ impl Manifest<'_> {
         })
     }
 
-    /// Adds the records of each name to the zone with the longest name that its own ends with. A locket
-    /// without a zone has its names from elsewhere.
+    /// Adds the records of each name to its zone ([`zones`]), whichever provider's. A locket without a zone
+    /// has its names from elsewhere.
     fn name(&self, resources: &mut Resources, served: &BTreeSet<&Hostname>) -> Result<(), Error> {
         let locket = &self.files.locket;
-        let has_zones = |provider: &&Name| {
-            let component = self.printed.components.get(*provider);
+        let has_zones = |provider: &Name| {
+            let component = self.printed.components.get(provider);
             component.is_some_and(|component| component.zones)
         };
-        let Some(provider) = locket.accounts.keys().find(has_zones) else {
+        let providers = resources
+            .iter_mut()
+            .filter(|(provider, _)| has_zones(provider));
+        let mut every: Vec<_> = providers.flat_map(|(_, zones)| zones).collect();
+        if every.is_empty() {
             return Ok(());
+        }
+        let mut add = |name: &Hostname, record: String, value: Value| {
+            let mut zones = zones(&mut every, name).peekable();
+            if zones.peek().is_none() {
+                return Err(Error::Zoneless(name.clone()));
+            }
+            for zone in zones {
+                match (zone.get_mut(&record), &value) {
+                    (Some(Value::Array(values)), Value::Array(more)) => {
+                        values.extend_from_slice(more);
+                    }
+                    _ => drop(zone.insert(record.clone(), value.clone())),
+                }
+            }
+            Ok(())
         };
-        let zones = resources.entry(provider.clone()).or_default();
-        let zoneless = |name: &Hostname| Error::Zoneless(name.clone(), provider.clone());
         if let Some(proxy) = &locket.proxy {
             for name in served {
-                let zone = zone(zones, name).ok_or_else(|| zoneless(name))?;
-                zone.insert(format!("address {name}"), json!(proxy));
+                add(name, format!("address {name}"), json!(proxy))?;
             }
         }
         let evaluations = declare::evaluations(locket, self.printed);
         for (name, records) in evaluations.values().flat_map(|host| &host.records) {
-            let zone = zone(zones, name).ok_or_else(|| zoneless(name))?;
             for Record { kind, value } in records {
-                let values = zone.entry(format!("record {name} {kind}"));
-                let values = values.or_insert_with(|| json!([])).as_array_mut();
-                values.expect("made as an array").push(json!(value));
+                add(name, format!("record {name} {kind}"), json!([value]))?;
             }
         }
         Ok(())
     }
 }
 
-/// Returns the zone with the longest name that `name` ends with.
-fn zone<'a, T>(zones: &'a mut BTreeMap<String, T>, name: &Hostname) -> Option<&'a mut T> {
-    let within = |(zone, _): &(&String, _)| {
-        let label = name.as_str().strip_suffix(zone.as_str());
+/// Returns the zone of `name`: the one with the longest name that `name` ends with, of each provider that has
+/// it.
+fn zones<'a, T>(
+    zones: &'a mut [(&String, &mut T)],
+    name: &Hostname,
+) -> impl Iterator<Item = &'a mut T> {
+    let within = |zone: &str| {
+        let label = name.as_str().strip_suffix(zone);
         label.is_some_and(|label| label.is_empty() || label.ends_with('.'))
     };
-    let zones = zones.iter_mut().filter(within);
-    let longest = zones.max_by_key(|(zone, _)| zone.len());
-    longest.map(|(_, resources)| resources)
+    let names = zones.iter().map(|(zone, _)| zone.as_str());
+    let longest = names
+        .filter(|zone| within(zone))
+        .max_by_key(|zone| zone.len());
+    let longest = longest.map(str::to_owned);
+    let zones = zones.iter_mut();
+    let zones = zones.filter(move |(zone, _)| Some(*zone) == longest.as_ref());
+    zones.map(|(_, zone)| &mut **zone)
 }
 
 #[cfg(test)]
@@ -129,15 +151,18 @@ mod tests {
 
     #[test]
     fn a_record_is_made_in_the_zone_with_the_longest_name_that_its_own_ends_with() {
-        let zones = ["example.org", "mail.example.org"];
-        let mut zones: BTreeMap<String, &str> = zones.map(|name| (name.to_owned(), name)).into();
-        let mut zone = |name: &str| {
+        let names = ["example.org", "mail.example.org", "example.org"].map(str::to_owned);
+        let mut places = [0, 1, 2];
+        let mut every: Vec<_> = names.iter().zip(&mut places).collect();
+        let mut of = |name: &str| {
             let name = name.parse().expect("a hostname");
-            zone(&mut zones, &name).copied()
+            zones(&mut every, &name)
+                .map(|place| *place)
+                .collect::<Vec<_>>()
         };
-        assert_eq!(zone("example.org"), Some("example.org"));
-        assert_eq!(zone("in.mail.example.org"), Some("mail.example.org"));
-        assert_eq!(zone("voicemail.example.org"), Some("example.org"));
-        assert_eq!(zone("example.net"), None);
+        assert_eq!(of("example.org"), [0, 2]);
+        assert_eq!(of("in.mail.example.org"), [1]);
+        assert_eq!(of("voicemail.example.org"), [0, 2]);
+        assert!(of("example.net").is_empty());
     }
 }

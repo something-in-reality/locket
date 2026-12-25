@@ -5,6 +5,7 @@
   config,
   lib,
   platforms,
+  inputs,
   ...
 }:
 let
@@ -25,6 +26,34 @@ let
       taken = lib.attrNames (lib.intersectAttrs (import ../components.nix lib) apps);
     in
     lib.throwIf (taken != [ ]) "app name `${lib.head taken}` is reserved for locket" apps;
+
+  own = providers "account";
+
+  # The options of an account of `provider`: those of locket's own provider of the name, or else of the flake
+  # input of it.
+  account =
+    provider:
+    let
+      input = inputs.${provider} or (throw "no flake input `${provider}` for `accounts.${provider}`");
+      said =
+        input.provider
+          or (throw "the flake input `${provider}` has no `provider`, as `lib.provider` makes one");
+    in
+    {
+      imports = [ (own.${provider} or said.account) ];
+      options.resources = mkOption {
+        type = types.attrsOf types.anything;
+        internal = true;
+        readOnly = true;
+        description = "What the options mean: each resource that `${provider}` makes in the account, by its name, with its settings.";
+      };
+      options.storage = mkOption {
+        type = types.attrsOf types.raw;
+        default = { };
+        internal = true;
+        description = "The buckets that `${provider}` can make in the account, by the scheme of their URL, each with the bucket's settings.";
+      };
+    };
 
   # The host that `description` says the locket's one component of its kind runs on.
   one =
@@ -91,28 +120,28 @@ in
       description = "The locket's apps, each the flake input of its name.";
     };
 
-    accounts = lib.mapAttrs (
-      provider: module:
-      mkOption {
-        type = types.nullOr (folder {
-          imports = [ module ];
-          options.resources = mkOption {
-            type = types.attrsOf types.anything;
-            internal = true;
-            readOnly = true;
-            description = "What the options mean: each resource that `${provider}` makes in the account, by its name, with its settings.";
+    accounts = mkOption {
+      type = types.submodule {
+        # What the options of a flake input's provider are, its flake alone says.
+        freeformType = types.attrsWith {
+          placeholder = "provider";
+          elemType = folder account // {
+            getSubOptions = _: { };
           };
-          options.storage = mkOption {
-            type = types.attrsOf types.raw;
-            default = { };
-            internal = true;
-            description = "The buckets that `${provider}` can make in the account, by the scheme of their URL, each with the bucket's settings.";
-          };
-        });
-        default = null;
-        example = lib.literalExpression "./accounts/${provider}";
-        description = "The folder of the accounts of `${provider}`: `default.nix`, which has the options of each account by its name, and the sealed files `token.secret`, the token that the provider acts with, and `storage.secret`, the key that opens the locket's bucket, if one of the accounts makes it.";
-      }
-    ) (providers "account");
+        };
+        options = lib.mapAttrs (
+          provider: _:
+          mkOption {
+            type = types.nullOr (folder account);
+            default = null;
+            example = lib.literalExpression "./accounts/${provider}";
+            description = "The folder of the accounts of `${provider}`: `default.nix`, which has the options of each account by its name, and the sealed files `token.secret`, the token that the provider acts with, and `storage.secret`, the key that opens the locket's bucket, if one of the accounts makes it.";
+          }
+        ) own;
+      };
+      default = { };
+      example = lib.literalExpression "{ cloudflare = ./accounts/cloudflare; }";
+      description = "The accounts of each provider, by its name: one of locket's own, or the flake input of that name, which has the options of its accounts.";
+    };
   };
 }

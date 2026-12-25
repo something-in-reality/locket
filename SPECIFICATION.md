@@ -51,6 +51,11 @@ What is wrong in the files is refused with its reason, and nothing changes.
   a setting that the kernel gives.
 - An app's flake says that, its world and its package, and changes nothing else of a host. What an app may do is what its
   world imports, and whatever is `root` beside it is a module that the files list.
+- `accounts.<name>` is of locket's own provider of that name, or else of the flake input of that name. The options of its
+  accounts are the provider's to say, and set nothing but what it makes there. A provider with an account runs on the builder's host
+  alone, and one without an account runs nowhere.
+- A provider whose accounts are zones makes the records of the locket's names, each in the longest zone that the name ends
+  with, at each provider that has that zone. A name without a zone is refused, unless no account is a zone.
 - A diff names each component that becomes `root` or opens sockets, and the topics of each new one.
 
 **Secrets**
@@ -60,7 +65,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
   `/run/secrets` and that no service names is a warning, with the line that names it. Whatever else a host's modules warn
   of is told with the diff too.
 - One that nix knows and that is not among the files is refused. One that no locket of the directory reads is a warning.
-- The folder of a provider's accounts has its token.
+- The folder of a provider's accounts has its token, which is a secret of the provider.
 - A sealed file, the password of a host's backups, a certificate's key and a machine's credential open for the component
   that uses them, on the hosts that need them, and for nobody else.
 - What a service or an activation wrote as it failed is in the log with the secrets of its host masked by `***`: each line

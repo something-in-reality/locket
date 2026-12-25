@@ -1,7 +1,8 @@
-# `locket.components`: what a host runs under its kernel, a component by its name, as `systemd.services` has its
-# services. An app's is set by what its flake says of it (`nix/locket.nix`), and each of locket's own by the
-# `component.nix` beside its world. What a component may do is what its world imports. The host's system has each as a file,
-# /etc/locket/components/<name>.json, which the kernel reads as it starts and as it is reloaded.
+# `locket.components`: what a host runs under its kernel, a component by its name, as `systemd.services` has
+# its services. That of an app or of a provider of accounts is set by what its flake says of it
+# (`nix/locket.nix`), and each other of locket's own by the `component.nix` beside its world. What a component
+# may do is what its world imports. The host's system has each as a file, /etc/locket/components/<name>.json,
+# which the kernel reads as it starts and as it is reloaded.
 {
   config,
   lib,

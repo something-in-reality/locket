@@ -25,7 +25,7 @@ let
 
   # The file as its options evaluate it. A file of `chain/` has the name of its locket.
   evaluated = lib.evalModules {
-    specialArgs = { inherit platforms; };
+    specialArgs = { inherit platforms inputs; };
     modules =
       map (lib.setDefaultModuleLocation file) (
         [ (import "${directory}/${file}") ]
@@ -87,9 +87,6 @@ let
       "${of} is `${file}`: it is a sealed file of the locket's directory, `<path>.secret`"
       (lib.removePrefix root file);
 
-  # The folder that `accounts.<provider>` names.
-  folder = provider: lib.last evaluated.options.accounts.${provider}.definitions;
-
   # What `storage` names: a folder, or a bucket with the one account that makes it.
   storage =
     let
@@ -102,11 +99,11 @@ let
             place: account:
             lib.optional (account.storage ? ${scheme}) ({
               inherit provider place;
-              key = sealedFile "the key of a bucket" (folder provider + "/storage.secret");
+              key = sealedFile "the key of a bucket" (locket.accounts.${provider}.path + "/storage.secret");
               settings = account.storage.${scheme};
             })
           )
-        ) locket.accounts
+        ) accounts
       );
       buckets = lib.concatLists makes;
     in
@@ -159,47 +156,88 @@ let
       lib.attrValues (lib.filterAttrs (name: _: name == provider) (providers "guest"))
     );
 
-  # The components of the apps on the host `name`, each with the hostnames that the file has for it. The flake input of
-  # an app's name says the rest: its world, its package, and its settings, topics and memory, which are defaults
-  # that a host's modules may replace. Each value is given its priority here, which leaves one with a priority or a
-  # condition of its own as an attribute set that its option's type refuses, and the input sets nothing else of a host.
+  # The component `name` as `said`, the outputs of the flake of an app or of a provider, says it, and as the
+  # locket's files give it, `given`. The flake says values alone, and nothing else of a host: its world, and
+  # its settings, topics and memory, which are defaults that a host's modules may replace. Each is given its
+  # priority here, which leaves one with a priority or a condition of its own as an attribute set that its
+  # option's type refuses.
+  placed =
+    name: said: given:
+    let
+      component =
+        said.component
+          or (throw "the flake input `${name}` has no `component`, as `lib.app` and `lib.provider` make one");
+      others = lib.attrNames (
+        removeAttrs component [
+          "memory"
+          "settings"
+          "topics"
+          "world"
+        ]
+      );
+    in
+    lib.throwIf (others != [ ])
+      "the flake input `${name}` has `component.${lib.head others}`: it says its `world`, `settings`, `topics` and `memory` alone"
+      (
+        lib.mapAttrsRecursive (_: lib.mkDefault) (removeAttrs component [ "world" ])
+        // lib.mapAttrs (_: lib.mkOverride lib.modules.defaultOverridePriority) (
+          given // { inherit (component) world; }
+        )
+      );
+
+  # The outputs of the flake input `name`, which `what` is.
+  input = what: name: inputs.${name} or (throw "no flake input `${name}` for the ${what} `${name}`");
+
+  # What the locket's flake says of its own providers, as the flake of any other says it.
+  own = lib.mapAttrs (
+    provider: _:
+    let
+      source = ../providers + "/${provider}";
+    in
+    import ./accounts.nix source (import "${source}/provider.nix")
+  ) (providers "account");
+
+  # The components of the apps on the host `name`, each the flake input of its name, with the hostnames and
+  # the secrets that the file has for it.
   apps =
     name:
     lib.mapAttrs (
       app:
       { hostnames, secrets, ... }:
       let
-        input = inputs.${app} or (throw "no flake input `${app}` for the app `${app}`");
-        component =
-          input.component or (throw "the flake input `${app}` has no `component`, as `lib.app` makes one");
-        others = lib.attrNames (
-          removeAttrs component [
-            "memory"
-            "settings"
-            "topics"
-            "world"
-          ]
-        );
+        said = input "app" app;
       in
-      lib.throwIf (others != [ ])
-        "the flake input `${app}` has `component.${lib.head others}`: an app says its `world`, `settings`, `topics` and `memory` alone"
-        (
-          lib.mapAttrsRecursive (_: lib.mkDefault) (removeAttrs component [ "world" ])
-          // lib.mapAttrs (_: lib.mkOverride lib.modules.defaultOverridePriority) {
-            inherit hostnames secrets;
-            inherit (component) world;
-            package = input.packages.${hosts.${name}.platform}.default;
-          }
-        )
+      placed app said {
+        inherit hostnames secrets;
+        package = said.packages.${hosts.${name}.platform}.default;
+      }
     ) (lib.filterAttrs (_: app: lib.elem name app.hosts) locket.apps);
 
-  # The token of each provider that has an account, as a secret of the component, on the builder's host, which
-  # runs it.
-  tokens =
+  # The components of the providers that have an account, on the builder's host, each with the token of its
+  # accounts.
+  accounting =
     name:
-    lib.mapAttrs (provider: _: { secrets.token = folder provider + "/token.secret"; }) (
-      lib.optionalAttrs (name == locket.builder or null) used
-    );
+    lib.mapAttrs (
+      provider:
+      { path, ... }:
+      let
+        said = own.${provider} or (input "provider" provider);
+      in
+      lib.throwIf (locket.apps ? ${provider})
+        "`${provider}` in `${file}` is an app and a provider of `accounts`: the name is of one component"
+        placed
+        provider
+        said
+        (
+          {
+            secrets.token = path + "/token.secret";
+            inherit (said.provider) zones;
+          }
+          // lib.optionalAttrs (!own ? ${provider}) {
+            package = said.packages.${hosts.${name}.platform}.default;
+          }
+        )
+    ) (lib.optionalAttrs (name == locket.builder or null) used);
 
   # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
   # kernel's module, with the kernel enabled, and its name, users, apps, locket and relay; what its machine needs; on the
@@ -237,7 +275,7 @@ let
             locket = {
               components = lib.mkMerge [
                 (apps name)
-                (tokens name)
+                (accounting name)
               ];
               inherit (locket) name;
               inherit (host) users;
@@ -368,17 +406,19 @@ let
       )) component
     );
 
-  # The providers that have an account.
-  used = lib.filterAttrs (_: accounts: accounts != { }) locket.accounts;
+  # The accounts of each provider, and the providers that have any.
+  accounts = lib.mapAttrs (_: folder: folder.accounts) locket.accounts;
+  used = lib.filterAttrs (_: folder: folder.accounts != { }) locket.accounts;
 in
 {
   inherit file systems;
-  inherit (locket) name accounts;
+  inherit (locket) name;
+  inherit accounts;
 
   # The sealed files that the locket reads.
   sealed =
     lib.mapAttrsToList (
-      provider: _: sealedFile "the token of `${provider}`" (folder provider + "/token.secret")
+      provider: { path, ... }: sealedFile "the token of `${provider}`" (path + "/token.secret")
     ) used
     ++ keys
     ++ lib.concatLists (
@@ -405,7 +445,7 @@ in
       ]
       // {
         hosts = lib.mapAttrs (_: host: removeAttrs host [ "modules" ]) hosts;
-        accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) locket.accounts;
+        accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) accounts;
       }
       // lib.optionalAttrs (locket ? storage) { inherit storage; };
     hosts = lib.mapAttrs (_: hostOf) systems;

@@ -1,5 +1,4 @@
-//! What a provider is: its folder, and nothing elsewhere. `tests/guests/paper` is one
-//! that is made up.
+//! What a provider is: its flake, and nothing in locket. That of the template `provider` is made up.
 
 use std::time::Duration;
 
@@ -11,7 +10,7 @@ use crate::files::{Files, LAPTOP};
 use crate::life::Life;
 use crate::stories::{deploys, must};
 
-const GUARANTEE: &str = "a_provider_is_its_folder";
+const GUARANTEE: &str = "a_provider_is_its_flake";
 
 /// The time in which a controller looks for what drifted.
 const LOOKS: Duration = Duration::from_secs(16 * 60);
@@ -38,7 +37,7 @@ fn write(life: &Life, name: &str, sheet: Value) {
 }
 
 #[test]
-fn a_provider_is_its_folder() {
+fn a_provider_is_its_flake() {
     live(Files::default(), async |life| {
         deploys(life, 0).await?;
         let command = &life.world.command;
@@ -50,7 +49,8 @@ fn a_provider_is_its_folder() {
 
         lay(life, "desk", json!({ "sheet one": "a", "sheet two": "b" })).await;
         let diff = command.diff(LAPTOP).await;
-        let shown = diff.out.contains("paper desk") && diff.out.contains("comes with a deploy");
+        let new = "and says so once it runs: paper on vm";
+        let shown = diff.out.contains(new);
         must(diff.code == 0 && shown, GUARANTEE, diff)?;
         deploys(life, 0).await?;
         let both = json!({ "one": "a", "theirs": "by hand", "two": "b" });

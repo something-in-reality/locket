@@ -83,12 +83,13 @@
           # its `settings`, `topics` and `memory`, as `locket.components.<name>` has them (nix/modules/components.nix).
           #
           # - `packages.<system>.default`, its component as the release's are built, its world
-          #   resolved against this locket's WIT and its dependency `locket` this locket's crate, in
-          #   place of the revision its Cargo.lock names.
+          #   resolved against this locket's WIT, and its dependencies `locket`, `controller` and `provider` this
+          #   locket's crates, in place of the revision its Cargo.lock names.
           # - `component`, what it says of the component, with its `world`, from which a locket's flake sets the
           #   component of the app's name (nix/locket.nix).
           # - `devShells.<system>.default`, the toolchain and the C toolchain of wasm32-wasip3, which
-          #   links that WIT at `deps` and in which cargo writes the app's Cargo.lock.
+          #   links that WIT at `deps`, has cargo use the same crates (`.cargo/config.toml`), and in which cargo writes
+          #   the app's Cargo.lock.
           lib.app = app: component: {
             packages = each ({ workspace, ... }: { default = workspace.app app.self; });
             component = {
@@ -103,11 +104,24 @@
                   env = workspace.wasmEnv;
                   shellHook = ''
                     if [ ! -e deps ] || [ -L deps ]; then ln -sfn ${workspace.wit} deps; fi
+                    mkdir -p .cargo
+                    if [ ! -e .cargo/config.toml ] || [ -L .cargo/config.toml ]; then
+                      ln -sfn ${workspace.patch app.self} .cargo/config.toml
+                    fi
                   '';
                 };
               }
             );
           };
+          # What the flake of a provider of accounts applies to its inputs and to what it says of itself
+          # (nix/accounts.nix): an app's outputs, and `provider`, from which a locket's flake has the options
+          # of `accounts.<name>`.
+          lib.provider =
+            provider: said:
+            let
+              made = import ./nix/accounts.nix provider.self said;
+            in
+            self.lib.app provider made.component // { inherit (made) provider; };
           # What `locket new` instantiates: a locket's directory, and an app.
           templates = {
             locket = {
@@ -117,6 +131,10 @@
             app = {
               path = ./nix/templates/app;
               description = "An app: a component in its own repository";
+            };
+            provider = {
+              path = ./nix/templates/provider;
+              description = "A provider of accounts: a component in its own repository, and the options of an account";
             };
           };
           # A host's kernel, on NixOS and on a Mac, each changing nothing until

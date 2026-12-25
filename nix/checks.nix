@@ -1,10 +1,10 @@
 # The flake's checks, over the fixture locket in checks/fixture/, the two of checks/chain/, and the locket
 # with a relay in checks/relay/: `evaluation` and `modules`, rules that span modules or a module and the
-# locket's files, each holding once it evaluates; what a host installs, built: `package`, `image` on
-# Linux, and `app`, the app template built by `lib.app`; `boots` on Linux, what that image's system
-# boots against what is said of it before; and `launcher`, the Mac's launcher, which no cargo builds,
-# linted as the workspace is. The gate's steps run cargo's formatting, lints and tests; no check
-# repeats them.
+# locket's files, each holding once it evaluates; what a host installs, built: `package`, `image` on Linux,
+# and `app` and `provider`, the templates, once they load as `lib.app` and `lib.provider` build them; `boots`
+# on Linux, what that image's system boots against what is said of it before; and `launcher`, the Mac's
+# launcher, which no cargo builds, linted as the workspace is. The gate's steps run cargo's formatting, lints
+# and tests; no check repeats them.
 #
 # `packages.deps` is what the checks reuse from one commit to the next, which the gate's step
 # `flake` pins: the workspace's dependency builds (package.nix) and the app template's.
@@ -28,7 +28,13 @@ in
 
       chain = self.lib.outputs {
         self = ./checks/chain;
-        inherit notes;
+        inherit notes paper;
+      };
+
+      # The flake of the template of a provider.
+      paper = (import ./templates/provider/flake.nix).outputs {
+        self = self.templates.provider.path;
+        locket = self;
       };
 
       # The flake of the app `notes`, which also has a module of a host.
@@ -259,6 +265,7 @@ in
                       cloudflare.token = "accounts/cloudflare/token.secret";
                       github.token = "accounts/github/token.secret";
                       google-cloud.token = "accounts/google-cloud/token.secret";
+                      paper.token = "accounts/paper/token.secret";
                     };
                   };
                 };
@@ -315,6 +322,27 @@ in
                   };
                 };
                 google-cloud.acme = { };
+                paper.desk."sheet greeting" = "hello";
+              };
+            inherit got;
+          };
+        "a provider of a flake input is the component of its name, on the builder's host alone, and says no more than one of locket's own" =
+          let
+            vm = chain.nixosConfigurations."home/vm".config.locket.components;
+            got = (lockets chain).home.components.paper // {
+              inherit (vm.paper) memory package settings;
+            };
+          in
+          {
+            holds =
+              got == {
+                hosts = [ "vm" ];
+                hostnames = [ ];
+                memory = 67108864;
+                settings = { };
+                inherit ((lockets chain).home.components.github) topics world;
+                zones = false;
+                package = paper.packages.aarch64-linux.default;
               };
             inherit got;
           };
@@ -977,20 +1005,41 @@ in
 
       # The app template as `lib.app` builds an app, with no Cargo.lock: its first build resolves
       # one among the crates the workspace's Cargo.lock names.
-      app = (self.lib.app { self = self.templates.app.path; } { }).packages.${system}.default;
+      template = self.lib.app { self = self.templates.app.path; } { };
+
+      # The component of the flake `outputs`, once it loads, as a host's system has it.
+      loads =
+        name: outputs:
+        pkgs.runCommand name { } ''
+          ${lib.getExe' self'.packages.default "locketd"} check ${
+            pkgs.writeText "${name}.json" (
+              builtins.toJSON {
+                memory = 67108864;
+                settings = { };
+                package = "${outputs.packages.${system}.default}";
+                world = import ./world.nix lib outputs.component.world;
+              }
+            )
+          }
+          touch $out
+        '';
     in
     {
       checks = {
         evaluation = verdict evaluation;
         modules = verdict modules;
         package = self'.packages.default;
-        inherit app launcher;
+        inherit launcher;
+        app = loads "app" template;
+        provider = loads "provider" paper;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         inherit boots;
         image = fixture.packages.${system}.image;
       };
 
-      packages.deps = pkgs.linkFarm "locket-deps" (workspace.deps // { app = app.cargoArtifacts; });
+      packages.deps = pkgs.linkFarm "locket-deps" (
+        workspace.deps // { app = template.packages.${system}.default.cargoArtifacts; }
+      );
     };
 }

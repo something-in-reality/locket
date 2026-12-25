@@ -66,6 +66,25 @@ fn a_release_installs_the_next() {
     });
 }
 
+/// A provider makes only what is written for its own version, so it cannot say what it would do. What switches a host
+/// reads what any release writes.
+#[test]
+fn a_diff_of_an_upgrade_says_why_a_host_restarts_and_names_the_providers_in_one_line() {
+    before(async |life| {
+        let upgrades = |files: &mut Files| {
+            next(files);
+            files.host(VM).revision += 4;
+        };
+        life.world.edit(upgrades).await;
+        let diff = life.world.command.diff(LAPTOP).await;
+        let says = |text: &str| diff.out.matches(text).count() == 1;
+        let restarts = says(&format!("warning: {VM} restarts: its kernel changes\n"));
+        let providers = says("and says so once it runs: cloudflare on vm, google-cloud on vm\n");
+        let right = diff.code == 0 && restarts && providers;
+        must(right, "a_release_is_deployed_with_a_diff", &diff)
+    });
+}
+
 #[test]
 fn a_guest_that_the_release_before_made_stays_as_it_is_and_is_the_lockets() {
     let mut files = Files::default();

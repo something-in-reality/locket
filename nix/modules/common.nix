@@ -67,9 +67,6 @@ in
     ./kept.nix
     ../../proxy/component.nix
     ../../system/builder/component.nix
-    ../../providers/cloudflare/component.nix
-    ../../providers/github/component.nix
-    ../../providers/google-cloud/component.nix
   ];
 
   options.services.locket = {

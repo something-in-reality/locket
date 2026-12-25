@@ -110,7 +110,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         },
         // What is served.
         nix(
-            "no zone of `accounts.cloudflare` has the name `www.example.net`",
+            "no zone of `accounts` has the name `www.example.net`",
             |it| {
                 let record = json!([{ "type": "TXT", "value": "a text" }]);
                 it["hosts"]["vm"]["records"]["www.example.net"] = record;

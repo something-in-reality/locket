@@ -84,11 +84,15 @@ pub(crate) fn workspace(path: &str) -> PathBuf {
 }
 
 /// Returns what nix calls the system of `host` in `files`: its path and its derivation. Its name says the
-/// revision of the host's configuration, and that of each app on it: `system-cloud-2+notes-1`.
+/// revision of the host's configuration, that of each app on it, and each of [`OTHERS`] that has an account:
+/// `system-vm-2+notes-1=github`.
 pub(crate) fn system(files: &Files, host: &str) -> (StorePath, StorePath) {
     let mut name = format!("system-{host}-{}", files.hosts[host].revision);
     for (app, declared) in files.apps_on(host) {
         name.push_str(&format!("+{app}-{}", declared.revision));
+    }
+    for provider in others(files).filter(|_| host == VM) {
+        name.push_str(&format!("={provider}"));
     }
     (path(&name), path(&format!("{name}.drv")))
 }
@@ -116,11 +120,14 @@ static FIXTURE: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(text).expect("what nix prints")
 });
 
-/// Returns the components of locket's own on the hosts of `files`: each runs where it does in the fixture, whose hosts
-/// have the names of the first three here. The provider `paper` is one as those of accounts are.
+/// Returns the components of locket's own on the hosts of `files`: each runs where it does in the fixture,
+/// whose hosts have the names of the first three here. The fixture has no account of the providers in
+/// [`OTHERS`], each of which runs where another of accounts does once the files have one of it.
 fn own(files: &Files) -> serde_json::Map<String, Value> {
     let mut own = FIXTURE["components"].as_object().expect("a map").clone();
-    own.insert(PAPER.to_owned(), own["github"].clone());
+    for provider in others(files) {
+        own.insert(provider.clone(), account());
+    }
     for component in own.values_mut() {
         let runs = component["hosts"].as_array().expect("hosts").clone();
         let like = |host: &str| Value::from(if host == SPARE { CLOUD } else { host });
@@ -162,11 +169,28 @@ fn settings(name: &str, revision: u32, roots: &str) -> Value {
     }
 }
 
-/// The provider that the tests bring.
+/// The provider of the template.
 const PAPER: &str = "paper";
 
+/// The providers of which the fixture has no account.
+const OTHERS: [&str; 2] = ["github", PAPER];
+
+/// Returns those of [`OTHERS`] that have an account.
+fn others(files: &Files) -> impl Iterator<Item = &String> {
+    let accounts = files.accounts.keys();
+    accounts.filter(|provider| OTHERS.contains(&provider.as_str()))
+}
+
+/// Returns what every host knows of one of [`OTHERS`]: what the fixture has of another provider of accounts,
+/// which are no zones.
+fn account() -> Value {
+    let mut account = FIXTURE["components"]["cloudflare"].clone();
+    account["zones"] = json!(false);
+    account
+}
+
 fn is_own(name: &str) -> bool {
-    name == PAPER || FIXTURE["components"].get(name).is_some()
+    OTHERS.contains(&name) || FIXTURE["components"].get(name).is_some()
 }
 
 /// Returns the world of the app `app` at `revision`: its guest's, less what it does not say.
@@ -190,13 +214,14 @@ fn world(app: &str, revision: u32) -> Value {
 
 /// Returns the revision of the host's configuration in the system at `path`: 0 for an image's.
 pub(crate) fn revision(path: &StorePath) -> Option<u32> {
-    let system = path.name().split('+').next()?;
+    let system = path.name().split(['+', '=']).next()?;
     revised(system).map(|(_, revision)| revision)
 }
 
 /// Returns the revision of `app` in the system at `path`, if it has it.
 pub(crate) fn revision_of(app: &str, path: &StorePath) -> Option<u32> {
-    let mut apps = path.name().split('+').skip(1).filter_map(revised);
+    let apps = path.name().split('=').next()?;
+    let mut apps = apps.split('+').skip(1).filter_map(revised);
     apps.find_map(|(name, revision)| (name == app).then_some(revision))
 }
 
@@ -428,7 +453,7 @@ impl simulation::Files for Evaluated {
         let of = file.name().strip_suffix(".json").and_then(revised);
         let (name, revision) = of.expect("a component's file");
         let world = match name {
-            PAPER => FIXTURE["components"]["github"]["world"].clone(),
+            name if OTHERS.contains(&name) => account()["world"].clone(),
             name if is_own(name) => FIXTURE["components"][name]["world"].clone(),
             app => world(app, revision),
         };

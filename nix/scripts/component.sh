@@ -4,7 +4,7 @@
 #
 #   component.sh crates
 #       Prints each component's crate directory in the workspace: each folder of the tree, or of
-#       one of its folders, that has a `component.nix`.
+#       one of its folders, that has a `component.nix` or a `provider.nix`.
 #   component.sh packages <crate>[#<name>]...
 #       Prints cargo's `-p` of the package of each crate directory, by its path:
 #       `-p path+file://<directory>[#<name>]`, the name being the directory's own where none is
@@ -17,7 +17,7 @@ set -euo pipefail
 case "${1-}" in
   crates)
     shopt -s nullglob
-    dirname */component.nix */*/component.nix
+    dirname */{component,provider}.nix */*/{component,provider}.nix
     ;;
   packages)
     shift

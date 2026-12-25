@@ -7,13 +7,13 @@
 # - `iroh-relay`: iroh's relay server, the version the workspace's `iroh` speaks.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
 #
-# `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake
-# build with: `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its
-# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `component`, the
-# one build of a component; `release`, each component of locket's as `<name>/`; `wit`, the WIT
-# packages an app's world resolves against; `app`, an app's flake source built by it; and `deps`,
-# the dependency builds of the programs and the release with what they build from, which the checks
-# reuse from one commit to the next.
+# `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake build with:
+# `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its Cargo.lock names;
+# `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `component`, the one build of a component;
+# `release`, each component of locket's as `<name>/`; `wit`, the WIT packages an app's world resolves against;
+# `app`, an app's flake source built by it; `patch`, cargo's configuration that has such a source use the
+# crates of these sources; and `deps`, the dependency builds of the programs and the release with what they
+# build from, which the checks reuse from one commit to the next.
 { inputs, ... }:
 {
   perSystem =
@@ -155,12 +155,36 @@
         cp -r ${../core/locket/wit}/*.wit ${../core/locket/wit/deps}/* $out/
       '';
 
-      # The app of the flake source `source`: its one package, a component laid out as the output
-      # itself, from its Cargo sources and its WIT, with `wit` in its `deps/`. The
-      # dependency `locket`, of an app that has it, is the crate of the workspace's sources `src`,
-      # linked at `locket/`, in place of the revision of locket's repository its Cargo.lock names,
-      # so the crate and `wit` are of one revision. The lock is resolved again among the registry's
-      # crates that it and the workspace's Cargo.lock name.
+      # The crates that an app or a provider is written against, each a folder of `core/`.
+      crates = [
+        "locket"
+        "controller"
+        "provider"
+      ];
+
+      # Those of `crates` that the Cargo manifest `manifest` depends on.
+      used =
+        manifest:
+        lib.filter (
+          crate: manifest.dependencies or { } ? ${crate} || manifest.dev-dependencies or { } ? ${crate}
+        ) crates;
+
+      patch =
+        source:
+        let
+          patched = lib.genAttrs (used (lib.importTOML "${source}/Cargo.toml")) (crate: {
+            path = "${src}/core/${crate}";
+          });
+        in
+        (pkgs.formats.toml { }).generate "config.toml" (
+          lib.optionalAttrs (patched != { }) { patch.${repository} = patched; }
+        );
+
+      # The app of the flake source `source`: its one package, a component laid out as the output itself, from
+      # its Cargo sources and its WIT, with `wit` in its `deps/`. Each of its dependencies that is of `crates`
+      # is that crate of the workspace's sources `src`, linked at `locket/`, in place of the revision of
+      # locket's repository its Cargo.lock names, so the crates and `wit` are of one revision. The lock is
+      # resolved again among the registry's crates that it and the workspace's Cargo.lock name.
       app =
         source:
         let
@@ -171,7 +195,32 @@
           };
           manifest = lib.importTOML "${appSrc}/Cargo.toml";
           pname = manifest.package.name;
-          depends = manifest.dependencies or { } ? locket;
+          linked = lib.mapAttrs (
+            _:
+            lib.mapAttrs (
+              crate: dependency:
+              if lib.elem crate crates then
+                removeAttrs dependency [
+                  "branch"
+                  "git"
+                  "rev"
+                  "tag"
+                ]
+                // {
+                  path = "locket/core/${crate}";
+                }
+              else
+                dependency
+            )
+          );
+          written = (pkgs.formats.toml { }).generate "Cargo.toml" (
+            manifest
+            // linked (
+              lib.getAttrs (lib.intersectLists [ "dependencies" "dev-dependencies" ] (
+                lib.attrNames manifest
+              )) manifest
+            )
+          );
           lock = "${appSrc}/Cargo.lock";
         in
         component {
@@ -192,16 +241,16 @@
             mkdir -p "$sourceRoot/deps"
             cp -r --no-preserve=mode ${wit}/. "$sourceRoot/deps/"
           ''
-          + lib.optionalString depends ''
+          + lib.optionalString (used manifest != [ ]) ''
             ln -s ${src} "$sourceRoot/locket"
+            cp --no-preserve=mode ${written} "$sourceRoot/Cargo.toml"
           '';
-          preBuild =
-            lib.optionalString depends ''
-              cargo add --offline --path locket/core/locket
-            ''
-            + ''
-              cargo update --offline --workspace
-            '';
+          # The artifacts have a stand-in for the app's own crate. Its sources have to be newer than those for
+          # cargo to compile them, and in the store every file is of one age.
+          preBuild = ''
+            find . -path ./target -prune -o -name '*.rs' -exec touch {} +
+            cargo update --offline --workspace
+          '';
         };
 
       # The format of the release's declarations: a number of its sources, which are the same on every
@@ -285,6 +334,7 @@
           release
           wit
           app
+          patch
           ;
         deps = {
           cli = cli.cargoArtifacts;

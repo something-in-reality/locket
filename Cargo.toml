@@ -7,6 +7,7 @@ members = [
   "core/*",
   "providers/*",
   "nix/templates/app",
+  "nix/templates/provider",
   "proxy",
   "system/*",
   "tests/simulation",
@@ -48,6 +49,12 @@ unwrap_used = "deny"
 panic = "warn"
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
+
+# The crates that a provider's template names by their repository.
+[patch."https://github.com/something-in-reality/locket"]
+controller = { path = "core/controller" }
+locket = { path = "core/locket" }
+provider = { path = "core/provider" }
 
 [workspace.dependencies]
 identity = { path = "core/identity" }

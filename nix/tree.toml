@@ -12,6 +12,7 @@
 "core/controller" = ["core/locket"]
 "core/provider" = ["core/(locket|controller)"]
 "providers/*" = ["core/(locket|controller|provider)"]
+"nix/templates/provider" = ["core/(locket|controller|provider)"]
 "proxy" = ["core/(locket|seal)"]
 "system/*" = ["core/(locket|controller)", "system/host"]
 "bin/*" = ["core/*"]

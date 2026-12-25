@@ -52,9 +52,8 @@ pub enum Error {
     Unrelayed(Hostname),
     #[error("hostname `{0}` is served by the proxy and cannot have its own address records")]
     Addressed(Hostname),
-    /// The provider's accounts are zones.
-    #[error("no zone of `accounts.{1}` has the name `{0}`")]
-    Zoneless(Hostname, Name),
+    #[error("no zone of `accounts` has the name `{0}`")]
+    Zoneless(Hostname),
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
     #[error("`{component}` has the topic `{topic}` kept `{kept}`, and locket has none that is")]
@@ -101,9 +100,11 @@ impl Error {
                 "where `{provider}` works in accounts, add `{place}` to the `default.nix` of the folder that \
                  `accounts.{provider}` names; where it runs on hosts, name one that it runs on"
             )),
-            Error::Zoneless(_, provider) => Some(format!(
-                "add its zone to the `default.nix` of the folder that `accounts.{provider}` names"
-            )),
+            Error::Zoneless(_) => Some(
+                "add its zone to the `default.nix` of the folder that `accounts.<provider>` names, of the provider \
+                 that has it"
+                    .to_owned(),
+            ),
             Error::Unsealed(file) => Some(format!("seal it: `locket seal {file}`")),
             Error::NoBuilder => Some("name its host: `builder = \"<host>\";`".to_owned()),
             Error::Remade { host, .. } => Some(format!(

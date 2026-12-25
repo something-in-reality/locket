@@ -17,6 +17,7 @@
   accounts.cloudflare = ../accounts/cloudflare;
   accounts.github = ../accounts/github;
   accounts.google-cloud = ../accounts/google-cloud;
+  accounts.paper = ../accounts/paper; # one that locket has not: the flake input of its name
 
   # The machines, each with one of `platform`, for a machine that a person installs, and the provider that
   # makes it. A host of another platform than the builder's, as the Mac is, builds its own system.

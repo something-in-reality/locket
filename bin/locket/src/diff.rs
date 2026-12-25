@@ -150,7 +150,10 @@ impl Plan {
             ))
         }));
         // Both at once, since a controller may need the database to answer.
-        let looks = looked(&locketd, running, &declaration);
+        let (asked, waits) = controllers(running, &declaration)
+            .into_iter()
+            .partition(|own| answers(running, &declaration, own));
+        let looks = looked(&locketd, asked, &declaration);
         let (looked, story) = futures::join!(looks, told(&locketd, &running.database));
 
         let story = story.unwrap_or_else(|silent| {
@@ -164,7 +167,15 @@ impl Plan {
                 key.resource.is_none() && matches!(stage, Stage::Failing(..))
             });
         notes.extend(unknown.iter().filter_map(planned));
-        if !unknown.is_empty() {
+        let waits: Vec<String> = waits.iter().map(subject).collect();
+        if !waits.is_empty() {
+            let text = format!(
+                "what these would do is not shown, as each is new or of another version, and says so once it runs: {}",
+                waits.join(", ")
+            );
+            notes.push(Line::warning(text));
+        }
+        if !unknown.is_empty() || !waits.is_empty() {
             let text = "what a controller that cannot say would lose is not shown, and a deploy refuses that \
                         until it is named; its other changes are made without having been shown";
             notes.push(Line::warning(text));
@@ -197,7 +208,7 @@ impl Plan {
             }
         }
         lines.extend(notes);
-        losses.unknown = unknown.keys().map(subject).collect();
+        losses.unknown = unknown.keys().map(subject).chain(waits).collect();
         Ok(Plan {
             before,
             next: match moves {
@@ -249,13 +260,10 @@ fn stand() -> Seed<Root> {
     Seed::from_words(&words).expect("the words of a key of zeros")
 }
 
-/// Returns the own key of each controller that runs, and that `to` keeps.
+/// Returns the own key of each controller that `to` has on the hosts of `running`.
 fn controllers(running: &Declaration, to: &Declaration) -> Vec<Key> {
     let controllers = running.hosts.keys().flat_map(|host| {
-        let kept: BTreeSet<&Name> = to.controllers(host).collect();
-        let controllers = running.controllers(host);
-        let controllers = controllers.filter(move |controller| kept.contains(controller));
-        controllers.map(move |controller| Key {
+        to.controllers(host).map(move |controller| Key {
             host: host.clone(),
             controller: controller.clone(),
             resource: None,
@@ -289,14 +297,17 @@ async fn ask(
     Ok(changes.chain(lacks).collect())
 }
 
-/// Asks each controller that runs, and that `to` keeps, what it would do with `to`. One that does
-/// not answer is [`Stage::Failing`].
-async fn looked(
-    locketd: &Locketd,
-    running: &Declaration,
-    to: &Declaration,
-) -> BTreeMap<Key, Stage> {
-    let looks = controllers(running, to).into_iter().map(async |own| {
+/// Returns whether the controller `own` runs, and is of the version that its part of `to` is written for.
+fn answers(running: &Declaration, to: &Declaration, own: &Key) -> bool {
+    let [runs, next] = [running, to].map(|it| it.part(&own.controller, &own.host));
+    let mut controllers = running.controllers(&own.host);
+    controllers.any(|controller| *controller == own.controller)
+        && runs.version.is_none_or(|version| next.is_for(&version))
+}
+
+/// Asks each of the controllers `asked` what it would do with `to`. One that does not answer is [`Stage::Failing`].
+async fn looked(locketd: &Locketd, asked: Vec<Key>, to: &Declaration) -> BTreeMap<Key, Stage> {
+    let looks = asked.into_iter().map(async |own| {
         let why = match timeout(PATIENCE, ask(locketd, &own, to)).await {
             Ok(Ok(stages)) => return stages,
             Ok(Err(error)) => error.to_string(),

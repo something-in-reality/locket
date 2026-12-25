@@ -50,29 +50,6 @@
       },
       "zones": true
     },
-    "github": {
-      "hostnames": [],
-      "hosts": [
-        "vm"
-      ],
-      "topics": {
-        "locket.resource.v1": "forever"
-      },
-      "world": {
-        "exports": [
-          "wasi:cli/run@0.3.2",
-          "locket:controller/look@4.0.0"
-        ],
-        "imports": [
-          "locket:database/read@3.0.0",
-          "locket:database/write@3.0.0",
-          "locket:controller/resources@4.0.0",
-          "wasi:http/client@0.3.2",
-          "locket:key/open@3.0.0"
-        ]
-      },
-      "zones": false
-    },
     "google-cloud": {
       "hostnames": [],
       "hosts": [
@@ -345,7 +322,6 @@
       "components": {
         "builder": "/nix/store/1rvnry0mc6d9b03cps8rs908vkhsvjqr-builder.json",
         "cloudflare": "/nix/store/0lqqj22zbych7hamyizkc6yj8sq70pq0-cloudflare.json",
-        "github": "/nix/store/1g4rxmgxrc9r6hpymvgfrwplc66gl1dx-github.json",
         "google-cloud": "/nix/store/1yrwskqy0s7mjnsmyqdbsil70g1imirf-google-cloud.json",
         "nixos": "/nix/store/1nhlrjrrx9m1vj00nb4sl3px1q5nwwrl-nixos.json",
         "proxy": "/nix/store/0fanba3f2md1svmfawf56kvqjbz5y5b1-proxy.json"
