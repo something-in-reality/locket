@@ -9,7 +9,7 @@ use locket::schema::declaration::Digest;
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use sha2::{Digest as _, Sha256};
 
-use super::Error;
+use crate::Error;
 
 const CHUNK: usize = 1 << 20;
 
@@ -19,7 +19,7 @@ const HEADER: usize = 18;
 /// The most bytes of a zstd block with its header, and of the checksum after a frame's last block.
 const BLOCK: usize = 3 + (128 << 10) + 4;
 
-pub(super) struct Image<S> {
+pub(crate) struct Image<S> {
     file: S,
     /// The hash of the bytes read so far.
     read: Sha256,
@@ -41,8 +41,8 @@ impl<S> fmt::Debug for Image<S> {
     }
 }
 
-impl<S: Stream<Item = Result<Bytes, crate::Error>> + Unpin> Image<S> {
-    pub(super) async fn new(file: S, declared: Digest) -> Result<Image<S>, Error> {
+impl<S: Stream<Item = Result<Bytes, provider::Error>> + Unpin> Image<S> {
+    pub(crate) async fn new(file: S, declared: Digest) -> Result<Image<S>, Error> {
         let mut image = Image {
             file,
             read: Sha256::new(),
@@ -63,14 +63,14 @@ impl<S: Stream<Item = Result<Bytes, crate::Error>> + Unpin> Image<S> {
         Ok(image)
     }
 
-    pub(super) fn size(&self) -> u64 {
+    pub(crate) fn size(&self) -> u64 {
         self.decoder.content_size()
     }
 
     /// Returns the next bytes of the disk, or `None` at its end, once the file is read whole and is the one
     /// declared. One block is decompressed at a time, so the decoder stores only the frame's window and one
     /// block.
-    pub(super) async fn next(&mut self) -> Result<Option<&[u8]>, Error> {
+    pub(crate) async fn next(&mut self) -> Result<Option<&[u8]>, Error> {
         loop {
             let written = self.decoder.read(&mut self.output).map_err(Error::Read)?;
             if written > 0 {

@@ -1,6 +1,6 @@
 [package]
 name = "provider"
-description = "What locket's providers share: the client of a REST API, an account's settings and a machine's disk"
+description = "What locket's providers share: the client of a REST API and an account's settings"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,12 +26,6 @@ futures.workspace = true
 # How many requests are open at once.
 tokio = { workspace = true, features = ["sync"] }
 url.workspace = true
-# A machine's image: decompressed, and checked against its digest.
-ruzstd.workspace = true
-sha2.workspace = true
-# A credential written on a disk's ESP as the disk passes.
-fatfs.workspace = true
-gpt.workspace = true
 # A request the provider refused is sent again.
 backon.workspace = true
 serde_json.workspace = true

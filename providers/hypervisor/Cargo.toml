@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 locket.workspace = true
 controller.workspace = true
 provider.workspace = true
+disk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytesize = { workspace = true, features = ["serde"] }

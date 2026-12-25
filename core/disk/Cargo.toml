@@ -1,0 +1,28 @@
+[package]
+name = "disk"
+description = "A new machine's disk, made of its platform's image and its host's credential"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+locket.workspace = true
+# The request for the image.
+provider.workspace = true
+bytes.workspace = true
+futures.workspace = true
+# The image, decompressed, and checked against its digest.
+ruzstd.workspace = true
+sha2.workspace = true
+# The credential, written on the disk's ESP as the disk passes.
+fatfs.workspace = true
+gpt.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The runtime of the tests.
+tokio = { workspace = true, features = ["macros", "rt"] }

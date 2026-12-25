@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Change, Found, Resources};
+use disk::CONTENTS;
 use locket::schema::declaration::{self, Ports};
-use provider::disk::CONTENTS;
 use serde::Serialize;
 
 use crate::State;

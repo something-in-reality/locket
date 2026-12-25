@@ -1442,6 +1442,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "disk"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "fatfs",
+ "futures",
+ "gpt",
+ "locket",
+ "provider",
+ "ruzstd",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2092,6 +2108,7 @@ dependencies = [
  "bytes",
  "bytesize",
  "controller",
+ "disk",
  "flate2",
  "futures",
  "http",
@@ -2424,6 +2441,7 @@ version = "0.0.0"
 dependencies = [
  "bytesize",
  "controller",
+ "disk",
  "locket",
  "provider",
  "serde",
@@ -4624,16 +4642,12 @@ dependencies = [
  "backon",
  "bytes",
  "controller",
- "fatfs",
  "futures",
- "gpt",
  "http",
  "http-body-util",
  "locket",
- "ruzstd",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "url",

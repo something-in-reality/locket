@@ -15,7 +15,6 @@ use locket::schema::declaration::credential;
 use locket::schema::setting::HOST;
 use locket::schema::{Error, Name, Report, Result};
 use locket::{Command, Process, key, setting};
-use provider::disk;
 use wasip3::filesystem::types::{Descriptor, ErrorCode, PathFlags};
 
 use crate::guest::{Guest, List, State, Step, Wanted};

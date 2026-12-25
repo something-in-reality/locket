@@ -15,7 +15,6 @@ use locket::schema::Transient;
 use locket::schema::declaration::Digest;
 use ruzstd::decoding::errors::FrameDecoderError;
 
-use crate::http;
 use image::Image;
 pub use stamp::Run;
 use stamp::Stamp;
@@ -27,7 +26,7 @@ pub const CONTENTS: &str = "everything on its disk";
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Fetch(#[from] crate::Error),
+    Fetch(#[from] provider::Error),
     #[error("invalid image")]
     Invalid(#[source] FrameDecoderError),
     #[error("image does not specify its disk size")]
@@ -64,11 +63,11 @@ pub async fn fetch(
     url: &str,
     digest: Digest,
     credential: &[u8],
-) -> Result<Disk<impl Stream<Item = Result<Bytes, crate::Error>> + Unpin>, Error> {
-    Disk::new(http::fetch(url).await?, digest, credential).await
+) -> Result<Disk<impl Stream<Item = Result<Bytes, provider::Error>> + Unpin>, Error> {
+    Disk::new(provider::http::fetch(url).await?, digest, credential).await
 }
 
-impl<S: Stream<Item = Result<Bytes, crate::Error>> + Unpin> Disk<S> {
+impl<S: Stream<Item = Result<Bytes, provider::Error>> + Unpin> Disk<S> {
     /// Opens the disk whose image is `file`, of the digest `digest`, with `credential` written on it.
     pub async fn new(file: S, digest: Digest, credential: &[u8]) -> Result<Disk<S>, Error> {
         Ok(Disk {

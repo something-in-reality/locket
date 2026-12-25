@@ -19,7 +19,7 @@ pub type Run = (u64, Vec<u8>);
 /// Writes a credential on the ESP of a raw GPT disk as its bytes pass. What comes before the partition
 /// table is stored until that says where the ESP is, and the ESP until it is whole.
 #[derive(Debug)]
-pub(super) struct Stamp {
+pub(crate) struct Stamp {
     credential: Vec<u8>,
     taken: u64,
     /// The bytes taken before the partition table names the ESP.
@@ -31,7 +31,7 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
-    pub(super) fn new(credential: &[u8]) -> Stamp {
+    pub(crate) fn new(credential: &[u8]) -> Stamp {
         Stamp {
             credential: credential.to_vec(),
             taken: 0,
@@ -42,7 +42,7 @@ impl Stamp {
     }
 
     /// Takes the disk's next `bytes`, and returns the runs that pass, in the disk's order.
-    pub(super) fn take(&mut self, bytes: &[u8]) -> io::Result<Vec<Run>> {
+    pub(crate) fn take(&mut self, bytes: &[u8]) -> io::Result<Vec<Run>> {
         let start = self.taken;
         self.taken += bytes.len() as u64;
         if self.esp.is_some() {
@@ -60,7 +60,7 @@ impl Stamp {
         }
     }
 
-    pub(super) fn finish(&self) -> io::Result<()> {
+    pub(crate) fn finish(&self) -> io::Result<()> {
         match &self.esp {
             Some(esp) if self.taken >= esp.end => Ok(()),
             _ => Err(io::Error::new(

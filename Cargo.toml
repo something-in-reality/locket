@@ -70,6 +70,7 @@ unsafe = { path = "core/unsafe" }
 trial = { path = "bin/trial" }
 host = { path = "system/host" }
 provider = { path = "core/provider" }
+disk = { path = "core/disk" }
 controller = { path = "core/controller" }
 # The command as a library, which the tests run in process.
 cli = { path = "bin/locket" }

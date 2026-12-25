@@ -1,6 +1,5 @@
 //! What a provider is written with: the client of an API ([`http`]), its token ([`token`]), the resources
-//! that it makes ([`wanted`]), the mark on what the locket made ([`owner`]), and a new machine's disk
-//! ([`disk`]).
+//! that it makes ([`wanted`]), and the mark on what the locket made ([`owner`]).
 //!
 //! # Write a provider
 //!
@@ -94,7 +93,6 @@ use serde_json::Value;
 
 pub use crate::error::Error;
 
-pub mod disk;
 mod error;
 pub mod http;
 

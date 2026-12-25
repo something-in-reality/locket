@@ -6,7 +6,6 @@ use http::Method;
 use locket::key;
 use locket::schema::declaration::{Ports, credential};
 use locket::schema::{self, Name};
-use provider::disk;
 use provider::http::json;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};

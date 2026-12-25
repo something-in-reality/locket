@@ -56,7 +56,7 @@ pub(crate) enum Error {
     Image {
         host: String,
         #[source]
-        source: provider::disk::Error,
+        source: disk::Error,
     },
     #[error(transparent)]
     Open(#[from] locket::schema::Error),

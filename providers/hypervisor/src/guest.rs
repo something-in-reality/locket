@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use bytesize::ByteSize;
 use controller::{Change, Found, Resources};
+use disk::CONTENTS;
 use locket::schema::declaration::{Image, Machine};
 use locket::schema::{Error, Result};
-use provider::disk::CONTENTS;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, TomlError, value};
 
