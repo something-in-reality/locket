@@ -46,17 +46,17 @@ const SILENT: &str = "5 minutes";
 pub enum Unaddressed {
     #[error("the storage `{0}` is neither `gs://<bucket>` nor `file:///<folder>`")]
     Scheme(String),
-    #[error("the storage `{0}` is a bucket, and no key of it is given")]
+    #[error("the storage `{0}` is a bucket, and has no key")]
     Keyless(String),
     #[error("the key of the storage `{0}` is not a service account's, in JSON")]
     Key(String),
-    #[error("the folder of the storage `{address}` cannot be made")]
+    #[error("failed to create the folder of the storage `{address}`")]
     Folder {
         address: String,
         #[source]
         source: io::Error,
     },
-    #[error("the storage `{address}` cannot be reached so")]
+    #[error("failed to open the storage `{address}`")]
     Store {
         address: String,
         #[source]
