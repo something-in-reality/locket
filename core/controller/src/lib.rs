@@ -13,15 +13,14 @@
 //! use std::collections::BTreeMap;
 //!
 //! use locket::Declared;
-//! use locket::schema::{Name, Result};
+//! use locket::schema::Result;
 //! use controller::{Change, Controller, Facts, Found, Permit, Resources};
 //!
 //! /// Makes each directory of the host that the declaration names.
 //! struct Directories;
 //!
 //! impl Controller for Directories {
-//!     const NAME: Name = Name::from_static("directories");
-//!
+//!     type Place = ();
 //!     type Wanted = Vec<String>;
 //!     type State = ();
 //!     type Step = String;
@@ -34,9 +33,13 @@
 //!         Ok([("cloud".to_owned(), vec!["/srv".to_owned()])].into())
 //!     }
 //!
+//!     async fn open(&self, _: &str) -> Result<()> {
+//!         Ok(())
+//!     }
+//!
 //!     async fn find(
 //!         &self,
-//!         _: &str,
+//!         _: &(),
 //!         wanted: &Vec<String>,
 //!     ) -> Result<Resources<()>> {
 //!         let there = wanted.iter().filter(|path| std::path::Path::new(path).is_dir());
@@ -48,7 +51,7 @@
 //!         missing.map(|path| Change::to(path, (), vec![path.clone()])).collect()
 //!     }
 //!
-//!     async fn make(&self, _: &str, path: &String, _: &Permit) -> Result<()> {
+//!     async fn make(&self, _: &(), path: &String, _: &Permit) -> Result<()> {
 //!         Ok(std::fs::create_dir_all(path)?)
 //!     }
 //! }
@@ -72,7 +75,7 @@ mod tests;
 use std::collections::BTreeMap;
 
 use locket::Declared;
-use locket::schema::{Name, Result};
+use locket::schema::Result;
 use serde::Serialize;
 
 pub use facts::Facts;
@@ -80,13 +83,16 @@ pub use json::{changed, like};
 pub use run::{LOOK, look, run, until};
 
 /// What makes one kind of resource, or a few that are read together. It works in *places*, such as
-/// each zone of a provider, or the host it runs on, and finds resources there by name.
+/// each zone of a provider, or the host it runs on, and finds resources there by name. Its events are by its
+/// component's name.
 #[expect(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
 )]
 pub trait Controller {
-    const NAME: Name;
+    /// A place that is open: what each look at it and each step there needs, such as a client with its token, and the
+    /// id by which the provider knows it.
+    type Place;
 
     /// What is wanted in a place. What the locket made there, as its mark says, and this no longer has
     /// is deleted. In a place that the declaration no longer has, everything is left as it is.
@@ -107,9 +113,17 @@ pub trait Controller {
         facts: &Facts,
     ) -> Result<BTreeMap<String, Self::Wanted>>;
 
+    /// Opens the place `name`, once for all that is found and made there in a pass. `reject` says that it refuses to be
+    /// read.
+    async fn open(&self, name: &str) -> Result<Self::Place>;
+
     /// Returns each resource in `place` that has the locket's mark or that `wanted` names, and any
     /// other whose name it could come to need. `reject` says that the place refuses to be read.
-    async fn find(&self, place: &str, wanted: &Self::Wanted) -> Result<Resources<Self::State>>;
+    async fn find(
+        &self,
+        place: &Self::Place,
+        wanted: &Self::Wanted,
+    ) -> Result<Resources<Self::State>>;
 
     /// Returns the changes that turn `found` into `wanted`, in the order to make them. It need not
     /// look at whose a resource is: no change of someone else's is made.
@@ -120,7 +134,7 @@ pub trait Controller {
 
     /// Makes one step of a planned change, which `reject` refuses until a newer declaration, or
     /// until the resource is found otherwise.
-    async fn make(&self, place: &str, step: &Self::Step, permit: &Permit) -> Result<()>;
+    async fn make(&self, place: &Self::Place, step: &Self::Step, permit: &Permit) -> Result<()>;
 }
 
 /// The resources found in a place, by name.

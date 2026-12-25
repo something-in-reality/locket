@@ -6,7 +6,6 @@
 mod client;
 mod dns;
 
-use std::cell::RefCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -16,6 +15,7 @@ use futures::future::try_join_all;
 use futures::try_join;
 use http::Method;
 use locket::schema::dns::Kind;
+use locket::schema::identity::{Id, Locket};
 use locket::schema::kernel::Status;
 use locket::schema::proxy::local;
 use locket::schema::setting::LOCKET_ID;
@@ -29,12 +29,16 @@ use serde_json::{Map, Value};
 use crate::client::Client;
 use crate::dns::{Set, Stored, resource};
 
-controller::export!(Cloudflare::default());
+controller::export!(Cloudflare);
 
-#[derive(Debug, Default)]
-struct Cloudflare {
-    /// The id of each zone, by its name, as it was last found.
-    zones: RefCell<BTreeMap<String, String>>,
+struct Cloudflare;
+
+/// A zone that is open.
+struct Place {
+    client: Client,
+    /// The zone's id.
+    zone: String,
+    locket: Id<Locket>,
 }
 
 /// The resources of a zone, by name.
@@ -61,14 +65,13 @@ enum State {
 }
 
 impl Controller for Cloudflare {
-    const NAME: Name = Name::from_static("cloudflare");
-
+    type Place = Place;
     type Wanted = Zone;
     type State = State;
     type Step = Write;
 
     async fn wanted(&self, declared: &Declared, facts: &Facts) -> Result<BTreeMap<String, Zone>> {
-        let zones = provider::places(declared, &Cloudflare::NAME)?;
+        let zones = provider::places(declared)?;
         let zones: Vec<_> = zones.into_iter().flatten().collect();
         let mut addresses = BTreeMap::new();
         for (name, host) in zones.iter().flat_map(|(_, resources)| *resources) {
@@ -87,13 +90,27 @@ impl Controller for Cloudflare {
         zones.collect()
     }
 
-    async fn find(&self, name: &str, wanted: &Zone) -> Result<Resources<State>> {
+    async fn open(&self, zone: &str) -> Result<Place> {
         let client = Client::open().await?;
-        let zone = client.zone(name).await?;
+        let zone = client.zone(zone).await?;
+        let locket = setting(LOCKET_ID)?;
+        Ok(Place {
+            client,
+            zone,
+            locket,
+        })
+    }
+
+    async fn find(&self, place: &Place, wanted: &Zone) -> Result<Resources<State>> {
+        let Place {
+            client,
+            zone,
+            locket,
+        } = place;
         let fields = wanted.iter();
         let fields = fields.filter(|(_, wanted)| matches!(wanted, Wanted::Fields(_)));
         let fields = fields.map(async |(resource, _)| {
-            let path = [&["zones", &zone][..], &path(resource).1].concat();
+            let path = [&["zones", zone][..], &path(resource).1].concat();
             let found = client.find(&path).await?;
             let found = found.map(|found| Found::ours(State::Fields(found)));
             Ok::<_, Error>(found.map(|found| (resource.clone(), found)))
@@ -101,9 +118,8 @@ impl Controller for Cloudflare {
         let path = ["zones", zone.as_str(), "dns_records"];
         let records = client.list::<Stored>(&path, &[]);
         let (records, fields) = try_join!(records, try_join_all(fields))?;
-        let mut resources = dns::found(records, &setting(LOCKET_ID)?);
+        let mut resources = dns::found(records, locket);
         resources.extend(fields.into_iter().flatten());
-        self.zones.borrow_mut().insert(name.to_owned(), zone);
         Ok(resources)
     }
 
@@ -123,10 +139,8 @@ impl Controller for Cloudflare {
         deleted.chain(changed).collect()
     }
 
-    async fn make(&self, zone: &str, step: &Write, permit: &Permit) -> Result<()> {
-        let zone = self.zones.borrow().get(zone).cloned();
-        let zone = zone.ok_or_else(|| Error::Retry("the zone is not found yet".to_owned()))?;
-        Client::open().await?.write(permit, &zone, step).await
+    async fn make(&self, place: &Place, step: &Write, permit: &Permit) -> Result<()> {
+        place.client.write(permit, &place.zone, step).await
     }
 }
 

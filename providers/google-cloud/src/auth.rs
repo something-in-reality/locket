@@ -5,13 +5,12 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use provider::http::Client;
 use rustls_pki_types::PrivatePkcs8KeyDer;
 use rustls_pki_types::pem::PemObject as _;
 use serde_json::json;
 
 use crate::error::{Error, Result};
-use crate::wire::{self, Key, Token};
+use crate::wire::Key;
 
 const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 
@@ -19,34 +18,6 @@ const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const LIFETIME: u64 = 3600;
 
 pub(crate) const GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
-
-/// How long before it expires a token is replaced, in seconds.
-const MARGIN: u64 = 300;
-
-/// An access token of a service account.
-pub(crate) struct Access {
-    /// The service account's key.
-    key: Key,
-    /// In seconds since the Unix epoch, as is each `now` here.
-    expires: u64,
-    /// The client that sends the token.
-    pub(crate) api: Client,
-}
-
-impl Access {
-    pub(crate) fn new(key: Key, token: Token, now: u64) -> Access {
-        Access {
-            key,
-            expires: now.saturating_add(token.expires_in),
-            api: Client::new(token.access_token, wire::reason),
-        }
-    }
-
-    /// Returns whether the token is of `key` and may be used.
-    pub(crate) fn is_usable(&self, key: &Key, now: u64) -> bool {
-        self.key == *key && now.saturating_add(MARGIN) < self.expires
-    }
-}
 
 pub(crate) fn key(json: &str) -> Result<Key> {
     serde_json::from_str(json).map_err(Error::Key)

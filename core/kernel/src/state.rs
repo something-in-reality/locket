@@ -82,7 +82,7 @@ impl State {
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .context("failed to open the state directory")?;
         }
-        let environment = environment(&common.identity, installed, state.as_deref());
+        let environment = environment(&common.identity, name, installed, state.as_deref());
         for (name, value) in environment {
             wasi.env(name, value);
         }

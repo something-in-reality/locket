@@ -9,7 +9,7 @@ use futures::{Stream, StreamExt as _};
 use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Signed};
 use locket::schema::resource::{self, Key, Resource, Stage};
-use locket::schema::setting::HOST;
+use locket::schema::setting::{COMPONENT, HOST};
 use locket::schema::{Error, Name, Result};
 use locket::{Declared, declarations, setting};
 use serde::Serialize;
@@ -34,19 +34,19 @@ const UNCHANGED: &str = "it was made, and is found as it was before";
 /// exports share them, as a `static`: each call has thread-locals of its own.
 static EVENTS: OnceLock<Events> = OnceLock::new();
 
-fn events<M: Controller>() -> locket::Result<&'static Events> {
-    let host = setting(HOST)?;
-    Ok(EVENTS.get_or_init(|| Events::new(own::<M>(host))))
+fn events() -> locket::Result<&'static Events> {
+    let own = own(setting(HOST)?, setting(COMPONENT)?);
+    Ok(EVENTS.get_or_init(|| Events::new(own)))
 }
 
 /// Waits until `find` returns something of the newest event of the resource `name` in `place`, one of
-/// the controller `M` that the component [runs](run).
-pub async fn until<M: Controller, T>(
+/// the controller that the component [runs](run).
+pub async fn until<T>(
     place: &str,
     name: &str,
     find: impl Fn(&Resource) -> Option<T>,
 ) -> locket::Result<T> {
-    let events = events::<M>()?;
+    let events = events()?;
     Ok(events.once(&events.key(place, name), find).await)
 }
 
@@ -58,7 +58,7 @@ pub async fn run<M: Controller>(
     controller: M,
     beside: impl Future<Output = Infallible>,
 ) -> locket::Result<Infallible> {
-    let events = events::<M>()?;
+    let events = events()?;
     let making = pin!(follow(&controller, &Locket, declarations(), events));
     match select(making, pin!(beside)).await {
         Either::Left((stopped, _)) => stopped,
@@ -80,7 +80,7 @@ pub async fn look<M: Controller>(controller: M, body: Vec<u8>) -> Result<Vec<Vec
         envelope: Signed::draft(&declaration, Some(&newest.envelope)).envelope,
         declaration: Arc::new(declaration),
     };
-    let resources = Following::new(&controller, &Locket, events::<M>()?)
+    let resources = Following::new(&controller, &Locket, events()?)
         .look(&declared)
         .await;
     Ok(resources.iter().map(locket::schema::encode).collect())
@@ -110,11 +110,11 @@ pub(crate) async fn follow<M: Controller, W: World, E>(
     }
 }
 
-/// Returns the key of the own event of the controller `M` on `host`.
-pub(crate) fn own<M: Controller>(host: Name) -> Key {
+/// Returns the key of the own event of `controller` on `host`.
+pub(crate) fn own(host: Name, controller: Name) -> Key {
     Key {
         host,
-        controller: M::NAME,
+        controller,
         resource: None,
     }
 }
@@ -174,7 +174,11 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             Err(Error::Reject(why)) => refused = Some(why),
             Ok(wanted) => {
                 let planned = wanted.iter().map(async |(place, wanted)| {
-                    let planned = self.planned(place, wanted, &pass).await;
+                    let planned = async {
+                        let opened = self.controller.open(place).await?;
+                        self.planned(place, &opened, wanted, &pass).await
+                    };
+                    let planned = planned.await;
                     (place, planned)
                 });
                 for (place, planned) in join_all(planned).await {
@@ -307,14 +311,15 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         failed
     }
 
-    /// Returns what is to be done about each resource in `place`, the changes last and in order.
+    /// Returns what is to be done about each resource in `place`, which is `opened`, the changes last and in order.
     async fn planned(
         &self,
         place: &str,
+        opened: &M::Place,
         wanted: &M::Wanted,
         pass: &Pass<'_>,
     ) -> Result<Vec<Planned<M::Step>>> {
-        let found = self.controller.find(place, wanted).await?;
+        let found = self.controller.find(opened, wanted).await?;
         let changes = plan::<M>(wanted, &found);
         let changes: Vec<Change<M::State, M::Step>> = changes
             .into_iter()
@@ -374,8 +379,9 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         // Each resource whose change was refused here, after steps that may have changed what is
         // found.
         let mut refused = BTreeSet::new();
+        let opened = self.controller.open(place).await?;
         loop {
-            let planned = self.planned(place, wanted, pass).await?;
+            let planned = self.planned(place, &opened, wanted, pass).await?;
             let there: BTreeSet<&Key> = planned
                 .iter()
                 .map(|planned| &planned.resource.key)
@@ -416,7 +422,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                     Some(Stage::Failing(failing, _)) if failing == change => {}
                     _ => self.events.record(resource.clone(), cause),
                 }
-                match self.steps(place, &steps).await {
+                match self.steps(&opened, &steps).await {
                     Ok(()) => again = true,
                     Err(Error::Retry(why)) => {
                         failed.get_or_insert(format!("{name}: {why}"));
@@ -438,7 +444,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    async fn steps(&self, place: &str, steps: &[M::Step]) -> Result<()> {
+    async fn steps(&self, place: &M::Place, steps: &[M::Step]) -> Result<()> {
         for step in steps {
             self.controller.make(place, step, &Permit(())).await?;
         }

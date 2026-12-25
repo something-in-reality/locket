@@ -39,8 +39,7 @@ impl Darwin {
 }
 
 impl Controller for Darwin {
-    const NAME: Name = NIX_DARWIN;
-
+    type Place = ();
     type Wanted = Wanted;
     type State = State<Systems>;
     type Step = Step<Act>;
@@ -54,9 +53,13 @@ impl Controller for Darwin {
         Ok([(self.host.to_string(), wanted)].into())
     }
 
+    async fn open(&self, _: &str) -> locket::schema::Result<()> {
+        Ok(())
+    }
+
     async fn find(
         &self,
-        _: &str,
+        _: &(),
         wanted: &Wanted,
     ) -> locket::schema::Result<Resources<State<Systems>>> {
         job().await?;
@@ -88,7 +91,7 @@ impl Controller for Darwin {
         changes
     }
 
-    async fn make(&self, _: &str, step: &Step<Act>, _: &Permit) -> locket::schema::Result<()> {
+    async fn make(&self, _: &(), step: &Step<Act>, _: &Permit) -> locket::schema::Result<()> {
         match host::make(step).await? {
             None => {}
             Some(Act::Activate(need)) => activate(need).await?,

@@ -10,7 +10,6 @@ use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use host::log;
 use host::store;
 use locket::key::derive::{Kind, derive};
-use locket::schema::Name;
 use locket::schema::declaration::{Declaration, System};
 use locket::schema::nix::{BUILDER, Kept, PublicKey, SIGNER, StorePath};
 use locket::schema::resource::{Resource, Stage};
@@ -61,8 +60,7 @@ fn wanted(declaration: &Declaration) -> BTreeMap<String, Work> {
 }
 
 impl Controller for Builder {
-    const NAME: Name = BUILDER;
-
+    type Place = ();
     type Wanted = BTreeMap<String, Work>;
     type State = Kept;
     type Step = Step;
@@ -76,7 +74,11 @@ impl Controller for Builder {
         Ok([(host.to_string(), wanted(&declared.declaration))].into())
     }
 
-    async fn find(&self, _: &str, _: &Self::Wanted) -> locket::schema::Result<Resources<Kept>> {
+    async fn open(&self, _: &str) -> locket::schema::Result<()> {
+        Ok(())
+    }
+
+    async fn find(&self, _: &(), _: &Self::Wanted) -> locket::schema::Result<Resources<Kept>> {
         let links = store::links(&BUILDER).await?.into_iter();
         let kept = links.map(|(name, path)| (name, Found::ours(Kept { path })));
         Ok(kept.collect())
@@ -106,7 +108,7 @@ impl Controller for Builder {
         keeps.chain(drops).collect()
     }
 
-    async fn make(&self, _: &str, step: &Step, _: &Permit) -> locket::schema::Result<()> {
+    async fn make(&self, _: &(), step: &Step, _: &Permit) -> locket::schema::Result<()> {
         match step {
             Step::Keep(name, work) => keep(name, work).await?,
             Step::Drop(name) => store::unlink(&BUILDER, name).await?,
@@ -162,7 +164,7 @@ impl served::Guest for Builder {
                 _ => None,
             }
         };
-        controller::until::<Builder, _>(&host, &name, built).await?
+        controller::until(&host, &name, built).await?
     }
 
     async fn serve(asked: Contents) -> Result<Contents, Error> {

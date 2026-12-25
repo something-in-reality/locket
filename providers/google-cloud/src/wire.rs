@@ -22,8 +22,6 @@ pub(crate) struct Key {
 #[derive(Deserialize)]
 pub(crate) struct Token {
     pub(crate) access_token: String,
-    /// In seconds.
-    pub(crate) expires_in: u64,
 }
 
 #[derive(Debug, Deserialize)]

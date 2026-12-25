@@ -33,6 +33,8 @@ type Numbers = BTreeMap<String, u8>;
 
 type Places<T> = BTreeMap<String, BTreeMap<String, T>>;
 
+const TOY: Name = Name::from_static("toy");
+
 /// The number that cannot be made again.
 const KEPT: &str = "kept";
 
@@ -113,7 +115,7 @@ impl Toy {
         let losing = self.losing.get(&serial).into_iter().flatten();
         let losing = losing.map(|name| Key {
             host: LAPTOP,
-            controller: Toy::NAME,
+            controller: TOY,
             resource: Some(At {
                 place: "here".to_owned(),
                 name: (*name).to_owned(),
@@ -133,7 +135,7 @@ impl Toy {
     /// Runs the controller for the declaration of `serial` until it waits, or stops.
     fn run(&self, serial: u64) {
         let declared = stream::iter([Ok::<_, Infallible>(Arc::new(self.declared(serial)))]);
-        let events = Events::new(own::<Toy>(LAPTOP));
+        let events = Events::new(own(LAPTOP, TOY));
         let run = follow(self, self, declared.chain(stream::pending()), &events);
         assert!(run.now_or_never().is_none(), "a controller never ends");
     }
@@ -150,10 +152,7 @@ impl Toy {
 
 impl World for Toy {
     async fn read(&self, controller: &Key) -> Result<Vec<(Position, Resource)>> {
-        assert_eq!(
-            (&controller.host, &controller.controller),
-            (&LAPTOP, &Toy::NAME)
-        );
+        assert_eq!((&controller.host, &controller.controller), (&LAPTOP, &TOY));
         let read = || {
             let newest = self.newest().into_iter();
             Ok(newest.map(|(key, resource)| {
@@ -205,8 +204,7 @@ impl World for Toy {
 }
 
 impl Controller for Toy {
-    const NAME: Name = Name::from_static("toy");
-
+    type Place = String;
     type Wanted = Numbers;
     type State = Number;
     type Step = Step;
@@ -215,7 +213,11 @@ impl Controller for Toy {
         Ok(self.wanted[&declared.envelope.serial].clone())
     }
 
-    async fn find(&self, place: &str, _: &Numbers) -> Result<Resources<Number>> {
+    async fn open(&self, place: &str) -> Result<String> {
+        Ok(place.to_owned())
+    }
+
+    async fn find(&self, place: &String, _: &Numbers) -> Result<Resources<Number>> {
         let read = || {
             let account = self.account.borrow();
             let there = account.get(place).into_iter().flatten();
@@ -249,7 +251,7 @@ impl Controller for Toy {
         set.chain(deleted).collect()
     }
 
-    async fn make(&self, place: &str, step: &Step, _: &Permit) -> Result<()> {
+    async fn make(&self, place: &String, step: &Step, _: &Permit) -> Result<()> {
         let act = || {
             let mut account = self.account.borrow_mut();
             let numbers = account.entry(place.to_owned()).or_default();
@@ -531,7 +533,7 @@ fn a_look_says_why_a_place_is_not_read() {
         answers: RefCell::new(vec![Answer::Away]),
         ..Toy::default()
     };
-    let events = Events::new(own::<Toy>(LAPTOP));
+    let events = Events::new(own(LAPTOP, TOY));
     let declared = toy.declared(2);
     let following = Following::new(&toy, &toy, &events);
     let resources = following.look(&declared).now_or_never();
@@ -558,7 +560,7 @@ fn a_look_says_what_became_of_the_same_change_before() {
         wanted: [(2, refused.clone()), (3, refused)].into(),
         ..Toy::default()
     };
-    let events = Events::new(own::<Toy>(LAPTOP));
+    let events = Events::new(own(LAPTOP, TOY));
     let declared = stream::iter([Ok::<_, Infallible>(Arc::new(toy.declared(2)))]);
     let run = follow(&toy, &toy, declared.chain(stream::pending()), &events);
     assert!(run.now_or_never().is_none(), "a controller never ends");
@@ -575,12 +577,12 @@ fn a_look_says_what_became_of_the_same_change_before() {
 
 #[test]
 fn a_change_that_the_log_missed_is_sent_and_a_refusal_that_is_over_is_not() {
-    let (toy, events) = (Toy::default(), Events::new(own::<Toy>(LAPTOP)));
+    let (toy, events) = (Toy::default(), Events::new(own(LAPTOP, TOY)));
     let change = resource::Change::default;
     let refused = Stage::Refused(change(), "no".to_owned());
     for stage in [Stage::Making(change()), refused, Stage::Settled] {
         let own = Resource {
-            key: own::<Toy>(LAPTOP),
+            key: own(LAPTOP, TOY),
             serial: 2,
             found: None,
             ours: true,

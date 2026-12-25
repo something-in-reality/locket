@@ -5,15 +5,13 @@
 //! locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a description.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use controller::{Change, Controller, Facts, Permit, Resources};
-use futures::lock::Mutex;
-use locket::schema::{Name, Result};
+use locket::schema::Result;
+use locket::schema::setting::{LOCKET, LOCKET_ID};
 use locket::{Declared, setting};
 use serde::Serialize;
 
-use crate::auth::Access;
 use crate::client::Client;
 use crate::machine::{Listed, Locket, Making};
 
@@ -26,24 +24,14 @@ mod settings;
 mod storage;
 mod wire;
 
-controller::export!(GoogleCloud::default());
+controller::export!(GoogleCloud);
 
-#[derive(Default)]
-struct GoogleCloud {
-    /// The access token in use, which every look and every step shares.
-    access: Rc<Mutex<Option<Rc<Access>>>>,
-}
+struct GoogleCloud;
 
-impl GoogleCloud {
-    /// Returns the client of `project`, with the service account's key as the newest declaration has it.
-    async fn client(&self, project: &str) -> Result<Client> {
-        let key = auth::key(&provider::token().await?)?;
-        Ok(Client::new(
-            project.to_owned(),
-            key,
-            Rc::clone(&self.access),
-        ))
-    }
+/// A project that is open.
+struct Place {
+    client: Client,
+    locket: Locket,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -77,8 +65,7 @@ enum Step {
 }
 
 impl Controller for GoogleCloud {
-    const NAME: Name = Name::from_static("google-cloud");
-
+    type Place = Place;
     type Wanted = Wanted;
     type State = State;
     type Step = Step;
@@ -87,12 +74,22 @@ impl Controller for GoogleCloud {
         wanted(declared)
     }
 
-    async fn find(&self, project: &str, wanted: &Wanted) -> Result<Resources<State>> {
-        let (client, locket) = (self.client(project).await?, locket()?);
+    async fn open(&self, project: &str) -> Result<Place> {
+        let key = auth::key(&provider::token().await?)?;
+        let client = Client::open(project.to_owned(), &key).await?;
+        let locket = Locket {
+            name: setting(LOCKET)?,
+            id: setting(LOCKET_ID)?,
+        };
+        Ok(Place { client, locket })
+    }
+
+    async fn find(&self, place: &Place, wanted: &Wanted) -> Result<Resources<State>> {
+        let Place { client, locket } = place;
         let storage = wanted.storage.as_ref();
-        let listed = Listed::read(&client).await?;
-        let mut resources = machine::found(&listed, &locket, wanted.machines.keys());
-        resources.extend(storage::buckets(&client, &locket, storage, &listed.buckets).await?);
+        let listed = Listed::read(client).await?;
+        let mut resources = machine::found(&listed, locket, wanted.machines.keys());
+        resources.extend(storage::buckets(client, locket, storage, &listed.buckets).await?);
         Ok(resources)
     }
 
@@ -105,11 +102,11 @@ impl Controller for GoogleCloud {
             .collect()
     }
 
-    async fn make(&self, project: &str, step: &Step, permit: &Permit) -> Result<()> {
-        let (client, locket) = (self.client(project).await?, locket()?);
+    async fn make(&self, place: &Place, step: &Step, permit: &Permit) -> Result<()> {
+        let Place { client, locket } = place;
         let making = Making {
-            client: &client,
-            locket: &locket,
+            client,
+            locket,
             permit,
         };
         match step {
@@ -122,7 +119,7 @@ impl Controller for GoogleCloud {
 
 fn wanted(declared: &Declared) -> Result<BTreeMap<String, Wanted>> {
     let mut wanted: BTreeMap<String, Wanted> = BTreeMap::new();
-    let projects = provider::places(declared, &GoogleCloud::NAME)?;
+    let projects = provider::places(declared)?;
     for (project, resources) in projects.into_iter().flatten() {
         let made = wanted.entry(project.clone()).or_default();
         made.builder = declared.declaration.builder.host.to_string();
@@ -137,18 +134,11 @@ fn wanted(declared: &Declared) -> Result<BTreeMap<String, Wanted>> {
                     made.storage = Some(storage::Wanted { name, settings });
                 }
                 _ => {
-                    let why = format!("`{name}` is not a resource of `{}`", GoogleCloud::NAME);
+                    let why = format!("`{name}` is not a resource of `{project}`");
                     return Err(locket::schema::Error::Reject(why));
                 }
             }
         }
     }
     Ok(wanted)
-}
-
-fn locket() -> Result<Locket> {
-    Ok(Locket {
-        name: setting(locket::schema::setting::LOCKET)?,
-        id: setting(locket::schema::setting::LOCKET_ID)?,
-    })
 }

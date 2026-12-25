@@ -7,7 +7,6 @@
 
 mod client;
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use controller::{Change, Controller, Facts, Found, Permit, Resources, changed, like};
@@ -15,7 +14,7 @@ use futures::future::try_join_all;
 use futures::try_join;
 use http::Method;
 use locket::Declared;
-use locket::schema::{Error, Name, Result};
+use locket::schema::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -49,13 +48,9 @@ const FIELDS: [&str; 6] = [
     ARCHIVED,
 ];
 
-controller::export!(Github::default());
+controller::export!(Github);
 
-#[derive(Debug, Default)]
-struct Github {
-    /// The owners that are organizations, as they were last found.
-    organizations: RefCell<BTreeSet<String>>,
-}
+struct Github;
 
 /// The fields of a resource, with GitHub's names.
 type Fields = Map<String, Value>;
@@ -77,6 +72,14 @@ enum Step {
     Admit(String, Value),
     /// Removes the member with this login, or takes their invitation back.
     Remove(String),
+}
+
+/// An owner that is open.
+struct Place {
+    client: Client,
+    login: String,
+    is_organization: bool,
+    mark: String,
 }
 
 /// A user or an organization.
@@ -101,14 +104,13 @@ struct Repository {
 }
 
 impl Controller for Github {
-    const NAME: Name = Name::from_static("github");
-
+    type Place = Place;
     type Wanted = Owner;
     type State = Fields;
     type Step = Step;
 
     async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Owner>> {
-        let mut owners: BTreeMap<String, Owner> = provider::wanted(declared, &Github::NAME)?;
+        let mut owners: BTreeMap<String, Owner> = provider::wanted(declared)?;
         let resources = owners.values_mut().flatten();
         for (_, fields) in resources.filter(|(name, _)| name.starts_with(REPOSITORY)) {
             fields.insert(MARKED.to_owned(), json!(true));
@@ -116,26 +118,31 @@ impl Controller for Github {
         Ok(owners)
     }
 
-    async fn find(&self, login: &str, wanted: &Owner) -> Result<Resources<Fields>> {
+    async fn open(&self, login: &str) -> Result<Place> {
         let client = Client::open().await?;
         let owner: Option<Account> = client.find(&["users", login]).await?;
         let owner = owner.ok_or_else(|| Error::Reject(format!("GitHub has no owner `{login}`")))?;
         let is_organization = owner.kind == "Organization";
-        let is_repository = |name: &&String| name.starts_with(REPOSITORY);
-        if is_organization {
-            self.organizations.borrow_mut().insert(login.to_owned());
-        } else if !wanted.keys().all(|name| is_repository(&name)) {
-            return Err(Error::Reject(format!(
-                "`{login}` is a user, not an organization"
-            )));
-        }
         if !is_organization {
             client.is_of(login).await?;
         }
-        let mark = provider::mark()?;
-        let others = others(&client, login, is_organization, wanted, &mark);
+        Ok(Place {
+            client,
+            login: login.to_owned(),
+            is_organization,
+            mark: provider::mark()?,
+        })
+    }
+
+    async fn find(&self, place: &Place, wanted: &Owner) -> Result<Resources<Fields>> {
+        let mut names = wanted.keys();
+        if !place.is_organization && !names.all(|name| name.starts_with(REPOSITORY)) {
+            let why = format!("`{}` is a user, not an organization", place.login);
+            return Err(Error::Reject(why));
+        }
+        let others = others(place, wanted);
         let named = wanted.iter().map(async |(name, wanted)| {
-            let found = found(&client, login, name, wanted, &mark).await?;
+            let found = found(place, name, wanted).await?;
             Ok::<_, Error>(found.map(|found| (name.clone(), found)))
         });
         let (mut resources, named) = try_join!(others, try_join_all(named))?;
@@ -180,12 +187,12 @@ impl Controller for Github {
         made.chain(deleted).collect()
     }
 
-    async fn make(&self, login: &str, step: &Step, permit: &Permit) -> Result<()> {
-        let client = Client::open().await?;
+    async fn make(&self, place: &Place, step: &Step, permit: &Permit) -> Result<()> {
+        let (client, login) = (&place.client, place.login.as_str());
         match step {
             Step::Create(name) => {
                 let body = json!({ "name": name, "private": true });
-                let path: &[&str] = match self.organizations.borrow().contains(login) {
+                let path: &[&str] = match place.is_organization {
                     true => &["orgs", login, "repos"],
                     false => &["user", "repos"],
                 };
@@ -203,9 +210,14 @@ impl Controller for Github {
                 }
                 let changed = async {
                     if repository.mark {
-                        let mark = provider::mark()?;
                         client
-                            .set_mark(permit, login, &repository.name, &mark, repository.archive)
+                            .set_mark(
+                                permit,
+                                login,
+                                &repository.name,
+                                &place.mark,
+                                repository.archive,
+                            )
                             .await?;
                     }
                     if !repository.fields.is_empty() {
@@ -243,14 +255,9 @@ impl Controller for Github {
     }
 }
 
-/// Returns the resource `name` of `login`, of which `wanted` are fields, if it exists.
-async fn found(
-    client: &Client,
-    login: &str,
-    name: &str,
-    wanted: &Fields,
-    mark: &str,
-) -> Result<Option<Found<Fields>>> {
+/// Returns the resource `name` of `place`, of which `wanted` are fields, if it exists.
+async fn found(place: &Place, name: &str, wanted: &Fields) -> Result<Option<Found<Fields>>> {
+    let (client, login) = (&place.client, place.login.as_str());
     if name == MEMBERS {
         let members = client.members(login).await?;
         return Ok(Some(Found::ours(spelled(members, wanted))));
@@ -267,19 +274,14 @@ async fn found(
     let has = client.mark(login, own).await?;
     Ok(Some(Found {
         state: marked(&found, has.is_some()),
-        ours: has.is_none_or(|has| has == mark),
+        ours: has.is_none_or(|has| has == place.mark),
     }))
 }
 
-/// Returns each repository of `login` that has the `mark` and that `wanted` does not name.
-async fn others(
-    client: &Client,
-    login: &str,
-    is_organization: bool,
-    wanted: &Owner,
-    mark: &str,
-) -> Result<Resources<Fields>> {
-    let all = client.repositories(login, is_organization).await?;
+/// Returns each repository of `place` that has the locket's mark and that `wanted` does not name.
+async fn others(place: &Place, wanted: &Owner) -> Result<Resources<Fields>> {
+    let (client, login) = (&place.client, place.login.as_str());
+    let all = client.repositories(login, place.is_organization).await?;
     let others = all.into_iter().filter_map(|repository| {
         let name = repository["name"].as_str()?.to_owned();
         let named = |it: &String| {
@@ -290,7 +292,7 @@ async fn others(
     });
     let read = others.map(async |(name, repository)| {
         let has = client.mark(login, &name).await?;
-        let ours = has.is_some_and(|has| has == mark);
+        let ours = has.is_some_and(|has| has == place.mark);
         let resource = || Found::ours(marked(&repository, true));
         Ok::<_, Error>(ours.then(|| (format!("{REPOSITORY}{name}"), resource())))
     });

@@ -35,8 +35,7 @@ struct Hypervisor;
 controller::export!(Hypervisor);
 
 impl Controller for Hypervisor {
-    const NAME: Name = Name::from_static(HYPERVISOR);
-
+    type Place = ();
     type Wanted = BTreeMap<String, Wanted>;
     type State = Guest;
     type Step = Step;
@@ -47,13 +46,17 @@ impl Controller for Hypervisor {
         _: &Facts,
     ) -> Result<BTreeMap<String, Self::Wanted>> {
         let mac: String = setting(HOST)?;
-        let mut places = provider::wanted(declared, &Self::NAME)?;
+        let mut places = provider::wanted(declared)?;
         let guests = places.remove(&mac).unwrap_or_default();
         Ok([(mac, guests)].into())
     }
 
+    async fn open(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// Returns every guest that the hypervisor lists, and each other of `wanted` that has a disk.
-    async fn find(&self, _: &str, wanted: &Self::Wanted) -> Result<Resources<Guest>> {
+    async fn find(&self, _: &(), wanted: &Self::Wanted) -> Result<Resources<Guest>> {
         let list = list().await?;
         let below = list.directory.clone();
         let opened = directory(&below).await?;
@@ -81,7 +84,7 @@ impl Controller for Hypervisor {
         guest::plan(wanted, found)
     }
 
-    async fn make(&self, _: &str, step: &Step, _: &Permit) -> Result<()> {
+    async fn make(&self, _: &(), step: &Step, _: &Permit) -> Result<()> {
         let List { directory, .. } = list().await?;
         let output = |program, arguments: &[&str]| {
             Process::output(Command::new(program, arguments.iter().copied()))

@@ -137,6 +137,8 @@ impl FromStr for Caller {
 
 /// The settings that the kernel gives every component, in its environment.
 pub mod setting {
+    /// The component's own name.
+    pub const COMPONENT: &str = "component";
     pub const HOST: &str = "host";
     pub const LOCKET: &str = "locket";
     /// The public key that verifies the locket's declarations, as 64 hexadecimal digits.
@@ -149,7 +151,10 @@ pub mod setting {
     pub const TOKEN: &str = "token";
 
     pub fn is_kernels(name: &str) -> bool {
-        matches!(name, HOST | LOCKET | LOCKET_ID | STATE | VERSION)
+        matches!(
+            name,
+            COMPONENT | HOST | LOCKET | LOCKET_ID | STATE | VERSION
+        )
     }
 }
 

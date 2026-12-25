@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use locket::schema::declaration::Places;
 use locket::schema::identity::{Id, Locket};
-use locket::schema::setting::{HOST, LOCKET_ID, TOKEN, VERSION};
+use locket::schema::setting::{COMPONENT, HOST, LOCKET_ID, TOKEN, VERSION};
 use locket::schema::{self, Name, Result};
 use locket::{Declared, key};
 use serde::de::DeserializeOwned;
@@ -28,10 +28,11 @@ pub fn settings<T: DeserializeOwned>(what: &str, settings: &Value) -> Result<T, 
     })
 }
 
-/// Returns what `declared` has `provider` make, or `retry` where that is not written for this version of the provider,
+/// Returns what `declared` has the component make, or `retry` where that is not written for this version of the provider,
 /// which the next one replaces once the host has switched.
-pub fn places<'a>(declared: &'a Declared, provider: &Name) -> Result<Option<&'a Places>> {
-    let Some(made) = declared.declaration.resources.get(provider) else {
+pub fn places(declared: &Declared) -> Result<Option<&Places>> {
+    let provider: Name = locket::setting(COMPONENT)?;
+    let Some(made) = declared.declaration.resources.get(&provider) else {
         return Ok(None);
     };
     let (host, version) = (locket::setting(HOST)?, locket::setting::<String>(VERSION)?);
@@ -43,15 +44,14 @@ pub fn places<'a>(declared: &'a Declared, provider: &Name) -> Result<Option<&'a 
     Ok(Some(&made.places))
 }
 
-/// Returns the [`places`] of `provider` with the settings of each resource as `T`.
+/// Returns the [`places`] with the settings of each resource as `T`.
 pub fn wanted<T: DeserializeOwned>(
     declared: &Declared,
-    provider: &Name,
 ) -> Result<BTreeMap<String, BTreeMap<String, T>>> {
-    let places = places(declared, provider)?;
+    let places = places(declared)?;
     let places = places.into_iter().flatten().map(|(place, resources)| {
         let resources = resources.iter().map(|(name, made)| {
-            let what = format!("`{name}` of `{provider} {place}`");
+            let what = format!("`{name}` of `{place}`");
             Ok((name.clone(), settings(&what, made)?))
         });
         Ok((place.clone(), resources.collect::<Result<_>>()?))
@@ -69,7 +69,7 @@ pub fn mark() -> Result<String> {
     Ok(owner(&locket::setting(LOCKET_ID)?))
 }
 
-/// Returns the token of the provider's accounts, the secret [`TOKEN`], opened anew for each use, so that a
+/// Returns the token of the provider's accounts, the secret [`TOKEN`], opened anew for each pass, so that a
 /// newer declaration's is used at once. The provider of a first account has it once that is deployed.
 pub async fn token() -> Result<String> {
     let token = key::open::secret(TOKEN.to_owned()).await?;

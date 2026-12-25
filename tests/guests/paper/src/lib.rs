@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use http::Method;
 use locket::Declared;
-use locket::schema::{Error, Name, Result};
+use locket::schema::{Error, Result};
 use provider::http::{Answer, Client, Means, Reason, url};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +19,13 @@ struct Paper;
 
 /// The text of each sheet of a desk, by its name as a resource, `sheet <name>`.
 type Desk = BTreeMap<String, String>;
+
+/// A desk that is open.
+struct Place {
+    client: Client,
+    desk: String,
+    mark: String,
+}
 
 #[derive(Debug, Deserialize)]
 struct Sheet {
@@ -33,23 +40,30 @@ enum Step {
 }
 
 impl Controller for Paper {
-    const NAME: Name = Name::from_static("paper");
-
+    type Place = Place;
     type Wanted = Desk;
     type State = String;
     type Step = Step;
 
     async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Desk>> {
-        provider::wanted(declared, &Paper::NAME)
+        provider::wanted(declared)
     }
 
-    async fn find(&self, desk: &str, _: &Desk) -> Result<Resources<String>> {
-        let (client, url) = (client().await?, url(API, &[desk], &[]));
-        let sheets: Option<BTreeMap<String, Sheet>> = client.find(url.as_str()).await?;
-        let sheets = sheets.ok_or_else(|| Error::Reject(format!("there is no desk `{desk}`")))?;
-        let mark = provider::mark()?;
+    async fn open(&self, desk: &str) -> Result<Place> {
+        Ok(Place {
+            client: Client::new(provider::token().await?, reason),
+            desk: desk.to_owned(),
+            mark: provider::mark()?,
+        })
+    }
+
+    async fn find(&self, place: &Place, _: &Desk) -> Result<Resources<String>> {
+        let Place { client, desk, mark } = place;
+        let sheets = client.find(url(API, &[desk], &[]).as_str()).await?;
+        let sheets: BTreeMap<String, Sheet> =
+            sheets.ok_or_else(|| Error::Reject(format!("there is no desk `{desk}`")))?;
         let found = sheets.into_iter().map(|(name, sheet)| {
-            let found = match sheet.owner == mark {
+            let found = match sheet.owner == *mark {
                 true => Found::ours(sheet.text),
                 false => Found::theirs(sheet.text),
             };
@@ -76,30 +90,21 @@ impl Controller for Paper {
         written.chain(burnt).collect()
     }
 
-    async fn make(&self, desk: &str, step: &Step, permit: &Permit) -> Result<()> {
-        let at = |resource: &str| url(API, &[desk, resource.trim_start_matches("sheet ")], &[]);
-        let client = client().await?;
-        match step {
+    async fn make(&self, place: &Place, step: &Step, permit: &Permit) -> Result<()> {
+        let Place { client, desk, mark } = place;
+        let (method, name, body) = match step {
             Step::Write(name, text) => {
-                let sheet = json!({ "text": text, "owner": provider::mark()? });
-                let url = at(name);
-                client
-                    .write(permit, Method::PUT, url.as_str(), Some(&sheet))
-                    .await?;
+                let sheet = json!({ "text": text, "owner": mark });
+                (Method::PUT, name, Some(sheet))
             }
-            Step::Burn(name) => {
-                let url = at(name);
-                client
-                    .write(permit, Method::DELETE, url.as_str(), None)
-                    .await?;
-            }
-        }
+            Step::Burn(name) => (Method::DELETE, name, None),
+        };
+        let url = url(API, &[desk, name.trim_start_matches("sheet ")], &[]);
+        client
+            .write(permit, method, url.as_str(), body.as_ref())
+            .await?;
         Ok(())
     }
-}
-
-async fn client() -> Result<Client> {
-    Ok(Client::new(provider::token().await?, reason))
 }
 
 fn reason(answer: &Answer) -> Option<Reason> {

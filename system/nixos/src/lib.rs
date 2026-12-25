@@ -83,8 +83,7 @@ enum Act {
 }
 
 impl Controller for Nixos {
-    const NAME: Name = NIXOS;
-
+    type Place = ();
     type Wanted = Wanted;
     type State = State<Own>;
     type Step = Step<Act>;
@@ -98,7 +97,11 @@ impl Controller for Nixos {
         Ok([(self.host.to_string(), wanted)].into())
     }
 
-    async fn find(&self, _: &str, wanted: &Wanted) -> schema::Result<Resources<State<Own>>> {
+    async fn open(&self, _: &str) -> schema::Result<()> {
+        Ok(())
+    }
+
+    async fn find(&self, _: &(), wanted: &Wanted) -> schema::Result<Resources<State<Own>>> {
         let systems = trial::found().await?;
         let boot = boot(&systems).await?;
         let boots = Box::new(boots(CURRENT).await?);
@@ -157,7 +160,7 @@ impl Controller for Nixos {
         changes
     }
 
-    async fn make(&self, _: &str, step: &Step<Act>, _: &Permit) -> schema::Result<()> {
+    async fn make(&self, _: &(), step: &Step<Act>, _: &Permit) -> schema::Result<()> {
         match host::make(step).await? {
             None => {}
             Some(Act::Reach) => {
