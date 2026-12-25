@@ -672,13 +672,13 @@ in
         persisted.directories ++ persisted.users.user.directories
       );
 
-      # The configuration of a NixOS system of `modules` on the checks' platform.
+      # The configuration of a NixOS system of `modules`.
       nixos =
         modules:
         (self.inputs.nixpkgs.lib.nixosSystem {
           modules = modules ++ [
             {
-              nixpkgs.hostPlatform = system;
+              nixpkgs.hostPlatform = "aarch64-linux";
               system.stateVersion = lib.trivial.release;
             }
           ];
