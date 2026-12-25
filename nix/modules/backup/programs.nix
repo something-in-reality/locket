@@ -13,6 +13,12 @@ let
   # The storage's folder on the host, or null for a bucket.
   folder = if lib.hasPrefix "file://" storage then lib.removePrefix "file://" storage else null;
 
+  # What `locketd` writes, by which the host reaches its backup: the password, and the key of a bucket.
+  secrets = {
+    password = "/run/secrets/storage/password";
+  }
+  // lib.optionalAttrs (folder == null) { key = "/run/secrets/storage/key.json"; };
+
   cache = "/var/cache/locket-backup";
   # The file that a new disk has (../image.nix).
   new = "/var/lib/locket-restore/new";
@@ -113,8 +119,10 @@ let
     locket-backup check --read-data --read-data-subset=8% || exit 2
   '';
 
-  # Restores the folders of a host that has the file `new`, which it then deletes. It exits with 2 where the
-  # storage answers and they cannot be restored. A storage without a repository gets it here, with no snapshot.
+  # Restores the folders of a host that has the file `new`, which it then deletes. It waits until `locketd` has
+  # written what reaches the backup, as it does once the host has its credential, or until a person deletes the file.
+  # It exits with 2 where the storage answers and they cannot be restored. A storage without a repository gets it
+  # here, with no snapshot.
   restore = script "locket-restore-host" [ locket-backup locket-restore pkgs.jq pkgs.systemd ] ''
     cd "$RUNTIME_DIRECTORY"
 
@@ -128,12 +136,18 @@ let
       exit 2
     }
 
+    echo "This host waits for ${storage}, which may have a backup of it. Until that answers, no service"
+    echo "starts that has a state, and nobody but root logs in. To start without the backup: rm ${new}"
+    secrets=(${lib.escapeShellArgs (lib.attrValues secrets)})
+    for secret in "''${secrets[@]}"; do
+      until [ -e "$secret" ]; do
+        if [ ! -e ${new} ]; then exit; fi
+        sleep 2
+      done
+    done
+
     if ! locket-backup snapshots --json > found; then
-      if ! locket-backup init > /dev/null 2>&1; then
-        echo "This host waits for ${storage}, which may have a backup of it. Until that answers, no service"
-        echo "starts that has a state, and nobody but root logs in. To start without the backup: rm ${new}"
-        exit 1
-      fi
+      if ! locket-backup init > /dev/null 2>&1; then exit 1; fi
       echo '[]' > found
     fi
     if [ "$(jq length found)" != 0 ]; then
@@ -170,5 +184,6 @@ in
     restore
     runs
     save
+    secrets
     ;
 }

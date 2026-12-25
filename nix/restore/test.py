@@ -111,8 +111,9 @@ for made in ["/tmp/first", "/root/key"]:
 installs()
 machine.fail("test -e /var/lib/locket-restore/new")
 machine.succeed("journalctl --boot --unit locket-restore | grep 'No backup of this host in file:///srv/locket'")
-recovers("locket-restore.service")
 opens_its_secret()
+t.assertEqual(machine.succeed("systemctl show --property=NRestarts --value locket-restore").strip(), "0")
+t.assertNotIn("locket-restore", as_user("locket log"))
 
 with subtest("a host backs up what it keeps, and nothing that opens its secrets"):
     as_user(r"""

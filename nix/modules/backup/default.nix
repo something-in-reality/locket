@@ -15,7 +15,6 @@ let
   programs = import ./programs.nix { inherit config lib pkgs; };
   inherit (config.locket) kept storage;
   host = config.networking.hostName;
-  secrets = "/run/secrets/storage";
 
   # `path` as a glob in which `*` alone is any text.
   glob = lib.escape [
@@ -36,10 +35,12 @@ let
   profile = (pkgs.formats.toml { }).generate "backup.toml" {
     global = {
       no-progress = true;
-      env.GOOGLE_APPLICATION_CREDENTIALS = "${secrets}/key.json";
+    }
+    // lib.optionalAttrs (programs.secrets ? key) {
+      env.GOOGLE_APPLICATION_CREDENTIALS = programs.secrets.key;
     };
     repository = {
-      password-file = "${secrets}/password";
+      password-file = programs.secrets.password;
       cache-dir = programs.cache;
     }
     // (

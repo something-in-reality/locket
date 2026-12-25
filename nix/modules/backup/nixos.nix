@@ -36,8 +36,9 @@ let
     && !isEarly service
   ) config.systemd.services;
 
-  # A service that fails starts again: after a start of the host, the storage answers once the component of the
-  # host's system has written its files. Whoever asked for the service, and each that requires it, waits meanwhile.
+  # A service that fails starts again: after a start of the host, a backup is made once the component of the host's
+  # system has written its files, and the storage may be away. Whoever asked for the service, and each that requires
+  # it, waits meanwhile.
   # By 2 a program says that the backup is damaged, which no other start mends.
   again = {
     Restart = "on-failure";
