@@ -141,10 +141,8 @@ impl Inner {
                 slots: Mutex::new(Some(BTreeMap::new())),
             }
         });
-        match Stored::kept(inner.read_stored(), &inner.common.identity.locket()) {
-            Ok(stored) => inner.apply(stored),
-            Err(error) => tracing::warn!("failed to apply the stored declarations: {error}"),
-        }
+        let locket = inner.common.identity.locket();
+        inner.apply(Stored::kept(inner.read_stored(), &locket));
         Ok(inner)
     }
 
@@ -158,8 +156,8 @@ impl Inner {
     }
 
     /// Returns the declarations of the host's first files, and those that the kernel has stored since.
-    fn read_stored(&self) -> Vec<Signed> {
-        [FIRST, STORED].map(|file| self.read(file)).concat()
+    fn read_stored(&self) -> [Vec<Signed>; 2] {
+        [FIRST, STORED].map(|file| self.read(file))
     }
 
     /// Returns the declarations in `file` of the kernel's own, or none, with a warning, if it cannot be read or

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use identity::{Id, Locket};
+use schema::Report;
 use schema::declaration::{Declaration, Envelope, Signed, Signer, Unopened};
 
 /// The declarations a kernel stores. It hands on each as it was handed it, with what this release does not know of it.
@@ -15,23 +16,32 @@ pub(crate) struct Stored {
 }
 
 impl Stored {
-    /// Returns what a kernel makes of `kept`, which its host has on disk, in any order. A person may have put them
-    /// there, so what the locket's key signed is checked. One that this release does not read is left out: a
-    /// release before the first whose declarations every other reads has made it.
-    pub(crate) fn kept(mut kept: Vec<Signed>, locket: &Id<Locket>) -> Result<Stored, Unopened> {
+    /// Returns what a kernel makes of `files`, which its host has on disk, each in any order. A person may have put
+    /// one there, so what says that the locket's key signed it is checked: a file with one that it did not sign is
+    /// left out whole, with a warning. A declaration that this release does not read is left out as well: a release
+    /// before the first whose declarations every other reads has made it.
+    pub(crate) fn kept(files: [Vec<Signed>; 2], locket: &Id<Locket>) -> Stored {
+        let ours = |file: &Vec<Signed>| {
+            let envelopes = file.iter().map(|signed| &signed.envelope);
+            let mut first = envelopes.filter(|envelope| envelope.signer.is_none());
+            let verified = first.try_for_each(|envelope| envelope.verify(locket, None));
+            if let Err(error) = &verified {
+                let error = Report::new(error);
+                tracing::warn!("a file of stored declarations is left out: {error}");
+            }
+            verified.is_ok()
+        };
+        let mut kept: Vec<Signed> = files.into_iter().filter(ours).flatten().collect();
         kept.sort_by(|one, other| one.envelope.order().cmp(&other.envelope.order()));
         let mut stored = Stored::default();
         for signed in kept {
-            if signed.envelope.signer.is_none() {
-                signed.envelope.verify(locket, None)?;
-            }
             if let Ok(declaration) = signed.read()
                 && stored.is_older(&signed.envelope)
             {
                 stored.add(signed, declaration);
             }
         }
-        Ok(stored)
+        stored
     }
 
     /// Returns what the kernel stores once it is handed `handed`, oldest first, or `None` if it
@@ -210,10 +220,9 @@ mod tests {
         unreadable.envelope.digest = schema::database::Hash::of(&unreadable.body).0.to_vec();
         unreadable.envelope = unreadable.envelope.sign(None, &locket());
         let kept = Stored::kept(
-            vec![made(2), unreadable.clone(), made(3), made(1)],
+            [vec![made(2), unreadable.clone()], vec![made(3), made(1)]],
             &locket().id(),
         );
-        let kept = kept.expect("this locket's");
         assert_eq!(serials(&kept), [3]);
         let refused = kept.take(vec![unreadable], &locket().id());
         assert_matches!(refused, Err(Unopened::Decode(_)));
@@ -222,8 +231,14 @@ mod tests {
     #[test]
     fn a_kernel_starts_from_its_own_lockets_declarations_alone() {
         let other = root(1).child(&LOCKET);
-        let kept = vec![Envelope::seal(&at(1, &[]), &other)];
-        let kept = Stored::kept(kept, &locket().id());
-        assert_matches!(kept, Err(Unopened::Signature(_)));
+        let of = |serial: u64, key: &Seed<Locket>| Envelope::seal(&at(serial, &[LAPTOP]), key);
+        let kept = |files| serials(&Stored::kept(files, &locket().id()));
+        assert_eq!(kept([vec![of(1, &other)], vec![]]), [0; 0]);
+        assert_eq!(kept([vec![of(1, &other)], vec![of(2, &locket())]]), [2]);
+        let next = by(&LAPTOP, &at(3, &[LAPTOP]));
+        assert_eq!(
+            kept([vec![of(1, &locket())], vec![of(2, &other), next]]),
+            [1]
+        );
     }
 }
