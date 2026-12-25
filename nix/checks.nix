@@ -342,6 +342,7 @@ in
                 settings = { };
                 inherit ((lockets chain).home.components.github) topics world;
                 zones = false;
+                input = true;
                 package = paper.packages.aarch64-linux.default;
               };
             inherit got;
@@ -451,6 +452,7 @@ in
                   exports = [ "wasi:http/handler@0.3.2" ];
                 };
                 zones = false;
+                input = true;
                 package = notes.packages.aarch64-linux.default;
                 etc = true;
                 service = false;

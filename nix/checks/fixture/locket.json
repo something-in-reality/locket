@@ -5,6 +5,7 @@
       "hosts": [
         "vm"
       ],
+      "input": false,
       "topics": {
         "locket.resource.v1": "forever"
       },
@@ -31,6 +32,7 @@
       "hosts": [
         "vm"
       ],
+      "input": false,
       "topics": {
         "locket.resource.v1": "forever",
         "locket.status.v1": "0s"
@@ -55,6 +57,7 @@
       "hosts": [
         "vm"
       ],
+      "input": false,
       "topics": {
         "locket.resource.v1": "forever"
       },
@@ -81,6 +84,7 @@
       "hosts": [
         "laptop"
       ],
+      "input": false,
       "topics": {
         "locket.resource.v1": "forever"
       },
@@ -107,6 +111,7 @@
       "hosts": [
         "laptop"
       ],
+      "input": false,
       "topics": {
         "locket.backup.v1": "30 days",
         "locket.failure.v1": "30 days",
@@ -137,6 +142,7 @@
         "cloud",
         "vm"
       ],
+      "input": false,
       "topics": {
         "locket.backup.v1": "30 days",
         "locket.failure.v1": "30 days",
@@ -168,6 +174,7 @@
         "laptop",
         "vm"
       ],
+      "input": false,
       "topics": {
         "locket.certificate.v1": "30 days"
       },

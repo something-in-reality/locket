@@ -72,6 +72,8 @@ pub struct Component {
     pub topics: BTreeMap<TopicName, Retention>,
     /// Whether the accounts of the component, a provider, are the zones of the locket's DNS records.
     pub zones: bool,
+    /// Whether it is of the flake input of its name.
+    pub input: bool,
 }
 
 /// A host as its configuration evaluates.

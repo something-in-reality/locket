@@ -392,7 +392,14 @@ let
     in
     lib.throwIf (lib.length said > 1)
       "`locket.components.${name}` differs from one host to another: `${lib.concatStringsSep "`, `" (lib.attrNames on)}`"
-      (lib.head said // { hosts = lib.attrNames on; });
+      (
+        lib.head said
+        // {
+          hosts = lib.attrNames on;
+          # Whether it is of the flake input of its name.
+          input = locket.apps ? ${name} || (used ? ${name} && !own ? ${name});
+        }
+      );
 
   components =
     let

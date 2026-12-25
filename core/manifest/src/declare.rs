@@ -265,6 +265,7 @@ fn declared(name: &Name, component: &Component) -> Result<declaration::Component
         world,
         topics,
         zones: _,
+        input: _,
     } = component;
     // Whichever host has a request answers it, and each has files of its own.
     if !hostnames.is_empty() && hosts.len() > 1 && world.imports(&PREOPENS) {

@@ -181,7 +181,7 @@ impl Plan {
             notes.push(Line::warning(text));
         }
         notes.extend(makes.iter().filter_map(tried));
-        let mut lines = changes(running, &declaration);
+        let mut lines = changes(running, &declaration, &evaluated.inputs());
         lines.extend(stale.lines());
         let again = match lines.is_empty() {
             true => again(running, &makes, &story),

@@ -116,7 +116,7 @@ pub(crate) async fn credential(
     if let Some(running) = running(machine).await {
         let deployed = evaluated.declare(Some(&root), Some(&running));
         let (deployed, _) = deployed.map_err(Refusal::Manifest)?;
-        if !changes(&running, &deployed).is_empty() {
+        if !changes(&running, &deployed, &evaluated.inputs()).is_empty() {
             let text = format!(
                 "the files differ from what this machine runs, and {host} begins with them until \
                  another host answers it"

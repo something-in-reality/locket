@@ -56,7 +56,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   alone, and one without an account runs nowhere.
 - A provider whose accounts are zones makes the records of the locket's names, each in the longest zone that the name ends
   with, at each provider that has that zone. A name without a zone is refused, unless no account is a zone.
-- A diff names each component that becomes `root` or opens sockets, and the topics of each new one.
+- A diff names each component that becomes `root` or opens sockets, each that has a secret and may now call any site, with the
+  flake input that it is of, and the topics of each new one.
 
 **Secrets**
 

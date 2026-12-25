@@ -7,6 +7,7 @@ use identity::{Root, Seed};
 use manifest::{Files, Manifest, Printed, SecretFile, Versions};
 use schema::Name;
 use schema::declaration::{Component, Declaration, Host, Made, World};
+use schema::interface::http;
 use serde_json::Value;
 
 use crate::files::{self, Again, Opener, Stale, Within};
@@ -38,6 +39,13 @@ impl Evaluated {
     pub(crate) fn warnings(&self) -> impl Iterator<Item = (&Name, &str)> {
         let hosts = self.printed.hosts.iter();
         hosts.flat_map(|(name, host)| host.warnings.iter().map(move |it| (name, it.as_str())))
+    }
+
+    /// Returns the components that are each of the flake input of its name.
+    pub(crate) fn inputs(&self) -> BTreeSet<Name> {
+        let components = self.printed.components.iter();
+        let inputs = components.filter(|(_, component)| component.input);
+        inputs.map(|(name, _)| name.clone()).collect()
     }
 
     pub(crate) fn versions(&self) -> Versions {
@@ -96,10 +104,12 @@ impl Evaluated {
 }
 
 /// Returns each way in which `to` differs from `from`, a line each; first each component that
-/// becomes `root` on its hosts, or opens sockets there, or no longer does, and the topics of each new one.
-pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
+/// becomes `root` on its hosts, or opens sockets there, or no longer does, each that can now send a secret anywhere, and
+/// the topics of each new one. Those of `inputs` are of the flake input of their name.
+pub(crate) fn changes(from: &Declaration, to: &Declaration, inputs: &BTreeSet<Name>) -> Vec<Line> {
     let mut lines = reaching("root", World::is_root, (from, to));
     lines.extend(reaching("sockets", World::is_networked, (from, to)));
+    lines.extend(sending(from, to, inputs));
     lines.extend(topics(from, to));
     let hosts = (&from.hosts, &to.hosts);
     lines.extend(compared("host", hosts, host));
@@ -184,6 +194,32 @@ fn reaching(
     let gained = new.difference(&old).map(|name| line(Mark::New, name));
     let lost = old.difference(&new).map(|name| line(Mark::Remove, name));
     gained.chain(lost).collect()
+}
+
+/// Returns a line for each component that has secrets and may send them to any site, and which `from` has without one of the two,
+/// or not at all.
+fn sending(from: &Declaration, to: &Declaration, inputs: &BTreeSet<Name>) -> Vec<Line> {
+    let sends = |component: &&Component| {
+        !component.sealed.is_empty() && component.world.imports(&http::CLIENT)
+    };
+    let sent = |name: &Name| from.components.get(name).filter(sends).is_some();
+    let new = to.components.iter();
+    let new = new.filter(|(name, component)| sends(component) && !sent(name));
+    let lines = new.map(|(name, component)| {
+        let input = match inputs.contains(name) {
+            true => format!(", of the flake input `{name}`,"),
+            false => String::new(),
+        };
+        let secrets: Vec<_> = component
+            .sealed
+            .keys()
+            .map(|it| format!("`{it}`"))
+            .collect();
+        let secrets = secrets.join(", ");
+        let text = format!("component {name}{input} can send any site its secrets: {secrets}");
+        Line::change(Mark::New, text)
+    });
+    lines.collect()
 }
 
 /// Returns a line for each component that `from` has not, with the topics that it reads and writes, if it has any.
@@ -281,13 +317,17 @@ fn entries<K: Ord + fmt::Display, V: PartialEq>(
 #[cfg(test)]
 mod tests {
     use schema::Retention;
+    use schema::declaration::Item;
     use schema::interface::{programs, sockets};
     use schema::test::{LAPTOP, SITE, VM};
 
     use super::*;
 
     fn told(from: &Declaration, to: &Declaration) -> Vec<String> {
-        let lines = changes(from, to).into_iter().map(|line| line.to_string());
+        let inputs = [Name::from_static("paper")].into();
+        let lines = changes(from, to, &inputs)
+            .into_iter()
+            .map(|line| line.to_string());
         let lines = lines.map(|line| anstream::adapter::strip_str(&line).to_string());
         lines.collect()
     }
@@ -338,6 +378,17 @@ mod tests {
         ];
         assert_eq!(told(&running, &next), expected);
         assert!(told(&next, &running).contains(&"- component site: root".to_owned()));
+        let paper = Name::from_static("paper");
+        let mut provider = next.components[&SITE].clone();
+        provider.sealed.insert("token".to_owned(), Item::default());
+        provider.world.imports = vec![http::CLIENT];
+        next.components.insert(paper.clone(), provider.clone());
+        let new = told(&running, &next);
+        let sends =
+            "+ component paper, of the flake input `paper`, can send any site its secrets: `token`";
+        assert!(new.contains(&sends.to_owned()), "{new:?}");
+        running.components.insert(paper, provider);
+        assert!(!told(&running, &next).contains(&sends.to_owned()));
         next.components.remove(&SITE);
         let new = told(&next, &running);
         assert_eq!(new[0], "+ component site: topics notes.note.v1");

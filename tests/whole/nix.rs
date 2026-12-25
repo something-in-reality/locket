@@ -150,6 +150,7 @@ fn app(name: &str, app: &App) -> Value {
         "world": world(name, app.revision),
         "topics": topics,
         "zones": false,
+        "input": true,
     })
 }
 
@@ -186,6 +187,7 @@ fn others(files: &Files) -> impl Iterator<Item = &String> {
 fn account() -> Value {
     let mut account = FIXTURE["components"]["cloudflare"].clone();
     account["zones"] = json!(false);
+    account["input"] = json!(true);
     account
 }
 
