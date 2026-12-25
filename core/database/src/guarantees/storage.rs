@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use schema::Retention;
 
 use super::*;
+use crate::store::WEEK;
 
 #[tokio::test]
 async fn an_event_is_there_once_its_append_returns() {
@@ -75,6 +76,28 @@ async fn two_lockets_in_one_storage_have_each_a_log_and_files_of_their_own() {
             let read = collected(read.expect("there")).await;
             assert_eq!(read.expect("whole"), [value]);
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_sweep_deletes_the_files_that_no_event_names_and_nothing_that_it_does_not_know() {
+    on_each(async |place| {
+        let open = place.open().await;
+        let file = open.files.store(contents(vec![0]), 1000, &open.store);
+        let file = file.await.expect("stored");
+        let there = async || place.storage.list(&Location::from("files")).await;
+        let [stored] = &there().await.expect("listed")[..] else {
+            panic!("one file");
+        };
+        let later = Location::from(format!("{stored}.later"));
+        let objects = &place.storage.objects;
+        objects.put(&later, vec![1].into()).await.expect("put");
+        let swept = open.files.sweep(1001 + WEEK, &open.store).await;
+        swept.expect("swept");
+        assert_eq!(there().await.expect("listed"), [later]);
+        let gone = open.files.read(file, 0).await.expect("read");
+        assert!(gone.is_none());
     })
     .await;
 }

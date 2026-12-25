@@ -122,7 +122,7 @@ impl Files {
     }
 
     /// Deletes each file that no event of `store` names at `time`, a week after it was stored, and what
-    /// `store` does not keep.
+    /// `store` does not keep. An object whose name is no id is of another release, and stays.
     ///
     /// The order, list, forget, delete, is what makes it safe: `forget` fails if another process has opened
     /// the log by then, so whatever is listed was stored before any later process could store or name it,
@@ -132,12 +132,10 @@ impl Files {
         let objects = self.storage.list(&self.folder).await?;
         store.forget(time).await?;
         for at in objects {
-            let id: Option<Id> = at.filename().and_then(|name| name.parse().ok());
-            let is_kept = match id {
-                Some(id) => store.kept(id).await?.is_some(),
-                None => false,
-            };
-            if !is_kept {
+            let id = at.filename().and_then(|name| name.parse::<Id>().ok());
+            if let Some(id) = id
+                && store.kept(id).await?.is_none()
+            {
                 self.storage.objects.delete(&at).await?;
             }
         }
