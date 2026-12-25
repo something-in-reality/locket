@@ -15,7 +15,7 @@ use tokio::sync::watch;
 #[derive(Debug)]
 pub(crate) struct Served {
     pub(crate) host: Name,
-    pub(crate) declaration: Arc<Declaration>,
+    pub(crate) declaration: Declaration,
     /// Empty if the table of the declaration conflicts, though the command signs no such declaration.
     pub(crate) table: Table,
 }

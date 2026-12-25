@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,13 +53,13 @@ async fn loopback() {
 /// Serves each declaration as it arrives, with the certificates known by then, and looks at both again
 /// every [`LOOK`]. Nothing is ordered before their topic has been read, because it may hold them.
 async fn serve(host: Name) -> Result<Infallible> {
-    let mut declarations = locket::declarations();
+    let mut declarations = pin!(locket::declarations());
     let mut certificates = Certificates::default();
     let mut orders = Orders::default();
     let mut issued = orders.issued();
     let mut listening = BTreeSet::new();
     let newest = declarations.next().await.expect(ENDLESS)?;
-    let mut served = declared(&host, &newest.declaration);
+    let mut served = declared(&host, newest);
     loop {
         let listens = listen(&public(&served), &mut listening);
         let table = certificates.table();
@@ -77,7 +78,7 @@ async fn serve(host: Name) -> Result<Infallible> {
         tokio::select! {
             biased;
             newer = declarations.next() => {
-                served = declared(&host, &newer.expect(ENDLESS)?.declaration);
+                served = declared(&host, newer.expect(ENDLESS)?);
             }
             () = certificates.changed() => {}
             Ok(()) = issued.changed() => {}
@@ -86,14 +87,14 @@ async fn serve(host: Name) -> Result<Infallible> {
     }
 }
 
-fn declared(host: &Name, declaration: &Arc<Declaration>) -> Arc<Served> {
-    let table = Table::of(declaration).unwrap_or_else(|conflict| {
+fn declared(host: &Name, declaration: Declaration) -> Arc<Served> {
+    let table = Table::of(&declaration).unwrap_or_else(|conflict| {
         eprintln!("serving no hostname: {conflict}");
         Table::default()
     });
     let served = Arc::new(Served {
         host: host.clone(),
-        declaration: Arc::clone(declaration),
+        declaration,
         table,
     });
     state::serve(Arc::clone(&served));

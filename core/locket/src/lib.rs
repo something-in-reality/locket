@@ -82,13 +82,11 @@ pub mod types {
 mod declarations;
 mod error;
 pub mod filesystem;
-mod parts;
 pub mod sockets;
 mod topic;
 
-pub use declarations::{Declarations, Declared, answered, declarations};
+pub use declarations::{answered, declarations, parts};
 pub use error::{Error, Result};
-pub use parts::parts;
 pub use topic::{Contents, Database, End, Followed, Pages, Topic, Writer};
 
 use bindings::{wit_future, wit_stream};
@@ -269,7 +267,7 @@ impl Process {
 
 #[cfg(test)]
 mod tests {
-    use super::{Contents, Declarations, Followed, Process, Topic, Writer};
+    use super::{Contents, Followed, Process, Topic, Writer};
     use schema::declaration::Envelope;
 
     #[test]
@@ -280,6 +278,5 @@ mod tests {
         send::<Contents>();
         send::<Writer>();
         send::<Process>();
-        send::<Declarations>();
     }
 }

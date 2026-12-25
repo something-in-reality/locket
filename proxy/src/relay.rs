@@ -47,7 +47,7 @@ fn check(request: &Request<Incoming>) -> Response<Body> {
         }
     };
     let served = state::served();
-    let declaration = served.as_ref().map(|served| &*served.declaration);
+    let declaration = served.as_ref().map(|served| &served.declaration);
     match endpoint {
         Some(endpoint) if admitted(endpoint, locket, declaration) => {
             let body = Full::new("true".into()).map_err(|never| match never {});
