@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 locket.workspace = true
 host.workspace = true
 controller.workspace = true
-# The failures of units and the tokens are kept beside the controller.
+# A boot is confirmed by an answer or not at all.
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

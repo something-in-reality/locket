@@ -7,7 +7,6 @@ mod fetch;
 pub mod files;
 pub mod log;
 mod resources;
-pub mod storage;
 pub mod store;
 
 use locket::schema::Name;

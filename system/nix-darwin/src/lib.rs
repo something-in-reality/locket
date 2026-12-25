@@ -1,18 +1,14 @@
 //! `nix-darwin`: switches a Mac to its declared system, as `darwin-rebuild switch` does, and places
-//! its files, a guest's credential among them. Beside that it keeps the Mac's tokens fresh, and
-//! publishes its backups.
+//! its files, a guest's credential among them. Beside that it publishes its
+//! backups.
 
 mod backup;
 mod switch;
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::pin::pin;
 use std::time::Duration;
 
 use controller::{Change, Controller, Facts, Permit, Resources};
-use futures::future::select;
-use host::storage::refreshing;
 use host::{Error, Need, Result};
 use host::{State, Step, Unit, Wanted};
 use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
@@ -28,7 +24,7 @@ const ACTIVATION: &str = "activate.log";
 
 const POLL: Duration = Duration::from_secs(5);
 
-controller::export!(Darwin::here()?, beside(setting(HOST)?));
+controller::export!(Darwin::here()?, backup::publishing(setting(HOST)?));
 
 struct Darwin {
     host: Name,
@@ -40,13 +36,6 @@ impl Darwin {
             host: setting(HOST)?,
         })
     }
-}
-
-/// Keeps the tokens of `host` fresh, and publishes its backups.
-async fn beside(host: Name) -> Infallible {
-    let tokens = pin!(refreshing(&host));
-    let backups = pin!(backup::publishing(&host));
-    select(tokens, backups).await.factor_first().0
 }
 
 impl Controller for Darwin {

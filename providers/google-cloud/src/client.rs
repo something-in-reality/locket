@@ -16,7 +16,7 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 
 use crate::auth::{self, Access};
 use crate::error::{Error, Result};
-use crate::wire::{self, Items, Key, Longrunning, Operation, Page, Token};
+use crate::wire::{self, Items, Key, Operation, Page, Token};
 
 const COMPUTE: &str = "https://compute.googleapis.com/compute/v1/";
 
@@ -24,48 +24,23 @@ pub(crate) const STORAGE: &str = "https://storage.googleapis.com/storage/v1/";
 
 const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/";
 
-/// Workload Identity Federation's API.
-pub(crate) const IAM: &str = "https://iam.googleapis.com/v1/";
+/// The waits before a poll of an operation that failed is sent again. The operation runs on after the last.
+///
+/// Each poll is a `wait`, which Compute Engine answers within two minutes, so they last about an hour.
+const POLLS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_secs(8))
+    .with_max_times(30);
 
-/// A long-running operation of one of Google's APIs.
-pub(crate) trait Running: DeserializeOwned {
-    /// The waits before each poll, or, where a poll itself [waits](Running::WAITS), before one that failed
-    /// is sent again. The operation runs on after the last.
-    const POLLS: ExponentialBuilder;
-
-    /// Whether a poll answers only once the operation finishes, or after a deadline of the API's.
-    const WAITS: bool;
-
-    fn finished(&self) -> bool;
-
-    /// Returns the request whose answer is the operation as it is then.
-    fn poll(&self) -> (Method, String);
-
-    fn name(&self) -> &str;
-
-    fn failure(&self) -> Option<String>;
-}
-
-impl Running for Operation {
-    /// Each poll is a `wait`, which Compute Engine answers within two minutes, so they last about an hour.
-    const POLLS: ExponentialBuilder = ExponentialBuilder::new()
-        .with_min_delay(Duration::from_secs(1))
-        .with_max_delay(Duration::from_secs(8))
-        .with_max_times(30);
-
-    const WAITS: bool = true;
-
+impl Operation {
     fn finished(&self) -> bool {
         self.status == "DONE"
     }
 
-    fn poll(&self) -> (Method, String) {
+    /// Returns the URL that answers once the operation finishes, or after a deadline of the API's.
+    fn wait(&self) -> String {
         let path = (self.self_link.split_once("/compute/v1/")).map_or("", |(_, path)| path);
-        (Method::POST, format!("{COMPUTE}{path}/wait"))
-    }
-
-    fn name(&self) -> &str {
-        &self.self_link
+        format!("{COMPUTE}{path}/wait")
     }
 
     fn failure(&self) -> Option<String> {
@@ -75,32 +50,6 @@ impl Running for Operation {
             .map(|error| format!("{}: {}", error.code, error.message))
             .collect();
         (!errors.is_empty()).then(|| errors.join("; "))
-    }
-}
-
-impl Running for Longrunning {
-    const POLLS: ExponentialBuilder = ExponentialBuilder::new()
-        .with_min_delay(Duration::from_secs(2))
-        .with_max_delay(Duration::from_secs(2))
-        .with_factor(1.0)
-        .with_max_times(90);
-
-    const WAITS: bool = false;
-
-    fn finished(&self) -> bool {
-        self.done
-    }
-
-    fn poll(&self) -> (Method, String) {
-        (Method::GET, format!("{IAM}{}", self.name))
-    }
-
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn failure(&self) -> Option<String> {
-        self.error.as_ref().map(|status| status.message.clone())
     }
 }
 
@@ -216,14 +165,14 @@ impl Client {
         self.ask(async |api| api.remove(url).await).await
     }
 
-    pub(crate) async fn operate<O: Running>(
+    pub(crate) async fn operate(
         &self,
         _: &Permit,
         method: Method,
         url: &str,
         body: Bytes,
     ) -> Result<()> {
-        self.finish::<O>(self.call(method, url, body).await?).await
+        self.finish(self.call(method, url, body).await?).await
     }
 
     /// Deletes the Compute Engine object at `url`, if it exists, and waits for the operation.
@@ -236,26 +185,22 @@ impl Client {
             }
         };
         match self.ask(delete).await? {
-            Some(operation) => self.finish::<Operation>(operation).await,
+            Some(operation) => self.finish(operation).await,
             None => Ok(()),
         }
     }
 
     /// Waits for `operation` to finish.
-    pub(crate) async fn finish<O: Running>(&self, mut operation: O) -> Result<()> {
-        let mut polls = O::POLLS.build();
+    async fn finish(&self, mut operation: Operation) -> Result<()> {
+        let mut polls = POLLS.build();
         while !operation.finished() {
             let wait =
-                (polls.next()).ok_or_else(|| Error::Unfinished(operation.name().to_owned()))?;
-            if !O::WAITS {
-                locket::sleep(wait).await;
-            }
-            let (method, url) = operation.poll();
-            match self.call(method, &url, Bytes::new()).await {
+                (polls.next()).ok_or_else(|| Error::Unfinished(operation.self_link.clone()))?;
+            let url = operation.wait();
+            match self.call(Method::POST, &url, Bytes::new()).await {
                 Ok(polled) => operation = polled,
                 Err(error) if !error.is_transient() => return Err(error),
-                Err(_) if O::WAITS => locket::sleep(wait).await,
-                Err(_) => {}
+                Err(_) => locket::sleep(wait).await,
             }
         }
         operation

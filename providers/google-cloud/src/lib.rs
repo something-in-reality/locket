@@ -1,7 +1,7 @@
 //! `google-cloud`: makes the machines of the locket's Google Cloud projects, and the locket's bucket.
 //!
 //! A place is a project. The service account whose JSON key the declaration seals to the component needs
-//! Compute Admin, Storage Admin and Workload Identity Pool Admin there. What the component makes is the
+//! Compute Admin and Storage Admin there. What the component makes is the
 //! locket's by the label `locket`, the locket's id, or by its [mark](provider::owner) in a description.
 
 use std::collections::BTreeMap;
@@ -9,7 +9,6 @@ use std::rc::Rc;
 
 use controller::{Change, Controller, Facts, Permit, Resources};
 use futures::lock::Mutex;
-use futures::try_join;
 use locket::schema::{Name, Result};
 use locket::{Declared, setting};
 use serde::Serialize;
@@ -65,16 +64,10 @@ enum State {
     Network {},
     /// A host's machine, or what is left of one.
     Machine(machine::Machine),
-    /// The pool through which the hosts reach the bucket.
-    Pool {},
     /// The locket's bucket.
     Bucket(storage::Stored),
     /// A bucket of another project.
     Elsewhere {},
-    /// Whom the pool admits of a host.
-    Access(storage::Access),
-    /// A folder of the bucket.
-    Folder(storage::Folder),
 }
 
 #[derive(Debug)]
@@ -97,10 +90,8 @@ impl Controller for GoogleCloud {
     async fn find(&self, project: &str, wanted: &Wanted) -> Result<Resources<State>> {
         let (client, locket) = (self.client(project).await?, locket()?);
         let storage = wanted.storage.as_ref();
-        let pool = storage::pool(&client, &locket, storage);
-        let (listed, pool) = try_join!(Listed::read(&client), pool)?;
+        let listed = Listed::read(&client).await?;
         let mut resources = machine::found(&listed, &locket, wanted.machines.keys());
-        resources.extend(pool);
         resources.extend(storage::buckets(&client, &locket, storage, &listed.buckets).await?);
         Ok(resources)
     }
@@ -142,8 +133,8 @@ fn wanted(declared: &Declared) -> Result<BTreeMap<String, Wanted>> {
                     made.machines.insert(host.to_owned(), machine);
                 }
                 Some(("bucket", bucket)) => {
-                    let (name, bucket) = (bucket.to_owned(), provider::settings(name, settings)?);
-                    made.storage = Some(storage::Wanted { name, bucket });
+                    let (name, settings) = (bucket.to_owned(), provider::settings(name, settings)?);
+                    made.storage = Some(storage::Wanted { name, settings });
                 }
                 _ => {
                     let why = format!("`{name}` is not a resource of `{}`", GoogleCloud::NAME);

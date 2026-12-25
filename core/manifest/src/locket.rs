@@ -8,7 +8,7 @@ use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
-use crate::UserName;
+use crate::{SecretFile, UserName};
 
 /// A locket as its file configures it. Nix's options have checked its shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,8 +55,8 @@ pub struct Bucket {
     pub provider: Name,
     /// The account.
     pub place: String,
-    /// What the audience of each host's token begins with ([`schema::declaration::Storage`]).
-    pub audience: String,
+    /// The key that opens the bucket, sealed.
+    pub key: SecretFile,
     /// The provider's own options.
     pub settings: serde_json::Value,
 }

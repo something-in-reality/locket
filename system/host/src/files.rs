@@ -1,6 +1,5 @@
-//! The files of [`DIRECTORY`], each a resource `file <path>`: a sealed file, opened, and the
-//! host's access to the locket's [`storage`]. What is published of one is whether it is
-//! current, never its contents.
+//! The files of [`DIRECTORY`], each a resource `file <path>`: a sealed file, opened, and the password of
+//! the host's backups. What is published of one is whether it is current, never its contents.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -20,7 +19,7 @@ use wasip3::filesystem::types::{
 
 use crate::error::failed;
 use crate::resources::{State, Step};
-use crate::{Error, Result, storage};
+use crate::{Error, Result};
 
 /// The directory of the host's secrets, as `nix/module.nix` has it.
 pub const DIRECTORY: &str = "/run/secrets";
@@ -40,7 +39,6 @@ pub type Files = BTreeMap<String, Result<Content, String>>;
 #[derive(Clone, PartialEq, Eq)]
 pub enum Content {
     Bytes(Vec<u8>),
-    Token(String),
     /// Not known yet, for this reason.
     Awaited(String),
 }
@@ -50,7 +48,6 @@ impl fmt::Debug for Content {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Content::Bytes(_) => f.write_str("Bytes(..)"),
-            Content::Token(audience) => f.debug_tuple("Token").field(audience).finish(),
             Content::Awaited(why) => f.debug_tuple("Awaited").field(why).finish(),
         }
     }
@@ -59,18 +56,16 @@ impl fmt::Debug for Content {
 /// What is found of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Placed {
-    /// Whether it holds what is wanted. Any file does of a token, and of what is awaited.
+    /// Whether it holds what is wanted. Any file does of what is awaited.
     pub current: bool,
 }
 
-/// Returns the files that `declared` has for `host`: those of the storage, the password of the host's
-/// backups, which `locket:key` derives for `controller`, the component that places them, and each secret,
-/// which it opens.
+/// Returns the files that `declared` has for `host`: the password of the host's backups, which `locket:key`
+/// derives for `controller`, the component that places them, and each secret, which it opens.
 pub(crate) async fn wanted(declared: &Declared, controller: &Name, host: &Name) -> Result<Files> {
     let declaration = &declared.declaration;
-    let mut files = storage::wanted(declaration, host);
     let password = key::derive::derive(BACKUP.to_owned(), Kind::Password).await?;
-    files.insert(PASSWORD.to_owned(), Ok(Content::Bytes(password)));
+    let mut files = Files::from([(PASSWORD.to_owned(), Ok(Content::Bytes(password)))]);
     let placer = declaration.components.get(controller);
     let sealed = placer.iter().flat_map(|placer| &placer.sealed);
     for (path, _) in sealed.filter(|(_, item)| item.0.contains_key(host)) {
@@ -104,7 +99,7 @@ pub(crate) async fn find(wanted: &Files) -> Result<BTreeMap<String, Placed>> {
     let placed = present.into_iter().map(|(path, contents)| {
         let current = match wanted.get(&path) {
             Some(Ok(Content::Bytes(bytes))) => *bytes == contents,
-            Some(Ok(Content::Token(_) | Content::Awaited(_))) => true,
+            Some(Ok(Content::Awaited(_))) => true,
             Some(Err(_)) | None => false,
         };
         (format!("{FILE}{path}"), Placed { current })
@@ -141,13 +136,8 @@ pub(crate) fn plan<S, A>(
 }
 
 pub(crate) async fn place(path: &str, content: &Content) -> Result<()> {
-    let token;
     let bytes = match content {
         Content::Bytes(bytes) => bytes,
-        Content::Token(audience) => {
-            token = key::token::token(audience.clone()).await?;
-            token.as_bytes()
-        }
         Content::Awaited(why) => {
             return Err(Error::from(locket::schema::Error::Retry(why.clone())));
         }

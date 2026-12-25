@@ -131,8 +131,8 @@ async fn backing_up(hosts: Weak<Hosts>) -> Result<()> {
     }
 }
 
-/// Returns the storage at an address, where the database keeps its log and its files.
-pub type Storages = Arc<dyn Fn(&str) -> Storage + Send + Sync>;
+/// Returns the storage at an address, where the database keeps its log and its files, as the key that it has opens it.
+pub type Storages = Arc<dyn Fn(&str, Option<&[u8]>) -> Storage + Send + Sync>;
 
 /// The parts that a simulation's hosts are created from.
 pub struct Parts {
@@ -501,9 +501,7 @@ impl Hosts {
         let storage = Arc::clone(&self.storage);
         let kernel = Kernel::host(credential, endpoint, directories)
             .native(native::DATABASE, move |kernel| {
-                Database::reaching(kernel, move |declared| {
-                    Ok(storage(&declared.storage.address))
-                })
+                Database::reaching(kernel, move |address, key| Ok(storage(address, key)))
             })
             .native(native::UNSAFE, move |kernel| {
                 Unsafe::with(kernel, programs, system)

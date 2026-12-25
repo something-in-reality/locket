@@ -10,12 +10,6 @@ in
       type = types.nullOr (
         types.submodule {
           options = {
-            number = mkOption {
-              type = types.ints.positive;
-              example = 123456789012;
-              description = "The project's number, by which Google names it to each host: `gcloud projects describe <project>` prints it.";
-            };
-
             location = mkOption {
               type = types.str;
               example = "us-central1";
@@ -38,20 +32,6 @@ in
 
   config = {
     resources = { };
-    # The id of the pool has 32 characters at most.
-    storage = lib.optionalAttrs (config.buckets != null) {
-      gs =
-        locket:
-        let
-          inherit (config.buckets) number;
-          pool = lib.substring 0 32 "locket-${locket}";
-        in
-        {
-          audience = "//iam.googleapis.com/projects/${toString number}/locations/global/workloadIdentityPools/${pool}/providers/host-";
-          settings = config.buckets // {
-            inherit pool;
-          };
-        };
-    };
+    storage = lib.optionalAttrs (config.buckets != null) { gs = config.buckets; };
   };
 }

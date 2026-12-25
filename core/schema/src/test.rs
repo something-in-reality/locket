@@ -96,7 +96,6 @@ impl Default for Declaration {
             let host = Host {
                 id: seed.id(),
                 recipient: format!("recipient of {name}"),
-                tokens: identity::jwk(&seed.p256_key()),
                 platform,
                 system: Some(system),
                 boots: None,
@@ -135,7 +134,6 @@ impl Default for Declaration {
             database: CLOUD,
             storage: Storage {
                 address: "file:///srv/locket".to_owned(),
-                audience: None,
             },
             builder: builder(),
             proxy: Some(CLOUD),
@@ -194,7 +192,8 @@ pub fn status(declaration: &Declaration, host: &Name) -> Status {
 }
 
 /// Returns the locket with something in every field of its declaration: each host serves a hostname of its own, the
-/// app `site` has a secret and a topic, and the provider `dns` on `vm` makes a record.
+/// database has the key of its bucket, the app `site` a secret and a topic, and the provider `dns` on `vm` makes a
+/// record.
 #[must_use]
 pub fn filled() -> Declaration {
     let text = |text: &str| text.to_owned();
@@ -216,7 +215,6 @@ pub fn filled() -> Declaration {
         let Host {
             id,
             recipient,
-            tokens,
             platform,
             system,
             boots: _,
@@ -227,7 +225,6 @@ pub fn filled() -> Declaration {
         *host = Host {
             id,
             recipient,
-            tokens,
             platform,
             system,
             boots: Some(Boots {
@@ -271,6 +268,8 @@ pub fn filled() -> Declaration {
     };
     let name = Name::from_static("dns");
     components.extend([(SITE, site), (name.clone(), dns)]);
+    let database = components.get_mut(&native::DATABASE).expect("a component");
+    database.sealed = [(text(Storage::KEY), item(CLOUD))].into();
     let record = [(text("record www.example.org A"), json!(["192.0.2.1"]))];
     let made = Made {
         versions: [(VM, version(&name))].into(),
@@ -292,7 +291,6 @@ pub fn filled() -> Declaration {
         database: CLOUD,
         storage: Storage {
             address: text("gs://example"),
-            audience: Some(text("//iam.example.org/host-")),
         },
         builder,
         proxy: Some(CLOUD),

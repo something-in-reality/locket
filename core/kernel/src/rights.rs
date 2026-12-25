@@ -92,9 +92,6 @@ fn allows(declaration: &Declaration, systems: &Declaration) -> BTreeSet<String> 
         if declaration.backs_up(host) {
             rights.insert(format!("{host} has a backup in the storage"));
         }
-        if let Some(audience) = declaration.audience(host) {
-            rights.insert(format!("{host} reaches the storage as {audience}"));
-        }
     }
     let table = Table::of(&declaration).expect("its hostnames form a table");
     for (public, port) in table.ports {

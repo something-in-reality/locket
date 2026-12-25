@@ -302,8 +302,8 @@ impl World {
         self.tokens().await;
     }
 
-    /// Seals the token of each provider with an account in the files, where it has none yet, and removes the
-    /// folder of any other.
+    /// Seals the token of each provider with an account in the files, and the key of their bucket, where it has none
+    /// yet, and removes the folder of any other.
     async fn tokens(&self) {
         let tokens = self.hosts.providers().tokens(&self.hosts.nix().locket());
         let folders = std::fs::read_dir(self.command.files.join("accounts"));
@@ -323,6 +323,19 @@ impl World {
                 assert_eq!(sealed.code, 0, "a token is sealed: {sealed:?}");
             }
         }
+        let key = self.command.files.join(nix::KEY);
+        match self.files().storage.starts_with("gs://") {
+            true if !key.exists() => self.seal_key().await,
+            false if key.exists() => std::fs::remove_file(key).expect("the key is removed"),
+            _ => {}
+        }
+    }
+
+    /// Seals the key that the bucket of Google's takes.
+    pub(crate) async fn seal_key(&self) {
+        let key = self.stand_ins().google_cloud.lock().storage_key.clone();
+        let sealed = self.command.seal(LAPTOP, nix::KEY, &key).await;
+        assert_eq!(sealed.code, 0, "the key is sealed: {sealed:?}");
     }
 
     /// Writes the other user's secret among the files, sealed, or removes it.
@@ -506,18 +519,6 @@ impl World {
     pub(crate) fn relay(&self, host: &str) -> Option<String> {
         let relay = self.network.relay(self.id(host));
         relay.map(|relay| relay.to_string())
-    }
-
-    /// Returns the folders of Google's buckets that `host` reaches with its files for the storage.
-    pub(crate) fn folders_of(&self, host: &str) -> Vec<String> {
-        let file = |file| self.file(host, &format!("/run/secrets/storage/{file}"));
-        let (Some(credential), Some(token)) = (file("credential.json"), file("token")) else {
-            return Vec::new();
-        };
-        let credential: Value = serde_json::from_str(&credential).unwrap_or_default();
-        let audience = credential["audience"].as_str().unwrap_or_default();
-        let google = self.hosts.providers().google_cloud.lock();
-        google.folders_of(audience, &token, self.hosts.clock().now())
     }
 
     pub(crate) fn hypervisor(&self) -> Arc<Hypervisor> {
@@ -1261,8 +1262,8 @@ fn storage_at(buckets: &Buckets, address: &str) -> (Storage, InMemory) {
 }
 
 /// Returns the storages of the locket, that at the address of `first` with its objects and every other
-/// empty, all of them in `buckets`, and what goes wrong with the first. A bucket is reached once Google
-/// admits the database to its folder of the log.
+/// empty, all of them in `buckets`, and what goes wrong with the first. A bucket is reached once Google has it, by
+/// its key.
 fn storages(
     (first, objects): (String, InMemory),
     buckets: Buckets,
@@ -1270,14 +1271,9 @@ fn storages(
 ) -> (Storages, Arc<Faults>) {
     let (storage, faults) = Faulty::bucket(&first, objects.clone());
     (buckets.lock().expect("not poisoned")).insert(first, (storage, objects));
-    let storages = move |address: &str| {
-        let admits = |bucket| {
-            let google = providers.google_cloud.lock();
-            HOSTS
-                .iter()
-                .any(|host| google.admits_to(bucket, "log/", "database", host))
-        };
-        if !address.strip_prefix("gs://").is_none_or(admits) {
+    let storages = move |address: &str, key: Option<&[u8]>| {
+        let opens = |bucket: &str| providers.google_cloud.lock().opens(bucket, key);
+        if !address.strip_prefix("gs://").is_none_or(opens) {
             let (storage, faults) = Faulty::bucket(address, InMemory::new());
             faults.down.store(true, SeqCst);
             return storage;

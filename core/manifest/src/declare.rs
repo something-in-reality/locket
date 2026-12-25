@@ -92,7 +92,6 @@ impl Manifest<'_> {
             database: database.clone(),
             storage: declaration::Storage {
                 address: storage.address,
-                audience: storage.bucket.map(|bucket| bucket.audience),
             },
             builder: declaration::Builder {
                 host: builder.clone(),
@@ -105,7 +104,7 @@ impl Manifest<'_> {
             losing: BTreeSet::new(),
         };
         let table = Table::of(&declaration)?;
-        let resources = self.resources(&declaration.hosts, &table.names())?;
+        let resources = self.resources(&table.names())?;
         let made = resources.into_iter().map(|(provider, places)| {
             let versions = self.printed.hosts.iter();
             let versions = versions.filter_map(|(host, it)| {
@@ -214,15 +213,10 @@ fn hosts(keys: &Keys<'_>, printed: &Printed) -> Result<BTreeMap<Name, declaratio
         if host.users.iter().any(|user| user.as_str() == "root") {
             return Err(Error::Root(name.clone()));
         }
-        let HostKeys {
-            id,
-            recipient,
-            tokens,
-        } = keys.host(name)?;
+        let HostKeys { id, recipient } = keys.host(name)?;
         let declared = declaration::Host {
             id,
             recipient,
-            tokens,
             platform: host.platform,
             system: evaluation.map(|evaluation| evaluation.system.clone()),
             boots: evaluation.and_then(|evaluation| evaluation.boots.clone()),

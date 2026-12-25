@@ -67,16 +67,6 @@ pub(crate) enum Error {
     /// The bucket that is to follow is somebody else's, or not made yet.
     #[error("the locket keeps the bucket until it has `{next}`")]
     Next { next: String, exists: bool },
-    #[error(
-        "the number of the project `{project}` is {number}, not {said}: set `accounts.google-cloud.{project}.buckets.number`"
-    )]
-    Number {
-        project: String,
-        number: u64,
-        said: u64,
-    },
-    #[error("invalid JWK for a host's key")]
-    Jwk(#[source] serde_json::Error),
 }
 
 impl Transient for Error {
@@ -100,9 +90,7 @@ impl Transient for Error {
             | Error::Operation(_)
             | Error::Unfinished(_)
             | Error::Session { .. }
-            | Error::Archive(_)
-            | Error::Number { .. }
-            | Error::Jwk(_) => false,
+            | Error::Archive(_) => false,
         }
     }
 }

@@ -1,10 +1,10 @@
-//! The locket's bucket: whom it admits, that a locket changes none that it did not make, that a person
+//! The locket's bucket: that its key opens it, that a locket changes none that it did not make, that a person
 //! moves the log from one to another whole, and that a command goes on where the log in it begins again.
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use simulation::providers::google_cloud::{NUMBER, PROJECT, StandIn};
+use simulation::providers::google_cloud::{StandIn, storage_key};
 use simulation::providers::{Failing, Provider as _};
 
 use crate::command::Ran;
@@ -24,27 +24,12 @@ const SOON: Duration = Duration::from_secs(5 * 60);
 /// What a deploy says first of a database that does not answer.
 const SILENT: &str = "the hosts go on without the database";
 
-/// The pool of the locket's hosts.
-const POOL: &str = "locket-example";
-
-/// Returns Google's name for the pool in the project whose number is `number`.
-fn pool(number: u64) -> String {
-    format!("projects/{number}/locations/global/workloadIdentityPools/{POOL}")
-}
-
-/// Everything that a project has of buckets, pools and what is in them.
+/// Everything that a project has of buckets and what is in them.
 fn stored(google: &StandIn) -> Value {
-    let folders = google.folders.iter();
-    let folders = folders.map(|((bucket, folder), policy)| json!([bucket, folder, policy]));
-    let providers = google.providers.iter();
-    let providers = providers.map(|((pool, id), provider)| json!([pool, id, provider]));
     let objects = google.objects.keys();
     let objects = objects.map(|(bucket, name)| json!([bucket, name]));
     json!({
         "buckets": google.buckets,
-        "pools": google.pools,
-        "folders": folders.collect::<Vec<_>>(),
-        "providers": providers.collect::<Vec<_>>(),
         "objects": objects.collect::<Vec<_>>(),
     })
 }
@@ -122,7 +107,7 @@ fn a_locket_keeps_to_the_bucket_that_it_made() {
         let option = format!("--losing \"{old}\"");
         let words = [
             option.as_str(),
-            "owner this locket -> nobody (delete it to end its cost and the hosts' access to it)",
+            "owner this locket -> nobody (delete it to end its cost)",
             "the locket's use of what is in it",
         ];
         let loses = words.iter().all(|words| diff.out.contains(words));
@@ -150,9 +135,6 @@ fn a_locket_keeps_to_the_bucket_that_it_made() {
         must(kept && left == nobodys, guarantee, left)?;
         let made = google.lock().buckets.contains_key("another");
         must(made, guarantee, "no new bucket")?;
-        let own = format!("another/backup/{CLOUD}/");
-        let admitted = life.world.folders_of(CLOUD);
-        must(admitted.contains(&own), guarantee, admitted)?;
         let before = stored(&google.lock());
         life.pass(LOOKS).await;
         let after = stored(&google.lock());
@@ -160,66 +142,23 @@ fn a_locket_keeps_to_the_bucket_that_it_made() {
     });
 }
 
+/// Somebody has seen the key, so its account takes another from now on. The database does not answer until that is
+/// deployed.
 #[test]
-fn a_locket_takes_no_pool_of_somebody_elses() {
+fn another_key_of_the_bucket_is_deployed_while_the_old_one_opens_nothing() {
     live(Files::default(), async |life| {
-        let pool = json!({ "description": "by hand", "state": "ACTIVE", "name": pool(NUMBER) });
-        let google = &life.world.stand_ins().google_cloud;
-        google.lock().pools.insert(POOL.to_owned(), pool);
-        let guarantee = "a_locket_takes_no_pool_of_somebody_elses";
-        let why = ["pool locket-example", "it exists, and is not this locket's"];
-        let says = |out: &str| {
-            let lines = out.lines();
-            lines
-                .filter(|line| why.iter().all(|why| line.contains(why)))
-                .count()
-        };
-        // Nobody reaches the bucket, so the log says nothing: the provider itself does, once it is
-        // asked and as the deploy gives up.
-        let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
-        let twice = ran.out.split_once(SILENT).map(|(_, out)| says(out)) == Some(2);
-        must(twice && ran.code == 75, guarantee, ran)?;
-        for changes in [false, true] {
-            let edit = |files: &mut Files| files.host(VM).revision += u32::from(changes);
-            life.world.edit(edit).await;
-            let shown = life.world.command.diff(LAPTOP).await;
-            let said = says(&shown.out) == 1 && shown.code == 1;
-            must(said, guarantee, (changes, shown))?;
-        }
-        let google = google.lock();
-        let kept = google.providers.is_empty() && google.folders.is_empty();
-        must(kept && google.pools.len() == 1, guarantee, stored(&google))
-    });
-}
-
-#[test]
-fn a_wrong_number_of_the_project_is_said_and_admits_nobody() {
-    live(Files::default(), async |life| {
-        let guarantee = "a_wrong_number_of_the_project_is_said_and_admits_nobody";
-        let google = &life.world.stand_ins().google_cloud;
-        google.lock().number = NUMBER + 1;
-        let ran = life.world.command.deploy_losing(LAPTOP, &[]).await;
-        let why = format!(
-            "the number of the project `{PROJECT}` is {}, not {NUMBER}: set `accounts.google-cloud",
-            NUMBER + 1
-        );
-        let after = ran
-            .out
-            .split_once(SILENT)
-            .map(|(_, out)| out.contains(&why));
-        must(after == Some(true) && ran.code == 75, guarantee, ran)?;
-        let shown = life.world.command.diff(LAPTOP).await;
-        must(shown.out.contains(&why), guarantee, shown)?;
-        {
-            let mut google = google.lock();
-            let admits = |policy: &Value| policy.to_string().contains("principal:");
-            let nobody = !google.folders.is_empty() && !google.folders.values().any(admits);
-            must(nobody, guarantee, stored(&google))?;
-            // The number that the files have is the right one.
-            google.number = NUMBER;
-            google.pools.get_mut(POOL).expect("it is made")["name"] = json!(pool(NUMBER));
-        }
+        let guarantee = "another_key_of_the_bucket_is_deployed_while_the_old_one_opens_nothing";
         deploys(life, 0).await?;
+        let last = noted(life).await;
+        life.world.stand_ins().google_cloud.lock().storage_key = storage_key(2);
+        life.world.restart(CLOUD).await;
+        let shown = life.world.command.diff(LAPTOP).await;
+        let silent = format!("the database on {CLOUD} does not answer");
+        must(shown.out.contains(&silent), guarantee, shown)?;
+
+        life.world.seal_key().await;
+        deploys(life, 0).await?;
+        must(noted(life).await > last, guarantee, "no note is taken")?;
         in_the_end(life).await
     });
 }
@@ -351,27 +290,12 @@ async fn moves(life: &Life, from: &str, to: &str) -> Result<(), Broken> {
     the_first_two(life).await
 }
 
-/// The bucket that the locket leaves stays, and so does what admits each host to it.
 #[test]
 fn a_log_goes_on_where_it_is_copied_to() {
     live(Files::default(), async |life| {
-        let guarantee = "a_log_goes_on_where_it_is_copied_to";
-        let google = &life.world.stand_ins().google_cloud;
         let (bucket, folder) = (format!("gs://{BUCKET}"), "file:///srv/locket");
         deploys(life, 0).await?;
-        let admitted = || {
-            let google = google.lock();
-            (google.pools.clone(), google.providers.clone())
-        };
-        let before = admitted();
         moves(life, &bucket, folder).await?;
-        life.pass(LOOKS).await;
-        must(admitted() == before, guarantee, admitted())?;
-
-        // Somebody has deleted the pool by hand, and the locket goes to a bucket again.
-        for pool in google.lock().pools.values_mut() {
-            pool["state"] = json!("DELETED");
-        }
         moves(life, folder, "gs://another").await?;
         in_the_end(life).await
     });

@@ -76,19 +76,30 @@ let
 
   inherit (locket) hosts;
 
+  # The sealed file `<name>.secret` in the folder that `accounts.<provider>` names.
+  sealedOf =
+    provider: name:
+    let
+      folder = lib.last evaluated.options.accounts.${provider}.definitions;
+      relative = lib.removePrefix "${directory}/" (toString folder);
+    in
+    "${builtins.unsafeDiscardStringContext relative}/${name}.secret";
+
   # What `storage` names: a folder, or a bucket with the one account that makes it.
   storage =
-    address:
     let
+      address = locket.storage;
       scheme = lib.head (lib.splitString "://" address);
       makes = lib.concatLists (
         lib.mapAttrsToList (
           provider:
           lib.mapAttrsToList (
             place: account:
-            lib.optional (account.storage ? ${scheme}) (
-              { inherit provider place; } // account.storage.${scheme} locket.name
-            )
+            lib.optional (account.storage ? ${scheme}) ({
+              inherit provider place;
+              key = sealedOf provider "storage";
+              settings = account.storage.${scheme};
+            })
           )
         ) locket.accounts
       );
@@ -106,6 +117,9 @@ let
             if buckets == [ ] then "no account" else "more than one account"
           } of `accounts` says where a bucket of `${scheme}` is made: exactly one does";
     };
+
+  # The sealed key of the bucket, if the storage is one.
+  keys = lib.optional (locket ? storage && storage ? bucket) storage.bucket.key;
 
   classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
 
@@ -213,6 +227,7 @@ let
               inherit (host) users;
               builder.enable = name == locket.builder or null;
               relay = locket.relay or null;
+              sealed = lib.genAttrs' keys (lib.nameValuePair "storage/key.json");
               # A folder is the database's host's alone.
               storage =
                 if lib.hasPrefix "file://" (locket.storage or "") && name != locket.database then
@@ -327,15 +342,8 @@ let
       )) component
     );
 
-  # The file of each provider's token, in the folder that `accounts.<provider>` names.
-  tokens = lib.mapAttrs (
-    provider: _:
-    let
-      folder = lib.last evaluated.options.accounts.${provider}.definitions;
-      relative = lib.removePrefix "${directory}/" (toString folder);
-    in
-    "${builtins.unsafeDiscardStringContext relative}/token.secret"
-  ) locket.accounts;
+  # The file of each provider's token.
+  tokens = lib.mapAttrs (provider: _: sealedOf provider "token") locket.accounts;
 in
 {
   inherit file systems;
@@ -344,6 +352,7 @@ in
   # The sealed files that the locket reads.
   sealed =
     lib.attrValues tokens
+    ++ keys
     ++ lib.concatMap (name: lib.concatMap ({ module, users }: sealed users module) (taken name)) (
       lib.attrNames hosts
     );
@@ -365,7 +374,7 @@ in
         hosts = lib.mapAttrs (_: host: removeAttrs host [ "modules" ]) hosts;
         accounts = lib.mapAttrs (_: lib.mapAttrs (_: account: account.resources)) locket.accounts;
       }
-      // lib.optionalAttrs (locket ? storage) { storage = storage locket.storage; };
+      // lib.optionalAttrs (locket ? storage) { inherit storage; };
     inherit tokens;
     hosts = lib.mapAttrs (_: hostOf) systems;
     inherit components;

@@ -70,10 +70,6 @@ pub enum Error {
     },
     #[error("sealed file `{0}` not found")]
     Unsealed(SecretFile),
-    #[error(
-        "the storage `{0}` admits hosts by the tokens of the locket's relay, and the locket has no `relay`"
-    )]
-    Unissued(String),
     #[error("no image is published for the platform of `{0}`, so nothing makes its `machine`")]
     Imageless(Name),
     #[error("nothing makes the machine of `{host}`: `{provider}` has no `{place}`")]

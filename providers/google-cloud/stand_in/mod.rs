@@ -1,6 +1,6 @@
-//! A Google Cloud project, served over the APIs of Compute Engine, IAM and Cloud Storage.
+//! A Google Cloud project, served over the APIs of Compute Engine and Cloud Storage.
 
-mod storage;
+mod auth;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
@@ -16,9 +16,6 @@ use crate::providers::{Failures, Provider, Refusal, answer, bearer, body, empty,
 
 /// The id of the StandIn Cloud project.
 pub const PROJECT: &str = "acme";
-
-/// The number of the project.
-pub const NUMBER: u64 = 123_456_789;
 
 /// The endpoint at which StandIn exchanges a service account's assertion for an access token.
 const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -76,11 +73,21 @@ impl Default for ServiceAccount {
     }
 }
 
+/// Returns the JSON of the `number`th key of the service account that the locket's bucket admits.
+#[must_use]
+pub fn storage_key(number: u32) -> String {
+    let mut key = json!(ServiceAccount {
+        client_email: format!("storage@{PROJECT}.iam.gserviceaccount.com"),
+        ..ServiceAccount::default()
+    });
+    key["private_key_id"] = json!(format!("{number:040}"));
+    key.to_string()
+}
+
 /// A StandIn Cloud project.
 #[derive(Debug)]
 pub struct StandIn {
     pub project: String,
-    pub number: u64,
     pub account: ServiceAccount,
     pub compute: BTreeMap<String, BTreeMap<String, Value>>,
     pub requests: Vec<(Method, String)>,
@@ -89,14 +96,11 @@ pub struct StandIn {
     pub taken: BTreeSet<String>,
     /// Whether the service account lacks the right to create a bucket.
     pub creates_no_bucket: bool,
-    /// The policy of each managed folder of a bucket, by the bucket's name and the folder's.
-    pub folders: BTreeMap<(String, String), Value>,
+    /// The key of the service account that may read and write the objects of the locket's bucket.
+    pub storage_key: String,
     pub objects: BTreeMap<(String, String), Vec<u8>>,
     /// Each upload in progress, as its bucket, its name and the bytes received so far.
     pub uploads: BTreeMap<String, (String, String, Vec<u8>)>,
-    pub pools: BTreeMap<String, Value>,
-    /// Each provider of a pool, by the pool's id and the provider's id.
-    pub providers: BTreeMap<(String, String), Value>,
     /// When each access token of the service account expires, in seconds since the Unix epoch.
     pub tokens: BTreeMap<String, u64>,
     /// Each Compute Engine operation, by its name: its link, and the polls for which it is still
@@ -109,22 +113,27 @@ impl Default for StandIn {
     fn default() -> StandIn {
         StandIn {
             project: PROJECT.to_owned(),
-            number: NUMBER,
             account: ServiceAccount::default(),
             compute: BTreeMap::new(),
             requests: Vec::new(),
             buckets: BTreeMap::new(),
             taken: BTreeSet::new(),
             creates_no_bucket: false,
-            folders: BTreeMap::new(),
+            storage_key: storage_key(1),
             objects: BTreeMap::new(),
             uploads: BTreeMap::new(),
-            pools: BTreeMap::new(),
-            providers: BTreeMap::new(),
             tokens: BTreeMap::new(),
             operations: BTreeMap::new(),
             failures: Failures::default(),
         }
+    }
+}
+
+impl StandIn {
+    /// Returns whether `key` opens the objects of the bucket `bucket`.
+    #[must_use]
+    pub fn opens(&self, bucket: &str, key: Option<&[u8]>) -> bool {
+        self.buckets.contains_key(bucket) && key == Some(self.storage_key.as_bytes())
     }
 }
 
@@ -165,11 +174,8 @@ impl Provider for StandIn {
         let objects = objects.map(|(bucket, name)| format!("object {bucket}/{name}"));
         let uploads = self.uploads.values();
         let uploads = uploads.map(|(bucket, name, _)| format!("upload {bucket}/{name}"));
-        let pools = self.pools.keys().map(|id| format!("pool {id}"));
-        let providers = self.providers.keys();
-        let providers = providers.map(|(pool, id)| format!("provider {pool}/{id}"));
         let resources = compute.chain(buckets).chain(objects).chain(uploads);
-        let mut resources: Vec<String> = resources.chain(pools).chain(providers).collect();
+        let mut resources: Vec<String> = resources.collect();
         resources.sort();
         resources
     }
@@ -180,7 +186,7 @@ impl Provider for StandIn {
             request.uri().path(),
         );
         if let Some(refusal) = self.failures.refusal(now) {
-            return storage::declined(refusal);
+            return auth::declined(refusal);
         }
         let method = request.method().clone();
         let compute = format!("/compute/v1/projects/{}/", self.project);
@@ -193,7 +199,7 @@ impl Provider for StandIn {
         let expires = bearer(request).and_then(|token| self.tokens.get(token));
         let authorized = expires.is_some_and(|expires| now.as_secs() < *expires);
         if host != "oauth2.googleapis.com" && !session && !authorized {
-            return storage::unauthenticated();
+            return auth::unauthenticated();
         }
         match host {
             "oauth2.googleapis.com" if method == Method::POST && path == "/token" => {
@@ -207,7 +213,6 @@ impl Provider for StandIn {
                     .to_owned();
                 self.compute(request, &path)
             }
-            "iam.googleapis.com" => self.iam(request),
             "storage.googleapis.com" => self.storage(request),
             _ => absent(host),
         }
@@ -493,7 +498,7 @@ impl StandIn {
     ) -> http::Response<Bytes> {
         let name = resource["name"].as_str().unwrap_or_default().to_owned();
         if self.resource(collection, &name).is_some() {
-            return storage::conflict(&name);
+            return auth::conflict(&name);
         }
         let uses = USES.iter().filter(|(user, _, _)| *user == collection);
         for (_, pointer, collection) in uses {
@@ -599,7 +604,7 @@ impl StandIn {
 
     fn storage(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().to_owned();
-        let query = storage::query(request);
+        let query = auth::query(request);
         let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match (request.method().clone(), segments.as_slice()) {
             (Method::GET, ["storage", "v1", "b"]) => {
@@ -622,7 +627,7 @@ impl StandIn {
                 let mut bucket = body(request);
                 let name = bucket["name"].as_str().unwrap_or_default().to_owned();
                 if self.buckets.contains_key(&name) || self.taken.contains(&name) {
-                    return storage::conflict(&name);
+                    return auth::conflict(&name);
                 }
                 if bucket["storageClass"].is_null() {
                     bucket["storageClass"] = json!("STANDARD");
@@ -652,10 +657,7 @@ impl StandIn {
                 answer(StatusCode::CONFLICT, &error)
             }
             (Method::DELETE, ["storage", "v1", "b", name]) => match self.buckets.remove(*name) {
-                Some(_) => {
-                    self.folders.retain(|(bucket, _), _| bucket != name);
-                    empty(StatusCode::NO_CONTENT)
-                }
+                Some(_) => empty(StatusCode::NO_CONTENT),
                 None => absent(name),
             },
             (Method::PATCH, ["storage", "v1", "b", name]) => match self.buckets.get_mut(*name) {
@@ -665,9 +667,6 @@ impl StandIn {
                 }
                 None => absent(name),
             },
-            (_, ["storage", "v1", "b", name, "managedFolders", rest @ ..]) => {
-                self.managed_folders(request, name, rest)
-            }
             (Method::DELETE, ["storage", "v1", "b", bucket, "o", object]) => {
                 match self
                     .objects

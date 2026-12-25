@@ -1,6 +1,6 @@
 cloud has a backup in the storage
-cloud reaches the storage as //iam.example.org/host-cloud
 cloud runs site
+component:database@cloud opens storage/key.json
 component:dns@cloud has dns.zone.v1
 component:dns@laptop has dns.zone.v1
 component:dns@vm calls locket:database/write@3.0.0 of database@cloud
@@ -38,7 +38,6 @@ component:site@laptop has site.note.v1
 component:site@vm has site.note.v1
 dns on vm makes record www.example.org A of example.org: ["192.0.2.1"]
 laptop has a backup in the storage
-laptop reaches the storage as //iam.example.org/host-laptop
 locket-key calls locket:kernel/host@3.0.0 of database@cloud
 locket-key calls locket:kernel/host@3.0.0 of database@laptop
 locket-key calls locket:kernel/host@3.0.0 of database@vm
@@ -288,6 +287,5 @@ user:user@vm calls wasi:sockets/types@0.3.2 of kernel@laptop
 user:user@vm calls wasi:sockets/types@0.3.2 of kernel@vm
 user:user@vm deploys
 vm has a backup in the storage
-vm reaches the storage as //iam.example.org/host-vm
 vm runs dns
 vm/dns/example.org/record www.example.org A may be lost

@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use schema::declaration::Storage;
+
 use crate::command::Ran;
 use crate::files::{App, CLOUD, Files, LAPTOP, OTHER_USER, SPARE, USER, VM};
 use crate::life::{HOURLY, LONG, Life};
@@ -73,7 +75,7 @@ pub(crate) async fn in_the_end(life: &Life) -> Result<(), Broken> {
         an_app_has_the_memory_that_it_says_and_no_more,
         each_port_leads_to_its_service_and_no_other_is_open,
         every_host_uses_the_lockets_relay,
-        a_host_has_its_own_folder_of_the_storage_alone,
+        each_host_has_the_key_of_the_bucket_that_has_its_backup,
         the_password_of_a_hosts_backups_is_what_the_command_prints,
         a_secret_opens_for_who_needs_it_alone,
         the_zone_has_what_is_declared_and_no_more,
@@ -558,21 +560,28 @@ async fn every_host_uses_the_lockets_relay(life: &Life) -> Result<(), String> {
     holds(other.is_none(), || format!("not {wanted:?}: {other:?}"))
 }
 
-/// Each host has the folder of its backups, and no other of the locket's bucket.
-/// It also has the folder of its name in a bucket that the locket let go.
-async fn a_host_has_its_own_folder_of_the_storage_alone(life: &Life) -> Result<(), String> {
+/// A folder has no key.
+async fn each_host_has_the_key_of_the_bucket_that_has_its_backup(
+    life: &Life,
+) -> Result<(), String> {
     let files = life.world.files();
+    let key = life
+        .world
+        .stand_ins()
+        .google_cloud
+        .lock()
+        .storage_key
+        .clone();
+    let wanted = files.storage.starts_with("gs://").then_some(key);
     for host in files.hosts.keys() {
-        let (own, named) = (files.folders_of(host), format!("/backup/{host}/"));
-        let has = async || {
-            let found = life.world.folders_of(host);
-            let has = own.iter().all(|own| found.contains(own));
-            (has && found.iter().all(|found| found.ends_with(&named))).then_some(())
+        let has = || {
+            life.world
+                .file(host, &format!("/run/secrets/{}", Storage::KEY))
         };
-        let has = life.until(LONG, has).await;
-        has.ok_or_else(|| {
-            let found = life.world.folders_of(host);
-            format!("`{host}` is to have {own:?}, and has {found:?}")
+        let right = life.until(LONG, async || (has() == wanted).then_some(()));
+        let right = right.await.is_some();
+        holds(right, || {
+            format!("`{host}` is to have {wanted:?}, and has {:?}", has())
         })?;
     }
     Ok(())
@@ -599,6 +608,9 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
     for provider in files.accounts.keys() {
         needed.push((provider, "token".to_owned(), VM));
     }
+    if files.storage.starts_with("gs://") {
+        needed.push(("database", Storage::KEY.to_owned(), &files.database));
+    }
     for (host, configured) in &files.hosts {
         let places = match host.as_str() {
             LAPTOP => "nix-darwin",
@@ -608,6 +620,9 @@ async fn a_secret_opens_for_who_needs_it_alone(life: &Life) -> Result<(), String
             needed.push(("google-cloud", format!("credential {host}"), VM));
         } else if host == SPARE {
             needed.push(("hypervisor", format!("credential {host}"), LAPTOP));
+        }
+        if files.storage.starts_with("gs://") {
+            needed.push((places, Storage::KEY.to_owned(), host));
         }
         if files.secret.is_some() && configured.users.contains(OTHER_USER) {
             needed.push((places, PLACED.to_owned(), host));

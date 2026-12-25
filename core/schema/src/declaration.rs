@@ -243,8 +243,8 @@ pub struct Declaration {
     pub builder: Builder,
     /// The host that the locket's hostnames point to.
     pub proxy: Option<Name>,
-    /// The hostname of the locket's relay, which each host's endpoint uses beside iroh's, and which issues
-    /// the tokens of the components. `None` for iroh's alone.
+    /// The hostname of the locket's relay, which each host's endpoint uses beside iroh's. `None` for iroh's
+    /// alone.
     pub relay: Option<Hostname>,
     /// What each provider makes.
     #[serde(default)]
@@ -276,9 +276,18 @@ pub struct Made {
 pub struct Storage {
     /// A bucket, `gs://<bucket>`, or a folder of the database's host, `file:///<folder>`.
     pub address: String,
-    /// What the audience of a token that the bucket's provider exchanges for access begins with, before the
-    /// name of the token's host. A folder has none.
-    pub audience: Option<String>,
+}
+
+impl Storage {
+    /// The name of the bucket's key among the secrets of whatever opens the bucket: the database, and the component
+    /// of the system of each host with a backup.
+    pub const KEY: &str = "storage/key.json";
+
+    /// Returns whether the storage is a folder, which only its own host reaches.
+    #[must_use]
+    pub fn is_folder(&self) -> bool {
+        self.address.starts_with("file://")
+    }
 }
 
 /// The host that builds the apps, and the system of each host of its own platform.
@@ -309,9 +318,6 @@ pub struct Host {
     /// The age recipient of what only the host opens.
     #[serde(default)]
     pub recipient: String,
-    /// The public key, as a JWK, that verifies the tokens of the host's components.
-    #[serde(default)]
-    pub tokens: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -418,20 +424,6 @@ pub struct Machine<S> {
     /// The ports open to any address.
     pub ports: Ports,
     pub image: Image,
-    /// The provider's own options.
-    pub settings: S,
-}
-
-/// The settings of the resource [`bucket`], which a provider makes with its folders.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Bucket<S> {
-    /// The issuer of the hosts' tokens, an HTTPS URL.
-    pub issuer: String,
-    /// The JWK of the key that signs the tokens of each host's components.
-    pub hosts: BTreeMap<Name, String>,
-    /// The component that alone has each folder, as its tokens name it, such as `component:nixos@cloud`. The
-    /// name of a folder ends with a `/`.
-    pub folders: BTreeMap<String, String>,
     /// The provider's own options.
     pub settings: S,
 }
@@ -584,19 +576,11 @@ impl Declaration {
         systems.collect()
     }
 
-    /// Returns the audience of the tokens by which the components of `host` reach the storage, or `None`
-    /// where that is a folder.
-    #[must_use]
-    pub fn audience(&self, host: &Name) -> Option<String> {
-        let audience = self.storage.audience.as_ref()?;
-        Some(format!("{audience}{host}"))
-    }
-
     /// Returns whether `host` has a backup in the storage: a folder has that of its own host alone, which is
     /// the database's.
     #[must_use]
     pub fn backs_up(&self, host: &Name) -> bool {
-        self.storage.audience.is_some() || *host == self.database
+        !self.storage.is_folder() || *host == self.database
     }
 
     /// Returns each component that runs on `host`.

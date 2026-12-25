@@ -89,9 +89,6 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
                 it["locket"]["hosts"]["vm"]["machine"] = machine;
             },
         ),
-        nix("and the locket has no `relay`", |it| {
-            it["locket"]["relay"] = Value::Null;
-        }),
         Mistake {
             keyless: true,
             ..nix(
@@ -188,6 +185,12 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
         nix("sealed file `accounts/work/token.secret` not found", |it| {
             it["tokens"]["google-cloud"] = json!("accounts/work/token.secret");
         }),
+        nix(
+            "sealed file `accounts/work/storage.secret` not found",
+            |it| {
+                it["locket"]["storage"]["bucket"]["key"] = json!("accounts/work/storage.secret");
+            },
+        ),
         nix(
             "sealed file `modules/base/root/etc/key.secret` not found",
             |it| {

@@ -9,7 +9,11 @@
       "hosts": [
         "cloud"
       ],
-      "sealed": {},
+      "sealed": {
+        "storage/key.json": {
+          "cloud": "AJ+Slg=="
+        }
+      },
       "topics": {},
       "world": {
         "exports": [
@@ -155,7 +159,6 @@
         "derivation": "/nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv",
         "path": "/nix/store/kp4aprva622n91mjpqfanb6d32wamv47-system-cloud-1"
       },
-      "tokens": "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"bHLx_JKuqaw5IyEqbLNGxrkJiYGR54cISjv9fNkPffw\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"j0lD43aka63O1f2gTL8fZUlKGr514W49tZrAQspoeYU\",\"y\":\"JvNM27uAIrbJ7yt_dtPX8x5fuCwsblfFZb_0Ap6lA1Y\"}",
       "users": [
         "other-user",
         "user"
@@ -191,7 +194,6 @@
         "derivation": "/nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv",
         "path": "/nix/store/z7asrw9nsykr0jl7ahp73ii7pkv8h4bl-system-laptop-1"
       },
-      "tokens": "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"s287oBilVa63nPNtDyAAlBfyaDcmgfYAmEsqniFHJJA\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"MlB3k-fFUenEDqp2G1Iy9dFLxnpnlFEOAmgC0HLmmpQ\",\"y\":\"w7xL3Y7KE4p30pUs0hR6hg1UL959MIgQP7CRs4TkkPo\"}",
       "users": [
         "other-user",
         "user"
@@ -227,7 +229,6 @@
         "derivation": "/nix/store/xm44s8cydn6lhmjbi7djd6jhfry3b6vd-system-vm-1.drv",
         "path": "/nix/store/gmgwpjbli7c14jb9mwj3ii96fb2fnd2x-system-vm-1"
       },
-      "tokens": "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"n6JTWKgXT_GwDvs9b6K6uC3VrZ35Gd_CdGJ7ZPKJ-3E\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"zqh5mih84T_uqfWUw7eT2nkqpnJQ7Jg7QhXZPVVgayU\",\"y\":\"qyylGPsGCyGrPMH8lMHG23uNLRGDqluXdEER2-GvZmk\"}",
       "users": [
         "other-user",
         "user"
@@ -257,7 +258,6 @@
   },
   "serial": 7,
   "storage": {
-    "address": "gs://example",
-    "audience": "//iam.example.org/host-"
+    "address": "gs://example"
   }
 }

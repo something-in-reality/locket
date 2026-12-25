@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use schema::{Name, Path, setting};
+use schema::declaration::Storage;
+use schema::{Name, Path, native, setting};
 
 use crate::{Class, Error, Manifest, SecretFile, declare};
 
@@ -40,8 +41,8 @@ impl Manifest<'_> {
         Ok(readers)
     }
 
-    /// Returns each use of a sealed file: a host's by its modules, and the token of each provider that
-    /// has an account.
+    /// Returns each use of a sealed file: a host's by its system, the token of each provider that has an
+    /// account, and the database's of the key of its bucket.
     pub(crate) fn uses(&self) -> Result<Vec<Use<'_>>, Error> {
         let locket = &self.files.locket;
         let evaluations = declare::evaluations(locket, self.printed).into_iter();
@@ -71,7 +72,16 @@ impl Manifest<'_> {
                 file,
             })
         });
-        let uses: Vec<Use<'_>> = modules.chain(tokens).collect();
+        let bucket = locket.storage.as_ref().and_then(|it| it.bucket.as_ref());
+        let database = bucket
+            .zip(locket.database.as_ref())
+            .map(|(bucket, host)| Use {
+                host,
+                component: native::DATABASE,
+                name: Storage::KEY.to_owned(),
+                file: &bucket.key,
+            });
+        let uses: Vec<Use<'_>> = modules.chain(tokens).chain(database).collect();
         let sealed = &self.files.sealed;
         match uses.iter().find(|it| !sealed.contains_key(it.file)) {
             Some(Use { file, .. }) => Err(Error::Unsealed((*file).clone())),

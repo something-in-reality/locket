@@ -17,13 +17,12 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A machine is made by a provider that locket has, for a platform with a published image; a guest, by a Mac that runs the
   hypervisor.
 - A machine is in an account that the files name.
-- The storage is a folder of the database's host, or a bucket that exactly one account makes. A bucket needs the relay,
-  which issues the tokens by which it admits the hosts.
-- In a bucket the database alone has the log and its files, and each host alone the folder of its own backups. A host that
-  is gone reaches nothing of the bucket, and its backups stay.
-- A bucket that the locket did not make is neither used nor changed. No bucket is ever deleted, nor what admits the hosts
-  to it: one that `storage` no longer names stays with all that is in it, and is the locket's no more. A host, also one
-  that is gone since, can reach its own folder there until somebody deletes the bucket.
+- The storage is a folder of the database's host, or a bucket that exactly one account makes, which one key opens, a
+  sealed file beside the account's token.
+- The database and each host with a backup in the bucket have that key, and no other host. Whoever has it reads and
+  writes all that is in the bucket: the log, and each host's backups, which only the password of that host opens.
+- A bucket that the locket did not make is neither used nor changed. No bucket is ever deleted: one that `storage` no
+  longer names stays with all that is in it, and is the locket's no more.
 
 **What is served**
 
@@ -133,8 +132,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   the database does not answer then. It goes on once that is made.
 - The log is in the storage alone. `locketd` opens the log that is there, and begins one where there is none. So a storage
   with another address, or a folder on another host, begins empty, and a diff says so.
-- No folder of the bucket is anybody's where the declaration has a wrong number of the project. The controller says the
-  right one.
+- Another key of the bucket is deployed as any other secret, also while the one before opens nothing: the database opens
+  the log again with it.
 - Whatever fails, the log is closed and opened again. Within a minute every caller is told why the database does not
   answer, and it answers within a minute once the storage does.
 - An event names a file only if that is stored. A file that no event names is deleted a week after it was stored.

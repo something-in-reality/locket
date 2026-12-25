@@ -61,9 +61,6 @@ pub(crate) const STORIES: [&[Story]; 2] = [
         ("the database does not open", |life| {
             unopened(life).boxed_local()
         }),
-        ("the cloud backs up for hours", |life| {
-            backs_up(life).boxed_local()
-        }),
     ],
 ];
 
@@ -72,9 +69,6 @@ const SOON: Duration = Duration::from_secs(2 * 60);
 
 /// The time in which a controller looks twice for what drifted.
 const LOOKS: Duration = Duration::from_secs(31 * 60);
-
-/// The backups of an hour's token, and half of the next.
-const BACKUPS: [Duration; 3] = [Duration::from_secs(25 * 60); 3];
 
 /// Returns that `guarantee` is broken by what was `seen`, unless it `holds`.
 pub(crate) fn must(holds: bool, guarantee: &'static str, seen: impl Debug) -> Result<(), Broken> {
@@ -847,23 +841,4 @@ async fn unopened(life: &Life) -> Result<(), Broken> {
     once_mended(life).await?;
     let kept = life.until(LONG, async || life.note("notes").await.then_some(()));
     must(kept.await.is_some(), "an_app_takes_notes", "it takes none")
-}
-
-/// A token lasts an hour, and `locketd` restarts more often than it writes one.
-async fn backs_up(life: &Life) -> Result<(), Broken> {
-    let own = life.world.files().folders_of(CLOUD);
-    let has = || life.world.folders_of(CLOUD);
-    let first = async || (has() == own).then_some(());
-    let first = life.until(LONG, first).await;
-    for time in BACKUPS {
-        life.pass(time).await;
-        life.world.restart(CLOUD).await;
-    }
-    life.pass(SOON).await;
-    let right = first.is_some() && has() == own;
-    must(
-        right,
-        "a_host_can_write_its_backups_at_any_time",
-        (first, has()),
-    )
 }

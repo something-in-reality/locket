@@ -41,7 +41,6 @@ fn declaration(place: &Place, serial: u64, host: Name) -> Declaration {
         database: host.clone(),
         storage: Storage {
             address: place.storage.to_string(),
-            audience: None,
         },
         ..Declaration::default()
     };
@@ -79,8 +78,7 @@ impl Process {
             state: directory.path().join("state"),
         };
         let storages: Vec<_> = places.iter().map(|place| place.storage.clone()).collect();
-        let reach = move |declaration: &Declaration| {
-            let address = declaration.storage.address.as_str();
+        let reach = move |address: &str, _: Option<&[u8]>| {
             let mut storages = storages.iter();
             let storage = storages.find(|storage| storage.to_string() == address);
             Ok(storage.expect("a storage of the test").clone())

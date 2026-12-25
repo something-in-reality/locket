@@ -67,7 +67,10 @@ pub(crate) enum Error {
     /// A value of the log is not what this version writes.
     #[error("the log holds a value that this version does not read")]
     Undecodable(#[from] postcard::Error),
-    /// The storage's address is wrong.
+    /// The kernel does not open the key of the storage's bucket.
+    #[error(transparent)]
+    Key(schema::Error),
+    /// The storage's address, or its key, is wrong.
     #[error(transparent)]
     Unaddressed(#[from] Unaddressed),
     /// The storage did not answer in time.
@@ -112,7 +115,7 @@ impl Transient for Error {
             | Error::Storage(_)
             | Error::Log(_)
             | Error::Io(_) => true,
-            Error::Incomplete(error) => error.is_transient(),
+            Error::Incomplete(error) | Error::Key(error) => error.is_transient(),
             Error::Foreign { .. }
             | Error::Invalid(_)
             | Error::Untaken { .. }

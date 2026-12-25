@@ -66,7 +66,7 @@ person writes.
 |---|---|
 | `locket.nix` | The name; the `storage`; the hosts of the `builder`, the `database` and the `proxy`; each host, by its platform or by the provider that makes its machine; each app's hosts and hostnames |
 | `chain/<name>.nix` | The same for each of several lockets, which share everything below. A command takes the locket's name |
-| `accounts/<provider>/` | `default.nix`, the accounts that the provider works in and their settings, and `token.secret` |
+| `accounts/<provider>/` | `default.nix`, the accounts that the provider works in and their settings, `token.secret`, and `storage.secret`, the key of the locket's bucket |
 | `modules/<module>/`, `modules/<module>.nix` | Plain NixOS or nix-darwin; `home/` is placed in the home of each of the host's users, and `root/` at `/` |
 | `users/<user>/` | A module of one user, whose `home/` is theirs alone |
 
@@ -205,7 +205,7 @@ same way, and makes and publishes nothing.
 | Controller | Runs on | Makes |
 |---|---|---|
 | `builder` | the host that the files name | Systems, one at a time, signed with a key derived for it |
-| `nixos`, `nix-darwin` | each host | The host's system, its sealed files, its access to the bucket |
+| `nixos`, `nix-darwin` | each host | The host's system, its sealed files |
 | `cloudflare`, `github` | the builder's host | Records and zone settings; repositories |
 | `google-cloud` | the builder's host | Machines, and the locket's bucket |
 | `hypervisor` | the Mac that a guest names | Guests, as directories of the app Hypervisor |
@@ -233,9 +233,9 @@ same way, and makes and publishes nothing.
   the host's credential on it as it passes. The machine boots, joins, and gets its system as any change of it. One that
   would have to move, to another zone or platform, is refused: its disk goes only when its host leaves the files.
 - **The locket has one bucket**, or a folder on a disk, as `storage` says, with a folder for the log, for the files and
-  for the backups of each host. Each component reaches its own folder alone, with a token of its host's kernel that
-  Google exchanges for access, so no key of Google's is on a host. The locket never deletes a bucket: one that is no
-  longer wanted is let go, and stays with all that is in it.
+  for the backups of each host. One key of the vendor's opens the bucket, sealed to the database and to each host. It
+  reaches all of the bucket, so what a taken host deletes comes back from the versions that the bucket keeps alone. The
+  locket never deletes a bucket: one that is no longer wanted is let go, and stays with all that is in it.
 
 ## The proxy
 

@@ -19,10 +19,10 @@ const CHECK: &str = "locket-backup-check";
 const PERIOD: Duration = Duration::from_secs(60);
 
 /// Publishes how each job ended, for as long as the component runs.
-pub(crate) async fn publishing(host: &Name) -> Infallible {
+pub(crate) async fn publishing(host: Name) -> Infallible {
     loop {
         for job in [JOB, CHECK] {
-            if let Err(error) = publish(host, job).await {
+            if let Err(error) = publish(&host, job).await {
                 eprintln!(
                     "failed to publish how `{job}` ended: {}",
                     Report::new(&error)

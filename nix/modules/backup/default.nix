@@ -1,6 +1,6 @@
 # The backup of a host, by rustic: each hour the folders of `locket.kept`, encrypted with a password derived
-# from the locket's key, to the folder `backup/<host>/` of the locket's storage. A bucket admits a host to
-# its own folder alone; a folder has the backup of its own host, that of the database, alone.
+# from the locket's key, to the folder `backup/<host>/` of the locket's storage. A bucket has the backup
+# of each host, and a folder that of its own host, the database's, alone.
 #
 # `locket-backup` is rustic with the host's repository, and `locket-restore` puts back a folder
 # (programs.nix). nixos.nix and darwin.nix run them; a new NixOS host restores its own folders at its first
@@ -36,7 +36,7 @@ let
   profile = (pkgs.formats.toml { }).generate "backup.toml" {
     global = {
       no-progress = true;
-      env.GOOGLE_APPLICATION_CREDENTIALS = "${secrets}/credential.json";
+      env.GOOGLE_APPLICATION_CREDENTIALS = "${secrets}/key.json";
     };
     repository = {
       password-file = "${secrets}/password";

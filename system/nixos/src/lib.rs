@@ -1,5 +1,5 @@
 //! `nixos`: switches a NixOS host to its declared system, confirms its boot, and places its files.
-//! Beside that it keeps the host's tokens fresh, and publishes the failures of its units.
+//! Beside that it publishes the failures of its units.
 
 mod boots;
 mod command;
@@ -7,14 +7,12 @@ mod failures;
 mod switch;
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::future::pending;
 use std::pin::pin;
 use std::time::Duration;
 
 use controller::{Change, Controller, Facts, Permit, Resources};
 use futures::future::{Either, select};
-use host::storage::refreshing;
 use host::{CURRENT, Error, Need, Result};
 use host::{State, Step, Unit, Wanted};
 use locket::schema::nix::{Boots, NIXOS, STORE, SYSTEM, StorePath, Systems};
@@ -32,7 +30,7 @@ const BOOT: &str = "boot";
 
 const POLL: Duration = Duration::from_secs(5);
 
-controller::export!(Nixos::here()?, beside(setting(HOST)?));
+controller::export!(Nixos::here()?, failures::publishing());
 
 struct Nixos {
     host: Name,
@@ -46,13 +44,6 @@ impl Nixos {
             period: setting(CONFIRM_TIMEOUT)?,
         })
     }
-}
-
-/// Keeps the tokens of `host` fresh, and publishes the failures of its units.
-async fn beside(host: Name) -> Infallible {
-    let tokens = pin!(refreshing(&host));
-    let failures = pin!(failures::publishing());
-    select(tokens, failures).await.factor_first().0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

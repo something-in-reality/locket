@@ -61,6 +61,26 @@ This writes a flake, `locket.nix` and a first module, and creates the key. Keep 
 nothing can replace it. `locket.nix` shows how to add a host. A whole locket, with every word you can write, is
 `nix/checks/chain/chain/home.nix`, and `nix build github:something-in-reality/locket#options` is the reference.
 
+## A bucket
+
+With `storage = "gs://home-example";` the log and the backups are in a bucket of Google's, which a project in
+`accounts/google-cloud/default.nix` makes: `example.buckets.location = "us-central1";`. Its objects are read and written by
+a service account of their own, which you make once, and whose key goes through a pipe into a sealed file:
+
+```console
+$ nix shell nixpkgs#google-cloud-sdk
+$ gcloud iam service-accounts create locket-storage --project example
+$ gcloud projects add-iam-policy-binding example --role roles/storage.objectUser \
+    --member serviceAccount:locket-storage@example.iam.gserviceaccount.com \
+    --condition 'title=home-example,expression=resource.name == "projects/_/buckets/home-example" || resource.name.startsWith("projects/_/buckets/home-example/")'
+$ gcloud iam service-accounts keys create - \
+    --iam-account locket-storage@example.iam.gserviceaccount.com |
+    locket seal accounts/google-cloud/storage.secret
+```
+
+For another key, repeat the last command, deploy, and delete the old one once each host has a newer backup. Every host
+with a backup has the key, which opens the whole bucket. It can't change the bucket, which keeps what is deleted for 30 days.
+
 ## An app
 
 An app is a component that exports `wasi:http/handler`, and nothing in it is locket's. In the locket's directory:

@@ -192,7 +192,7 @@ slatedb = { version = "=0.18.1", default-features = false, features = ["moka"] }
 slatedb-common = "=0.18.1"
 async-trait = "0.1"
 object_store = { version = "0.14.3", default-features = false, features = ["fs", "gcp"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["form", "rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 
 # The name of the user who runs a program that calls its host's kernel.
 nix = { version = "0.31", default-features = false, features = ["user"] }

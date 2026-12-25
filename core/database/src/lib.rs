@@ -25,13 +25,14 @@ use futures::future::BoxFuture;
 use kernel::{Called, Handle, Message};
 use parking_lot::Mutex;
 use schema::database::{self, Append, File, Next, Page, Position, ReadFile, Start};
-use schema::declaration::{self, Declaration};
+use schema::declaration::{self, Declaration, Item};
 use schema::identity::{Id, Locket};
 use schema::kernel::State;
-use schema::{Caller, Name, Report, TopicName};
+use schema::{Caller, Name, Report, TopicName, native};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
+use zeroize::Zeroizing;
 
 mod admit;
 mod error;
@@ -45,7 +46,7 @@ mod store;
 
 use error::Error;
 use files::{Contents, Files};
-pub use storage::{Identity, Storage, Token, Unaddressed};
+pub use storage::{Storage, Unaddressed};
 use store::Store;
 
 /// How long a read waits for an event before it answers with an empty page.
@@ -74,8 +75,8 @@ impl fmt::Debug for Database {
     }
 }
 
-/// How the database reaches the storage of a declaration.
-type Reach = Box<dyn Fn(&Declaration) -> Result<Storage, Unaddressed> + Send + Sync>;
+/// How the database reaches the storage at an address, which the key opens if it is a bucket.
+type Reach = Box<dyn Fn(&str, Option<&[u8]>) -> Result<Storage, Unaddressed> + Send + Sync>;
 
 /// What the task and the calls share.
 struct Shared {
@@ -119,26 +120,18 @@ impl Database {
     ///
     /// Panics outside a tokio runtime.
     pub fn new(kernel: Handle) -> Database {
-        let host = kernel.clone();
-        Database::reaching(kernel, move |declaration| {
-            let identity = declaration.audience(host.host()).map(|audience| {
-                let (kernel, for_audience) = (host.clone(), audience.clone());
-                let token = Arc::new(move || kernel.token(&for_audience));
-                Identity { audience, token }
-            });
-            Storage::open(&declaration.storage.address, identity)
-        })
+        Database::reaching(kernel, Storage::open)
     }
 
     /// Returns the database of the kernel that `kernel` reaches, in the storage that `reach` gives
-    /// for a declaration.
+    /// for the address and the key of a declaration's.
     ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime.
     pub fn reaching(
         kernel: Handle,
-        reach: impl Fn(&Declaration) -> Result<Storage, Unaddressed> + Send + Sync + 'static,
+        reach: impl Fn(&str, Option<&[u8]>) -> Result<Storage, Unaddressed> + Send + Sync + 'static,
     ) -> Database {
         let shared = Arc::new(Shared {
             kernel,
@@ -331,10 +324,13 @@ impl Shared {
     }
 }
 
-/// Returns the storage of the database that `declaration` places on `host`, if it does.
-fn placed(declaration: Option<&Arc<Declaration>>, host: &Name) -> Option<declaration::Storage> {
-    let placed = declaration.filter(|declaration| declaration.database == *host);
-    placed.map(|declaration| declaration.storage.clone())
+/// Returns the address of the storage of the database that `declaration` places on `host`, if it does, and the
+/// storage's key, sealed.
+fn placed(declaration: Option<&Arc<Declaration>>, host: &Name) -> Option<(String, Option<Item>)> {
+    let placed = declaration.filter(|declaration| declaration.database == *host)?;
+    let database = placed.components.get(&native::DATABASE);
+    let key = database.and_then(|database| database.sealed.get(declaration::Storage::KEY));
+    Some((placed.storage.address.clone(), key.cloned()))
 }
 
 /// Returns how long the log stays closed after `error`, the `failures`th in a row: a second, doubling
@@ -371,12 +367,12 @@ async fn keep(shared: Arc<Shared>) {
             }
             error = served => Some(error),
         };
-        let Some((error, storage)) = failed.zip(storage) else {
+        let Some((error, (address, _))) = failed.zip(storage) else {
             shared.becomes(State::Loading);
             shared.close().await;
             continue;
         };
-        let why = format!("`{}`: {}", storage.address, Report::new(&error));
+        let why = format!("`{address}`: {}", Report::new(&error));
         tracing::warn!("the database does not answer: {why}");
         shared.becomes(State::Restarting(why));
         shared.close().await;
@@ -397,7 +393,10 @@ impl Shared {
         let declarations = self.kernel.declarations();
         let declaration = || declarations.borrow().clone().expect("one is applied");
         let opened = async {
-            let storage = (self.reach)(&declaration())?;
+            let key = self.kernel.secret(declaration::Storage::KEY.to_owned());
+            let key = key.map_err(Error::Key)?.map(Zeroizing::new);
+            let address = &declaration().storage.address;
+            let storage = (self.reach)(address, key.as_ref().map(|key| key.as_slice()))?;
             let opened = Open::new(storage, self.kernel.locket());
             timeout(ANSWER, opened)
                 .await

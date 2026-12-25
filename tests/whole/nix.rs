@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use kernel::{Component, WASM};
 use schema::Name;
+use schema::declaration::Storage;
 use schema::nix::{Boots, StorePath};
 use serde_json::{Value, json};
 
@@ -29,6 +30,9 @@ pub(crate) const BUCKET: &str = "locket-example";
 
 /// The file of the password that a host derives for its backups, below `/run/secrets`.
 pub(crate) const PASSWORD: &str = "storage/password";
+
+/// The sealed file with the key of the locket's bucket.
+pub(crate) const KEY: &str = "accounts/google-cloud/storage.secret";
 
 /// The locket's directory, as nix evaluates it.
 #[derive(Clone)]
@@ -284,15 +288,12 @@ fn locket(files: &Files) -> Value {
         });
         (name.clone(), host)
     });
-    let number = simulation::providers::google_cloud::NUMBER;
-    let pool = "locket-example";
-    let pools = format!("projects/{number}/locations/global/workloadIdentityPools");
     let bucket = files.storage.starts_with("gs://").then(|| {
         json!({
             "provider": "google-cloud",
             "place": "acme",
-            "audience": format!("//iam.googleapis.com/{pools}/{pool}/providers/host-"),
-            "settings": { "location": "us-central1", "number": number, "pool": pool },
+            "key": KEY,
+            "settings": { "location": "us-central1" },
         })
     });
     let mut accounts = json!({
@@ -335,10 +336,13 @@ fn printed(files: &Files) -> Value {
             }
         }
         let secret = files.secret.is_some() && host.users.contains(OTHER_USER);
-        let secrets = match secret {
-            true => json!({ PLACED: SECRET }),
-            false => json!({}),
-        };
+        let mut secrets = serde_json::Map::new();
+        if secret {
+            secrets.insert(PLACED.to_owned(), json!(SECRET));
+        }
+        if files.storage.starts_with("gs://") {
+            secrets.insert(Storage::KEY.to_owned(), json!(KEY));
+        }
         if name == CLOUD {
             let relaying = json!({ "443": schema::test::RELAYING });
             serve.insert(files.relay.clone(), relaying);
@@ -375,7 +379,9 @@ fn printed(files: &Files) -> Value {
     });
     let tokens: serde_json::Map<_, _> = tokens.collect();
     let secret = files.secret.is_some().then(|| json!(SECRET));
-    let sealed: Vec<Value> = tokens.values().cloned().chain(secret).collect();
+    let key = files.storage.starts_with("gs://").then(|| json!(KEY));
+    let sealed = tokens.values().cloned().chain(secret).chain(key);
+    let sealed: Vec<Value> = sealed.collect();
     let images = simulation::published().into_iter();
     let images = images.map(|(platform, image)| (platform.to_string(), json!(image)));
     let hosts: serde_json::Map<_, _> = hosts.collect();

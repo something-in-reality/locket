@@ -681,7 +681,6 @@ mod tests {
         assert_eq!(shown(&running, &story), [cloud], "a folder of cloud");
         running.storage = Storage {
             address: "gs://example".to_owned(),
-            audience: Some("//iam.example.org/host-".to_owned()),
         };
         assert_eq!(shown(&running, &story), [cloud, laptop]);
     }

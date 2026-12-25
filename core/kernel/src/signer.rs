@@ -49,7 +49,7 @@ impl Handle {
 
     /// Returns the secret `name` that the declaration gives the component on this host, or `None` if it
     /// gives it none.
-    fn secret(&self, name: String) -> schema::Result<Option<Vec<u8>>> {
+    pub fn secret(&self, name: String) -> schema::Result<Option<Vec<u8>>> {
         let declaration = self.common.declarations.borrow().clone();
         let declaration = declaration.ok_or(Refused::Undeclared)?;
         let component = declaration.components.get(self.component());

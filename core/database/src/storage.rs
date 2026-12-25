@@ -9,22 +9,21 @@
 //! What a write returned for is there after a power cut: a bucket promises that, and a folder is
 //! synced, the file and then its directory.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{fmt, fs, io};
 
 use futures::TryStreamExt as _;
-use futures::future::BoxFuture;
-use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder, GoogleConfigKey};
+use object_store::gcp::{GoogleCloudStorage, GoogleCloudStorageBuilder, GoogleConfigKey};
 use object_store::local::LocalFileSystem;
 use object_store::path::Path as Location;
 use object_store::prefix::PrefixStore;
-use object_store::{ClientConfigKey, CredentialProvider, ObjectStore, PutMode, RetryConfig};
+use object_store::{ClientConfigKey, ObjectStore, PutMode, RetryConfig};
 use schema::identity::{Id, Locket};
-use serde::Deserialize;
+use serde::de::IgnoredAny;
 use slatedb_common::clock::DefaultSystemClock;
-use tokio::sync::Mutex;
 
 use crate::error::Error;
 
@@ -34,15 +33,6 @@ pub(crate) const LOG: &str = "log";
 /// The folder of the files of events.
 pub(crate) const FILES: &str = "files";
 
-/// Where Google exchanges a token of the database's for access to its bucket.
-const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
-
-/// How long before it ends an access is exchanged again.
-const EARLY: Duration = Duration::from_secs(5 * 60);
-
-/// How long Google has to answer the exchange.
-const EXCHANGED: Duration = Duration::from_secs(10);
-
 /// How long a request to a bucket takes at most: that of a large file goes on while its bytes come.
 const REQUEST: &str = "1 day";
 
@@ -51,30 +41,15 @@ const REQUEST: &str = "1 day";
 /// not acknowledged for 30 seconds (`TCP_USER_TIMEOUT`), and an idle one after a minute (keepalive).
 const SILENT: &str = "5 minutes";
 
-/// Returns a token that says who the database is, for the bucket's provider.
-pub type Token = Arc<dyn Fn() -> schema::Result<String> + Send + Sync>;
-
-/// Who the database is to the provider of its bucket.
-#[derive(Clone)]
-pub struct Identity {
-    /// The audience of the token that the provider exchanges.
-    pub audience: String,
-    pub token: Token,
-}
-
-impl fmt::Debug for Identity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Identity")
-            .field("audience", &self.audience)
-            .finish_non_exhaustive()
-    }
-}
-
 /// Why an address names no storage.
 #[derive(Debug, thiserror::Error)]
 pub enum Unaddressed {
     #[error("the storage `{0}` is neither `gs://<bucket>` nor `file:///<folder>`")]
     Scheme(String),
+    #[error("the storage `{0}` is a bucket, and no key of it is given")]
+    Keyless(String),
+    #[error("the key of the storage `{0}` is not a service account's, in JSON")]
+    Key(String),
     #[error("the folder of the storage `{address}` cannot be made")]
     Folder {
         address: String,
@@ -107,35 +82,20 @@ impl fmt::Display for Storage {
 }
 
 impl Storage {
-    /// Returns the storage at `address`: a bucket, `gs://<bucket>`, reached as `identity` or, for a
-    /// person, as Google's own programs are; or a folder, `file:///<folder>`, made if absent.
-    pub fn open(address: &str, identity: Option<Identity>) -> Result<Storage, Unaddressed> {
+    /// Returns the storage at `address`: a bucket, `gs://<bucket>`, which `key` opens, the JSON key of a service
+    /// account; or a folder, `file:///<folder>`, made if absent.
+    pub fn open(address: &str, key: Option<&[u8]>) -> Result<Storage, Unaddressed> {
         let failed = |source| Unaddressed::Store {
             address: address.to_owned(),
             source,
         };
         if let Some(bucket) = address.strip_prefix("gs://") {
             let (bucket, folder) = bucket.split_once('/').unwrap_or((bucket, ""));
-            // Whoever asks knows best how long to go on, so an error is told after a few attempts,
-            // however long each of them took.
-            let retry = RetryConfig {
-                max_retries: 3,
-                retry_timeout: Duration::MAX,
-                ..RetryConfig::default()
-            };
-            let builder = GoogleCloudStorageBuilder::from_env()
-                .with_bucket_name(bucket)
-                .with_config(GoogleConfigKey::Client(ClientConfigKey::Timeout), REQUEST)
-                .with_config(
-                    GoogleConfigKey::Client(ClientConfigKey::ReadTimeout),
-                    SILENT,
-                )
-                .with_retry(retry);
-            let builder = match identity {
-                Some(identity) => builder.with_credentials(Arc::new(Exchange::new(identity))),
-                None => builder,
-            };
-            let bucket = builder.build().map_err(failed)?;
+            let key = key.ok_or_else(|| Unaddressed::Keyless(address.to_owned()))?;
+            // An error of what is no object would show it.
+            serde_json::from_slice::<BTreeMap<String, IgnoredAny>>(key)
+                .map_err(|_| Unaddressed::Key(address.to_owned()))?;
+            let bucket = google(bucket, key).map_err(failed)?;
             return Ok(Storage {
                 address: address.to_owned(),
                 objects: match folder {
@@ -231,95 +191,25 @@ fn make(folder: &Path) -> io::Result<()> {
     fs::File::open(within)?.sync_all()
 }
 
-/// Access to a bucket by workload identity federation: a token of the database's own, exchanged at
-/// Google for one that Cloud Storage takes, which lasts an hour.
-#[derive(Debug)]
-struct Exchange {
-    identity: Identity,
-    client: reqwest::Client,
-    access: Mutex<Option<(Arc<GcpCredential>, Instant)>>,
-}
-
-#[derive(Deserialize)]
-struct Access {
-    access_token: String,
-    /// In seconds.
-    expires_in: u64,
-}
-
-impl Exchange {
-    fn new(identity: Identity) -> Exchange {
-        Exchange {
-            identity,
-            client: reqwest::Client::new(),
-            access: Mutex::new(None),
-        }
-    }
-
-    async fn exchanged(&self) -> Result<Access, Box<dyn std::error::Error + Send + Sync>> {
-        let form = [
-            ("audience", self.identity.audience.as_str()),
-            (
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
-            ),
-            (
-                "requested_token_type",
-                "urn:ietf:params:oauth:token-type:access_token",
-            ),
-            (
-                "scope",
-                "https://www.googleapis.com/auth/devstorage.read_write",
-            ),
-            ("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
-            ("subject_token", &(self.identity.token)()?),
-        ];
-        let answer = self
-            .client
-            .post(EXCHANGE)
-            .form(&form)
-            .timeout(EXCHANGED)
-            .send()
-            .await?;
-        let status = answer.status();
-        let body = answer.bytes().await?;
-        if !status.is_success() {
-            let said = String::from_utf8_lossy(&body);
-            return Err(format!("Google refuses the database's token: {status}: {said}").into());
-        }
-        Ok(serde_json::from_slice(&body)?)
-    }
-}
-
-impl CredentialProvider for Exchange {
-    type Credential = GcpCredential;
-
-    fn get_credential<'a, 'b>(&'a self) -> BoxFuture<'b, object_store::Result<Arc<GcpCredential>>>
-    where
-        'a: 'b,
-        Self: 'b,
-    {
-        Box::pin(async move {
-            let mut held = self.access.lock().await;
-            if let Some((access, until)) = &*held
-                && Instant::now() < *until
-            {
-                return Ok(Arc::clone(access));
-            }
-            let access = self.exchanged().await;
-            let access = access.map_err(|source| object_store::Error::Generic {
-                store: "gs",
-                source,
-            })?;
-            let until =
-                Instant::now() + Duration::from_secs(access.expires_in).saturating_sub(EARLY);
-            let credential = Arc::new(GcpCredential {
-                bearer: access.access_token,
-            });
-            *held = Some((Arc::clone(&credential), until));
-            Ok(credential)
-        })
-    }
+/// Returns the bucket `bucket` of Cloud Storage, which `key` opens.
+fn google(bucket: &str, key: &[u8]) -> object_store::Result<GoogleCloudStorage> {
+    // Whoever asks knows best how long to go on, so an error is told after a few attempts, however long each of
+    // them took.
+    let retry = RetryConfig {
+        max_retries: 3,
+        retry_timeout: Duration::MAX,
+        ..RetryConfig::default()
+    };
+    GoogleCloudStorageBuilder::new()
+        .with_bucket_name(bucket)
+        .with_service_account_key(String::from_utf8_lossy(key))
+        .with_config(GoogleConfigKey::Client(ClientConfigKey::Timeout), REQUEST)
+        .with_config(
+            GoogleConfigKey::Client(ClientConfigKey::ReadTimeout),
+            SILENT,
+        )
+        .with_retry(retry)
+        .build()
 }
 
 #[cfg(test)]
@@ -327,14 +217,14 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
-    use crate::guarantees::identity;
+    use crate::guarantees::key;
 
     /// Deletes what tests that were ended left in the bucket, and says what else is in it.
     #[tokio::test]
     #[ignore = "it asks the bucket that `STORAGE` names"]
     async fn a_bucket_is_left_empty() {
         let address = std::env::var("STORAGE").expect("the bucket's address");
-        let storage = Storage::open(&address, identity()).expect("the storage's address");
+        let storage = Storage::open(&address, key().as_deref()).expect("the storage's address");
         let every = Location::default();
         let left = storage.list(&every).await.expect("listed");
         let tests = left.iter().filter(|at| at.as_ref().starts_with("test-"));
@@ -347,9 +237,10 @@ mod tests {
         assert_eq!(storage.list(&every).await.expect("listed"), []);
 
         // A file of which only parts came is in no listing of objects.
-        let Some(identity) = identity() else { return };
-        let access = Exchange::new(identity).get_credential().await;
+        let Some(key) = key() else { return };
         let bucket = address.trim_start_matches("gs://");
+        let google = google(bucket, &key).expect("a bucket");
+        let access = google.credentials().get_credential().await;
         let uploads = format!("https://storage.googleapis.com/{bucket}?uploads");
         let uploads = reqwest::Client::new().get(uploads);
         let uploads = uploads.bearer_auth(&access.expect("access").bearer);
@@ -368,6 +259,17 @@ mod tests {
         let address = format!("file://{}", folder.path().display());
         let storage = Storage::open(&address, None).expect("a folder");
         assert!(format!("{:?}", storage.objects).contains("fsync: true"));
+    }
+
+    #[test]
+    fn a_bucket_is_opened_by_a_key_alone_which_no_error_shows() {
+        let opened = |key| Storage::open("gs://home", key);
+        assert_matches!(opened(None), Err(Unaddressed::Keyless(_)));
+        for wrong in ["", "\"secret\"", "[\"secret\"]"] {
+            assert_matches!(opened(Some(wrong.as_bytes())), Err(Unaddressed::Key(_)));
+        }
+        let error = opened(Some(br#"{ "private_key": "secret" }"#)).expect_err("a part of a key");
+        assert!(!format!("{error:?}").contains("secret"), "{error:?}");
     }
 
     #[test]

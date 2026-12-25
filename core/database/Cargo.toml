@@ -23,9 +23,9 @@ slatedb-common.workspace = true
 object_store.workspace = true
 # The trait of a storage, as a test's own implements it.
 async-trait = { workspace = true, optional = true }
-# The exchange of the database's token for access to the bucket.
-reqwest.workspace = true
+# The key of a bucket.
 serde_json.workspace = true
+zeroize.workspace = true
 # The hash of a file.
 blake3.workspace = true
 # The topics and what each keeps, the requests, and the declaration.
@@ -46,6 +46,8 @@ tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 async-trait.workspace = true
+# What a bucket has of uploads that did not end.
+reqwest.workspace = true
 schema = { workspace = true, features = ["test-utils"] }
 # The credential of a host's kernel, and the network in memory it reaches no peer on.
 identity.workspace = true

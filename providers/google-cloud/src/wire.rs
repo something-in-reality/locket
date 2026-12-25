@@ -228,20 +228,6 @@ pub(crate) struct OperationError {
     pub(crate) message: String,
 }
 
-/// An operation of Workload Identity Federation's API, a `google.longrunning.Operation`.
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Longrunning {
-    pub(crate) name: String,
-    #[serde(default)]
-    pub(crate) done: bool,
-    pub(crate) error: Option<Status>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Status {
-    pub(crate) message: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Instance {
@@ -318,12 +304,6 @@ pub(crate) struct Bucket {
     pub(crate) soft_delete_policy: Value,
     #[serde(default)]
     pub(crate) lifecycle: Value,
-}
-
-/// A managed folder of a bucket.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct Folder {
-    pub(crate) name: String,
 }
 
 #[cfg(test)]

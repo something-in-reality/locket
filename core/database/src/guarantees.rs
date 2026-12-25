@@ -10,9 +10,8 @@
 //! $ cargo test -p database -- --ignored --nocapture a_bucket_is_left_empty
 //! ```
 //!
-//! The last deletes what a test that was ended left. The file is of the type `external_account`: it says which
-//! file has a token of a locket's, and for which audience, so the tests come to the bucket as the database
-//! does, by an exchange at Google.
+//! The last deletes what a test that was ended left. The file is the JSON key of a service account that may read
+//! and write the bucket's objects.
 
 mod model;
 mod process;
@@ -20,7 +19,6 @@ mod storage;
 
 use std::fs;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -32,46 +30,23 @@ use schema::TopicName;
 use schema::database::{self, Position, Put, Record, Start};
 use schema::identity::{Id, Locket};
 use schema::test::{CLOUD, LOCKET, root, user};
-use serde::Deserialize;
 use tempfile::TempDir;
 
 use crate::error::Error;
 use crate::faults::{Faults, Faulty};
 use crate::files::Contents;
 use crate::store::Store;
-use crate::{Identity, Open, Storage};
+use crate::{Open, Storage};
 
 const NOTES: TopicName = TopicName::from_static("test.notes.v1");
 
 /// How many requests a test makes at once.
 const AT_ONCE: usize = 32;
 
-/// Returns who the tests are to Google, as the file says that `GOOGLE_APPLICATION_CREDENTIALS` names.
-pub(crate) fn identity() -> Option<Identity> {
-    #[derive(Deserialize)]
-    struct Credential {
-        audience: String,
-        credential_source: Source,
-    }
-    #[derive(Deserialize)]
-    struct Source {
-        file: PathBuf,
-    }
+/// Returns the key of the bucket, of the file that `GOOGLE_APPLICATION_CREDENTIALS` names.
+pub(crate) fn key() -> Option<Vec<u8>> {
     let path = std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS")?;
-    let credential = fs::read(path).expect("the credential's file");
-    let credential = serde_json::from_slice(&credential);
-    let Credential {
-        audience,
-        credential_source: Source { file },
-    } = credential.expect("a credential of the type `external_account`");
-    let token = move || {
-        let token = fs::read_to_string(&file);
-        token.map_err(|error| schema::Error::Retry(error.to_string()))
-    };
-    Some(Identity {
-        audience,
-        token: Arc::new(token),
-    })
+    Some(fs::read(path).expect("the key's file"))
 }
 
 /// A storage of a test's own.
@@ -99,7 +74,7 @@ impl Place {
 
     /// Returns the storage at `address`, with faults.
     fn at(address: &str, folder: Option<TempDir>) -> Place {
-        let mut storage = Storage::open(address, identity()).expect("the storage's address");
+        let mut storage = Storage::open(address, key().as_deref()).expect("the storage's address");
         let faults = Arc::new(Faults::default());
         storage.objects = Arc::new(Faulty {
             objects: storage.objects,

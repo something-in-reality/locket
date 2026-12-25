@@ -16,7 +16,7 @@ use super::{Step, Wanted, disk_type};
 use crate::archive::{Archive, MEDIA_TYPE};
 use crate::client::{Client, STORAGE, Upload};
 use crate::error::{Error, Result};
-use crate::wire::{self, Operation};
+use crate::wire;
 
 /// What the largest packets of an iroh endpoint need.
 const MTU: u16 = 1500;
@@ -107,7 +107,7 @@ impl Making<'_> {
                 if *exists {
                     let url = self.client.compute(&self.firewall(host));
                     (self.client)
-                        .operate::<Operation>(self.permit, Method::PATCH, &url, json(&rule))
+                        .operate(self.permit, Method::PATCH, &url, json(&rule))
                         .await
                 } else {
                     self.post("global/firewalls", &rule).await
@@ -275,7 +275,7 @@ impl Making<'_> {
         };
         let url = self.client.compute(path);
         self.client
-            .operate::<Operation>(self.permit, Method::POST, &url, body)
+            .operate(self.permit, Method::POST, &url, body)
             .await
     }
 

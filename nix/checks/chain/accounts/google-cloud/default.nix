@@ -1,6 +1,3 @@
 {
-  acme.buckets = {
-    number = 123456789;
-    location = "us-central1";
-  };
+  acme.buckets.location = "us-central1";
 }

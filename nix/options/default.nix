@@ -106,12 +106,12 @@ in
             type = types.attrsOf types.raw;
             default = { };
             internal = true;
-            description = "The buckets that `${provider}` can make in the account, by the scheme of their URL: each a function of the locket's name that returns what the audience of a host's token begins with, and the bucket's settings.";
+            description = "The buckets that `${provider}` can make in the account, by the scheme of their URL, each with the bucket's settings.";
           };
         });
         default = null;
         example = lib.literalExpression "./accounts/${provider}";
-        description = "The folder of the accounts of `${provider}`: `default.nix`, which has the options of each account by its name, and the sealed file `token.secret`, the token that the provider acts with.";
+        description = "The folder of the accounts of `${provider}`: `default.nix`, which has the options of each account by its name, and the sealed files `token.secret`, the token that the provider acts with, and `storage.secret`, the key that opens the locket's bucket, if one of the accounts makes it.";
       }
     ) (providers "account");
   };

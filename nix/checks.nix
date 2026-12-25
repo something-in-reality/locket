@@ -311,7 +311,6 @@ in
         "the account that says where buckets are made makes the storage" =
           let
             got = (lockets chain).home.locket.storage;
-            pool = "projects/123456789/locations/global/workloadIdentityPools/locket-home";
           in
           {
             holds =
@@ -320,15 +319,32 @@ in
                 bucket = {
                   provider = "google-cloud";
                   place = "acme";
-                  audience = "//iam.googleapis.com/${pool}/providers/host-";
-                  settings = {
-                    location = "us-central1";
-                    storage-class = null;
-                    number = 123456789;
-                    pool = "locket-home";
-                  };
+                  key = "accounts/google-cloud/storage.secret";
+                  settings.location = "us-central1";
                 };
               };
+            inherit got;
+          };
+        "each host with a backup in a bucket opens the bucket's key, and no host of a folder has one" =
+          let
+            key = "accounts/google-cloud/storage.secret";
+            of = lib.mapAttrs (
+              _: printed: {
+                hosts = lib.mapAttrs (_: host: host.secrets."storage/key.json" or null) printed.hosts;
+                sealed = lib.elem key printed.sealed;
+              }
+            );
+            got = {
+              inherit (of (lockets chain)) home;
+              folder = of { inherit printed; };
+            };
+          in
+          {
+            holds =
+              lib.all (host: host == key) (lib.attrValues got.home.hosts)
+              && got.home.sealed
+              && lib.all (host: host == null) (lib.attrValues got.folder.printed.hosts)
+              && !got.folder.printed.sealed;
             inherit got;
           };
         "a machine's provider says its platform" =

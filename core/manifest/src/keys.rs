@@ -23,7 +23,6 @@ pub(crate) struct Keys<'a> {
 pub(crate) struct HostKeys {
     pub(crate) id: Id<identity::Host>,
     pub(crate) recipient: String,
-    pub(crate) tokens: String,
 }
 
 impl Keys<'_> {
@@ -43,13 +42,10 @@ impl Keys<'_> {
 
     pub(crate) fn host(&self, name: &Name) -> Result<HostKeys, Error> {
         let before = self.before.and_then(|before| before.hosts.get(name));
-        let whole =
-            |host: &&declaration::Host| !host.recipient.is_empty() && !host.tokens.is_empty();
-        if let Some(host) = before.filter(whole) {
+        if let Some(host) = before.filter(|host| !host.recipient.is_empty()) {
             return Ok(HostKeys {
                 id: host.id,
                 recipient: host.recipient.clone(),
-                tokens: host.tokens.clone(),
             });
         }
         let root = self.root(|| match before {
@@ -60,7 +56,6 @@ impl Keys<'_> {
         Ok(HostKeys {
             id: host.id(),
             recipient: recipient(&host).to_string(),
-            tokens: identity::jwk(&host.p256_key()),
         })
     }
 

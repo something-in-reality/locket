@@ -5,23 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use schema::declaration::{self, Places, Ports};
 use schema::dns::Record;
-use schema::{Caller, Hostname, Name, Placement, native};
+use schema::{Hostname, Name};
 use serde_json::{Value, json};
 
-use crate::{Class, Error, Machine, Manifest, Storage, declare};
+use crate::{Error, Machine, Manifest, Storage, declare};
 
 /// The resources of each provider.
 pub(crate) type Resources = BTreeMap<Name, Places>;
 
 impl Manifest<'_> {
-    /// Returns what each provider makes: the resources of its accounts, the machine of each host, the bucket
-    /// that the locket's `hosts` keep theirs in, and in the zones the records of the hosts' modules and the
+    /// Returns what each provider makes: the resources of its accounts, the machine of each host, the
+    /// bucket of the storage, and in the zones the records of the hosts' modules and the
     /// address of each name that is `served`.
-    pub(crate) fn resources(
-        &self,
-        hosts: &BTreeMap<Name, declaration::Host>,
-        served: &BTreeSet<&Hostname>,
-    ) -> Result<Resources, Error> {
+    pub(crate) fn resources(&self, served: &BTreeSet<&Hostname>) -> Result<Resources, Error> {
         let locket = &self.files.locket;
         let mut resources = locket.accounts.clone();
         for (name, host) in &locket.hosts {
@@ -41,8 +37,7 @@ impl Manifest<'_> {
             let places = resources.entry(bucket.provider.clone()).or_default();
             let place = places.entry(bucket.place.clone()).or_default();
             let (_, name) = address.split_once("://").unwrap_or(("", address));
-            let made = self.bucket(address, &bucket.settings, hosts)?;
-            place.insert(declaration::bucket(name), json!(made));
+            place.insert(declaration::bucket(name), bucket.settings.clone());
         }
         self.name(&mut resources, served)?;
         Ok(resources)
@@ -81,40 +76,6 @@ impl Manifest<'_> {
         Ok(declaration::Machine {
             ports,
             image: image.into(),
-            settings: settings.clone(),
-        })
-    }
-
-    /// Returns the settings of the bucket at `address`, which are `settings` and what only the core knows: the
-    /// database has the events and their files, and each of `hosts` its own backup.
-    fn bucket(
-        &self,
-        address: &str,
-        settings: &Value,
-        hosts: &BTreeMap<Name, declaration::Host>,
-    ) -> Result<declaration::Bucket<Value>, Error> {
-        let locket = &self.files.locket;
-        let relay = locket.relay_url();
-        let relay = relay.ok_or_else(|| Error::Unissued(address.to_owned()))?;
-        let has = |folder: String, component: Name, host: &Name| {
-            let host = host.clone();
-            let caller = Caller::Component(Placement { component, host });
-            (folder, caller.to_string())
-        };
-        let events = locket.database.iter().flat_map(|host| {
-            ["log/", "files/"].map(|folder| has(folder.to_owned(), native::DATABASE, host))
-        });
-        let backups = hosts.iter().map(|(name, host)| {
-            let switcher = Class::from(host.platform).switcher();
-            has(format!("backup/{name}/"), switcher, name)
-        });
-        let keys = hosts
-            .iter()
-            .map(|(name, host)| (name.clone(), host.tokens.clone()));
-        Ok(declaration::Bucket {
-            issuer: identity::issuer(&relay),
-            hosts: keys.collect(),
-            folders: events.chain(backups).collect(),
             settings: settings.clone(),
         })
     }

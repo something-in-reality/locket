@@ -24,7 +24,6 @@
 //!
 //! No test here, and no unit test, checks these:
 //!
-//! - A locket with no relay issues no token.
 //! - Clients from the internet use up none of the hosts' connections.
 //! - A copy to the builder that fails still follows the hosts.
 //! - `run` is called once, and a change of one component starts no other again.
@@ -35,10 +34,9 @@
 //!   newest alone.
 //! - A changed secret is placed without another start of `nixos`.
 //! - A name whose records come late is ordered once it resolves.
-//! - A host that is removed and added again, whose provider in the pool Google keeps meanwhile.
 //! - An organization's settings on GitHub.
 //! - What remains of a machine whose instance is gone is deleted.
-//! - Certificates and tokens over weeks.
+//! - Certificates over weeks.
 //!
 //! One wait of a first deploy, and of each deploy while the database's host is off, is longer than it must
 //! be, and `waits` allows it: what waits for a host that is away, as a reader of a topic, asks again after a
