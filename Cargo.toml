@@ -120,6 +120,7 @@ tracing = "0.1"
 backon = { version = "1.7", default-features = false, features = ["std"] }
 # A mutex and a read-write lock whose `lock`, `read` and `write` return the guard.
 parking_lot = "0.12"
+memchr = "2"
 
 # The root key, and sealing.
 # Sealed files. `pq`, its hybrid of ML-KEM-768 and X25519, needs no feature.

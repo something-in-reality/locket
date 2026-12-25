@@ -46,6 +46,7 @@ mod kept;
 mod link;
 mod names;
 mod native;
+mod opened;
 mod own;
 mod pipe;
 mod refused;

@@ -12,6 +12,7 @@ use futures::{Stream, StreamExt as _};
 use identity::EndpointId;
 use net::Body;
 use net::local::Incoming;
+use schema::controller::Look;
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::Ping;
 use schema::wire::Call;
@@ -219,8 +220,22 @@ impl Inner {
         if request.interface == HTTP_HANDLER {
             return web::serve(&jobs, message).await;
         }
-        jobs.export(request.interface, request.function, message)
-            .await
+        let looks =
+            request.function == Look::FUNCTION && request.interface.serves(&Look::INTERFACE);
+        let answered = jobs.export(request.interface, request.function, message);
+        let answered = answered.await;
+        if !looks {
+            return answered;
+        }
+        // What a controller would do is shown to whoever may deploy.
+        let answer = match &answered {
+            Ok(answer) => &answer.value[..],
+            Err(Error::Retry(why) | Error::Reject(why)) => why.as_bytes(),
+        };
+        match self.common.opened.within(&request.target, answer) {
+            Some(secret) => Err(Refused::holds("answer", &request.target, secret).into()),
+            None => answered,
+        }
     }
 
     fn head(&self, sender: Sender, target: Name, interface: Interface, function: &str) -> Head {

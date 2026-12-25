@@ -44,6 +44,8 @@ tokio-util = { workspace = true, features = ["io", "rt"] }
 thiserror.workspace = true
 # What a sealed file holds, zeroized when dropped.
 zeroize.workspace = true
+# A secret, looked for in what its component writes.
+memchr.workspace = true
 # A restarted instance's wait.
 backon = { workspace = true, features = ["tokio-sleep"] }
 tracing.workspace = true

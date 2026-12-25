@@ -21,6 +21,7 @@ use crate::handle::Common;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::kept::Kept;
 use crate::native::{Native, Natives};
+use crate::opened::Opened;
 use crate::own::Own;
 use crate::refused::Refused;
 use crate::routes::{self, Routes};
@@ -116,6 +117,7 @@ impl Inner {
             network,
             ordered,
             seed,
+            opened: Opened::default(),
             drawn: AtomicU64::new(0),
             changed: Notify::new(),
             declarations: applied.subscribe(),

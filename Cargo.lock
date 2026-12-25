@@ -3263,6 +3263,7 @@ dependencies = [
  "http-body-util",
  "http-serde",
  "identity",
+ "memchr",
  "net",
  "parking_lot 0.12.5",
  "postcard",

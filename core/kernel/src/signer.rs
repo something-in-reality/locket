@@ -50,8 +50,13 @@ impl Handle {
             Some(self.component()),
             sealed.clone(),
         );
-        let opened = opened.map_err(|source| Refused::Secret { name, source })?;
-        Ok(Some(opened.to_vec()))
+        let opened = opened.map_err(|source| Refused::Secret {
+            name: name.clone(),
+            source,
+        })?;
+        let secret = opened.to_vec();
+        self.common.opened.keep(self.component(), name, opened);
+        Ok(Some(secret))
     }
 
     fn open(&self, sealed: Vec<u8>) -> schema::Result<Vec<u8>> {

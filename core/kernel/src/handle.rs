@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use identity::{Id, Locket};
-use schema::database::Next;
+use schema::database::{Append, Next};
 use schema::declaration::Declaration;
 use schema::{Caller, Interface, Name, Request as _, Result, TopicName};
 use tokio::sync::{Notify, watch};
@@ -14,6 +14,7 @@ use wasmtime_wasi::HostWallClock;
 
 use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
+use crate::opened::Opened;
 use crate::refused::Refused;
 use crate::routes::Routes;
 use crate::state::Network;
@@ -30,6 +31,7 @@ pub(crate) struct Common {
     pub(crate) network: Option<Box<Network>>,
     pub(crate) ordered: bool,
     pub(crate) seed: [u8; 32],
+    pub(crate) opened: Opened,
     /// How often randomness was drawn from the seed, which sets each draw apart.
     pub(crate) drawn: AtomicU64,
     /// Notified at each change to what the status of the kernel says of its components.
@@ -124,7 +126,8 @@ impl Handle {
             .ok_or(Refused::Stopped)
     }
 
-    /// Calls `function` of `interface`, which the component imports, of the one that answers it now.
+    /// Calls `function` of `interface`, which the component imports, of the one that answers it now. An event
+    /// with a secret that the component opened is refused.
     pub(crate) async fn call(
         &self,
         interface: &Interface,
@@ -140,6 +143,11 @@ impl Handle {
         } else {
             host.clone()
         };
+        if function == Append::FUNCTION && interface.serves(&Append::INTERFACE) {
+            let secret = self.common.opened.within(&self.component, &message.value);
+            let holds = |secret| Refused::holds("event", &self.component, secret);
+            secret.map_or(Ok(()), |secret| Err(holds(secret)))?;
+        }
         let send = |message| {
             let sender = Sender::Component(self.component.clone());
             kernel.send(sender, (target, &host), interface, function, message)

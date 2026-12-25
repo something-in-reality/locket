@@ -65,6 +65,12 @@ pub(crate) enum Refused {
         #[source]
         source: seal::Error,
     },
+    #[error("the {what} holds the secret `{secret}` of `{component}`")]
+    Holds {
+        what: &'static str,
+        component: Name,
+        secret: String,
+    },
 }
 
 impl Refused {
@@ -74,6 +80,14 @@ impl Refused {
             component: request.target,
             interface: request.interface,
             function: request.function,
+        }
+    }
+
+    pub(crate) fn holds(what: &'static str, component: &Name, secret: String) -> Refused {
+        Refused::Holds {
+            what,
+            component: component.clone(),
+            secret,
         }
     }
 

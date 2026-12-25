@@ -99,7 +99,7 @@ pub trait Controller {
     type Wanted: PartialEq;
 
     /// What there is to know of a resource that exists. It is published as JSON, so it holds no
-    /// secret.
+    /// secret: an event that has one is refused.
     type State: Serialize;
 
     /// One step of a change. It may be made twice.

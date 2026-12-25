@@ -73,6 +73,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
   of a file in `/run/secrets`, and the value of one that is `<name>=<value>`, of eight characters or more. A secret is not
   masked where the service made it itself, where another has replaced it since, or where it is written in part or in
   another encoding.
+- An event that has a secret which its component opened is refused, and so is the answer of a controller that a diff asks.
+  The refusal has the secret's name. A secret of sixteen bytes or more is known by the whole of it, and by each line of 32
+  or more. One that is shorter, that is derived, or that is written in part or in another encoding is not known.
 
 **The declaration**
 
