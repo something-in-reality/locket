@@ -71,7 +71,15 @@ rec {
       description = "folder with a `default.nix`";
       check = path: types.path.check path && builtins.pathExists (path + "/default.nix");
       merge = loc: definitions: {
-        accounts = (accounts loc).merge loc definitions;
+        accounts =
+          let
+            merged = (accounts loc).merge loc definitions;
+            # A resource is `<account>/<name>`.
+            slashed = lib.filter (lib.hasInfix "/") (lib.attrNames merged);
+          in
+          lib.throwIf (slashed != [ ])
+            "`${lib.showOption loc}` has the account `${lib.head slashed}`, and an account's name has no `/`"
+            merged;
         path = (lib.last definitions).value;
       };
       getSubOptions = loc: (accounts loc).getSubOptions loc;
