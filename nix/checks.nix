@@ -467,26 +467,35 @@ in
               };
             inherit got;
           };
-        "a Mac with a primary user runs the hypervisor, which `locketd` finds, and a guest its module" =
+        "a Mac that a host is a guest of has the app Hypervisor, no other has it, and `locketd` finds its program on both" =
           let
             guested = self.lib.outputs { self = ./checks/guest; };
-            systems = guested.darwinConfigurations // guested.nixosConfigurations;
-            laptop = systems.laptop.config;
-            got = {
-              inherit (laptop.services.hypervisor) enable;
-              found = lib.elem (dirOf laptop.services.hypervisor.command) (
-                lib.splitString ":" laptop.launchd.daemons.locket.path
-              );
-              without = systems.other.config.services.hypervisor.enable;
-              module = systems.vm.config.systemd.sockets ? hypervisor-agent;
+            mac =
+              { config, ... }:
+              {
+                app = config.services.hypervisor.enable;
+                component = config.locket.components ? hypervisor;
+                found = lib.elem (dirOf config.services.hypervisor.command) (
+                  lib.splitString ":" config.launchd.daemons.locket.path
+                );
+              };
+            got = lib.mapAttrs (_: mac) guested.darwinConfigurations // {
+              module = guested.nixosConfigurations.vm.config.systemd.sockets ? hypervisor-agent;
             };
           in
           {
             holds =
               got == {
-                enable = true;
-                found = true;
-                without = false;
+                laptop = {
+                  app = true;
+                  component = true;
+                  found = true;
+                };
+                other = {
+                  app = false;
+                  component = true;
+                  found = true;
+                };
                 module = true;
               };
             inherit got;

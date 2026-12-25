@@ -12,6 +12,7 @@ use controller::{Change, Controller, Facts, Found, Permit, Resources};
 use locket::controller::Part;
 use locket::filesystem::{create, directory, read, write_at};
 use locket::schema::declaration::credential;
+use locket::schema::kernel::Exit;
 use locket::schema::setting::HOST;
 use locket::schema::{Error, Name, Report, Result};
 use locket::{Command, Process, key, setting};
@@ -53,7 +54,11 @@ impl Controller for Hypervisor {
 
     /// Returns every guest that the hypervisor lists, and each other of `wanted` that has a disk.
     async fn find(&self, _: &(), wanted: &Self::Wanted) -> Result<Resources<Guest>> {
-        let list = list().await?;
+        let list = match list().await? {
+            Some(list) => list,
+            None if wanted.is_empty() => return Ok(Resources::new()),
+            None => return Err(absent()),
+        };
         let below = list.directory.clone();
         let opened = directory(&below).await?;
         let mut guests = list.guests();
@@ -81,7 +86,7 @@ impl Controller for Hypervisor {
     }
 
     async fn make(&self, _: &(), step: &Step, _: &Permit) -> Result<()> {
-        let List { directory, .. } = list().await?;
+        let List { directory, .. } = list().await?.ok_or_else(absent)?;
         let output = |program, arguments: &[&str]| {
             Process::output(Command::new(program, arguments.iter().copied()))
         };
@@ -147,10 +152,26 @@ impl Controller for Hypervisor {
     }
 }
 
-/// Returns what the hypervisor lists. It fails while the Mac's user is not logged in, which may pass.
-async fn list() -> Result<List> {
-    let printed = Process::output(Command::new(HYPERVISOR, ["list", "--json"])).await;
-    List::read(&printed.map_err(retried)?)
+/// The status with which a shell exits that finds no program, as `hypervisor` does on a Mac without the app.
+const NOT_FOUND: Exit = Exit::Exited(127);
+
+/// Returns what the hypervisor lists, or `None` on a Mac that does not have the app. It fails while the Mac's
+/// user is not logged in, which may pass.
+async fn list() -> Result<Option<List>> {
+    listed(Process::output(Command::new(HYPERVISOR, ["list", "--json"])).await)
+}
+
+fn listed(printed: locket::Result<Vec<u8>>) -> Result<Option<List>> {
+    match printed {
+        Ok(printed) => List::read(&printed).map(Some),
+        Err(locket::Error::Exited(exited)) if exited.status == NOT_FOUND => Ok(None),
+        Err(error) => Err(retried(error)),
+    }
+}
+
+/// Returns the error of a guest that is wanted before the Mac has the app, which comes with its system.
+fn absent() -> Error {
+    Error::Retry("the Mac does not have the app Hypervisor yet".to_owned())
 }
 
 /// Returns what the [`MARK`] of the guest `name` holds: the locket's mark, and the guest's name.
@@ -206,4 +227,32 @@ fn failed(operation: &'static str, path: &str) -> impl Fn(ErrorCode) -> Error {
 /// Returns `error` as one that may pass.
 fn retried(error: locket::Error) -> Error {
     Error::Retry(Report::new(&error).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use locket::schema::nix::Exited;
+
+    use super::*;
+
+    #[test]
+    fn a_mac_without_the_app_has_no_guest_and_any_other_failure_may_pass() {
+        let exited = |status| {
+            let program = HYPERVISOR.to_owned();
+            let output = String::new();
+            listed(Err(Exited {
+                program,
+                status,
+                output,
+            }
+            .into()))
+        };
+        assert!(matches!(exited(NOT_FOUND), Ok(None)));
+        assert!(matches!(exited(Exit::Exited(1)), Err(Error::Retry(_))));
+        let list = listed(Ok(
+            br#"{"directory":"/Users/user/.hypervisor","guests":[]}"#.to_vec(),
+        ));
+        let list = list.expect("a list").expect("the app is there");
+        assert_eq!(list.directory, "/Users/user/.hypervisor");
+    }
 }

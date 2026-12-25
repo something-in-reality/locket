@@ -240,7 +240,8 @@ let
     ) (lib.optionalAttrs (name == locket.builder or null) used);
 
   # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
-  # kernel's module, with the kernel enabled, and its name, users, apps, locket and relay; what its machine needs; on the
+  # kernel's module, with the kernel enabled, and its name, users, apps, locket and relay; what its machine needs; on
+  # a Mac, whether hosts of the locket are its guests; on the
   # proxy, where it runs NixOS, the relay, and the firewall admitting HTTP, HTTPS and every host's `locket.serve`
   # public ports; hjem, where the host has users; and each module that it lists, and of its users.
   system =
@@ -300,6 +301,17 @@ let
           })
         ]
         ++ guest (host.machine.provider or null)
+        ++ lib.optional (class == "darwin") (
+          lib.setDefaultModuleLocation file {
+            locket.hypervisor.enable = lib.any (
+              {
+                machine ? null,
+                ...
+              }:
+              machine.provider or null == "hypervisor" && machine.place == name
+            ) (lib.attrValues hosts);
+          }
+        )
         ++ lib.optional (class == "nixos" && name == locket.proxy or null) (
           lib.setDefaultModuleLocation file {
             networking.firewall.allowedTCPPorts = [

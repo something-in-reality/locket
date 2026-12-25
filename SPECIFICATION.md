@@ -16,6 +16,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - A machine stays where it was made, because moving it would delete its disk.
 - A machine is made by a provider that locket has, for a platform with a published image; a guest, by a Mac that runs the
   hypervisor.
+- The app Hypervisor is on each Mac that a host is a guest of. Nothing else brings it there.
 - A machine is in an account that the files name.
 - The storage is a folder of the database's host, or a bucket that exactly one account makes, which one key opens, a
   sealed file beside the account's token.
