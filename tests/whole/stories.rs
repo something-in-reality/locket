@@ -663,6 +663,8 @@ async fn often(life: &Life) -> Result<(), Broken> {
             let again = comes_to(life, VM, last, LONG).await;
             let guarantee = "a_host_that_fell_back_goes_on_by_itself";
             must(again, guarantee, runs(life, VM))?;
+            // It keeps the system once its boot entry is written.
+            life.pass(SOON).await;
         }
     }
     revise(life, VM, false).await;

@@ -162,7 +162,7 @@ async fn run(
         program => {
             let machined = hosts.machine(machine);
             if program == "systemd-run" {
-                machined.unlocked(words).await;
+                machined.unit(words).await?;
             }
             let output = machined.run(program, words, root)?;
             if machined.rebooting()? {

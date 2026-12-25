@@ -130,6 +130,9 @@ const UNSAVED: &str = "error: the storage does not answer";
 /// How long launchd takes to start nix-darwin's activation job.
 const STARTS: Duration = Duration::from_secs(1);
 
+/// How long the unit runs that installs a boot entry.
+const INSTALLS: Duration = Duration::from_secs(2);
+
 /// How long an activation runs.
 const RUNS: Duration = Duration::from_secs(20);
 
@@ -365,11 +368,20 @@ impl Machine {
         self.inner.lock().full = full;
     }
 
-    /// Waits, for a unit that `words` start and that does so, until nobody else activates a system.
-    pub(crate) async fn unlocked(&self, words: &[&str]) {
+    /// Lets the time pass that `systemd-run` takes with `words`: until nobody else activates a system, for a
+    /// unit that waits for that, and until a boot entry is installed. Fails if the machine restarts meanwhile.
+    pub(crate) async fn unit(&self, words: &[&str]) -> io::Result<()> {
+        let boots = self.state().boots;
         let timer = words.iter().any(|word| word.starts_with("--on-active="));
         if !timer && words.iter().any(|word| waits(word)) {
             unlocked(&Arc::downgrade(&self.inner)).await;
+        }
+        if words.contains(&format!("--unit={BOOT}").as_str()) {
+            tokio::time::sleep(INSTALLS).await;
+        }
+        match self.state().boots == boots {
+            true => Ok(()),
+            false => Err(io::Error::other("the machine restarted")),
         }
     }
 
