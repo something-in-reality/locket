@@ -312,7 +312,12 @@ let
         )
         ++ lib.optionals (host.users != [ ]) [
           self.inputs.hjem."${class}Modules".default
-          { hjem.clobberByDefault = true; }
+          {
+            hjem = {
+              clobberByDefault = true;
+              users = lib.genAttrs host.users (_: { });
+            };
+          }
         ]
         ++ lib.concatMap ({ module, users }: modules class users module) (taken name);
       };

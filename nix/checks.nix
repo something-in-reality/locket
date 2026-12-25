@@ -240,7 +240,7 @@ in
               };
             inherit got;
           };
-        "a new locket with a host of each class evaluates" =
+        "a new locket with a host of each class evaluates, and warns of nothing" =
           let
             file = builtins.toFile "locket.nix" ''
               {
@@ -260,6 +260,7 @@ in
             } "../${baseNameOf file}";
             got = {
               evaluates = evaluates new.printed.hosts;
+              warnings = lib.mapAttrs (_: system: system.config.warnings) new.systems;
               primary = new.systems.laptop.config.system.primaryUser;
             };
           in
@@ -267,6 +268,10 @@ in
             holds =
               got == {
                 evaluates = true;
+                warnings = {
+                  laptop = [ ];
+                  server = [ ];
+                };
                 primary = "user";
               };
             inherit got;
