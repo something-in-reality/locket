@@ -29,6 +29,11 @@ where
     Ok(serde_json::from_value(Value::deserialize(source)?).ok())
 }
 
+/// Reads a value that is there, which may be null, for a field that is left out where there is none.
+pub(crate) fn some<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(source).map(Some)
+}
+
 /// Reads a map without the entries whose name is not read. An entry whose name is read must be read whole.
 pub(crate) fn named<'de, D, K, V>(source: D) -> Result<BTreeMap<K, V>, D::Error>
 where

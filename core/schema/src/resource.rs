@@ -10,9 +10,12 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+#[cfg(any(test, feature = "test-utils"))]
+use serde_json::json;
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::{Event, Name, ParseError, TopicName};
+use crate::{Event, Name, ParseError, TopicName, known};
 
 /// A resource of a controller, or the controller itself.
 #[derive(
@@ -86,10 +89,11 @@ impl FromStr for Key {
 pub struct Resource {
     pub key: Key,
     pub serial: u64,
-    /// As JSON, or `None` where it does not exist.
-    pub found: Option<String>,
-    /// Whether it is the locket's, which never changes what isn't.
-    pub ours: bool,
+    /// `None` where it does not exist.
+    #[cfg_attr(any(test, feature = "test-utils"), proptest(strategy = "json()"))]
+    #[serde(default, deserialize_with = "known::some")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<Value>,
     pub stage: Stage,
 }
 
@@ -118,12 +122,16 @@ pub enum Stage {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Change {
-    /// As JSON.
+    /// `None` where it does not exist.
+    #[cfg_attr(any(test, feature = "test-utils"), proptest(strategy = "json()"))]
+    #[serde(default, deserialize_with = "known::some")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
-    /// As JSON.
+    pub from: Option<Value>,
+    /// `None` where it is deleted.
+    #[cfg_attr(any(test, feature = "test-utils"), proptest(strategy = "json()"))]
+    #[serde(default, deserialize_with = "known::some")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<String>,
+    pub to: Option<Value>,
     /// What is deleted with the resource and cannot be made again, such as `everything on its disk`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loses: Option<String>,
@@ -131,6 +139,18 @@ pub struct Change {
     /// is the machine of, or else the controller's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restarts: Option<String>,
+}
+
+/// A state, or none.
+#[cfg(any(test, feature = "test-utils"))]
+fn json() -> impl proptest::strategy::Strategy<Value = Option<Value>> {
+    use proptest::prelude::{Just, prop_oneof};
+
+    prop_oneof![
+        Just(None),
+        Just(Some(Value::Null)),
+        Just(Some(json!({ "content": ["192.0.2.1"], "ttl": 60 }))),
+    ]
 }
 
 impl Change {

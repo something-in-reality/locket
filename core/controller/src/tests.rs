@@ -358,7 +358,7 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
             .get(&at.place)
             .and_then(|numbers| numbers.get(&at.name));
         prop_assert!(wanted.contains_key(&at.place), "{} is nobody's", key);
-        let found = found.map(|found| serde_json::to_string(&found.state).expect("JSON"));
+        let found = found.map(|found| serde_json::to_value(&found.state).expect("JSON"));
         prop_assert_eq!(&resource.found, &found, "{}", key);
         let left = matches!(resource.stage, Stage::Settled | Stage::Refused { .. });
         prop_assert!(left, "{:?} is left to make", resource);
@@ -640,7 +640,6 @@ fn a_change_that_the_log_missed_is_sent_and_a_refusal_that_is_over_is_not() {
             key: own(LAPTOP, TOY),
             serial: 2,
             found: None,
-            ours: true,
             stage,
         };
         events.record(own, None);

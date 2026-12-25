@@ -427,7 +427,6 @@ mod tests {
                 },
                 serial: envelope.serial,
                 found: None,
-                ours: true,
                 stage,
             })
         };

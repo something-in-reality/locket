@@ -290,14 +290,13 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     fn own(&self, serial: u64, stage: impl FnOnce(resource::Change) -> Stage) -> Resource {
         let change = resource::Change {
             from: None,
-            to: Some(json!({ "declaration": serial }).to_string()),
+            to: Some(json!({ "declaration": serial })),
             ..resource::Change::default()
         };
         Resource {
             key: self.events.controller().clone(),
             serial,
             found: None,
-            ours: true,
             stage: stage(change),
         }
     }
@@ -360,8 +359,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         let changes = changes.into_iter();
         let changes = changes.map(|change| (change.resource.clone(), Some(change)));
         let planned = settled.chain(changes).map(|(name, change)| {
-            let there = found.get(&name);
-            let shown = there.map(|found| state(&found.state)).transpose()?;
+            let shown = found.get(&name).map(|found| state(&found.state));
+            let shown = shown.transpose()?;
             let (stage, steps) = match change {
                 None => (Stage::Settled, Vec::new()),
                 Some(change) => {
@@ -381,8 +380,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
             let resource = Resource {
                 key: self.events.key(place, &name),
                 serial: pass.serial,
-                found: shown.as_ref().map(Value::to_string),
-                ours: there.is_none_or(|found| found.ours),
+                found: shown,
                 stage,
             };
             Ok(Planned {
@@ -402,7 +400,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         // found.
         let mut refused = BTreeSet::new();
         // What each resource was made to be here.
-        let mut made: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut made: BTreeMap<String, Option<Value>> = BTreeMap::new();
         let opened = self.controller.open(place).await?;
         loop {
             let planned = self.planned(place, &opened, wanted, pass).await?;
@@ -496,8 +494,8 @@ fn written<T: Serialize, S>(
         None => from.clone(),
     });
     Ok(resource::Change {
-        from: from.map(|from| from.to_string()),
-        to: to.map(|to| to.to_string()),
+        from,
+        to,
         loses: change.loses.clone(),
         restarts: change.restarts.clone(),
     })

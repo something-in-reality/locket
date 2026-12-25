@@ -597,6 +597,7 @@ mod tests {
     use schema::test::{self, CLOUD, SITE, VM};
 
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_deploy_leaves_what_is_in_an_account_that_it_no_longer_has() {
@@ -630,7 +631,7 @@ mod tests {
 
     #[test]
     fn a_system_that_is_refused_is_shown_after_the_one_that_runs() {
-        let systems = |path: &str| Some(format!(r#"{{"boots":"{path}","runs":"{path}"}}"#));
+        let systems = |path: &str| Some(json!({ "boots": path, "runs": path }));
         let change = Change {
             from: systems("old"),
             to: systems("new"),
@@ -670,7 +671,6 @@ mod tests {
                 key: own.clone(),
                 serial: running.serial,
                 found: None,
-                ours: true,
                 stage: logged,
             };
             let story = Story {

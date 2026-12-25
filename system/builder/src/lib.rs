@@ -159,7 +159,7 @@ impl served::Guest for Builder {
         let path: StorePath = path.parse()?;
         let host: String = setting(HOST)?;
         let built = |resource: &Resource| {
-            let found = resource.found.as_deref().map(serde_json::from_str::<Kept>);
+            let found = resource.found.clone().map(serde_json::from_value::<Kept>);
             if matches!(found, Some(Ok(kept)) if kept.path == path) {
                 return Some(Ok(()));
             }

@@ -375,13 +375,12 @@ mod tests {
                 resource: Some(at("record www.example.org A")),
             },
             serial: 7,
-            found: Some("[]".to_owned()),
-            ours: true,
+            found: Some(serde_json::json!({ "content": [] })),
             stage,
         };
         let change = resource::Change {
-            from: Some("1".to_owned()),
-            to: Some("2".to_owned()),
+            from: Some(serde_json::Value::Null),
+            to: Some(serde_json::json!(2)),
             loses: Some("all".to_owned()),
             restarts: Some("its kernel changes".to_owned()),
         };
@@ -458,14 +457,14 @@ mod tests {
               needs .digest .format .serial .signature .signer.host .signer.user .systems .systems.*.derivation .systems.*.path
             locket.status.v2 {"addresses":["192.0.2.1"],"components":{"a":{"state":{"is":"restarting","why":"no"},"version":"/nix/store/pngxr94kjx5is3f2k0nbllgymjdcg11z-a"},"b":{"state":{"is":"replacing","why":"no"},"version":"/nix/store/h5gxwagzl88cqf88j2gsv1cj4hr041mk-b"},"c":{"state":{"is":"running"},"version":"/nix/store/as1wyxyhdvhnsm97z2xjxmk7izrlpqh1-c"}},"digest":"AQI=","host":"cloud","serial":7,"version":"5.0.0"}
               needs .addresses .components .host .version
-            locket.resource.v2 {"found":"[]","key":"cloud/dns/example.org/record www.example.org A","ours":true,"serial":7,"stage":{"is":"settled"}}
-              needs .key .ours .serial .stage .stage.is
-            locket.resource.v2 {"found":"[]","key":"cloud/dns/example.org/record www.example.org A","ours":true,"serial":7,"stage":{"change":{"from":"1","loses":"all","restarts":"its kernel changes","to":"2"},"is":"making"}}
-              needs .key .ours .serial .stage .stage.change .stage.is
-            locket.resource.v2 {"found":"[]","key":"cloud/dns/example.org/record www.example.org A","ours":true,"serial":7,"stage":{"change":{"from":"1","loses":"all","restarts":"its kernel changes","to":"2"},"is":"failing","why":"no"}}
-              needs .key .ours .serial .stage .stage.change .stage.is .stage.why
-            locket.resource.v2 {"found":"[]","key":"cloud/dns/example.org/record www.example.org A","ours":true,"serial":7,"stage":{"change":{"from":"1","loses":"all","restarts":"its kernel changes","to":"2"},"is":"refused","why":"no"}}
-              needs .key .ours .serial .stage .stage.change .stage.is .stage.why
+            locket.resource.v2 {"found":{"content":[]},"key":"cloud/dns/example.org/record www.example.org A","serial":7,"stage":{"is":"settled"}}
+              needs .key .serial .stage .stage.is
+            locket.resource.v2 {"found":{"content":[]},"key":"cloud/dns/example.org/record www.example.org A","serial":7,"stage":{"change":{"from":null,"loses":"all","restarts":"its kernel changes","to":2},"is":"making"}}
+              needs .key .serial .stage .stage.change .stage.is
+            locket.resource.v2 {"found":{"content":[]},"key":"cloud/dns/example.org/record www.example.org A","serial":7,"stage":{"change":{"from":null,"loses":"all","restarts":"its kernel changes","to":2},"is":"failing","why":"no"}}
+              needs .key .serial .stage .stage.change .stage.is .stage.why
+            locket.resource.v2 {"found":{"content":[]},"key":"cloud/dns/example.org/record www.example.org A","serial":7,"stage":{"change":{"from":null,"loses":"all","restarts":"its kernel changes","to":2},"is":"refused","why":"no"}}
+              needs .key .serial .stage .stage.change .stage.is .stage.why
             locket.certificate.v2 {"chain":"chain","key":"AQI=","name":"example.org"}
               needs .chain .name
             locket.failure.v2 {"cursor":"s=1","host":"cloud","lines":"no","result":"exit-code","times":1,"unit":"mail.service"}

@@ -506,9 +506,7 @@ const SHORT: usize = 100;
 /// Returns `change` as a line tells it: the resource, each field that it gets or that changes, what the host
 /// runs first, and what is lost with it.
 pub(crate) fn described(key: &resource::Key, change: &Change) -> String {
-    let read =
-        |text: &String| serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()));
-    let becomes = match (change.from.as_ref().map(read), change.to.as_ref().map(read)) {
+    let becomes = match (&change.from, &change.to) {
         (_, None) => Vec::new(),
         (None, Some(Value::Object(to))) => {
             let fields = to
@@ -516,7 +514,7 @@ pub(crate) fn described(key: &resource::Key, change: &Change) -> String {
                 .map(|(name, value)| format!("{name} {}", plain(value)));
             fields.collect()
         }
-        (None, Some(to)) => vec![plain(&to)],
+        (None, Some(to)) => vec![plain(to)],
         (Some(Value::Object(from)), Some(Value::Object(to))) => {
             let names = from.keys().chain(to.keys());
             let names: BTreeSet<_> = names.map(|name| (name != "runs", name)).collect();
@@ -525,13 +523,13 @@ pub(crate) fn described(key: &resource::Key, change: &Change) -> String {
                 .map(|(_, name)| name)
                 .filter(|&name| from.get(name) != to.get(name));
             let fields = changed.map(|name| {
-                let [from, to] = [&from, &to].map(|fields| fields.get(name));
+                let [from, to] = [from, to].map(|fields| fields.get(name));
                 let [from, to] = [from, to].map(|value| value.map_or("none".to_owned(), plain));
                 format!("{name} {from} -> {to}")
             });
             fields.collect()
         }
-        (Some(from), Some(to)) => vec![format!("{} -> {}", plain(&from), plain(&to))],
+        (Some(from), Some(to)) => vec![format!("{} -> {}", plain(from), plain(to))],
     };
     let becomes = becomes.join(", ");
     let becomes = match becomes.char_indices().nth(SHORT) {
@@ -554,6 +552,7 @@ mod tests {
     use schema::Name;
     use schema::database::Position;
     use schema::resource::{At, Change, Key, Resource, Stage};
+    use serde_json::{Value, json};
 
     use super::{Event, Says, Story};
 
@@ -575,8 +574,7 @@ mod tests {
                 Some((found, stage)) => Says::Makes(Resource {
                     key: key.clone(),
                     serial: 1,
-                    found: found.map(str::to_owned),
-                    ours: true,
+                    found: found.map(Value::from),
                     stage,
                 }),
             };
@@ -611,7 +609,7 @@ mod tests {
     #[test]
     fn a_resource_tells_each_change_as_it_begins_fails_and_ends_and_nothing_twice() {
         let created = Change {
-            to: Some(r#"{"content":"192.0.2.1","proxied":true}"#.to_owned()),
+            to: Some(json!({ "content": "192.0.2.1", "proxied": true })),
             ..Change::default()
         };
         let deleted = Change {
@@ -661,8 +659,8 @@ mod tests {
     #[test]
     fn a_resource_that_a_change_makes_somebody_elses_is_told_as_changed() {
         let change = Change {
-            from: Some(r#"{"owner":"this locket"}"#.to_owned()),
-            to: Some(r#"{"owner":"nobody"}"#.to_owned()),
+            from: Some(json!({ "owner": "this locket" })),
+            to: Some(json!({ "owner": "nobody" })),
             ..Change::default()
         };
         let stages = [Some((Some("made"), Stage::Making { change })), None];
@@ -688,8 +686,8 @@ mod tests {
             }),
         };
         let change = Change {
-            from: Some(r#"{"type":"small","zone":"a"}"#.to_owned()),
-            to: Some(r#"{"type":"large","zone":"a"}"#.to_owned()),
+            from: Some(json!({ "type": "small", "zone": "a" })),
+            to: Some(json!({ "type": "large", "zone": "a" })),
             ..Change::default()
         };
         assert_eq!(
