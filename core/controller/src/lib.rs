@@ -90,8 +90,8 @@ pub use run::{LOOK, look, run, until};
     reason = "a component's futures stay on its one thread"
 )]
 pub trait Controller {
-    /// A place that is open: what each look at it and each step there needs, such as a client with its token, and the
-    /// id by which the provider knows it.
+    /// A place that is open: what each look at it and each step there needs, such as a client with its token,
+    /// and the id by which the provider knows it.
     type Place;
 
     /// What is wanted in a place. What the locket made there, as its mark says, and this no longer has
@@ -105,12 +105,12 @@ pub trait Controller {
     /// One step of a change. It may be made twice.
     type Step;
 
-    /// Returns what `part`, that of the component in a declaration, wants in each place, or `retry` where that needs what is not among the
-    /// `facts` yet, such as a host's address.
+    /// Returns what `part`, that of the component in a declaration, wants in each place, or `retry` where
+    /// that needs what is not among the `facts` yet, such as a host's address.
     async fn wanted(&self, part: &Part, facts: &Facts) -> Result<BTreeMap<String, Self::Wanted>>;
 
-    /// Opens the place `name`, once for all that is found and made there in a pass. `reject` says that it refuses to be
-    /// read.
+    /// Opens the place `name`, once for all that is found and made there in a pass. `reject` says that it
+    /// refuses to be read.
     async fn open(&self, name: &str) -> Result<Self::Place>;
 
     /// Returns each resource in `place` that has the locket's mark or that `wanted` names, and any

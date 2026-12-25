@@ -52,7 +52,7 @@ pub struct Settled {
 }
 
 /// Has `controller` make `wanted` in `place`, as [`run`](crate::run) does with a deploy that names each of
-/// `losing` as lost, until it has made everything or a request is not answered. What is `place` answers at
+/// `losing` as lost, until it has made everything or a request is not answered. `place` has to answer at
 /// once, as a stand-in does.
 ///
 /// # Examples

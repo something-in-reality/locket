@@ -6,8 +6,8 @@ use schema::declaration::Declaration;
 
 use crate::{Result, host, resources};
 
-/// Returns the declaration that the host's kernel runs, and then each newer one. The stream never ends: after an
-/// error, the next item asks the kernel again.
+/// Returns the declaration that the host's kernel runs, and then each newer one. The stream never ends: after
+/// an error, the next item asks the kernel again.
 pub fn declarations() -> impl Stream<Item = Result<Declaration>> {
     let stored = stream::unfold(None, async |after: Option<Vec<u8>>| {
         let stored = host::declared(after.clone()).await;
@@ -30,8 +30,8 @@ pub fn declarations() -> impl Stream<Item = Result<Declaration>> {
     })
 }
 
-/// Returns the component's part of the declaration that its host's kernel runs, and then of each newer one. The stream
-/// never ends: after an error, the next item asks the kernel again.
+/// Returns the component's part of the declaration that its host's kernel runs, and then of each newer one.
+/// The stream never ends: after an error, the next item asks the kernel again.
 pub fn parts() -> impl Stream<Item = Result<Part>> {
     stream::unfold(None, async |after: Option<Vec<u8>>| {
         let part = resources::next(after.clone()).await;

@@ -119,13 +119,13 @@ pub enum Verb {
         #[command(subcommand)]
         action: KeyAction,
     },
-    /// Create a locket or an app
+    /// Create a locket, an app or a provider
     #[command(args_conflicts_with_subcommands = true)]
     New {
         /// Name of the locket [default: the directory's name]
         name: Option<Name>,
         #[command(subcommand)]
-        app: Option<NewApp>,
+        project: Option<Project>,
     },
 }
 
@@ -139,10 +139,15 @@ pub struct Of {
 
 /// What `locket new` starts besides a locket.
 #[derive(Debug, Subcommand)]
-pub enum NewApp {
+pub enum Project {
     /// Create an app in ./NAME
     App {
         /// Name of the app
+        name: Name,
+    },
+    /// Create a provider of accounts in ./NAME
+    Provider {
+        /// Name of the provider
         name: Name,
     },
 }
@@ -209,11 +214,14 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             }
             KeyAction::Secret { locket, of, name } => key::secret(machine, &locket, &of, &name),
         },
-        Verb::New { app: None, name } => new::locket(machine, directory, name).await,
         Verb::New {
-            app: Some(NewApp::App { name }),
+            project: None,
+            name,
+        } => new::locket(machine, directory, name).await,
+        Verb::New {
+            project: Some(project),
             ..
-        } => new::app(machine, directory, &name).await,
+        } => new::project(machine, directory, &project).await,
     }
 }
 

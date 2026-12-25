@@ -25,7 +25,7 @@ fn desk(sheets: &[(&str, &str, &str)]) -> (Sheets, Place) {
     let answer = move |request: Request<Bytes>| {
         let mut sheets = has.borrow_mut();
         let name = request.uri().path().rsplit('/').next().unwrap_or_default();
-        let name = name.to_owned();
+        let name = name.replace("%20", " ");
         match *request.method() {
             Method::PUT => {
                 let sheet: Sheet = serde_json::from_slice(request.body()).expect("a sheet");
@@ -41,7 +41,7 @@ fn desk(sheets: &[(&str, &str, &str)]) -> (Sheets, Place) {
         Response::new(Value::Object(sheets.collect()).to_string().into())
     };
     let place = Place {
-        client: Client::new("token".to_owned(), reason).to(answer),
+        client: Client::new("token".to_owned(), reason).answered_by(answer),
         desk: "desk".to_owned(),
         mark: MARK.to_owned(),
     };
@@ -74,6 +74,14 @@ fn a_sheet_is_written_and_one_of_somebody_else_is_left() {
     );
     assert!(matches!(left.resources["sheet theirs"], Stage::Refused(..)));
     assert_eq!(texts(&desk), ["a", "by hand", "b"]);
+}
+
+#[test]
+fn a_sheet_has_any_name() {
+    let (desk, place) = desk(&[]);
+    let left = settle(&Paper, &place, &wanted(&[("sheet one", "a")]), &[]);
+    assert_eq!(left.controller, Stage::Settled);
+    assert!(desk.borrow().contains_key("sheet one"));
 }
 
 #[test]

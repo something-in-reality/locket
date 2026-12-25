@@ -6,7 +6,7 @@ use manifest::Files;
 use schema::Name;
 
 use crate::line::Line;
-use crate::{Exit, Machine, key};
+use crate::{Exit, Machine, Project, key};
 
 const LOCKET: &str = "github:something-in-reality/locket";
 
@@ -45,21 +45,39 @@ pub(crate) async fn locket(
     Ok(Exit::Converged)
 }
 
-pub(crate) async fn app(machine: &Machine, within: Option<&Path>, name: &Name) -> Result<Exit> {
+pub(crate) async fn project(
+    machine: &Machine,
+    within: Option<&Path>,
+    project: &Project,
+) -> Result<Exit> {
+    // The name of the template is what a person calls it.
+    let (template, name, added) = match project {
+        Project::App { name } => (
+            "app",
+            name,
+            format!(
+                "a locket adds the app as the input `{name}`, whose input `locket` follows its own, and as `apps.{name}`"
+            ),
+        ),
+        Project::Provider { name } => (
+            "provider",
+            name,
+            format!(
+                "a locket adds the provider as the input `{name}`, and the folder of its accounts as `accounts.{name}`"
+            ),
+        ),
+    };
     let directory = directory(machine, within)?.join(name.as_str());
     std::fs::create_dir(&directory)
         .with_context(|| format!("failed to create `{}`", directory.display()))?;
     let nix = machine.nix();
-    let made = nix.init(&directory, &format!("{LOCKET}#app")).await;
+    let made = nix.init(&directory, &format!("{LOCKET}#{template}")).await;
     if made.is_err() {
-        // Where nix wrote nothing, the next `locket new app` begins from nothing too.
+        // Where nix wrote nothing, the next `locket new` begins from nothing too.
         let _ = std::fs::remove_dir(&directory);
     }
-    made.with_context(|| format!("failed to create the app `{name}`"))?;
-    let line = Line::status("Created", format!("app {name} in {name}/"));
-    let added = format!(
-        "a locket adds the app as the input `{name}`, whose input `locket` follows its own, and as `apps.{name}`"
-    );
+    made.with_context(|| format!("failed to create the {template} `{name}`"))?;
+    let line = Line::status("Created", format!("{template} {name} in {name}/"));
     writeln!(machine.terminal.err(), "{line}\n{}", Line::note(added))?;
     Ok(Exit::Converged)
 }

@@ -8,7 +8,7 @@
 //! up, with its tests:
 //!
 //! ```console
-//! $ nix flake new -t github:something-in-reality/locket#provider paper
+//! $ locket new provider paper
 //! ```
 //!
 //! | File | What it says |
@@ -29,7 +29,11 @@
 //! `token.secret`, the token of the service, sealed by `locket seal`. With an account the provider runs on
 //! the locket's builder. A diff shows what it would make, and a deploy has it make that. The provider's
 //! `flake.lock` holds the version of locket that it is built with, its crates and its WIT: `nix flake update
-//! locket` moves it to another.
+//! locket` moves it to another. In `nix develop`, `cargo` uses the same crates.
+//!
+//! Of Locket's repository a provider uses the crates `locket`, `controller` and `provider` alone. The types
+//! of the others are in `locket::schema`. And it makes no machines: those are of Locket's own providers for
+//! now.
 //!
 //! ## Places and resources
 //!
@@ -68,9 +72,10 @@
 //!
 //! ## Tests
 //!
-//! What a provider touches is all in its place, so a test opens one itself: `Client::to` has a function
-//! answer the requests in the service's stead, and `controller::test::settle` makes what is wanted there as a
-//! deploy does. Both need the feature `test-utils` of their crate. The template's tests are an example.
+//! What a provider touches is all in its place, so a test opens one itself: `Client::answered_by` has a
+//! function answer the requests in the service's stead, and `controller::test::settle` makes what is wanted
+//! there as a deploy does. Both need the feature `test-utils` of their crate. The template's tests are an
+//! example.
 //!
 //! ## Trust
 //!

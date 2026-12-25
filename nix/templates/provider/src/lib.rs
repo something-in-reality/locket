@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use controller::{Change, Controller, Facts, Found, Permit, Resources};
-use http::Method;
+use http::{Method, StatusCode};
 use locket::controller::Part;
 use locket::schema::{Error, Result};
 use provider::http::{Answer, Client, Means, Reason, url};
@@ -17,7 +17,10 @@ controller::export!(Paper);
 
 struct Paper;
 
-/// The text of each sheet of a desk, by its name as a resource, `sheet <name>`.
+/// What the name of a resource begins with that is a sheet, `sheet <name>`.
+const SHEET: &str = "sheet ";
+
+/// The text of each sheet of a desk, by its name as a resource.
 type Desk = BTreeMap<String, String>;
 
 /// A desk that is open.
@@ -35,8 +38,8 @@ struct Sheet {
 
 #[derive(Debug, Clone)]
 enum Step {
-    Write(String, String),
-    Burn(String),
+    Write { sheet: String, text: String },
+    Burn { sheet: String },
 }
 
 impl Controller for Paper {
@@ -67,39 +70,40 @@ impl Controller for Paper {
                 true => Found::ours(sheet.text),
                 false => Found::theirs(sheet.text),
             };
-            (format!("sheet {name}"), found)
+            (format!("{SHEET}{name}"), found)
         });
         Ok(found.collect())
     }
 
     fn plan(desk: &Desk, found: &Resources<String>) -> Vec<Change<String, Step>> {
+        let sheet = |resource: &String| Some(resource.strip_prefix(SHEET)?.to_owned());
         let written = desk.iter().filter_map(|(resource, text)| {
-            let same = found
-                .get(resource)
-                .is_some_and(|found| found.state == *text);
-            let write = Step::Write(resource.clone(), text.clone());
-            (!same).then(|| Change::to(resource, text.clone(), vec![write]))
+            let (sheet, text) = (sheet(resource)?, text.clone());
+            let found = found.get(resource).map(|found| &found.state);
+            let write = Step::Write {
+                sheet,
+                text: text.clone(),
+            };
+            (found != Some(&text)).then(|| Change::to(resource, text, vec![write]))
         });
-        let burnt = found
-            .keys()
-            .filter(|resource| !desk.contains_key(*resource));
-        let burnt = burnt.map(|resource| {
-            let change = Change::delete(resource, vec![Step::Burn(resource.clone())]);
-            change.losing("what is written on it")
+        let burnt = found.keys().filter_map(|resource| {
+            let sheet = sheet(resource).filter(|_| !desk.contains_key(resource))?;
+            let change = Change::delete(resource, vec![Step::Burn { sheet }]);
+            Some(change.losing("what is written on it"))
         });
         written.chain(burnt).collect()
     }
 
     async fn make(&self, place: &Place, step: &Step, permit: &Permit) -> Result<()> {
         let Place { client, desk, mark } = place;
-        let (method, name, body) = match step {
-            Step::Write(name, text) => {
-                let sheet = json!({ "text": text, "owner": mark });
-                (Method::PUT, name, Some(sheet))
+        let (method, sheet, body) = match step {
+            Step::Write { sheet, text } => {
+                let body = json!({ "text": text, "owner": mark });
+                (Method::PUT, sheet, Some(body))
             }
-            Step::Burn(name) => (Method::DELETE, name, None),
+            Step::Burn { sheet } => (Method::DELETE, sheet, None),
         };
-        let url = url(API, &[desk, name.trim_start_matches("sheet ")], &[]);
+        let url = url(API, &[desk, sheet], &[]);
         client
             .write(permit, method, url.as_str(), body.as_ref())
             .await?;
@@ -107,10 +111,15 @@ impl Controller for Paper {
     }
 }
 
+/// Returns what Paper says in an error response. A sheet that is burnt already leaves nothing to do, so the
+/// step that burns it is done.
 fn reason(answer: &Answer) -> Option<Reason> {
     let error: Value = serde_json::from_slice(&answer.body).ok()?;
     let message = error["error"].as_str()?.to_owned();
-    let means = Means::Failed;
+    let means = match answer.status {
+        StatusCode::GONE => Means::Done,
+        _ => Means::Failed,
+    };
     Some(Reason { message, means })
 }
 

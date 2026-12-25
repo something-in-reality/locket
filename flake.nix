@@ -125,7 +125,7 @@
               made = import ./nix/accounts.nix inputs.nixpkgs.lib provider.self said;
             in
             self.lib.app provider made.component // { inherit (made) provider; };
-          # What `locket new` instantiates: a locket's directory, and an app.
+          # What `locket new` instantiates: a locket's directory, an app and a provider.
           templates = {
             locket = {
               path = ./nix/templates/locket;

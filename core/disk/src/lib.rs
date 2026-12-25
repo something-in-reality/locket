@@ -113,8 +113,8 @@ mod tests {
 
     const CREDENTIAL: &str = "loader/credentials/locket.cred";
 
-    /// Returns a raw GPT disk of 4 MiB whose one partition, of `kind`, is a FAT volume with a file `old` and another
-    /// credential, and that partition's bytes.
+    /// Returns a raw GPT disk of 4 MiB whose one partition, of `kind`, is a FAT volume with a file `old` and
+    /// another credential, and that partition's bytes.
     fn raw(kind: Type) -> (Vec<u8>, Range<usize>) {
         const SECTOR: LogicalBlockSize = LogicalBlockSize::Lb512;
         let mut disk = Cursor::new(vec![0; 4 << 20]);
@@ -140,8 +140,8 @@ mod tests {
         (disk, bytes)
     }
 
-    /// Returns a zstd frame whose header says that its disk has `size` bytes, if any, and whose raw blocks hold
-    /// `disk`.
+    /// Returns a zstd frame whose header says that its disk has `size` bytes, if any, and whose raw blocks
+    /// hold `disk`.
     fn frame(size: Option<usize>, disk: &[u8]) -> Vec<u8> {
         let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd];
         match size {
@@ -166,7 +166,8 @@ mod tests {
         Digest(Sha256::digest(file).into())
     }
 
-    /// Returns the disk made of `file` in chunks of `size` bytes, where `declared` is the digest of the image.
+    /// Returns the disk made of `file` in chunks of `size` bytes, where `declared` is the digest of the
+    /// image.
     async fn made(file: &[u8], size: usize, declared: Digest) -> Result<Vec<u8>, Error> {
         let chunks = file.chunks(size).map(Bytes::copy_from_slice).map(Ok);
         let mut disk = Disk::new(stream::iter(chunks), declared, b"credential").await?;

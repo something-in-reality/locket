@@ -34,8 +34,8 @@
 
       components = import ./components.nix lib;
 
-      # The workspace's Cargo sources, its WIT, its version, and the lock files the crates include; less the launcher,
-      # which is no member.
+      # The workspace's Cargo sources, its WIT, its version, and the lock files the crates include; less the
+      # launcher, which is no member.
       src = lib.fileset.toSource {
         root = ../.;
         fileset = lib.fileset.difference (lib.fileset.unions [
@@ -181,7 +181,7 @@
         );
 
       # The app of the flake source `source`: `component`, its one package, laid out as the output itself,
-      # from its Cargo sources and its WIT, with `wit` in its `deps/`. Each of its dependencies that is of
+      # from its files but nix's, with `wit` in its `deps/`. Each of its dependencies that is of
       # `crates` is that crate of the workspace's sources `src`, linked at `locket/`, in place of the revision
       # of locket's repository its Cargo.lock names, so the crates and `wit` are of one revision. `prepare` is
       # a script that runs in the sources before the build. The lock is resolved again among the registry's
@@ -197,7 +197,7 @@
         let
           appSrc = lib.cleanSourceWith {
             src = source;
-            filter = path: type: lib.hasSuffix ".wit" path || craneLib.filterCargoSources path type;
+            filter = path: _: !lib.hasSuffix ".nix" path && baseNameOf path != "flake.lock";
             name = "source";
           };
           manifest = lib.importTOML "${appSrc}/Cargo.toml";
@@ -252,8 +252,8 @@
             + lib.optionalString (prepare != "") ''
               (cd "$sourceRoot" && ${prepare})
             '';
-            # The artifacts have a stand-in for the app's own crate. Its sources have to be newer than those for
-            # cargo to compile them, and in the store every file is of one age.
+            # The artifacts have a stand-in for the app's own crate. Its sources have to be newer than those
+            # for cargo to compile them, and in the store every file is of one age.
             preBuild = ''
               find . -path ./target -prune -o -name '*.rs' -exec touch {} +
               cargo update --offline --workspace

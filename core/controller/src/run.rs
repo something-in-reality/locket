@@ -73,8 +73,9 @@ pub async fn run<M: Controller>(
 }
 
 /// Returns what `controller`, one of its own, would do with `part`: the whole of a component's
-/// `locket:controller/look`. The answer has each resource at the stage that [`run`] would first give it. A change that did not
-/// succeed before is failing, with why, or refused where that was for the same declaration.
+/// `locket:controller/look`. The answer has each resource at the stage that [`run`] would first give it. A
+/// change that did not succeed before is failing, with why, or refused where that was for the same
+/// declaration.
 pub async fn look<M: Controller>(controller: M, part: Part) -> Result<Plan> {
     let following = Following::new(&controller, &Locket, events()?, setting(VERSION)?);
     Ok(following.look(&part).await)
@@ -164,8 +165,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
     }
 
-    /// Returns what `part` wants in each place, or `retry` where it is written for another version of the component, which the
-    /// next one replaces once the host has switched.
+    /// Returns what `part` wants in each place, or `retry` where it is written for another version of the
+    /// component, which the next one replaces once the host has switched.
     async fn wanted(&self, part: &Part) -> Result<BTreeMap<String, M::Wanted>> {
         if !part.is_for(&self.version) {
             return Err(Error::Retry(ANOTHER.to_owned()));
@@ -322,7 +323,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         failed
     }
 
-    /// Returns what is to be done about each resource in `place`, which is `opened`, the changes last and in order.
+    /// Returns what is to be done about each resource in `place`, which is `opened`, the changes last and in
+    /// order.
     async fn planned(
         &self,
         place: &str,

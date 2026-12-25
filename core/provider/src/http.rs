@@ -358,14 +358,17 @@ impl Client {
     /// use serde_json::{Value, json};
     ///
     /// let answer = |request: Request<_>| Response::new(format!("{:?}", request.uri().path()).into());
-    /// let client = Client::new("token".to_owned(), |_| None).to(answer);
+    /// let client = Client::new("token".to_owned(), |_| None).answered_by(answer);
     /// let found = client.find::<Value>("https://api.example.org/desk");
     /// let found = found.now_or_never().expect("the answer is there at once");
     /// assert_eq!(found.expect("a success"), Some(json!("/desk")));
     /// ```
     #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
-    pub fn to(self, answer: impl Fn(Request<Bytes>) -> http::Response<Bytes> + 'static) -> Client {
+    pub fn answered_by(
+        self,
+        answer: impl Fn(Request<Bytes>) -> http::Response<Bytes> + 'static,
+    ) -> Client {
         Client {
             stand_in: Some(Rc::new(answer)),
             ..self
@@ -482,8 +485,8 @@ mod tests {
         })
     }
 
-    /// Posts to a host that answers with each of `answers` in turn. Returns the last status, if there is one, the
-    /// number of times that the request is sent, and the seconds of each wait between.
+    /// Posts to a host that answers with each of `answers` in turn. Returns the last status, if there is one,
+    /// the number of times that the request is sent, and the seconds of each wait between.
     async fn posted(answers: Vec<Result<Answer, Error>>) -> (Option<StatusCode>, usize, Vec<u64>) {
         let request = request(Method::POST, "https://api.example.org/", None, Bytes::new());
         let (answers, sends) = (RefCell::new(answers.into_iter()), Cell::new(0));
