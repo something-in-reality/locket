@@ -129,6 +129,7 @@ pub fn settle<M: Controller>(
             .iter()
             .map(|name| format!("{PLACE}/{name}"))
             .collect(),
+        any: true,
         ..Part::default()
     };
     let events = Events::new(own.clone());

@@ -72,7 +72,7 @@ impl Controller for Cloudflare {
     type Step = Write;
 
     async fn wanted(&self, part: &Part, facts: &Facts) -> Result<BTreeMap<String, Zone>> {
-        let zones = part.resources()?;
+        let zones = part.places.clone();
         let mut addresses = BTreeMap::new();
         for (name, host) in zones.values().flatten() {
             if name.starts_with("address ") {

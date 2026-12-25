@@ -7,29 +7,40 @@
 
 use std::collections::BTreeMap;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use serde_with::base64::Base64;
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::declaration::{Builder, Declaration, Places, System};
 use crate::nix::{BUILDER, Boots, NIX_DARWIN, NIXOS, PublicKey, SYSTEM};
-use crate::resource::{self, At, Stage};
+use crate::resource::{At, Resource};
 use crate::{Error, Name, Result, known};
 
 include!(concat!(env!("OUT_DIR"), "/controller/resources.rs"));
 include!(concat!(env!("OUT_DIR"), "/controller/look.rs"));
 
-/// The `part` of `locket:controller/types`.
+/// What a declaration has one component make, as `locket:controller/resources` answers it.
+#[serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     pub serial: u64,
     /// Tells the declaration from another of the same serial.
+    #[serde_as(as = "Base64")]
     pub digest: Vec<u8>,
-    /// The version of the component that it is written for, or `None` for one that reads the part of any version.
+    /// The version of the component that it is written for, or `None` where the declaration has the component
+    /// on no such host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// A [`Places`], as JSON.
-    pub places: String,
+    /// Whether a component of any version makes it.
+    #[serde(default)]
+    pub any: bool,
+    /// The resources of each place, by name, with their settings.
+    #[serde(default)]
+    pub places: Places,
     /// Each resource, as `<place>/<name>`, that may lose what cannot be made again.
+    #[serde(default)]
     pub losing: Vec<String>,
 }
 
@@ -37,93 +48,32 @@ impl Part {
     /// Returns whether a component of `version` makes the part.
     #[must_use]
     pub fn is_for(&self, version: &str) -> bool {
-        self.version.as_ref().is_none_or(|own| own == version)
-    }
-
-    /// Returns the resources of each place, by name, with their settings.
-    pub fn resources(&self) -> Result<Places> {
-        serde_json::from_str(&self.places)
-            .map_err(|error| Error::Reject(format!("the part does not decode: {error}")))
+        self.any || self.version.as_deref() == Some(version)
     }
 }
 
-/// The `plan` of `locket:controller/types`.
+/// What a controller would do, as `locket:controller/look` answers it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
-    pub changes: Vec<Change>,
-    /// Why resources are missing from `changes`, if any are.
+    /// Each resource as the controller would first publish it.
+    pub resources: Vec<Resource>,
+    /// Why some are missing from `resources`, if any are, which an answer says either way.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub lacks: Option<Error>,
 }
 
-/// The `change` of `locket:controller/types`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Change {
-    pub place: String,
-    pub name: String,
-    /// As JSON.
-    pub was: Option<String>,
-    /// As JSON.
-    pub to: Option<String>,
-    pub loses: Option<String>,
-    pub restarts: Option<String>,
-    pub outcome: Outcome,
+/// Returns `value`, a [`Part`] or a [`Plan`], as the text that `locket:controller` has for it.
+#[must_use]
+pub fn written(value: &impl Serialize) -> String {
+    serde_json::to_string(value).expect("each key of it is a text")
 }
 
-/// The `outcome` of `locket:controller/types`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Outcome {
-    Settled,
-    Makes,
-    Failing(String),
-    Refused(String),
-}
-
-impl Change {
-    /// Returns what the controller does about the resource `at`, as `stage` says it.
-    #[must_use]
-    pub fn new(at: At, stage: Stage) -> Change {
-        let (change, outcome) = match stage {
-            Stage::Settled => (resource::Change::default(), Outcome::Settled),
-            Stage::Unknown => (
-                resource::Change::default(),
-                Outcome::Failing("it is of a later release".to_owned()),
-            ),
-            Stage::Making { change } => (change, Outcome::Makes),
-            Stage::Failing { change, why } => (change, Outcome::Failing(why)),
-            Stage::Refused { change, why } => (change, Outcome::Refused(why)),
-        };
-        Change {
-            place: at.place,
-            name: at.name,
-            was: change.from,
-            to: change.to,
-            loses: change.loses,
-            restarts: change.restarts,
-            outcome,
-        }
-    }
-}
-
-impl From<Change> for (At, Stage) {
-    fn from(change: Change) -> (At, Stage) {
-        let at = At {
-            place: change.place,
-            name: change.name,
-        };
-        let made = resource::Change {
-            from: change.was,
-            to: change.to,
-            loses: change.loses,
-            restarts: change.restarts,
-        };
-        let stage = match change.outcome {
-            Outcome::Settled => Stage::Settled,
-            Outcome::Makes => Stage::Making { change: made },
-            Outcome::Failing(why) => Stage::Failing { change: made, why },
-            Outcome::Refused(why) => Stage::Refused { change: made, why },
-        };
-        (at, stage)
-    }
+/// Returns the [`Part`] or the [`Plan`] that `text` is, without the fields that this release does not know.
+pub fn read<T: DeserializeOwned>(text: &str) -> Result<T> {
+    let read = serde_json::from_str(text);
+    read.map_err(|error| {
+        Error::Reject(format!("the text of a controller does not decode: {error}"))
+    })
 }
 
 /// The settings of the resource [`SYSTEM`] of a host, whose part has it for the component that switches the host.
@@ -168,7 +118,7 @@ impl Declaration {
             it if [NIXOS, NIX_DARWIN].contains(it) => self.switches(component, host),
             _ => made.map(|made| made.places.clone()).unwrap_or_default(),
         };
-        let version = made.map(|made| made.versions.get(host).map(ToString::to_string));
+        let version = made.and_then(|made| made.versions.get(host));
         let losing = self.losing.iter().filter(|key| {
             let own = (&key.host, &key.controller);
             own == (host, component)
@@ -180,9 +130,9 @@ impl Declaration {
         Part {
             serial: self.serial,
             digest: Vec::new(),
-            // No version equals that of a host on which the declaration has none.
-            version: version.map(Option::unwrap_or_default),
-            places: json!(places).to_string(),
+            version: version.map(ToString::to_string),
+            any: made.is_none(),
+            places,
             losing: losing.collect(),
         }
     }
@@ -236,6 +186,44 @@ mod tests {
     use super::*;
     use crate::test::{CLOUD, LAPTOP, filled, shape};
 
+    #[test]
+    fn a_part_that_lacks_a_field_lets_its_component_do_less_or_is_not_read() {
+        let part = Part {
+            serial: 2,
+            digest: vec![7],
+            version: Some("one".to_owned()),
+            any: false,
+            places: [(
+                "acme".to_owned(),
+                [("record a A".to_owned(), json!([]))].into(),
+            )]
+            .into(),
+            losing: vec!["acme/record b A".to_owned()],
+        };
+        let whole = json!(part);
+        let without = |field: &str| {
+            let mut part = whole.clone();
+            part.as_object_mut().expect("an object").remove(field);
+            read::<Part>(&part.to_string())
+        };
+        for field in ["serial", "digest"] {
+            assert!(without(field).is_err(), "{field}");
+        }
+        assert!(!without("version").expect("a part").is_for("one"));
+        assert!(without("places").expect("a part").places.is_empty());
+        assert!(without("losing").expect("a part").losing.is_empty());
+        let any = Part {
+            any: true,
+            ..part.clone()
+        };
+        assert!(any.is_for("two"));
+        assert_eq!(without("any"), Ok(part.clone()));
+        let mut later = whole.clone();
+        later["another"] = json!({ "of": "a later release" });
+        assert_eq!(read(&later.to_string()), Ok(part));
+        assert!(read::<Plan>(r#"{"resources":[]}"#).is_err());
+    }
+
     // The command of a later release tells controllers of this one these, before it installs theirs. A field
     // may be added, and none that they need.
     #[test]
@@ -243,7 +231,7 @@ mod tests {
         let declaration = filled();
         let resources = |component: &Name, host: &Name| {
             let part = declaration.part(component, host);
-            let mut places = part.resources().expect("its places");
+            let mut places = part.places;
             places.pop_first().expect("a place").1
         };
         let target = resources(&NIXOS, &CLOUD).remove(SYSTEM).expect("a system");

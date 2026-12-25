@@ -200,7 +200,7 @@ fn a_later_release_that_renames_all_that_it_may_is_read_and_allows_no_more() {
 /// Returns what `declaration` has `host` switch to, and where it gets that from.
 fn switches(declaration: &Declaration, host: &Name) -> Value {
     let part = declaration.part(&nix::NIXOS, host);
-    let mut places = part.resources().expect("its places");
+    let mut places = part.places;
     let mut own = places.remove(host.as_str()).expect("the host's");
     let mut system = own.remove(nix::SYSTEM).expect("a system");
     // What it boots tells whether it restarts, and is read of the system itself where nobody says it. Whether

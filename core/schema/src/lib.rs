@@ -152,6 +152,7 @@ pub struct Placement {
 
 /// Why a request has no response: the `error` of `locket:kernel/types`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "kebab-case")]
 #[cfg_attr(
     feature = "wasmtime",
     derive(

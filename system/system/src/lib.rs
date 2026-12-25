@@ -104,7 +104,7 @@ struct Wanted {
 impl Wanted {
     /// Returns what `part` wants of `host`.
     async fn of(part: &Part, host: &Name) -> Result<Wanted> {
-        let resources = part.resources()?.remove(host.as_str());
+        let resources = part.places.clone().remove(host.as_str());
         let mut resources = resources.unwrap_or_default();
         let target = resources.remove(SYSTEM).map(serde_json::from_value);
         let target: Option<Target> = target.transpose().map_err(|error| {

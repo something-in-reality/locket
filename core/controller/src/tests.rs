@@ -7,7 +7,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _, stream};
-use locket::controller::{Outcome, Part};
+use locket::controller::Part;
 use locket::schema::database::Position;
 use locket::schema::resource::{self, Key, Resource, Stage};
 use locket::schema::test::LAPTOP;
@@ -118,6 +118,7 @@ impl Toy {
         Part {
             serial,
             losing: losing.map(|name| format!("here/{name}")).collect(),
+            any: true,
             ..Part::default()
         }
     }
@@ -573,7 +574,7 @@ fn a_look_says_why_a_place_is_not_read() {
     let following = Following::new(&toy, &toy, &events, VERSION.to_owned());
     let plan = following.look(&toy.part(2)).now_or_never();
     let plan = plan.expect("a look ends");
-    assert_eq!(plan.changes, []);
+    assert_eq!(plan.resources, []);
     assert_eq!(plan.lacks, Some(Error::Retry("here: away".to_owned())));
 }
 
@@ -586,6 +587,7 @@ fn a_part_that_is_written_for_another_version_is_not_read() {
     };
     let part = |version: &str| Part {
         version: Some(version.to_owned()),
+        any: false,
         ..toy.part(2)
     };
     let events = Events::new(own(LAPTOP, TOY));
@@ -594,10 +596,10 @@ fn a_part_that_is_written_for_another_version_is_not_read() {
         let plan = following.look(&part(version)).now_or_never();
         plan.expect("a look ends")
     };
-    assert_eq!(look(VERSION).changes.len(), 1);
+    assert_eq!(look(VERSION).resources.len(), 1);
     for other in ["two", ""] {
         let plan = look(other);
-        assert_eq!(plan.changes, []);
+        assert_eq!(plan.resources, []);
         assert!(matches!(plan.lacks, Some(Error::Retry(_))), "{plan:?}");
     }
 }
@@ -617,12 +619,12 @@ fn a_look_says_what_became_of_the_same_change_before() {
     let look = |serial| {
         let following = Following::new(&toy, &toy, &events, VERSION.to_owned());
         let plan = following.look(&toy.part(serial)).now_or_never();
-        let mut changes = plan.expect("a look ends").changes;
-        changes.pop().expect("the number").outcome
+        let mut resources = plan.expect("a look ends").resources;
+        resources.pop().expect("the number").stage
     };
     let says = "the account refuses 9";
-    assert_eq!(look(2), Outcome::Refused(says.to_owned()));
-    assert_eq!(look(3), Outcome::Failing(says.to_owned()));
+    assert!(matches!(look(2), Stage::Refused { why, .. } if why == says));
+    assert!(matches!(look(3), Stage::Failing { why, .. } if why == says));
 }
 
 #[test]

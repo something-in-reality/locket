@@ -113,7 +113,7 @@ pub fn settings<T: DeserializeOwned>(what: &str, settings: &Value) -> Result<T, 
 
 /// Returns the resources of each place of `part`, by name, with the settings of each as `T`.
 pub fn wanted<T: DeserializeOwned>(part: &Part) -> Result<BTreeMap<String, BTreeMap<String, T>>> {
-    let places = part.resources()?.into_iter().map(|(place, resources)| {
+    let places = part.places.clone().into_iter().map(|(place, resources)| {
         let resources = resources.into_iter().map(|(name, made)| {
             let what = format!("`{name}` of `{place}`");
             Ok((name, settings(&what, &made)?))

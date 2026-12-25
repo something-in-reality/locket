@@ -48,7 +48,6 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "locket:kernel/types@3.0.0/error": ::schema::Error,
             "locket:kernel/types@3.0.0/exit": ::schema::kernel::Exit,
-            "locket:controller/types@4.0.0/part": ::schema::controller::Part,
             "locket:programs/types@3.0.0/output": ::schema::programs::Output,
             "locket:programs/unsafe@3.0.0/command": ::schema::programs::Command,
         },
@@ -66,7 +65,7 @@ pub mod programs {
     pub use crate::bindings::locket::programs::unsafe_::*;
 }
 
-/// `locket:controller/types`, which are those of [`schema::controller`].
+/// What a controller is told and answers, the types of [`schema::controller`].
 pub mod controller {
     pub use schema::controller::*;
 }

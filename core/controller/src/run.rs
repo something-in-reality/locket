@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures::future::{Either, join_all, select};
 use futures::{Stream, StreamExt as _};
-use locket::controller::{Change as Told, Part, Plan};
+use locket::controller::{Part, Plan};
 use locket::schema::database::Position;
 use locket::schema::resource::{self, Key, Resource, Stage};
 use locket::schema::setting::{COMPONENT, HOST, VERSION};
@@ -177,7 +177,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     /// Returns what the first pass for `part` would do, with what became of the same change before, and
     /// makes and records nothing.
     pub(crate) async fn look(&self, part: &Part) -> Plan {
-        let mut changes = Vec::new();
+        let mut resources = Vec::new();
         let (mut unknown, mut refused) = (None, None);
         let pass = Pass::of(part);
         match self.wanted(part).await {
@@ -196,11 +196,8 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                     let named = |why| format!("{place}: {why}");
                     match planned {
                         Ok(planned) => {
-                            let planned = planned.into_iter().filter_map(|planned| {
-                                let Resource { key, stage, .. } = self.tried(planned.resource);
-                                Some(Told::new(key.resource?, stage))
-                            });
-                            changes.extend(planned);
+                            let planned = planned.into_iter();
+                            resources.extend(planned.map(|planned| self.tried(planned.resource)));
                         }
                         Err(Error::Reject(why)) => drop(refused.get_or_insert(named(why))),
                         Err(Error::Retry(why)) => drop(unknown.get_or_insert(named(why))),
@@ -210,7 +207,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
         }
         let refused = refused.map(Error::Reject);
         Plan {
-            changes,
+            resources,
             lacks: refused.or(unknown.map(Error::Retry)),
         }
     }

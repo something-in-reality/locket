@@ -15,7 +15,7 @@ use identity::{Root, Seed};
 use kernel::{Message, WAITS};
 use manifest::Versions;
 use schema::backup::Backup;
-use schema::controller::{Look, Plan as Planned};
+use schema::controller::{self, Look, Plan as Planned};
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope};
 use schema::kernel::Status;
@@ -280,9 +280,10 @@ async fn ask(
     to: &Declaration,
 ) -> Result<BTreeMap<Key, Stage>, Error> {
     let part = to.part(&own.controller, &own.host);
+    let part = controller::written(&part);
     let look = Message::from(Look { part });
     let asked = locketd.ask(Some(&own.controller), Some(&own.host), look);
-    let Planned { changes, lacks } = asked.await?.value;
+    let Planned { resources, lacks } = controller::read(&asked.await?.value)?;
     let lacks = lacks.map(|lacks| match lacks {
         Error::Retry(why) => Stage::Failing {
             change: Change::default(),
@@ -293,14 +294,16 @@ async fn ask(
             why,
         },
     });
-    let changes = changes.into_iter().map(|change| {
-        let (at, stage) = change.into();
-        let resource = Some(at);
-        let own = own.clone();
-        (Key { resource, ..own }, stage)
+    let resources = resources.into_iter().filter_map(|resource| {
+        let at = Some(resource.key.resource?);
+        let key = Key {
+            resource: at,
+            ..own.clone()
+        };
+        Some((key, resource.stage))
     });
     let lacks = lacks.map(|stage| (own.clone(), stage));
-    Ok(changes.chain(lacks).collect())
+    Ok(resources.chain(lacks).collect())
 }
 
 /// Returns whether the controller `own` runs, and is of the version that its part of `to` is written for.
@@ -308,7 +311,7 @@ fn answers(running: &Declaration, to: &Declaration, own: &Key) -> bool {
     let [runs, next] = [running, to].map(|it| it.part(&own.controller, &own.host));
     let mut controllers = running.controllers(&own.host);
     controllers.any(|controller| *controller == own.controller)
-        && runs.version.is_none_or(|version| next.is_for(&version))
+        && (runs.any || runs.version.is_some_and(|version| next.is_for(&version)))
 }
 
 /// Asks each of the controllers `asked` what it would do with `to`. One that does not answer is [`Stage::Failing`].

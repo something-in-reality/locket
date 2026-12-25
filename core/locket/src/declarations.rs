@@ -1,7 +1,7 @@
 use std::future::ready;
 
 use futures::{Stream, StreamExt as _, stream};
-use schema::controller::Part;
+use schema::controller::{self, Part};
 use schema::declaration::Declaration;
 
 use crate::{Result, host, resources};
@@ -35,6 +35,7 @@ pub fn declarations() -> impl Stream<Item = Result<Declaration>> {
 pub fn parts() -> impl Stream<Item = Result<Part>> {
     stream::unfold(None, async |after: Option<Vec<u8>>| {
         let part = resources::next(after.clone()).await;
+        let part = part.and_then(|part| controller::read::<Part>(&part));
         let known = part.as_ref().map(|part| part.digest.clone()).ok();
         Some((part.map_err(Into::into), known.or(after)))
     })

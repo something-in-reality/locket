@@ -70,7 +70,7 @@ impl Controller for Builder {
         part: &Part,
         _: &Facts,
     ) -> locket::schema::Result<BTreeMap<String, Self::Wanted>> {
-        let places = part.resources()?.into_iter().map(|(host, resources)| {
+        let places = part.places.clone().into_iter().map(|(host, resources)| {
             let works = resources.into_iter().map(|(name, settings)| {
                 let work = Work::of(&name, settings)?;
                 Ok((name, work))

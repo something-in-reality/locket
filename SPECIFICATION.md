@@ -119,6 +119,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   be able to read, or it refuses the declaration and says so: no host stays behind and says that it is
   settled. A command of an older release says which fields it does not know, and leaves them out of what it
   deploys.
+- What a controller is told, and what it answers of a deploy that is not made yet, may grow in the same way. So a provider
+  that was built with an earlier release goes on. A field that is missing lets it do less, never more.
 - An event that a release cannot read counts as none.
 - The names `builder`, `proxy`, `nixos`, `nix-darwin`, `kernel` and `unsafe` never change: secrets are derived
   by them, sealed files name them, and they decide who writes an event.

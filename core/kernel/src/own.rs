@@ -7,7 +7,7 @@ use std::time::Duration;
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
-use schema::controller::{Next, Part};
+use schema::controller::{self, Next, Part};
 use schema::database::Topic;
 use schema::declaration::{Declaration, Envelope, Signed, Signer};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Ping, Status};
@@ -64,7 +64,7 @@ async fn answer(inner: &Inner, called: Called) -> Result<Message> {
     }
     if let (Some(Next { after }), Caller::Component(own)) = (called.read()?, &called.caller) {
         let part = part(inner, &own.component, after).await?;
-        return Ok(Message::from(schema::encode(&part)));
+        return Ok(Message::from(schema::encode(&controller::written(&part))));
     }
     if let (Some(Deploy { envelope, body }), Caller::User { user, host }) =
         (called.read()?, &called.caller)

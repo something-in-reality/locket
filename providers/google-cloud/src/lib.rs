@@ -120,7 +120,7 @@ impl Controller for GoogleCloud {
 
 fn wanted(part: &Part) -> Result<BTreeMap<String, Wanted>> {
     let mut wanted: BTreeMap<String, Wanted> = BTreeMap::new();
-    for (project, resources) in part.resources()? {
+    for (project, resources) in part.places.clone() {
         let made = wanted.entry(project.clone()).or_default();
         made.builder = setting(HOST)?;
         for (name, settings) in resources {
