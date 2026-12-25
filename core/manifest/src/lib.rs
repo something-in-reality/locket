@@ -5,7 +5,6 @@
 
 use serde::de::DeserializeOwned;
 
-mod class;
 mod declare;
 mod error;
 mod evaluated;
@@ -18,7 +17,6 @@ mod running;
 mod secret;
 mod secrets;
 
-pub use class::Class;
 pub use declare::Declared;
 pub use error::Error;
 pub use evaluated::{Component, Evaluation, Image, Printed, Versions};

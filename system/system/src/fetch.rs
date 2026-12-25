@@ -3,7 +3,7 @@ use std::time::Duration;
 use backon::{ExponentialBuilder, Retryable as _};
 use locket::controller::Target;
 use locket::schema;
-use locket::schema::declaration::{Builder, System};
+use locket::schema::declaration::System;
 use locket::schema::nix::{PublicKey, StorePath};
 use locket::{Contents, Writer, sleep};
 use wit_bindgen::{StreamReader, StreamResult};
@@ -32,37 +32,11 @@ use bindings::locket::builder;
 
 const READ: usize = 64 * 1024;
 
-/// A build that a host needs in its store, and where it comes from.
+/// The system that a host needs in its store, as the declaration of `serial` has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Need {
-    pub(crate) system: System,
-    /// The builder's resource that is the build, or its derivation where the host builds it itself
-    /// (`own`).
-    pub(crate) resource: String,
-    pub(crate) own: bool,
-    pub(crate) builder: Builder,
+    pub(crate) target: Target,
     pub(crate) serial: u64,
-}
-
-impl Need {
-    /// Returns what a host needs for `target`, its system in the declaration of `serial`.
-    #[must_use]
-    pub(crate) fn of(target: &Target, serial: u64) -> Need {
-        let Target {
-            system,
-            own,
-            resource,
-            builder,
-            boots: _,
-        } = target.clone();
-        Need {
-            system,
-            resource,
-            own,
-            builder,
-            serial,
-        }
-    }
 }
 
 /// The longest wait before a builder that does not answer is asked again.
@@ -71,17 +45,18 @@ const LONGEST: Duration = Duration::from_secs(30);
 /// Puts the path that `need` names in the host's store, unless it is there. What a copy that is cut
 /// short has added stays, and the next goes on from it.
 pub(crate) async fn fetch(need: &Need) -> Result<()> {
-    let System { path, derivation } = &need.system;
+    let target = &need.target;
+    let System { path, derivation } = &target.system;
     if missing(std::slice::from_ref(path)).await?.is_empty() {
         return Ok(());
     }
-    let copied = if need.own { derivation } else { path };
+    let copied = if target.own { derivation } else { path };
     if !missing(std::slice::from_ref(copied)).await?.is_empty() {
         built(need, copied).await?;
-        copy(copied, &need.builder.key).await?;
+        copy(copied, &target.builder.key).await?;
     }
-    if need.own {
-        realise(&need.system).await?;
+    if target.own {
+        realise(&target.system).await?;
     }
     Ok(())
 }
@@ -89,7 +64,7 @@ pub(crate) async fn fetch(need: &Need) -> Result<()> {
 /// Waits until the builder has `path`, the build that `need` names or its derivation.
 async fn built(need: &Need, path: &StorePath) -> Result<()> {
     let ask = || {
-        let (name, path) = (need.resource.clone(), path.to_string());
+        let (name, path) = (need.target.resource.clone(), path.to_string());
         builder::store::built(name, path, need.serial)
     };
     let waits = ExponentialBuilder::new()

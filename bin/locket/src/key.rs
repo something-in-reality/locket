@@ -5,8 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Host, Id, Root, Seed};
-use manifest::Class;
-use schema::declaration::{self, Declaration, Signed};
+use schema::declaration::{self, Declaration, Platform, Signed};
 use schema::{Name, native};
 use zeroize::Zeroizing;
 
@@ -100,12 +99,12 @@ pub(crate) async fn credential(
         "Created",
         format!("first files of {host} in {}", directory.display()),
     );
-    let (at, state) = match Class::from(configured.platform) {
-        Class::Darwin => (
+    let (at, state) = match configured.platform {
+        Platform::Aarch64Darwin => (
             Credential::<Host>::DARWIN_PATH,
             "/Library/Application Support/locket/state",
         ),
-        Class::Nixos => (Credential::<Host>::PATH, "/var/lib/locket"),
+        _ => (Credential::<Host>::PATH, "/var/lib/locket"),
     };
     let installed = format!(
         "install them on {host} before its `locketd` starts: `{CREDENTIAL}` at `{at}`, and \

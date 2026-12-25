@@ -98,8 +98,6 @@ async fn systemd() -> locket::Result<bool> {
 struct Wanted {
     /// `None` where the host runs its image.
     system: Option<Need>,
-    /// What the system boots, where the declaration says it.
-    boots: Option<Boots>,
     files: Files,
 }
 
@@ -113,14 +111,11 @@ impl Wanted {
             let why = format!("the settings of `{SYSTEM}` do not decode: {error}");
             schema::Error::Reject(why)
         })?;
-        let (system, boots) = target
-            .map(|target| (Need::of(&target, part.serial), target.boots))
-            .unzip();
+        let serial = part.serial;
         let sealed = resources.into_keys();
         let sealed = sealed.filter_map(|name| Some(name.strip_prefix(FILE)?.to_owned()));
         Ok(Wanted {
-            system,
-            boots: boots.flatten(),
+            system: target.map(|target| Need { target, serial }),
             files: files::wanted(sealed).await?,
         })
     }
@@ -215,7 +210,7 @@ impl Controller for Host {
         else {
             return changes;
         };
-        let target = &need.system.path;
+        let target = &need.target.system.path;
         if *systems == Systems::of(target) {
             return changes;
         }
@@ -232,7 +227,7 @@ impl Controller for Host {
             changes.push(switch);
             return changes;
         }
-        let next = wanted.boots.as_ref();
+        let next = need.target.boots.as_ref();
         let switch = switch.restarting(next.and_then(|next| boots::restarts(boots, next)));
         let refused = systems.refused.as_ref();
         // The host gave the system up for the same declaration.
@@ -262,7 +257,7 @@ impl Controller for Host {
             Step::Fetch(need) => fetch(need).await?,
             Step::Switch(need) => {
                 let restarts = systemd().await? && {
-                    let next = boots(need.system.path.as_str()).await?;
+                    let next = boots(need.target.system.path.as_str()).await?;
                     boots::restarts(&boots(CURRENT).await?, &next).is_some()
                 };
                 trial::switch(need, restarts).await?;

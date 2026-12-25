@@ -75,15 +75,13 @@ impl State {
             wasi.preopened_dir(&common.directories.root, "/", FsPerms::ReadWrite)
                 .context("failed to open the host's root")?;
         }
-        let own = world.imports(&PREOPENS);
-        let state = own.then(|| common.directories.state.join(name.as_str()));
-        if let Some(directory) = &state {
+        if world.imports(&PREOPENS) {
+            let directory = &common.directories.state.join(name.as_str());
             std::fs::create_dir_all(directory).context("failed to create the state directory")?;
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .context("failed to open the state directory")?;
         }
-        let environment = environment(&common.identity, name, installed, state.as_deref());
-        for (name, value) in environment {
+        for (name, value) in environment(&common.identity, name, installed) {
             wasi.env(name, value);
         }
         if world.is_networked() {

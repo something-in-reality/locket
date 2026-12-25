@@ -29,12 +29,6 @@ pub const BASE32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 const HASH_PART: usize = 32;
 
 impl StorePath {
-    /// Returns the `<hash part>` of `/nix/store/<hash part>-<name>`.
-    #[must_use]
-    pub fn hash_part(&self) -> &str {
-        &self.0[STORE.len() + 1..][..HASH_PART]
-    }
-
     /// Returns the `<name>` of `/nix/store/<hash part>-<name>`.
     #[must_use]
     pub fn name(&self) -> &str {

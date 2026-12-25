@@ -144,18 +144,13 @@ pub mod setting {
     pub const LOCKET: &str = "locket";
     /// The public key that verifies the locket's declarations, as 64 hexadecimal digits.
     pub const LOCKET_ID: &str = "locket-id";
-    /// The path on the host of the component's `/state`.
-    pub const STATE: &str = "state";
     /// The store path of the component's file, which tells its version from every other.
     pub const VERSION: &str = "version";
     /// The token of a provider's accounts: an item of the component that makes them.
     pub const TOKEN: &str = "token";
 
     pub fn is_kernels(name: &str) -> bool {
-        matches!(
-            name,
-            COMPONENT | HOST | LOCKET | LOCKET_ID | STATE | VERSION
-        )
+        matches!(name, COMPONENT | HOST | LOCKET | LOCKET_ID | VERSION)
     }
 }
 

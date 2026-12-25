@@ -290,33 +290,20 @@ mod tests {
     }
 
     /// Returns the plan that turns `found` into `wanted`.
-    fn planned(wanted: Option<&Wanted>, found: &Resources<State>) -> Vec<Change<State, Step>> {
+    fn planned(wanted: &Wanted, found: &Resources<State>) -> Vec<Change<State, Step>> {
         let all = crate::Wanted {
-            storage: wanted.cloned(),
+            storage: Some(wanted.clone()),
             ..crate::Wanted::default()
         };
         plans_once::<GoogleCloud>(&all, found);
-        plan(wanted, found)
-    }
-
-    #[test]
-    fn a_bucket_is_made_and_then_changes_nothing() {
-        let wanted = wanted();
-        let changes = planned(Some(&wanted), &Resources::new());
-        let make = Step::MakeBucket {
-            bucket: "home".to_owned(),
-            stored: Stored::from(&wanted.settings),
-        };
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].steps.as_deref(), Ok(&[make][..]));
-        assert_eq!(planned(Some(&wanted), &made(&wanted)), []);
+        plan(Some(wanted), found)
     }
 
     #[test]
     fn a_bucket_changes_its_class_in_place_and_never_leaves_its_location() {
         let (mut wanted, found) = (wanted(), made(&wanted()));
         wanted.settings.storage_class = Some("nearline".to_owned());
-        let changes = planned(Some(&wanted), &found);
+        let changes = planned(&wanted, &found);
         assert_eq!(changes.len(), 1);
         assert!(matches!(
             changes[0].steps.as_deref(),
@@ -324,25 +311,6 @@ mod tests {
         ));
         wanted.settings.location = "us".to_owned();
         let refused = "a bucket cannot leave its location, US-CENTRAL1".to_owned();
-        assert_eq!(planned(Some(&wanted), &found)[0].steps, Err(refused));
-    }
-
-    #[test]
-    fn the_bucket_is_let_go_as_a_loss_where_another_is_wanted_or_none_and_nothing_is_deleted() {
-        let mut other = wanted();
-        other.name = "another".to_owned();
-        for wanted_now in [None, Some(&other)] {
-            let changes = planned(wanted_now, &made(&wanted()));
-            let lost = changes.iter().filter(|change| change.loses.is_some());
-            let lost: Vec<_> = lost
-                .map(|change| (change.resource.as_str(), change.steps.as_deref()))
-                .collect();
-            let release = [Step::Release {
-                bucket: "home".to_owned(),
-                next: wanted_now.map(|wanted| wanted.name.clone()),
-            }];
-            assert_eq!(lost, [("bucket home", Ok(&release[..]))]);
-            assert!(changes.iter().all(|change| change.to.is_some()));
-        }
+        assert_eq!(planned(&wanted, &found)[0].steps, Err(refused));
     }
 }

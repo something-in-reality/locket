@@ -457,15 +457,6 @@ impl Client {
         }
         Ok(Some(answer.success(self.reason)?.json()?))
     }
-
-    /// Deletes the object at `url`, if it exists.
-    pub async fn remove(&self, url: &str) -> Result<(), Error> {
-        let answer = self.send(Method::DELETE, url, Bytes::new()).await?;
-        if answer.status != StatusCode::NOT_FOUND {
-            answer.success(self.reason)?;
-        }
-        Ok(())
-    }
 }
 
 /// Returns the `Retry-After` of `headers`, if it is a number of seconds.

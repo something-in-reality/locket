@@ -146,34 +146,6 @@ impl Event for Resource {
     }
 }
 
-impl fmt::Display for Change {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (&self.from, &self.to) {
-            (Some(from), Some(to)) => write!(f, "~ {from} -> {to}")?,
-            (None, Some(to)) => write!(f, "+ {to}")?,
-            (Some(from), None) => write!(f, "- {from}")?,
-            (None, None) => f.write_str("-")?,
-        }
-        f.write_str(&self.loss())
-    }
-}
-
-impl fmt::Display for Resource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.key.resource {
-            Some(at) => f.write_str(&at.name)?,
-            None => write!(f, "{}@{}", self.key.controller, self.key.host)?,
-        }
-        match &self.stage {
-            Stage::Settled => Ok(()),
-            Stage::Making(change) => write!(f, " {change}"),
-            Stage::Failing(change, reason) | Stage::Refused(change, reason) => {
-                write!(f, " {change}: {reason}")
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
@@ -194,16 +166,6 @@ mod tests {
         fn a_key_parses_as_it_is_written(key: Key) {
             prop_assert_eq!(key.to_string().parse::<Key>().ok(), Some(key));
         }
-    }
-
-    #[test]
-    fn a_change_that_loses_something_says_what() {
-        let deletes = Change {
-            from: Some("vm".to_owned()),
-            loses: Some("everything on its disk".to_owned()),
-            ..Change::default()
-        };
-        assert_eq!(deletes.to_string(), "- vm, and everything on its disk");
     }
 
     #[test]

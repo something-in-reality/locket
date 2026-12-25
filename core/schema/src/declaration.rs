@@ -352,22 +352,6 @@ impl fmt::Display for Tls {
     }
 }
 
-impl FromStr for Tls {
-    type Err = ParseError;
-
-    fn from_str(text: &str) -> Result<Tls, ParseError> {
-        match text {
-            "terminate" => Ok(Tls::Terminate),
-            "passthrough" => Ok(Tls::Passthrough),
-            "raw" => Ok(Tls::Raw),
-            _ => Err(ParseError::new(
-                "tls: `terminate`, `passthrough` or `raw`",
-                text,
-            )),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Platform {
     #[serde(rename = "aarch64-linux")]

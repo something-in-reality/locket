@@ -119,8 +119,9 @@ impl Client {
         Ok(self.api.find(url).await?)
     }
 
-    pub(crate) async fn remove(&self, _: &Permit, url: &str) -> Result<()> {
-        Ok(self.api.remove(url).await?)
+    pub(crate) async fn remove(&self, permit: &Permit, url: &str) -> Result<()> {
+        self.api.write(permit, Method::DELETE, url, None).await?;
+        Ok(())
     }
 
     pub(crate) async fn operate(

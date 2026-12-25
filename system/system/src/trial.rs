@@ -72,7 +72,7 @@ pub(crate) async fn kept() -> Result<Option<StorePath>> {
 /// Switches the host to the system that `need` names, by a restart if it `restarts`, and returns once the host
 /// keeps it. Only the version of the component that the system has may say that the host is answered.
 pub(crate) async fn switch(need: &Need, restarts: bool) -> Result<()> {
-    let system = &need.system.path;
+    let system = &need.target.system.path;
     let asked = Asked {
         serial: need.serial,
         system: system.clone(),
