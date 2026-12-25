@@ -73,7 +73,7 @@ pub async fn run<M: Controller>(
 /// place refuses to be read. A change that did not succeed before is failing, with why, or refused where
 /// that was for the same declaration.
 pub async fn look<M: Controller>(controller: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
-    let declaration: Declaration = locket::schema::decode(&body)
+    let declaration = Declaration::from_body(&body)
         .map_err(|error| Error::Reject(format!("the declaration does not decode: {error}")))?;
     let newest = declarations().next().await.expect(ENDLESS)?;
     let declared = Declared {

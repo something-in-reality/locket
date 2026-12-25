@@ -9,6 +9,7 @@ use locket::schema::setting::{LOCKET_ID, TOKEN};
 use locket::schema::{self, Name, Result};
 use locket::{Declared, key};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 pub use crate::error::Error;
 
@@ -18,9 +19,9 @@ pub mod http;
 
 const OWNER: &str = "locket ";
 
-/// Parses `settings`, the JSON of the settings of `what`, which the error names.
-pub fn settings<T: DeserializeOwned>(what: &str, settings: &str) -> Result<T, Error> {
-    serde_json::from_str(settings).map_err(|source| Error::Settings {
+/// Reads `settings`, those of `what`, which the error names.
+pub fn settings<T: DeserializeOwned>(what: &str, settings: &Value) -> Result<T, Error> {
+    T::deserialize(settings).map_err(|source| Error::Settings {
         what: what.to_owned(),
         source,
     })
@@ -33,9 +34,9 @@ pub fn wanted<T: DeserializeOwned>(
 ) -> Result<BTreeMap<String, BTreeMap<String, T>>> {
     let places = declared.declaration.resources.get(provider);
     let places = places.into_iter().flatten().map(|(place, resources)| {
-        let resources = resources.iter().map(|(name, text)| {
+        let resources = resources.iter().map(|(name, made)| {
             let what = format!("`{name}` of `{provider} {place}`");
-            Ok((name.clone(), settings(&what, text)?))
+            Ok((name.clone(), settings(&what, made)?))
         });
         Ok((place.clone(), resources.collect::<Result<_>>()?))
     });

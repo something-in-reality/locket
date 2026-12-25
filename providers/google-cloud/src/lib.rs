@@ -136,14 +136,14 @@ fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
     for (project, resources) in projects.into_iter().flatten() {
         let made = wanted.entry(project.clone()).or_default();
         made.builder = declaration.builder.host.to_string();
-        for (name, text) in resources {
+        for (name, settings) in resources {
             match name.split_once(' ') {
                 Some(("machine", host)) => {
-                    let machine = provider::settings(name, text)?;
+                    let machine = provider::settings(name, settings)?;
                     made.machines.insert(host.to_owned(), machine);
                 }
                 Some(("bucket", bucket)) => {
-                    let (name, bucket) = (bucket.to_owned(), provider::settings(name, text)?);
+                    let (name, bucket) = (bucket.to_owned(), provider::settings(name, settings)?);
                     made.storage = Some(storage::Wanted { name, bucket });
                 }
                 _ => {

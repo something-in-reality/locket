@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use schema::declaration::{self, Built, Digest, Forward, Platform, Ports, World};
+use schema::declaration::{self, Digest, Forward, Platform, Ports, World};
 use schema::dns::Record;
-use schema::nix::{Boots, Derivation, StorePath};
+use schema::nix::{Boots, StorePath};
 use schema::{Hostname, Name, Retention, TopicName};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
@@ -81,7 +81,7 @@ pub struct Component {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evaluation {
-    pub system: System,
+    pub system: declaration::System,
     /// The file of each component, `/etc/locket/components/<component>.json`.
     pub components: BTreeMap<Name, StorePath>,
     /// `None` for a Mac.
@@ -97,28 +97,6 @@ pub struct Evaluation {
     pub firewall: Ports,
     /// What the host's modules warn of.
     pub warnings: Vec<String>,
-}
-
-/// The store path of a system's toplevel, and the derivation that builds it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct System {
-    pub path: StorePath,
-    pub derivation: StorePath,
-}
-
-impl Evaluation {
-    /// Returns the host's system in the form the declaration contains.
-    #[must_use]
-    pub fn built(&self) -> Built {
-        Built {
-            path: self.system.path.clone(),
-            derivation: Derivation {
-                path: self.system.derivation.clone(),
-                platform: self.platform,
-            },
-        }
-    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,258 @@
+{
+  "builder": {
+    "host": "vm",
+    "key": "test-vm:Nnyqx9y/EP+snYnG3mgzrAhzwkoqGSIiIRikjj9tuIs="
+  },
+  "components": {
+    "database": {
+      "hostnames": [],
+      "hosts": [
+        "cloud"
+      ],
+      "sealed": {},
+      "topics": {},
+      "world": {
+        "exports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0"
+        ],
+        "imports": [
+          "wasi:clocks/system-clock@0.3.2"
+        ]
+      }
+    },
+    "dns": {
+      "hostnames": [
+        "dns.example.org"
+      ],
+      "hosts": [
+        "vm"
+      ],
+      "sealed": {
+        "token": {
+          "vm": "AJ+Slg=="
+        }
+      },
+      "topics": {
+        "dns.zone.v1": "forever"
+      },
+      "world": {
+        "exports": [
+          "locket:controller/look@3.0.0"
+        ],
+        "imports": [
+          "wasi:http/client@0.3.2",
+          "locket:database/write@3.0.0"
+        ]
+      }
+    },
+    "kernel": {
+      "hostnames": [],
+      "hosts": [
+        "cloud",
+        "laptop",
+        "vm"
+      ],
+      "sealed": {},
+      "topics": {
+        "locket.declaration.v1": "forever",
+        "locket.status.v1": "0s"
+      },
+      "world": {
+        "exports": [
+          "locket:kernel/host@3.0.0",
+          "locket:kernel/deploy@3.0.0",
+          "locket:key/derive@3.0.0",
+          "locket:key/open@3.0.0",
+          "locket:key/token@3.0.0",
+          "wasi:filesystem/preopens@0.3.2",
+          "wasi:sockets/types@0.3.2",
+          "wasi:sockets/ip-name-lookup@0.3.2"
+        ],
+        "imports": [
+          "locket:kernel/host@3.0.0",
+          "wasi:clocks/system-clock@0.3.2",
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0",
+          "wasi:http/types@0.3.2",
+          "wasi:http/handler@0.3.2",
+          "wasi:filesystem/types@0.3.2"
+        ]
+      }
+    },
+    "site": {
+      "hostnames": [
+        "example.org"
+      ],
+      "hosts": [
+        "cloud"
+      ],
+      "sealed": {
+        "key": {
+          "cloud": "AJ+Slg=="
+        }
+      },
+      "topics": {
+        "site.note.v1": "60s"
+      },
+      "world": {
+        "exports": [
+          "wasi:http/handler@0.3.2"
+        ],
+        "imports": [
+          "locket:database/read@3.0.0",
+          "locket:database/write@3.0.0"
+        ]
+      }
+    },
+    "unsafe": {
+      "hostnames": [],
+      "hosts": [
+        "cloud",
+        "laptop",
+        "vm"
+      ],
+      "sealed": {},
+      "topics": {},
+      "world": {
+        "exports": [
+          "locket:programs/unsafe@3.0.0",
+          "locket:programs/login@3.0.0"
+        ],
+        "imports": []
+      }
+    }
+  },
+  "database": "cloud",
+  "hosts": {
+    "cloud": {
+      "boots": {
+        "fstab": "/dev/vda / ext4",
+        "initrd": "/nix/store/initrd",
+        "kernel": "/nix/store/linux",
+        "kernelParams": [
+          "quiet"
+        ]
+      },
+      "id": "1460b1e402297a6e9264c59720deb71ae4f213fa85ceb36987b552e1e4afd931",
+      "platform": "aarch64-linux",
+      "recipient": "recipient of cloud",
+      "serve": {
+        "mail.cloud.example.org": {
+          "443": {
+            "port": 1443,
+            "proxy": true,
+            "tls": "passthrough"
+          },
+          "993": {
+            "port": 1993,
+            "proxy": true,
+            "tls": "terminate"
+          }
+        }
+      },
+      "system": {
+        "derivation": "/nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv",
+        "path": "/nix/store/kp4aprva622n91mjpqfanb6d32wamv47-system-cloud-1"
+      },
+      "tokens": "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"bHLx_JKuqaw5IyEqbLNGxrkJiYGR54cISjv9fNkPffw\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"j0lD43aka63O1f2gTL8fZUlKGr514W49tZrAQspoeYU\",\"y\":\"JvNM27uAIrbJ7yt_dtPX8x5fuCwsblfFZb_0Ap6lA1Y\"}",
+      "users": [
+        "other-user",
+        "user"
+      ]
+    },
+    "laptop": {
+      "boots": {
+        "fstab": "/dev/vda / ext4",
+        "initrd": "/nix/store/initrd",
+        "kernel": "/nix/store/linux",
+        "kernelParams": [
+          "quiet"
+        ]
+      },
+      "id": "b1355f811f5fd315072115cc9003938e174b442b8fce9eda8e1fed18d24526e6",
+      "platform": "aarch64-darwin",
+      "recipient": "recipient of laptop",
+      "serve": {
+        "mail.laptop.example.org": {
+          "443": {
+            "port": 1443,
+            "proxy": true,
+            "tls": "passthrough"
+          },
+          "993": {
+            "port": 1993,
+            "proxy": true,
+            "tls": "terminate"
+          }
+        }
+      },
+      "system": {
+        "derivation": "/nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv",
+        "path": "/nix/store/z7asrw9nsykr0jl7ahp73ii7pkv8h4bl-system-laptop-1"
+      },
+      "tokens": "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"s287oBilVa63nPNtDyAAlBfyaDcmgfYAmEsqniFHJJA\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"MlB3k-fFUenEDqp2G1Iy9dFLxnpnlFEOAmgC0HLmmpQ\",\"y\":\"w7xL3Y7KE4p30pUs0hR6hg1UL959MIgQP7CRs4TkkPo\"}",
+      "users": [
+        "other-user",
+        "user"
+      ]
+    },
+    "vm": {
+      "boots": {
+        "fstab": "/dev/vda / ext4",
+        "initrd": "/nix/store/initrd",
+        "kernel": "/nix/store/linux",
+        "kernelParams": [
+          "quiet"
+        ]
+      },
+      "id": "02135f3440232dfb2176da8732ee2370d08815a07138688691aefd4175ca072b",
+      "platform": "aarch64-linux",
+      "recipient": "recipient of vm",
+      "serve": {
+        "mail.vm.example.org": {
+          "443": {
+            "port": 1443,
+            "proxy": true,
+            "tls": "passthrough"
+          },
+          "993": {
+            "port": 1993,
+            "proxy": true,
+            "tls": "terminate"
+          }
+        }
+      },
+      "system": {
+        "derivation": "/nix/store/xm44s8cydn6lhmjbi7djd6jhfry3b6vd-system-vm-1.drv",
+        "path": "/nix/store/gmgwpjbli7c14jb9mwj3ii96fb2fnd2x-system-vm-1"
+      },
+      "tokens": "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"n6JTWKgXT_GwDvs9b6K6uC3VrZ35Gd_CdGJ7ZPKJ-3E\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"zqh5mih84T_uqfWUw7eT2nkqpnJQ7Jg7QhXZPVVgayU\",\"y\":\"qyylGPsGCyGrPMH8lMHG23uNLRGDqluXdEER2-GvZmk\"}",
+      "users": [
+        "other-user",
+        "user"
+      ]
+    }
+  },
+  "locket": "test",
+  "losing": [
+    "vm/dns/example.org/record www.example.org A"
+  ],
+  "proxy": "cloud",
+  "recipient": "recipient of test",
+  "relay": "relay.example.org",
+  "resources": {
+    "dns": {
+      "example.org": {
+        "record www.example.org A": [
+          "192.0.2.1"
+        ]
+      }
+    }
+  },
+  "serial": 7,
+  "storage": {
+    "address": "gs://example",
+    "audience": "//iam.example.org/host-"
+  }
+}

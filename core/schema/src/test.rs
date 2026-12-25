@@ -7,13 +7,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
 
+use serde_json::json;
+
 use crate::declaration::{
-    Builder, Built, Component, Declaration, Forward, Host, Platform, Signed, Storage, Tls, World,
+    Builder, Component, Declaration, Forward, Host, Item, Platform, Signed, Storage, System, Tls,
+    World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{self, State, Status};
-use crate::nix::{BASE32, Derivation, PublicKey, SIGNER, StorePath};
-use crate::{Caller, Hostname, Name, native};
+use crate::nix::{BASE32, Boots, PublicKey, SIGNER, StorePath};
+use crate::resource::{At, Key};
+use crate::{Caller, Hostname, Name, Retention, TopicName, interface, native};
 
 /// The names of the hosts and the users, as text.
 pub mod names {
@@ -75,13 +79,10 @@ fn builder() -> Builder {
 }
 
 #[must_use]
-pub fn built(name: &str, platform: Platform) -> Built {
-    Built {
+pub fn system(name: &str) -> System {
+    System {
         path: path(name),
-        derivation: Derivation {
-            path: path(&format!("{name}.drv")),
-            platform,
-        },
+        derivation: path(&format!("{name}.drv")),
     }
 }
 
@@ -90,7 +91,7 @@ impl Default for Declaration {
     fn default() -> Declaration {
         let locket = root(0).child(&LOCKET);
         let host = |name: Name, platform: Platform, users: &[&str]| {
-            let system = built(&format!("system-{name}-1"), platform);
+            let system = system(&format!("system-{name}-1"));
             let seed = locket.child(&name);
             let host = Host {
                 id: seed.id(),
@@ -116,7 +117,7 @@ impl Default for Declaration {
         let mut components = BTreeMap::new();
         let site = Component {
             world: World {
-                imports: vec![crate::interface::http::TYPES],
+                imports: vec![interface::http::TYPES],
                 exports: vec![HTTP_HANDLER],
             },
             hosts: vec![CLOUD],
@@ -189,5 +190,112 @@ pub fn status(declaration: &Declaration, host: &Name) -> Status {
             })
             .collect(),
         addresses: BTreeSet::new(),
+    }
+}
+
+/// Returns the locket with something in every field of its declaration: each host serves a hostname of its own, the
+/// app `site` has a secret and a topic, and the provider `dns` on `vm` makes a record.
+#[must_use]
+pub fn filled() -> Declaration {
+    let text = |text: &str| text.to_owned();
+    let user = |name: &str| name.parse().expect("a user's name");
+    let Declaration {
+        mut hosts,
+        mut components,
+        builder,
+        locket,
+        recipient,
+        ..
+    } = Declaration::default();
+    let forward = |port: u16, tls: Tls| Forward {
+        port,
+        tls,
+        proxy: true,
+    };
+    for (name, host) in &mut hosts {
+        let Host {
+            id,
+            recipient,
+            tokens,
+            platform,
+            system,
+            boots: _,
+            serve: _,
+            users: _,
+        } = host.clone();
+        let mail = format!("mail.{name}.example.org").parse();
+        *host = Host {
+            id,
+            recipient,
+            tokens,
+            platform,
+            system,
+            boots: Some(Boots {
+                kernel: Some(text("/nix/store/linux")),
+                initrd: Some(text("/nix/store/initrd")),
+                kernel_params: vec![text("quiet")],
+                fstab: text("/dev/vda / ext4"),
+            }),
+            serve: BTreeMap::from([(
+                mail.expect("a hostname"),
+                [
+                    (993, forward(1993, Tls::Terminate)),
+                    (443, forward(1443, Tls::Passthrough)),
+                ]
+                .into(),
+            )]),
+            users: [names::USER, names::OTHER_USER].map(user).into(),
+        };
+    }
+    let topic = |name: &'static str| TopicName::from_static(name);
+    let item = |host: Name| Item(BTreeMap::from([(host, vec![0, 159, 146, 150])]));
+    let site = Component {
+        world: World {
+            imports: vec![interface::database::READ, interface::database::WRITE],
+            exports: vec![HTTP_HANDLER],
+        },
+        hosts: vec![CLOUD],
+        hostnames: vec![HOSTNAME],
+        sealed: [(text("key"), item(CLOUD))].into(),
+        topics: [(topic("site.note.v1"), Retention::Period(60))].into(),
+    };
+    let dns = Component {
+        world: World {
+            imports: vec![interface::http::CLIENT, interface::database::WRITE],
+            exports: vec![interface::controller::LOOK],
+        },
+        hosts: vec![VM],
+        hostnames: vec![Hostname::from_static("dns.example.org")],
+        sealed: [(text(crate::setting::TOKEN), item(VM))].into(),
+        topics: [(topic("dns.zone.v1"), Retention::Forever)].into(),
+    };
+    let name = Name::from_static("dns");
+    components.extend([(SITE, site), (name.clone(), dns)]);
+    let record = [(text("record www.example.org A"), json!(["192.0.2.1"]))];
+    let resources = BTreeMap::from([(text("example.org"), record.into())]);
+    let lost = Key {
+        host: VM,
+        controller: name.clone(),
+        resource: Some(At {
+            place: text("example.org"),
+            name: text("record www.example.org A"),
+        }),
+    };
+    Declaration {
+        locket,
+        recipient,
+        serial: 7,
+        hosts,
+        database: CLOUD,
+        storage: Storage {
+            address: text("gs://example"),
+            audience: Some(text("//iam.example.org/host-")),
+        },
+        builder,
+        proxy: Some(CLOUD),
+        relay: Some(Hostname::from_static("relay.example.org")),
+        resources: [(name, resources)].into(),
+        components,
+        losing: [lost].into(),
     }
 }

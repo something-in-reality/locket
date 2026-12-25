@@ -233,7 +233,7 @@ fn fields(
 /// Returns `resources` as they are made: the records of a name that points at a host, `address <name>`, have
 /// the host's `addresses`. `mark` is the comment of each record.
 fn wanted(
-    resources: &BTreeMap<String, String>,
+    resources: &BTreeMap<String, Value>,
     addresses: &BTreeMap<Name, BTreeSet<IpAddr>>,
     mark: &str,
 ) -> Result<Zone> {
@@ -248,10 +248,10 @@ fn wanted(
         Ok((resource(name, kind.as_str()), Wanted::Records(set)))
     };
     let mut zone = Zone::new();
-    for (resource, text) in resources {
+    for (resource, made) in resources {
         match resource.split_once(' ') {
             Some(("address", name)) => {
-                let host: Name = settings(resource, text)?;
+                let host: Name = settings(resource, made)?;
                 let (v4, v6): (Vec<&IpAddr>, Vec<&IpAddr>) = addresses[&host]
                     .iter()
                     .partition(|address| address.is_ipv4());
@@ -264,17 +264,17 @@ fn wanted(
             }
             Some(("record", record)) => {
                 let (name, kind) = record.rsplit_once(' ').unwrap_or((record, ""));
-                zone.extend([records(name, kind.parse()?, settings(resource, text)?)?]);
+                zone.extend([records(name, kind.parse()?, settings(resource, made)?)?]);
             }
             Some(_) => {
-                let value = [("value".to_owned(), settings(resource, text)?)];
+                let value = [("value".to_owned(), settings(resource, made)?)];
                 zone.insert(
                     resource.clone(),
                     Wanted::Fields(value.into_iter().collect()),
                 );
             }
             None => {
-                zone.insert(resource.clone(), Wanted::Fields(settings(resource, text)?));
+                zone.insert(resource.clone(), Wanted::Fields(settings(resource, made)?));
             }
         }
     }

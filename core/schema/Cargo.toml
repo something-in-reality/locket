@@ -27,8 +27,10 @@ thiserror.workspace = true
 blake3.workspace = true
 # A period a topic keeps, as `30 days`.
 jiff.workspace = true
-# `Topic` through its `Display` and `FromStr`.
-serde_with.workspace = true
+# The body of a declaration, and in it a text through its `Display` and `FromStr`, a sealed file in base64, and an
+# entry that does not parse left out.
+serde_json.workspace = true
+serde_with = { workspace = true, features = ["base64"] }
 # Whether an export serves an import of an earlier version of its interface.
 semver.workspace = true
 # The key that signs each build.

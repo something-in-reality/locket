@@ -1181,9 +1181,7 @@ fn said(declaration: &Declaration) -> Files {
     let resources = |provider| -> BTreeMap<&String, Value> {
         let places = declaration.resources.get(provider).into_iter().flatten();
         let places = places.map(|(place, resources)| {
-            let resources = resources.iter().map(|(name, settings)| {
-                (name.clone(), serde_json::from_str(settings).expect("JSON"))
-            });
+            let resources = resources.clone().into_iter();
             (place, Value::Object(resources.collect()))
         });
         places.collect()
@@ -1230,7 +1228,7 @@ fn said(declaration: &Declaration) -> Files {
             .into_iter()
             .flatten())
         .filter_map(|(_, resources)| resources.get(&format!("machine {CLOUD}")))
-        .any(|settings| settings.contains(nix::LARGE)),
+        .any(|settings| settings.to_string().contains(nix::LARGE)),
         accounts: accounts.collect(),
     }
 }

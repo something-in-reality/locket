@@ -22,10 +22,10 @@ use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kernel::{Component, DIRECTORY, WASM};
-use manifest::{Locket, Printed, System};
+use manifest::{Locket, Printed};
 use parking_lot::Mutex;
 use schema::Name;
-use schema::declaration::Platform;
+use schema::declaration::{Platform, System};
 use schema::nix::{Boots, PublicKey, StorePath};
 use serde_json::json;
 

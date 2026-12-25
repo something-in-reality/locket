@@ -51,6 +51,8 @@ backon = { workspace = true, features = ["tokio-sleep"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# The saved declarations, and what each allows.
+expect-test.workspace = true
 # The canonical locket's values, which the unit tests edit.
 schema = { workspace = true, features = ["test-utils"] }
 # The network in memory a kernel's unit tests reach no peer on.

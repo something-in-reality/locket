@@ -123,9 +123,9 @@ fn a_name_that_points_at_a_host_has_a_record_of_each_type_of_its_addresses() {
     let addresses =
         ["192.0.2.1", "2001:db8::7"].map(|address| address.parse().expect("an address"));
     let resources = [
-        (format!("address {NAME}"), r#""cloud""#.to_owned()),
-        (format!("record {NAME} TXT"), r#"["a", "b"]"#.to_owned()),
-        ("setting ssl".to_owned(), r#""strict""#.to_owned()),
+        (format!("address {NAME}"), json!("cloud")),
+        (format!("record {NAME} TXT"), json!(["a", "b"])),
+        ("setting ssl".to_owned(), json!("strict")),
     ];
     let zone = wanted(&resources.into(), &[(host, addresses.into())].into(), MARK);
     let shown = |(name, wanted): (String, Wanted)| match wanted {

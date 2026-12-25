@@ -20,6 +20,9 @@ use base64::engine::general_purpose::STANDARD;
 use identity::{Id, Level, Locket, Seed, Signature};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use serde_with::base64::Base64;
+use serde_with::{DisplayFromStr, MapSkipError, serde_as};
 
 use crate::database::{Hash, Put};
 use crate::interface::programs;
@@ -81,15 +84,6 @@ pub struct System {
 /// message.
 const ENVELOPE: &[u8] = b"locket 2026-12-25 envelope";
 
-impl From<&Built> for System {
-    fn from(built: &Built) -> System {
-        System {
-            path: built.path.clone(),
-            derivation: built.derivation.path.clone(),
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum Unopened {
     #[error("the declaration's signature is not valid")]
@@ -101,12 +95,12 @@ pub enum Unopened {
     #[error("body does not match the envelope's digest")]
     Digest,
     #[error("body is not a declaration of this release of locket")]
-    Decode(#[source] postcard::Error),
+    Decode(#[source] serde_json::Error),
     #[error("declaration does not match its envelope")]
     Mismatch,
 }
 
-/// A declaration as it is signed, stored and handed over: the body is its encoding.
+/// A declaration as it is signed, stored and handed over: the body is its JSON, whose bytes nobody writes anew.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Signed {
     pub envelope: Envelope,
@@ -117,7 +111,7 @@ impl Signed {
     /// Returns `declaration`, made from that of `base` by the release of `format`, and not signed.
     #[must_use]
     pub fn draft(declaration: &Declaration, base: Option<&Envelope>, format: u32) -> Signed {
-        let body = crate::encode(declaration);
+        let body = declaration.to_body();
         let envelope = Envelope {
             serial: declaration.serial,
             base: base.map(|base| base.digest.clone()),
@@ -136,7 +130,7 @@ impl Signed {
         if Hash::of(body).0[..] != envelope.digest[..] {
             return Err(Unopened::Digest);
         }
-        let declaration: Declaration = crate::decode(body).map_err(Unopened::Decode)?;
+        let declaration = Declaration::from_body(body).map_err(Unopened::Decode)?;
         if declaration.serial != envelope.serial || declaration.systems() != envelope.systems {
             return Err(Unopened::Mismatch);
         }
@@ -223,10 +217,15 @@ impl Event for Envelope {
     fn key(&self) {}
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+/// What the locket's files make. A release reads the declarations of others: it passes over a field that it does
+/// not know, and leaves out an entry of a map whose words it does not know. So a field that is missing never
+/// allows more than with it: a new field is optional, says what is allowed, and limits no other.
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declaration {
     pub locket: Name,
     /// The age recipient of the locket's key, to which every file is sealed.
+    #[serde(default)]
     pub recipient: String,
     /// One above that of the declaration it was made from.
     pub serial: u64,
@@ -240,16 +239,19 @@ pub struct Declaration {
     /// the tokens of the components. `None` for iroh's alone.
     pub relay: Option<Hostname>,
     /// What each provider makes: in each of its places, an account or a host, each resource by its name,
-    /// with its settings as JSON, which only that provider reads.
-    pub resources: BTreeMap<Name, BTreeMap<String, BTreeMap<String, String>>>,
+    /// with its settings, which only that provider reads.
+    #[serde(default)]
+    pub resources: BTreeMap<Name, BTreeMap<String, BTreeMap<String, Value>>>,
     pub components: BTreeMap<Name, Component>,
     /// Each resource that whoever deployed it named as lost. A controller changes no other in a way
     /// that loses what cannot be made again.
+    #[serde_as(as = "BTreeSet<DisplayFromStr>")]
+    #[serde(default)]
     pub losing: BTreeSet<Key>,
 }
 
 /// Where the locket keeps its events, their files and its hosts' backups.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Storage {
     /// A bucket, `gs://<bucket>`, or a folder of the database's host, `file:///<folder>`.
     pub address: String,
@@ -259,42 +261,48 @@ pub struct Storage {
 }
 
 /// The host that builds the apps, and the system of each host of its own platform.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Builder {
     pub host: Name,
     /// The key that signs what it builds, named `<locket>-<host>`.
+    #[serde_as(as = "DisplayFromStr")]
     pub key: nix::PublicKey,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub id: Id<identity::Host>,
     pub platform: Platform,
-    pub system: Option<Built>,
+    pub system: Option<System>,
     /// What the system boots, or `None` for a Mac's or where there is none.
     pub boots: Option<nix::Boots>,
     /// `locket.serve` of its modules: each public port of each hostname, and where it is forwarded.
+    #[serde_as(as = "BTreeMap<_, MapSkipError<DisplayFromStr, _>>")]
+    #[serde(default)]
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
     pub users: BTreeSet<UserName>,
     /// The age recipient of what only the host opens.
+    #[serde(default)]
     pub recipient: String,
     /// The public key, as a JWK, that verifies the tokens of the host's components.
+    #[serde(default)]
     pub tokens: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Forward {
     /// The port on the host's loopback address.
     pub port: u16,
     pub tls: Tls,
     /// Whether the connection begins with a PROXY protocol version 2 header, with the client's
     /// address.
+    #[serde(default)]
     pub proxy: bool,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tls {
     /// At the proxy, which forwards the plaintext.
@@ -331,19 +339,17 @@ impl FromStr for Tls {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub struct Built {
-    pub path: nix::StorePath,
-    pub derivation: nix::Derivation,
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Platform {
+    #[serde(rename = "aarch64-linux")]
     Aarch64Linux,
+    #[serde(rename = "x86_64-linux")]
     X8664Linux,
+    #[serde(rename = "aarch64-darwin")]
     Aarch64Darwin,
+    /// One that this release does not know, of a host that a newer one declares.
+    #[serde(other)]
+    Other,
 }
 
 impl Platform {
@@ -352,6 +358,7 @@ impl Platform {
             Platform::Aarch64Linux => "aarch64-linux",
             Platform::X8664Linux => "x86_64-linux",
             Platform::Aarch64Darwin => "aarch64-darwin",
+            Platform::Other => "other",
         }
     }
 }
@@ -406,7 +413,7 @@ pub struct Bucket<S> {
     pub settings: S,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ports {
     pub tcp: BTreeSet<u16>,
@@ -421,7 +428,7 @@ impl Ports {
 }
 
 /// The disk image of a platform: a zstd frame of a raw GPT disk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
     pub url: String,
     /// Of the frame.
@@ -429,7 +436,7 @@ pub struct Image {
 }
 
 /// A SHA-256 digest, written `sha256-<base64>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Digest(pub [u8; 32]);
 
 impl fmt::Display for Digest {
@@ -473,14 +480,19 @@ pub fn credential(host: &Name) -> String {
 
 /// What every host knows of a component: where it runs, and what it may call and answers. The rest is of the
 /// systems of its hosts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Component {
     pub world: World,
     pub hosts: Vec<Name>,
+    #[serde(default)]
     pub hostnames: Vec<Hostname>,
     /// The secrets that it opens through `locket:key`, by name.
+    #[serde(default)]
     pub sealed: BTreeMap<String, Item>,
     /// The topics that it reads and writes: its own, which no other has, and those of locket's.
+    #[serde_as(as = "MapSkipError<_, DisplayFromStr>")]
+    #[serde(default)]
     pub topics: BTreeMap<TopicName, Retention>,
 }
 
@@ -491,7 +503,7 @@ impl Component {
 }
 
 /// The interfaces that a component imports and exports.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct World {
     pub imports: Vec<Interface>,
     pub exports: Vec<Interface>,
@@ -525,15 +537,27 @@ impl World {
 
 /// A secret of a component, by the host that it is for: each an age file that names the component on
 /// that host among its readers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Item(pub BTreeMap<Name, Vec<u8>>);
+#[serde_as]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item(#[serde_as(as = "BTreeMap<_, Base64>")] pub BTreeMap<Name, Vec<u8>>);
 
 impl Declaration {
+    /// Returns the declaration as the body of an envelope.
+    #[must_use]
+    pub fn to_body(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("each key of a declaration is a text")
+    }
+
+    /// Returns the declaration whose body is `body`, as much of it as this release knows.
+    pub fn from_body(body: &[u8]) -> Result<Declaration, serde_json::Error> {
+        serde_json::from_slice(body)
+    }
+
     pub fn systems(&self) -> BTreeMap<Name, System> {
         let systems = self
             .hosts
             .iter()
-            .filter_map(|(name, host)| Some((name.clone(), System::from(host.system.as_ref()?))));
+            .filter_map(|(name, host)| Some((name.clone(), host.system.clone()?)));
         systems.collect()
     }
 
@@ -1197,30 +1221,7 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 0647a70d15c9f0d7
-            Host 1c1aa1574d93fb01
-            Platform 4ca45adfd164c8cd
-            Ports 74f31a34ee88ce01
-            Image eaea7755a2cabb1d
-            Component d6317ab24a60e453
-            World 8f906a1f47187c91
-            Item 4c937fd54c0dc375
-            Forward 536f9e577be55cad
-            Tls 768569c6ee8816d3
         "#]]
-        .assert_eq(&schemas!(
-            Envelope,
-            System,
-            Declaration,
-            Host,
-            Platform,
-            Ports,
-            Image,
-            Component,
-            World,
-            Item,
-            Forward,
-            Tls,
-        ));
+        .assert_eq(&schemas!(Envelope, System));
     }
 }

@@ -267,7 +267,7 @@ fn controllers(running: &Declaration, to: &Declaration) -> Vec<Key> {
 /// Asks the controller `own` what it would do with `to`.
 async fn ask(locketd: &Locketd, own: &Key, to: &Declaration) -> Result<Vec<Resource>, Error> {
     let look = Look {
-        declaration: schema::encode(to),
+        declaration: to.to_body(),
     };
     let asked = locketd.ask(Some(&own.controller), Some(&own.host), Message::from(look));
     let events = asked.await?.value;
@@ -565,7 +565,8 @@ mod tests {
         let mut with = without.clone();
         let provider = with.components.get_mut(&name).expect("the provider");
         provider.sealed.insert(TOKEN.to_owned(), Item::default());
-        let made = ["bucket web", "machine web"].map(|name| (name.to_owned(), String::new()));
+        let made =
+            ["bucket web", "machine web"].map(|name| (name.to_owned(), serde_json::Value::Null));
         let account = ("acme".to_owned(), made.into());
         with.resources.insert(name, [account].into());
         let lines = |to: &Declaration| {

@@ -105,15 +105,7 @@ impl Manifest<'_> {
             losing: BTreeSet::new(),
         };
         let table = Table::of(&declaration)?;
-        let resources = self.resources(&declaration.hosts, &table.names())?;
-        for (provider, places) in resources {
-            let places = places.into_iter().map(|(place, resources)| {
-                let settings = resources.into_iter();
-                let settings = settings.map(|(name, settings)| (name, settings.to_string()));
-                (place, settings.collect())
-            });
-            declaration.resources.insert(provider, places.collect());
-        }
+        declaration.resources = self.resources(&declaration.hosts, &table.names())?;
         credentials(&mut declaration, &keys)?;
         for Use {
             host,
@@ -223,7 +215,7 @@ fn hosts(keys: &Keys<'_>, printed: &Printed) -> Result<BTreeMap<Name, declaratio
             recipient,
             tokens,
             platform: host.platform,
-            system: evaluation.map(Evaluation::built),
+            system: evaluation.map(|evaluation| evaluation.system.clone()),
             boots: evaluation.and_then(|evaluation| evaluation.boots.clone()),
             serve: evaluation
                 .map(|evaluation| evaluation.serve.clone())

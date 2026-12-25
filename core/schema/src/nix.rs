@@ -11,7 +11,6 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::declaration::Platform;
 use crate::kernel::Exit;
 use crate::{Name, ParseError, Result};
 
@@ -115,7 +114,7 @@ impl proptest::arbitrary::Arbitrary for StorePath {
 
 /// What a NixOS system boots and mounts, by the names of its bootspec (RFC 0125). A host restarts to
 /// switch to a system that boots something else, or lacks one of its mounts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Boots {
     pub kernel: Option<String>,
@@ -125,18 +124,12 @@ pub struct Boots {
     pub fstab: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub struct Derivation {
-    pub path: StorePath,
-    pub platform: Platform,
-}
-
 /// The name of the builder's ed25519 key that signs what it builds.
 pub const SIGNER: &str = "builds";
 
 /// A key that signs builds, written `<name>:<key>` in base64, as nix's `trusted-public-keys` lists
 /// it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicKey {
     pub name: String,
     pub key: [u8; 32],
@@ -163,6 +156,19 @@ impl PublicKey {
 impl fmt::Display for PublicKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.name, STANDARD.encode(self.key))
+    }
+}
+
+impl FromStr for PublicKey {
+    type Err = ParseError;
+
+    fn from_str(text: &str) -> Result<PublicKey, ParseError> {
+        let key = text.split_once(':').and_then(|(name, key)| {
+            let key = STANDARD.decode(key).ok()?.try_into().ok()?;
+            let name = name.to_owned();
+            Some(PublicKey { name, key })
+        });
+        key.ok_or_else(|| ParseError::new("a public key of nix's: `<name>:<base64>`", text))
     }
 }
 
@@ -255,11 +261,9 @@ mod tests {
     fn schemas() {
         expect![[r#"
             StorePath 97b293b607ff250a
-            Derivation e70e6298352fed90
-            PublicKey e00b0efcb6c36303
             Add 34dfdb3d8d7db043
             Serve ae7e02864c3264af
         "#]]
-        .assert_eq(&schemas!(StorePath, Derivation, PublicKey, Add, Serve));
+        .assert_eq(&schemas!(StorePath, Add, Serve));
     }
 }

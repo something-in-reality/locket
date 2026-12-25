@@ -1,0 +1,293 @@
+cloud has a backup in the storage
+cloud reaches the storage as //iam.example.org/host-cloud
+cloud runs site
+component:dns@cloud has dns.zone.v1
+component:dns@laptop has dns.zone.v1
+component:dns@vm calls locket:database/write@3.0.0 of database@cloud
+component:dns@vm has dns.zone.v1
+component:dns@vm opens token
+component:kernel@cloud calls locket:database/read@3.0.0 of database@cloud
+component:kernel@cloud calls locket:database/write@3.0.0 of database@cloud
+component:kernel@cloud calls locket:kernel/host@3.0.0 of kernel@cloud
+component:kernel@cloud calls locket:kernel/host@3.0.0 of kernel@laptop
+component:kernel@cloud calls locket:kernel/host@3.0.0 of kernel@vm
+component:kernel@cloud calls wasi:http/handler@0.3.2 of site@cloud
+component:kernel@cloud has locket.declaration.v1
+component:kernel@cloud has locket.status.v1
+component:kernel@laptop calls locket:database/read@3.0.0 of database@cloud
+component:kernel@laptop calls locket:database/write@3.0.0 of database@cloud
+component:kernel@laptop calls locket:kernel/host@3.0.0 of kernel@cloud
+component:kernel@laptop calls locket:kernel/host@3.0.0 of kernel@laptop
+component:kernel@laptop calls locket:kernel/host@3.0.0 of kernel@vm
+component:kernel@laptop calls wasi:http/handler@0.3.2 of site@cloud
+component:kernel@laptop has locket.declaration.v1
+component:kernel@laptop has locket.status.v1
+component:kernel@vm calls locket:database/read@3.0.0 of database@cloud
+component:kernel@vm calls locket:database/write@3.0.0 of database@cloud
+component:kernel@vm calls locket:kernel/host@3.0.0 of kernel@cloud
+component:kernel@vm calls locket:kernel/host@3.0.0 of kernel@laptop
+component:kernel@vm calls locket:kernel/host@3.0.0 of kernel@vm
+component:kernel@vm calls wasi:http/handler@0.3.2 of site@cloud
+component:kernel@vm has locket.declaration.v1
+component:kernel@vm has locket.status.v1
+component:site@cloud calls locket:database/read@3.0.0 of database@cloud
+component:site@cloud calls locket:database/write@3.0.0 of database@cloud
+component:site@cloud has site.note.v1
+component:site@cloud opens key
+component:site@laptop has site.note.v1
+component:site@vm has site.note.v1
+dns makes record www.example.org A of example.org: ["192.0.2.1"]
+laptop has a backup in the storage
+laptop reaches the storage as //iam.example.org/host-laptop
+locket-key calls locket:kernel/host@3.0.0 of database@cloud
+locket-key calls locket:kernel/host@3.0.0 of database@laptop
+locket-key calls locket:kernel/host@3.0.0 of database@vm
+locket-key calls locket:kernel/host@3.0.0 of dns@cloud
+locket-key calls locket:kernel/host@3.0.0 of dns@laptop
+locket-key calls locket:kernel/host@3.0.0 of dns@vm
+locket-key calls locket:kernel/host@3.0.0 of kernel@cloud
+locket-key calls locket:kernel/host@3.0.0 of kernel@laptop
+locket-key calls locket:kernel/host@3.0.0 of kernel@vm
+locket-key calls locket:kernel/host@3.0.0 of site@cloud
+locket-key calls locket:kernel/host@3.0.0 of site@laptop
+locket-key calls locket:kernel/host@3.0.0 of site@vm
+locket-key calls locket:kernel/host@3.0.0 of unsafe@cloud
+locket-key calls locket:kernel/host@3.0.0 of unsafe@laptop
+locket-key calls locket:kernel/host@3.0.0 of unsafe@vm
+locket-key calls locket:programs/login@3.0.0 of database@cloud
+locket-key calls locket:programs/login@3.0.0 of database@laptop
+locket-key calls locket:programs/login@3.0.0 of database@vm
+locket-key calls locket:programs/login@3.0.0 of dns@cloud
+locket-key calls locket:programs/login@3.0.0 of dns@laptop
+locket-key calls locket:programs/login@3.0.0 of dns@vm
+locket-key calls locket:programs/login@3.0.0 of kernel@cloud
+locket-key calls locket:programs/login@3.0.0 of kernel@laptop
+locket-key calls locket:programs/login@3.0.0 of kernel@vm
+locket-key calls locket:programs/login@3.0.0 of site@cloud
+locket-key calls locket:programs/login@3.0.0 of site@laptop
+locket-key calls locket:programs/login@3.0.0 of site@vm
+locket-key calls locket:programs/login@3.0.0 of unsafe@cloud
+locket-key calls locket:programs/login@3.0.0 of unsafe@laptop
+locket-key calls locket:programs/login@3.0.0 of unsafe@vm
+the proxy forwards mail.cloud.example.org:443 to cloud:1443, passthrough
+the proxy forwards mail.cloud.example.org:993 to cloud:1993, terminate
+the proxy forwards mail.laptop.example.org:443 to laptop:1443, passthrough
+the proxy forwards mail.laptop.example.org:993 to laptop:1993, terminate
+the proxy forwards mail.vm.example.org:443 to vm:1443, passthrough
+the proxy forwards mail.vm.example.org:993 to vm:1993, terminate
+the proxy serves dns.example.org:443 from dns
+the proxy serves example.org:443 from site
+user:other-user@cloud calls locket:controller/look@3.0.0 of dns@vm
+user:other-user@cloud calls locket:database/read@3.0.0 of database@cloud
+user:other-user@cloud calls locket:database/write@3.0.0 of database@cloud
+user:other-user@cloud calls locket:kernel/deploy@3.0.0 of kernel@cloud
+user:other-user@cloud calls locket:kernel/deploy@3.0.0 of kernel@laptop
+user:other-user@cloud calls locket:kernel/deploy@3.0.0 of kernel@vm
+user:other-user@cloud calls locket:kernel/host@3.0.0 of kernel@cloud
+user:other-user@cloud calls locket:kernel/host@3.0.0 of kernel@laptop
+user:other-user@cloud calls locket:kernel/host@3.0.0 of kernel@vm
+user:other-user@cloud calls locket:key/derive@3.0.0 of kernel@cloud
+user:other-user@cloud calls locket:key/derive@3.0.0 of kernel@laptop
+user:other-user@cloud calls locket:key/derive@3.0.0 of kernel@vm
+user:other-user@cloud calls locket:key/open@3.0.0 of kernel@cloud
+user:other-user@cloud calls locket:key/open@3.0.0 of kernel@laptop
+user:other-user@cloud calls locket:key/open@3.0.0 of kernel@vm
+user:other-user@cloud calls locket:key/token@3.0.0 of kernel@cloud
+user:other-user@cloud calls locket:key/token@3.0.0 of kernel@laptop
+user:other-user@cloud calls locket:key/token@3.0.0 of kernel@vm
+user:other-user@cloud calls locket:programs/login@3.0.0 of unsafe@cloud
+user:other-user@cloud calls locket:programs/login@3.0.0 of unsafe@laptop
+user:other-user@cloud calls locket:programs/login@3.0.0 of unsafe@vm
+user:other-user@cloud calls locket:programs/unsafe@3.0.0 of unsafe@cloud
+user:other-user@cloud calls locket:programs/unsafe@3.0.0 of unsafe@laptop
+user:other-user@cloud calls locket:programs/unsafe@3.0.0 of unsafe@vm
+user:other-user@cloud calls wasi:filesystem/preopens@0.3.2 of kernel@cloud
+user:other-user@cloud calls wasi:filesystem/preopens@0.3.2 of kernel@laptop
+user:other-user@cloud calls wasi:filesystem/preopens@0.3.2 of kernel@vm
+user:other-user@cloud calls wasi:http/handler@0.3.2 of site@cloud
+user:other-user@cloud calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@cloud
+user:other-user@cloud calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@laptop
+user:other-user@cloud calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@vm
+user:other-user@cloud calls wasi:sockets/types@0.3.2 of kernel@cloud
+user:other-user@cloud calls wasi:sockets/types@0.3.2 of kernel@laptop
+user:other-user@cloud calls wasi:sockets/types@0.3.2 of kernel@vm
+user:other-user@cloud deploys
+user:other-user@laptop calls locket:controller/look@3.0.0 of dns@vm
+user:other-user@laptop calls locket:database/read@3.0.0 of database@cloud
+user:other-user@laptop calls locket:database/write@3.0.0 of database@cloud
+user:other-user@laptop calls locket:kernel/deploy@3.0.0 of kernel@cloud
+user:other-user@laptop calls locket:kernel/deploy@3.0.0 of kernel@laptop
+user:other-user@laptop calls locket:kernel/deploy@3.0.0 of kernel@vm
+user:other-user@laptop calls locket:kernel/host@3.0.0 of kernel@cloud
+user:other-user@laptop calls locket:kernel/host@3.0.0 of kernel@laptop
+user:other-user@laptop calls locket:kernel/host@3.0.0 of kernel@vm
+user:other-user@laptop calls locket:key/derive@3.0.0 of kernel@cloud
+user:other-user@laptop calls locket:key/derive@3.0.0 of kernel@laptop
+user:other-user@laptop calls locket:key/derive@3.0.0 of kernel@vm
+user:other-user@laptop calls locket:key/open@3.0.0 of kernel@cloud
+user:other-user@laptop calls locket:key/open@3.0.0 of kernel@laptop
+user:other-user@laptop calls locket:key/open@3.0.0 of kernel@vm
+user:other-user@laptop calls locket:key/token@3.0.0 of kernel@cloud
+user:other-user@laptop calls locket:key/token@3.0.0 of kernel@laptop
+user:other-user@laptop calls locket:key/token@3.0.0 of kernel@vm
+user:other-user@laptop calls locket:programs/login@3.0.0 of unsafe@cloud
+user:other-user@laptop calls locket:programs/login@3.0.0 of unsafe@laptop
+user:other-user@laptop calls locket:programs/login@3.0.0 of unsafe@vm
+user:other-user@laptop calls locket:programs/unsafe@3.0.0 of unsafe@cloud
+user:other-user@laptop calls locket:programs/unsafe@3.0.0 of unsafe@laptop
+user:other-user@laptop calls locket:programs/unsafe@3.0.0 of unsafe@vm
+user:other-user@laptop calls wasi:filesystem/preopens@0.3.2 of kernel@cloud
+user:other-user@laptop calls wasi:filesystem/preopens@0.3.2 of kernel@laptop
+user:other-user@laptop calls wasi:filesystem/preopens@0.3.2 of kernel@vm
+user:other-user@laptop calls wasi:http/handler@0.3.2 of site@cloud
+user:other-user@laptop calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@cloud
+user:other-user@laptop calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@laptop
+user:other-user@laptop calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@vm
+user:other-user@laptop calls wasi:sockets/types@0.3.2 of kernel@cloud
+user:other-user@laptop calls wasi:sockets/types@0.3.2 of kernel@laptop
+user:other-user@laptop calls wasi:sockets/types@0.3.2 of kernel@vm
+user:other-user@laptop deploys
+user:other-user@vm calls locket:controller/look@3.0.0 of dns@vm
+user:other-user@vm calls locket:database/read@3.0.0 of database@cloud
+user:other-user@vm calls locket:database/write@3.0.0 of database@cloud
+user:other-user@vm calls locket:kernel/deploy@3.0.0 of kernel@cloud
+user:other-user@vm calls locket:kernel/deploy@3.0.0 of kernel@laptop
+user:other-user@vm calls locket:kernel/deploy@3.0.0 of kernel@vm
+user:other-user@vm calls locket:kernel/host@3.0.0 of kernel@cloud
+user:other-user@vm calls locket:kernel/host@3.0.0 of kernel@laptop
+user:other-user@vm calls locket:kernel/host@3.0.0 of kernel@vm
+user:other-user@vm calls locket:key/derive@3.0.0 of kernel@cloud
+user:other-user@vm calls locket:key/derive@3.0.0 of kernel@laptop
+user:other-user@vm calls locket:key/derive@3.0.0 of kernel@vm
+user:other-user@vm calls locket:key/open@3.0.0 of kernel@cloud
+user:other-user@vm calls locket:key/open@3.0.0 of kernel@laptop
+user:other-user@vm calls locket:key/open@3.0.0 of kernel@vm
+user:other-user@vm calls locket:key/token@3.0.0 of kernel@cloud
+user:other-user@vm calls locket:key/token@3.0.0 of kernel@laptop
+user:other-user@vm calls locket:key/token@3.0.0 of kernel@vm
+user:other-user@vm calls locket:programs/login@3.0.0 of unsafe@cloud
+user:other-user@vm calls locket:programs/login@3.0.0 of unsafe@laptop
+user:other-user@vm calls locket:programs/login@3.0.0 of unsafe@vm
+user:other-user@vm calls locket:programs/unsafe@3.0.0 of unsafe@cloud
+user:other-user@vm calls locket:programs/unsafe@3.0.0 of unsafe@laptop
+user:other-user@vm calls locket:programs/unsafe@3.0.0 of unsafe@vm
+user:other-user@vm calls wasi:filesystem/preopens@0.3.2 of kernel@cloud
+user:other-user@vm calls wasi:filesystem/preopens@0.3.2 of kernel@laptop
+user:other-user@vm calls wasi:filesystem/preopens@0.3.2 of kernel@vm
+user:other-user@vm calls wasi:http/handler@0.3.2 of site@cloud
+user:other-user@vm calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@cloud
+user:other-user@vm calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@laptop
+user:other-user@vm calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@vm
+user:other-user@vm calls wasi:sockets/types@0.3.2 of kernel@cloud
+user:other-user@vm calls wasi:sockets/types@0.3.2 of kernel@laptop
+user:other-user@vm calls wasi:sockets/types@0.3.2 of kernel@vm
+user:other-user@vm deploys
+user:user@cloud calls locket:controller/look@3.0.0 of dns@vm
+user:user@cloud calls locket:database/read@3.0.0 of database@cloud
+user:user@cloud calls locket:database/write@3.0.0 of database@cloud
+user:user@cloud calls locket:kernel/deploy@3.0.0 of kernel@cloud
+user:user@cloud calls locket:kernel/deploy@3.0.0 of kernel@laptop
+user:user@cloud calls locket:kernel/deploy@3.0.0 of kernel@vm
+user:user@cloud calls locket:kernel/host@3.0.0 of kernel@cloud
+user:user@cloud calls locket:kernel/host@3.0.0 of kernel@laptop
+user:user@cloud calls locket:kernel/host@3.0.0 of kernel@vm
+user:user@cloud calls locket:key/derive@3.0.0 of kernel@cloud
+user:user@cloud calls locket:key/derive@3.0.0 of kernel@laptop
+user:user@cloud calls locket:key/derive@3.0.0 of kernel@vm
+user:user@cloud calls locket:key/open@3.0.0 of kernel@cloud
+user:user@cloud calls locket:key/open@3.0.0 of kernel@laptop
+user:user@cloud calls locket:key/open@3.0.0 of kernel@vm
+user:user@cloud calls locket:key/token@3.0.0 of kernel@cloud
+user:user@cloud calls locket:key/token@3.0.0 of kernel@laptop
+user:user@cloud calls locket:key/token@3.0.0 of kernel@vm
+user:user@cloud calls locket:programs/login@3.0.0 of unsafe@cloud
+user:user@cloud calls locket:programs/login@3.0.0 of unsafe@laptop
+user:user@cloud calls locket:programs/login@3.0.0 of unsafe@vm
+user:user@cloud calls locket:programs/unsafe@3.0.0 of unsafe@cloud
+user:user@cloud calls locket:programs/unsafe@3.0.0 of unsafe@laptop
+user:user@cloud calls locket:programs/unsafe@3.0.0 of unsafe@vm
+user:user@cloud calls wasi:filesystem/preopens@0.3.2 of kernel@cloud
+user:user@cloud calls wasi:filesystem/preopens@0.3.2 of kernel@laptop
+user:user@cloud calls wasi:filesystem/preopens@0.3.2 of kernel@vm
+user:user@cloud calls wasi:http/handler@0.3.2 of site@cloud
+user:user@cloud calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@cloud
+user:user@cloud calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@laptop
+user:user@cloud calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@vm
+user:user@cloud calls wasi:sockets/types@0.3.2 of kernel@cloud
+user:user@cloud calls wasi:sockets/types@0.3.2 of kernel@laptop
+user:user@cloud calls wasi:sockets/types@0.3.2 of kernel@vm
+user:user@cloud deploys
+user:user@laptop calls locket:controller/look@3.0.0 of dns@vm
+user:user@laptop calls locket:database/read@3.0.0 of database@cloud
+user:user@laptop calls locket:database/write@3.0.0 of database@cloud
+user:user@laptop calls locket:kernel/deploy@3.0.0 of kernel@cloud
+user:user@laptop calls locket:kernel/deploy@3.0.0 of kernel@laptop
+user:user@laptop calls locket:kernel/deploy@3.0.0 of kernel@vm
+user:user@laptop calls locket:kernel/host@3.0.0 of kernel@cloud
+user:user@laptop calls locket:kernel/host@3.0.0 of kernel@laptop
+user:user@laptop calls locket:kernel/host@3.0.0 of kernel@vm
+user:user@laptop calls locket:key/derive@3.0.0 of kernel@cloud
+user:user@laptop calls locket:key/derive@3.0.0 of kernel@laptop
+user:user@laptop calls locket:key/derive@3.0.0 of kernel@vm
+user:user@laptop calls locket:key/open@3.0.0 of kernel@cloud
+user:user@laptop calls locket:key/open@3.0.0 of kernel@laptop
+user:user@laptop calls locket:key/open@3.0.0 of kernel@vm
+user:user@laptop calls locket:key/token@3.0.0 of kernel@cloud
+user:user@laptop calls locket:key/token@3.0.0 of kernel@laptop
+user:user@laptop calls locket:key/token@3.0.0 of kernel@vm
+user:user@laptop calls locket:programs/login@3.0.0 of unsafe@cloud
+user:user@laptop calls locket:programs/login@3.0.0 of unsafe@laptop
+user:user@laptop calls locket:programs/login@3.0.0 of unsafe@vm
+user:user@laptop calls locket:programs/unsafe@3.0.0 of unsafe@cloud
+user:user@laptop calls locket:programs/unsafe@3.0.0 of unsafe@laptop
+user:user@laptop calls locket:programs/unsafe@3.0.0 of unsafe@vm
+user:user@laptop calls wasi:filesystem/preopens@0.3.2 of kernel@cloud
+user:user@laptop calls wasi:filesystem/preopens@0.3.2 of kernel@laptop
+user:user@laptop calls wasi:filesystem/preopens@0.3.2 of kernel@vm
+user:user@laptop calls wasi:http/handler@0.3.2 of site@cloud
+user:user@laptop calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@cloud
+user:user@laptop calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@laptop
+user:user@laptop calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@vm
+user:user@laptop calls wasi:sockets/types@0.3.2 of kernel@cloud
+user:user@laptop calls wasi:sockets/types@0.3.2 of kernel@laptop
+user:user@laptop calls wasi:sockets/types@0.3.2 of kernel@vm
+user:user@laptop deploys
+user:user@vm calls locket:controller/look@3.0.0 of dns@vm
+user:user@vm calls locket:database/read@3.0.0 of database@cloud
+user:user@vm calls locket:database/write@3.0.0 of database@cloud
+user:user@vm calls locket:kernel/deploy@3.0.0 of kernel@cloud
+user:user@vm calls locket:kernel/deploy@3.0.0 of kernel@laptop
+user:user@vm calls locket:kernel/deploy@3.0.0 of kernel@vm
+user:user@vm calls locket:kernel/host@3.0.0 of kernel@cloud
+user:user@vm calls locket:kernel/host@3.0.0 of kernel@laptop
+user:user@vm calls locket:kernel/host@3.0.0 of kernel@vm
+user:user@vm calls locket:key/derive@3.0.0 of kernel@cloud
+user:user@vm calls locket:key/derive@3.0.0 of kernel@laptop
+user:user@vm calls locket:key/derive@3.0.0 of kernel@vm
+user:user@vm calls locket:key/open@3.0.0 of kernel@cloud
+user:user@vm calls locket:key/open@3.0.0 of kernel@laptop
+user:user@vm calls locket:key/open@3.0.0 of kernel@vm
+user:user@vm calls locket:key/token@3.0.0 of kernel@cloud
+user:user@vm calls locket:key/token@3.0.0 of kernel@laptop
+user:user@vm calls locket:key/token@3.0.0 of kernel@vm
+user:user@vm calls locket:programs/login@3.0.0 of unsafe@cloud
+user:user@vm calls locket:programs/login@3.0.0 of unsafe@laptop
+user:user@vm calls locket:programs/login@3.0.0 of unsafe@vm
+user:user@vm calls locket:programs/unsafe@3.0.0 of unsafe@cloud
+user:user@vm calls locket:programs/unsafe@3.0.0 of unsafe@laptop
+user:user@vm calls locket:programs/unsafe@3.0.0 of unsafe@vm
+user:user@vm calls wasi:filesystem/preopens@0.3.2 of kernel@cloud
+user:user@vm calls wasi:filesystem/preopens@0.3.2 of kernel@laptop
+user:user@vm calls wasi:filesystem/preopens@0.3.2 of kernel@vm
+user:user@vm calls wasi:http/handler@0.3.2 of site@cloud
+user:user@vm calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@cloud
+user:user@vm calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@laptop
+user:user@vm calls wasi:sockets/ip-name-lookup@0.3.2 of kernel@vm
+user:user@vm calls wasi:sockets/types@0.3.2 of kernel@cloud
+user:user@vm calls wasi:sockets/types@0.3.2 of kernel@laptop
+user:user@vm calls wasi:sockets/types@0.3.2 of kernel@vm
+user:user@vm deploys
+vm has a backup in the storage
+vm reaches the storage as //iam.example.org/host-vm
+vm runs dns
+vm/dns/example.org/record www.example.org A may be lost

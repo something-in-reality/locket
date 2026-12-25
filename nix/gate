@@ -80,23 +80,16 @@ step_clippy() {
     nix/cg clippy --workspace --all-targets --locked --keep-going -- --deny warnings
 }
 
-# Prints the pinned hash of the schema of a declaration's body, from the source on standard input.
-body() {
-  grep -oE '^ +Declaration [0-9a-f]{16}$'
-}
-
-# Sets LOCKET_BEFORE to the components of the release of locket before this commit, after 5.0.0, with which the
-# tests of an upgrade begin. A component reads the bodies of its own release alone, and the tests have this release's
-# kernel, so where there is none with this body it is unset, and those tests have the same components in both releases.
+# Sets LOCKET_BEFORE to the components of the release of locket before this commit, with which the tests of an upgrade
+# begin. One that has saved no declaration (core/kernel/declarations) reads none of this release's, so where there is no
+# other it is unset, and those tests have the same components in both releases.
 before() {
-  local release source=core/schema/src/declaration.rs was="" is locket
+  local release locket
   unset LOCKET_BEFORE
-  is=$(body <"$source") || return
   release=$(git log -1 --format=%H --grep='^chore: release ' v5.0.0..HEAD^) || return
-  [ -z "$release" ] || was=$(git show "$release:$source" | body) || return
-  if [ "$was" != "$is" ]; then
-    echo "test: \`releases::\` runs with the same components in both releases: the last one" \
-      "after 5.0.0, if there is one, has another body of a declaration" >&3
+  if [ -z "$release" ] || ! git cat-file -e "$release:core/kernel/declarations" 2>/dev/null; then
+    echo "test: \`releases::\` runs with the same components in both releases: none before this one reads its" \
+      "declarations" >&3
     return
   fi
   locket=$(nix build --no-link --print-out-paths "git+file://$top?rev=$release#default") || return
