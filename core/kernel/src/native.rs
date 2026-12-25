@@ -62,7 +62,7 @@ impl Called {
 
 /// Returns what `message` holds, if `request` is an `R`.
 pub(crate) fn read<R: Request>(request: &Head, message: &Message) -> schema::Result<Option<R>> {
-    if !R::INTERFACE.serves(&request.interface) || request.function != R::FUNCTION {
+    if !request.interface.serves(&R::INTERFACE) || request.function != R::FUNCTION {
         return Ok(None);
     }
     Ok(Some(schema::decode(&message.value)?))

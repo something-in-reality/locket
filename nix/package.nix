@@ -180,13 +180,19 @@
           lib.optionalAttrs (patched != { }) { patch.${repository} = patched; }
         );
 
-      # The app of the flake source `source`: `component`, its one package, laid out as the output itself, from
-      # its Cargo sources and its WIT, with `wit` in its `deps/`. Each of its dependencies that is of `crates`
-      # is that crate of the workspace's sources `src`, linked at `locket/`, in place of the revision of
-      # locket's repository its Cargo.lock names, so the crates and `wit` are of one revision. The lock is
-      # resolved again among the registry's crates that it and the workspace's Cargo.lock name. And `tests`, its
-      # tests, run where they are built.
-      app =
+      # The app of the flake source `source`: `component`, its one package, laid out as the output itself,
+      # from its Cargo sources and its WIT, with `wit` in its `deps/`. Each of its dependencies that is of
+      # `crates` is that crate of the workspace's sources `src`, linked at `locket/`, in place of the revision
+      # of locket's repository its Cargo.lock names, so the crates and `wit` are of one revision. `prepare` is
+      # a script that runs in the sources before the build. The lock is resolved again among the registry's
+      # crates that it and the workspace's Cargo.lock name. And `tests`, its tests, run where they are built.
+      app = building { inherit src wit; };
+      building =
+        {
+          src,
+          wit,
+          prepare ? "",
+        }:
         source:
         let
           appSrc = lib.cleanSourceWith {
@@ -242,6 +248,9 @@
             + lib.optionalString (used manifest != [ ]) ''
               ln -s ${src} "$sourceRoot/locket"
               cp --no-preserve=mode ${written} "$sourceRoot/Cargo.toml"
+            ''
+            + lib.optionalString (prepare != "") ''
+              (cd "$sourceRoot" && ${prepare})
             '';
             # The artifacts have a stand-in for the app's own crate. Its sources have to be newer than those for
             # cargo to compile them, and in the store every file is of one age.
@@ -264,6 +273,24 @@
             }
           );
           tests = craneLib.cargoTest (tested // { cargoArtifacts = dependencies tested; });
+        };
+
+      # `app` as an earlier locket builds it, whose `locket:controller` has the version `4.0.0-before`, which
+      # every later one of the same major version serves.
+      before =
+        let
+          of =
+            name: files:
+            pkgs.runCommand "${name}-before" { } ''
+              cp -r --no-preserve=mode ${files} $out
+              cd $out && ${older}
+            '';
+          older = "find . -type f '(' -name '*.rs' -o -name '*.wit' ')' -exec sed -Ei 's#(locket:controller[a-z/-]*@[0-9.]+)([^0-9.-]|$)#\\1-before\\2#g' {} +";
+        in
+        building {
+          src = of "source" src;
+          wit = of "wit" wit;
+          prepare = older;
         };
 
       # The format of the release's declarations: a number of its sources, which are the same on every
@@ -347,6 +374,7 @@
           release
           wit
           app
+          before
           patch
           ;
         deps = {

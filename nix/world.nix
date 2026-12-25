@@ -1,6 +1,7 @@
-# The interfaces that the world of the file `path`, a component's `world.wit`, imports and exports. Each is named in
-# full or, where it is of the file's own package, by its name in it; any other item is refused. A world that it
-# includes is one of the packages of core/locket/wit/deps.
+# The interfaces that the world of the file `path`, a component's `world.wit`, imports and exports. Each is
+# named in full or, where it is of the file's own package, by its name in it; any other item is refused. A
+# world that it includes is one of the packages of core/locket/wit/deps. The flake of an app or a provider
+# reads its world with the locket that it locks, so the versions are those that its component is built with.
 lib: path:
 let
   # The text without its comments.

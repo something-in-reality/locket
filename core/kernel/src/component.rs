@@ -97,7 +97,12 @@ impl Component {
         let ty = loaded.map_err(Error::Component)?.component.component_type();
         let exports = ty.exports(engine::engine());
         let exports: Vec<Interface> = exports.filter_map(|(it, _)| it.parse().ok()).collect();
-        match self.world.exports.iter().find(|it| !exports.contains(it)) {
+        match self
+            .world
+            .exports
+            .iter()
+            .find(|it| !exports.iter().any(|export| export.serves(it)))
+        {
             Some(export) => Err(Error::Component(format!("it does not export `{export}`"))),
             None => Ok(()),
         }
@@ -135,7 +140,19 @@ mod tests {
     async fn a_component_passes_only_if_its_world_says_what_it_imports_and_exports() {
         let package = tempfile::tempdir().expect("a directory");
         let clock = r#"(component (import "wasi:clocks/monotonic-clock@0.3.2" (instance)))"#;
-        let reader = format!(r#"(component (import "{READ}" (instance (export "next" (func)))))"#);
+        let reader = |interface: &str| {
+            format!(
+                r#"(component (import "{interface}" (instance
+                    (type $error' (variant (case "retry" string) (case "reject" string)))
+                    (export "error" (type $error (eq $error')))
+                    (export "next" (func async (result (result (error $error))))))))"#
+            )
+        };
+        let (reader, before) = (reader(&READ), reader(&format!("{}-before", &*READ)));
+        let reads = World {
+            imports: vec![READ],
+            ..World::default()
+        };
         let world = |exports: &[Interface]| World {
             exports: exports.to_vec(),
             ..World::default()
@@ -150,6 +167,7 @@ mod tests {
                 [].into(),
                 Some("database/read"),
             ),
+            (before.as_str(), reads, [].into(), None),
             (
                 "(component)",
                 world(&[HANDLER]),

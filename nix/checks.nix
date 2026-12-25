@@ -498,7 +498,15 @@ in
                 zones.zones = true;
                 secrets.secrets.token = ./checks/chain/modules/notes.secret;
                 module.imports = [ { hostnames = [ "other.example.org" ]; } ];
+                # As the flake has it whose own locket has another version of WASI.
+                earlier-world.world = {
+                  imports = [ ];
+                  exports = [ "wasi:http/handler@0.3.1" ];
+                };
                 world.world = "/etc/hosts";
+                more-of-a-world.world = notes.component.world // {
+                  root = [ ];
+                };
                 forced-world.world = lib.mkForce notes.component.world;
                 forced-memory.memory = lib.mkForce "1 GiB";
                 forced-settings.settings = lib.mkForce { };
@@ -513,7 +521,11 @@ in
                 greeting = "good day";
                 name = "world";
               }
-              && lib.attrNames got.taken == [ "itself" ];
+              &&
+                lib.attrNames got.taken == [
+                  "earlier-world"
+                  "itself"
+                ];
             inherit got;
           };
         "the relay is served by the proxy alone" =
@@ -1010,16 +1022,19 @@ in
       template = self.lib.app { self = self.templates.app.path; } { };
 
       # The component of the flake `outputs`, once it loads, as a host's system has it.
-      loads =
-        name: outputs:
+      loads = name: outputs: loaded name outputs.packages.${system}.default outputs.component.world;
+
+      # The component `package`, whose world is `world`, once it loads.
+      loaded =
+        name: package: world:
         pkgs.runCommand name { } ''
           ${lib.getExe' self'.packages.default "locketd"} check ${
             pkgs.writeText "${name}.json" (
               builtins.toJSON {
                 memory = 67108864;
                 settings = { };
-                package = "${outputs.packages.${system}.default}";
-                world = import ./world.nix lib outputs.component.world;
+                package = "${package}";
+                inherit world;
               }
             )
           }
@@ -1034,6 +1049,18 @@ in
         inherit launcher;
         app = loads "app" template;
         provider = loads "provider" paper;
+        # The provider as its own flake has it, which locks a locket of an earlier version of
+        # `locket:controller`.
+        provider-before =
+          loaded "provider-before" (workspace.before self.templates.provider.path).component
+            (
+              lib.mapAttrs (
+                _:
+                map (
+                  interface: if lib.hasPrefix "locket:controller/" interface then "${interface}-before" else interface
+                )
+              ) paper.component.world
+            );
         provider-tests = paper.checks.${system}.tests;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

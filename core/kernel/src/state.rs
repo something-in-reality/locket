@@ -151,7 +151,7 @@ pub(crate) fn linker(
             continue;
         }
         let import = (imported.parse::<Interface>().ok())
-            .filter(|import| names::ambient(import) || world.imports.contains(import));
+            .filter(|import| names::ambient(import) || within(world, import));
         let Some(import) = import else {
             bail!("`{imported}` is not in its world");
         };
@@ -161,6 +161,12 @@ pub(crate) fn linker(
         link::link(&mut linker, &import, item.ty)?;
     }
     Ok(linker)
+}
+
+/// Returns whether `world` imports an interface that serves `import`, as a component may be built with an
+/// earlier version than its world names.
+fn within(world: &World, import: &Interface) -> bool {
+    world.imports.iter().any(|within| within.serves(import))
 }
 
 /// The bytes of a table's element in wasmtime: a pointer.

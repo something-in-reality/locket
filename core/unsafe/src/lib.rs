@@ -175,7 +175,7 @@ impl Unsafe {
 
 impl Native for Unsafe {
     fn admits(&self, from: &Caller, interface: &Interface) -> schema::Result<()> {
-        if Login::INTERFACE.serves(interface) {
+        if interface.serves(&Login::INTERFACE) {
             self.user(from)?;
         } else {
             local(self.kernel.host(), from)?;

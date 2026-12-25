@@ -194,7 +194,7 @@ let
     let
       source = ../providers + "/${provider}";
     in
-    import ./accounts.nix source (import "${source}/provider.nix")
+    import ./accounts.nix lib source (import "${source}/provider.nix")
   ) (providers "account");
 
   # The components of the apps on the host `name`, each the flake input of its name, with the hostnames and
@@ -384,8 +384,12 @@ let
             component = system.config.locket.components.${name};
           in
           {
-            inherit (component) hostnames topics zones;
-            world = component.interfaces;
+            inherit (component)
+              hostnames
+              topics
+              world
+              zones
+              ;
           }
         ) on
       );

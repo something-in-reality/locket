@@ -144,7 +144,7 @@ impl Handle {
             let sender = Sender::Component(self.component.clone());
             kernel.send(sender, (target, &host), interface, function, message)
         };
-        if !Next::INTERFACE.serves(interface) || function != Next::FUNCTION {
+        if !interface.serves(&Next::INTERFACE) || function != Next::FUNCTION {
             return send(message).await;
         }
         let next: Next = schema::decode(&message.value)?;

@@ -13,16 +13,38 @@ let
   cfg = config.services.locket;
   inherit (lib) mkOption types;
   inherit (import ../options/types.nix lib) hostname size;
-  interfaces = import ../world.nix lib;
+  # The interfaces that a world imports and exports, or the file that says them.
+  world = lib.mkOptionType {
+    name = "world";
+    description = "path of a `world.wit`, or the `imports` and `exports` of one";
+    check =
+      value:
+      types.pathInStore.check value
+      ||
+        lib.isAttrs value
+        &&
+          lib.attrNames value == [
+            "exports"
+            "imports"
+          ]
+        && lib.all (types.listOf types.str).check (lib.attrValues value)
+        && lib.all lib.isString (lib.concatLists (lib.attrValues value));
+    merge =
+      loc: definitions:
+      let
+        value = lib.mergeEqualOption loc definitions;
+      in
+      if lib.isAttrs value then value else import ../world.nix lib value;
+  };
 
   component =
     { config, name, ... }:
     {
       options = {
         world = mkOption {
-          type = types.pathInStore;
+          type = world;
           example = lib.literalExpression "./world.wit";
-          description = "The component's `world.wit`. The interfaces that its world imports are all that the component may call, and those that it exports answer other components.";
+          description = "The component's `world.wit`, or what it says: its `imports` and its `exports`, each a list of interfaces with their versions. The interfaces that its world imports are all that the component may call, and those that it exports answer other components.";
         };
 
         package = mkOption {
@@ -74,22 +96,13 @@ let
           default = pkgs.writeTextFile {
             name = "${name}.json";
             text = builtins.toJSON {
-              inherit (config) memory settings;
+              inherit (config) memory settings world;
               package = "${config.package}";
-              world = config.interfaces;
             };
             checkPhase = ''
               ${lib.getExe' cfg.package "locketd"} check "$target"
             '';
           };
-        };
-
-        # What nix reads of the component's world.
-        interfaces = mkOption {
-          type = types.raw;
-          internal = true;
-          readOnly = true;
-          default = interfaces config.world;
         };
 
         # Whether the component makes the DNS records of the locket's names in its accounts, which are zones.

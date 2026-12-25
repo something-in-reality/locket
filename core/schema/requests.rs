@@ -3,11 +3,14 @@
 //! A function is a struct named after it, with its parameters as fields, and an `impl Request` with
 //! the `ok` type of its result as the response. A `stream` or a `future` is carried beside the
 //! value, and is neither a field nor part of a response.
+//!
+//! A request names the first version of the interface that has the function: the one that its `@since` says,
+//! or else `<major>.0.0`. So a component that was built with an earlier version answers it.
 
 use std::fmt::Write as _;
 
 use heck::{ToSnakeCase, ToUpperCamelCase};
-use wit_parser::{Docs, Function, InterfaceId, Resolve, Type, TypeDefKind, TypeOwner};
+use wit_parser::{Docs, Function, InterfaceId, Resolve, Stability, Type, TypeDefKind, TypeOwner};
 
 pub(crate) struct Types<'a> {
     pub(crate) request: &'a str,
@@ -59,10 +62,11 @@ impl Types<'_> {
             }
             code.push_str("}\n");
         }
+        let first = first(resolve, interface, function);
         write!(
             code,
             "\nimpl {} for {name} {{\n    \
-             const INTERFACE: {interface} = {interface}::read({id:?});\n    \
+             const INTERFACE: {interface} = {interface}::read({first:?});\n    \
              const FUNCTION: &'static str = {:?};\n    \
              type Response = {response};\n}}\n\n",
             self.request,
@@ -156,4 +160,19 @@ fn docs(docs: &Docs) -> String {
         .lines()
         .map(|line| format!("/// {line}\n"))
         .collect()
+}
+
+/// Returns the name of `interface` at the first version that has `function`.
+fn first(resolve: &Resolve, interface: InterfaceId, function: &Function) -> String {
+    let interface = &resolve.interfaces[interface];
+    let package = interface.package.expect("an interface of a package");
+    let mut package = resolve.packages[package].name.clone();
+    if let Some(version) = &mut package.version {
+        match &function.stability {
+            Stability::Stable { since, .. } => *version = since.clone(),
+            _ if version.pre.is_empty() => (version.minor, version.patch) = (0, 0),
+            _ => {}
+        }
+    }
+    package.interface_id(interface.name.as_deref().expect("a named interface"))
 }

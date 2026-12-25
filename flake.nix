@@ -86,8 +86,9 @@
           #   resolved against this locket's WIT, and its dependencies `locket`, `controller` and `provider` this
           #   locket's crates, in place of the revision its Cargo.lock names.
           # - `checks.<system>`, that component and the app's tests.
-          # - `component`, what it says of the component, with its `world`, from which a locket's flake sets the
-          #   component of the app's name (nix/locket.nix).
+          # - `component`, what it says of the component, from which a locket's flake sets the component of the app's
+          #   name (nix/locket.nix), with its `world`: the interfaces that it imports and exports, at the versions
+          #   of this locket, which the component is built with.
           # - `devShells.<system>.default`, the toolchain and the C toolchain of wasm32-wasip3, which
           #   links that WIT at `deps`, has cargo use the same crates (`.cargo/config.toml`), and in which cargo writes
           #   the app's Cargo.lock.
@@ -95,7 +96,7 @@
             packages = each ({ workspace, ... }: { default = (workspace.app app.self).component; });
             checks = each ({ workspace, ... }: { inherit (workspace.app app.self) component tests; });
             component = {
-              world = "${app.self}/world.wit";
+              world = import ./nix/world.nix inputs.nixpkgs.lib "${app.self}/world.wit";
             }
             // component;
             devShells = each (
@@ -121,7 +122,7 @@
           lib.provider =
             provider: said:
             let
-              made = import ./nix/accounts.nix provider.self said;
+              made = import ./nix/accounts.nix inputs.nixpkgs.lib provider.self said;
             in
             self.lib.app provider made.component // { inherit (made) provider; };
           # What `locket new` instantiates: a locket's directory, and an app.

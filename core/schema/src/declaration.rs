@@ -22,14 +22,15 @@ use serde_json::Value;
 use serde_with::base64::Base64;
 use serde_with::{DisplayFromStr, MapSkipError, serde_as};
 
+use crate::controller::Look;
 use crate::database::{Hash, Put};
 use crate::interface::programs;
 use crate::native::KERNEL;
 use crate::proxy::PROXY;
 use crate::resource::Key;
 use crate::{
-    Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, TopicName,
-    UserName, interface, nix,
+    Caller, Event, Hostname, Interface, Name, ParseError, Placement, Request as _, Result,
+    Retention, TopicName, UserName, interface, nix,
 };
 
 /// The format of an envelope whose body is a declaration's JSON.
@@ -509,16 +510,18 @@ pub struct World {
 }
 
 impl World {
-    /// Returns whether the world imports `interface`, or an earlier version that it serves.
+    /// Returns whether the world imports `interface`, at this version or at one that is compatible with it.
     #[must_use]
     pub fn imports(&self, interface: &Interface) -> bool {
-        (self.imports.iter()).any(|import| interface.serves(import))
+        (self.imports.iter()).any(|import| interface.serves(import) || import.serves(interface))
     }
 
-    /// Returns whether the world exports an interface that serves an import of `interface`.
+    /// Returns whether the world exports an interface that serves an import of `interface`. One of WASI is
+    /// imported at the version that the kernel has, which an app of an earlier compatible one serves too.
     #[must_use]
     pub fn exports(&self, interface: &Interface) -> bool {
-        (self.exports.iter()).any(|export| export.serves(interface))
+        let earlier = |export| interface.namespace() == "wasi" && interface.serves(export);
+        (self.exports.iter()).any(|export| export.serves(interface) || earlier(export))
     }
 
     /// Returns whether the component is `root` on its hosts: it runs any program.
@@ -593,7 +596,7 @@ impl Declaration {
     /// Returns each controller that `host` runs: each component that exports `locket:controller/look`.
     pub fn controllers<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = &'a Name> {
         let runs = self.runs(host);
-        runs.filter(|(_, component)| component.world.exports(&interface::controller::LOOK))
+        runs.filter(|(_, component)| component.world.exports(&Look::INTERFACE))
             .map(|(name, _)| name)
     }
 
@@ -982,6 +985,28 @@ mod tests {
             6478306d2d73797374656d2e6472760120ababababababababababababababab
             ababababababababababababababababab010475736572066c6170746f70"#]]
         .assert_eq(&hex(&envelope.message()));
+    }
+
+    #[test]
+    fn a_world_of_an_earlier_version_has_what_a_later_one_serves() {
+        let interface = |text: &str| text.parse::<Interface>().expect("an interface");
+        let world = World {
+            imports: vec![interface("test:a/b@1.0.0")],
+            exports: ["test:a/b@1.0.0", "wasi:http/handler@0.3.0"]
+                .map(interface)
+                .into(),
+        };
+        for (version, imports, exports) in [
+            ("1.0.0", true, true),
+            ("1.2.0", true, false),
+            ("2.0.0", false, false),
+        ] {
+            let named = interface(&format!("test:a/b@{version}"));
+            assert_eq!(world.imports(&named), imports, "{version}");
+            assert_eq!(world.exports(&named), exports, "{version}");
+        }
+        assert!(world.exports(&interface("wasi:http/handler@0.3.2")));
+        assert!(!world.exports(&interface("wasi:http/handler@0.4.0")));
     }
 
     #[test]
