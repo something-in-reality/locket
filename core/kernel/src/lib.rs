@@ -1,6 +1,20 @@
 //! The kernel: the only native program on a host. It runs the components that the host's system
 //! has, and delivers each request of a caller to the component that answers it, here or on another
 //! host, if the newest declaration admits it.
+//!
+//! | Question | Module |
+//! |---|---|
+//! | Who may call whom? | `routes` |
+//! | How does a call get there, and what ends it? | `calls`, and `wire` between hosts |
+//! | What does a component have of its kernel? | `handle`, with its log in `database`, its secrets and tokens in `signer` |
+//! | What is a native component? | `native`, and `own` for the kernel's own functions |
+//! | What runs here? | `routes` decides, `inner` starts and replaces |
+//! | How does an instance start, fail and end? | `instance` |
+//! | What can an instance reach? | `state`, and `link` for the interfaces of other components |
+//! | How do the values of a call get in and out of it? | `codec`, `pipe` for streams, `web` for HTTP |
+//! | Which declaration is the newest, and who has it? | `stored` decides, `inner` takes it, `own` hands it on |
+//! | What does the host say of itself? | `inner` (`status`), and `own` publishes it |
+//! | How does the kernel end? | `inner` (`stop`), and `handle` (`running`) finds out |
 
 use std::collections::BTreeMap;
 use std::fmt;
