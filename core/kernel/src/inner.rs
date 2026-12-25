@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -94,10 +94,10 @@ pub(crate) struct Inner {
     /// Locked while a declaration is compared with the applied one, stored and applied, and while the
     /// slots change to another system's components.
     declaring: Mutex<()>,
-    slots: Mutex<BTreeMap<Name, Placed>>,
+    /// `None` once the kernel has stopped.
+    slots: Mutex<Option<BTreeMap<Name, Placed>>>,
     /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
-    stopped: AtomicBool,
 }
 
 impl fmt::Debug for Inner {
@@ -154,9 +154,8 @@ impl Inner {
                 applied,
                 stored: watch::Sender::new(Stored::default()),
                 declaring: Mutex::default(),
-                slots: Mutex::default(),
+                slots: Mutex::new(Some(BTreeMap::new())),
                 changed: Arc::default(),
-                stopped: AtomicBool::new(false),
             }
         });
         match Stored::kept(inner.read_stored(), &inner.common.identity.locket(), format) {
@@ -198,14 +197,13 @@ impl Inner {
     }
 
     pub(crate) fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        let slots = std::mem::take(&mut *self.slots.lock());
+        let slots = self.slots.lock().take();
         drop(slots);
         self.changed.notify_one();
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.slots.lock().is_none()
     }
 
     pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
@@ -337,7 +335,7 @@ impl Inner {
                 (name.clone(), kernel::Component { version, state })
             });
         let slots = self.slots.lock();
-        let placed = slots.iter().map(|(name, placed)| {
+        let placed = slots.iter().flatten().map(|(name, placed)| {
             let (serving, next) = placed.versions();
             let version = Some(next.unwrap_or(serving).version.clone());
             let state = placed.state();
@@ -370,11 +368,9 @@ impl Inner {
             )
         };
         let mut slots = self.slots.lock();
-        // Read under the lock that `stop` takes once it has set `stopped`, so no slot starts after
-        // `stop` has emptied them.
-        if self.is_stopped() {
+        let Some(slots) = slots.as_mut() else {
             return;
-        }
+        };
         let running = slots
             .iter()
             .map(|(name, placed)| (name, placed.versions()))
@@ -403,7 +399,7 @@ impl Inner {
     pub(crate) fn loaded(&self, name: &Name, shown: &Shown) {
         let mut slots = self.slots.lock();
         shown.set(State::Running);
-        if let Some(placed) = slots.get_mut(name) {
+        if let Some(placed) = slots.as_mut().and_then(|slots| slots.get_mut(name)) {
             placed.loaded(shown);
         }
     }
@@ -516,7 +512,7 @@ impl Inner {
     /// Has the target of `request` handle it for as long as the declaration, and the target if it is
     /// native, admit it: the call, and the body of its answer, end once a new one does not.
     async fn deliver(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.is_stopped() {
             return Err(Refused::Stopped.into());
         }
         let (target, interface) = (request.target.clone(), request.interface.clone());
@@ -566,11 +562,10 @@ impl Inner {
 
     fn jobs(&self, target: &Name, interface: &Interface) -> Result<Jobs, Refused> {
         let slots = self.slots.lock();
+        let slots = slots.as_ref().ok_or(Refused::Stopped)?;
         let placed = slots.get(target);
-        placed.map_or_else(
-            || Err(Refused::Uninstalled(target.clone())),
-            |placed| placed.jobs(interface),
-        )
+        let placed = placed.ok_or_else(|| Refused::Uninstalled(target.clone()))?;
+        placed.jobs(interface)
     }
 
     fn head(&self, sender: Sender, target: Name, interface: Interface, function: &str) -> Head {

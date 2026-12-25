@@ -397,7 +397,7 @@ impl Task {
             .map_err(|error| because("instantiate", error))?;
         let exports = exports(&loaded.component, instance, &mut store)
             .map_err(|error| because("resolve exports", error))?;
-        let kernel = self.handle.kernel().map_err(report)?;
+        let kernel = self.handle.running().map_err(report)?;
         kernel.loaded(self.handle.component(), &self.shown);
         drop(kernel);
         let jobs = &mut self.jobs;

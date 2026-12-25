@@ -103,8 +103,8 @@ impl Handle {
         self.common.identity.caller(&self.component)
     }
 
-    /// Returns the kernel, for a call, unless it has stopped.
-    pub(crate) fn kernel(&self) -> Result<Arc<Inner>, Refused> {
+    /// Returns the kernel, unless it has stopped.
+    pub(crate) fn running(&self) -> Result<Arc<Inner>, Refused> {
         let kernel = self.kernel.upgrade();
         kernel
             .filter(|kernel| !kernel.is_stopped())
@@ -118,7 +118,7 @@ impl Handle {
         function: &str,
         message: Message,
     ) -> Result<Message> {
-        let kernel = self.kernel()?;
+        let kernel = self.running()?;
         let routes = kernel.routes()?;
         let caller = self.caller();
         let (target, host) = Inner::answering(&routes, &caller, interface)?;

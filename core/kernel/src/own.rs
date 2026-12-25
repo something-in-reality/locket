@@ -2,7 +2,7 @@
 //! declarations it stores, and publishes those it applies and its status.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
@@ -79,14 +79,14 @@ pub(crate) fn declare(inner: &Inner, request: Head, message: &Message) -> Result
     Ok(Message::from(schema::encode(&newer)))
 }
 
-/// Keeps every other host at the declarations that `inner` stores. Each host does the same, so all
+/// Keeps every other host at the declarations that `kernel` stores. Each host does the same, so all
 /// of them end on the newest that any has.
-pub(crate) async fn hand(inner: Weak<Inner>, mut stored: watch::Receiver<Stored>) {
+pub(crate) async fn hand(kernel: Handle, mut stored: watch::Receiver<Stored>) {
     loop {
         let declarations = stored.borrow_and_update().clone();
         let hosts = declarations.applied().map(|declaration| &declaration.hosts);
         let hosts = hosts.into_iter().flat_map(BTreeMap::keys);
-        let kept = hosts.map(|host| keep(&inner, host, declarations.all()));
+        let kept = hosts.map(|host| keep(&kernel, host, declarations.all()));
         let kept = futures::future::join_all(kept);
         let changed = tokio::select! {
             biased;
@@ -102,20 +102,20 @@ pub(crate) async fn hand(inner: Weak<Inner>, mut stored: watch::Receiver<Stored>
 /// Hands `declarations` to the kernel of `host`, and takes any newer one that it answers with. Then
 /// asks the host to answer once it stores another, and hands them again when it does or the call is
 /// cut, as for a host that lost its disk.
-async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
+async fn keep(kernel: &Handle, host: &Name, declarations: Vec<Signed>) {
     let after = declarations
         .last()
         .map(|newest| newest.envelope.digest.clone());
     let handed = schema::encode(&Declare { declarations });
     let another = schema::encode(&Declared { after });
+    if kernel.host() == host {
+        return;
+    }
     let mut waits = CALLS.build();
     loop {
-        let Some(inner) = inner.upgrade().filter(|inner| !inner.is_stopped()) else {
+        let Ok(inner) = kernel.running() else {
             return;
         };
-        if inner.host() == host {
-            return;
-        }
         let ask = async |interface, function, values: &Vec<u8>| {
             let sender = Sender::Component(native::KERNEL);
             let (kernel, values) = ((&native::KERNEL, host), Message::from(values.clone()));
@@ -159,13 +159,13 @@ pub(crate) async fn relay(
     }
 }
 
-/// Publishes the status of `inner`, and the envelope of the declaration that it runs where its host
+/// Publishes the status of `kernel`, and the envelope of the declaration that it runs where its host
 /// is the database's: at each change, and every [`STATUS`], as the database may since be restored
 /// from before them. A change while a status waits for the database takes that one's place.
-pub(crate) async fn publish(inner: Weak<Inner>, database: Handle) {
-    let statuses = Topic::<Status, _>::from(database.clone());
-    let declared = Topic::<Envelope, _>::from(database);
-    let Some(mut changes) = inner.upgrade().map(|inner| changes(&inner)) else {
+pub(crate) async fn publish(kernel: Handle) {
+    let statuses = Topic::<Status, _>::from(kernel.clone());
+    let declared = Topic::<Envelope, _>::from(kernel.clone());
+    let Ok(mut changes) = kernel.running().map(|inner| changes(&inner)) else {
         return;
     };
     let publish = async |status: &Status, envelope: Option<Envelope>| {
@@ -181,9 +181,8 @@ pub(crate) async fn publish(inner: Weak<Inner>, database: Handle) {
     let mut due = Instant::now();
     let mut waits = WAITS.build();
     loop {
-        let running = inner.upgrade().filter(|inner| !inner.is_stopped());
-        let Some((status, envelope)) = running.map(|inner| (inner.status(), deployed(&inner)))
-        else {
+        let running = kernel.running();
+        let Ok((status, envelope)) = running.map(|inner| (inner.status(), deployed(&inner))) else {
             return;
         };
         if published.as_ref() != Some(&status) || due <= Instant::now() {

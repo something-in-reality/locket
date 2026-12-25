@@ -25,7 +25,7 @@ impl Handle {
     ) -> Result<R::Response> {
         let call = || self.request(&request);
         let call = (call.retry(WAITS))
-            .when(|error| error.is_transient() && self.kernel().is_ok())
+            .when(|error| error.is_transient() && self.running().is_ok())
             .notify(|error, _| tracing::debug!("`{topic}` is not answered: {error}"));
         call.await
     }

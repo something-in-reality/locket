@@ -178,7 +178,7 @@ impl WasiHttpHooks for Handle {
     ) -> Sent {
         let handle = self.clone();
         Box::new(async move {
-            let kernel = handle.kernel();
+            let kernel = handle.running();
             let kernel = kernel.map_err(|_| Error::DestinationUnavailable)?;
             let response = kernel.fetch(&handle.caller(), request).await?;
             let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(async { Ok(()) });
@@ -213,7 +213,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                     Err(code) => return Ok((Err(code),)),
                 };
                 let handle = accessor.with(|mut store| store.get().handle.clone());
-                let delivered = async { handle.kernel()?.app(request).await };
+                let delivered = async { handle.running()?.app(request).await };
                 let delivered = delivered.await;
                 let response = match delivered {
                     Ok(response) => Ok(accessor.with(

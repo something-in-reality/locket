@@ -1,6 +1,5 @@
 //! Calls between kernels.
 
-use std::sync::Weak;
 use std::time::Duration;
 
 use identity::EndpointId;
@@ -9,9 +8,8 @@ use schema::wire::Request;
 pub(crate) use schema::wire::{Head, Sender};
 use schema::{Error, Name, Result};
 
-use crate::Message;
-use crate::inner::Inner;
 use crate::refused::Refused;
+use crate::{Handle, Message};
 
 pub(crate) async fn call(
     endpoint: &net::Endpoint,
@@ -46,17 +44,18 @@ pub(crate) async fn answers(endpoint: &net::Endpoint, peer: EndpointId, head: He
 }
 
 /// The kernel as the other kernels call it.
-pub(crate) struct Calls(pub(crate) Weak<Inner>);
+pub(crate) struct Calls(pub(crate) Handle);
 
 impl net::Handler for Calls {
+    /// A kernel that has stopped admits every host, to say so in its answer. It has nothing else to answer.
     fn admits(&self, peer: EndpointId) -> bool {
-        self.0.upgrade().is_some_and(|inner| inner.member(peer))
+        self.0.running().map_or(true, |kernel| kernel.member(peer))
     }
 
     /// Answers `request`. A refusal is one for now if the request names a newer declaration than
     /// the one that the kernel applies, which may admit it.
     async fn answer(&self, peer: EndpointId, request: Message<Request>) -> Result<Message> {
-        let inner = self.0.upgrade().ok_or(Refused::Stopped)?;
+        let inner = self.0.running()?;
         let Message { value, body } = request;
         let Request { head, values } = value;
         let behind = inner.serial() < head.serial;

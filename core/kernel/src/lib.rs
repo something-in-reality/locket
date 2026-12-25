@@ -241,16 +241,15 @@ impl Builder {
     pub async fn start(self) -> Result<Kernel, Error> {
         engine::create().map_err(Error::Engine)?;
         let inner = Inner::start(self).await?;
-        let weak = Arc::downgrade(&inner);
-        inner.endpoint.serve(wire::Calls(weak.clone()));
-        let database = inner.handle_of(schema::native::KERNEL);
+        let kernel = inner.handle_of(schema::native::KERNEL);
+        inner.endpoint.serve(wire::Calls(kernel.clone()));
         let tasks = [
-            tokio::spawn(own::hand(weak.clone(), inner.watch_stored())),
+            tokio::spawn(own::hand(kernel.clone(), inner.watch_stored())),
             tokio::spawn(own::relay(
                 inner.endpoint.clone(),
                 inner.watch_declaration(),
             )),
-            tokio::spawn(own::publish(weak, database)),
+            tokio::spawn(own::publish(kernel)),
         ];
         Ok(Kernel {
             inner,
