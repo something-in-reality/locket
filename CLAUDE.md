@@ -176,7 +176,9 @@ opened it last has it. If anything fails, it closes the log, waits, and opens it
   database does not answer. So no component keeps a copy, and none waits for the database to act on what it knew.
 - Positions are 1, 2, 3 and so on. A reader after a position that the log has not reached is refused, and starts anew.
 - A host's clock is right, as NTP keeps it. Nothing here corrects one.
-- A host writes only its own keys of `locket.*`. The newest event of a key stays, and a topic says how long
+- Each event of `locket.*` has one writer, by its component and host, which the database checks (`takes`): the kernel for
+  the first two topics below, a controller for its own resources, `proxy` for the certificates, and the component that
+  switches a host for its failures and backups. Any other component that has the topic reads it. The newest event of a key stays, and a topic says how long
   an older one does. A changed shape is a new
   major version of the topic.
 - What a program writes to its log is not a fact. It stays on its host, in the journal. A failure is a fact.

@@ -45,6 +45,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - An app is built against the interfaces of the release, whatever its `deps/` has of them.
 - A topic belongs to the one component that declares it, with one retention. Those of `locket.*` have the retention that
   locket gives them, for whichever component declares them.
+- An event of `locket.*` is written by the one component that it is of, on its own host: the kernel, a provider for what it
+  makes, the proxy, and the one that switches the host. Any other component that has the topic reads it.
 - The newest event of a key stays. An older one stays as long as the retention says after the one that replaced it.
 - An app has the memory, the settings and the topics that its flake gives it, or the host's modules do, and none of them is
   a setting that the kernel gives.

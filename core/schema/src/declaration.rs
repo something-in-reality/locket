@@ -24,6 +24,8 @@ use serde_with::{DisplayFromStr, MapSkipError, serde_as};
 
 use crate::database::{Hash, Put};
 use crate::interface::programs;
+use crate::native::KERNEL;
+use crate::proxy::PROXY;
 use crate::resource::Key;
 use crate::{
     Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, TopicName,
@@ -685,8 +687,9 @@ pub const PERIOD: u64 = 30 * 24 * 60 * 60;
 struct Own {
     topic: TopicName,
     retention: Retention,
-    /// Whether a host writes only the keys that are its name, or begin with it and `/`.
-    hosted: bool,
+    /// Whether a component writes a key. Nobody else writes one, so whoever reads an event has it from the one
+    /// component that it is true of.
+    writes: fn(&Placement, &str) -> bool,
     /// Whether a key parses as the event's, or `None` if the event has none.
     key: Option<fn(&str) -> bool>,
     /// Whether a value is the event of the key.
@@ -694,14 +697,14 @@ struct Own {
 }
 
 impl Own {
-    fn keyed<E: Event>(retention: Retention) -> Own
+    fn keyed<E: Event>(retention: Retention, writes: fn(&Placement, &str) -> bool) -> Own
     where
         E::Key: FromStr + fmt::Display,
     {
         Own {
             topic: E::TOPIC,
             retention,
-            hosted: false,
+            writes,
             key: Some(|key| key.parse::<E::Key>().is_ok()),
             event: |key, value| {
                 let event = crate::decode::<E>(value);
@@ -710,21 +713,14 @@ impl Own {
         }
     }
 
-    fn hosted<E: Event>(retention: Retention) -> Own
-    where
-        E::Key: FromStr + fmt::Display,
-    {
-        Own {
-            hosted: true,
-            ..Own::keyed::<E>(retention)
-        }
-    }
-
-    fn keyless<E: Event<Key = ()>>(retention: Retention) -> Own {
+    fn keyless<E: Event<Key = ()>>(
+        retention: Retention,
+        writes: fn(&Placement, &str) -> bool,
+    ) -> Own {
         Own {
             topic: E::TOPIC,
             retention,
-            hosted: false,
+            writes,
             key: None,
             event: |_, value| crate::decode::<E>(value).is_ok(),
         }
@@ -732,14 +728,28 @@ impl Own {
 }
 
 fn own() -> [Own; 6] {
+    let period = Retention::Period(PERIOD);
     [
-        Own::keyless::<Envelope>(Retention::Forever),
-        Own::hosted::<crate::kernel::Status>(Retention::Period(0)),
-        Own::keyed::<crate::certificate::Certificate>(Retention::Period(PERIOD)),
-        Own::keyed::<crate::service::Failure>(Retention::Period(PERIOD)),
-        Own::hosted::<crate::resource::Resource>(Retention::Forever),
-        Own::hosted::<crate::backup::Backup>(Retention::Period(PERIOD)),
+        Own::keyless::<Envelope>(Retention::Forever, |by, _| by.component == KERNEL),
+        Own::keyed::<crate::kernel::Status>(Retention::Period(0), |by, key| {
+            by.component == KERNEL && key == by.host.as_str()
+        }),
+        Own::keyed::<crate::certificate::Certificate>(period, |by, _| by.component == PROXY),
+        Own::keyed::<crate::service::Failure>(period, switches),
+        Own::keyed::<crate::resource::Resource>(Retention::Forever, |by, key| {
+            let key = key.parse::<Key>();
+            key.is_ok_and(|key| (&key.host, &key.controller) == (&by.host, &by.component))
+        }),
+        Own::keyed::<crate::backup::Backup>(period, switches),
     ]
+}
+
+/// Returns whether `by` is the component that switches its host, and `key` is the host's name, or begins with it and
+/// `/`.
+fn switches(by: &Placement, key: &str) -> bool {
+    let of_host = key.strip_prefix(by.host.as_str());
+    [nix::NIXOS, nix::NIX_DARWIN].contains(&by.component)
+        && of_host.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Returns each of locket's own topics.
@@ -747,25 +757,19 @@ pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `topic` takes `put` from `caller`, whose topic it is ([`Declaration::owns`]).
+/// Returns whether `topic` takes `put` from `caller`, whose topic it is ([`Declaration::owns`]). A component that has
+/// one of locket's own reads it, and writes what is its own to say.
 pub fn takes(caller: &Caller, topic: &TopicName, put: &Put) -> bool {
     let mut own = own().into_iter();
     let Some(own) = own.find(|own| own.topic == *topic) else {
         return true;
     };
     let (key, value) = (put.key.as_deref(), put.value.as_deref());
-    let writes = |key: &str| {
-        own.key.is_some_and(|parses| parses(key))
-            && (!own.hosted || caller.host().is_some_and(|host| hosts(host, key)))
-    };
-    key.is_some() == own.key.is_some()
+    let writes = |by: &Placement| (own.writes)(by, key.unwrap_or_default());
+    caller.placement().is_some_and(writes)
+        && key.is_some() == own.key.is_some()
+        && key.zip(own.key).is_none_or(|(key, parses)| parses(key))
         && value.is_none_or(|value| (own.event)(key, value))
-        && key.is_none_or(writes)
-}
-
-fn hosts(host: &Name, key: &str) -> bool {
-    key.strip_prefix(host.as_str())
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -835,11 +839,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::backup::Backup;
     use crate::certificate::Certificate;
     use crate::interface::http::HANDLER as HTTP_HANDLER;
     use crate::kernel::Status;
-    use crate::native::KERNEL;
     use crate::resource::{Key, Resource, Stage};
+    use crate::service::Failure;
     use crate::test::names::USER;
     use crate::test::{CLOUD, LAPTOP, LOCKET, SITE, VM};
 
@@ -850,8 +855,6 @@ mod tests {
     fn locket(seed: u8) -> Seed<Locket> {
         crate::test::root(seed.into()).child(&name("home"))
     }
-
-    const PROXY: Name = Name::from_static("proxy");
 
     fn with_proxy() -> Declaration {
         let mut declaration = Declaration::default();
@@ -1077,7 +1080,7 @@ mod tests {
         let declaration = Declaration::default();
         let controller = |host: &Name| Key {
             host: host.clone(),
-            controller: nix::BUILDER,
+            controller: KERNEL,
             resource: None,
         };
         let made = |host: &Name| Resource {
@@ -1107,25 +1110,46 @@ mod tests {
     }
 
     #[test]
-    fn a_key_is_of_a_host_if_it_is_its_name_or_begins_with_it_and_a_slash() {
-        for key in ["vm", "vm/", "vm/postgresql.service"] {
-            assert!(hosts(&VM, key), "`{key}`");
+    fn each_event_of_lockets_own_is_written_by_the_component_whose_it_is() {
+        let by = |component: &Name, host: &Name| {
+            Caller::Component(Placement {
+                component: component.clone(),
+                host: host.clone(),
+            })
+        };
+        let user = Caller::User {
+            user: USER.parse().expect("a user"),
+            host: VM,
+        };
+        let (proxy, nixos) = (by(&PROXY, &CLOUD), by(&nix::NIXOS, &VM));
+        let provider = by(&name("dns"), &VM);
+        let kernel = kernel(&VM);
+        for (topic, key, writer) in [
+            (Envelope::TOPIC, None, &kernel),
+            (Status::TOPIC, Some("vm"), &kernel),
+            (Certificate::TOPIC, Some("example.org"), &proxy),
+            (Failure::TOPIC, Some("vm/postgresql.service"), &nixos),
+            (Backup::TOPIC, Some("vm"), &nixos),
+            (
+                Resource::TOPIC,
+                Some("vm/dns/example.org/record a"),
+                &provider,
+            ),
+        ] {
+            let writers = [&kernel, &proxy, &nixos, &provider, &user, &Caller::Holder];
+            for caller in writers {
+                let taken = takes(caller, &topic, &put(key, None));
+                assert_eq!(taken, caller == writer, "{caller}: `{topic}`");
+            }
+            let elsewhere = by(&writer.placement().expect("a component").component, &LAPTOP);
+            // There is one proxy that orders, and one database that publishes what is deployed.
+            let anywhere = [Certificate::TOPIC, Envelope::TOPIC].contains(&topic);
+            let taken = takes(&elsewhere, &topic, &put(key, None));
+            assert_eq!(taken, anywhere, "{elsewhere}: `{topic}`");
         }
         for key in ["", "/", "gues", "vms", "vm-2/unit", "cloud/vm", "Guest"] {
-            assert!(!hosts(&VM, key), "`{key}`");
-        }
-    }
-
-    #[test]
-    fn a_certificate_is_written_from_any_host() {
-        let certificate = Put::set(&Certificate {
-            key: None,
-            name: crate::test::HOSTNAME,
-            chain: String::new(),
-        });
-        for caller in [kernel(&CLOUD), kernel(&LAPTOP)] {
-            let taken = takes(&caller, &Certificate::TOPIC, &certificate);
-            assert!(taken, "{caller}");
+            let taken = takes(&nixos, &Failure::TOPIC, &put(Some(key), None));
+            assert!(!taken, "`{key}`");
         }
     }
 
@@ -1173,19 +1197,6 @@ mod tests {
         let notes = TopicName::from_static("site.notes.v1");
         let note = put(Some("cloud"), Some(vec![1]));
         assert!(takes(&kernel(&VM), &notes, &note));
-    }
-
-    #[test]
-    fn a_user_writes_the_keys_of_their_host_alone() {
-        let declaration = Declaration::default();
-        let vm = crate::encode(&crate::test::status(&declaration, &VM));
-        let status = put(Some("vm"), Some(vm));
-        let root = |host: Name| Caller::User {
-            user: "root".parse().expect("a user"),
-            host,
-        };
-        assert!(takes(&root(VM), &Status::TOPIC, &status));
-        assert!(!takes(&root(CLOUD), &Status::TOPIC, &status));
     }
 
     fn empty(serial: u64) -> Declaration {
