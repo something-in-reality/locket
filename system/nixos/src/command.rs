@@ -114,8 +114,8 @@ pub(crate) fn trial(period: ConfirmTimeout) -> Command {
     activation(&[&timer, Checks::Skip.options()].concat(), PROFILE, "test")
 }
 
-/// Returns the command that activates `system` under the rollback that starts after `period`, and ends once
-/// that has started. The rollback waits for the activation, so systemd ends that before.
+/// Returns the command that starts the activation of `system`, under the rollback that starts after `period`.
+/// The rollback waits for the activation to end, so systemd ends one that still runs after nine tenths of that.
 pub(crate) fn switch(system: &StorePath, period: ConfirmTimeout) -> Command {
     let file = format!("{LOGS}/{}", log(SWITCH));
     let options = [

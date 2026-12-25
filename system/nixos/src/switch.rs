@@ -139,7 +139,11 @@ const UNCONFIRMED: &str = "switch not confirmed before the timeout; reverted";
 pub(crate) fn steps(need: &Need, found: &Host) -> Vec<Act> {
     let target = &need.system.path;
     let Systems {
-        runs, boots, tries, ..
+        runs,
+        boots,
+        tries,
+        began,
+        ..
     } = &found.systems;
     let (running, booting) = (runs == target, boots == target);
     let stop = || found.reverts.then_some(Act::Stop);
@@ -158,13 +162,15 @@ pub(crate) fn steps(need: &Need, found: &Host) -> Vec<Act> {
         let reached = [Act::Reach].into_iter().chain(stop()).chain(reset());
         reached.chain([Act::Commit(need.clone())]).collect()
     };
-    let rest = match (running, booting) {
-        _ if tries.as_ref() == Some(target) => {
-            return match tried(target, found, running, booting) {
-                Some(act) => vec![act],
-                None => commit(),
-            };
+    if tries.as_ref() == Some(target) {
+        match tried(target, found, running, booting) {
+            None => return commit(),
+            // It ended for the declaration that began it. A newer one tries the system afresh.
+            Some(Act::GiveUp(..)) if !running && *began < Some(need.serial) => {}
+            Some(act) => return vec![act],
         }
+    }
+    let rest = match (running, booting) {
         (true, true) if tries.is_some() => vec![Act::End],
         (true, true) => vec![],
         (true, false) => return commit(),
@@ -240,6 +246,7 @@ mod tests {
                 runs: path(runs),
                 boots: path(boots),
                 tries: tries.map(path),
+                began: tries.map(|_| 1),
                 refused: None,
             },
             ..Host::of(&path(runs))
@@ -330,6 +337,30 @@ mod tests {
             ),
         ] {
             assert_eq!(steps(&need, &found), expected, "{found:?}");
+        }
+        // A newer declaration goes on with a trial, and tries afresh a system whose trial has ended.
+        let newer = Need { serial: 2, ..need };
+        let again = Act::Try(newer.clone());
+        let restarted = Host {
+            rebooted: true,
+            ..host("old", "new", Some("new"))
+        };
+        let failed = Host {
+            activation: Some("exit-code".to_owned()),
+            ..armed("new", "old", Some("new"))
+        };
+        let why = "activation failed: exit-code".to_owned();
+        for (found, expected) in [
+            (
+                armed("old", "old", Some("new")),
+                vec![Act::Activate(path("new"))],
+            ),
+            (restarted, vec![Act::Restore(path("old")), again.clone()]),
+            (host("old", "old", Some("new")), vec![again]),
+            // It runs what failed, and first goes back.
+            (failed, vec![Act::GiveUp(why, Undo::Revert)]),
+        ] {
+            assert_eq!(steps(&newer, &found), expected, "{found:?}");
         }
     }
 }

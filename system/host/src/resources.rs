@@ -185,27 +185,30 @@ pub fn unless_refused<S, A>(
 pub async fn systems() -> Result<Systems> {
     let read = Command::new(READLINK, ["-f", CURRENT, PROFILE]);
     let printed = Process::output(read).await?;
-    let (tries, refused) = match trial().await? {
-        Some(Trial { system, ended, .. }) if ended.is_none() => (Some(system), None),
-        Some(Trial {
-            serial,
-            system,
-            ended: Some(why),
-        }) => (
-            None,
-            Some(Refusal {
-                serial,
-                system,
-                why,
-            }),
-        ),
-        _ => (None, None),
-    };
+    let (mut tries, mut began, mut refused) = (None, None, None);
+    if let Some(Trial {
+        serial,
+        system,
+        ended,
+    }) = trial().await?
+    {
+        match ended {
+            None => (tries, began) = (Some(system), Some(serial)),
+            Some(why) => {
+                refused = Some(Refusal {
+                    serial,
+                    system,
+                    why,
+                });
+            }
+        }
+    }
     match store::paths(&printed)?.as_slice() {
         [runs, boots] => Ok(Systems {
             runs: runs.clone(),
             boots: boots.clone(),
             tries,
+            began,
             refused,
         }),
         _ => Err(Error::Invalid {

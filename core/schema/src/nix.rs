@@ -192,6 +192,9 @@ pub struct Systems {
     pub boots: StorePath,
     /// The system that the host has begun to switch to, and has neither committed to nor given up.
     pub tries: Option<StorePath>,
+    /// The serial of the declaration for which it began to.
+    #[serde(skip)]
+    pub began: Option<u64>,
     pub refused: Option<Refusal>,
 }
 
@@ -211,6 +214,7 @@ impl Systems {
             runs: system.clone(),
             boots: system.clone(),
             tries: None,
+            began: None,
             refused: None,
         }
     }

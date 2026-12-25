@@ -19,16 +19,22 @@ pub(crate) enum Act {
 }
 
 /// Returns the next step toward the system that `need` names. A component that finds a trial was
-/// restarted by it, and learns from what the Mac runs how it ended.
+/// restarted by it, and learns from what the Mac runs how it ended, for the declaration that began it: a newer
+/// one tries the system afresh.
 pub(crate) fn next(need: &Need, systems: &Systems) -> Option<Act> {
     let target = &need.system.path;
     let Systems {
-        runs, boots, tries, ..
+        runs,
+        boots,
+        tries,
+        began,
+        ..
     } = systems;
     let switched = runs == target && boots == target;
+    let own = *began >= Some(need.serial);
     match tries {
         Some(_) if switched => Some(Act::End),
-        Some(tried) if tried == target && boots == target => Some(Act::Fail(runs.clone())),
+        Some(tried) if own && tried == target && boots == target => Some(Act::Fail(runs.clone())),
         _ if switched => None,
         _ => Some(Act::Activate(need.clone())),
     }
@@ -113,9 +119,19 @@ mod tests {
                 runs: path(runs),
                 boots: path(boots),
                 tries: Some(path("new")),
+                began: Some(1),
                 refused: None,
             };
             assert_eq!(next(&need, &systems), Some(expected), "{systems:?}");
         }
+        let systems = Systems {
+            runs: path("old"),
+            tries: Some(path("new")),
+            began: Some(1),
+            ..Systems::of(&path("new"))
+        };
+        let newer = Need { serial: 2, ..need };
+        let again = Act::Activate(newer.clone());
+        assert_eq!(next(&newer, &systems), Some(again));
     }
 }

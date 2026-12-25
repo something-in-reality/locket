@@ -87,6 +87,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   until it is.
 - A host that restarts while it switches runs what it ran before until the next deploy, since the new system may have brought
   it down. The log says so.
+- A trial that ended, by a restart, by its time or by a failed activation, is refused for the deploy that began it. The next
+  one with the same system tries it afresh. One that has not ended goes on for the next deploy.
 - What the builder's nix refuses of what the command gives it, or cannot store, ends the deploy with nix's reason. A copy
   that is cut short is made again, and the command says why.
 - A diff asks each controller what a deploy would do, and that asks its provider: nothing is answered from what was found

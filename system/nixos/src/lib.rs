@@ -60,7 +60,7 @@ async fn beside(host: Name) -> Infallible {
 enum Own {
     System {
         #[serde(flatten)]
-        host: Host,
+        host: Box<Host>,
         /// What the system boots that the host runs.
         #[serde(skip)]
         boots: Box<Boots>,
@@ -89,7 +89,7 @@ impl Controller for Nixos {
         _: &str,
         wanted: &Wanted,
     ) -> locket::schema::Result<Resources<State<Own>>> {
-        let host = settled().await?;
+        let host = Box::new(settled().await?);
         let boot = boot(&host.systems).await?;
         let boots = Box::new(boots(CURRENT).await?);
         let own = [
@@ -135,7 +135,7 @@ impl Controller for Nixos {
         let acts = confirm.chain(acts).map(Step::Own);
         let steps: Vec<_> = fetch.into_iter().chain(acts).collect();
         let to = State::Own(Own::System {
-            host: Host::of(&need.system.path),
+            host: Box::new(Host::of(&need.system.path)),
             boots: boots.clone(),
         });
         let switch =
@@ -180,7 +180,11 @@ impl Nixos {
                 Ok(())
             }
             Act::Reset(units) => ran(command::reset(units)).await,
-            Act::Restore(runs) => install(runs, Checks::Skip).await,
+            // Nothing is tried yet, and what a newer declaration interrupted may still write the entry.
+            Act::Restore(runs) => {
+                let restored = install(runs, Checks::Skip).await;
+                restored.map_err(|error| transient(Report::new(&error)))
+            }
             Act::Try(need) if restarts(&need.system.path).await? => {
                 begin(need).await?;
                 reboot(&need.system.path).await

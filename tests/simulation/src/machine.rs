@@ -16,7 +16,8 @@
 //! An invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
 //! program rejects arguments it does not recognize, and `systemd-run` refuses a transient unit
 //! whose name is loaded, as systemd does: the rollback's timer while it is armed, and the
-//! activation while it runs, or after it failed until its failure is reset. While somebody else activates a
+//! activation while it runs, or after it failed until its failure is reset, and the install of a boot entry
+//! while that runs. While somebody else activates a
 //! system, a unit that does not wait for that fails.
 //!
 //! The job of its backup writes what `locket-backup-save` does, to the journal on NixOS and to its file on
@@ -205,6 +206,8 @@ struct Inner {
     failing: bool,
     /// Whether somebody else activates a system.
     locked: bool,
+    /// Whether the unit runs that installs a boot entry.
+    installing: bool,
     /// Whether the ESP has no room for another boot entry.
     full: bool,
     /// Whether a backup fails and writes [`UNSAVED`].
@@ -275,6 +278,7 @@ impl Machine {
             root,
             failing: false,
             locked: false,
+            installing: false,
             full: false,
             unsaved: false,
             backups: (0, 0),
@@ -376,8 +380,10 @@ impl Machine {
         if !timer && words.iter().any(|word| waits(word)) {
             unlocked(&Arc::downgrade(&self.inner)).await;
         }
-        if words.contains(&format!("--unit={BOOT}").as_str()) {
+        let installs = words.contains(&format!("--unit={BOOT}").as_str());
+        if installs && !std::mem::replace(&mut self.inner.lock().installing, true) {
             tokio::time::sleep(INSTALLS).await;
+            self.inner.lock().installing = false;
         }
         match self.state().boots == boots {
             true => Ok(()),
@@ -649,6 +655,7 @@ impl Machine {
         let loaded = match unit {
             ROLLBACK => inner.timer.is_some(),
             SWITCH => inner.activation != Activation::Inactive,
+            BOOT => inner.installing,
             _ => false,
         };
         if loaded {
@@ -850,6 +857,7 @@ fn booted(inner: &mut Inner) -> io::Result<()> {
         inner.state.current = inner.state.profile.clone();
     }
     inner.timer = None;
+    inner.installing = false;
     inner.activation = Activation::Inactive;
     (inner.job, inner.run) = (Job::Ended(None), None);
     inner.backups = (0, 0);
