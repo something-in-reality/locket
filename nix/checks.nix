@@ -28,12 +28,18 @@ in
 
       chain = self.lib.outputs {
         self = ./checks/chain;
-        notes = self.lib.app { self = self.templates.app.path; } {
-          name = "notes";
+        inherit notes;
+      };
+
+      # The flake of the app `notes`, which also has a module of a host.
+      notes =
+        self.lib.app { self = self.templates.app.path; } {
           settings.greeting = "hello";
           topics."notes.note.v1" = "30 days";
+        }
+        // {
+          nixosModules.default.systemd.services.notes.script = "true";
         };
-      };
 
       # Whether `value` evaluates.
       evaluates = value: (builtins.tryEval (builtins.deepSeq value null)).success;
@@ -353,14 +359,15 @@ in
               };
             inherit got;
           };
-        "an app is the component of its name that its flake sets, on the hosts and at the hostnames that the file has" =
+        "an app is the component of its name that its flake says, on the hosts and at the hostnames that the file has, and nothing else of a host" =
           let
             cloud = chain.nixosConfigurations."home/cloud";
-            notes = cloud.config.locket.components.notes;
+            component = cloud.config.locket.components.notes;
             got = chain.lockets.home.components.notes // {
-              inherit (notes) memory package settings;
-              inherit (builtins.fromJSON (builtins.unsafeDiscardStringContext notes.file.text)) world;
+              inherit (component) memory package settings;
+              inherit (builtins.fromJSON (builtins.unsafeDiscardStringContext component.file.text)) world;
               etc = cloud.config.environment.etc ? "locket/components/notes.json";
+              service = cloud.config.systemd.services ? notes;
             };
           in
           {
@@ -376,9 +383,57 @@ in
                   exports = [ "wasi:http/handler@0.3.2" ];
                 };
                 zones = false;
-                package = (self.lib.app { self = self.templates.app.path; } { }).packages.aarch64-linux.default;
+                package = notes.packages.aarch64-linux.default;
                 etc = true;
+                service = false;
               };
+            inherit got;
+          };
+        "an app's flake says values of its component alone, and those that a host's modules may replace" =
+          let
+            # The component of the app, whose flake says `component` too, on a host that has `module` too.
+            on =
+              component: module:
+              (
+                (import ./locket.nix {
+                  inherit self;
+                  platforms = systems;
+                  inputs.notes = notes // {
+                    component = notes.component // component;
+                  };
+                  directory = "${./checks/chain}";
+                } "chain/home.nix").systems.cloud.extendModules
+                  { modules = [ module ]; }
+              ).config.locket.components.notes;
+            says = component: evaluates (builtins.toJSON (removeAttrs (on component { }) [ "file" ]));
+            got = {
+              replaced =
+                (on {
+                  settings = {
+                    greeting = "hello";
+                    name = "world";
+                  };
+                } { locket.components.notes.settings.greeting = "good day"; }).settings;
+              taken = lib.filterAttrs (_: says) {
+                itself = { };
+                zones.zones = true;
+                module.imports = [ { hostnames = [ "other.example.org" ]; } ];
+                world.world = "/etc/hosts";
+                forced-world.world = lib.mkForce notes.component.world;
+                forced-memory.memory = lib.mkForce "1 GiB";
+                forced-settings.settings = lib.mkForce { };
+                forced-setting.settings.greeting = lib.mkForce "hello";
+                conditional.topics = lib.mkIf true { };
+              };
+            };
+          in
+          {
+            holds =
+              got.replaced == {
+                greeting = "good day";
+                name = "world";
+              }
+              && lib.attrNames got.taken == [ "itself" ];
             inherit got;
           };
         "the relay is served by the proxy alone" =

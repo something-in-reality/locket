@@ -94,10 +94,11 @@ impl Evaluated {
 }
 
 /// Returns each way in which `to` differs from `from`, a line each; first each component that
-/// becomes `root` on its hosts, or opens sockets there, or no longer does.
+/// becomes `root` on its hosts, or opens sockets there, or no longer does, and the topics of each new one.
 pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
     let mut lines = reaching("root", World::is_root, (from, to));
     lines.extend(reaching("sockets", World::is_networked, (from, to)));
+    lines.extend(topics(from, to));
     let hosts = (&from.hosts, &to.hosts);
     lines.extend(compared("host", hosts, host));
     let components = (&from.components, &to.components);
@@ -202,6 +203,20 @@ fn reaching(
     let gained = new.difference(&old).map(|name| line(Mark::New, name));
     let lost = old.difference(&new).map(|name| line(Mark::Remove, name));
     gained.chain(lost).collect()
+}
+
+/// Returns a line for each component that `from` has not, with the topics that it reads and writes, if it has any.
+fn topics(from: &Declaration, to: &Declaration) -> Vec<Line> {
+    let new = to.components.iter();
+    let new = new.filter(|(name, component)| {
+        !from.components.contains_key(*name) && !component.topics.is_empty()
+    });
+    let lines = new.map(|(name, component)| {
+        let topics: Vec<_> = component.topics.keys().map(ToString::to_string).collect();
+        let topics = topics.join(", ");
+        Line::change(Mark::New, format!("component {name}: topics {topics}"))
+    });
+    lines.collect()
 }
 
 /// `differs` says how two entries of one key differ.
@@ -338,5 +353,9 @@ mod tests {
         ];
         assert_eq!(told(&running, &next), expected);
         assert!(told(&next, &running).contains(&"- component site: root".to_owned()));
+        next.components.remove(&SITE);
+        let new = told(&next, &running);
+        assert_eq!(new[0], "+ component site: topics notes.note.v1");
+        assert!(new.contains(&"+ component site".to_owned()));
     }
 }

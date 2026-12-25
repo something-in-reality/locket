@@ -48,6 +48,9 @@ What is wrong in the files is refused with its reason, and nothing changes.
 - The newest event of a key stays. An older one stays as long as the retention says after the one that replaced it.
 - An app has the memory, the settings and the topics that its flake gives it, or the host's modules do, and none of them is
   a setting that the kernel gives.
+- An app's flake says that, its world and its package, and changes nothing else of a host. What an app may do is what its
+  world imports, and whatever is `root` beside it is a module that the files list.
+- A diff names each component that becomes `root` or opens sockets, and the topics of each new one.
 
 **Secrets**
 

@@ -74,7 +74,7 @@ person writes.
   function, checks the meaning and computes the declaration. Anything refused is refused before anything changes.
 - No permission and none of locket's own components is written there. A component is an option of the systems of the
   hosts that it runs on, `locket.components.<name>` (`nix/modules/components.nix`): its world, and its settings, memory
-  and topics. The `component.nix` beside the world of each of locket's own sets it, and the module of an app's flake. It is
+  and topics. The `component.nix` beside the world of each of locket's own sets it, and `nix/locket.nix` that of an app. It is
   in the host's system as `/etc/locket/components/<name>.json`, whose build loads the component (`locketd check`).
 - A module tells locket what it needs through `locket.state`, `locket.serve` and `locket.records`. A hostname is served
   by exactly one thing.
@@ -88,7 +88,9 @@ person writes.
   when a file that its `LoadCredential` names changes.
 - A sealed file, `*.secret`, is an age file whose header names its readers: each component that uses it, on its host,
   and each host with a user. A deploy seals a file again where other readers use it, with no key but its own host's.
-- An app is a flake over `lib.app`, which has its settings, a `world.wit` and a `src/lib.rs`: a component that exports `wasi:http/handler`, which any host of WASI serves. It is the flake input of its name, in the locket's
+- An app is a flake over `lib.app`, which has its settings, a `world.wit` and a `src/lib.rs`: a component that exports
+  `wasi:http/handler`, which any host of WASI serves. The flake says values, its output `component`, and no module of it
+  is ever imported: what is `root` is a module that a person lists. It is the flake input of its name, in the locket's
   directory or in a repository of its own. It runs on each host that the files list for it, and the first that answers
   serves a request. One that has hostnames and a folder of state, as its world imports `wasi:filesystem`, runs on one
   host.

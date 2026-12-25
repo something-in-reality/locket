@@ -1,6 +1,6 @@
 # `locket.components`: what a host runs under its kernel, a component by its name, as `systemd.services` has its
-# services. A flake's module sets it: that of an app (`lib.app`), or `component.nix` beside the world of each of
-# locket's own. What a component may do is what its world imports. The host's system has each as a file,
+# services. An app's is set by what its flake says of it (`nix/locket.nix`), and each of locket's own by the
+# `component.nix` beside its world. What a component may do is what its world imports. The host's system has each as a file,
 # /etc/locket/components/<name>.json, which the kernel reads as it starts and as it is reloaded.
 {
   config,
@@ -19,13 +19,13 @@ let
     {
       options = {
         world = mkOption {
-          type = types.path;
+          type = types.pathInStore;
           example = lib.literalExpression "./world.wit";
           description = "The component's `world.wit`. The interfaces that its world imports are all that the component may call, and those that it exports answer other components.";
         };
 
         package = mkOption {
-          type = types.path;
+          type = types.pathInStore;
           default = "${cfg.package.components}/${name}";
           defaultText = lib.literalMD "the component of its name in locket's release";
           description = "The package whose `component.wasm` the component is.";

@@ -140,25 +140,44 @@ let
       lib.attrValues (lib.filterAttrs (name: _: name == provider) (providers "guest"))
     );
 
-  # The modules of the apps on the host `name`, of `class`: the default module of each one's flake input, which sets
-  # the component of the app's name, with the hostnames that the file has for it.
+  # The components of the apps on the host `name`, each with the hostnames that the file has for it. The flake input of
+  # an app's name says the rest: its world, its package, and its settings, topics and memory, which are defaults
+  # that a host's modules may replace. Each value is given its priority here, which leaves one with a priority or a
+  # condition of its own as an attribute set that its option's type refuses, and the input sets nothing else of a host.
   apps =
-    class: name:
-    lib.concatLists (
-      lib.mapAttrsToList (
-        app:
-        { hosts, hostnames }:
-        lib.optionals (lib.elem name hosts) [
-          (inputs.${app} or (throw "no flake input `${app}` for the app `${app}`"))."${class}Modules".default
-          (lib.setDefaultModuleLocation file { locket.components.${app} = { inherit hostnames; }; })
-        ]
-      ) locket.apps
-    );
+    name:
+    lib.mapAttrs (
+      app:
+      { hostnames, ... }:
+      let
+        input = inputs.${app} or (throw "no flake input `${app}` for the app `${app}`");
+        component =
+          input.component or (throw "the flake input `${app}` has no `component`, as `lib.app` makes one");
+        others = lib.attrNames (
+          removeAttrs component [
+            "memory"
+            "settings"
+            "topics"
+            "world"
+          ]
+        );
+      in
+      lib.throwIf (others != [ ])
+        "the flake input `${app}` has `component.${lib.head others}`: an app says its `world`, `settings`, `topics` and `memory` alone"
+        (
+          lib.mapAttrsRecursive (_: lib.mkDefault) (removeAttrs component [ "world" ])
+          // lib.mapAttrs (_: lib.mkOverride lib.modules.defaultOverridePriority) {
+            inherit hostnames;
+            inherit (component) world;
+            package = input.packages.${hosts.${name}.platform}.default;
+          }
+        )
+    ) (lib.filterAttrs (_: app: lib.elem name app.hosts) locket.apps);
 
   # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
-  # kernel's module, with the kernel enabled, and its name, users, locket and relay; what its machine needs; on the
+  # kernel's module, with the kernel enabled, and its name, users, apps, locket and relay; what its machine needs; on the
   # proxy, where it runs NixOS, the relay, and the firewall admitting HTTP, HTTPS and every host's `locket.serve`
-  # public ports; hjem, where the host has users; and each app, and module that it lists, and of its users.
+  # public ports; hjem, where the host has users; and each module that it lists, and of its users.
   system =
     name: host:
     let
@@ -189,6 +208,7 @@ let
             networking.hostName = name;
             services.locket.enable = true;
             locket = {
+              components = apps name;
               inherit (locket) name;
               inherit (host) users;
               builder.enable = name == locket.builder or null;
@@ -211,7 +231,6 @@ let
           })
         ]
         ++ guest (host.machine.provider or null)
-        ++ apps class name
         ++ lib.optional (class == "nixos" && name == locket.proxy or null) (
           lib.setDefaultModuleLocation file {
             networking.firewall.allowedTCPPorts = [

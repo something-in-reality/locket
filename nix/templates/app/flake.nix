@@ -5,7 +5,6 @@
   outputs =
     inputs:
     inputs.locket.lib.app inputs {
-      name = "app";
       settings.greeting = "hello";
     };
 }

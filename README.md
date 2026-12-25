@@ -89,6 +89,9 @@ apps.site = {
 };
 ```
 
+The app's flake says its settings, topics and memory, and its world what it may call. It sets nothing else of a host. An app
+that needs a service of the system has a module for it, which you import in one of your `modules/`.
+
 Any other host of WASI serves it too. The first command builds it, the second serves it at `http://localhost:8080`:
 
 ```console

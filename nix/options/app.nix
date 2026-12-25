@@ -1,4 +1,4 @@
-# An app of the locket, `apps.<app>`: the flake input of its name, whose default module sets the component of that name
+# An app of the locket, `apps.<app>`: the flake input of its name, whose `component` is that of the same name on each host
 # (`nix/modules/components.nix`).
 { lib, ... }:
 let
