@@ -243,10 +243,15 @@
   "relay": "relay.example.org",
   "resources": {
     "dns": {
-      "example.org": {
-        "record www.example.org A": [
-          "192.0.2.1"
-        ]
+      "places": {
+        "example.org": {
+          "record www.example.org A": [
+            "192.0.2.1"
+          ]
+        }
+      },
+      "versions": {
+        "vm": "/nix/store/1l851vv8h8qh4rz4ig4m4n64px63dl3d-dns.json"
       }
     }
   },

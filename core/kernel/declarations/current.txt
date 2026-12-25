@@ -36,7 +36,7 @@ component:site@cloud has site.note.v1
 component:site@cloud opens key
 component:site@laptop has site.note.v1
 component:site@vm has site.note.v1
-dns makes record www.example.org A of example.org: ["192.0.2.1"]
+dns on vm makes record www.example.org A of example.org: ["192.0.2.1"]
 laptop has a backup in the storage
 laptop reaches the storage as //iam.example.org/host-laptop
 locket-key calls locket:kernel/host@3.0.0 of database@cloud

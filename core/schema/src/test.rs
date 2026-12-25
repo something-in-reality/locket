@@ -10,8 +10,8 @@ use identity::{Root, Seed};
 use serde_json::json;
 
 use crate::declaration::{
-    Builder, Component, Declaration, Forward, Host, Item, Platform, Signed, Storage, System, Tls,
-    World,
+    Builder, Component, Declaration, Forward, Host, Item, Made, Platform, Signed, Storage, System,
+    Tls, World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{self, State, Status};
@@ -272,7 +272,10 @@ pub fn filled() -> Declaration {
     let name = Name::from_static("dns");
     components.extend([(SITE, site), (name.clone(), dns)]);
     let record = [(text("record www.example.org A"), json!(["192.0.2.1"]))];
-    let resources = BTreeMap::from([(text("example.org"), record.into())]);
+    let made = Made {
+        versions: [(VM, version(&name))].into(),
+        places: [(text("example.org"), record.into())].into(),
+    };
     let lost = Key {
         host: VM,
         controller: name.clone(),
@@ -294,7 +297,7 @@ pub fn filled() -> Declaration {
         builder,
         proxy: Some(CLOUD),
         relay: Some(Hostname::from_static("relay.example.org")),
-        resources: [(name, resources)].into(),
+        resources: [(name, made)].into(),
         components,
         losing: [lost].into(),
     }

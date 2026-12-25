@@ -1,11 +1,12 @@
 //! What the providers share: the client of an API ([`http`]), its token ([`token`]), the
-//! resources that it makes ([`wanted`]), the mark on what the locket made ([`owner`]), and a
+//! resources that it makes ([`places`] and [`wanted`]), the mark on what the locket made ([`owner`]), and a
 //! new machine's disk ([`disk`]).
 
 use std::collections::BTreeMap;
 
+use locket::schema::declaration::Places;
 use locket::schema::identity::{Id, Locket};
-use locket::schema::setting::{LOCKET_ID, TOKEN};
+use locket::schema::setting::{HOST, LOCKET_ID, TOKEN, VERSION};
 use locket::schema::{self, Name, Result};
 use locket::{Declared, key};
 use serde::de::DeserializeOwned;
@@ -27,12 +28,27 @@ pub fn settings<T: DeserializeOwned>(what: &str, settings: &Value) -> Result<T, 
     })
 }
 
-/// Returns what `declared` has `provider` make: the resources of each of its places, by name.
+/// Returns what `declared` has `provider` make, or `retry` where that is not written for this version of the provider,
+/// which the next one replaces once the host has switched.
+pub fn places<'a>(declared: &'a Declared, provider: &Name) -> Result<Option<&'a Places>> {
+    let Some(made) = declared.declaration.resources.get(provider) else {
+        return Ok(None);
+    };
+    let (host, version) = (locket::setting(HOST)?, locket::setting::<String>(VERSION)?);
+    let written = made.versions.get::<Name>(&host);
+    if written.is_none_or(|written| written.as_str() != version) {
+        let why = "the declaration is written for another version, which comes with the host's next system";
+        return Err(schema::Error::Retry(why.to_owned()));
+    }
+    Ok(Some(&made.places))
+}
+
+/// Returns the [`places`] of `provider` with the settings of each resource as `T`.
 pub fn wanted<T: DeserializeOwned>(
     declared: &Declared,
     provider: &Name,
 ) -> Result<BTreeMap<String, BTreeMap<String, T>>> {
-    let places = declared.declaration.resources.get(provider);
+    let places = places(declared, provider)?;
     let places = places.into_iter().flatten().map(|(place, resources)| {
         let resources = resources.iter().map(|(name, made)| {
             let what = format!("`{name}` of `{provider} {place}`");

@@ -3,15 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use schema::declaration::{self, Ports};
+use schema::declaration::{self, Places, Ports};
 use schema::dns::Record;
 use schema::{Caller, Hostname, Name, Placement, native};
 use serde_json::{Value, json};
 
 use crate::{Class, Error, Machine, Manifest, Storage, declare};
 
-/// The resources of each place of each provider, by name, with their settings.
-pub(crate) type Resources = BTreeMap<Name, BTreeMap<String, BTreeMap<String, Value>>>;
+/// The resources of each provider.
+pub(crate) type Resources = BTreeMap<Name, Places>;
 
 impl Manifest<'_> {
     /// Returns what each provider makes: the resources of its accounts, the machine of each host, the bucket

@@ -123,12 +123,21 @@ fn allows(declaration: &Declaration, systems: &Declaration) -> BTreeSet<String> 
         });
         rights.extend(opens);
     }
-    for (provider, places) in &declaration.resources {
-        let makes = places.iter().flat_map(|(place, resources)| {
-            let resources = resources.iter();
-            resources.map(move |(name, how)| format!("{provider} makes {name} of {place}: {how}"))
-        });
-        rights.extend(makes);
+    for (provider, made) in &declaration.resources {
+        // A provider makes what is written for its own version, which that of `systems` is.
+        let own = &systems.resources[provider].versions;
+        let hosts = own
+            .iter()
+            .filter(|(host, own)| made.versions.get(*host) == Some(*own));
+        for (host, _) in hosts {
+            let makes = made.places.iter().flat_map(|(place, resources)| {
+                let resources = resources.iter();
+                resources.map(move |(name, how)| {
+                    format!("{provider} on {host} makes {name} of {place}: {how}")
+                })
+            });
+            rights.extend(makes);
+        }
     }
     rights.extend(
         declaration

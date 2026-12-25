@@ -10,7 +10,6 @@ use std::rc::Rc;
 use controller::{Change, Controller, Facts, Permit, Resources};
 use futures::lock::Mutex;
 use futures::try_join;
-use locket::schema::declaration::Declaration;
 use locket::schema::{Name, Result};
 use locket::{Declared, setting};
 use serde::Serialize;
@@ -92,7 +91,7 @@ impl Controller for GoogleCloud {
     type Step = Step;
 
     async fn wanted(&self, declared: &Declared, _: &Facts) -> Result<BTreeMap<String, Wanted>> {
-        wanted(&declared.declaration)
+        wanted(declared)
     }
 
     async fn find(&self, project: &str, wanted: &Wanted) -> Result<Resources<State>> {
@@ -130,12 +129,12 @@ impl Controller for GoogleCloud {
     }
 }
 
-fn wanted(declaration: &Declaration) -> Result<BTreeMap<String, Wanted>> {
+fn wanted(declared: &Declared) -> Result<BTreeMap<String, Wanted>> {
     let mut wanted: BTreeMap<String, Wanted> = BTreeMap::new();
-    let projects = declaration.resources.get(&GoogleCloud::NAME);
+    let projects = provider::places(declared, &GoogleCloud::NAME)?;
     for (project, resources) in projects.into_iter().flatten() {
         let made = wanted.entry(project.clone()).or_default();
-        made.builder = declaration.builder.host.to_string();
+        made.builder = declared.declaration.builder.host.to_string();
         for (name, settings) in resources {
             match name.split_once(' ') {
                 Some(("machine", host)) => {

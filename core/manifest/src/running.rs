@@ -14,8 +14,11 @@ impl Locket {
         };
         for (name, host) in &self.hosts {
             let machine = declaration::machine(name);
-            let places = running.resources.iter().flat_map(|(provider, places)| {
-                let has = places.iter().filter(|(_, it)| it.contains_key(&machine));
+            let places = running.resources.iter().flat_map(|(provider, made)| {
+                let has = made
+                    .places
+                    .iter()
+                    .filter(|(_, it)| it.contains_key(&machine));
                 has.map(move |(place, _)| (provider, place))
             });
             let same = |at: &(&Name, &String)| {

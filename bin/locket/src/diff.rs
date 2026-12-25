@@ -509,10 +509,14 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
 /// Returns a line for each resource that `to` leaves as it is, as it no longer has its account. Then one
 /// for each provider whose token `to` no longer has.
 fn leaves(from: &Declaration, to: &Declaration) -> Vec<Line> {
-    let accounts = from.resources.iter().flat_map(|(provider, accounts)| {
+    let accounts = from.resources.iter().flat_map(|(provider, made)| {
         let kept = to.resources.get(provider);
-        let kept = move |account: &String| kept.is_some_and(|kept| kept.contains_key(account));
-        let left = accounts.iter().filter(move |(account, _)| !kept(account));
+        let kept =
+            move |account: &String| kept.is_some_and(|kept| kept.places.contains_key(account));
+        let left = made
+            .places
+            .iter()
+            .filter(move |(account, _)| !kept(account));
         left.map(move |(account, resources)| (provider, account, resources))
     });
     let leaves = accounts.flat_map(|(provider, account, resources)| {
@@ -549,7 +553,7 @@ pub(crate) fn changed(key: &Key, change: &Change) -> Line {
 
 #[cfg(test)]
 mod tests {
-    use schema::declaration::{Item, Storage};
+    use schema::declaration::{Item, Made, Storage};
     use schema::nix::NIXOS;
     use schema::resource::At;
     use schema::test::{self, CLOUD, SITE, VM};
@@ -568,7 +572,11 @@ mod tests {
         let made =
             ["bucket web", "machine web"].map(|name| (name.to_owned(), serde_json::Value::Null));
         let account = ("acme".to_owned(), made.into());
-        with.resources.insert(name, [account].into());
+        let made = Made {
+            places: [account].into(),
+            ..Made::default()
+        };
+        with.resources.insert(name, made);
         let lines = |to: &Declaration| {
             let lines = leaves(&with, to).into_iter();
             lines.map(|line| line.text().to_owned()).collect::<Vec<_>>()

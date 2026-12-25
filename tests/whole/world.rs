@@ -1179,7 +1179,8 @@ fn said(declaration: &Declaration) -> Files {
         Some((name.to_string(), app))
     });
     let resources = |provider| -> BTreeMap<&String, Value> {
-        let places = declaration.resources.get(provider).into_iter().flatten();
+        let made = declaration.resources.get(provider);
+        let places = made.into_iter().flat_map(|made| &made.places);
         let places = places.map(|(place, resources)| {
             let resources = resources.clone().into_iter();
             (place, Value::Object(resources.collect()))
@@ -1226,7 +1227,7 @@ fn said(declaration: &Declaration) -> Files {
             .resources
             .get("google-cloud")
             .into_iter()
-            .flatten())
+            .flat_map(|made| &made.places))
         .filter_map(|(_, resources)| resources.get(&format!("machine {CLOUD}")))
         .any(|settings| settings.to_string().contains(nix::LARGE)),
         accounts: accounts.collect(),

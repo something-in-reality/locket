@@ -68,7 +68,7 @@ impl Controller for Cloudflare {
     type Step = Write;
 
     async fn wanted(&self, declared: &Declared, facts: &Facts) -> Result<BTreeMap<String, Zone>> {
-        let zones = declared.declaration.resources.get(&Cloudflare::NAME);
+        let zones = provider::places(declared, &Cloudflare::NAME)?;
         let zones: Vec<_> = zones.into_iter().flatten().collect();
         let mut addresses = BTreeMap::new();
         for (name, host) in zones.iter().flat_map(|(_, resources)| *resources) {

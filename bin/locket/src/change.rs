@@ -6,7 +6,7 @@ use anyhow::Result;
 use identity::{Root, Seed};
 use manifest::{Files, Manifest, Printed, SecretFile, Versions};
 use schema::Name;
-use schema::declaration::{Component, Declaration, Host, World};
+use schema::declaration::{Component, Declaration, Host, Made, World};
 use schema::nix::{NIX_DARWIN, NIXOS};
 
 use crate::files::{self, Again, Opener, Stale, Within};
@@ -109,11 +109,12 @@ pub(crate) fn changes(from: &Declaration, to: &Declaration) -> Vec<Line> {
     lines.extend(compared("host", hosts, host));
     let components = (&from.components, &to.components);
     lines.extend(compared("component", components, component));
-    let none = BTreeMap::new();
+    let none = Made::default();
     let providers: BTreeSet<&Name> = from.resources.keys().chain(to.resources.keys()).collect();
     for provider in providers {
         let [had, has] = [from, to].map(|it| it.resources.get(provider).unwrap_or(&none));
-        lines.extend(compared(provider.as_str(), (had, has), |_, _| Vec::new()));
+        let places = (&had.places, &has.places);
+        lines.extend(compared(provider.as_str(), places, |_, _| Vec::new()));
     }
     let places = |it: &Declaration| {
         [
@@ -161,10 +162,9 @@ pub(crate) fn unlike(from: &Declaration, to: &Declaration) -> Option<&'static st
             let sealed = it.components.get(&name)?.sealed.iter();
             Some(sealed.map(|(name, item)| (name, item.0.keys().collect::<Vec<_>>())))
         });
-        let resources = it.resources.iter().flat_map(|(provider, places)| {
-            let resources = places
-                .iter()
-                .flat_map(|(place, it)| it.iter().map(move |it| (place, it)));
+        let resources = it.resources.iter().flat_map(|(provider, made)| {
+            let resources =
+                (made.places.iter()).flat_map(|(place, it)| it.iter().map(move |it| (place, it)));
             resources.map(move |(place, (name, settings))| {
                 // A release has the images of its machines.
                 let settings = (!name.starts_with("machine ")).then_some(settings);
@@ -322,7 +322,11 @@ mod tests {
         let zones = |zones: &[&str]| {
             let zones = zones.iter();
             let zones = zones.map(|zone| ((*zone).to_owned(), BTreeMap::new()));
-            [(Name::from_static("cloudflare"), zones.collect())].into()
+            let made = Made {
+                places: zones.collect(),
+                ..Made::default()
+            };
+            [(Name::from_static("cloudflare"), made)].into()
         };
         let mut running = Declaration {
             resources: zones(&["example.com"]),

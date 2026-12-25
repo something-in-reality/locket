@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
-use schema::declaration::{self, Declaration, NAMESPACE};
+use schema::declaration::{self, Declaration, Made, NAMESPACE};
 use schema::dns::{Kind, Record};
 use schema::interface::builder::STORE;
 use schema::interface::filesystem::PREOPENS;
@@ -105,7 +105,16 @@ impl Manifest<'_> {
             losing: BTreeSet::new(),
         };
         let table = Table::of(&declaration)?;
-        declaration.resources = self.resources(&declaration.hosts, &table.names())?;
+        let resources = self.resources(&declaration.hosts, &table.names())?;
+        let made = resources.into_iter().map(|(provider, places)| {
+            let versions = self.printed.hosts.iter();
+            let versions = versions.filter_map(|(host, it)| {
+                Some((host.clone(), it.components.get(&provider)?.clone()))
+            });
+            let versions = versions.collect();
+            (provider, Made { versions, places })
+        });
+        declaration.resources = made.collect();
         credentials(&mut declaration, &keys)?;
         for Use {
             host,

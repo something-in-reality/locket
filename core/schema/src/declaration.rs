@@ -238,16 +238,29 @@ pub struct Declaration {
     /// The hostname of the locket's relay, which each host's endpoint uses beside iroh's, and which issues
     /// the tokens of the components. `None` for iroh's alone.
     pub relay: Option<Hostname>,
-    /// What each provider makes: in each of its places, an account or a host, each resource by its name,
-    /// with its settings, which only that provider reads.
+    /// What each provider makes.
     #[serde(default)]
-    pub resources: BTreeMap<Name, BTreeMap<String, BTreeMap<String, Value>>>,
+    pub resources: BTreeMap<Name, Made>,
     pub components: BTreeMap<Name, Component>,
     /// Each resource that whoever deployed it named as lost. A controller changes no other in a way
     /// that loses what cannot be made again.
     #[serde_as(as = "BTreeSet<DisplayFromStr>")]
     #[serde(default)]
     pub losing: BTreeSet<Key>,
+}
+
+/// The resources of each place of a provider, an account or a host, by name, with their settings.
+pub type Places = BTreeMap<String, BTreeMap<String, Value>>;
+
+/// What a provider makes, which only the version of the provider that it is written for reads: another one could take
+/// a resource that is named otherwise now for one that is no longer wanted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    /// The version of the provider in the system of each of its hosts: the store path of its file.
+    #[serde(default)]
+    pub versions: BTreeMap<Name, nix::StorePath>,
+    #[serde(default)]
+    pub places: Places,
 }
 
 /// Where the locket keeps its events, their files and its hosts' backups.
