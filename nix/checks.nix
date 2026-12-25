@@ -240,6 +240,37 @@ in
               };
             inherit got;
           };
+        "a new locket with a host of each class evaluates" =
+          let
+            file = builtins.toFile "locket.nix" ''
+              {
+                name = "example";
+                users = [ "user" "other-user" ];
+                hosts = builtins.mapAttrs (_: platform: { inherit platform; modules = [ "base" ]; }) {
+                  laptop = "aarch64-darwin";
+                  server = "x86_64-linux";
+                };
+              }
+            '';
+            new = import ./locket.nix {
+              inherit self;
+              platforms = systems;
+              inputs = { };
+              directory = "${./templates/locket}";
+            } "../${baseNameOf file}";
+            got = {
+              evaluates = evaluates new.printed.hosts;
+              primary = new.systems.laptop.config.system.primaryUser;
+            };
+          in
+          {
+            holds =
+              got == {
+                evaluates = true;
+                primary = "user";
+              };
+            inherit got;
+          };
         "a chain's locket has the name of its file, and the tokens of its own accounts on its builder" =
           let
             got = lib.mapAttrs (_: printed: {

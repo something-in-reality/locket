@@ -81,6 +81,12 @@ in
     }
 
     (lib.mkIf cfg.enable {
+      # The user whose nix-darwin's settings of one user are: the host's first, unless a module says another. It goes
+      # before hjem's own default, which refuses a Mac that names none.
+      system.primaryUser = lib.mkIf (config.locket.users != [ ]) (
+        lib.mkOverride 900 (lib.head config.locket.users)
+      );
+
       system.activationScripts.preActivation.text = ''
         install -d -m 0700 "${support}" "${cfg.stateDirectory}" "${output}"
         # An activation starts each job again whose file changes, and this one runs it: launchd reads the new file
