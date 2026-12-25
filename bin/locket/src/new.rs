@@ -6,7 +6,7 @@ use manifest::Files;
 use schema::Name;
 
 use crate::line::Line;
-use crate::{Exit, Machine, Project, key};
+use crate::{Exit, Machine, Project, files, key};
 
 const LOCKET: &str = "github:something-in-reality/locket";
 
@@ -31,6 +31,7 @@ pub(crate) async fn locket(
             (file.parse()).with_context(|| format!("invalid locket name `{file}`"))?
         }
     };
+    files::outside(&directory, &machine.key.clone()?, "the locket's key")?;
     let nix = machine.nix();
     let made = nix.init(&directory, &format!("{LOCKET}#locket")).await;
     made.with_context(|| format!("failed to create the locket `{name}`"))?;

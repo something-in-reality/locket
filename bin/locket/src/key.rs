@@ -10,7 +10,7 @@ use schema::{Name, native};
 use zeroize::Zeroizing;
 
 use crate::change::{Evaluated, changes};
-use crate::files::Within;
+use crate::files::{self, Within};
 use crate::line::Line;
 use crate::{Exit, Machine, Refusal};
 
@@ -60,6 +60,8 @@ pub(crate) async fn credential(
 ) -> Result<Exit> {
     let root = read(machine)?;
     let mut evaluated = Evaluated::read(machine, within).await?;
+    let directory = machine.working.join(directory);
+    files::outside(&evaluated.directory, &directory, "the host's credential")?;
     let locket = evaluated.files.locket.clone();
     let Some(configured) = locket.hosts.get(host) else {
         bail!("no host `{host}` in locket `{}`", locket.name);
@@ -81,7 +83,6 @@ pub(crate) async fn credential(
     let envelope = envelope.sign(None, &root.child(&locket.name));
     let signed = Signed { envelope, body };
     let credential = locket.credential(&root, host);
-    let directory = machine.working.join(directory);
     let write = |name: &str, bytes: &[u8]| -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
 

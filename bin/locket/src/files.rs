@@ -71,6 +71,27 @@ impl Directory {
     }
 }
 
+/// Refuses `path`, where the command would write `what`, if it is in the locket's `directory`: nix copies
+/// that to its store, which every user of the machine reads.
+pub(crate) fn outside(directory: &Path, path: &Path, what: &'static str) -> Result<()> {
+    let path = std::path::absolute(path)
+        .with_context(|| format!("failed to find `{}`", path.display()))?;
+    // What is not there yet comes to be in the nearest directory that is.
+    let there = path.ancestors().find_map(|it| it.canonicalize().ok());
+    let directory = directory
+        .canonicalize()
+        .with_context(|| format!("failed to find `{}`", directory.display()))?;
+    match there.is_some_and(|there| there.starts_with(&directory)) {
+        true => Err(Refusal::Inside {
+            what,
+            path,
+            directory,
+        }
+        .into()),
+        false => Ok(()),
+    }
+}
+
 fn has_locket(directory: &Path) -> bool {
     let chain = std::fs::read_dir(directory.join(Files::CHAIN));
     let mut chain = chain.into_iter().flatten().flatten();
@@ -355,7 +376,35 @@ mod tests {
     use manifest::Locket;
     use seal::{Recipients, recipient};
 
-    use super::read;
+    use super::{outside, read};
+    use crate::Refusal;
+
+    #[test]
+    fn what_would_be_in_the_lockets_directory_is_refused_however_its_path_is_written() {
+        let above = tempfile::tempdir().expect("a temporary directory");
+        let above = above.path();
+        let locket = above.join("locket");
+        std::fs::create_dir_all(locket.join("modules")).expect("directories");
+        std::os::unix::fs::symlink(&locket, above.join("link")).expect("a link");
+        let inside = |path: &str| {
+            let refused = outside(&locket, &above.join(path), "a key");
+            let refused = refused.map_err(|error| error.downcast::<Refusal>());
+            matches!(refused, Err(Ok(Refusal::Inside { .. })))
+        };
+        let paths = [
+            "locket",
+            "locket/first",
+            "locket/not/there/yet",
+            "locket/../locket/first",
+            "link/first",
+            "first",
+            "locket-first",
+            "locket/../first",
+            "not/there/yet",
+        ];
+        let refused: Vec<&str> = paths.into_iter().filter(|path| inside(path)).collect();
+        assert_eq!(refused, &paths[..5]);
+    }
 
     #[test]
     fn a_sealed_file_is_one_named_secret_but_for_those_beside_the_file_in_a_hidden_directory() {

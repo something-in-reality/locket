@@ -17,7 +17,7 @@ use crate::{Machine, Refusal};
 
 #[derive(Debug)]
 pub(crate) struct Evaluated {
-    directory: PathBuf,
+    pub(crate) directory: PathBuf,
     pub(crate) files: Files,
     printed: Printed,
     seal: Seal,

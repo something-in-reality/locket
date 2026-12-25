@@ -30,6 +30,12 @@ pub enum Refusal {
     /// The machine is of the first locket, and the files of the second.
     #[error("this machine is a host of the locket `{0}`, not of `{1}`")]
     Elsewhere(Name, Name),
+    #[error("{what} would be at `{}`, in the locket's directory `{}`", .path.display(), .directory.display())]
+    Inside {
+        what: &'static str,
+        path: PathBuf,
+        directory: PathBuf,
+    },
     #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
     #[error("failed to give {0} what it builds")]
@@ -97,6 +103,10 @@ impl Refusal {
                 return Some(format!(
                     "run `locket deploy` again once the cause is gone: the copy goes on from what {builder} has"
                 ));
+            }
+            Refusal::Inside { .. } => {
+                "choose a directory outside: nix copies the locket's to its store, which every user of the \
+                 machine can read"
             }
             Refusal::Unasked => "pass `--yes` to deploy without asking",
             Refusal::Nix(_) | Refusal::Unopened(..) | Refusal::Cancelled => return None,
