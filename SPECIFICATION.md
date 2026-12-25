@@ -83,6 +83,8 @@ What is wrong in the files is refused with its reason, and nothing changes.
   it down. The log says so.
 - What the builder's nix refuses of what the command gives it, or cannot store, ends the deploy with nix's reason. A copy
   that is cut short is made again, and the command says why.
+- The builder signs each system that it builds, and each derivation that it keeps for a host of another platform. A host
+  takes from it whatever has that signature.
 - A diff of files that are deployed already names each host that does not run them, and what it waits for or what failed.
   Where that is its system, also in a deploy that was refused, the line begins with the one that the host runs.
 - The builder's own machine keeps its machine type, because nothing would start it again once it is stopped.

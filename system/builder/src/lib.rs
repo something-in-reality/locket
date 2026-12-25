@@ -28,7 +28,7 @@ controller::export!(Builder);
 enum Work {
     Build(System, PublicKey),
     /// The machine that deploys copies the derivation to the builder ([`derivations`]).
-    Await(StorePath),
+    Await(StorePath, PublicKey),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +41,7 @@ impl Work {
     fn path(&self) -> &StorePath {
         match self {
             Work::Build(system, _) => &system.path,
-            Work::Await(derivation) => derivation,
+            Work::Await(derivation, _) => derivation,
         }
     }
 }
@@ -51,11 +51,12 @@ impl Work {
 fn wanted(declared: &Declared) -> BTreeMap<String, Work> {
     let declaration = &declared.declaration;
     let systems = declared.envelope.systems.iter().map(|(host, system)| {
+        let key = declaration.builder.key.clone();
         if declaration.builds_own(host) {
             let derivation = system.derivation.clone();
-            (host::derivation(host), Work::Await(derivation))
+            (host::derivation(host), Work::Await(derivation, key))
         } else {
-            let build = Work::Build(system.clone(), declaration.builder.key.clone());
+            let build = Work::Build(system.clone(), key);
             (host::system(host), build)
         }
     });
@@ -94,7 +95,7 @@ impl Controller for Builder {
         let lacking = wanted.iter();
         let lacking = lacking.filter(|(name, work)| !kept(name, work.path()));
         let (awaited, built): (Vec<_>, Vec<_>) =
-            lacking.partition(|(_, work)| matches!(work, Work::Await(_)));
+            lacking.partition(|(_, work)| matches!(work, Work::Await(..)));
         let keeps = awaited.into_iter().chain(built).map(|(name, work)| {
             let path = work.path().clone();
             Change::to(
@@ -118,21 +119,26 @@ impl Controller for Builder {
 }
 
 async fn keep(name: &str, work: &Work) -> host::Result<()> {
-    match work {
+    let key = match work {
         Work::Build(system, key) => {
             host::realise(system).await?;
-            sign(&system.path, key).await?;
+            key
         }
-        Work::Await(derivation) => {
+        Work::Await(derivation, key) => {
             let lacking = store::missing(std::slice::from_ref(derivation)).await?;
             if !lacking.is_empty() {
                 return Err(host::Error::Uncopied(derivation.clone()));
             }
+            key
         }
-    }
+    };
+    sign(work.path(), key).await?;
     store::link(&BUILDER, name, work.path()).await
 }
 
+/// Signs `path` and its closure, so that every host takes them. The builder vouches for what its
+/// store records, and compares no path's contents with its name: every build is made from the same
+/// store.
 async fn sign(path: &StorePath, key: &PublicKey) -> host::Result<()> {
     let secret = Zeroizing::new(derive(SIGNER.to_owned(), Kind::Ed25519).await?);
     let secret = secret.as_slice().try_into();
@@ -203,7 +209,8 @@ mod tests {
     fn the_builder_copies_before_it_builds_and_drops_what_is_not_wanted() {
         let kept = |name: &str| (name.to_owned(), Found::ours(Kept { path: path(name) }));
         let found: Resources<Kept> = ["kept", "gone"].map(kept).into();
-        let awaited = |name: &str| (name.to_owned(), Work::Await(path(name)));
+        let key = PublicKey::of("builds".to_owned(), &[7; 32]);
+        let awaited = |name: &str| (name.to_owned(), Work::Await(path(name), key.clone()));
         let wanted = BTreeMap::from(["kept", "new"].map(awaited));
         plans_once::<Builder>(&wanted, &found);
         let changes = Builder::plan(&wanted, &found).into_iter();

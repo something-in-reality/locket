@@ -89,6 +89,25 @@ fn a_deploy_does_not_wait_for_a_builder_that_refuses_a_derivation() {
 }
 
 #[test]
+fn a_host_takes_every_derivation_that_the_builder_keeps_for_it() {
+    live(Files::default(), async |life| {
+        stories::deploys(life, 0).await?;
+        life.world
+            .edit(|files| files.host(LAPTOP).revision = 2)
+            .await;
+        // The builder's own store makes the derivation, so nothing refuses it there.
+        life.world.record_address(LAPTOP, false);
+        let ended = life.deploy(VM, LONG).await;
+        let guarantee = "a_host_takes_every_derivation_that_the_builder_keeps_for_it";
+        must(
+            ended.as_ref().is_some_and(|ended| ended.code == 0),
+            guarantee,
+            &ended,
+        )
+    });
+}
+
+#[test]
 fn a_locket_lives_over_iroh_in_real_time() {
     let seed = *seeds().first().expect("a seed");
     let lived = lived(seed, Files::default(), Over::Iroh, None, async |life| {
