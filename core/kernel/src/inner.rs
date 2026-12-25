@@ -1,5 +1,4 @@
-//! A kernel's state, and its one operation: delivering a request from a caller to the component
-//! that answers it, if the kernel's routes admit it.
+//! A kernel's state: the declaration that it runs, the components that it runs for that, and its start and end.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -8,33 +7,26 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Weak};
 
-use backon::BackoffBuilder as _;
-use bytes::Bytes;
-use futures::stream::{self, FuturesUnordered};
-use futures::{Stream, StreamExt as _};
-use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
-use net::Body;
+use identity::{Credential, Host, Id, Locket, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Signed, Signer};
-use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
-use schema::kernel::{self, Ping, State, Status};
+use schema::kernel::{self, State, Status};
 use schema::native;
-use schema::{Caller, Error, Interface, Name, Placement, Request as _, Result};
+use schema::{Caller, Interface, Name, Result};
 use tokio::sync::{Notify, watch};
 
+use crate::calls::sender_on;
 use crate::component::{Components, installed};
 use crate::handle::Common;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::kept::Kept;
-use crate::native::{Called, Native, Natives};
-use crate::own::{CALLS, Own};
+use crate::native::{Native, Natives};
+use crate::own::Own;
 use crate::refused::Refused;
-use crate::routes::{self, Routes, Target};
+use crate::routes::{self, Routes};
 use crate::stored::Stored;
-use crate::wire::{self, Head, Sender};
-use crate::{Builder, Handle, Message, web};
-
-type Raw = Message<Vec<u8>>;
+use crate::wire::Sender;
+use crate::{Builder, Handle};
 
 /// The state of a native component that the declaration places on the host and its program lacks.
 const NATIVE: &str = "native component not loaded";
@@ -60,20 +52,6 @@ impl Identity {
 
     pub(crate) fn locket_name(&self) -> &Name {
         &self.0.names().locket
-    }
-}
-
-pub(crate) fn sender_on(host: &Name, sender: &Sender) -> Caller {
-    let host = host.clone();
-    match sender {
-        Sender::Component(component) => Caller::Component(Placement {
-            component: component.clone(),
-            host,
-        }),
-        Sender::User(user) => Caller::User {
-            user: user.clone(),
-            host,
-        },
     }
 }
 
@@ -226,7 +204,7 @@ impl Inner {
         self.watch_routes().now().ok_or(Refused::Undeclared)
     }
 
-    fn watch_routes(&self) -> routes::Watch {
+    pub(crate) fn watch_routes(&self) -> routes::Watch {
         routes::Watch {
             declaration: self.applied.subscribe(),
             installed: self.installed.subscribe(),
@@ -397,265 +375,13 @@ impl Inner {
         self.common.changed.notify_one();
     }
 
-    fn host_of(&self, peer: EndpointId) -> Option<Name> {
-        let declaration = self.declaration()?;
-        let mut hosts = declaration.hosts.iter();
-        let (host, _) = hosts.find(|(_, host)| EndpointId::from(host.id) == peer)?;
-        Some(host.clone())
-    }
-
-    fn holder(&self, peer: EndpointId) -> bool {
-        peer == EndpointId::from(self.common.identity.locket())
-    }
-
-    /// Returns whether the endpoint `peer` may connect. Any may to a kernel that has no
-    /// declaration, to hand it one: a declaration proves itself.
-    pub(crate) fn member(&self, peer: EndpointId) -> bool {
-        self.declaration().is_none() || self.host_of(peer).is_some() || self.holder(peer)
-    }
-
-    /// Handles `request` from the endpoint `peer`. Its caller is its sender on the host that the
-    /// declaration lists with the peer's key, so a host vouches for its own components and users
-    /// alone.
-    pub(crate) async fn inbound(
-        &self,
-        peer: EndpointId,
-        request: Head,
-        message: Raw,
-    ) -> Result<Raw> {
-        if self.declaration().is_none() && request.target == native::KERNEL {
-            return crate::own::declare(self, request, &message);
-        }
-        let caller = self.caller(peer, &request.sender)?;
-        self.deliver(caller, request, message).await
-    }
-
-    fn caller(&self, peer: EndpointId, sender: &Sender) -> Result<Caller, Refused> {
-        match self.host_of(peer) {
-            Some(host) => Ok(sender_on(&host, sender)),
-            None if self.holder(peer) => Ok(Caller::Holder),
-            None => Err(Refused::Stranger(peer)),
-        }
-    }
-
-    /// Returns the component that answers `interface` for `caller`, and the host on which it does.
-    pub(crate) fn answering<'a>(
-        routes: &'a Routes,
-        caller: &Caller,
-        interface: &Interface,
-    ) -> Result<Target<'a>, Refused> {
-        let target = routes.answering(interface);
-        let target = target.ok_or_else(|| Refused::Unanswered(interface.clone()))?;
-        routes::admit(Some(routes), caller, target, interface)?;
-        Ok(target)
-    }
-
-    /// Makes the call of `function` of `interface` of `component`, on `host`, by `sender` of this one.
-    pub(crate) async fn send(
-        &self,
-        sender: Sender,
-        (component, host): Target<'_>,
-        interface: &Interface,
-        function: &str,
-        message: Raw,
-    ) -> Result<Raw> {
-        let request = self.head(sender, component.clone(), interface.clone(), function);
-        if self.host() == host {
-            let caller = sender_on(host, &request.sender);
-            return self.deliver(caller, request, message).await;
-        }
-        let declaration = self.declared()?;
-        let listed = declaration.hosts.get(host);
-        let peer = listed.ok_or_else(|| Refused::Unknown(host.clone()))?.id;
-        wire::call(&self.endpoint, (host, peer.into()), request, message).await
-    }
-
-    /// Returns once another host has answered the kernel, or at once if the declaration lists no
-    /// other. It asks all of them at once, and again while none answers.
-    pub(crate) async fn answered(&self) -> Result<()> {
-        let mut waits = CALLS.build();
-        loop {
-            if self.is_stopped() {
-                return Err(Refused::Stopped.into());
-            }
-            let declaration = self.declared()?;
-            let hosts = declaration.hosts.iter();
-            let others = hosts.filter(|(name, _)| self.host() != *name);
-            let mut asked: FuturesUnordered<_> = others
-                .map(|(_, host)| self.reaches(host.id.into()))
-                .collect();
-            if asked.is_empty() {
-                return Ok(());
-            }
-            while let Some(answered) = asked.next().await {
-                if answered {
-                    return Ok(());
-                }
-            }
-            tokio::time::sleep(waits.next().expect("the waits are without end")).await;
-        }
-    }
-
-    /// Returns whether the kernel `peer` answers this one.
-    async fn reaches(&self, peer: EndpointId) -> bool {
-        let kernel = Sender::Component(native::KERNEL);
-        let head = self.head(kernel, native::KERNEL, Ping::INTERFACE, Ping::FUNCTION);
-        wire::answers(&self.endpoint, peer, head).await
-    }
-
-    /// Has the target of `request` handle it for as long as the declaration, and the target if it is
-    /// native, admit it: the call, and the body of its answer, end once a new one does not.
-    async fn deliver(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
-        if self.is_stopped() {
-            return Err(Refused::Stopped.into());
-        }
-        let (target, interface) = (request.target.clone(), request.interface.clone());
-        let mut refused = Box::pin(refusal(
-            self.watch_routes(),
-            self.natives.get(&target).cloned(),
-            caller.clone(),
-            target,
-            interface,
-        ));
-        let answer = tokio::select! {
-            biased;
-            refused = &mut refused => return Err(refused),
-            answered = self.handle(caller, request, message) => answered?,
-        };
-        let refused = stream::once(refused).map(Err);
-        Ok(Message {
-            value: answer.value,
-            body: until(answer.body, refused.boxed()).boxed(),
-        })
-    }
-
-    async fn handle(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
-        if let Some(native) = self.natives.get(&request.target) {
-            let called = Called {
-                caller,
-                message,
-                request,
-            };
-            return native.handle(called).await;
-        }
-        let jobs = self.jobs(&request.target, &request.interface)?;
-        if request.interface == HTTP_HANDLER {
-            return web::serve(&jobs, message).await;
-        }
-        jobs.export(request.interface, request.function, message)
-            .await
-    }
-
-    fn jobs(&self, target: &Name, interface: &Interface) -> Result<Jobs, Refused> {
+    pub(crate) fn jobs(&self, target: &Name, interface: &Interface) -> Result<Jobs, Refused> {
         let slots = self.slots.lock();
         let slots = slots.as_ref().ok_or(Refused::Stopped)?;
         let placed = slots.get(target);
         let placed = placed.ok_or_else(|| Refused::Uninstalled(target.clone()))?;
         placed.jobs(interface)
     }
-
-    fn head(&self, sender: Sender, target: Name, interface: Interface, function: &str) -> Head {
-        Head {
-            serial: self.serial(),
-            sender,
-            target,
-            interface,
-            function: function.to_owned(),
-        }
-    }
-
-    /// Sends `request` of `caller`, a component, to the component that answers `wasi:http/client`, `proxy`, on
-    /// this kernel.
-    pub(crate) async fn fetch(
-        &self,
-        caller: &Caller,
-        request: web::HttpRequest,
-    ) -> Result<web::HttpResponse, wasmtime_wasi_http::Error> {
-        use wasmtime_wasi_http::Error as HttpError;
-
-        let routes = self.routes();
-        let routes = routes.map_err(|_| HttpError::DestinationUnavailable)?;
-        let target = Inner::answering(&routes, caller, &HTTP_CLIENT);
-        let (target, _) = target.map_err(|_| HttpError::HttpRequestDenied)?;
-        let jobs = (self.jobs(target, &HTTP_CLIENT))
-            .map_err(|refused| HttpError::from(web::unreachable(&refused.into())))?;
-        jobs.client(request).await
-    }
-
-    /// Returns the host to which a request for `app` goes: this kernel's, if it runs there, or the first
-    /// that answers of those where it does.
-    async fn serves(&self, routes: &Routes, app: &Name) -> Result<Name, Refused> {
-        let chosen = routes.host(app);
-        let chosen = chosen.ok_or_else(|| Refused::Unplaced(app.clone()))?;
-        let declaration = &routes.declaration;
-        let hosts = &declaration.components[app].hosts;
-        if self.host() == chosen || hosts.len() == 1 {
-            return Ok(chosen.clone());
-        }
-        let hosts = hosts.iter();
-        let hosts = hosts.filter_map(|name| Some((name, declaration.hosts.get(name)?.id)));
-        let mut asked: FuturesUnordered<_> = hosts
-            .map(async |(name, id)| self.reaches(id.into()).await.then_some(name))
-            .collect();
-        while let Some(answered) = asked.next().await {
-            if let Some(name) = answered {
-                return Ok(name.clone());
-            }
-        }
-        Ok(chosen.clone())
-    }
-
-    /// Sends `request` to the `wasi:http/handler` of the app that has its hostname as the kernel itself,
-    /// on the host that [serves](Inner::serves) it.
-    pub(crate) async fn app(&self, request: web::HttpRequest) -> Result<web::HttpResponse> {
-        let routes = self.routes()?;
-        let hostname = request.uri().host().unwrap_or_default();
-        let app = routes.declaration.app(hostname);
-        let app = app.ok_or_else(|| Refused::Unserved(hostname.to_owned()))?;
-        let host = self.serves(&routes, app).await?;
-        let kernel = Sender::Component(native::KERNEL);
-        let request = web::message_of(request);
-        let response = self
-            .send(kernel, (app, &host), &HTTP_HANDLER, "handle", request)
-            .await?;
-        web::response_of(response)
-    }
-}
-
-/// Returns why `caller` may not call `interface` of `target`, which is `native` if that is one, once the
-/// routes of `watch` or the native component do not admit it.
-async fn refusal(
-    mut watch: routes::Watch,
-    native: Option<Arc<dyn Native>>,
-    caller: Caller,
-    target: Name,
-    interface: Interface,
-) -> Error {
-    loop {
-        let routes = watch.now();
-        let to = (&target, &watch.host);
-        if let Err(refused) = routes::admit(routes.as_ref(), &caller, to, &interface) {
-            return refused.into();
-        }
-        if let Some(Err(refused)) = native.as_ref().map(|it| it.admits(&caller, &interface)) {
-            return refused;
-        }
-        if watch.changed().await.is_err() {
-            return Refused::Stopped.into();
-        }
-    }
-}
-
-/// Returns `body` until `refused` has an item, which is then the last.
-fn until(body: Body, refused: Body) -> impl Stream<Item = Result<Bytes>> {
-    stream::unfold(Some((body, refused)), async |streams| {
-        let (mut body, mut refused) = streams?;
-        tokio::select! {
-            biased;
-            Some(refused) = refused.next() => Some((refused, None)),
-            chunk = body.next() => Some((chunk?, Some((body, refused)))),
-        }
-    })
 }
 
 /// Writes `bytes` to `path` whole or not at all, readable only by its owner.
@@ -720,10 +446,9 @@ mod tests {
         let site = kernel.inner.status().components[&SITE].clone();
         assert_eq!(site.version, Some(schema::test::path("two")));
         assert_matches!(site.state, State::Replacing(Some(_)));
-        let caller = kernel.inner.common.identity.caller(&native::KERNEL);
-        let head = (kernel.inner).head(Sender::Component(native::KERNEL), SITE, EXPORT, "call");
+        let sender = Sender::Component(native::KERNEL);
         let answered = (kernel.inner)
-            .deliver(caller, head, Raw::from(Vec::new()))
+            .send(sender, (&SITE, &CLOUD), &EXPORT, "call", Vec::new().into())
             .await;
         assert_matches!(answered, Err(Error::Retry(_)));
 

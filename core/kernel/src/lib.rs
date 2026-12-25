@@ -16,6 +16,7 @@ use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
 
 mod bindings;
+mod calls;
 mod clock;
 mod codec;
 mod component;
@@ -38,7 +39,6 @@ mod setting;
 mod signer;
 mod state;
 mod stored;
-mod user;
 mod web;
 mod wire;
 
