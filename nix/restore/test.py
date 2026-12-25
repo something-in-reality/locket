@@ -139,10 +139,11 @@ with subtest("a host backs up what it keeps, and nothing that opens its secrets"
     placed = f"{HOME}/.config/app/placed"
     t.assertIn("/nix/store/", machine.succeed(f"readlink {placed}"))
     as_user("rm .config/app/placed && echo edited > .config/app/placed")
+    machine.succeed("cd /srv && echo old | tee photos/one library/one library/films/one")
     backs_up()
     saved = machine.succeed("locket-backup ls latest")
     print(saved)
-    for path in ["notes/deep/large", ".config/app/settings", "var/lib/diary/first"]:
+    for path in ["notes/deep/large", ".config/app/settings", "var/lib/diary/first", "srv/library/films/one"]:
         t.assertIn(path, saved)
     for path in [".config/locket", "downloads/image", "run/secrets", "locket.cred"]:
         t.assertNotIn(path, saved)
@@ -152,7 +153,16 @@ with subtest("a host backs up what it keeps, and nothing that opens its secrets"
     t.assertEqual(owners(components), owned)
 
 with subtest("a host that has lost its disk restores what it kept, before the services that use it"):
+    # The other disks are not lost, and have what is newer than the backup.
+    machine.succeed("cd /srv && echo new | tee photos/one library/one library/films/one")
+    machine.succeed("rm /srv/photos/lost+found -r && chmod 0711 /srv/library/films")
     loses_its_disk()
+    t.assertEqual(machine.succeed("cd /srv && cat photos/one library/one library/films/one"), "new\nold\nnew\n")
+    t.assertEqual(owners(["/srv/library/films"]), "/srv/library/films root:root 711\n")
+    said = machine.succeed("journalctl --boot --unit locket-restore --output cat")
+    t.assertIn("which stay as they are: /srv/photos /srv/library/films.", said)
+    machine.succeed("locket-restore /srv/photos")
+    t.assertEqual(machine.succeed("cat /srv/photos/one"), "old\n")
     has_what_it_kept()
     opens_its_secret()
     machine.fail(f"test -e {HOME}/downloads/image")

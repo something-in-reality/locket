@@ -102,6 +102,11 @@ in
     environment.etc = {
       "locket/backup.toml".source = profile;
       "locket/backup.folders".text = lib.concatLines (lib.subtractLists kept.excluded kept.mounted);
+      "locket/backup.apart".text = lib.concatLines (
+        lib.filter (
+          path: !lib.any (folder: path == folder || lib.hasPrefix "${folder}/" path) kept.excluded
+        ) kept.apart
+      );
     };
     environment.systemPackages = [
       programs.locket-backup

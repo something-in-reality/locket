@@ -23,9 +23,11 @@ let
   # The file that a new disk has (../image.nix).
   new = "/var/lib/locket-restore/new";
 
-  # rustic's profile, to whose path rustic adds `.toml`, and what is saved, a folder on each line.
+  # rustic's profile, to whose path rustic adds `.toml`; what is saved, a folder on each line; and what of that is on
+  # a disk of its own.
   profile = "/etc/locket/backup";
   folders = "/etc/locket/backup.folders";
+  apart = "/etc/locket/backup.apart";
 
   script =
     name: runtimeInputs: text:
@@ -54,10 +56,12 @@ let
   # Puts back a folder, or a file, as the newest snapshot has it. What the snapshot does not have stays, and in a
   # folder so does each link into the Nix store, as the configuration makes it. rustic writes through a link that
   # is in its way, so it restores to a new folder on the same disk, from which rsync links each file into place.
-  # So a disk that gets full does so before anything is replaced.
+  # So a disk that gets full does so before anything is replaced. What is in the folder at each further path stays as
+  # it is.
   locket-restore = script "locket-restore" [ locket-backup pkgs.rsync ] ''
-    if [ $# = 0 ] || [ $# -gt 2 ]; then
-      echo "usage: locket-restore <folder> [<snapshot>], one of 'locket-backup snapshots'" >&2
+    if [ $# = 0 ]; then
+      echo "usage: locket-restore <folder> [<snapshot> [<path that stays>...]]" >&2
+      echo "'locket-backup snapshots' lists the snapshots; the newest is 'latest'" >&2
       exit 2
     fi
     path=$(realpath --no-symlinks "$1")
@@ -65,6 +69,15 @@ let
     mkdir --parents "$(dirname "$path")"
     cd "$(dirname "$path")"
     umask 077
+    globs=()
+    stays=()
+    for stay in "''${@:3}"; do
+      below=''${stay#"$path"/}
+      if [ "$below" != "$stay" ]; then
+        globs+=(--glob "!/$(printf %s "$below" | sed 's/[][*?{}\]/\\&/g')/**")
+        stays+=("./$name/$below")
+      fi
+    done
     # The folder may be a mount point, from outside which nothing can be linked.
     if [ -d "$name" ] && [ ! -L "$name" ]; then disk=$path; else disk=$PWD; fi
     new=$disk/.locket-restore-$name
@@ -72,7 +85,7 @@ let
     rm -rf "$new"
     mkdir "$new"
     touch "$new/.nobackup"
-    locket-backup restore "''${2:-latest}:$path" "$new/$name"
+    locket-backup restore "''${globs[@]}" "''${2:-latest}:$path" "$new/$name"
     # rustic sets no owner and no mode of the folder itself. One that is there keeps its own, and one that is gone
     # gets the owner of the folder that it is in, and is private.
     if [ -d "$new/$name" ] && [ ! -L "$new/$name" ]; then
@@ -86,7 +99,10 @@ let
       exit 1
     fi
     # rsync takes a path with one of `*?[` as a pattern, in which a backslash makes the next character itself.
-    if [ -d "$name" ]; then find "./$name" -mindepth 1 -lname '/nix/store/*' -print0; fi |
+    {
+      if [ -d "$name" ]; then find "./$name" -mindepth 1 -lname '/nix/store/*' -print0; fi
+      if [ "''${#stays[@]}" != 0 ]; then printf '%s\0' "''${stays[@]}"; fi
+    } |
       sed --null-data 's/^\.//; /[[*?]/ s/[][*?\\]/\\&/g' |
       rsync --archive --hard-links --xattrs ${acls} --numeric-ids --checksum --force \
         --link-dest="$new" --from0 --exclude-from=- "$new/$name" .
@@ -122,14 +138,23 @@ let
   # Restores the folders of a host that has the file `new`, which it then deletes. It waits until `locketd` has
   # written what reaches the backup, as it does once the host has its credential, or until a person deletes the file.
   # It exits with 2 where the storage answers and they cannot be restored. A storage without a repository gets it
-  # here, with no snapshot.
+  # here, with no snapshot. A folder on a disk of its own is no part of the disk that is new, and stays as it is.
   restore = script "locket-restore-host" [ locket-backup locket-restore pkgs.jq pkgs.systemd ] ''
     cd "$RUNTIME_DIRECTORY"
 
+    mapfile -t left < ${apart}
+    is_apart() {
+      for disk in "''${left[@]}"; do
+        if [[ "$1/" == "$disk/"* ]]; then return; fi
+      done
+      return 1
+    }
+
     restored() {
+      if is_apart "$1"; then return; fi
       echo "restoring $1"
       for _ in 1 2 3; do
-        if locket-restore "$1" < /dev/null; then return; fi
+        if locket-restore "$1" latest "''${left[@]}" < /dev/null; then return; fi
         locket-backup snapshots > /dev/null
       done
       echo "The backup of $1 cannot be restored. To start without the rest: rm ${new}, and restart the host"
@@ -151,6 +176,9 @@ let
       echo '[]' > found
     fi
     if [ "$(jq length found)" != 0 ]; then
+      if [ "''${#left[@]}" != 0 ]; then
+        echo "On disks of their own, which stay as they are: ''${left[*]}. Where such a disk is lost too: locket-restore <folder>"
+      fi
       locket-backup ls latest > tree
       while read -r folder; do
         if [ "$folder" != ${lib.escapeShellArg state} ] &&
@@ -162,7 +190,7 @@ let
       trap 'systemctl start --no-block locket' EXIT
       systemctl stop locket
       while read -r folder; do
-        rm -rf "/''${folder:?}"
+        if ! is_apart "/$folder"; then rm -rf --one-file-system "/''${folder:?}"; fi
         restored "/$folder"
       done < <(grep --extended-regexp --line-regexp -- '${lib.removePrefix "/" state}/[^/]+' tree)
     else

@@ -864,6 +864,68 @@ in
             holds = lib.all (keys: keys == [ ]) got && lib.elem (key "/home/user") (of [ ]).mounted;
             inherit got;
           };
+        "a kept folder on a disk of its own is no folder of /persist" =
+          let
+            disks = [
+              "/mnt/backup"
+              "/var/lib/photos"
+              "/home/user/films"
+              "/srv/library/films"
+              "/tmp/shared"
+            ];
+            system = nixos [
+              self.nixosModules.host
+              {
+                services.locket.enable = true;
+                locket = {
+                  users = [ "user" ];
+                  storage = "file:///mnt/backup/locket";
+                  state = [
+                    "/var/lib/photos"
+                    "/var/lib/photos-of-others"
+                    "/srv/library"
+                    "~/films"
+                    "~/notes"
+                  ];
+                };
+                users.users.user.isNormalUser = true;
+                fileSystems = lib.genAttrs disks (disk: {
+                  device = "/dev/disk/by-label/${baseNameOf disk}";
+                  fsType = "ext4";
+                });
+              }
+            ];
+            persisted = system.environment.persistence."/persist";
+            under = lib.filter (path: lib.any (disk: lib.hasPrefix disk path) disks);
+            got = {
+              bound = under (
+                map (directory: directory.dirPath) (persisted.directories ++ persisted.users.user.directories)
+              );
+              inherit (system.locket.kept) apart;
+              stay = lib.splitString "\n" (lib.trim system.environment.etc."locket/backup.apart".text);
+              refused = map (failed: failed.message) (lib.filter (it: !it.assertion) system.assertions);
+            };
+          in
+          {
+            holds =
+              got.bound == [ "/var/lib/photos-of-others" ]
+              &&
+                lib.naturalSort got.apart == [
+                  "/home/user/films"
+                  "/mnt/backup/locket"
+                  "/srv/library/films"
+                  "/tmp/shared"
+                  "/var/lib/photos"
+                ]
+              &&
+                lib.naturalSort got.stay == [
+                  "/home/user/films"
+                  "/srv/library/films"
+                  "/var/lib/photos"
+                ]
+              && !lib.any (lib.hasInfix "persistence") got.refused;
+            inherit got;
+          };
         "a NixOS host's pre-switch check reads each path it keeps" = {
           holds = lib.hasInfix "/home/user/notes" cloud.system.preSwitchChecks.locket-persistence;
           got = cloud.system.preSwitchChecks.locket-persistence;

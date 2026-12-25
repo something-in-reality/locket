@@ -5,7 +5,8 @@
 # The root is tmpfs, so each boot starts it empty. The disk holds two partitions, found by label:
 # the ESP, mounted at /boot, and `persist`, mounted at /persist. /nix and /etc/machine-id bind from
 # the same paths under /persist, and impermanence binds each folder of `locket.kept.mounted` (kept.nix): what
-# a tmpfs root needs, the `StateDirectory` of each service and the folders of `locket.state`. /tmp and each
+# a tmpfs root needs, the `StateDirectory` of each service and the folders of `locket.state`. One on a disk of its
+# own, by `fileSystems`, is there without a bind. /tmp and each
 # user's ~/.cache are emptied at each boot. A host's credential is on the ESP (nixos.nix).
 #
 # A switch is refused while /persist holds data no kept path holds, as a system that stops
@@ -33,6 +34,10 @@ let
     lib.filterAttrs (_: user: user.isNormalUser) config.users.users
   );
   isIn = home: lib.hasPrefix "${home}/";
+
+  # Each folder where a filesystem is mounted below the root, as that of another disk.
+  mounts = lib.remove "/" (lib.mapAttrsToList (_: system: system.mountPoint) config.fileSystems);
+  isMounted = path: lib.any (mount: path == mount || isIn mount path) mounts;
 
   # Every path kept, absolute.
   kept =
@@ -100,13 +105,20 @@ in
   ++ lib.optional (config.systemd.services ? dhcpcd) "!/var/lib/dhcpcd"
   ++ lib.optional (config ? hjem) "!/var/lib/hjem";
 
+  locket.kept.apart =
+    let
+      inherit (config.locket.kept) mounted;
+    in
+    lib.filter isMounted mounted
+    ++ lib.filter (mount: lib.any (folder: isIn folder mount) mounted) mounts;
+
   environment.persistence.${persist} =
     let
       mode = {
         "/tmp" = "1777";
         "/var/lib/private" = "0700";
       };
-      inherit (config.locket.kept) mounted;
+      bound = lib.subtractLists config.locket.kept.apart config.locket.kept.mounted;
     in
     {
       hideMounts = true;
@@ -119,9 +131,9 @@ in
           }
         else
           directory
-      ) (lib.filter (path: !lib.any (home: isIn home path) (lib.attrValues homes)) mounted);
+      ) (lib.filter (path: !lib.any (home: isIn home path) (lib.attrValues homes)) bound);
       users = lib.mapAttrs (_: home: {
-        directories = map (lib.removePrefix "${home}/") (lib.filter (isIn home) mounted);
+        directories = map (lib.removePrefix "${home}/") (lib.filter (isIn home) bound);
       }) homes;
     };
   boot.tmp.cleanOnBoot = true;

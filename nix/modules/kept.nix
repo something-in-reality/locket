@@ -88,6 +88,12 @@ in
           lib.filter (path: !lib.any (folder: folder != path && holds folder path) folders) folders;
         description = "Each folder that outlives a restart, by its path, and none that is in another.";
       };
+      apart = mkOption {
+        type = types.listOf types.str;
+        internal = true;
+        default = [ ];
+        description = "Each folder of `locket.kept.mounted`, or in one, that is on a filesystem of its own.";
+      };
       excluded = mkOption {
         type = types.listOf types.str;
         internal = true;

@@ -74,6 +74,8 @@ let
           emptyDiskImages = [
             2048
             1024
+            64
+            64
           ];
           memorySize = 1536;
           cores = 2;
@@ -81,15 +83,17 @@ let
           restrictNetwork = true;
           fileSystems =
             lib.mapAttrs
-              (_: device: {
+              (mount: device: {
                 inherit device;
                 fsType = "ext4";
                 autoFormat = true;
-                neededForBoot = true;
+                neededForBoot = mount == "/persist";
               })
               {
                 "/persist" = "/dev/vda";
-                "/persist/srv/locket" = "/dev/vdb";
+                "/srv/locket" = "/dev/vdb";
+                "/srv/photos" = "/dev/vdc";
+                "/srv/library/films" = "/dev/vdd";
               };
         };
       }
