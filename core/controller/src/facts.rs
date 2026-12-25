@@ -32,19 +32,24 @@ impl Facts {
     }
 
     /// Waits until an event that was read is not the newest of its key, and returns the position of the
-    /// one that is. It may be dropped and called again at any time.
+    /// one that is, which counts as read from then on, so that nobody is told twice of one that is not read
+    /// again. It may be dropped and called again at any time.
     pub(crate) async fn changed(&self) -> Position {
         let read = self.read.borrow().clone();
-        let read = read.into_iter().map(|((topic, key), position)| {
-            let followed: Pin<Box<dyn Future<Output = Position>>> =
-                Box::pin(follow(topic, key, position));
+        let read = read.into_iter().map(|(of, position)| {
+            let followed: Pin<Box<dyn Future<Output = _>>> = Box::pin(async move {
+                let newest = follow(of.0.clone(), of.1.clone(), position).await;
+                (of, newest)
+            });
             followed
         });
         let read: Vec<_> = read.collect();
-        match read.is_empty() {
-            true => std::future::pending().await,
-            false => select_all(read).await.0,
+        if read.is_empty() {
+            return std::future::pending().await;
         }
+        let ((of, newest), ..) = select_all(read).await;
+        self.read.borrow_mut().insert(of, Some(newest));
+        newest
     }
 }
 
