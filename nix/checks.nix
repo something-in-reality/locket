@@ -41,6 +41,10 @@ in
           nixosModules.default.systemd.services.notes.script = "true";
         };
 
+      # What the command reads of each locket of the flake `outputs`, and of the one of `fixture`.
+      lockets = outputs: lib.mapAttrs (_: locket: locket.value) outputs.legacyPackages.${system}.lockets;
+      printed = fixture.legacyPackages.${system}.printed.value;
+
       # Whether `value` evaluates.
       evaluates = value: (builtins.tryEval (builtins.deepSeq value null)).success;
 
@@ -164,8 +168,8 @@ in
             inherit got;
           };
         "a locket with every word a person writes evaluates" = {
-          holds = evaluates chain.lockets.home.locket;
-          got = chain.lockets.home.locket;
+          holds = evaluates (lockets chain).home.locket;
+          got = (lockets chain).home.locket;
         };
         "the mistakes that a person makes are refused, each of checks/mistakes/chain/" =
           let
@@ -235,7 +239,7 @@ in
             got = lib.mapAttrs (_: printed: {
               inherit (printed.locket) name;
               inherit (printed) tokens;
-            }) chain.lockets;
+            }) (lockets chain);
           in
           {
             holds =
@@ -258,9 +262,9 @@ in
         "a directory of several lockets has no `locket`, and none of them an account of another" =
           let
             got = map evaluates [
-              fixture.locket.locket
-              chain.locket.locket
-              (self.lib.outputs { self = ./checks/twice; }).lockets
+              printed.locket
+              chain.legacyPackages.${system}.printed.value.locket
+              (lockets (self.lib.outputs { self = ./checks/twice; }))
             ];
           in
           {
@@ -272,9 +276,17 @@ in
               ];
             inherit got;
           };
+        "a command of an earlier release finds a format that is no release's" =
+          let
+            got = [ fixture.locket ] ++ lib.attrValues chain.lockets;
+          in
+          {
+            holds = lib.all (read: read == { format = null; }) got;
+            inherit got;
+          };
         "an account's options are the resources of its provider" =
           let
-            got = chain.lockets.home.locket.accounts;
+            got = (lockets chain).home.locket.accounts;
           in
           {
             holds =
@@ -298,7 +310,7 @@ in
           };
         "the account that says where buckets are made makes the storage" =
           let
-            got = chain.lockets.home.locket.storage;
+            got = (lockets chain).home.locket.storage;
             pool = "projects/123456789/locations/global/workloadIdentityPools/locket-home";
           in
           {
@@ -322,7 +334,7 @@ in
         "a machine's provider says its platform" =
           let
             got = lib.mapAttrs (_: host: host.platform) (
-              chain.lockets.home.locket.hosts // chain.lockets.lab.locket.hosts
+              (lockets chain).home.locket.hosts // (lockets chain).lab.locket.hosts
             );
           in
           {
@@ -363,7 +375,7 @@ in
           let
             cloud = chain.nixosConfigurations."home/cloud";
             component = cloud.config.locket.components.notes;
-            got = chain.lockets.home.components.notes // {
+            got = (lockets chain).home.components.notes // {
               inherit (component) memory package settings;
               inherit (builtins.fromJSON (builtins.unsafeDiscardStringContext component.file.text)) world;
               etc = cloud.config.environment.etc ? "locket/components/notes.json";
@@ -451,18 +463,18 @@ in
             inherit got;
           };
         "the flake's `locket` is the locket's files and each host as fixture/locket.json has them" = {
-          holds = normal fixture.locket == normal (lib.importJSON ./checks/fixture/locket.json);
-          got = normal fixture.locket;
+          holds = normal printed == normal (lib.importJSON ./checks/fixture/locket.json);
+          got = normal printed;
         };
         "each host's system in the flake's `locket` is its toplevel's store path and derivation" = {
           holds = lib.all (
             host:
-            fixture.locket.hosts.${host}.system == {
+            printed.hosts.${host}.system == {
               path = (toplevel host).outPath;
               derivation = (toplevel host).drvPath;
             }
-          ) (lib.attrNames fixture.locket.hosts);
-          got = lib.mapAttrs (_: host: host.system) fixture.locket.hosts;
+          ) (lib.attrNames printed.hosts);
+          got = lib.mapAttrs (_: host: host.system) printed.hosts;
         };
         "a host's system installs its host file: its locket's name, its own, and its locket's relay" =
           let
@@ -811,7 +823,7 @@ in
           };
         "a port alone is one whose TLS ends at the proxy, without a PROXY header" =
           let
-            got = fixture.locket.hosts.vm.serve."site.example.org"."8443";
+            got = printed.hosts.vm.serve."site.example.org"."8443";
           in
           {
             holds =

@@ -91,6 +91,7 @@ What is wrong in the files is refused with its reason, and nothing changes.
   one with the same system tries it afresh. One that has not ended goes on for the next deploy.
 - What the builder's nix refuses of what the command gives it, or cannot store, ends the deploy with nix's reason. A copy
   that is cut short is made again, and the command says why.
+- Files that have not changed since the last command are not evaluated again: nix remembers what they evaluate to.
 - A diff asks each controller what a deploy would do, and that asks its provider: nothing is answered from what was found
   before. One that does not answer in 20 seconds, or cannot say all, is a warning. A deploy goes on without its answer, and
   its controller still refuses to lose what nobody named.

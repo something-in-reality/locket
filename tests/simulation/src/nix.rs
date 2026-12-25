@@ -1,7 +1,7 @@
 //! [`Nix`]: an in-memory nix, run by every host and by the command.
 //!
-//! It evaluates the locket's directory to what its [`Files`] evaluate to, the output of `#locket`
-//! ([`Printed`], serialized in the form `manifest` reads). Each machine has a store of paths:
+//! It evaluates the locket's directory to what its [`Files`] evaluate to, and builds the file of it that the
+//! command reads ([`Printed`], serialized in the form `manifest` reads). Each machine has a store of paths:
 //! - an evaluation instantiates derivations in the store of the machine that evaluates;
 //! - a build realises a derivation that is in the store;
 //! - `nix store sign` signs the closure of a path, what it refers to ([`Nix::refer`]) with it;
@@ -286,9 +286,11 @@ impl Nix {
             words = rest;
         }
         match words {
-            ["eval", "--json", installable] => self.eval(machine, installable),
             ["build", "--no-link", "--print-out-paths", installable] => {
-                self.realise(machine, installable)
+                match installable.split_once("#.") {
+                    Some((flake, attribute)) => self.evaluate(machine, flake, attribute),
+                    None => self.realise(machine, installable),
+                }
             }
             ["build", "--out-link", link, path] => self.root_at(machine, link, path),
             ["flake", "init", "--template", template] => {
@@ -307,10 +309,8 @@ impl Nix {
         }
     }
 
-    fn eval(&self, machine: &Name, installable: &str) -> io::Result<Output> {
-        let Some((flake, attribute)) = installable.split_once('#') else {
-            return Ok(unknown(installable));
-        };
+    /// Evaluates the derivation `attribute` of `flake`, and builds it: a file of JSON.
+    fn evaluate(&self, machine: &Name, flake: &str, attribute: &str) -> io::Result<Output> {
         if self.directory != Path::new(flake) {
             return Ok(unknown(flake));
         }
@@ -319,17 +319,31 @@ impl Nix {
             Err(error) => return Ok(Output::failed(&error, 1)),
         };
         self.register(&printed);
-        let json = match attribute {
-            ".locket" => serde_json::to_string(&printed),
-            ".locket.locket" => serde_json::to_string(&printed.locket),
+        let built = attribute.strip_prefix("legacyPackages.");
+        let json = match built.and_then(|built| built.split_once('.')) {
+            Some((_, "printed")) => serde_json::to_vec(&printed),
+            Some((_, "printed.locket")) => serde_json::to_vec(&printed.locket),
             _ => return Ok(unprovided(flake, attribute)),
         };
+        let json = json.expect("what nix writes is JSON");
         let derivations = printed
             .hosts
             .values()
             .map(|evaluation| evaluation.system.derivation.clone());
         self.add(machine, derivations.collect::<Vec<_>>())?;
-        Ok(Output::ok(json.expect("what nix prints is JSON")))
+        let digest = digest(&SHA256, &json);
+        let digest: String = digest.as_ref()[..4]
+            .iter()
+            .map(|it| format!("{it:02x}"))
+            .collect();
+        let written = path(&format!("{digest}-locket.json"));
+        let roots = self.state.lock().roots.get(machine).cloned();
+        for root in roots.unwrap_or_default() {
+            let file = below(&root, &written);
+            fs_err::create_dir_all(file.parent().expect("the store"))?;
+            fs_err::write(file, &json)?;
+        }
+        Ok(Output::ok(format!("{written}\n")))
     }
 
     fn sign(&self, machine: &Name, path: &str, secret: &[u8]) -> Output {

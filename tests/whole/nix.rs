@@ -1,4 +1,4 @@
-//! [`Evaluated`]: the owner's files as nix evaluates them, in the JSON that nix prints.
+//! [`Evaluated`]: the owner's files as nix evaluates them, in the JSON that it writes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -317,7 +317,7 @@ fn locket(files: &Files) -> Value {
 /// The providers that have what [`Files`] says in other words than those of their accounts.
 pub(crate) const OWN: [&str; 3] = ["cloudflare", "google-cloud", "hypervisor"];
 
-/// Returns what `nix eval` prints of `files`.
+/// Returns the JSON that the flake of `files` writes for the command.
 fn printed(files: &Files) -> Value {
     let mut components = own(files);
     let apps = files.apps.iter();

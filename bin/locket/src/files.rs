@@ -51,12 +51,22 @@ impl Within<'_> {
 }
 
 impl Directory {
-    /// Returns the attribute of the directory's flake that is the locket.
+    /// Returns the attribute of the directory's flake that is the locket, as this platform builds it: with its
+    /// leading dot and its platform, since nix forgets the first evaluation of a shorter one, which it has to
+    /// search for.
     pub(crate) fn attribute(&self) -> String {
         let directory = self.path.display();
+        let system = match std::env::consts::OS {
+            "macos" => "darwin",
+            system => system,
+        };
+        let built = format!(
+            "{directory}#.legacyPackages.{}-{system}",
+            std::env::consts::ARCH
+        );
         match &self.locket {
-            Some(locket) => format!("{directory}#.lockets.{locket}"),
-            None => format!("{directory}#.locket"),
+            Some(locket) => format!("{built}.lockets.{locket}"),
+            None => format!("{built}.printed"),
         }
     }
 }

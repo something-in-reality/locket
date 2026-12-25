@@ -45,8 +45,8 @@ let
               runtimeInputs = [
                 (pkgs.writeShellScriptBin "nix" ''
                   case "''${@: -1}" in
-                    *#.locket.locket) exec ${lib.getExe pkgs.jq} .locket ${evaluation} ;;
-                    *) exec cat ${evaluation} ;;
+                    *.printed.locket) echo ${pkgs.writeText "locket.json" (builtins.toJSON evaluated.locket)} ;;
+                    *) echo ${evaluation} ;;
                   esac
                 '')
               ];
@@ -113,9 +113,11 @@ let
         qemu-img convert -O qcow2 disk $out
       '';
 
-  # The flake's `locket` as the command reads it, with the system that the machine runs.
-  printed = outputs.locket // {
-    hosts.machine = outputs.locket.hosts.machine // {
+  evaluated = outputs.legacyPackages.${linux}.printed.value;
+
+  # What the command reads of the flake, with the system that the machine runs.
+  printed = evaluated // {
+    hosts.machine = evaluated.hosts.machine // {
       system = {
         path = machine.system.build.toplevel.outPath;
         derivation = machine.system.build.toplevel.drvPath;

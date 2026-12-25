@@ -1,12 +1,13 @@
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use manifest::{Locket, Printed};
 use schema::nix::Exited;
 use schema::programs::Command;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt as _;
 use unsafe_::Process;
@@ -26,9 +27,16 @@ pub enum Error {
     },
     #[error(transparent)]
     Exited(#[from] Exited),
-    #[error("failed to read the output of `{command}`")]
+    /// The file that nix built.
+    #[error("failed to read `{}`", path.display())]
+    Unread {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to parse `{}`", path.display())]
     Json {
-        command: String,
+        path: PathBuf,
         #[source]
         source: serde_json::Error,
     },
@@ -46,22 +54,32 @@ impl Nix<'_> {
         directory: &Directory,
         format: u32,
     ) -> Result<Option<Printed>, Error> {
-        let command = nix(["eval", "--json", directory.attribute().as_str()]);
-        let shown = shown(&command);
-        let printed: serde_json::Value = self.json(command).await?;
-        if printed["format"] != format {
-            return Ok(None);
+        #[derive(Deserialize)]
+        struct Release {
+            format: u32,
         }
-        let printed = serde_json::from_value(printed);
-        printed.map(Some).map_err(|source| Error::Json {
-            command: shown,
-            source,
-        })
+        let printed = self.read(&directory.attribute()).await?;
+        let release: Release = printed.parse()?;
+        (release.format == format)
+            .then(|| printed.parse())
+            .transpose()
     }
 
     pub(crate) async fn locket(self, directory: &Directory) -> Result<Locket, Error> {
         let locket = format!("{}.locket", directory.attribute());
-        self.json(nix(["eval", "--json", locket.as_str()])).await
+        self.read(&locket).await?.parse()
+    }
+
+    /// Returns the file that the flake's derivation `attribute` writes. nix remembers what a derivation
+    /// evaluates to, so it answers at once while no file of the flake changes.
+    async fn read(self, attribute: &str) -> Result<Written, Error> {
+        let build = nix(["build", "--no-link", "--print-out-paths", attribute]);
+        let path = self.run(build).await?;
+        let path = PathBuf::from(String::from_utf8_lossy(&path).trim_end());
+        match std::fs::read(self.machine.path(&path)) {
+            Ok(json) => Ok(Written { path, json }),
+            Err(source) => Err(Error::Unread { path, source }),
+        }
     }
 
     /// Serves this machine's store, for reading alone, to the nix that writes `asked`.
@@ -82,15 +100,6 @@ impl Nix<'_> {
         let mut command = nix(["flake", "init", "--template", template]);
         command.directory = Some(directory.display().to_string());
         self.run(command).await.map(drop)
-    }
-
-    async fn json<T: DeserializeOwned>(self, command: Command) -> Result<T, Error> {
-        let shown = shown(&command);
-        let printed = self.run(command).await?;
-        serde_json::from_slice(&printed).map_err(|source| Error::Json {
-            command: shown,
-            source,
-        })
     }
 
     async fn run(self, command: Command) -> Result<Vec<u8>, Error> {
@@ -117,6 +126,21 @@ impl Nix<'_> {
         }
         read.map_err(failed)?;
         Ok(out)
+    }
+}
+
+/// A file of JSON that nix built.
+struct Written {
+    path: PathBuf,
+    json: Vec<u8>,
+}
+
+impl Written {
+    fn parse<T: DeserializeOwned>(&self) -> Result<T, Error> {
+        serde_json::from_slice(&self.json).map_err(|source| Error::Json {
+            path: self.path.clone(),
+            source,
+        })
     }
 }
 

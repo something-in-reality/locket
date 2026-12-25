@@ -19,7 +19,7 @@ let
       chained = lib.filter (lib.hasSuffix ".nix") (
         lib.attrNames (lib.optionalAttrs (builtins.pathExists chain) (builtins.readDir chain))
       );
-      read = import ./locket.nix {
+      evaluated = import ./locket.nix {
         inherit
           self
           platforms
@@ -27,7 +27,7 @@ let
           directory
           ;
       };
-      each = map read (
+      each = map evaluated (
         lib.optional (builtins.pathExists "${directory}/locket.nix") "locket.nix"
         ++ map (file: "chain/${file}") chained
       );
@@ -69,7 +69,62 @@ let
 
   # Each sealed file that a locket of the directory reads.
   sealed = lib.unique (lib.concatMap (locket: locket.sealed) (lib.attrValues lockets));
-  printed = lib.mapAttrs (_: locket: locket.printed // { inherit sealed; }) lockets;
+
+  # Each locket as the command reads it on `system`: a derivation of its JSON, whose `value` that is, and whose
+  # `locket` is the part that needs no host's system.
+  read =
+    system:
+    lib.mapAttrs (
+      _: locket:
+      let
+        value = locket.printed // {
+          inherit sealed;
+        };
+        derivations = lib.mapAttrsToList (_: host: host.system.derivation) value.hosts;
+      in
+      written system value derivations
+      // {
+        inherit value;
+        locket = written system value.locket [ ];
+      }
+    ) lockets;
+
+  # A file of `value` as JSON, which the shell of `system` itself writes. It is a derivation because nix remembers
+  # what one evaluates to for as long as no file of the flake changes, and of no other value. It refers to
+  # `derivations`, which are in the store with it, and to nothing else that `value` names, so none of that is built.
+  written =
+    system: value: derivations:
+    let
+      json = builtins.unsafeDiscardStringContext (builtins.toJSON value);
+      refer = derivation: lib.addContextFrom (builtins.unsafeDiscardOutputDependency derivation);
+      file = builtins.toFile "locket.json" (lib.foldr refer json derivations);
+    in
+    derivation {
+      name = "locket.json";
+      inherit system;
+      builder = "/bin/sh";
+      args = [
+        "-c"
+        ''read -r json < ${file}; printf %s "$json" > $out''
+      ];
+      allowSubstitutes = false;
+      preferLocalBuild = true;
+    };
+
+  # The one of `each` where the directory has one locket.
+  alone =
+    each:
+    let
+      names = lib.attrNames each;
+    in
+    if lib.length names == 1 then
+      each.${lib.head names}
+    else
+      throw "the directory has the lockets `${lib.concatStringsSep "`, `" names}`: name one, as in `locket diff ${lib.head names}`";
+
+  # What a command of an earlier release evaluates of each locket: a format that is no release's, so it says that
+  # the files lock another release.
+  earlier = lib.mapAttrs (_: _: { format = null; }) lockets;
 in
 {
   nixosConfigurations = configurations "nixos";
@@ -81,14 +136,11 @@ in
     }
     // lib.optionalAttrs (lib.hasSuffix "-linux" system) { image = image system; }
   );
-  lockets = printed;
-  # The directory's one locket.
-  locket =
-    let
-      names = lib.attrNames printed;
-    in
-    if lib.length names == 1 then
-      printed.${lib.head names}
-    else
-      throw "the directory has the lockets `${lib.concatStringsSep "`, `" names}`: name one, as in `locket diff ${lib.head names}`";
+  # What the command builds: `lockets.<name>`, and `printed`, the directory's one.
+  legacyPackages = lib.genAttrs platforms (system: rec {
+    lockets = read system;
+    printed = alone lockets;
+  });
+  lockets = earlier;
+  locket = alone earlier;
 }

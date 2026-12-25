@@ -55,7 +55,7 @@ let
         (lib.hiPrio (
           pkgs.writeShellApplication {
             name = "locket";
-            runtimeInputs = [ (pkgs.writeShellScriptBin "nix" "exec cat ${evaluation}") ];
+            runtimeInputs = [ (pkgs.writeShellScriptBin "nix" "echo ${evaluation}") ];
             text = ''exec ${lib.getExe self.packages.${linux}.default} "$@"'';
           }
         ))
@@ -134,12 +134,12 @@ let
     system.extraDependencies = map (config: config.system.build.toplevel) (lib.attrValues systems);
   };
 
-  # The flake's `locket` with the machine's system of the configuration `config`, as the command reads it: with
-  # the machine alone, and with the host `other`.
+  # What the command reads of the flake, with the machine's system of the configuration `config`: with the machine
+  # alone, and with the host `other`.
   printed =
     config:
     let
-      evaluated = outputs.locket;
+      evaluated = outputs.legacyPackages.${linux}.printed.value;
       inherit (config.system.build) toplevel;
       host = evaluated.hosts.machine // {
         system = {
