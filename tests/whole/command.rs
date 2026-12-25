@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::files::{LAPTOP, RELAY, USER};
 use crate::nix::{self, Evaluated, NAME};
+use crate::sealing;
 
 /// The machines that a person types the command at.
 #[derive(Clone)]
@@ -306,6 +307,7 @@ impl Command {
                 host,
                 user: user.parse().expect("a user's name"),
             }),
+            seal: sealing::seal,
             terminal: Arc::new(terminal),
             now: UNIX_EPOCH + self.hosts.clock().now(),
         }

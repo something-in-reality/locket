@@ -15,6 +15,7 @@ use net::local::Duplex;
 use rustix::termios::{self, OptionalActions, Termios};
 use schema::declaration;
 use schema::programs::{Input, Screen, Size};
+use seal::{Recipients, Seal};
 use tokio::io::AsyncWrite;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::io::ReaderStream;
@@ -48,6 +49,7 @@ pub struct Machine {
     /// The format of the declarations that this release of locket makes ([`format()`](declaration::format)).
     pub format: Result<u32, Unset>,
     pub kernels: Arc<dyn Kernels>,
+    pub seal: Seal,
     pub terminal: Arc<dyn Terminal>,
     /// When the command began.
     pub now: SystemTime,
@@ -104,6 +106,7 @@ impl Machine {
             root: PathBuf::from("/"),
             format: format(),
             kernels: Arc::new(Live),
+            seal: Recipients::seal,
             terminal: Arc::new(Stdio),
             now: SystemTime::now(),
         }

@@ -63,7 +63,11 @@ impl Manifest<'_> {
         root: Option<&Seed<Root>>,
         before: Option<&Declaration>,
     ) -> Result<Declared, Error> {
-        let Manifest { files, printed } = *self;
+        let Manifest {
+            files,
+            printed,
+            seal,
+        } = *self;
         let locket = &files.locket;
         locket.continues(before)?;
         let evaluations = evaluations(locket, printed);
@@ -74,6 +78,7 @@ impl Manifest<'_> {
             locket,
             root,
             before,
+            seal,
         };
         networks(printed, locket, &evaluations)?;
         let components = self.components(database)?;

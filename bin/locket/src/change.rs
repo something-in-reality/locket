@@ -8,6 +8,7 @@ use manifest::{Files, Manifest, Printed, SecretFile, Versions};
 use schema::Name;
 use schema::declaration::{Component, Declaration, Host, Made, World};
 use schema::interface::http;
+use seal::Seal;
 use serde_json::Value;
 
 use crate::files::{self, Again, Opener, Stale, Within};
@@ -19,6 +20,7 @@ pub(crate) struct Evaluated {
     directory: PathBuf,
     pub(crate) files: Files,
     printed: Printed,
+    seal: Seal,
 }
 
 impl Evaluated {
@@ -32,6 +34,7 @@ impl Evaluated {
             files: files::read(&directory.path, printed.locket.clone())?,
             printed,
             directory: directory.path,
+            seal: machine.seal,
         })
     }
 
@@ -64,7 +67,7 @@ impl Evaluated {
     }
 
     fn manifest(&self) -> Manifest<'_> {
-        Manifest::new(&self.files, &self.printed)
+        Manifest::new(&self.files, &self.printed, self.seal)
     }
 
     /// Opens each sealed file that the locket reads, and seals those again that do not name the readers
@@ -91,7 +94,7 @@ impl Evaluated {
                 continue;
             }
             let from = sealed.readers().clone();
-            let sealed = recipients.seal(&value, &readers)?;
+            let sealed = (self.seal)(&recipients, &value, &readers)?;
             self.files.sealed.insert(file.clone(), sealed.clone());
             stale.files.push(Again { file, from, sealed });
         }

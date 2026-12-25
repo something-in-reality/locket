@@ -8,7 +8,7 @@ use identity::{Id, Root, Seed};
 use schema::declaration::{self, Declaration};
 use schema::nix::{PublicKey, SIGNER};
 use schema::{Name, Path};
-use seal::{Recipients, recipient};
+use seal::{Recipients, Seal, recipient};
 
 use crate::{Error, Locket};
 
@@ -17,6 +17,7 @@ pub(crate) struct Keys<'a> {
     pub(crate) locket: &'a Locket,
     pub(crate) root: Option<&'a Seed<Root>>,
     pub(crate) before: Option<&'a Declaration>,
+    pub(crate) seal: Seal,
 }
 
 #[derive(Debug, Clone)]
@@ -86,7 +87,7 @@ impl Keys<'_> {
             component: Some(controller.clone()),
         };
         let credential = self.locket.credential(root, host).to_bytes();
-        let sealed = recipients.seal(&credential, &[reader].into());
+        let sealed = (self.seal)(&recipients, &credential, &[reader].into());
         let sealed = sealed.expect("the one reader has a recipient");
         Ok(sealed.as_bytes().to_vec())
     }

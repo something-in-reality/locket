@@ -62,6 +62,7 @@ mod notes;
 mod ports;
 mod provider;
 mod releases;
+mod sealing;
 mod secrets;
 mod steps;
 mod storage;

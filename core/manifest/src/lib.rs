@@ -3,6 +3,7 @@
 //! Nix evaluates the directory into [`Printed`], and [`Files`] adds the sealed files. [`Manifest::declare`] computes
 //! the declaration from them, or the [`Error`] in them.
 
+use seal::Seal;
 use serde::de::DeserializeOwned;
 
 mod declare;
@@ -31,13 +32,19 @@ pub use secret::SecretFile;
 pub struct Manifest<'a> {
     files: &'a Files,
     printed: &'a Printed,
+    seal: Seal,
 }
 
 impl<'a> Manifest<'a> {
-    /// Creates the manifest of `files`, which nix evaluated as `printed`.
+    /// Creates the manifest of `files`, which nix evaluated as `printed`. Its declaration has the credentials of
+    /// machines as `seal` seals them.
     #[must_use]
-    pub fn new(files: &'a Files, printed: &'a Printed) -> Manifest<'a> {
-        Manifest { files, printed }
+    pub fn new(files: &'a Files, printed: &'a Printed, seal: Seal) -> Manifest<'a> {
+        Manifest {
+            files,
+            printed,
+            seal,
+        }
     }
 }
 

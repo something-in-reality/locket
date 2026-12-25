@@ -44,6 +44,7 @@ use crate::life::LONG;
 use crate::mistakes::Mistake;
 use crate::nix::{self, Evaluated};
 use crate::notes::Shown;
+use crate::sealing;
 
 /// The time at which a world begins: 2026-01-01T00:00:00Z.
 const EPOCH: Duration = Duration::from_secs(1_767_225_600);
@@ -366,7 +367,7 @@ impl World {
                     locket: recipient(&other),
                     hosts: BTreeMap::new(),
                 };
-                let sealed = recipients.seal(b"value", &BTreeSet::new());
+                let sealed = sealing::seal(&recipients, b"value", &BTreeSet::new());
                 let sealed = sealed.expect("no reader lacks a recipient");
                 let sealed = sealed.as_bytes();
                 std::fs::write(self.command.files.join(file), sealed).expect("it was sealed");

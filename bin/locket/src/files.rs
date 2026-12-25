@@ -234,7 +234,7 @@ pub(crate) async fn seal(
     let kept = before.filter(|reader| recipients.hosts.contains_key(&reader.host));
     let kept: BTreeSet<Reader> = kept.cloned().collect();
     let readers = if kept.is_empty() { used } else { kept };
-    let sealed = recipients.seal(&value, &readers)?;
+    let sealed = (machine.seal)(&recipients, &value, &readers)?;
     write(&directory.path.join(file.to_string()), sealed.as_bytes())?;
     writeln!(machine.terminal.err(), "{}", said(file))?;
     Ok(Exit::Converged)

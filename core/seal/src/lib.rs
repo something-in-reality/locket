@@ -15,9 +15,6 @@ use age_core::format::{FileKey, Stanza};
 use identity::{Host, Level, Locket, Name, Path, Seed};
 use zeroize::Zeroizing;
 
-#[cfg(feature = "test-utils")]
-mod once;
-
 pub use age::pq::Recipient;
 
 /// The type of the stanza that names the readers.
@@ -49,6 +46,9 @@ fn identity<L: Level>(seed: &Seed<L>) -> age::pq::Identity {
     let identity = seed.age_identity().parse();
     identity.expect("a seed's age identity is one")
 }
+
+/// A function that returns a value sealed to readers among the recipients, as [`Recipients::seal`] does.
+pub type Seal = fn(&Recipients, &[u8], &BTreeSet<Path>) -> Result<Sealed, Error>;
 
 /// The recipients of a locket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,11 +90,7 @@ impl Recipients {
             recipients: recipients.collect::<Result<_, _>>()?,
             readers,
         };
-        let seal = || age::encrypt(&named, value).expect("recipients of one kind go together");
-        #[cfg(not(feature = "test-utils"))]
-        let bytes = seal();
-        #[cfg(feature = "test-utils")]
-        let bytes = once::sealed(&named, value, seal);
+        let bytes = age::encrypt(&named, value).expect("recipients of one kind go together");
         Ok(Sealed {
             bytes,
             readers: readers.clone(),
