@@ -172,7 +172,7 @@ in
             mistaken = import ./locket.nix {
               inherit self;
               platforms = systems;
-              inputs = { };
+              inputs.github = notes;
               directory = "${./checks/mistakes}";
             };
             got = lib.filterAttrs (

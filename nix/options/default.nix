@@ -18,6 +18,14 @@ let
     user
     ;
 
+  # `apps`, none of which has the name of a component of the release; refused otherwise.
+  unreserved =
+    apps:
+    let
+      taken = lib.attrNames (lib.intersectAttrs (import ../components.nix lib) apps);
+    in
+    lib.throwIf (taken != [ ]) "app name `${lib.head taken}` is reserved for locket" apps;
+
   # The host that `description` says the locket's one component of its kind runs on.
   one =
     example: description:
@@ -78,6 +86,7 @@ in
 
     apps = mkOption {
       type = named "app" [ ./app.nix ] { };
+      apply = unreserved;
       default = { };
       description = "The locket's apps, each the flake input of its name.";
     };
