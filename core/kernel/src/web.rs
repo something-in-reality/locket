@@ -3,25 +3,21 @@
 //! nothing to the internet itself.
 
 use std::future::Future;
-use std::sync::Weak;
 
 use futures::StreamExt as _;
 use http::header::HOST;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty, StreamBody};
 use net::Body;
-use schema::Name;
 use schema::interface::http::HANDLER;
 use serde::{Deserialize, Serialize};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, WasiHttpView};
 
-use crate::Message;
-use crate::inner::Inner;
 use crate::instance::Jobs;
-use crate::refused::Refused;
 use crate::state::State;
+use crate::{Handle, Message};
 
 /// A `wasi:http` request as the kernel forwards it.
 pub(crate) type HttpRequest = http::Request<WasiBody>;
@@ -173,22 +169,18 @@ pub(crate) fn unreachable(error: &schema::Error) -> ErrorCode {
     }
 }
 
-pub(crate) struct Client {
-    pub(crate) inner: Weak<Inner>,
-    pub(crate) component: Name,
-}
-
-impl WasiHttpHooks for Client {
+impl WasiHttpHooks for Handle {
     fn send_request(
         &mut self,
         request: HttpRequest,
         _: Option<RequestOptions>,
         _: Box<dyn Future<Output = Result<(), Error>> + Send>,
     ) -> Sent {
-        let (inner, component) = (self.inner.clone(), self.component.clone());
+        let handle = self.clone();
         Box::new(async move {
-            let inner = inner.upgrade().ok_or(Error::DestinationUnavailable)?;
-            let response = inner.fetch(&component, request).await?;
+            let kernel = handle.kernel();
+            let kernel = kernel.map_err(|_| Error::DestinationUnavailable)?;
+            let response = kernel.fetch(&handle.caller(), request).await?;
             let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(async { Ok(()) });
             Ok((response, io))
         })
@@ -220,11 +212,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                     Ok(request) => request,
                     Err(code) => return Ok((Err(code),)),
                 };
-                let inner = accessor.with(|mut store| store.get().client.inner.clone());
-                let delivered = async {
-                    let inner = inner.upgrade().ok_or(Refused::Stopped)?;
-                    inner.app(request).await
-                };
+                let handle = accessor.with(|mut store| store.get().handle.clone());
+                let delivered = async { handle.kernel()?.app(request).await };
                 let delivered = delivered.await;
                 let response = match delivered {
                     Ok(response) => Ok(accessor.with(

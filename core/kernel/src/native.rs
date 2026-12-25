@@ -2,24 +2,15 @@
 //! other component.
 
 use std::collections::BTreeMap;
-use std::fmt;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
-use identity::{Id, Locket};
-use schema::declaration::Declaration;
 use schema::wire::Head;
 use schema::{Caller, Error, Interface, Name, Request};
 use tokio::sync::watch;
-use wasmtime_wasi::HostWallClock;
 
-use crate::Message;
-use crate::clock::Clock;
-use crate::inner::Identity;
 use crate::refused::Refused;
-use crate::signer::Tokens;
+use crate::{Handle, Message};
 
 /// A native component: code that the kernel runs in its own process, which handles the requests
 /// sent to it.
@@ -74,73 +65,3 @@ pub(crate) fn read<R: Request>(request: &Head, message: &Message) -> schema::Res
 pub(crate) type Natives = BTreeMap<Name, Arc<dyn Native>>;
 
 pub(crate) type New = Box<dyn FnOnce(Handle) -> Arc<dyn Native> + Send>;
-
-/// What a native component has of the kernel that runs it.
-#[derive(Clone)]
-pub struct Handle {
-    locket: Id<Locket>,
-    host: Name,
-    directory: PathBuf,
-    declarations: watch::Receiver<Option<Arc<Declaration>>>,
-    clock: Clock,
-    tokens: Arc<Tokens>,
-}
-
-impl fmt::Debug for Handle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Handle")
-            .field("host", &self.host)
-            .field("directory", &self.directory)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Handle {
-    pub(crate) fn new(
-        identity: &Identity,
-        clock: &Clock,
-        state: &Path,
-        declarations: watch::Receiver<Option<Arc<Declaration>>>,
-        name: &Name,
-    ) -> Handle {
-        Handle {
-            locket: identity.0.locket(),
-            host: identity.host().clone(),
-            directory: state.join(name.as_str()),
-            tokens: Arc::new(Tokens::of(identity, clock, declarations.clone(), name)),
-            declarations,
-            clock: clock.clone(),
-        }
-    }
-
-    /// Returns the id of the kernel's locket.
-    pub fn locket(&self) -> Id<Locket> {
-        self.locket
-    }
-
-    /// Returns the kernel's host.
-    pub fn host(&self) -> &Name {
-        &self.host
-    }
-
-    /// Returns the component's directory, which the component creates.
-    pub fn directory(&self) -> &Path {
-        &self.directory
-    }
-
-    /// Returns a receiver of each declaration the kernel applies.
-    pub fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
-        self.declarations.clone()
-    }
-
-    /// Returns the component's OIDC ID token for `audience`, issued now. A locket with no relay has
-    /// none, as nothing serves the keys that verify it.
-    pub fn token(&self, audience: &str) -> schema::Result<String> {
-        self.tokens.token(audience)
-    }
-
-    /// Returns the time of the kernel's wall clock.
-    pub fn now(&self) -> SystemTime {
-        UNIX_EPOCH + HostWallClock::now(&self.clock)
-    }
-}

@@ -71,7 +71,7 @@ let
               world = config.interfaces;
             };
             checkPhase = ''
-              ${lib.getExe' cfg.package "locketd"} check ${name} "$target"
+              ${lib.getExe' cfg.package "locketd"} check "$target"
             '';
           };
         };

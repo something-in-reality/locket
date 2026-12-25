@@ -11,7 +11,7 @@ use database::Database;
 use identity::{Credential, Host};
 use kernel::{Component, Directories, Kernel};
 use schema::declaration::format;
-use schema::{Name, Report, native};
+use schema::{Report, native};
 use sd_notify::NotifyState;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tracing_subscriber::filter::Targets;
@@ -34,8 +34,6 @@ enum Command {
     Run(Run),
     /// Checks that a component of a system loads.
     Check {
-        /// The component's name.
-        name: Name,
         /// Its file, which its host has in `/etc/locket/components`.
         file: PathBuf,
     },
@@ -103,7 +101,7 @@ async fn main() -> ExitCode {
         .init();
     let done = match Arguments::parse().command {
         Command::Run(arguments) => run(arguments).await,
-        Command::Check { name, file } => check(&name, &file).await,
+        Command::Check { file } => check(&file).await,
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -114,11 +112,11 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn check(name: &Name, file: &Path) -> Result<(), Failure> {
+async fn check(file: &Path) -> Result<(), Failure> {
     let component = std::fs::read(file).map_err(Failure::File)?;
     let component = serde_json::from_slice::<Component>(&component);
     let component = component.map_err(|error| Failure::File(error.into()))?;
-    component.check(name).await.map_err(Failure::Component)
+    component.check().await.map_err(Failure::Component)
 }
 
 /// Runs the kernel until a signal, and then stops it, which closes the database.

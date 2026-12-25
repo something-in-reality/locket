@@ -9,26 +9,21 @@ use wasmtime::component::types::{ComponentFunc, ComponentItem, ResultType, Type}
 use wasmtime::component::{Accessor, Func, Linker, Val};
 use wasmtime::{Engine, bail, format_err};
 
-use crate::inner::Imported;
+use crate::state::State;
 use crate::{Message, codec};
 
-pub(crate) fn link<T: Send + 'static>(
-    linker: &mut Linker<T>,
+pub(crate) fn link(
+    linker: &mut Linker<State>,
     interface: &Interface,
     item: ComponentItem,
-    target: Imported,
 ) -> wasmtime::Result<()> {
     let functions = functions(interface, item, linker.engine())?;
     let mut instance = linker.instance(interface)?;
-    let target = Arc::new(target);
     for name in functions {
-        let function: Arc<str> = name.as_str().into();
-        let target = target.clone();
+        let called: Arc<(Interface, String)> = Arc::new((interface.clone(), name.clone()));
         instance.func_new_concurrent(&name, move |accessor, ty, params, results| {
-            let (function, target) = (function.clone(), target.clone());
-            Box::pin(
-                async move { request(accessor, &target, &function, &ty, params, results).await },
-            )
+            let called = Arc::clone(&called);
+            Box::pin(async move { request(accessor, &called, &ty, params, results).await })
         })?;
     }
     Ok(())
@@ -87,11 +82,10 @@ fn answer(func: &ComponentFunc) -> wasmtime::Result<ResultType> {
     }
 }
 
-/// Sends the request to `target`, and writes the answer to `results`. An error traps the importer.
-async fn request<T: Send + 'static>(
-    accessor: &Accessor<T>,
-    target: &Imported,
-    function: &str,
+/// Calls the function of an interface, and writes the answer to `results`. An error traps the importer.
+async fn request(
+    accessor: &Accessor<State>,
+    (interface, function): &(Interface, String),
     ty: &ComponentFunc,
     params: &[Val],
     results: &mut [Val],
@@ -99,7 +93,8 @@ async fn request<T: Send + 'static>(
     let answer = answer(ty)?;
     let types: Vec<Type> = ty.params().map(|(_, ty)| ty).collect();
     let request = accessor.with(|store| codec::encode(store, params, &types))?;
-    let response = target.call(function, request).await;
+    let handle = accessor.with(|mut store| store.get().handle.clone());
+    let response = handle.call(interface, function, request).await;
     let answered = accessor.with(|mut store| {
         let ok = response.and_then(|response| {
             let ok = codec::decode(&mut store, response, answer.ok().as_slice());

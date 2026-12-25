@@ -23,6 +23,7 @@ mod database;
 mod engine;
 #[cfg(test)]
 mod fixture;
+mod handle;
 mod inner;
 mod instance;
 mod kept;
@@ -43,12 +44,12 @@ mod wire;
 
 pub use component::{Component, DIRECTORY, WASM};
 pub use database::WAITS;
-pub use native::{Called, Handle, Native};
+pub use handle::Handle;
+pub use native::{Called, Native};
 pub use net::{Body, Message, body_of, items_of};
 pub use state::State;
 
 use clock::{Clock, SystemWall};
-use database::Database;
 use inner::{Identity, Inner};
 use state::Network;
 
@@ -242,7 +243,7 @@ impl Builder {
         let inner = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
         inner.endpoint.serve(wire::Calls(weak.clone()));
-        let database = Database::new(&inner, &schema::native::KERNEL);
+        let database = inner.handle_of(schema::native::KERNEL);
         let tasks = [
             tokio::spawn(own::hand(weak.clone(), inner.watch_stored())),
             tokio::spawn(own::relay(

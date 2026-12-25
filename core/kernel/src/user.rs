@@ -21,7 +21,7 @@ impl Inner {
     async fn call(&self, user: UserName, message: Message<Call>) -> Result<Message> {
         let Message { value: call, body } = message;
         let sender = Sender::User(user);
-        let caller = sender_on(self.identity.host(), &sender);
+        let caller = sender_on(self.host(), &sender);
         let routes = self.routes()?;
         let (target, host) = match &call.component {
             Some(target) => {
@@ -35,12 +35,13 @@ impl Inner {
                 (target, call.host.as_ref().unwrap_or(host))
             }
         };
-        let head = self.head(sender, target.clone(), call.interface, &call.function);
         let message = Message {
             value: call.values,
             body,
         };
-        self.send(head, host, message).await
+        let target = (target, host);
+        self.send(sender, target, &call.interface, &call.function, message)
+            .await
     }
 }
 

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use schema::database::Hash;
@@ -14,7 +14,6 @@ use schema::{Interface, Name, setting};
 use serde::{Deserialize, Serialize};
 use wasmtime::component::InstancePre;
 
-use crate::inner::Inner;
 use crate::instance::because;
 use crate::state::{self, Network, State};
 use crate::{Error, engine};
@@ -88,13 +87,13 @@ fn read(root: &Path, path: &Path) -> io::Result<(Name, Installed)> {
 impl Component {
     /// Checks that the component loads: that it imports nothing which its world does not, exports all that its world
     /// does, and has no setting that the kernel gives it.
-    pub async fn check(&self, name: &Name) -> Result<(), Error> {
+    pub async fn check(&self) -> Result<(), Error> {
         if let Some(given) = self.settings.keys().find(|it| setting::is_kernels(it)) {
             let why = format!("the kernel gives each component its setting `{given}`");
             return Err(Error::Component(why));
         }
         engine::create().map_err(Error::Engine)?;
-        let loaded = self.load(&Weak::new(), None, Path::new("/"), name).await;
+        let loaded = self.load(None, Path::new("/")).await;
         let ty = loaded.map_err(Error::Component)?.component.component_type();
         let exports = ty.exports(engine::engine());
         let exports: Vec<Interface> = exports.filter_map(|(it, _)| it.parse().ok()).collect();
@@ -104,13 +103,11 @@ impl Component {
         }
     }
 
-    /// Returns the component, whose package is below `root`, linked to the kernel `inner`, or why it does not load.
+    /// Returns the component, whose package is below `root`, linked, or why it does not load.
     pub(crate) async fn load(
         &self,
-        inner: &Weak<Inner>,
         network: Option<&Network>,
         root: &Path,
-        name: &Name,
     ) -> Result<Loaded, String> {
         let package = self.package.strip_prefix("/").unwrap_or(&self.package);
         let file = root.join(package).join(WASM);
@@ -119,7 +116,7 @@ impl Component {
         let wasm = Bytes::from(wasm);
         let component = engine::compile(Hash::of(&wasm), wasm).await;
         let component = component.map_err(|error| because("compile", error))?;
-        let linker = state::linker(inner, network, name, &self.world, &component);
+        let linker = state::linker(network, &self.world, &component);
         let pre = linker.and_then(|linker| linker.instantiate_pre(&component));
         let pre = pre.map_err(|error| because("link", error))?;
         Ok(Loaded { pre, component })
@@ -131,7 +128,6 @@ mod tests {
     use schema::interface::database::READ;
     use schema::interface::http::HANDLER;
     use schema::setting::HOST;
-    use schema::test::SITE;
 
     use super::*;
 
@@ -174,10 +170,7 @@ mod tests {
                 settings,
                 world,
             };
-            let checked = component
-                .check(&SITE)
-                .await
-                .map_err(|error| error.to_string());
+            let checked = component.check().await.map_err(|error| error.to_string());
             let expected = match (&checked, refused) {
                 (Ok(()), None) => true,
                 (Err(why), Some(refused)) => why.contains(refused),

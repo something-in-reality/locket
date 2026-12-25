@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::pin;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
@@ -34,13 +34,11 @@ use wasmtime_wasi_http::handler::{Prepared, Proxy};
 use wasmtime_wasi_http::p3::Request as HttpRequestResource;
 use wasmtime_wasi_http::p3::bindings::Service;
 
-use crate::Message;
 use crate::component::{Components, Installed, Loaded};
-use crate::inner::Inner;
 use crate::refused::Refused;
 use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
-use crate::{engine, link};
+use crate::{Handle, Message, engine, link};
 
 /// The longest wait between two instances. After one that ran longer than this, [`WAITS`] starts
 /// over.
@@ -50,8 +48,6 @@ pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(LONGEST)
     .without_max_times();
-
-const STOPPED: &str = "kernel stopped";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
@@ -197,15 +193,16 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
-    pub(crate) fn start(inner: &Arc<Inner>, name: &Name, installed: Installed) -> Slot {
+    /// Starts the component of `handle` as it is `installed`. `changed` is notified as its state changes.
+    pub(crate) fn start(handle: Handle, installed: Installed, changed: Arc<Notify>) -> Slot {
         let (jobs, received) = mpsc::channel(QUEUED);
         let shown = Shown {
             state: Arc::new(Mutex::new(kernel::State::Loading)),
-            changed: inner.changed.clone(),
+            changed,
         };
+        let name = handle.component().clone();
         let task = Task {
-            inner: Arc::downgrade(inner),
-            name: name.clone(),
+            handle,
             installed: installed.clone(),
             shown: shown.clone(),
             jobs: received,
@@ -213,7 +210,7 @@ impl Slot {
         Slot {
             installed,
             jobs: Jobs {
-                name: name.clone(),
+                name,
                 jobs,
                 shown: shown.clone(),
             },
@@ -321,8 +318,7 @@ pub(crate) struct Exports {
 }
 
 struct Task {
-    inner: Weak<Inner>,
-    name: Name,
+    handle: Handle,
     installed: Installed,
     shown: Shown,
     jobs: mpsc::Receiver<Job>,
@@ -362,9 +358,8 @@ impl Task {
     }
 
     fn ended(&self, what: &str, ended: String) {
-        if let Some(inner) = self.inner.upgrade() {
-            (inner.output)(&self.name, &format!("{what}: {ended}"));
-        }
+        let output = &self.handle.common.output;
+        output(self.handle.component(), &format!("{what}: {ended}"));
         self.shown.set(kernel::State::Restarting(ended));
     }
 
@@ -383,18 +378,17 @@ impl Task {
 
     /// Returns the component linked, or why it does not load.
     async fn load(&self) -> std::result::Result<Loaded, String> {
-        let inner = self.inner.upgrade().ok_or(STOPPED)?;
-        let (root, network) = (&inner.directories.root, inner.network.as_deref());
+        let common = &self.handle.common;
         let component = &self.installed.component;
-        component.load(&self.inner, network, root, &self.name).await
+        component
+            .load(common.network.as_deref(), &common.directories.root)
+            .await
     }
 
     async fn run(&mut self, loaded: &Loaded) -> std::result::Result<(), String> {
-        let inner = self.inner.upgrade().ok_or(STOPPED)?;
-        let state = State::new(&inner, &self.name, &self.installed)
+        let state = State::new(&self.handle, &self.installed)
             .map_err(|error| because("create state", error))?;
-        let mut store = engine::store(state, inner.ordered);
-        drop(inner);
+        let mut store = engine::store(state, self.handle.common.ordered);
         store.limiter(|state| &mut state.memory);
         let instance = loaded
             .pre
@@ -403,9 +397,9 @@ impl Task {
             .map_err(|error| because("instantiate", error))?;
         let exports = exports(&loaded.component, instance, &mut store)
             .map_err(|error| because("resolve exports", error))?;
-        let inner = self.inner.upgrade().ok_or(STOPPED)?;
-        inner.loaded(&self.name, &self.shown);
-        drop(inner);
+        let kernel = self.handle.kernel().map_err(report)?;
+        kernel.loaded(self.handle.component(), &self.shown);
+        drop(kernel);
         let jobs = &mut self.jobs;
         let served = store
             .run_concurrent(async |accessor| serve(accessor, &exports, jobs).await)

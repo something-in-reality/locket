@@ -16,8 +16,7 @@ use schema::{Error, Hostname, Name, Request, Result, native};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::Message;
-use crate::database::{Database, WAITS};
+use crate::database::WAITS;
 use crate::inner::Inner;
 use crate::instance::LONGEST;
 use crate::native::{Called, read};
@@ -25,6 +24,7 @@ use crate::refused::Refused;
 use crate::signer;
 use crate::stored::Stored;
 use crate::wire::{Head, Sender};
+use crate::{Handle, Message};
 
 /// The interval at which a host's kernel publishes its status while nothing changes. Each is a write to
 /// the locket's storage, and a deploy gives up on a host that says nothing for twice as long.
@@ -64,7 +64,7 @@ pub(crate) async fn handle(inner: &Inner, called: Called) -> Result<Message> {
     }
     if let Some(Open { sealed }) = called.read()? {
         inner.user(&called.caller)?;
-        let opened = signer::open(&inner.identity, None, sealed).map_err(Refused::Sealed)?;
+        let opened = signer::open(&inner.common.identity, None, sealed).map_err(Refused::Sealed)?;
         return Ok(Message::from(schema::encode(&*opened)));
     }
     declare(inner, called.request, &called.message)
@@ -113,13 +113,13 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
         let Some(inner) = inner.upgrade().filter(|inner| !inner.is_stopped()) else {
             return;
         };
-        if inner.identity.host() == host {
+        if inner.host() == host {
             return;
         }
         let ask = async |interface, function, values: &Vec<u8>| {
-            let kernel = Sender::Component(native::KERNEL);
-            let head = inner.head(kernel, native::KERNEL, interface, function);
-            let answered = inner.send(head, host, Message::from(values.clone()));
+            let sender = Sender::Component(native::KERNEL);
+            let (kernel, values) = ((&native::KERNEL, host), Message::from(values.clone()));
+            let answered = inner.send(sender, kernel, &interface, function, values);
             Ok::<_, Error>(schema::decode::<Vec<Signed>>(&answered.await?.value)?)
         };
         let kept = async {
@@ -162,7 +162,7 @@ pub(crate) async fn relay(
 /// Publishes the status of `inner`, and the envelope of the declaration that it runs where its host
 /// is the database's: at each change, and every [`STATUS`], as the database may since be restored
 /// from before them. A change while a status waits for the database takes that one's place.
-pub(crate) async fn publish(inner: Weak<Inner>, database: Database) {
+pub(crate) async fn publish(inner: Weak<Inner>, database: Handle) {
     let statuses = Topic::<Status, _>::from(database.clone());
     let declared = Topic::<Envelope, _>::from(database);
     let Some(mut changes) = inner.upgrade().map(|inner| changes(&inner)) else {
@@ -221,9 +221,7 @@ pub(crate) async fn publish(inner: Weak<Inner>, database: Database) {
 fn deployed(inner: &Inner) -> Option<Envelope> {
     let stored = inner.stored();
     let database = &stored.applied()?.database;
-    let envelope = stored
-        .envelope()
-        .filter(|_| database == inner.identity.host());
+    let envelope = stored.envelope().filter(|_| database == inner.host());
     envelope.cloned()
 }
 

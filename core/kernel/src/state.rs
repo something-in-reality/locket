@@ -4,7 +4,7 @@
 use std::fmt;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
@@ -22,10 +22,8 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::component::Installed;
-use crate::inner::{Imported, Inner};
 use crate::setting::environment;
-use crate::signer::{self, Signer};
-use crate::{Output, engine, link, names, web};
+use crate::{Handle, Output, engine, link, names, signer, web};
 
 /// The directory of a component's own, as it sees it.
 const STATE: &str = "/state";
@@ -35,8 +33,7 @@ pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
-    pub(crate) client: web::Client,
-    pub(crate) signer: Signer,
+    pub(crate) handle: Handle,
     pub(crate) memory: Memory,
 }
 
@@ -47,48 +44,45 @@ pub(crate) type Network =
 impl fmt::Debug for State {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("State")
-            .field("component", &self.client.component)
+            .field("component", self.handle.component())
             .finish_non_exhaustive()
     }
 }
 
 impl State {
-    pub(crate) fn new(
-        inner: &Arc<Inner>,
-        name: &Name,
-        installed: &Installed,
-    ) -> wasmtime::Result<State> {
+    pub(crate) fn new(handle: &Handle, installed: &Installed) -> wasmtime::Result<State> {
+        let (common, name) = (&handle.common, handle.component());
         let component = &installed.component;
         let world = &component.world;
         let mut wasi = WasiCtx::builder();
         let lines = Lines {
-            output: Arc::clone(&inner.output),
+            output: Arc::clone(&common.output),
             component: name.clone(),
         };
         wasi.stdout(lines.clone());
         wasi.stderr(lines);
-        inner.clock.give(&mut wasi);
+        common.clock.give(&mut wasi);
         // On an ordered kernel, each file operation runs in place, ordered with every other task.
         // Otherwise it runs on tokio's blocking threads, which is wasmtime-wasi's default.
-        wasi.allow_blocking_current_thread(inner.ordered);
-        let seed = randomness(inner, name);
+        wasi.allow_blocking_current_thread(common.ordered);
+        let seed = handle.randomness();
         wasi.secure_random(StdRng::from_seed(seed));
         wasi.insecure_random(StdRng::from_seed(blake3::hash(&seed).into()));
         wasi.insecure_random_seed(u128::from_le_bytes(
             seed[..16].try_into().expect("16 bytes"),
         ));
         if world.is_root() {
-            wasi.preopened_dir(&inner.directories.root, "/", FsPerms::ReadWrite)
+            wasi.preopened_dir(&common.directories.root, "/", FsPerms::ReadWrite)
                 .context("failed to open the host's root")?;
         }
         let own = world.imports(&PREOPENS);
-        let state = own.then(|| inner.directories.state.join(name.as_str()));
+        let state = own.then(|| common.directories.state.join(name.as_str()));
         if let Some(directory) = &state {
             std::fs::create_dir_all(directory).context("failed to create the state directory")?;
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .context("failed to open the state directory")?;
         }
-        let environment = environment(&inner.identity, installed, state.as_deref());
+        let environment = environment(&common.identity, installed, state.as_deref());
         for (name, value) in environment {
             wasi.env(name, value);
         }
@@ -101,11 +95,7 @@ impl State {
             wasi: wasi.build(),
             table: ResourceTable::new(),
             http: WasiHttpCtx::new(),
-            client: web::Client {
-                inner: Arc::downgrade(inner),
-                component: name.clone(),
-            },
-            signer: Signer::of(inner, name),
+            handle: handle.clone(),
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
                 used: 0,
@@ -128,17 +118,15 @@ impl WasiHttpView for State {
         WasiHttpCtxView {
             ctx: &mut self.http,
             table: &mut self.table,
-            hooks: &mut self.client,
+            hooks: &mut self.handle,
         }
     }
 }
 
 /// Returns the linker for the imports of `component`, each of which must be in its `world`, or one
-/// that a language's runtime adds to it ([`names::ambient`]), and is answered through `kernel`.
+/// that a language's runtime adds to it ([`names::ambient`]), and is answered through the instance's [`Handle`].
 pub(crate) fn linker(
-    kernel: &Weak<Inner>,
     network: Option<&Network>,
-    name: &Name,
     world: &World,
     component: &wasmtime::component::Component,
 ) -> wasmtime::Result<Linker<State>> {
@@ -172,25 +160,9 @@ pub(crate) fn linker(
         if names::served(&import) {
             continue;
         }
-        let target = Imported::new(kernel.clone(), name.clone(), import.clone());
-        link::link(&mut linker, &import, item.ty, target)?;
+        link::link(&mut linker, &import, item.ty)?;
     }
     Ok(linker)
-}
-
-/// Returns the randomness seed of a new instance, or the randomness of one append. No two of a kernel
-/// are the same: neither a replacement's and that of the one it replaces nor two that follow a trap.
-pub(crate) fn randomness(inner: &Inner, name: &Name) -> [u8; 32] {
-    let instance = inner
-        .instances
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut hasher = blake3::Hasher::new_derive_key("locket 2026-12-11 component randomness");
-    hasher.update(&inner.seed);
-    hasher.update(inner.identity.host().as_bytes());
-    hasher.update(&[0]);
-    hasher.update(name.as_bytes());
-    hasher.update(&instance.to_le_bytes());
-    hasher.finalize().into()
 }
 
 /// The bytes of a table's element in wasmtime: a pointer.
@@ -310,20 +282,9 @@ impl AsyncWrite for Writer {
 
 #[cfg(test)]
 mod tests {
-    use schema::test::{CLOUD, SITE};
     use wasmtime::ResourceLimiter as _;
 
-    use super::{ELEMENT, Memory, randomness};
-
-    #[tokio::test(start_paused = true)]
-    async fn no_two_instances_of_a_component_on_a_kernel_draw_the_same_randomness() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let network = net::Network::new(0);
-        let kernel = crate::fixture::host(&network, directory.path(), CLOUD).seed(7);
-        let kernel = kernel.start().await.expect("the kernel starts");
-        let [first, replacement] = [0, 1].map(|_| randomness(&kernel.inner, &SITE));
-        assert_ne!(first, replacement);
-    }
+    use super::{ELEMENT, Memory};
 
     #[test]
     fn tables_and_memories_share_the_declared_memory() {

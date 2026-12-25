@@ -15,25 +15,23 @@ use futures::{Stream, StreamExt as _};
 use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
 use net::Body;
 use parking_lot::Mutex;
-use schema::database::Next;
 use schema::declaration::{Declaration, Signed, Signer};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{self, Ping, State, Status};
 use schema::native;
-use schema::{Caller, Error, Interface, Name, Placement, Request as _, Result, TopicName};
+use schema::{Caller, Error, Interface, Name, Placement, Request as _, Result};
 use tokio::sync::{Notify, watch};
 
-use crate::clock::Clock;
 use crate::component::{Components, installed};
+use crate::handle::Common;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::kept::Kept;
-use crate::native::{Called, Handle, Native, Natives};
+use crate::native::{Called, Native, Natives};
 use crate::refused::Refused;
 use crate::routes::{self, Routes, Target};
-use crate::state::Network;
 use crate::stored::Stored;
 use crate::wire::{self, Head, Sender};
-use crate::{Builder, Directories, Message, Output, web};
+use crate::{Builder, Handle, Message, web};
 
 type Raw = Message<Vec<u8>>;
 
@@ -83,15 +81,10 @@ pub(crate) fn sender_on(host: &Name, sender: &Sender) -> Caller {
 
 pub(crate) struct Inner {
     me: Weak<Inner>,
-    pub(crate) identity: Identity,
+    pub(crate) common: Arc<Common>,
     pub(crate) endpoint: net::Endpoint,
-    pub(crate) clock: Clock,
-    pub(crate) seed: [u8; 32],
-    /// The number of instances the kernel has created, which sets each one's randomness apart.
-    pub(crate) instances: AtomicU64,
-    pub(crate) directories: Directories,
     /// What the host's components read of the database.
-    kept: Kept,
+    pub(crate) kept: Kept,
     pub(crate) natives: Natives,
     /// What the host's system has, which the slots run.
     installed: watch::Sender<Arc<Components>>,
@@ -102,20 +95,16 @@ pub(crate) struct Inner {
     /// slots change to another system's components.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// What defines `wasi:sockets`, or `None` for the host's network.
-    pub(crate) network: Option<Box<Network>>,
-    pub(crate) ordered: bool,
     /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
-    pub(crate) output: Output,
     stopped: AtomicBool,
 }
 
 impl fmt::Debug for Inner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Inner")
-            .field("host", self.identity.host())
-            .field("directories", &self.directories)
+            .field("host", self.host())
+            .field("directories", &self.common.directories)
             .finish_non_exhaustive()
     }
 }
@@ -139,40 +128,51 @@ impl Inner {
         let kept = Kept::new(own.join("read"));
         let installed = installed(&directories.root).map_err(crate::Error::Installed)?;
         let applied = watch::Sender::new(None);
+        let common = Arc::new(Common {
+            identity,
+            clock,
+            directories,
+            output,
+            network,
+            ordered,
+            seed,
+            drawn: AtomicU64::new(0),
+            declarations: applied.subscribe(),
+        });
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let natives = natives.into_iter().map(|(name, new)| {
-                let declarations = applied.subscribe();
-                let state = &directories.state;
-                let kernel = Handle::new(&identity, &clock, state, declarations, &name);
-                (name, new(kernel))
+                let handle = Handle::new(Arc::clone(&common), me.clone(), name.clone());
+                (name, new(handle))
             });
             Inner {
                 me: me.clone(),
                 natives: natives.collect(),
-                identity,
+                common,
                 endpoint,
-                clock,
-                seed,
-                instances: AtomicU64::new(0),
                 kept,
-                directories,
                 installed: watch::Sender::new(Arc::new(installed)),
                 applied,
                 stored: watch::Sender::new(Stored::default()),
                 declaring: Mutex::default(),
                 slots: Mutex::default(),
-                network,
-                ordered,
                 changed: Arc::default(),
-                output,
                 stopped: AtomicBool::new(false),
             }
         });
-        match Stored::kept(inner.read_stored(), &inner.identity.locket(), format) {
+        match Stored::kept(inner.read_stored(), &inner.common.identity.locket(), format) {
             Ok(stored) => inner.apply(stored),
             Err(error) => tracing::warn!("failed to apply the stored declarations: {error}"),
         }
         Ok(inner)
+    }
+
+    pub(crate) fn host(&self) -> &Name {
+        self.common.identity.host()
+    }
+
+    /// Returns what `component` has of the kernel.
+    pub(crate) fn handle_of(&self, component: Name) -> Handle {
+        Handle::new(Arc::clone(&self.common), self.me.clone(), component)
     }
 
     /// Returns the declarations in the kernel's file, or none, with a warning, if it cannot be read
@@ -193,10 +193,8 @@ impl Inner {
     }
 
     fn stored_file(&self) -> PathBuf {
-        self.directories
-            .state
-            .join(native::KERNEL.as_str())
-            .join("declarations")
+        let state = &self.common.directories.state;
+        state.join(native::KERNEL.as_str()).join("declarations")
     }
 
     pub(crate) fn stop(&self) {
@@ -235,13 +233,13 @@ impl Inner {
         routes::Watch {
             declaration: self.applied.subscribe(),
             installed: self.installed.subscribe(),
-            host: self.identity.host().clone(),
+            host: self.host().clone(),
         }
     }
 
     /// Reads the components of the host's system anew, and has the slots run them.
     pub(crate) fn reload(&self) -> io::Result<()> {
-        let installed = installed(&self.directories.root)?;
+        let installed = installed(&self.common.directories.root)?;
         let _declaring = self.declaring.lock();
         self.installed.send_replace(Arc::new(installed));
         if let Some(declaration) = self.declaration() {
@@ -283,13 +281,13 @@ impl Inner {
         {
             return Err(Refused::overtaken(newest).into());
         }
-        let envelope = envelope.sign(Some(signer), self.identity.seed());
+        let envelope = envelope.sign(Some(signer), self.common.identity.seed());
         Ok(self.take(vec![Signed { envelope, body }])?)
     }
 
     /// Stores and runs what the kernel takes of `handed`, while `declaring` is locked.
     fn take(&self, handed: Vec<Signed>) -> Result<(), Refused> {
-        let taken = self.stored().take(handed, &self.identity.locket());
+        let taken = self.stored().take(handed, &self.common.identity.locket());
         if let Some(stored) = taken.map_err(Refused::Invalid)? {
             let bytes = schema::encode(&stored.all());
             if let Err(error) = save(&self.stored_file(), &bytes) {
@@ -304,7 +302,7 @@ impl Inner {
     /// vouches.
     pub(crate) fn user(&self, caller: &Caller) -> Result<Signer, Refused> {
         match caller {
-            Caller::User { user, host } if self.identity.host() == host => Ok(Signer {
+            Caller::User { user, host } if self.host() == host => Ok(Signer {
                 user: user.clone(),
                 host: host.clone(),
             }),
@@ -325,7 +323,7 @@ impl Inner {
 
     pub(crate) fn status(&self) -> Status {
         let declaration = self.declaration();
-        let host = self.identity.host();
+        let host = self.host();
         let natives = declaration.iter().flat_map(|it| it.runs(host));
         let natives = natives
             .filter(|(name, _)| native::is(name))
@@ -357,16 +355,20 @@ impl Inner {
 
     /// Has the slots run what the host's system has, as `declaration` admits ([`Routes::running`]).
     fn run(&self, declaration: Arc<Declaration>) {
-        let Some(me) = self.me.upgrade() else {
-            return;
-        };
         let routes = Routes {
             declaration,
             installed: self.installed.borrow().clone(),
-            host: self.identity.host().clone(),
+            host: self.host().clone(),
         };
         let installed = routes.running();
-        let start = |name: &Name| Slot::start(&me, name, installed[name].clone());
+        let start = |name: &Name| {
+            let changed = Arc::clone(&self.changed);
+            Slot::start(
+                self.handle_of(name.clone()),
+                installed[name].clone(),
+                changed,
+            )
+        };
         let mut slots = self.slots.lock();
         // Read under the lock that `stop` takes once it has set `stopped`, so no slot starts after
         // `stop` has emptied them.
@@ -414,7 +416,7 @@ impl Inner {
     }
 
     fn holder(&self, peer: EndpointId) -> bool {
-        peer == EndpointId::from(self.identity.locket())
+        peer == EndpointId::from(self.common.identity.locket())
     }
 
     /// Returns whether the endpoint `peer` may connect. Any may to a kernel that has no
@@ -459,9 +461,17 @@ impl Inner {
         Ok(target)
     }
 
-    /// Delivers `message` on the kernel of `host`.
-    pub(crate) async fn send(&self, request: Head, host: &Name, message: Raw) -> Result<Raw> {
-        if self.identity.host() == host {
+    /// Makes the call of `function` of `interface` of `component`, on `host`, by `sender` of this one.
+    pub(crate) async fn send(
+        &self,
+        sender: Sender,
+        (component, host): Target<'_>,
+        interface: &Interface,
+        function: &str,
+        message: Raw,
+    ) -> Result<Raw> {
+        let request = self.head(sender, component.clone(), interface.clone(), function);
+        if self.host() == host {
             let caller = sender_on(host, &request.sender);
             return self.deliver(caller, request, message).await;
         }
@@ -480,7 +490,7 @@ impl Inner {
             }
             let declaration = self.declared()?;
             let hosts = declaration.hosts.iter();
-            let others = hosts.filter(|(name, _)| self.identity.host() != *name);
+            let others = hosts.filter(|(name, _)| self.host() != *name);
             let mut asked: FuturesUnordered<_> = others
                 .map(|(_, host)| self.reaches(host.id.into()))
                 .collect();
@@ -563,13 +573,7 @@ impl Inner {
         )
     }
 
-    pub(crate) fn head(
-        &self,
-        sender: Sender,
-        target: Name,
-        interface: Interface,
-        function: &str,
-    ) -> Head {
+    fn head(&self, sender: Sender, target: Name, interface: Interface, function: &str) -> Head {
         Head {
             serial: self.serial(),
             sender,
@@ -579,19 +583,18 @@ impl Inner {
         }
     }
 
-    /// Sends `request` of `sender` to the component that answers `wasi:http/client`, `proxy`, on
+    /// Sends `request` of `caller`, a component, to the component that answers `wasi:http/client`, `proxy`, on
     /// this kernel.
     pub(crate) async fn fetch(
         &self,
-        sender: &Name,
+        caller: &Caller,
         request: web::HttpRequest,
     ) -> Result<web::HttpResponse, wasmtime_wasi_http::Error> {
         use wasmtime_wasi_http::Error as HttpError;
 
         let routes = self.routes();
         let routes = routes.map_err(|_| HttpError::DestinationUnavailable)?;
-        let caller = self.identity.caller(sender);
-        let target = Inner::answering(&routes, &caller, &HTTP_CLIENT);
+        let target = Inner::answering(&routes, caller, &HTTP_CLIENT);
         let (target, _) = target.map_err(|_| HttpError::HttpRequestDenied)?;
         let jobs = (self.jobs(target, &HTTP_CLIENT))
             .map_err(|refused| HttpError::from(web::unreachable(&refused.into())))?;
@@ -605,7 +608,7 @@ impl Inner {
         let chosen = chosen.ok_or_else(|| Refused::Unplaced(app.clone()))?;
         let declaration = &routes.declaration;
         let hosts = &declaration.components[app].hosts;
-        if self.identity.host() == chosen || hosts.len() == 1 {
+        if self.host() == chosen || hosts.len() == 1 {
             return Ok(chosen.clone());
         }
         let hosts = hosts.iter();
@@ -630,8 +633,10 @@ impl Inner {
         let app = app.ok_or_else(|| Refused::Unserved(hostname.to_owned()))?;
         let host = self.serves(&routes, app).await?;
         let kernel = Sender::Component(native::KERNEL);
-        let head = self.head(kernel, app.clone(), HTTP_HANDLER, "handle");
-        let response = self.send(head, &host, web::message_of(request)).await?;
+        let request = web::message_of(request);
+        let response = self
+            .send(kernel, (app, &host), &HTTP_HANDLER, "handle", request)
+            .await?;
         web::response_of(response)
     }
 }
@@ -670,69 +675,6 @@ fn until(body: Body, refused: Body) -> impl Stream<Item = Result<Bytes>> {
             chunk = body.next() => Some((chunk?, Some((body, refused)))),
         }
     })
-}
-
-/// The target of an import of a component of this kernel, chosen each time a request is sent.
-pub(crate) struct Imported {
-    inner: Weak<Inner>,
-    sender: Name,
-    interface: Interface,
-}
-
-impl Imported {
-    pub(crate) fn new(inner: Weak<Inner>, sender: Name, interface: Interface) -> Imported {
-        Imported {
-            inner,
-            sender,
-            interface,
-        }
-    }
-
-    pub(crate) async fn call(&self, function: &str, message: Raw) -> Result<Raw> {
-        let inner = self.inner.upgrade().ok_or(Refused::Stopped)?;
-        let routes = inner.routes()?;
-        let caller = inner.identity.caller(&self.sender);
-        let (target, host) = Inner::answering(&routes, &caller, &self.interface)?;
-        let host = if *target == self.sender {
-            named(&routes, target, &message)?
-        } else {
-            host.clone()
-        };
-        let sender = Sender::Component(self.sender.clone());
-        let head = || {
-            inner.head(
-                sender.clone(),
-                target.clone(),
-                self.interface.clone(),
-                function,
-            )
-        };
-        if !Next::INTERFACE.serves(&self.interface) || function != Next::FUNCTION {
-            return inner.send(head(), &host, message).await;
-        }
-        let next: Next = schema::decode(&message.value)?;
-        let topic: TopicName = next.topic.parse()?;
-        if !routes.declaration.owns(&caller, &topic) {
-            return inner.send(head(), &host, message).await;
-        }
-        let ask = || inner.send(head(), &host, Raw::from(message.value.clone()));
-        inner.kept.next(next, ask).await
-    }
-}
-
-/// Returns the host that the first value of `message` names, on which `component` runs: that of the
-/// instance which a component that imports an interface it exports calls.
-fn named(routes: &Routes, component: &Name, message: &Raw) -> Result<Name, Refused> {
-    let named = postcard::take_from_bytes::<String>(&message.value).ok();
-    let host = named.and_then(|(host, _)| host.parse::<Name>().ok());
-    let host = host.ok_or(Refused::Unnamed)?;
-    match routes.runs(component, &host) {
-        true => Ok(host),
-        false => Err(Refused::Elsewhere {
-            component: component.clone(),
-            host,
-        }),
-    }
 }
 
 /// Writes `bytes` to `path` whole or not at all, readable only by its owner.
@@ -796,7 +738,7 @@ mod tests {
         let site = kernel.inner.status().components[&SITE].clone();
         assert_eq!(site.version, Some(schema::test::path("two")));
         assert_matches!(site.state, State::Replacing(Some(_)));
-        let caller = kernel.inner.identity.caller(&native::KERNEL);
+        let caller = kernel.inner.common.identity.caller(&native::KERNEL);
         let head = (kernel.inner).head(Sender::Component(native::KERNEL), SITE, EXPORT, "call");
         let answered = (kernel.inner)
             .deliver(caller, head, Raw::from(Vec::new()))
