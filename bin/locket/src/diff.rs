@@ -432,17 +432,17 @@ async fn told(locketd: &Locketd, database: &Name) -> Result<Story, Line> {
     Ok(story)
 }
 
-/// Returns why the same files are worth deploying again: something was refused, a controller now finds
-/// otherwise what it had settled, or it says of a change that it failed before.
+/// Returns why the same files are worth deploying again: something was refused or failed, as the log or a
+/// controller says, or a controller now finds otherwise what it had settled.
 fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> Option<String> {
     let serial = running.serial;
-    let mut resources = story.resources.values().filter(|it| it.serial == serial);
-    let refused = resources.find(|resource| refuses(&resource.stage));
-    let refused = refused.map(|resource| &resource.key).or_else(|| {
-        let mut makes = makes.iter();
-        makes.find_map(|(key, stage)| refuses(stage).then_some(key))
+    let logged = story.resources.values().filter(|it| it.serial == serial);
+    let logged = logged.map(|it| (&it.key, &it.stage));
+    let failed = logged.chain(makes).find_map(|(key, stage)| match stage {
+        Stage::Refused(..) => Some(format!("`{key}` was refused")),
+        Stage::Failing(..) => Some(format!("`{key}` failed before")),
+        Stage::Making(_) | Stage::Settled => None,
     });
-    let refused = refused.map(|key| format!("`{key}` was refused"));
     let changed = makes.iter().filter(|(_, stage)| stage.change().is_some());
     let mut controllers = changed.map(|(key, _)| Key {
         resource: None,
@@ -453,13 +453,7 @@ fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> 
         own.is_some_and(|own| own.serial == serial && own.stage == Stage::Settled)
     });
     let drifted = drifted.map(|controller| format!("`{controller}` finds otherwise now"));
-    let mut failing = makes
-        .iter()
-        .filter(|(_, stage)| matches!(stage, Stage::Failing(..)));
-    let failed = failing
-        .next()
-        .map(|(key, _)| format!("`{key}` failed before"));
-    let why = refused.or(drifted).or(failed)?;
+    let why = failed.or(drifted)?;
     Some(format!("the files are those of deploy {serial}, but {why}"))
 }
 
@@ -648,7 +642,10 @@ mod tests {
         assert_eq!(refused, because("`vm/nixos` was refused"));
         let failing = Stage::Failing(Change::default(), "no".to_owned());
         let failed = because("`vm/nixos/vm/system` failed before");
-        assert_eq!(again(makes(), failing), failed);
+        assert_eq!(again(makes(), failing.clone()), failed);
+        // A host that restarted since does not know it any more.
+        let failed = because("`vm/nixos` failed before");
+        assert_eq!(again(failing, makes()), failed);
     }
 
     #[test]
