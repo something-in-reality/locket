@@ -185,12 +185,12 @@ opened it last has it. If anything fails, it closes the log, waits, and opens it
 
 | Topic | What it says |
 |---|---|
-| `locket.declaration.v1` | Who deployed what |
-| `locket.status.v1` | What a host's kernel runs, and its addresses |
-| `locket.resource.v1` | How a controller last found a resource, and what it does about it |
-| `locket.certificate.v1` | A hostname's certificate |
-| `locket.failure.v1` | Why a service failed, or that it runs again |
-| `locket.backup.v1` | A backup of a host, with its size |
+| `locket.declaration.v2` | Who deployed what |
+| `locket.status.v2` | What a host's kernel runs, and its addresses |
+| `locket.resource.v2` | How a controller last found a resource, and what it does about it |
+| `locket.certificate.v2` | A hostname's certificate |
+| `locket.failure.v2` | Why a service failed, or that it runs again |
+| `locket.backup.v2` | A backup of a host, with its size |
 
 ## Controllers
 

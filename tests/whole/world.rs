@@ -653,10 +653,11 @@ impl World {
         events.extend(statuses.await);
         let resources = self.read(|resource: Resource| {
             let does = match &resource.stage {
+                Stage::Unknown => "unknown".to_owned(),
                 Stage::Settled => format!("settled for {}", resource.serial),
-                Stage::Making(_) => "being made".to_owned(),
-                Stage::Failing(_, why) => format!("failing: {why}"),
-                Stage::Refused(_, why) => format!("refused: {why}"),
+                Stage::Making { .. } => "being made".to_owned(),
+                Stage::Failing { why, .. } => format!("failing: {why}"),
+                Stage::Refused { why, .. } => format!("refused: {why}"),
             };
             format!("{} is {does}", resource.key)
         });
@@ -689,7 +690,7 @@ impl World {
         let held = held.expect("the database answers");
         let told = held.into_iter().filter_map(|record| {
             let since = Duration::from_millis(record.time).saturating_sub(EPOCH);
-            Some((since, tell(schema::decode(&record.value?).ok()?)))
+            Some((since, tell(record.event().ok()??)))
         });
         told.collect()
     }

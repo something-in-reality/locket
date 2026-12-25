@@ -6,6 +6,8 @@ use std::net::IpAddr;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+use serde_with::base64::Base64;
+use serde_with::{MapSkipError, serde_as};
 
 use crate::nix::StorePath;
 use crate::{Event, Name, TopicName};
@@ -49,30 +51,33 @@ impl std::fmt::Display for Exit {
 }
 
 /// What a host's kernel runs, and where it is reached.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Status {
     pub host: Name,
     pub version: String,
     pub serial: Option<u64>,
     /// Tells the declaration from another of the same serial.
+    #[serde_as(as = "Option<Base64>")]
     pub digest: Option<Vec<u8>>,
+    #[serde_as(as = "MapSkipError<_, _>")]
     pub components: BTreeMap<Name, Component>,
     /// The addresses of its interfaces, and those at which its relays observe it.
     pub addresses: BTreeSet<IpAddr>,
 }
 
 impl Event for Status {
-    const TOPIC: TopicName = TopicName::from_static("locket.status.v1");
+    const TOPIC: TopicName = TopicName::from_static("locket.status.v2");
     type Key = Name;
 
-    fn key(&self) -> Name {
-        self.host.clone()
+    fn key(&self) -> Option<Name> {
+        Some(self.host.clone())
     }
 }
 
 /// A component that a host runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Component {
     /// Its file in the host's system, or `None` for a native one, which is the kernel's own.
@@ -81,16 +86,24 @@ pub struct Component {
 }
 
 /// Whether a component runs as the host's system has it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
+#[serde(tag = "is", rename_all = "kebab-case")]
 pub enum State {
     Running,
     Loading,
     /// It trapped or did not load, for this reason, and is tried again after a wait.
-    Restarting(String),
+    Restarting {
+        why: String,
+    },
     /// The instance of the version before serves requests while this one loads, or is tried again for
     /// this reason.
-    Replacing(Option<String>),
+    Replacing {
+        why: Option<String>,
+    },
+    /// One of a later release, that this one does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 #[cfg(test)]
@@ -105,12 +118,7 @@ mod tests {
             Declare e5e0f45b0bfd7785
             Declared 5fccca861d485b3c
             Deploy 88f04ad78890e1d4
-            Status 11cea2ce532b3bc8
-            Component 09dc7073826f47d0
-            State baf483272bbada03
         "#]]
-        .assert_eq(&schemas!(
-            Declare, Declared, Deploy, Status, Component, State
-        ));
+        .assert_eq(&schemas!(Declare, Declared, Deploy));
     }
 }

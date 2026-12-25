@@ -304,9 +304,9 @@ impl Following<'_> {
         let states = statuses.flat_map(|status| self.goal.states(status));
         let running = states.filter(|(_, state)| *state == Some(&State::Running));
         let steps = self.resources().map(|resource| match &resource.stage {
-            Stage::Making(_) => 1,
+            Stage::Making { .. } => 1,
             Stage::Settled => 2,
-            Stage::Failing(..) | Stage::Refused(..) => 0,
+            Stage::Failing { .. } | Stage::Refused { .. } | Stage::Unknown => 0,
         });
         running.count() + steps.sum::<usize>()
     }
@@ -323,7 +323,8 @@ impl Following<'_> {
         let built = self.story.stage(envelope, builder, &BUILDER) == Some(&Stage::Settled);
         let mut makes = self.resources();
         let makes = makes.any(|resource| {
-            matches!(resource.stage, Stage::Making(_)) && (built || resource.key.host == *builder)
+            matches!(resource.stage, Stage::Making { .. })
+                && (built || resource.key.host == *builder)
         });
         if makes { LONG } else { QUIET }
     }
@@ -427,9 +428,14 @@ mod tests {
         assert_eq!(running, declaration.runs(&VM).count());
         assert_eq!(done(runs()), (running, QUIET));
         for _ in 0..2 {
-            let making = Stage::Making(Change::default());
+            let making = Stage::Making {
+                change: Change::default(),
+            };
             assert_eq!(done(builds(making)), (running + 1, LONG));
-            let failing = Stage::Failing(Change::default(), "no answer".to_owned());
+            let failing = Stage::Failing {
+                change: Change::default(),
+                why: "no answer".to_owned(),
+            };
             assert_eq!(done(builds(failing)), (running, QUIET));
         }
         assert_eq!(done(builds(Stage::Settled)), (running + 2, QUIET));

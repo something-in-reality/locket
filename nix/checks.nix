@@ -360,7 +360,7 @@ in
               zones: lib.nameValuePair (lib.boolToString zones) (topics zones)
             );
             both = {
-              "locket.resource.v1" = "forever";
+              "locket.resource.v2" = "forever";
               "paper.note.v1" = "30 days";
             };
           in
@@ -369,7 +369,7 @@ in
               got == {
                 false = both;
                 true = both // {
-                  "locket.status.v1" = "0s";
+                  "locket.status.v2" = "0s";
                 };
               };
             inherit got;

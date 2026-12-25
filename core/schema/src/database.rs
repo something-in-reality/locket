@@ -11,10 +11,9 @@ use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use postcard_schema::Schema;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{Caller, ParseError, Result, TopicName, Transient};
+use crate::{Caller, Event, ParseError, Result, TopicName};
 
 mod topic;
 
@@ -58,16 +57,13 @@ pub trait Database: Read {
     ) -> impl Future<Output = Result<Position>> + Send;
 }
 
+/// Why a value is not the event of its topic, or not one that this release knows.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("event does not match its topic's type")]
-    Decode(#[source] postcard::Error),
-}
-
-impl Transient for Error {
-    fn is_transient(&self) -> bool {
-        false
-    }
+pub enum Unread {
+    #[error("it is not its topic's type")]
+    Type(#[source] serde_json::Error),
+    #[error("it is the event of another key")]
+    Key,
 }
 
 /// An event's place in the one sequence of all topics, which goes on from the time in milliseconds
@@ -272,9 +268,18 @@ pub fn millis(seconds: i64, nanoseconds: u32) -> Result<u64, ParseError> {
 }
 
 impl Record {
-    pub fn decode<V: DeserializeOwned>(self) -> Result<Record<V>, postcard::Error> {
-        let value = self.value.as_deref().map(crate::decode).transpose()?;
-        Ok(self.with_value(value))
+    /// Returns the event, or `None` for the removal of its key.
+    pub fn event<E: Event>(&self) -> Result<Option<E>, Unread> {
+        let Some(value) = &self.value else {
+            return Ok(None);
+        };
+        let event: E = serde_json::from_slice(value).map_err(Unread::Type)?;
+        let key = event.key().map(|key| key.to_string());
+        if key == self.key {
+            Ok(Some(event))
+        } else {
+            Err(Unread::Key)
+        }
     }
 }
 
@@ -302,31 +307,16 @@ pub struct Put {
 
 impl Put {
     /// Returns the put of `event` as the newest of its key.
-    pub fn set<E: crate::Event>(event: &E) -> Put
-    where
-        E::Key: fmt::Display,
-    {
+    pub fn set<E: Event>(event: &E) -> Put {
         Put {
-            key: Some(event.key().to_string()),
-            value: Some(crate::encode(event)),
-            file: None,
-        }
-    }
-
-    /// Returns the put of `event`, which has no key.
-    pub fn publish<E: crate::Event<Key = ()>>(event: &E) -> Put {
-        Put {
-            key: None,
-            value: Some(crate::encode(event)),
+            key: event.key().map(|key| key.to_string()),
+            value: Some(serde_json::to_vec(event).expect("each key of an event's map is a text")),
             file: None,
         }
     }
 
     /// Returns the removal of `key`.
-    pub fn delete<E: crate::Event>(key: &E::Key) -> Put
-    where
-        E::Key: fmt::Display,
-    {
+    pub fn delete<E: Event>(key: &E::Key) -> Put {
         Put {
             key: Some(key.to_string()),
             value: None,
@@ -397,15 +387,13 @@ impl<V> Table<V> {
     }
 }
 
-impl<V: DeserializeOwned> Table<V> {
-    /// Folds the page after the last one folded.
-    pub fn fold(&mut self, page: Page, mut undecodable: impl FnMut(Position, &postcard::Error)) {
+impl<E: Event> Table<E> {
+    /// Folds the page after the last one folded. A key whose newest event is not read has none.
+    pub fn fold(&mut self, page: Page, mut unread: impl FnMut(Position, &Unread)) {
         for event in page.events {
-            let value = event.value.as_deref().and_then(|value| {
-                let value = crate::decode::<V>(value);
-                let value = value.inspect_err(|error| undecodable(event.position, error));
-                value.ok()
-            });
+            let value = event.event::<E>();
+            let value = value.inspect_err(|error| unread(event.position, error));
+            let value = value.ok().flatten();
             let key = event.key.clone();
             let folded = value.map(|value| event.with_value(Some(value)));
             match (key, folded) {
@@ -467,15 +455,15 @@ mod tests {
             last: false,
             ..page(
                 [
-                    event(1, &CLOUD, Some(crate::encode(&older))),
-                    event(2, &VM, Some(crate::encode(&vm))),
+                    event(1, &CLOUD, Put::set(&older).value),
+                    event(2, &VM, Put::set(&vm).value),
                 ],
                 2,
             )
         };
         let second = page(
             [
-                event(5, &CLOUD, Some(crate::encode(&cloud))),
+                event(5, &CLOUD, Put::set(&cloud).value),
                 event(6, &VM, None),
             ],
             9,
@@ -495,17 +483,16 @@ mod tests {
     }
 
     #[test]
-    fn a_value_of_another_type_binds_its_key_to_none() {
-        let mut table = Table::<Status>::default();
-        let status = crate::encode(&status(&Declaration::default(), &CLOUD));
-        let events = [
-            event(1, &CLOUD, Some(status)),
-            event(3, &CLOUD, Some(vec![0xff])),
-        ];
-        let mut defects = Vec::new();
-        table.fold(page(events, 3), |position, _| defects.push(position));
-        assert_eq!(defects, [Position::from(3)]);
-        assert_eq!(table.get(CLOUD.as_str()), None);
+    fn a_value_that_is_not_read_or_is_another_keys_binds_its_key_to_none() {
+        let of = |host: Name| Put::set(&status(&Declaration::default(), &host)).value;
+        for unread in [Some(vec![0xff]), Some(b"{}".to_vec()), of(VM)] {
+            let mut table = Table::<Status>::default();
+            let events = [event(1, &CLOUD, of(CLOUD)), event(3, &CLOUD, unread)];
+            let mut defects = Vec::new();
+            table.fold(page(events, 3), |position, _| defects.push(position));
+            assert_eq!(defects, [Position::from(3)]);
+            assert_eq!(table.get(CLOUD.as_str()), None);
+        }
     }
 
     #[test]

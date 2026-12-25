@@ -3,7 +3,7 @@ package locket:google-cloud-component;
 /// Makes the machines and the buckets of the locket's Google Cloud projects: its `run` follows its kernel's
 /// declarations, opens the projects' token and each new machine's credential through `locket:key/open`,
 /// calls Google's APIs and reads a new machine's image through `wasi:http/client`, and publishes what it
-/// finds and makes on `locket.resource.v1`. `look` answers what the projects have. It imports
+/// finds and makes on `locket.resource.v2`. `look` answers what the projects have. It imports
 /// `wasi:filesystem` because aws-lc's C code links libc's file functions for its error path; it writes no
 /// file.
 world google-cloud {

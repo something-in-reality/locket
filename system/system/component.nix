@@ -7,9 +7,9 @@ name:
     package = "${config.services.locket.package.components}/system";
     world = ./world.wit;
     topics = {
-      "locket.resource.v1" = "forever";
-      "locket.failure.v1" = "30 days";
-      "locket.backup.v1" = "30 days";
+      "locket.resource.v2" = "forever";
+      "locket.failure.v2" = "30 days";
+      "locket.backup.v2" = "30 days";
     };
     # The confirm timeout in seconds, after which an unconfirmed switch rolls back, and an unconfirmed boot
     # (`locket-boot-check`) restarts the host.

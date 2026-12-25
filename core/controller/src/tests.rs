@@ -342,9 +342,9 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
     for (key, resource) in &newest {
         let Some(at) = &key.resource else {
             let refused = newest.values().any(|resource| {
-                resource.key.resource.is_some() && matches!(resource.stage, Stage::Refused(..))
+                resource.key.resource.is_some() && matches!(resource.stage, Stage::Refused { .. })
             });
-            prop_assert_eq!(matches!(resource.stage, Stage::Refused(..)), refused);
+            prop_assert_eq!(matches!(resource.stage, Stage::Refused { .. }), refused);
             prop_assert!(
                 refused || resource.stage == Stage::Settled,
                 "{:?}",
@@ -359,7 +359,7 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
         prop_assert!(wanted.contains_key(&at.place), "{} is nobody's", key);
         let found = found.map(|found| serde_json::to_string(&found.state).expect("JSON"));
         prop_assert_eq!(&resource.found, &found, "{}", key);
-        let left = matches!(resource.stage, Stage::Settled | Stage::Refused(..));
+        let left = matches!(resource.stage, Stage::Settled | Stage::Refused { .. });
         prop_assert!(left, "{:?} is left to make", resource);
     }
     let resources = wanted
@@ -426,7 +426,7 @@ proptest! {
             let before = log[1..place].iter().rposition(|before| before.key == written.key);
             let making = before.map(|before| before + 1).filter(|before| {
                 let resource = log[*before].resource.as_ref();
-                resource.is_some_and(|resource| matches!(resource.stage, Stage::Making(_)))
+                resource.is_some_and(|resource| matches!(resource.stage, Stage::Making { .. }))
             });
             prop_assert_eq!(cause, making.unwrap_or(0), "{:?}", written);
         }
@@ -488,8 +488,8 @@ impl Controller for Counter {
 fn a_change_that_is_found_otherwise_each_time_fails_and_waits() {
     let counter = Counter::default();
     let left = settle(&counter, &(), &(), &[]);
-    assert!(matches!(left.resources["count"], Stage::Failing(..)));
-    assert!(matches!(left.controller, Stage::Failing(..)));
+    assert!(matches!(left.resources["count"], Stage::Failing { .. }));
+    assert!(matches!(left.controller, Stage::Failing { .. }));
     assert_eq!(counter.0.get(), 2);
 }
 
@@ -552,7 +552,7 @@ fn what_cannot_be_made_again_goes_only_with_a_declaration_that_names_it() {
         let newest = toy.newest().into_iter();
         let mut resources = newest.filter(|(key, _)| key.resource.is_some());
         let (_, resource) = resources.next().expect("it is told");
-        let Stage::Refused(_, why) = resource.stage else {
+        let Stage::Refused { why, .. } = resource.stage else {
             panic!("{resource:?}");
         };
         assert!(why.ends_with("nobody named that in the deploy"), "{why}");
@@ -629,8 +629,11 @@ fn a_look_says_what_became_of_the_same_change_before() {
 fn a_change_that_the_log_missed_is_sent_and_a_refusal_that_is_over_is_not() {
     let (toy, events) = (Toy::default(), Events::new(own(LAPTOP, TOY)));
     let change = resource::Change::default;
-    let refused = Stage::Refused(change(), "no".to_owned());
-    for stage in [Stage::Making(change()), refused, Stage::Settled] {
+    let refused = Stage::Refused {
+        change: change(),
+        why: "no".to_owned(),
+    };
+    for stage in [Stage::Making { change: change() }, refused, Stage::Settled] {
         let own = Resource {
             key: own(LAPTOP, TOY),
             serial: 2,
@@ -645,6 +648,6 @@ fn a_change_that_the_log_missed_is_sent_and_a_refusal_that_is_over_is_not() {
     let stages = log
         .iter()
         .filter_map(|written| Some(written.resource.as_ref()?.stage.clone()));
-    let expected = [Stage::Making(change()), Stage::Settled];
+    let expected = [Stage::Making { change: change() }, Stage::Settled];
     assert_eq!(stages.collect::<Vec<_>>(), expected);
 }

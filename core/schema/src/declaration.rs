@@ -9,6 +9,7 @@
 //! world exports it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -20,10 +21,10 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_with::base64::Base64;
-use serde_with::{DisplayFromStr, MapSkipError, serde_as};
+use serde_with::{DisplayFromStr, IfIsHumanReadable, MapSkipError, serde_as};
 
 use crate::controller::Look;
-use crate::database::{Hash, Put};
+use crate::database::Hash;
 use crate::interface::programs;
 use crate::native::KERNEL;
 use crate::proxy::PROXY;
@@ -48,19 +49,23 @@ pub fn format(directory: &Path) -> u32 {
 }
 
 /// What every version of locket reads of a declaration.
+#[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Envelope {
     pub serial: u64,
     /// The digest of the declaration it was made from.
+    #[serde_as(as = "Option<IfIsHumanReadable<Base64>>")]
     pub base: Option<Vec<u8>>,
     pub systems: BTreeMap<Name, System>,
     /// 1 where the body is a declaration's JSON, as every release since the first of them makes it.
     pub format: u32,
     /// The BLAKE3 hash of the body, 32 bytes.
+    #[serde_as(as = "IfIsHumanReadable<Base64>")]
     pub digest: Vec<u8>,
     /// Who deployed it, whose host signed it, or `None` if the locket's key signed it.
     pub signer: Option<Signer>,
+    #[serde_as(as = "IfIsHumanReadable<Base64>")]
     pub signature: Vec<u8>,
 }
 
@@ -220,10 +225,12 @@ impl Envelope {
 }
 
 impl Event for Envelope {
-    const TOPIC: TopicName = TopicName::from_static("locket.declaration.v1");
-    type Key = ();
+    const TOPIC: TopicName = TopicName::from_static("locket.declaration.v2");
+    type Key = Infallible;
 
-    fn key(&self) {}
+    fn key(&self) -> Option<Infallible> {
+        None
+    }
 }
 
 /// What the locket's files make. A release reads the declarations of others: it passes over a field that it does
@@ -253,7 +260,6 @@ pub struct Declaration {
     pub components: BTreeMap<Name, Component>,
     /// Each resource that whoever deployed it named as lost. A controller changes no other in a way
     /// that loses what cannot be made again.
-    #[serde_as(as = "BTreeSet<DisplayFromStr>")]
     #[serde(default)]
     pub losing: BTreeSet<Key>,
 }
@@ -658,67 +664,48 @@ pub const PERIOD: u64 = 30 * 24 * 60 * 60;
 struct Own {
     topic: TopicName,
     retention: Retention,
-    /// Whether a component writes a key. Nobody else writes one, so whoever reads an event has it from the one
-    /// component that it is true of.
-    writes: fn(&Placement, &str) -> bool,
-    /// Whether a key parses as the event's, or `None` if the event has none.
-    key: Option<fn(&str) -> bool>,
-    /// Whether a value is the event of the key.
-    event: fn(Option<&str>, &[u8]) -> bool,
-}
-
-impl Own {
-    fn keyed<E: Event>(retention: Retention, writes: fn(&Placement, &str) -> bool) -> Own
-    where
-        E::Key: FromStr + fmt::Display,
-    {
-        Own {
-            topic: E::TOPIC,
-            retention,
-            writes,
-            key: Some(|key| key.parse::<E::Key>().is_ok()),
-            event: |key, value| {
-                let event = crate::decode::<E>(value);
-                event.is_ok_and(|event| Some(event.key().to_string().as_str()) == key)
-            },
-        }
-    }
-
-    fn keyless<E: Event<Key = ()>>(
-        retention: Retention,
-        writes: fn(&Placement, &str) -> bool,
-    ) -> Own {
-        Own {
-            topic: E::TOPIC,
-            retention,
-            writes,
-            key: None,
-            event: |_, value| crate::decode::<E>(value).is_ok(),
-        }
-    }
+    /// Whether a component writes a key, or an event without one. Nobody else writes it, so whoever reads an
+    /// event has it from the one component that it is true of. What the event says is its reader's to judge:
+    /// one of a later release may say what this one does not know.
+    writes: fn(&Placement, Option<&str>) -> bool,
 }
 
 fn own() -> [Own; 6] {
+    let own = |topic, retention, writes| Own {
+        topic,
+        retention,
+        writes,
+    };
     let period = Retention::Period(PERIOD);
     [
-        Own::keyless::<Envelope>(Retention::Forever, |by, _| by.component == KERNEL),
-        Own::keyed::<crate::kernel::Status>(Retention::Period(0), |by, key| {
-            by.component == KERNEL && key == by.host.as_str()
+        own(Envelope::TOPIC, Retention::Forever, |by, key| {
+            by.component == KERNEL && key.is_none()
         }),
-        Own::keyed::<crate::certificate::Certificate>(period, |by, _| by.component == PROXY),
-        Own::keyed::<crate::service::Failure>(period, switches),
-        Own::keyed::<crate::resource::Resource>(Retention::Forever, |by, key| {
-            let key = key.parse::<Key>();
-            key.is_ok_and(|key| (&key.host, &key.controller) == (&by.host, &by.component))
+        own(
+            crate::kernel::Status::TOPIC,
+            Retention::Period(0),
+            |by, key| by.component == KERNEL && key == Some(by.host.as_str()),
+        ),
+        own(crate::certificate::Certificate::TOPIC, period, |by, key| {
+            by.component == PROXY && key.is_some()
         }),
-        Own::keyed::<crate::backup::Backup>(period, switches),
+        own(crate::service::Failure::TOPIC, period, switches),
+        own(
+            crate::resource::Resource::TOPIC,
+            Retention::Forever,
+            |by, key| {
+                let key = key.and_then(|key| key.parse::<Key>().ok());
+                key.is_some_and(|key| (&key.host, &key.controller) == (&by.host, &by.component))
+            },
+        ),
+        own(crate::backup::Backup::TOPIC, period, switches),
     ]
 }
 
 /// Returns whether `by` is the component that switches its host, and `key` is the host's name, or begins with it and
 /// `/`.
-fn switches(by: &Placement, key: &str) -> bool {
-    let of_host = key.strip_prefix(by.host.as_str());
+fn switches(by: &Placement, key: Option<&str>) -> bool {
+    let of_host = key.and_then(|key| key.strip_prefix(by.host.as_str()));
     [nix::NIXOS, nix::NIX_DARWIN].contains(&by.component)
         && of_host.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -728,19 +715,16 @@ pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `topic` takes `put` from `caller`, whose topic it is ([`Declaration::owns`]). A component that has
-/// one of locket's own reads it, and writes what is its own to say.
-pub fn takes(caller: &Caller, topic: &TopicName, put: &Put) -> bool {
-    let mut own = own().into_iter();
-    let Some(own) = own.find(|own| own.topic == *topic) else {
+/// Returns whether `topic` takes an event of `key` from `caller`, whose topic it is ([`Declaration::owns`]).
+/// A component that has one of locket's own reads it, and writes what is its own to say. Nobody writes one of
+/// locket's that this release does not know.
+pub fn takes(caller: &Caller, topic: &TopicName, key: Option<&str>) -> bool {
+    if topic.namespace() != NAMESPACE {
         return true;
-    };
-    let (key, value) = (put.key.as_deref(), put.value.as_deref());
-    let writes = |by: &Placement| (own.writes)(by, key.unwrap_or_default());
-    caller.placement().is_some_and(writes)
-        && key.is_some() == own.key.is_some()
-        && key.zip(own.key).is_none_or(|(key, parses)| parses(key))
-        && value.is_none_or(|value| (own.event)(key, value))
+    }
+    let own = own().into_iter().find(|own| own.topic == *topic);
+    let by = caller.placement();
+    own.zip(by).is_some_and(|(own, by)| (own.writes)(by, key))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -814,7 +798,7 @@ mod tests {
     use crate::certificate::Certificate;
     use crate::interface::http::HANDLER as HTTP_HANDLER;
     use crate::kernel::Status;
-    use crate::resource::{Key, Resource, Stage};
+    use crate::resource::{Key, Resource};
     use crate::service::Failure;
     use crate::test::names::USER;
     use crate::test::{CLOUD, LAPTOP, LOCKET, SITE, VM};
@@ -1060,43 +1044,21 @@ mod tests {
         })
     }
 
-    fn put(key: Option<&str>, value: Option<Vec<u8>>) -> Put {
-        Put {
-            key: key.map(str::to_owned),
-            value,
-            file: None,
-        }
-    }
-
     #[test]
     fn a_topic_keyed_by_host_takes_the_keys_of_the_writers_host_alone() {
-        let declaration = Declaration::default();
-        let controller = |host: &Name| Key {
-            host: host.clone(),
-            controller: KERNEL,
-            resource: None,
-        };
-        let made = |host: &Name| Resource {
-            key: controller(host),
-            serial: declaration.serial,
-            found: None,
-            ours: true,
-            stage: Stage::Settled,
-        };
         for host in [CLOUD, VM, LAPTOP] {
             for key in [CLOUD, VM, LAPTOP] {
-                let puts: [(TopicName, Put); 4] = [
-                    (
-                        Status::TOPIC,
-                        Put::set(&crate::test::status(&declaration, &key)),
-                    ),
-                    (Status::TOPIC, Put::delete::<Status>(&key)),
-                    (Resource::TOPIC, Put::set(&made(&key))),
-                    (Resource::TOPIC, Put::delete::<Resource>(&controller(&key))),
-                ];
-                for (topic, put) in &puts {
-                    let taken = takes(&kernel(&host), topic, put);
-                    assert_eq!(taken, host == key, "{host}: `{key}` of `{topic}`");
+                let own = Key {
+                    host: key.clone(),
+                    controller: KERNEL,
+                    resource: None,
+                };
+                for (topic, named) in [
+                    (Status::TOPIC, key.to_string()),
+                    (Resource::TOPIC, own.to_string()),
+                ] {
+                    let taken = takes(&kernel(&host), &topic, Some(&named));
+                    assert_eq!(taken, host == key, "{host}: `{named}` of `{topic}`");
                 }
             }
         }
@@ -1131,65 +1093,43 @@ mod tests {
         ] {
             let writers = [&kernel, &proxy, &nixos, &provider, &user, &Caller::Holder];
             for caller in writers {
-                let taken = takes(caller, &topic, &put(key, None));
+                let taken = takes(caller, &topic, key);
                 assert_eq!(taken, caller == writer, "{caller}: `{topic}`");
             }
             let elsewhere = by(&writer.placement().expect("a component").component, &LAPTOP);
             // There is one proxy that orders, and one database that publishes what is deployed.
             let anywhere = [Certificate::TOPIC, Envelope::TOPIC].contains(&topic);
-            let taken = takes(&elsewhere, &topic, &put(key, None));
+            let taken = takes(&elsewhere, &topic, key);
             assert_eq!(taken, anywhere, "{elsewhere}: `{topic}`");
         }
         for key in ["", "/", "gues", "vms", "vm-2/unit", "cloud/vm", "Guest"] {
-            let taken = takes(&nixos, &Failure::TOPIC, &put(Some(key), None));
+            let taken = takes(&nixos, &Failure::TOPIC, Some(key));
             assert!(!taken, "`{key}`");
         }
     }
 
     #[test]
-    fn a_key_that_does_not_parse_as_its_events_is_written_by_no_host() {
+    fn a_key_that_no_event_has_and_a_topic_that_no_release_had_yet_are_written_by_nobody() {
         for (topic, key) in [
-            (Status::TOPIC, "not a name"),
-            (Resource::TOPIC, "cloud"),
-            (Certificate::TOPIC, "Not a hostname"),
-            (Envelope::TOPIC, "cloud"),
-            (Envelope::TOPIC, ""),
+            (Status::TOPIC, None),
+            (Status::TOPIC, Some("not a name")),
+            (Resource::TOPIC, None),
+            (Resource::TOPIC, Some("cloud")),
+            (Envelope::TOPIC, Some("cloud")),
+            (Envelope::TOPIC, Some("")),
+            (TopicName::from_static("locket.status.v1"), Some("cloud")),
+            (TopicName::from_static("locket.later.v1"), None),
         ] {
-            assert!(
-                !takes(&kernel(&CLOUD), &topic, &put(Some(key), None)),
-                "`{key}` of `{topic}`"
-            );
+            let taken = takes(&kernel(&CLOUD), &topic, key);
+            assert!(!taken, "`{key:?}` of `{topic}`");
         }
-        assert!(takes(&kernel(&CLOUD), &Envelope::TOPIC, &put(None, None)));
-    }
-
-    #[test]
-    fn a_put_whose_value_is_not_its_keys_event_is_written_by_nobody() {
-        let declaration = Declaration::default();
-        let vm = crate::encode(&crate::test::status(&declaration, &VM));
-        let Signed { envelope, .. } = Envelope::seal(&declaration, &canonical());
-        let envelope = crate::encode(&envelope);
-        let kernel = kernel(&VM);
-        let honest = put(Some("vm"), Some(vm.clone()));
-        assert!(takes(&kernel, &Status::TOPIC, &honest));
-        for (topic, refused) in [
-            (Status::TOPIC, put(Some("cloud"), Some(vm.clone()))),
-            (Status::TOPIC, put(Some("vm"), Some(vec![0xff]))),
-            (Status::TOPIC, put(Some("vm"), Some(envelope.clone()))),
-            (Envelope::TOPIC, put(Some("vm"), Some(envelope.clone()))),
-        ] {
-            let taken = takes(&kernel, &topic, &refused);
-            assert!(!taken, "`{:?}` of `{topic}`", refused.key);
-        }
-        let published = put(None, Some(envelope));
-        assert!(takes(&kernel, &Envelope::TOPIC, &published));
+        assert!(takes(&kernel(&CLOUD), &Envelope::TOPIC, None));
     }
 
     #[test]
     fn a_component_writes_any_key_of_a_topic_not_lockets() {
         let notes = TopicName::from_static("site.notes.v1");
-        let note = put(Some("cloud"), Some(vec![1]));
-        assert!(takes(&kernel(&VM), &notes, &note));
+        assert!(takes(&kernel(&VM), &notes, Some("cloud")));
     }
 
     fn empty(serial: u64) -> Declaration {

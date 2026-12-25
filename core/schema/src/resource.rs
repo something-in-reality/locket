@@ -1,4 +1,4 @@
-//! `locket.resource.v1`: each resource that a controller makes, such as a DNS record, a machine, a build
+//! `locket.resource.v2`: each resource that a controller makes, such as a DNS record, a machine, a build
 //! or a host's system.
 //!
 //! A controller has places, such as a zone or a project, and in each place resources, by name. A
@@ -11,11 +11,14 @@ use std::str::FromStr;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::{Event, Name, ParseError, TopicName};
 
 /// A resource of a controller, or the controller itself.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
+)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Key {
     pub host: Name,
@@ -79,7 +82,7 @@ impl FromStr for Key {
 }
 
 /// How a controller found a resource, and what it does about it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Resource {
     pub key: Key,
@@ -91,27 +94,43 @@ pub struct Resource {
     pub stage: Stage,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
+#[serde(tag = "is", rename_all = "kebab-case")]
 pub enum Stage {
     Settled,
-    Making(Change),
-    Failing(Change, String),
+    Making {
+        change: Change,
+    },
+    Failing {
+        change: Change,
+        why: String,
+    },
     /// The same change is not made again for this serial.
-    Refused(Change, String),
+    Refused {
+        change: Change,
+        why: String,
+    },
+    /// One of a later release, that this one does not know.
+    #[serde(other)]
+    Unknown,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Change {
     /// As JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// As JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     /// What is deleted with the resource and cannot be made again, such as `everything on its disk`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub loses: Option<String>,
     /// Why a host restarts for it, such as `its kernel changes`: the one that a resource `machine <host>`
     /// is the machine of, or else the controller's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub restarts: Option<String>,
 }
 
@@ -129,37 +148,28 @@ impl Stage {
     #[must_use]
     pub fn change(&self) -> Option<&Change> {
         match self {
-            Stage::Settled => None,
-            Stage::Making(change) | Stage::Failing(change, _) | Stage::Refused(change, _) => {
-                Some(change)
-            }
+            Stage::Settled | Stage::Unknown => None,
+            Stage::Making { change }
+            | Stage::Failing { change, .. }
+            | Stage::Refused { change, .. } => Some(change),
         }
     }
 }
 
 impl Event for Resource {
-    const TOPIC: TopicName = TopicName::from_static("locket.resource.v1");
+    const TOPIC: TopicName = TopicName::from_static("locket.resource.v2");
     type Key = Key;
 
-    fn key(&self) -> Key {
-        self.key.clone()
+    fn key(&self) -> Option<Key> {
+        Some(self.key.clone())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
     use proptest::prelude::*;
 
     use super::*;
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Resource a6123f5d2a31f21e
-        "#]]
-        .assert_eq(&schemas!(Resource));
-    }
 
     proptest! {
         #[test]

@@ -315,7 +315,9 @@ impl Inner {
             .map(|(name, _)| {
                 let state = match self.natives.get(name) {
                     Some(native) => native.state(),
-                    None => State::Restarting(NATIVE.to_owned()),
+                    None => State::Restarting {
+                        why: NATIVE.to_owned(),
+                    },
                 };
                 let version = None;
                 (name.clone(), kernel::Component { version, state })
@@ -461,7 +463,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let site = kernel.inner.status().components[&SITE].clone();
         assert_eq!(site.version, Some(schema::test::path("two")));
-        assert_matches!(site.state, State::Replacing(Some(_)));
+        assert_matches!(site.state, State::Replacing { why: Some(_) });
         let sender = Sender::Component(native::KERNEL);
         let answered = (kernel.inner)
             .send(sender, (&SITE, &CLOUD), &export, "call", Vec::new().into())

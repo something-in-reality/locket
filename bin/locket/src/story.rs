@@ -48,12 +48,12 @@ impl Event {
     /// Returns the event, or `None` for one that this version does not read.
     fn read(topic: &TopicName, record: Record) -> Option<Event> {
         let says = match (&record.value, &record.key) {
-            (Some(value), _) if *topic == Envelope::TOPIC => Says::Declared(read(value)?),
-            (Some(value), _) if *topic == Status::TOPIC => Says::Runs(read(value)?),
-            (Some(value), _) if *topic == Resource::TOPIC => Says::Makes(read(value)?),
-            (Some(value), _) if *topic == Certificate::TOPIC => Says::Certified(read(value)?),
-            (Some(value), _) if *topic == Failure::TOPIC => Says::Failed(read(value)?),
-            (Some(value), _) if *topic == Backup::TOPIC => Says::BackedUp(read(value)?),
+            (Some(_), _) if *topic == Envelope::TOPIC => Says::Declared(read(&record)?),
+            (Some(_), _) if *topic == Status::TOPIC => Says::Runs(read(&record)?),
+            (Some(_), _) if *topic == Resource::TOPIC => Says::Makes(read(&record)?),
+            (Some(_), _) if *topic == Certificate::TOPIC => Says::Certified(read(&record)?),
+            (Some(_), _) if *topic == Failure::TOPIC => Says::Failed(read(&record)?),
+            (Some(_), _) if *topic == Backup::TOPIC => Says::BackedUp(read(&record)?),
             (None, Some(key)) if *topic == Resource::TOPIC => Says::Gone(key.parse().ok()?),
             _ => return None,
         };
@@ -80,8 +80,8 @@ impl Event {
     }
 }
 
-fn read<T: serde::de::DeserializeOwned>(value: &[u8]) -> Option<T> {
-    schema::decode(value).ok()
+fn read<E: schema::Event>(record: &Record) -> Option<E> {
+    record.event().ok()?
 }
 
 /// The events of a topic from `start`. Where another log has taken the place of the one that was read, the
@@ -241,7 +241,7 @@ impl Story {
                 let stage = self.resources.remove(key).map(|before| before.stage);
                 let made = stage.as_ref().and_then(|stage| match stage {
                     // What it became is the locket's no more.
-                    Stage::Making(change) if change.from.is_some() => Some(change),
+                    Stage::Making { change } if change.from.is_some() => Some(change),
                     stage => stage.change().filter(|change| change.to.is_none()),
                 });
                 let told = made.map(|change| over(verbs(key, change).1, subject(key)));
@@ -332,9 +332,9 @@ impl Story {
         let resources = resources.filter(|it| it.key.host == *host && it.serial >= envelope.serial);
         let made = resources.filter_map(|Resource { key, stage, .. }| {
             let made = match stage {
-                Stage::Making(change) => described(key, change),
-                Stage::Failing(change, why) => format!("{}: {why}", described(key, change)),
-                Stage::Settled | Stage::Refused(..) => return None,
+                Stage::Making { change } => described(key, change),
+                Stage::Failing { change, why } => format!("{}: {why}", described(key, change)),
+                Stage::Settled | Stage::Refused { .. } | Stage::Unknown => return None,
             };
             Some((key.resource.as_ref()?.name != SYSTEM, made))
         });
@@ -350,7 +350,7 @@ impl Story {
         let refused = |host| {
             let mut controllers = declaration.controllers(host);
             controllers.find_map(|controller| match self.stage(envelope, host, controller)? {
-                Stage::Refused(_, why) => Some(format!("{controller}: {why}")),
+                Stage::Refused { why, .. } => Some(format!("{controller}: {why}")),
                 _ => None,
             })
         };
@@ -377,14 +377,16 @@ impl Story {
             });
         }
         for (name, state) in goal.states(status) {
-            if let Some(State::Restarting(ended) | State::Replacing(Some(ended))) = state {
+            if let Some(State::Restarting { why: ended } | State::Replacing { why: Some(ended) }) =
+                state
+            {
                 return Phase::Failed(format!("`{name}` does not start: {ended}"));
             }
         }
         for controller in declaration.controllers(host) {
             let why = match self.stage(envelope, host, controller) {
                 Some(Stage::Settled) => continue,
-                Some(Stage::Failing(_, why)) => format!("{controller}: {why}"),
+                Some(Stage::Failing { why, .. }) => format!("{controller}: {why}"),
                 _ => format!("{controller} is at work"),
             };
             return Phase::Moves(self.making(envelope, host).unwrap_or(why));
@@ -417,17 +419,17 @@ fn runs(before: Option<&Status>, status: &Status) -> Vec<Told> {
 fn runs_as(host: &Name, component: &Name, before: Option<&State>, state: &State) -> Option<Told> {
     let on = format!("`{component}` on {host}");
     match state {
-        State::Restarting(ended) | State::Replacing(Some(ended)) => {
+        State::Restarting { why: ended } | State::Replacing { why: Some(ended) } => {
             Some(Line::warning(format!("{on} is started again: {ended}")).into())
         }
         State::Running => {
             let failed = matches!(
                 before,
-                Some(State::Restarting(_) | State::Replacing(Some(_)))
+                Some(State::Restarting { .. } | State::Replacing { why: Some(_) })
             );
             failed.then(|| Line::status("Recovered", on).into())
         }
-        State::Loading | State::Replacing(None) => None,
+        State::Loading | State::Replacing { why: None } | State::Unknown => None,
     }
 }
 
@@ -438,7 +440,7 @@ fn makes(before: Option<&Resource>, resource: &Resource) -> Option<Told> {
     }
     let subject = subject(&resource.key);
     match &resource.stage {
-        Stage::Making(change) => {
+        Stage::Making { change } => {
             let text = described(&resource.key, change);
             Some(Line::status(verbs(&resource.key, change).0, text).into())
         }
@@ -446,16 +448,24 @@ fn makes(before: Option<&Resource>, resource: &Resource) -> Option<Told> {
             // A newer deploy took a change back that leaves the resource as it was.
             let before = before.filter(|before| before.found != resource.found)?;
             match &before.stage {
-                Stage::Making(change) | Stage::Failing(change, _) => {
+                Stage::Making { change } | Stage::Failing { change, .. } => {
                     Some(over(verbs(&resource.key, change).1, subject))
                 }
                 // Its refusal has said what became of it.
-                Stage::Refused(..) | Stage::Settled => None,
+                Stage::Refused { .. } | Stage::Settled | Stage::Unknown => None,
             }
         }
-        Stage::Failing(_, why) => Some(failing(&resource.key, why).into()),
-        Stage::Refused(_, reason) => Some(Line::error(format!("{subject}: {reason}")).into()),
+        Stage::Failing { why, .. } => Some(failing(&resource.key, why).into()),
+        Stage::Refused { why, .. } => Some(Line::error(format!("{subject}: {why}")).into()),
+        Stage::Unknown => Some(untold(&subject).into()),
     }
+}
+
+/// Returns the line for `subject`, of which a later release says what this one does not know.
+pub(crate) fn untold(subject: &str) -> Line {
+    Line::warning(format!(
+        "{subject}: a later release of locket says of it what this one does not know"
+    ))
 }
 
 pub(crate) fn failing(key: &resource::Key, why: &str) -> Line {
@@ -585,7 +595,10 @@ mod tests {
 
     #[test]
     fn a_change_that_is_refused_halfway_is_not_told_as_made() {
-        let refused = Stage::Refused(Change::default(), "created, but does not start".to_owned());
+        let refused = Stage::Refused {
+            change: Change::default(),
+            why: "created, but does not start".to_owned(),
+        };
         let stages = [(None, refused), (Some("off"), Stage::Settled)];
         let subject = "cloudflare example.org: record www.example.org A";
         let expected = [(
@@ -605,16 +618,24 @@ mod tests {
             from: created.to.clone(),
             ..Change::default()
         };
-        let failing = Stage::Failing(created.clone(), "timed out".to_owned());
+        let failing = Stage::Failing {
+            change: created.clone(),
+            why: "timed out".to_owned(),
+        };
         let stages = [
-            (None, Stage::Making(created.clone())),
+            (
+                None,
+                Stage::Making {
+                    change: created.clone(),
+                },
+            ),
             (None, failing.clone()),
             (None, failing),
             // Another deploy takes it back, and one more wants it again.
             (None, Stage::Settled),
-            (None, Stage::Making(created)),
+            (None, Stage::Making { change: created }),
             (Some("made"), Stage::Settled),
-            (Some("made"), Stage::Making(deleted)),
+            (Some("made"), Stage::Making { change: deleted }),
         ];
         let subject = "cloudflare example.org: record www.example.org A";
         let expected = [
@@ -644,7 +665,7 @@ mod tests {
             to: Some(r#"{"owner":"nobody"}"#.to_owned()),
             ..Change::default()
         };
-        let stages = [Some((Some("made"), Stage::Making(change))), None];
+        let stages = [Some((Some("made"), Stage::Making { change })), None];
         let subject = "cloudflare example.org: record www.example.org A";
         let expected = [
             (

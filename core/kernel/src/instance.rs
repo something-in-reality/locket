@@ -226,7 +226,7 @@ impl Slot {
 
     fn ended(&self) -> Option<String> {
         match self.state() {
-            kernel::State::Restarting(ended) => Some(ended),
+            kernel::State::Restarting { why: ended } => Some(ended),
             _ => None,
         }
     }
@@ -288,7 +288,7 @@ impl Placed {
         match &self.next {
             None => serving,
             Some(next) if serving == kernel::State::Running => {
-                kernel::State::Replacing(next.ended())
+                kernel::State::Replacing { why: next.ended() }
             }
             Some(next) => next.state(),
         }
@@ -347,7 +347,7 @@ impl Task {
     fn ended(&self, what: &str, ended: String) {
         let output = &self.handle.common.output;
         output(self.handle.component(), &format!("{what}: {ended}"));
-        *self.state.lock() = kernel::State::Restarting(ended);
+        *self.state.lock() = kernel::State::Restarting { why: ended };
         self.handle.changed();
     }
 

@@ -8,7 +8,7 @@
   config = lib.mkIf config.services.locket.enable {
     locket.components.hypervisor = {
       world = ./world.wit;
-      topics."locket.resource.v1" = "forever";
+      topics."locket.resource.v2" = "forever";
       memory = "256 MiB";
     };
 

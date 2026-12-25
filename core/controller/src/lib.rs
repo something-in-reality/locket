@@ -2,7 +2,7 @@
 //! DNS record, a repository.
 //!
 //! A [`Controller`] says what is wanted, finds what there is, and plans the difference. [`run`],
-//! the same for every controller, makes it, and says of each resource on [`locket.resource.v1`][resource]
+//! the same for every controller, makes it, and says of each resource on [`locket.resource.v2`][resource]
 //! what it found and does. It plans every step from what it just found, so whatever stops it, the
 //! next pass completes: a step may be made twice. It waits for no database, and decides nothing by its
 //! events. [`look`] finds and plans as [`run`] does, and makes nothing.

@@ -124,8 +124,8 @@ impl Transient for Refused {
 fn why(state: &State) -> String {
     match state {
         State::Running => String::from("its instance ended"),
-        State::Loading => String::from("loading"),
-        State::Restarting(ended) | State::Replacing(Some(ended)) => ended.clone(),
-        State::Replacing(None) => String::from("replacing"),
+        State::Loading | State::Unknown => String::from("loading"),
+        State::Restarting { why: ended } | State::Replacing { why: Some(ended) } => ended.clone(),
+        State::Replacing { why: None } => String::from("replacing"),
     }
 }

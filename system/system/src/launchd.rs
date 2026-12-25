@@ -1,5 +1,5 @@
 //! What launchd says of a Mac: how the jobs of its backup ended (`nix/modules/backup/darwin.nix`), as the events of
-//! `locket.failure.v1` and `locket.backup.v1`: launchd counts the runs of each since the Mac started, and
+//! `locket.failure.v2` and `locket.backup.v2`: launchd counts the runs of each since the Mac started, and
 //! knows how the last one exited, and the job writes the output of that one to its file in
 //! [`LOGS`].
 

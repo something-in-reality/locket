@@ -59,8 +59,8 @@
       ],
       "sealed": {},
       "topics": {
-        "locket.declaration.v1": "forever",
-        "locket.status.v1": "0s"
+        "locket.declaration.v2": "forever",
+        "locket.status.v2": "0s"
       },
       "world": {
         "exports": [

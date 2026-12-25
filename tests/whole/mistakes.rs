@@ -154,7 +154,7 @@ pub(crate) fn mistakes() -> Vec<Mistake> {
             it["components"]["locket"] = it["components"]["notes"].clone();
         }),
         nix(
-            "`builder` is a controller, and lacks the topic `locket.resource.v1`",
+            "`builder` is a controller, and lacks the topic `locket.resource.v2`",
             |it| it["components"]["builder"]["topics"] = json!({}),
         ),
         nix("topic `notes.note.v1` is defined more than once", |it| {

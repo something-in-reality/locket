@@ -1,4 +1,4 @@
-//! The certificates of the locket's hostnames: their keys, the chains of `locket.certificate.v1`, and the
+//! The certificates of the locket's hostnames: their keys, the chains of `locket.certificate.v2`, and the
 //! files that a host's modules read. The proxy derives each key, and seals it to the host whose modules
 //! serve the hostname.
 //!

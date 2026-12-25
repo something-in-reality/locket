@@ -99,7 +99,7 @@ struct Event {
 impl Event {
     fn fails(&self) -> bool {
         let stage = self.resource.as_ref().map(|resource| &resource.stage);
-        matches!(stage, Some(Stage::Failing(..) | Stage::Refused(..)))
+        matches!(stage, Some(Stage::Failing { .. } | Stage::Refused { .. }))
     }
 }
 
@@ -161,7 +161,7 @@ impl Events {
         let state = self.state.borrow();
         let mut resources = state.newest.values().filter(|it| it.serial == serial);
         resources.find_map(|resource| match (&resource.key.resource, &resource.stage) {
-            (Some(at), Stage::Refused(_, why)) => Some(format!("{}: {why}", at.name)),
+            (Some(at), Stage::Refused { why, .. }) => Some(format!("{}: {why}", at.name)),
             _ => None,
         })
     }
@@ -273,7 +273,8 @@ impl Events {
         let before = held.get(key);
         let known = before.zip(resource.as_ref());
         if !known.is_some_and(|((_, before), resource)| says(before, resource)) {
-            let begun = |it: &Resource| matches!(it.stage, Stage::Making(_) | Stage::Failing(..));
+            let begun =
+                |it: &Resource| matches!(it.stage, Stage::Making { .. } | Stage::Failing { .. });
             let begun = before.filter(|(_, before)| begun(before));
             let cause = match (begun, cause) {
                 (Some((begun, _)), _) => *begun,

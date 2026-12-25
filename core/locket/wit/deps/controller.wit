@@ -96,7 +96,7 @@ interface look {
 }
 
 /// What the world of every controller includes: it makes its part of each declaration, and publishes what it
-/// finds and makes on `locket.resource.v1`.
+/// finds and makes on `locket.resource.v2`.
 world controller {
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;

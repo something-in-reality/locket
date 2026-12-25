@@ -11,7 +11,7 @@ package locket:database@3.0.0;
 ///
 /// Each function takes its topic first. A component's topics are those that its host's
 /// `locket.components` declares, and it is refused any other; `locket.*` are for locket's own components. A topic is
-/// named `<namespace>.<name>.v<major>`, as `locket.status.v1`.
+/// named `<namespace>.<name>.v<major>`, as `locket.status.v2`.
 interface types {
     use wasi:clocks/system-clock@0.3.2.{instant};
 

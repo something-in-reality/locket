@@ -217,18 +217,18 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
 
     /// Returns `planned`, with why its change did not succeed if it was tried before.
     fn tried(&self, planned: Resource) -> Resource {
-        let Stage::Making(change) = &planned.stage else {
+        let Stage::Making { change } = &planned.stage else {
             return planned;
         };
         let newest = self.events.newest(&planned.key);
         let newest = newest.filter(|newest| newest.stage.change() == Some(change));
         let change = change.clone();
         let stage = match newest.map(|newest| (newest.serial, newest.stage)) {
-            Some((serial, Stage::Refused(_, why))) if serial == planned.serial => {
-                Stage::Refused(change, why)
+            Some((serial, Stage::Refused { why, .. })) if serial == planned.serial => {
+                Stage::Refused { change, why }
             }
-            Some((_, Stage::Failing(_, why) | Stage::Refused(_, why))) => {
-                Stage::Failing(change, why)
+            Some((_, Stage::Failing { why, .. } | Stage::Refused { why, .. })) => {
+                Stage::Failing { change, why }
             }
             _ => return planned,
         };
@@ -240,16 +240,22 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
     async fn make(&mut self, part: &Part) -> Infallible {
         let mut pass = Pass::of(part);
         let serial = pass.serial;
-        self.say(serial, Stage::Making);
+        self.say(serial, |change| Stage::Making { change });
         pass.cause = Some(Cause::Own);
         let mut backoff = SHORTEST;
         loop {
             let made = self.pass(part, &pass).await;
             let refusal = self.events.refusal(serial);
             self.say(serial, |change| match (&made, refusal) {
-                (Err(Error::Retry(why)), _) => Stage::Failing(change, why.clone()),
-                (Err(Error::Reject(why)), _) => Stage::Refused(change, why.clone()),
-                (Ok(()), Some(why)) => Stage::Refused(change, why),
+                (Err(Error::Retry(why)), _) => Stage::Failing {
+                    change,
+                    why: why.clone(),
+                },
+                (Err(Error::Reject(why)), _) => Stage::Refused {
+                    change,
+                    why: why.clone(),
+                },
+                (Ok(()), Some(why)) => Stage::Refused { change, why },
                 (Ok(()), None) => Stage::Settled,
             });
             let time = if made.is_ok() { LOOK } else { backoff };
@@ -364,8 +370,14 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 Some(change) => {
                     let written = written(&change, shown.as_ref())?;
                     match change.steps {
-                        Ok(steps) => (Stage::Making(written), steps),
-                        Err(why) => (Stage::Refused(written, why), Vec::new()),
+                        Ok(steps) => (Stage::Making { change: written }, steps),
+                        Err(why) => (
+                            Stage::Refused {
+                                change: written,
+                                why,
+                            },
+                            Vec::new(),
+                        ),
                     }
                 }
             };
@@ -410,7 +422,7 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 steps,
             } in planned
             {
-                let Stage::Making(change) = resource.stage.clone() else {
+                let Stage::Making { change } = resource.stage.clone() else {
                     self.events.record(resource, cause);
                     continue;
                 };
@@ -421,20 +433,26 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                 let newest = self.events.newest(&resource.key);
                 let newest = newest.filter(|newest| newest.serial == pass.serial);
                 match newest.map(|newest| newest.stage) {
-                    Some(Stage::Refused(before, why))
-                        if before == change
-                            || before.to == change.to && refused.contains(&name) =>
-                    {
-                        self.events.record(at(Stage::Refused(change, why)), cause);
+                    Some(Stage::Refused {
+                        change: before,
+                        why,
+                    }) if before == change || before.to == change.to && refused.contains(&name) => {
+                        self.events
+                            .record(at(Stage::Refused { change, why }), cause);
                         continue;
                     }
                     _ if made.get(&name) == Some(&change.to) => {
                         failed.get_or_insert(format!("{name}: {OTHERWISE}"));
-                        let failing = Stage::Failing(change, OTHERWISE.to_owned());
+                        let failing = Stage::Failing {
+                            change,
+                            why: OTHERWISE.to_owned(),
+                        };
                         self.events.record(at(failing), cause);
                         continue;
                     }
-                    Some(Stage::Failing(failing, _)) if failing == change => {}
+                    Some(Stage::Failing {
+                        change: failing, ..
+                    }) if failing == change => {}
                     _ => self.events.record(resource.clone(), cause),
                 }
                 match self.steps(&opened, &steps).await {
@@ -444,10 +462,10 @@ impl<'a, M: Controller, W: World> Following<'a, M, W> {
                     }
                     Err(Error::Retry(why)) => {
                         failed.get_or_insert(format!("{name}: {why}"));
-                        self.events.record(at(Stage::Failing(change, why)), None);
+                        self.events.record(at(Stage::Failing { change, why }), None);
                     }
                     Err(Error::Reject(why)) => {
-                        self.events.record(at(Stage::Refused(change, why)), None);
+                        self.events.record(at(Stage::Refused { change, why }), None);
                         refused.insert(name);
                         again = true;
                     }

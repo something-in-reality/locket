@@ -203,7 +203,7 @@ async fn why_the_storage_does_not_answer_is_known_within_a_minute_and_the_log_op
             true => place.faults.silent.store(away, SeqCst),
             false => place.faults.down.store(away, SeqCst),
         };
-        let says = |state: &State| matches!(state, State::Restarting(said) if said == why);
+        let says = |state: &State| matches!(state, State::Restarting { why: said } if said == why);
         let declaration = declaration(&place, 1, CLOUD);
         let process = Process::start(&place, CLOUD, &declaration).await;
         process.runs().await;

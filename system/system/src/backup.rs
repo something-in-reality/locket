@@ -1,4 +1,4 @@
-//! The newest backup of the host, as the event of `locket.backup.v1`.
+//! The newest backup of the host, as the event of `locket.backup.v2`.
 
 use locket::Topic;
 use locket::schema::backup::Backup;

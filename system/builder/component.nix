@@ -5,6 +5,6 @@
 
   config.locket.components.builder = lib.mkIf config.locket.builder.enable {
     world = ./world.wit;
-    topics."locket.resource.v1" = "forever";
+    topics."locket.resource.v2" = "forever";
   };
 }

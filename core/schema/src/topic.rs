@@ -145,7 +145,7 @@ mod tests {
         let longest = format!("locket.{}.v1", "a".repeat(MAX_TOPIC - "locket..v1".len()));
         let long = format!("{longest}0");
         for name in [
-            "locket.status.v1",
+            "locket.status.v2",
             "locket.resource.v0",
             "verify.proof-request.v10",
             longest.as_str(),
@@ -160,7 +160,7 @@ mod tests {
             "locket.status.v",
             "locket.status.4",
             "locket.status.v01",
-            "locket.status.v1.0",
+            "locket.status.v2.0",
             "Locket.status.v1",
             "locket.-status.v1",
             "locket.2fa.v1",

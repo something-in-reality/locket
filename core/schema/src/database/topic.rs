@@ -1,12 +1,11 @@
 //! A topic of the database, typed by its event.
 
+use std::convert::Infallible;
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::DeserializeOwned;
-
-use super::{Database, Error, Page, Position, Put, Read, Record, Start, Table};
-use crate::{Event, Result, TopicName};
+use super::{Database, Page, Position, Put, Read, Record, Start, Table, Unread};
+use crate::{Event, Report, Result, TopicName};
 
 /// The topic of `E`, read and written as `E`s through `D`.
 pub struct Topic<E, D> {
@@ -57,40 +56,23 @@ impl<E: Event, D: Database> Topic<E, D> {
     /// Returns the newest event of a topic whose events have no key.
     pub async fn newest(&self) -> Result<Option<Record<E>>>
     where
-        E: Event<Key = ()>,
+        E: Event<Key = Infallible>,
     {
         self.read_key(None).await
     }
 
-    /// Returns the newest event of `key`, if it has a value.
-    pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>>
-    where
-        E::Key: fmt::Display,
-    {
+    /// Returns the newest event of `key`, which has no value where it is a removal or is not read.
+    pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>> {
         self.read_key(Some(&key.to_string())).await
     }
 
     /// Publishes `event` as the newest of its key.
-    pub async fn set(&self, event: &E) -> Result<Position>
-    where
-        E::Key: fmt::Display,
-    {
+    pub async fn set(&self, event: &E) -> Result<Position> {
         self.put(Put::set(event)).await
     }
 
-    /// Publishes `event`, which has no key.
-    pub async fn publish(&self, event: &E) -> Result<Position>
-    where
-        E: Event<Key = ()>,
-    {
-        self.put(Put::publish(event)).await
-    }
-
     /// Publishes the removal of `key`.
-    pub async fn delete(&self, key: &E::Key) -> Result<Position>
-    where
-        E::Key: fmt::Display,
-    {
+    pub async fn delete(&self, key: &E::Key) -> Result<Position> {
         self.put(Put::delete::<E>(key)).await
     }
 
@@ -104,10 +86,7 @@ impl<E: Event, D: Database> Topic<E, D> {
     }
 
     /// Returns one key of the topic folded to its current state, to be kept up to date.
-    pub async fn follow_key(&self, key: &E::Key) -> Result<Followed<E, D>>
-    where
-        E::Key: fmt::Display,
-    {
+    pub async fn follow_key(&self, key: &E::Key) -> Result<Followed<E, D>> {
         Followed::fold(self.database.clone(), E::TOPIC, Some(key.to_string())).await
     }
 
@@ -117,9 +96,18 @@ impl<E: Event, D: Database> Topic<E, D> {
 
     async fn read_key(&self, key: Option<&str>) -> Result<Option<Record<E>>> {
         let mut page = self.database.next(&E::TOPIC, key, Start::Newest).await?;
-        let newest = page.events.pop().map(Record::decode::<E>).transpose();
-        Ok(newest.map_err(Error::Decode)?)
+        Ok(page.events.pop().map(|newest| {
+            let event = newest.event::<E>();
+            let event = event.inspect_err(|error| unread(&E::TOPIC, newest.position, error));
+            newest.with_value(event.ok().flatten())
+        }))
     }
+}
+
+/// Says that the event of `topic` at `position` is passed over.
+fn unread(topic: &TopicName, position: Position, error: &Unread) {
+    let error = Report::new(error);
+    eprintln!("the event of `{topic}` at {position} is not read: {error}");
 }
 
 /// The pages of a topic, or of one of its keys, in order: no event is missed, and none is read
@@ -194,7 +182,7 @@ impl<V, D> fmt::Debug for Followed<V, D> {
     }
 }
 
-impl<V: DeserializeOwned, D: Read> Followed<V, D> {
+impl<V: Event, D: Read> Followed<V, D> {
     async fn fold(database: D, topic: TopicName, key: Option<String>) -> Result<Followed<V, D>> {
         let mut followed = Followed {
             pages: Pages::new(database, topic, key, Start::Newest),
@@ -239,16 +227,13 @@ impl<V: DeserializeOwned, D: Read> Followed<V, D> {
         let last = page.last;
         self.unseen |= !page.events.is_empty();
         let topic = &self.pages.topic;
-        self.table.fold(page, |position, error| {
-            eprintln!("the event of `{topic}` at {position} is not its type: {error}");
-        });
+        (self.table).fold(page, |position, error| unread(topic, position, error));
         Ok(last)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
     use std::sync::{Arc, Mutex};
     use std::task::Poll;
 
@@ -364,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_of_another_type_is_refused_by_a_read() {
+    fn a_value_that_is_not_read_is_none() {
         let topic = Topic::<Status, Memory>::new();
         block_on(async {
             let put = Put {
@@ -374,7 +359,8 @@ mod tests {
             };
             let appended = topic.database.append(&Status::TOPIC, vec![put], None).await;
             appended.expect("appended");
-            assert_matches!(topic.get(&CLOUD).await, Err(crate::Error::Reject(_)));
+            let read = topic.get(&CLOUD).await.expect("read");
+            assert_eq!(read.expect("an event").value, None);
         });
     }
 

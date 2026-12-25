@@ -87,7 +87,7 @@ let
   '';
 
   # Saves the host. Its last line is the backup as JSON, which the component of the host's system reads from
-  # the output that the host keeps, and publishes as `locket.backup.v1`.
+  # the output that the host keeps, and publishes as `locket.backup.v2`.
   save = script "locket-backup-save" [ locket-backup pkgs.jq ] ''
     folders=()
     while read -r folder; do

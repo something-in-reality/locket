@@ -4,7 +4,6 @@
 //! ([`STARTED`]). `nixos` publishes the newest failure of each unit, and a last one with the result
 //! [`SUCCESS`] once the unit runs again.
 
-use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, Name, TopicName};
@@ -19,7 +18,7 @@ pub const STARTED: &str = "39f53479d3a045ac8e11786248231fbf";
 /// systemd's result of a unit that did not fail.
 pub const SUCCESS: &str = "success";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Failure {
     pub host: Name,
@@ -42,27 +41,17 @@ impl Failure {
 }
 
 impl Event for Failure {
-    const TOPIC: TopicName = TopicName::from_static("locket.failure.v1");
+    const TOPIC: TopicName = TopicName::from_static("locket.failure.v2");
     type Key = String;
 
-    fn key(&self) -> String {
-        format!("{}/{}", self.host, self.unit)
+    fn key(&self) -> Option<String> {
+        Some(format!("{}/{}", self.host, self.unit))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
-
     use super::*;
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Failure 8a55148a86e1fd6e
-        "#]]
-        .assert_eq(&schemas!(Failure));
-    }
 
     #[test]
     fn a_failure_is_kept_by_its_host_and_unit() {
@@ -74,6 +63,6 @@ mod tests {
             lines: String::new(),
             cursor: "s=1;i=2".to_owned(),
         };
-        assert_eq!(failure.key(), "vm/postgresql.service");
+        assert_eq!(failure.key().as_deref(), Some("vm/postgresql.service"));
     }
 }

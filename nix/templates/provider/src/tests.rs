@@ -72,7 +72,10 @@ fn a_sheet_is_written_and_one_of_somebody_else_is_left() {
         &wanted(&[("one", "a"), ("two", "b"), ("theirs", "c")]),
         &[],
     );
-    assert!(matches!(left.resources["sheet theirs"], Stage::Refused(..)));
+    assert!(matches!(
+        left.resources["sheet theirs"],
+        Stage::Refused { .. }
+    ));
     assert_eq!(texts(&desk), ["a", "by hand", "b"]);
 }
 
@@ -88,7 +91,7 @@ fn a_sheet_has_any_name() {
 fn a_sheet_is_burnt_once_a_deploy_names_it() {
     let (desk, place) = desk(&[("one", "a", MARK)]);
     let left = settle(&Paper, &place, &Desk::new(), &[]);
-    assert!(matches!(left.resources["sheet one"], Stage::Refused(..)));
+    assert!(matches!(left.resources["sheet one"], Stage::Refused { .. }));
     assert_eq!(texts(&desk), ["a"]);
     let left = settle(&Paper, &place, &Desk::new(), &["sheet one"]);
     assert_eq!(left.controller, Stage::Settled);

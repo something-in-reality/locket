@@ -52,7 +52,7 @@ pub(crate) fn append(by: &Caller, topic: &TopicName, batch: &[Put]) -> Result<()
             return Err(Invalid::Removal.into());
         }
     }
-    if !(batch.iter()).all(|put| takes(by, topic, put)) {
+    if !(batch.iter()).all(|put| takes(by, topic, put.key.as_deref())) {
         let (topic, by) = (topic.clone(), by.clone());
         return Err(Error::Untaken { topic, by });
     }

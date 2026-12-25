@@ -164,7 +164,7 @@ impl served::Guest for Builder {
                 return Some(Ok(()));
             }
             match &resource.stage {
-                Stage::Refused(_, why) if resource.serial >= serial => {
+                Stage::Refused { why, .. } if resource.serial >= serial => {
                     Some(Err(Error::Reject(why.clone())))
                 }
                 _ => None,

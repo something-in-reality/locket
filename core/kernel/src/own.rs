@@ -219,7 +219,7 @@ pub(crate) async fn publish(kernel: Handle) {
         if let Some(envelope) = envelope {
             let newest = declared.newest().await?.and_then(|event| event.value);
             if newest.as_ref() != Some(&envelope) {
-                declared.publish(&envelope).await?;
+                declared.set(&envelope).await?;
             }
         }
         statuses.set(status).await
@@ -308,9 +308,9 @@ mod tests {
                 };
                 if append.topic == Status::TOPIC.as_str() {
                     let values = append.puts.iter().filter_map(|put| put.value.as_ref());
-                    let statuses = values.map(|value| schema::decode(value));
-                    let mut kept = self.statuses.lock();
-                    kept.extend(statuses.collect::<std::result::Result<Vec<_>, _>>()?);
+                    let statuses = values.map(|value| serde_json::from_slice(value));
+                    let statuses = statuses.map(|status| status.expect("a status"));
+                    self.statuses.lock().extend(statuses);
                 }
                 Ok(schema::encode(&Position::ZERO.next()))
             };
@@ -325,7 +325,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_status_that_waits_for_the_database_is_replaced_by_the_newer_one() {
         let directory = tempfile::tempdir().expect("a directory");
-        let state = watch::Sender::new(State::Restarting("another process has the log".to_owned()));
+        let state = watch::Sender::new(State::Restarting {
+            why: "another process has the log".to_owned(),
+        });
         let statuses = Arc::default();
         let storage = Storage {
             state: state.clone(),

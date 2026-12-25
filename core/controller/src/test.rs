@@ -144,7 +144,7 @@ pub fn settle<M: Controller>(
     let mut newest = events.all();
     let controller = newest.remove(&own).expect("the place answers at once");
     assert!(
-        !matches!(controller.stage, Stage::Making(_)),
+        !matches!(controller.stage, Stage::Making { .. }),
         "the place answers at once"
     );
     let resources = newest.into_iter();

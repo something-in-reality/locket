@@ -30,7 +30,7 @@ use crate::files::{Stale, Within};
 use crate::line::{Line, Mark, time};
 use crate::locketd::Locketd;
 use crate::loss::{Loss, Losses};
-use crate::story::{Events, Goal, Story, described, failing, subject};
+use crate::story::{Events, Goal, Story, described, failing, subject, untold};
 use crate::{Exit, Machine, Refusal, key};
 
 /// How long the controllers and the database are waited for.
@@ -164,7 +164,7 @@ impl Plan {
         let unsaid = unsaid(&before, &declaration, &looked);
         let (unknown, makes): (BTreeMap<_, _>, BTreeMap<_, _>) =
             looked.into_iter().partition(|(key, stage)| {
-                key.resource.is_none() && matches!(stage, Stage::Failing(..))
+                key.resource.is_none() && matches!(stage, Stage::Failing { .. })
             });
         notes.extend(unknown.iter().filter_map(planned));
         let waits: Vec<String> = waits.iter().map(subject).collect();
@@ -284,8 +284,14 @@ async fn ask(
     let asked = locketd.ask(Some(&own.controller), Some(&own.host), look);
     let Planned { changes, lacks } = asked.await?.value;
     let lacks = lacks.map(|lacks| match lacks {
-        Error::Retry(why) => Stage::Failing(Change::default(), why),
-        Error::Reject(why) => Stage::Refused(Change::default(), why),
+        Error::Retry(why) => Stage::Failing {
+            change: Change::default(),
+            why,
+        },
+        Error::Reject(why) => Stage::Refused {
+            change: Change::default(),
+            why,
+        },
     });
     let changes = changes.into_iter().map(|change| {
         let (at, stage) = change.into();
@@ -313,7 +319,14 @@ async fn looked(locketd: &Locketd, asked: Vec<Key>, to: &Declaration) -> BTreeMa
             Ok(Err(error)) => error.to_string(),
             Err(_) => "no answer".to_owned(),
         };
-        [(own, Stage::Failing(Change::default(), why))].into()
+        [(
+            own,
+            Stage::Failing {
+                change: Change::default(),
+                why,
+            },
+        )]
+        .into()
     });
     join_all(looks).await.into_iter().flatten().collect()
 }
@@ -325,8 +338,8 @@ pub(crate) fn failures<'a>(
     declaration: &'a Declaration,
 ) -> impl Stream<Item = (Key, Vec<Line>)> + 'a {
     let fails = |(key, stage): (&Key, &Stage)| match stage {
-        Stage::Refused(..) => planned((key, stage)),
-        Stage::Failing(_, why) => Some(failing(key, why)),
+        Stage::Refused { .. } => planned((key, stage)),
+        Stage::Failing { why, .. } => Some(failing(key, why)),
         _ => None,
     };
     let waits = WAITS.with_max_delay(ASKS);
@@ -373,7 +386,7 @@ fn unsaid(
             ..own.clone()
         };
         let why = match looked.get(&own) {
-            Some(Stage::Failing(_, why) | Stage::Refused(_, why)) => why.clone(),
+            Some(Stage::Failing { why, .. } | Stage::Refused { why, .. }) => why.clone(),
             _ => "another release of locket runs there".to_owned(),
         };
         (!looked.contains_key(&system)).then_some((system, why))
@@ -459,9 +472,9 @@ fn again(running: &Declaration, makes: &BTreeMap<Key, Stage>, story: &Story) -> 
     let logged = story.resources.values().filter(|it| it.serial == serial);
     let logged = logged.map(|it| (&it.key, &it.stage));
     let failed = logged.chain(makes).find_map(|(key, stage)| match stage {
-        Stage::Refused(..) => Some(format!("`{key}` was refused")),
-        Stage::Failing(..) => Some(format!("`{key}` failed before")),
-        Stage::Making(_) | Stage::Settled => None,
+        Stage::Refused { .. } => Some(format!("`{key}` was refused")),
+        Stage::Failing { .. } => Some(format!("`{key}` failed before")),
+        Stage::Making { .. } | Stage::Settled | Stage::Unknown => None,
     });
     let changed = makes.iter().filter(|(_, stage)| stage.change().is_some());
     let mut controllers = changed.map(|(key, _)| Key {
@@ -495,12 +508,12 @@ fn unsaved(running: &Declaration, story: &Story, now: SystemTime) -> Vec<Line> {
 }
 
 fn refuses(stage: &Stage) -> bool {
-    matches!(stage, Stage::Refused(..))
+    matches!(stage, Stage::Refused { .. })
 }
 
 /// Returns why the change of the resource `key` did not succeed when it was tried before.
 fn tried((key, stage): (&Key, &Stage)) -> Option<Line> {
-    let Stage::Failing(change, why) = stage else {
+    let Stage::Failing { change, why } = stage else {
         return None;
     };
     let text = format!("{} failed before: {why}", described(key, change));
@@ -511,18 +524,19 @@ fn planned((key, stage): (&Key, &Stage)) -> Option<Line> {
     let subject = subject(key);
     match stage {
         Stage::Settled => None,
-        Stage::Failing(change, _) if key.resource.is_some() => Some(changed(key, change)),
-        Stage::Failing(_, why) => Some(Line::warning(format!(
+        Stage::Failing { change, .. } if key.resource.is_some() => Some(changed(key, change)),
+        Stage::Failing { why, .. } => Some(Line::warning(format!(
             "{subject} cannot say yet all that it would do: {why}"
         ))),
-        Stage::Refused(change, why) => {
+        Stage::Refused { change, why } => {
             let subject = match key.resource {
                 Some(_) => described(key, change),
                 None => subject,
             };
             Some(Line::error(format!("{subject}: {why}")))
         }
-        Stage::Making(change) => Some(changed(key, change)),
+        Stage::Making { change } => Some(changed(key, change)),
+        Stage::Unknown => Some(untold(&subject)),
     }
 }
 
@@ -619,7 +633,10 @@ mod tests {
             ..Change::default()
         };
         let key = "vm/nixos/vm/system".parse().expect("a key");
-        let refused = Stage::Refused(change, "it does not start".to_owned());
+        let refused = Stage::Refused {
+            change,
+            why: "it does not start".to_owned(),
+        };
         let line = planned((&key, &refused)).expect("a line");
         let expected = "nixos vm: system, runs old -> new, boots old -> new: it does not start";
         assert_eq!(line.text(), expected);
@@ -658,8 +675,13 @@ mod tests {
             };
             again(&running, &[(system.clone(), looked)].into(), &story)
         };
-        let makes = || Stage::Making(Change::default());
-        let refused = || Stage::Refused(Change::default(), "no".to_owned());
+        let makes = || Stage::Making {
+            change: Change::default(),
+        };
+        let refused = || Stage::Refused {
+            change: Change::default(),
+            why: "no".to_owned(),
+        };
         assert_eq!(again(Stage::Settled, Stage::Settled), None);
         assert_eq!(again(makes(), makes()), None, "it is still at work");
         let serial = running.serial;
@@ -669,7 +691,10 @@ mod tests {
         assert_eq!(again(Stage::Settled, makes()), drifted);
         let refused = again(refused(), Stage::Settled);
         assert_eq!(refused, because("`vm/nixos` was refused"));
-        let failing = Stage::Failing(Change::default(), "no".to_owned());
+        let failing = Stage::Failing {
+            change: Change::default(),
+            why: "no".to_owned(),
+        };
         let failed = because("`vm/nixos/vm/system` failed before");
         assert_eq!(again(makes(), failing.clone()), failed);
         // A host that restarted since does not know it any more.

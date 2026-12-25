@@ -85,9 +85,13 @@ impl Change {
     pub fn new(at: At, stage: Stage) -> Change {
         let (change, outcome) = match stage {
             Stage::Settled => (resource::Change::default(), Outcome::Settled),
-            Stage::Making(change) => (change, Outcome::Makes),
-            Stage::Failing(change, why) => (change, Outcome::Failing(why)),
-            Stage::Refused(change, why) => (change, Outcome::Refused(why)),
+            Stage::Unknown => (
+                resource::Change::default(),
+                Outcome::Failing("it is of a later release".to_owned()),
+            ),
+            Stage::Making { change } => (change, Outcome::Makes),
+            Stage::Failing { change, why } => (change, Outcome::Failing(why)),
+            Stage::Refused { change, why } => (change, Outcome::Refused(why)),
         };
         Change {
             place: at.place,
@@ -115,9 +119,9 @@ impl From<Change> for (At, Stage) {
         };
         let stage = match change.outcome {
             Outcome::Settled => Stage::Settled,
-            Outcome::Makes => Stage::Making(made),
-            Outcome::Failing(why) => Stage::Failing(made, why),
-            Outcome::Refused(why) => Stage::Refused(made, why),
+            Outcome::Makes => Stage::Making { change: made },
+            Outcome::Failing(why) => Stage::Failing { change: made, why },
+            Outcome::Refused(why) => Stage::Refused { change: made, why },
         };
         (at, stage)
     }

@@ -12,7 +12,7 @@ use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
 use instant_acme::Account;
 use locket::schema::certificate::Certificate;
 use locket::schema::database::{Pages, Position, Start};
-use locket::schema::{self, Event as _, Hostname, Path, Report, proxy};
+use locket::schema::{Event as _, Hostname, Path, Report, proxy};
 use locket::{Database, Topic};
 use seal::Recipients;
 use tokio::sync::{OnceCell, watch};
@@ -211,7 +211,7 @@ async fn held(name: &Hostname) -> Option<(Issued, Position)> {
     });
     let events = read.await.expect("the waits between attempts never end");
     let newest = events.into_iter().next_back()?;
-    let certificate: Certificate = schema::decode(&newest.value?).ok()?;
+    let certificate = newest.event::<Certificate>().ok()??;
     Some((Issued::parse(&certificate)?, newest.position))
 }
 

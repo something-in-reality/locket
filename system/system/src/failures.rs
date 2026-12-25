@@ -1,5 +1,5 @@
 //! What the journal says of the host's units: their failures, which systemd writes with the message id
-//! [`MESSAGE`], as the events of `locket.failure.v1`, and the host's newest backup. Each failure carries the
+//! [`MESSAGE`], as the events of `locket.failure.v2`, and the host's newest backup. Each failure carries the
 //! cursor of its record, so the component reads on after the newest that its host has published, and at
 //! first from the boot.
 
@@ -81,7 +81,8 @@ async fn publish() -> Result<()> {
     let time = |(_, millis, _): &_| UNIX_EPOCH + Duration::from_millis(*millis);
     let times: Vec<SystemTime> = known.iter().map(time).collect();
     for (.., failure) in known.drain(..expired(&times, SystemTime::now())) {
-        topic.delete(&failure.key()).await?;
+        let key = failure.key().expect("a failure has a key");
+        topic.delete(&key).await?;
     }
     let read = Process::output(records(cursor.as_deref())).await?;
     let failed = failed(&String::from_utf8_lossy(&read));

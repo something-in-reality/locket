@@ -28,14 +28,21 @@ impl Opened {
         secrets.insert(name, secret);
     }
 
-    /// Returns the name of a secret of `component` that `bytes` hold.
+    /// Returns the name of a secret of `component` that `bytes` hold, JSON among them, in which a text may hold JSON
+    /// again: what is escaped there is known without its backslashes.
     pub(crate) fn within(&self, component: &Name, bytes: &[u8]) -> Option<String> {
         let opened = self.0.lock();
         let mut secrets = opened.get(component)?.iter();
-        let held = |secret| parts(secret).any(|part| memmem::find(bytes, part).is_some());
+        let bytes = plain(bytes);
+        let held = |secret| parts(secret).any(|part| memmem::find(&bytes, &plain(part)).is_some());
         let (name, _) = secrets.find(|(_, secret)| held(secret))?;
         Some(name.clone())
     }
+}
+
+fn plain(bytes: &[u8]) -> Zeroizing<Vec<u8>> {
+    let plain = bytes.iter().copied().filter(|byte| *byte != b'\\');
+    Zeroizing::new(plain.collect())
 }
 
 /// Returns what of `secret` is looked for: the whole of it, and each long line but the marks around a key.
@@ -60,12 +67,17 @@ mod tests {
             ("token", "a-token-of-16-by\n"),
             ("pin", "123456789012345"),
             ("key", key),
+            ("password", r#"a "word" with \ in it"#),
         ] {
             let secret = Zeroizing::new(secret.as_bytes().to_vec());
             opened.keep(&SITE, name.to_owned(), secret);
         }
         for (text, holds) in [
             (r#"{"why":"a-token-of-16-by is refused"}"#, Some("token")),
+            (
+                r#"{"found":"{\"is\":\"a \\\"word\\\" with \\\\ in it\"}"}"#,
+                Some("password"),
+            ),
             ("a-token-of-16-b", None),
             ("123456789012345", None),
             (

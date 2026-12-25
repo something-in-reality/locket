@@ -12,24 +12,24 @@ component:kernel@cloud calls locket:kernel/host@3.0.0 of kernel@cloud
 component:kernel@cloud calls locket:kernel/host@3.0.0 of kernel@laptop
 component:kernel@cloud calls locket:kernel/host@3.0.0 of kernel@vm
 component:kernel@cloud calls wasi:http/handler@0.3.2 of site@cloud
-component:kernel@cloud has locket.declaration.v1
-component:kernel@cloud has locket.status.v1
+component:kernel@cloud has locket.declaration.v2
+component:kernel@cloud has locket.status.v2
 component:kernel@laptop calls locket:database/read@3.0.0 of database@cloud
 component:kernel@laptop calls locket:database/write@3.0.0 of database@cloud
 component:kernel@laptop calls locket:kernel/host@3.0.0 of kernel@cloud
 component:kernel@laptop calls locket:kernel/host@3.0.0 of kernel@laptop
 component:kernel@laptop calls locket:kernel/host@3.0.0 of kernel@vm
 component:kernel@laptop calls wasi:http/handler@0.3.2 of site@cloud
-component:kernel@laptop has locket.declaration.v1
-component:kernel@laptop has locket.status.v1
+component:kernel@laptop has locket.declaration.v2
+component:kernel@laptop has locket.status.v2
 component:kernel@vm calls locket:database/read@3.0.0 of database@cloud
 component:kernel@vm calls locket:database/write@3.0.0 of database@cloud
 component:kernel@vm calls locket:kernel/host@3.0.0 of kernel@cloud
 component:kernel@vm calls locket:kernel/host@3.0.0 of kernel@laptop
 component:kernel@vm calls locket:kernel/host@3.0.0 of kernel@vm
 component:kernel@vm calls wasi:http/handler@0.3.2 of site@cloud
-component:kernel@vm has locket.declaration.v1
-component:kernel@vm has locket.status.v1
+component:kernel@vm has locket.declaration.v2
+component:kernel@vm has locket.status.v2
 component:site@cloud calls locket:database/read@3.0.0 of database@cloud
 component:site@cloud calls locket:database/write@3.0.0 of database@cloud
 component:site@cloud has site.note.v1

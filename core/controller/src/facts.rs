@@ -23,7 +23,7 @@ pub struct Facts {
 
 impl Facts {
     /// Returns the newest event of `key`, if there is one.
-    pub async fn get<E: Event<Key: std::fmt::Display>>(&self, key: &E::Key) -> Result<Option<E>> {
+    pub async fn get<E: Event>(&self, key: &E::Key) -> Result<Option<E>> {
         let newest = Topic::<E>::new().get(key).await?;
         let position = newest.as_ref().map(|newest| newest.position);
         let read = (E::TOPIC, key.to_string());

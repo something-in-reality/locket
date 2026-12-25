@@ -15,9 +15,9 @@ said@{
   component = {
     world = import ./world.nix lib "${source}/world.wit";
     topics = {
-      "locket.resource.v1" = "forever";
+      "locket.resource.v2" = "forever";
     }
-    // (if zones then { "locket.status.v1" = "0s"; } else { })
+    // (if zones then { "locket.status.v2" = "0s"; } else { })
     // said.topics or { };
   }
   // removeAttrs said [

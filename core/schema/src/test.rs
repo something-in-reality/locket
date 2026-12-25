@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
-
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::declaration::{
@@ -304,7 +305,7 @@ pub fn filled() -> Declaration {
 /// The name of a field that no release has.
 pub const UNKNOWN: &str = "x-unknown";
 
-/// A field of a type of the declaration, in the JSON of one.
+/// A field of a type, in the JSON of a value that has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     /// The names on the way to it, with `*` for each key of a map.
@@ -329,16 +330,16 @@ fn fields_at<'a>(json: &'a mut Value, pointer: &str) -> &'a mut Map<String, Valu
     of.as_object_mut().expect("an object")
 }
 
-/// Returns the declaration whose JSON is `json`.
-pub fn read(json: &Value) -> Result<Declaration, serde_json::Error> {
-    Declaration::from_body(json.to_string().as_bytes())
+/// Returns the value whose JSON is `json`.
+pub fn read<T: DeserializeOwned>(json: &Value) -> Result<T, serde_json::Error> {
+    serde_json::from_slice(json.to_string().as_bytes())
 }
 
-/// Returns each field in the JSON of `declaration`. An object is a type's, and no map, if one more name in it changes
-/// nothing.
+/// Returns each field in the JSON of `value`. An object is a type's, and no map, if one more name in it
+/// changes nothing.
 #[must_use]
-pub fn fields(declaration: &Declaration) -> (Value, Vec<Field>) {
-    let json: Value = serde_json::from_slice(&declaration.to_body()).expect("JSON");
+pub fn fields<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> (Value, Vec<Field>) {
+    let json = serde_json::to_value(value).expect("JSON");
     let mut fields = Vec::new();
     let mut unread = vec![(String::new(), String::new())];
     while let Some((path, pointer)) = unread.pop() {
@@ -348,7 +349,7 @@ pub fn fields(declaration: &Declaration) -> (Value, Vec<Field>) {
         };
         let mut more = json.clone();
         fields_at(&mut more, &pointer).insert(UNKNOWN.to_owned(), json!([{ UNKNOWN: 1 }]));
-        let typed = read(&more).is_ok_and(|read| read == *declaration);
+        let typed = read::<T>(&more).is_ok_and(|read| read == *value);
         for name in object.keys() {
             let shown = if typed { name } else { "*" };
             let path = format!("{path}.{shown}");
@@ -366,6 +367,17 @@ pub fn fields(declaration: &Declaration) -> (Value, Vec<Field>) {
     (json, fields)
 }
 
+/// Returns the JSON of `value`, and the fields without which it is not read.
+#[must_use]
+pub fn shape<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> String {
+    let (json, fields) = fields(value);
+    let needed = fields.iter();
+    let needed = needed.filter(|field| read::<T>(&field.left_out(&json)).is_err());
+    let mut needed: Vec<&str> = needed.map(|field| field.path.as_str()).collect();
+    needed.sort_unstable();
+    format!("{json}\n  needs {}\n", needed.join(" "))
+}
+
 /// Returns the JSON of `declaration` as a later release may write it at most: each type has a field that this one does
 /// not know, and each field that need not be there has another name.
 #[must_use]
@@ -376,7 +388,7 @@ pub fn later(declaration: &Declaration) -> Value {
     let mut fields: Vec<Field> = fields.into_iter().collect();
     fields.sort_by_key(|field| std::cmp::Reverse(field.of.matches('/').count()));
     for field in &fields {
-        let renamed = read(&field.left_out(&json)).is_ok();
+        let renamed = read::<Declaration>(&field.left_out(&json)).is_ok();
         let of = fields_at(&mut later, &field.of);
         of.insert(UNKNOWN.to_owned(), json!([{ UNKNOWN: 1 }]));
         if let Some(value) = renamed.then(|| of.remove(&field.name)).flatten() {

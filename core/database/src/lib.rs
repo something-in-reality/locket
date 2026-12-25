@@ -216,7 +216,7 @@ impl Shared {
     /// Returns why the log is not open.
     fn closed(&self) -> Error {
         match &*self.state.borrow() {
-            State::Restarting(report) => Error::Stopped(report.clone()),
+            State::Restarting { why: report } => Error::Stopped(report.clone()),
             _ => Error::Closed,
         }
     }
@@ -372,7 +372,7 @@ async fn keep(shared: Arc<Shared>) {
         };
         let why = format!("`{address}`: {}", Report::new(&error));
         tracing::warn!("the database does not answer: {why}");
-        shared.becomes(State::Restarting(why));
+        shared.becomes(State::Restarting { why });
         shared.close().await;
         tokio::select! {
             changed = declarations.changed() => if changed.is_err() {

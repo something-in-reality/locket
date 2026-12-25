@@ -293,14 +293,16 @@ impl Transient for ParseError {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// An event of one of locket's topics.
-pub trait Event: Serialize + DeserializeOwned + Schema {
+/// An event of one of locket's topics. It is JSON, and may grow: a release passes over a field that it does
+/// not know, and an event that it cannot read counts as none. So a field that is new to a topic is optional.
+pub trait Event: Serialize + DeserializeOwned {
     const TOPIC: TopicName;
 
-    /// Written and parsed as text, or `()` if the topic's events have no key.
-    type Key;
+    /// Written and parsed as text, or [`Infallible`](std::convert::Infallible) if the topic's events have no
+    /// key.
+    type Key: fmt::Display;
 
-    fn key(&self) -> Self::Key;
+    fn key(&self) -> Option<Self::Key>;
 }
 
 /// Returns the postcard encoding of `value`.
@@ -330,20 +332,33 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::declaration::{Declaration, Envelope};
+    use crate::declaration::{Declaration, Envelope, Signed, Signer};
     use crate::test::names::USER;
     use crate::test::{CLOUD, SITE};
 
+    fn record<E: Event>(event: &E) -> database::Record {
+        let database::Put { key, value, file } = database::Put::set(event);
+        database::Record {
+            position: database::Position::ZERO,
+            key,
+            value,
+            file,
+            by: Caller::Holder,
+            time: 0,
+            cause: None,
+        }
+    }
+
     fn round_trips<E: Event + PartialEq + fmt::Debug>(event: &E) -> Result<(), TestCaseError> {
-        let decoded = decode::<E>(&encode(event));
-        prop_assert_eq!(decoded.as_ref(), Ok(event));
+        let record = record(event);
+        let read = record.event::<E>().expect("it is read");
+        prop_assert_eq!(read.as_ref(), Some(event));
         Ok(())
     }
 
     proptest! {
-        // Each of locket's events decodes from its encoding as itself.
         #[test]
-        fn each_event_decodes_from_its_encoding_as_itself(
+        fn each_event_is_read_as_it_is_written(
             envelope in any::<Envelope>(),
             resource in any::<resource::Resource>(),
             status in any::<kernel::Status>(),
@@ -354,6 +369,131 @@ mod tests {
             round_trips(&status)?;
             round_trips(&certificate)?;
         }
+    }
+
+    fn shape<E: Event + PartialEq>(event: &E) -> String {
+        format!("{} {}", E::TOPIC, test::shape(event))
+    }
+
+    // What stands here is in the logs of lockets. A field may be added, and none that an event needs.
+    #[test]
+    fn the_shape_of_each_event() {
+        let at = |name: &str| resource::At {
+            place: "example.org".to_owned(),
+            name: name.to_owned(),
+        };
+        let resource = |stage| resource::Resource {
+            key: resource::Key {
+                host: CLOUD,
+                controller: Name::from_static("dns"),
+                resource: Some(at("record www.example.org A")),
+            },
+            serial: 7,
+            found: Some("[]".to_owned()),
+            ours: true,
+            stage,
+        };
+        let change = resource::Change {
+            from: Some("1".to_owned()),
+            to: Some("2".to_owned()),
+            loses: Some("all".to_owned()),
+            restarts: Some("its kernel changes".to_owned()),
+        };
+        let why = || "no".to_owned();
+        let state = |name: &'static str, state| {
+            let version = Some(test::path(name));
+            (
+                Name::from_static(name),
+                kernel::Component { version, state },
+            )
+        };
+        let status = kernel::Status {
+            host: CLOUD,
+            version: "5.0.0".to_owned(),
+            serial: Some(7),
+            digest: Some(vec![1, 2]),
+            components: [
+                state("a", kernel::State::Restarting { why: why() }),
+                state("b", kernel::State::Replacing { why: Some(why()) }),
+                state("c", kernel::State::Running),
+            ]
+            .into(),
+            addresses: ["192.0.2.1".parse().expect("an address")].into(),
+        };
+        let Signed { envelope, .. } = Signed::draft(&Declaration::default(), None);
+        let signer = Signer {
+            user: USER.parse().expect("a user"),
+            host: CLOUD,
+        };
+        let envelope = Envelope {
+            base: Some(vec![1, 2]),
+            digest: vec![3],
+            signer: Some(signer),
+            signature: vec![4],
+            systems: [(CLOUD, test::system("system"))].into(),
+            ..envelope
+        };
+        let shapes = [
+            shape(&envelope),
+            shape(&status),
+            shape(&resource(resource::Stage::Settled)),
+            shape(&resource(resource::Stage::Making {
+                change: change.clone(),
+            })),
+            shape(&resource(resource::Stage::Failing {
+                change: change.clone(),
+                why: why(),
+            })),
+            shape(&resource(resource::Stage::Refused { change, why: why() })),
+            shape(&certificate::Certificate {
+                name: test::HOSTNAME,
+                chain: "chain".to_owned(),
+                key: Some(vec![1, 2]),
+            }),
+            shape(&service::Failure {
+                host: CLOUD,
+                unit: "mail.service".to_owned(),
+                result: "exit-code".to_owned(),
+                times: 1,
+                lines: "no".to_owned(),
+                cursor: "s=1".to_owned(),
+            }),
+            shape(&backup::Backup {
+                host: CLOUD,
+                time: 1,
+                files: 2,
+                bytes: 3,
+                added: 4,
+                size: 5,
+            }),
+        ];
+        expect![[r#"
+            locket.declaration.v2 {"base":"AQI=","digest":"Aw==","format":1,"serial":1,"signature":"BA==","signer":{"host":"cloud","user":"user"},"systems":{"cloud":{"derivation":"/nix/store/bznfbs3bsr77mya35y7gbrclg1lpa17f-system.drv","path":"/nix/store/0lvfmh0lqs1pdp0mdl56cx02rrrhaqsz-system"}}}
+              needs .digest .format .serial .signature .signer.host .signer.user .systems .systems.*.derivation .systems.*.path
+            locket.status.v2 {"addresses":["192.0.2.1"],"components":{"a":{"state":{"is":"restarting","why":"no"},"version":"/nix/store/pngxr94kjx5is3f2k0nbllgymjdcg11z-a"},"b":{"state":{"is":"replacing","why":"no"},"version":"/nix/store/h5gxwagzl88cqf88j2gsv1cj4hr041mk-b"},"c":{"state":{"is":"running"},"version":"/nix/store/as1wyxyhdvhnsm97z2xjxmk7izrlpqh1-c"}},"digest":"AQI=","host":"cloud","serial":7,"version":"5.0.0"}
+              needs .addresses .components .host .version
+            locket.resource.v2 {"found":"[]","key":"cloud/dns/example.org/record www.example.org A","ours":true,"serial":7,"stage":{"is":"settled"}}
+              needs .key .ours .serial .stage .stage.is
+            locket.resource.v2 {"found":"[]","key":"cloud/dns/example.org/record www.example.org A","ours":true,"serial":7,"stage":{"change":{"from":"1","loses":"all","restarts":"its kernel changes","to":"2"},"is":"making"}}
+              needs .key .ours .serial .stage .stage.change .stage.is
+            locket.resource.v2 {"found":"[]","key":"cloud/dns/example.org/record www.example.org A","ours":true,"serial":7,"stage":{"change":{"from":"1","loses":"all","restarts":"its kernel changes","to":"2"},"is":"failing","why":"no"}}
+              needs .key .ours .serial .stage .stage.change .stage.is .stage.why
+            locket.resource.v2 {"found":"[]","key":"cloud/dns/example.org/record www.example.org A","ours":true,"serial":7,"stage":{"change":{"from":"1","loses":"all","restarts":"its kernel changes","to":"2"},"is":"refused","why":"no"}}
+              needs .key .ours .serial .stage .stage.change .stage.is .stage.why
+            locket.certificate.v2 {"chain":"chain","key":"AQI=","name":"example.org"}
+              needs .chain .name
+            locket.failure.v2 {"cursor":"s=1","host":"cloud","lines":"no","result":"exit-code","times":1,"unit":"mail.service"}
+              needs .cursor .host .lines .result .times .unit
+            locket.backup.v2 {"added":4,"bytes":3,"files":2,"host":"cloud","size":5,"time":1}
+              needs .added .bytes .files .host .size .time
+        "#]].assert_eq(&shapes.concat());
+    }
+
+    #[test]
+    fn a_word_of_a_later_release_leaves_the_rest_of_an_event() {
+        let json = serde_json::json!({ "is": "later", "why": "no" });
+        assert_eq!(test::read(&json).ok(), Some(resource::Stage::Unknown));
+        assert_eq!(test::read(&json).ok(), Some(kernel::State::Unknown));
     }
 
     #[test]
@@ -409,11 +549,12 @@ mod tests {
     }
 
     #[test]
-    fn an_event_value_with_bytes_after_it_does_not_decode() {
-        let status = test::status(&Declaration::default(), &CLOUD);
-        let bytes = [encode(&status), vec![0]].concat();
-        let read = decode::<kernel::Status>(&bytes);
-        assert_eq!(read, Err(postcard::Error::DeserializeBadEncoding));
+    fn a_value_with_bytes_after_it_does_not_decode() {
+        let bytes = [encode(&SITE), vec![0]].concat();
+        assert_eq!(
+            decode::<Name>(&bytes),
+            Err(postcard::Error::DeserializeBadEncoding)
+        );
     }
 
     mod wit {
@@ -447,7 +588,7 @@ mod tests {
             systems: [(CLOUD, system)].into(),
             format: 1,
             digest: vec![1, 2],
-            signer: Some(declaration::Signer {
+            signer: Some(Signer {
                 user: USER.parse().expect("a user"),
                 host: CLOUD,
             }),

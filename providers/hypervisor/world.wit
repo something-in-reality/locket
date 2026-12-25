@@ -4,7 +4,7 @@ package locket:hypervisor-component;
 /// guests with the program `hypervisor`, through `locket:programs/unsafe`. A new guest's disk is its
 /// platform's image, read through `wasi:http/client`, with its host's credential, which the declaration
 /// seals to this component and `locket:key/open` opens. It publishes what it finds and makes on
-/// `locket.resource.v1`.
+/// `locket.resource.v2`.
 world hypervisor {
     include locket:controller/controller@4.0.0;
     import wasi:clocks/system-clock@0.3.2;

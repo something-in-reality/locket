@@ -7,7 +7,7 @@
       ],
       "input": false,
       "topics": {
-        "locket.resource.v1": "forever"
+        "locket.resource.v2": "forever"
       },
       "world": {
         "exports": [
@@ -34,8 +34,8 @@
       ],
       "input": false,
       "topics": {
-        "locket.resource.v1": "forever",
-        "locket.status.v1": "0s"
+        "locket.resource.v2": "forever",
+        "locket.status.v2": "0s"
       },
       "world": {
         "exports": [
@@ -59,7 +59,7 @@
       ],
       "input": false,
       "topics": {
-        "locket.resource.v1": "forever"
+        "locket.resource.v2": "forever"
       },
       "world": {
         "exports": [
@@ -86,7 +86,7 @@
       ],
       "input": false,
       "topics": {
-        "locket.resource.v1": "forever"
+        "locket.resource.v2": "forever"
       },
       "world": {
         "exports": [
@@ -113,9 +113,9 @@
       ],
       "input": false,
       "topics": {
-        "locket.backup.v1": "30 days",
-        "locket.failure.v1": "30 days",
-        "locket.resource.v1": "forever"
+        "locket.backup.v2": "30 days",
+        "locket.failure.v2": "30 days",
+        "locket.resource.v2": "forever"
       },
       "world": {
         "exports": [
@@ -144,9 +144,9 @@
       ],
       "input": false,
       "topics": {
-        "locket.backup.v1": "30 days",
-        "locket.failure.v1": "30 days",
-        "locket.resource.v1": "forever"
+        "locket.backup.v2": "30 days",
+        "locket.failure.v2": "30 days",
+        "locket.resource.v2": "forever"
       },
       "world": {
         "exports": [
@@ -176,7 +176,7 @@
       ],
       "input": false,
       "topics": {
-        "locket.certificate.v1": "30 days"
+        "locket.certificate.v2": "30 days"
       },
       "world": {
         "exports": [
