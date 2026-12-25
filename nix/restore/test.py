@@ -2,7 +2,9 @@ KEY = "LOCKET_KEY_FILE=/root/key"
 SECRET = "modules/state/root/run/secrets/key.secret"
 LOCKET = "locket -C /root/locket"
 HOME = "/home/user"
-BOOT = dt.timedelta(minutes=15)
+# The longest that anything takes which has to happen. An emulated machine is about fifty times slower than a real one, and
+# slower still beside others: at a first start `locketd` compiles its components for minutes.
+LONGEST = dt.timedelta(hours=1)
 
 # The host's backup, below the locket's storage on the second disk.
 BACKUP = "/srv/locket/backup/machine"
@@ -40,7 +42,7 @@ def state(unit: str) -> tuple[str, str]:
 def recovers(unit: str) -> None:
     """Waits until the log says that `unit`, which has failed, runs again."""
     newest = f"su - user -c 'locket log' < /dev/null | grep -F '`{unit}` on machine' | tail -1 | grep Recovered"
-    machine.wait_until_succeeds(newest, timeout=dt.timedelta(minutes=5))
+    machine.wait_until_succeeds(newest, timeout=LONGEST)
 
 
 def backs_up() -> None:
@@ -50,7 +52,7 @@ def backs_up() -> None:
 def starts() -> None:
     """Starts the machine, and mounts the driver's folder, which the host's own /tmp hides."""
     machine.start()
-    machine.wait_for_unit("basic.target", timeout=BOOT)
+    machine.wait_for_unit("basic.target", timeout=LONGEST)
     machine.succeed("mkdir -p /tmp/shared && mount -t virtiofs shared /tmp/shared")
 
 
@@ -82,7 +84,7 @@ def has_what_it_kept() -> None:
 
 
 def opens_its_secret() -> None:
-    machine.wait_until_succeeds("grep --line-regexp opened /run/reader-found", timeout=dt.timedelta(minutes=2))
+    machine.wait_until_succeeds("grep --line-regexp opened /run/reader-found", timeout=LONGEST)
 
 
 def installs() -> None:
@@ -95,7 +97,7 @@ def installs() -> None:
     machine.copy_from_host(str(machine.out_dir / "first"), "/root/first")
     machine.succeed("install -D /root/first/declarations /var/lib/locket/kernel/declarations")
     machine.succeed("install -D /root/first/locket.cred /boot/loader/credentials/locket.cred")
-    machine.wait_for_unit("multi-user.target", timeout=BOOT)
+    machine.wait_for_unit("multi-user.target", timeout=LONGEST)
     machine.wait_for_unit("locket.service")
 
 
@@ -210,7 +212,7 @@ with subtest("rustic alone reads the backup, by the password that the locket's k
     machine.succeed("systemctl start locket.service")
 
 with subtest("a damaged backup is found"):
-    machine.wait_until_succeeds("locket-backup check --read-data", timeout=dt.timedelta(minutes=3))
+    machine.wait_until_succeeds("locket-backup check --read-data", timeout=LONGEST)
     pack = machine.succeed(f"find {BACKUP}/data -type f -printf '%s %p\\n' | sort -n | tail -1").split()[1]
     # Beside the backup, on the disk that the machine does not lose.
     machine.succeed(f"cp {pack} /srv/locket/pack && chmod u+w {pack}")
@@ -229,7 +231,7 @@ with subtest("no service starts without its state where the backup cannot be res
     starts()
     machine.copy_from_host(str(machine.out_dir / "first"), "/root/first")
     machine.succeed("install -D /root/first/locket.cred /boot/loader/credentials/locket.cred")
-    machine.wait_for_unit("multi-user.target", timeout=BOOT)
+    machine.wait_for_unit("multi-user.target", timeout=LONGEST)
     has_what_it_kept()
     machine.succeed("locket-backup check --read-data")
 
@@ -242,7 +244,7 @@ with subtest("a host that was there before its storage keeps what it has, and wa
         machine.succeed("test ! -e /run/nologin")
 
     def switches(system: str) -> None:
-        machine.succeed(f"timeout 120 {system}/bin/switch-to-configuration test")
+        machine.succeed(f"{system}/bin/switch-to-configuration test", timeout=LONGEST)
         t.assertEqual(machine.execute("systemctl is-active locket.service")[1].strip(), "inactive")
 
     # The kernel's component would switch the host back to the declared system, and write the password by which
@@ -263,7 +265,7 @@ with subtest("a host that was there before its storage keeps what it has, and wa
     keeps(newer)
     machine.shutdown()
     starts()
-    machine.wait_for_unit("multi-user.target", timeout=dt.timedelta(minutes=5))
+    machine.wait_for_unit("multi-user.target", timeout=LONGEST)
     keeps(newer)
     # A backup right after the boot fails without the password, which comes with the credential, and starts again.
     machine.fail("test -e /run/secrets/storage/password")
@@ -273,7 +275,7 @@ with subtest("a host that was there before its storage keeps what it has, and wa
     machine.copy_from_host(str(machine.out_dir / "first"), "/root/first")
     machine.succeed("install -D /root/first/locket.cred /boot/loader/credentials/locket.cred")
     machine.wait_for_unit("locket.service")
-    machine.wait_until_succeeds("systemctl show --property=SubState asked | grep exited", timeout=dt.timedelta(minutes=5))
+    machine.wait_until_succeeds("systemctl show --property=SubState asked | grep exited", timeout=LONGEST)
     t.assertEqual(state("asked"), ("active", "success"))
     recovers("locket-backup.service")
     keeps(newer)
@@ -302,7 +304,7 @@ with subtest("a new host begins empty once a person deletes the file"):
     machine.wait_until_succeeds("journalctl --boot --unit locket-restore | grep 'This host waits for'")
     t.assertEqual(state("diary")[0], "inactive")
     machine.succeed("rm /var/lib/locket-restore/new")
-    machine.wait_for_unit("diary.service", timeout=dt.timedelta(minutes=2))
-    machine.wait_for_unit("multi-user.target", timeout=dt.timedelta(minutes=5))
+    machine.wait_for_unit("diary.service", timeout=LONGEST)
+    machine.wait_for_unit("multi-user.target", timeout=LONGEST)
     t.assertEqual(machine.succeed("cat /run/diary-found"), "")
     machine.fail("test -e /run/nologin")

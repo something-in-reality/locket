@@ -68,6 +68,9 @@ let
         });
         # A disk is one filesystem, and has no partition that grows.
         boot.initrd.systemd.repart.enable = lib.mkForce false;
+        # An emulated machine beside other work takes minutes for its devices, one of which the driver talks to it by.
+        systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 3600;
+        boot.initrd.systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 3600;
 
         virtualisation = {
           diskImage = null;
@@ -136,6 +139,7 @@ in
       packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isAarch64 {
         restore = pkgs.testers.runNixOSTest {
           name = "restore";
+          globalTimeout = 4 * 3600;
           nodes = { };
           testScript = ''
             import datetime as dt
