@@ -8,7 +8,6 @@ use std::convert::Infallible;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use host::Result;
-use host::files::masked;
 use locket::schema::backup::JOB;
 use locket::schema::database::Position;
 use locket::schema::nix::tail;
@@ -17,6 +16,8 @@ use locket::schema::service::{Failure, MESSAGE, STARTED, SUCCESS};
 use locket::schema::{Event as _, Name, Report, declaration, setting::HOST};
 use locket::{Command, Process, Topic, setting, sleep};
 use serde::Deserialize;
+
+use crate::files::masked;
 
 const JOURNALCTL: &str = "journalctl";
 
@@ -128,7 +129,7 @@ async fn backed_up() -> Result<()> {
     let unit = format!("_SYSTEMD_UNIT={JOB}.service");
     let newest = ["--quiet", "--output=cat", "--lines=1", &unit];
     let written = Process::output(Command::new(JOURNALCTL, newest)).await?;
-    host::backup::publish(&String::from_utf8_lossy(&written)).await
+    crate::backup::publish(&String::from_utf8_lossy(&written)).await
 }
 
 /// Returns the command that prints the record of each unit that failed after `cursor`, or since the

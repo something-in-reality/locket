@@ -2252,8 +2252,6 @@ name = "host"
 version = "0.0.0"
 dependencies = [
  "anstream",
- "backon",
- "controller",
  "futures",
  "locket",
  "postcard",
@@ -3804,27 +3802,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
-]
-
-[[package]]
-name = "nix-darwin"
-version = "0.0.0"
-dependencies = [
- "controller",
- "host",
- "locket",
-]
-
-[[package]]
-name = "nixos"
-version = "0.0.0"
-dependencies = [
- "controller",
- "futures",
- "host",
- "locket",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -6112,6 +6089,21 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-io-kit",
  "windows 0.61.3",
+]
+
+[[package]]
+name = "system"
+version = "0.0.0"
+dependencies = [
+ "backon",
+ "controller",
+ "futures",
+ "host",
+ "locket",
+ "serde",
+ "serde_json",
+ "wasip3",
+ "wit-bindgen 0.64.0",
 ]
 
 [[package]]

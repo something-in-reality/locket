@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::Path;
 
 use controller::{Change, Resources};
+use host::{Error, Result, failed};
 use locket::controller::FILE;
 use locket::filesystem::write;
 use locket::key;
@@ -18,12 +19,10 @@ use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
 
-use crate::error::failed;
-use crate::resources::{State, Step};
-use crate::{Error, Result};
+use crate::{State, Step};
 
 /// The directory of the host's secrets, as `nix/module.nix` has it.
-pub const DIRECTORY: &str = "/run/secrets";
+pub(crate) const DIRECTORY: &str = "/run/secrets";
 
 const PASSWORD: &str = "storage/password";
 
@@ -32,11 +31,11 @@ const PASSWORD: &str = "storage/password";
 static WRITING: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
 
 /// The files that a host is to have, by path, or why one cannot be placed.
-pub type Files = BTreeMap<String, Result<Content, String>>;
+pub(crate) type Files = BTreeMap<String, Result<Content, String>>;
 
 /// What a file is to hold.
 #[derive(Clone, PartialEq, Eq)]
-pub enum Content {
+pub(crate) enum Content {
     Bytes(Vec<u8>),
     /// Not known yet, for this reason.
     Awaited(String),
@@ -54,9 +53,9 @@ impl fmt::Debug for Content {
 
 /// What is found of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Placed {
+pub(crate) struct Placed {
     /// Whether it holds what is wanted. Any file does of what is awaited.
-    pub current: bool,
+    pub(crate) current: bool,
 }
 
 /// Returns the files that the host is to have: the password of its backups, which `locket:key` derives for the
@@ -103,10 +102,7 @@ pub(crate) async fn find(wanted: &Files) -> Result<BTreeMap<String, Placed>> {
     Ok(placed.collect())
 }
 
-pub(crate) fn plan<S, A>(
-    wanted: &Files,
-    found: &Resources<State<S>>,
-) -> Vec<Change<State<S>, Step<A>>> {
+pub(crate) fn plan(wanted: &Files, found: &Resources<State>) -> Vec<Change<State, Step>> {
     let current = |name: &str| {
         let state = found.get(name).map(|found| &found.state);
         matches!(state, Some(State::File(Placed { current: true })))
@@ -152,7 +148,7 @@ pub(crate) async fn remove(path: &str) -> Result<()> {
 
 /// Returns `text`, which a program wrote, with `***` in place of the secrets of the host's files, or
 /// nothing where the files cannot be read.
-pub async fn masked(text: &str) -> String {
+pub(crate) async fn masked(text: &str) -> String {
     match present().await {
         Ok(files) => mask(text, files.values()),
         Err(error) => {

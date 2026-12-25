@@ -1,6 +1,10 @@
-# `nixos`, on each NixOS host.
+# `system`, which each host has under the name of its platform, `name`: `nixos`, or on a Mac `nix-darwin`. What is
+# sealed and derived for it, and what the log has of it, is by that name.
+name:
+{ config, ... }:
 {
-  locket.components.nixos = {
+  locket.components.${name} = {
+    package = "${config.services.locket.package.components}/system";
     world = ./world.wit;
     topics = {
       "locket.resource.v1" = "forever";

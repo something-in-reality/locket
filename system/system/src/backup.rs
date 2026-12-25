@@ -3,13 +3,13 @@
 use locket::Topic;
 use locket::schema::backup::Backup;
 
-use crate::Result;
+use host::Result;
 
 /// Publishes the backup that the last line of `written`, what the host's [`JOB`] wrote, tells of. A job that
 /// runs, or that failed, has written something else last.
 ///
 /// [`JOB`]: locket::schema::backup::JOB
-pub async fn publish(written: &str) -> Result<()> {
+pub(crate) async fn publish(written: &str) -> Result<()> {
     let last = written.lines().last().unwrap_or_default();
     let Ok(backup) = serde_json::from_str::<Backup>(last) else {
         return Ok(());

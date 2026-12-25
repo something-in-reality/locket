@@ -484,6 +484,10 @@ impl Hosts {
         for path in IMAGE {
             fs_err::create_dir_all(directories.root.join(path))?;
         }
+        if self.system(host) == System::Nixos {
+            // As systemd makes it.
+            fs_err::create_dir_all(directories.root.join("run/systemd/system"))?;
+        }
         let boot_id = format!("{}\n", self.machine(host).state().boot_id);
         fs_err::write(directories.root.join(BOOT_ID), boot_id)?;
         self.nix.root(host, directories.root.clone())?;

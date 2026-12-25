@@ -8,14 +8,9 @@ use locket::schema::nix::{PublicKey, StorePath};
 use locket::{Contents, Writer, sleep};
 use wit_bindgen::{StreamReader, StreamResult};
 
-use crate::log::{nix, output};
-use crate::store::{self, missing, paths};
-use crate::{Error, Result};
+use host::store::{self, missing, realise};
+use host::{Error, Result};
 
-#[expect(
-    missing_docs,
-    reason = "wit-bindgen generates the items and documents what the WIT documents"
-)]
 mod bindings {
     wit_bindgen::generate!({
         inline: r#"
@@ -33,27 +28,26 @@ mod bindings {
     });
 }
 
-/// The bindings of `locket:builder/store`, for a component that imports it.
-pub use bindings::locket::builder;
+use bindings::locket::builder;
 
 const READ: usize = 64 * 1024;
 
 /// A build that a host needs in its store, and where it comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Need {
-    pub system: System,
+pub(crate) struct Need {
+    pub(crate) system: System,
     /// The builder's resource that is the build, or its derivation where the host builds it itself
     /// (`own`).
-    pub resource: String,
-    pub own: bool,
-    pub builder: Builder,
-    pub serial: u64,
+    pub(crate) resource: String,
+    pub(crate) own: bool,
+    pub(crate) builder: Builder,
+    pub(crate) serial: u64,
 }
 
 impl Need {
     /// Returns what a host needs for `target`, its system in the declaration of `serial`.
     #[must_use]
-    pub fn of(target: &Target, serial: u64) -> Need {
+    pub(crate) fn of(target: &Target, serial: u64) -> Need {
         let Target {
             system,
             own,
@@ -76,7 +70,7 @@ const LONGEST: Duration = Duration::from_secs(30);
 
 /// Puts the path that `need` names in the host's store, unless it is there. What a copy that is cut
 /// short has added stays, and the next goes on from it.
-pub async fn fetch(need: &Need) -> Result<()> {
+pub(crate) async fn fetch(need: &Need) -> Result<()> {
     let System { path, derivation } = &need.system;
     if missing(std::slice::from_ref(path)).await?.is_empty() {
         return Ok(());
@@ -88,21 +82,6 @@ pub async fn fetch(need: &Need) -> Result<()> {
     }
     if need.own {
         realise(&need.system).await?;
-    }
-    Ok(())
-}
-
-/// Builds the path of `system` from its derivation, which must be in the store.
-pub async fn realise(system: &System) -> Result<()> {
-    let System { path, derivation } = system;
-    if !missing(std::slice::from_ref(derivation)).await?.is_empty() {
-        return Err(Error::Uncopied(derivation.clone()));
-    }
-    let outputs = format!("{derivation}^*");
-    let command = ["build", "--no-link", "--print-out-paths", &outputs];
-    let printed = output(nix(command)).await?;
-    if !paths(&printed)?.contains(path) {
-        return Err(Error::Unnamed(path.clone()));
     }
     Ok(())
 }

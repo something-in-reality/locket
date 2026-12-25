@@ -60,7 +60,8 @@ impl From<postcard::Error> for Error {
     }
 }
 
-pub(crate) fn failed(operation: &'static str, path: impl Into<PathBuf>, code: ErrorCode) -> Error {
+/// Returns that `operation` on the file at `path` failed with `code`.
+pub fn failed(operation: &'static str, path: impl Into<PathBuf>, code: ErrorCode) -> Error {
     Error::Locket(locket::Error::Filesystem {
         operation,
         path: path.into(),

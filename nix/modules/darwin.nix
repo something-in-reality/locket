@@ -67,7 +67,7 @@ in
   imports = [
     (import ./common.nix { inherit self; })
     (import ./backup/darwin.nix { inherit self; })
-    ../../system/nix-darwin/component.nix
+    (import ../../system/system/component.nix "nix-darwin")
     (import ../../providers/hypervisor/component.nix { inherit self; })
   ];
 
@@ -139,7 +139,7 @@ in
         "locket/trial".source = pkgs.writeShellScript "locket-trial" ''
           export PATH=${lib.makeBinPath [ config.nix.package ]}:/usr/bin:/bin:/usr/sbin:/sbin
           exec ${lib.getExe' cfg.package "locket-trial"} --folder "${cfg.stateDirectory}/nix-darwin" \
-            --log ${output}/trial.log --limit 600 \
+            --log ${output}/trial.log --limit ${config.locket.components.nix-darwin.settings.confirm-timeout} \
             --idle /usr/bin/true --activate ${activate} --keep /usr/bin/true --restart /usr/bin/false
         '';
       };

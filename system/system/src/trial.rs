@@ -8,18 +8,22 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures::future::{Either, select};
+use host::store::READLINK;
+use host::{Error, Result};
 use locket::schema::Name;
 use locket::schema::nix::{Refusal, StorePath, Systems, tail};
-use locket::schema::setting::VERSION;
+use locket::schema::setting::{COMPONENT, VERSION};
 use locket::schema::trial::{ANSWERED, ASKED, Asked, KEPT, Stage, TRIAL, Trial};
 use locket::{Command, Process, setting, sleep};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::fetch::Need;
 use crate::files::masked;
-use crate::resources::{CURRENT, STATE, links};
-use crate::store::READLINK;
-use crate::{Error, Need, Result};
+use crate::{CURRENT, links};
+
+/// The component's folder.
+const STATE: &str = "/state";
 
 /// The program of the system that runs that starts `locket-trial`, unless it runs.
 const TRY: &str = "etc/locket/try";
@@ -30,7 +34,7 @@ const POLL: Duration = Duration::from_secs(1);
 const STARTS: u32 = 30;
 
 /// Returns the systems of the host.
-pub async fn found() -> Result<Systems> {
+pub(crate) async fn found() -> Result<Systems> {
     let [runs, boots] = links().await?;
     let found = Systems {
         tries: None,
@@ -60,14 +64,14 @@ pub async fn found() -> Result<Systems> {
 }
 
 /// Returns the system that the host last kept.
-pub async fn kept() -> Result<Option<StorePath>> {
+pub(crate) async fn kept() -> Result<Option<StorePath>> {
     let kept = locket::filesystem::read(STATE, KEPT).await?;
     Ok(kept.and_then(|kept| String::from_utf8_lossy(&kept).parse().ok()))
 }
 
 /// Switches the host to the system that `need` names, by a restart if it `restarts`, and returns once the host
-/// keeps it. Only the version of `controller` that the system has may say that the host is answered.
-pub async fn switch(need: &Need, restarts: bool, controller: &Name) -> Result<()> {
+/// keeps it. Only the version of the component that the system has may say that the host is answered.
+pub(crate) async fn switch(need: &Need, restarts: bool) -> Result<()> {
     let system = &need.system.path;
     let asked = Asked {
         serial: need.serial,
@@ -91,7 +95,7 @@ pub async fn switch(need: &Need, restarts: bool, controller: &Name) -> Result<()
                 return Err(locket::schema::Error::Retry(why).into());
             }
             Some(Stage::Waiting | Stage::Restarting)
-                if links().await?[0] == *system && installed(controller).await? =>
+                if links().await?[0] == *system && installed().await? =>
             {
                 answer(system).await?;
             }
@@ -106,10 +110,11 @@ pub async fn switch(need: &Need, restarts: bool, controller: &Name) -> Result<()
     Ok(())
 }
 
-/// Returns whether the system that the host runs has this version of `controller`. Another takes over once it
+/// Returns whether the system that the host runs has this version of the component. Another takes over once it
 /// starts.
-async fn installed(controller: &Name) -> Result<bool> {
-    let file = format!("{CURRENT}/etc/locket/components/{controller}.json");
+async fn installed() -> Result<bool> {
+    let component: Name = setting(COMPONENT)?;
+    let file = format!("{CURRENT}/etc/locket/components/{component}.json");
     let installed = Process::output(Command::new(READLINK, ["-f".to_owned(), file])).await?;
     let version: StorePath = setting(VERSION)?;
     Ok(installed.trim_ascii() == version.as_str().as_bytes())

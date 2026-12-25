@@ -1,6 +1,6 @@
 [package]
-name = "nix-darwin"
-description = "Switches a Mac to its declared system"
+name = "system"
+description = "Switches a host to its declared system, and places the files that its services read"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,14 @@ crate-type = ["cdylib", "rlib"]
 locket.workspace = true
 host.workspace = true
 controller.workspace = true
+futures.workspace = true
+backon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The builder's store, from which the host copies.
+wit-bindgen.workspace = true
+# The files of the host's secrets.
+wasip3.workspace = true
 
 [dev-dependencies]
 # The canonical locket as values, `locket::schema::test`.

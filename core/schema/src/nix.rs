@@ -175,10 +175,10 @@ impl FromStr for PublicKey {
 /// The component that builds.
 pub const BUILDER: Name = Name::from_static("builder");
 
-/// The component that switches a NixOS host, and places its files.
+/// The name on a NixOS host of the component `system`, which switches it and places its files.
 pub const NIXOS: Name = Name::from_static("nixos");
 
-/// The component that switches a Mac, and places its files.
+/// Its name on a Mac.
 pub const NIX_DARWIN: Name = Name::from_static("nix-darwin");
 
 /// What a controller found of a build that it keeps in its host's store.
@@ -190,7 +190,7 @@ pub struct Kept {
 /// The name of the resource that is a host's system.
 pub const SYSTEM: &str = "system";
 
-/// What `nixos` or `nix-darwin` found of its host's system.
+/// What the component that switches a host found of its system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Systems {
     pub runs: StorePath,

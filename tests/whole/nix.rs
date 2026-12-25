@@ -163,7 +163,7 @@ fn settings(name: &str, revision: u32, roots: &str) -> Value {
             "relay-access": "7841",
             "roots": roots,
         }),
-        "nixos" => json!({ "confirm-timeout": "600" }),
+        "nixos" | "nix-darwin" => json!({ "confirm-timeout": "600" }),
         GREETER => json!({ "greeting": "hello" }),
         name if is_own(name) => json!({}),
         name => json!({ "release": revision.to_string(), "topic": App::topic(name) }),
@@ -465,13 +465,18 @@ impl simulation::Files for Evaluated {
             settings: read(settings(name, revision, &self.0.roots)),
             world: read(world),
         };
+        // One component switches each host.
+        let crate_of = match name {
+            "nixos" | "nix-darwin" => "system",
+            name => name,
+        };
         let built = |name| workspace("target/wasm32-wasip3/release").join(name);
         let wasm = match (name, revision) {
             (GREETER, _) => built("app.wasm".to_owned()),
             (PAPER, _) => workspace("target/guests/paper").join(WASM),
             (app, _) if !is_own(app) => built(format!("guest_{}.wasm", guest(app))),
-            (name, 0) => self.0.first.join(name).join(WASM),
-            (name, _) => workspace("target/components").join(name).join(WASM),
+            (_, 0) => self.0.first.join(crate_of).join(WASM),
+            _ => workspace("target/components").join(crate_of).join(WASM),
         };
         (component, wasm)
     }

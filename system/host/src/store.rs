@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use locket::filesystem::directory;
 use locket::schema::Name;
+use locket::schema::declaration::System;
 use locket::schema::nix::{PublicKey, StorePath};
 use locket::types::Contents;
 use locket::{Command, Process};
@@ -102,6 +103,21 @@ pub async fn copy(
     answered: Contents,
 ) -> Result<(Process, StreamReader<u8>)> {
     log::start(copying(paths, trusted), Some(answered)).await
+}
+
+/// Builds the path of `system` from its derivation, which must be in the store.
+pub async fn realise(system: &System) -> Result<()> {
+    let System { path, derivation } = system;
+    if !missing(std::slice::from_ref(derivation)).await?.is_empty() {
+        return Err(Error::Uncopied(derivation.clone()));
+    }
+    let outputs = format!("{derivation}^*");
+    let command = ["build", "--no-link", "--print-out-paths", &outputs];
+    let printed = output(nix(command)).await?;
+    if !paths(&printed)?.contains(path) {
+        return Err(Error::Unnamed(path.clone()));
+    }
+    Ok(())
 }
 
 /// Signs `path` and its closure with `secret`, a key as nix writes it, which nix reads from its

@@ -1,20 +1,14 @@
 //! nix's command line, and its standard error under `--log-format internal-json`: a line for each
 //! event, `@nix ` and a JSON object, and between them the lines of other programs.
 
-use locket::schema::nix::tail;
 use locket::types::Contents;
 use locket::{Command, Process};
 use serde::Deserialize;
 use wit_bindgen::StreamReader;
 
 use crate::Result;
-use crate::files::masked;
 
 const PREFIX: &str = "@nix ";
-
-/// The directory with a file of the output of each unit or job of a switch. The host's module
-/// creates it.
-pub const LOGS: &str = "/var/log/locket";
 
 /// An event in nix's log. A message of level 0 is an error.
 #[derive(Debug, Deserialize)]
@@ -73,14 +67,6 @@ pub async fn start(
 pub async fn output(command: Command) -> Result<Vec<u8>> {
     let (process, stdout) = start(command, None).await?;
     Ok(process.read(stdout).await?)
-}
-
-/// Returns the last lines of the file `name` in [`LOGS`], with the host's secrets masked, and none if there
-/// is no such file.
-pub async fn last(name: &str) -> Result<String> {
-    let written = locket::filesystem::read(LOGS, name).await?;
-    let written = String::from_utf8_lossy(written.as_deref().unwrap_or_default());
-    Ok(masked(&tail(written.lines())).await)
 }
 
 #[cfg(test)]

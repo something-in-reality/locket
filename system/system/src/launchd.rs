@@ -1,18 +1,24 @@
-//! How the jobs of the Mac's backup ended (`nix/modules/backup/darwin.nix`), as the events of
+//! What launchd says of a Mac: how the jobs of its backup ended (`nix/modules/backup/darwin.nix`), as the events of
 //! `locket.failure.v1` and `locket.backup.v1`: launchd counts the runs of each since the Mac started, and
 //! knows how the last one exited, and the job writes the output of that one to its file in
-//! [`LOGS`](host::log::LOGS).
+//! [`LOGS`].
 
 use std::convert::Infallible;
 use std::time::Duration;
 
 use host::Result;
 use locket::schema::backup::JOB;
+use locket::schema::nix::tail;
 use locket::schema::service::{Failure, SUCCESS};
 use locket::schema::{Name, Report};
 use locket::{Command, Process, Topic, sleep};
 
+use crate::files::masked;
+
 const CHECK: &str = "locket-backup-check";
+
+/// The directory with a file of the output of each job.
+const LOGS: &str = "/var/log/locket";
 
 const PERIOD: Duration = Duration::from_secs(60);
 
@@ -46,7 +52,7 @@ async fn publish(host: &Name, job: &str) -> Result<()> {
     if runs == "0" || ended == Unit::Active {
         return Ok(());
     }
-    let written = host::log::last(&format!("{job}.log")).await?;
+    let written = last(&format!("{job}.log")).await?;
     let topic = Topic::<Failure>::new();
     let known = topic.get(&format!("{host}/{job}")).await?;
     let known = known.and_then(|known| known.value);
@@ -69,7 +75,15 @@ async fn publish(host: &Name, job: &str) -> Result<()> {
         let recovered = event(SUCCESS.to_owned(), 0, String::new());
         topic.set(&recovered).await?;
     }
-    host::backup::publish(&written).await
+    crate::backup::publish(&written).await
+}
+
+/// Returns the last lines of the file `name` in [`LOGS`], with the host's secrets masked, and none if there
+/// is no such file.
+async fn last(name: &str) -> Result<String> {
+    let written = locket::filesystem::read(LOGS, name).await?;
+    let written = String::from_utf8_lossy(written.as_deref().unwrap_or_default());
+    Ok(masked(&tail(written.lines())).await)
 }
 
 /// How a launchd job is.

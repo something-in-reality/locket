@@ -1,6 +1,6 @@
 [package]
 name = "host"
-description = "What the system components share: nix run through locket:programs/unsafe, a store path moved between hosts, and a host's files and apps"
+description = "What `builder` and `system` share: nix run through locket:programs/unsafe, and a store path moved between hosts"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,7 @@ workspace = true
 
 [dependencies]
 locket.workspace = true
-controller.workspace = true
 futures.workspace = true
-backon.workspace = true
 # The streams of a program `locket:programs/unsafe` runs, and the task that collects its standard output.
 wit-bindgen.workspace = true
 # The filesystem of the roots.

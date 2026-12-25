@@ -126,7 +126,7 @@ impl Controller for Builder {
 async fn keep(name: &str, work: &Work) -> host::Result<()> {
     let key = match work {
         Work::Build(system, key) => {
-            host::realise(system).await?;
+            store::realise(system).await?;
             key
         }
         Work::Await(derivation, key) => {

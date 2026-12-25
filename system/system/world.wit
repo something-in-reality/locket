@@ -1,0 +1,17 @@
+package locket:system-component;
+
+/// Switches a host to its declared system. Its `run` makes its part of each declaration, asks its kernel through
+/// `locket:kernel/host` whether another host answers, and publishes what it finds of the host, and what it changes,
+/// on `locket.resource.v1` through `locket:database`. It opens the host's sealed files through `locket:key` and
+/// writes them to `/run/secrets`. It copies with nix from the builder's `locket:builder/store` what the builder has
+/// published that it keeps, or builds the host's own system where the builder is of another platform. Through
+/// `locket:programs/unsafe` it runs nix, starts `locket-trial`, and asks systemd or launchd what failed.
+world system {
+    include locket:controller/controller@4.0.0;
+    import locket:kernel/host@3.0.0;
+    import wasi:filesystem/preopens@0.3.2;
+    import locket:key/derive@3.0.0;
+    import locket:key/open@3.0.0;
+    import locket:programs/unsafe@3.0.0;
+    import locket:builder/store@3.0.0;
+}

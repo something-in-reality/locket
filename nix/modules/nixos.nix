@@ -176,7 +176,7 @@ in
     (import ./common.nix { inherit self; })
     (import ./relay.nix { inherit self; })
     ./backup/nixos.nix
-    ../../system/nixos/component.nix
+    (import ../../system/system/component.nix "nixos")
   ];
 
   config = lib.mkMerge [
