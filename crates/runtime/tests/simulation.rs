@@ -7,7 +7,7 @@ mod stand;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, io,
+    io,
     pin::pin,
     sync::{Arc, Mutex},
     task::Poll,
@@ -30,7 +30,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use stand::{Count, Locket, Memory, Order, Probe, Stock, account, app, host, key, repeat};
+use stand::{Count, Locket, Memory, Order, Probe, Stock, account, app, host, key, repeat, seeds};
 
 /// One of them has the name of an app.
 const HOSTS: [&str; 3] = ["sales", "b", "c"];
@@ -398,13 +398,12 @@ async fn simulate(seed: u64) -> Ended {
     };
     let people = async {
         order_and_deploy(&locket, &random, &versions, &deployed, &mut deployments).await;
-        let mut after = None;
         let are_gone = || {
             let Observed { answered, left, looked, .. } = *observed.lock().expect("no panic");
             answered + left + looked == 2 * VISITORS
         };
         while !(is_settled(&locket.log.durable(), &deployments) && are_gone()) {
-            after = Some(locket.log("b").read(&[Key::ALL], after).await.position);
+            sleep(Duration::from_millis(50)).await;
         }
     };
     let writes = async {
@@ -415,13 +414,22 @@ async fn simulate(seed: u64) -> Ended {
     };
     let hosts = pin!(join(join_all(HOSTS.map(run)), writes));
     let settled = timeout(Duration::from_secs(3600), select(pin!(people), hosts)).await.is_ok();
-    assert!(settled, "an event is not handled, or a request not answered");
+    assert!(settled, "it does not end: {}", describe(&locket.log, &random));
     locket.log.fail();
     let observed = observed.lock().expect("no panic").clone();
     let steps = std::mem::take(&mut random.lock().expect("no panic").1);
     let events = locket.log.events();
     repeat(&locket.log).await.expect("each call can run again");
     Ended { events, deployments, observed, steps }
+}
+
+/// Returns the events and the last steps of a simulation.
+fn describe(log: &Memory, random: &Random) -> String {
+    let events = log.events();
+    let events = events.iter().map(|it| format!("{} {} {:?}", it.position, it.key, it.author));
+    let steps = random.lock().expect("no panic").1.clone();
+    let steps = steps.into_iter().rev().take(200).rev();
+    events.chain(steps).collect::<Vec<_>>().join("\n")
 }
 
 /// The event types that a version of an app handles.
@@ -585,11 +593,7 @@ fn run(seed: u64) -> Ended {
 // r[app.atomic] r[app.position] r[app.order] r[app.consistent] r[app.repeatable] r[effect.key] r[log.order]
 #[test]
 fn the_log_is_as_if_the_calls_had_run_one_after_another() {
-    let number = |name: &str| env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
-    let start = number("SEED").unwrap_or_else(rand::random);
-    let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { 12 });
-    for seed in (0..seeds).map(|n| start.wrapping_add(n)) {
-        println!("SEED={seed}");
+    for seed in seeds(12) {
         let first = run(seed);
         check(&first);
         let again = run(seed);

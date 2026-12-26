@@ -525,6 +525,46 @@ pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
     Ok(calls)
 }
 
+/// Publishes the next configuration, which has `apps`, and returns its event.
+pub(crate) async fn deploy(log: &impl Log, apps: &BTreeMap<AppName, App>) -> Event {
+    let key = SecretKey::from_bytes(&[1; 32]);
+    let worlds = apps.iter().map(|(name, app)| (name.clone(), &WORLDS[&app.component]));
+    let worlds = worlds.collect();
+    let configuration = async || {
+        let page = log.read(&[Key::of::<Signed<Configuration>>("")], None).await;
+        (page.position, page.events.into_iter().next())
+    };
+    loop {
+        let (position, current) = configuration().await;
+        let current = current.map(|event| Configuration::accept(&event, &key.public(), 0));
+        let number = current.map_or(1, |current| current.expect("it is valid").number + 1);
+        let declared = Encoded::new(&Declared { apps: apps.clone(), ..Default::default() });
+        let next =
+            Configuration { number, hosts: BTreeMap::new(), declared, commit: String::new() };
+        let mut batch = Batch::after(position);
+        begin(log, &mut batch, &worlds).await;
+        batch.publish("", Some(&Signed::new(&next, &key)));
+        match log.append(batch).await {
+            Err(AppendError::Conflict(_)) => {}
+            appended => {
+                appended.expect("the components are stored");
+                return configuration().await.1.expect("it is published");
+            }
+        }
+    }
+}
+
+/// Returns the seeds of a test that generates its histories, and prints each before it is used.
+///
+/// `SEED` is the first one, or a random number, and `SEEDS` is how many there are.
+pub(crate) fn seeds(default: u64) -> impl Iterator<Item = u64> {
+    let number = |name: &str| env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
+    let start = number("SEED").unwrap_or_else(rand::random);
+    let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { default });
+    let seeds = (0..seeds).map(move |n| start.wrapping_add(n));
+    seeds.inspect(|seed| println!("SEED={seed}"))
+}
+
 /// A locket whose log is in memory.
 pub(crate) struct Locket {
     pub(crate) log: Memory,
@@ -559,29 +599,7 @@ impl Locket {
 
     /// Publishes a configuration with `apps`, and returns its event.
     pub(crate) async fn deploy(&self, apps: &BTreeMap<AppName, App>) -> Event {
-        let configuration = Configuration {
-            number: 1,
-            hosts: BTreeMap::new(),
-            declared: Encoded::new(&Declared { apps: apps.clone(), ..Default::default() }),
-            commit: String::new(),
-        };
-        let signed = Signed::new(&configuration, &SecretKey::from_bytes(&[1; 32]));
-        let worlds = apps.iter().map(|(name, app)| (name.clone(), &WORLDS[&app.component]));
-        let (log, worlds) = (self.log.of(Author::Locket), worlds.collect());
-        let is_configuration =
-            |event: &Event| event.key.type_name() == <Signed<Configuration>>::TYPE;
-        loop {
-            let mut batch = Batch::after(log.read(&[], None).await.position);
-            begin(&log, &mut batch, &worlds).await;
-            batch.publish("", Some(&signed));
-            match log.append(batch).await {
-                Err(AppendError::Conflict(_)) => {}
-                appended => {
-                    appended.expect("the components are stored");
-                    return log.events().into_iter().rfind(is_configuration).expect("it is there");
-                }
-            }
-        }
+        deploy(&self.log.of(Author::Locket), apps).await
     }
 
     pub(crate) async fn publish<T: Record>(&self, id: &str, value: Option<&T>) -> Position {
