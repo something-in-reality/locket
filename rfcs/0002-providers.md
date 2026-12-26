@@ -6,151 +6,136 @@
 
 ## Summary
 
-A provider is an app that makes the resources of an account, such as DNS records, buckets and machines, equal to the configuration. It handles `configuration`, requests the present resources from the service, and requests the changes. It uses the interfaces of RFC 0001. What differs between two services is how to read their resources and how to write one change; everything else is written once. This RFC adds three things to the core: parameters of any type, records that modules state, and the deletion of data.
+A provider is a program on the vendor's own tool, outside of Locket. `locket deploy` starts it on the machine from which the user deploys, with the desired state as JSON on standard input. There are two roles: a provider of *machines* makes the hosts and the storage of the log, and a provider of *names* makes the DNS records. Locket's repository contains one for each role, `google-cloud` and `cloudflare`. Cloudflare is also the edge: its proxy stands before the public hosts, and Locket works in the same way without it.
 
 ## Motivation
 
-A locket needs resources that are not on its hosts: the records of its domains, a bucket for the log, a machine in a cloud. The present implementation has four providers of 5,419 lines, each with its own way through its service. The core already has the parts of that loop. A deployment is an event, a call to a service is a `request`, retries belong to the host, and `locket diff` can try a change.
+A locket needs a machine that is always online, a storage, and DNS records. The present implementation makes them with 3,339 lines of program for two vendors. A machine and a bucket are made once in years, and the records follow from the configuration. The vendors maintain tools for both. A locket at another vendor, or on machines that somebody owns, must not need a change of Locket.
 
 ## Guide-level explanation
 
 ```nix
-apps.cloudflare = {
-  hosts = [ "server" ];
-  zones."example.org" = { ssl = "strict"; always_use_https = true; };
-};
-
-apps.google-cloud = {
-  hosts = [ "server" ];
+machines = {
+  provider = "google-cloud";
   project = "example";
-  buckets.example-log = { location = "australia-southeast1"; };
+  zone = "australia-southeast1-b";
+  types.server = "c4a-standard-1";
 };
 
-hosts.server = {
-  platform = "aarch64-linux";
-  public = true;
-  google-cloud = { zone = "australia-southeast1-b"; machineType = "c4a-standard-1"; };
-  users = [ "alice" ];
-  modules = [ "base" "mail" ];
+names = {
+  provider = "cloudflare";
+  zones = [ "example.org" ];
 };
 ```
-
-`apps/cloudflare/token.secret` contains the token of the account. Locket contains the providers `cloudflare` and `google-cloud`. Another provider is an input like any other app.
-
-A namespace is a DNS zone or a Google Cloud project. It belongs to the locket as a whole: a resource that the configuration does not declare is deleted.
 
 ```text
 $ locket diff
-+ cloudflare   example.org  AAAA example.org -> server
-~ cloudflare   example.org  ssl: full -> strict
-- google-cloud example/old-backups
-
-error: `google-cloud` deletes the bucket `example/old-backups`, which contains data: add `--delete google-cloud/example/old-backups`
++  google-cloud  server: c4a-standard-1
+-  cloudflare  example.org  A old.example.org -> 203.0.113.1
++  cloudflare  example.org  A example.org -> 203.0.113.7
+~  cloudflare  example.org  ssl: "full" -> "strict"
 ```
 
-A provider implements one trait, and the crate `locket-provider` makes an app of it:
+Both are optional. Without `machines`, a host is any machine that was started from the image and has received its credential, and `log.storage` is any URL. Without `names`, `locket deploy` prints the records, and the user enters them where the domain is managed.
 
-```rust
-/// The resources of an account.
-pub trait Provider {
-    /// The resources that the configuration and the addresses of the hosts require.
-    fn desired(&self, state: &State) -> Resources;
-    /// The requests that read the present resources of a namespace.
-    fn read(&self, namespace: &str) -> Vec<Request>;
-    /// The resources in the answers to these requests.
-    fn present(&self, answers: &[Answer]) -> Resources;
-    /// The request that makes one change.
-    fn write(&self, change: &Change) -> Request;
-}
+`names.secret` contains the token of Cloudflare, with the permissions to read these zones and to edit their DNS, settings, configuration rules and cache rules. For Google Cloud, the user creates a project with a billing account and logs in with `gcloud auth login`.
 
-locket_provider::export!(Cloudflare);
-```
-
-The crate handles the events, compares, orders the changes, asks for the next page, refuses to delete data that is not named, and reports what failed. A provider contains the names and the URLs of a service, and no control flow.
+A provider is the file `providers/<name>` of the configuration, or the one of Locket with this name. The smallest one is a shell script.
 
 ### Sources without GitHub
 
-The source of an app is any flake. A host of the locket can serve it: `locket run` has the form of the program that Git calls to reach a server, so a directory of repositories on a host is a Git server without a program of its own and without an open port.
-
-```nix
-inputs.blog.url = "git+ssh://alice@server/srv/git/blog.git";
-```
+The source of an app is any flake, and a host can serve it. `locket run` has the form of the program that Git calls to reach a server, so a directory of repositories on a host is a Git server without an open port. `locket` sets `GIT_SSH_COMMAND` for the Nix commands that it starts.
 
 ```sh
 locket run alice@server git init --bare /srv/git/blog.git
-git push alice@server:/srv/git/blog.git main
+git push alice@server:/srv/git/blog.git main       # inputs.blog.url = "git+ssh://alice@server/srv/git/blog.git"
 ```
-
-`locket` sets `GIT_SSH_COMMAND` for the Nix commands that it starts. The module `git` of a configuration declares the directory as state, so the backup contains it (RFC 0004). There is no provider for GitHub: a public mirror is a second remote.
 
 ## Reference-level explanation
 
-### Parameters
+### The interface
 
-A parameter is an import whose interface has one function, `get`, that returns a value of any WIT type. `locket deploy` encodes the argument from the configuration by that type, and reports a missing or misspelled field as it reports a missing argument. `setting` of RFC 0001 is the case of a text.
+| | `machines` | `names` |
+|---|---|---|
+| Started | while the hosts are built, before Locket connects to the log | after the configuration is published, when each public host has an `address` |
+| Input | `settings`, `storage`, the URL of the `image`, and the open `ports` of the public hosts | `settings`, `addresses` of the public hosts, `apps` with the names of their addresses, `records` |
 
-> `r[parameter.typed]` `locket deploy` MUST reject an argument that is not a value of the type of its parameter.
+`settings` are the other attributes of `machines` or `names`. Locket passes them on and does not know them. The working directory is the configuration, so a provider can call `locket key <host>` and `locket secret read names.secret`.
+
+A provider prints one line for each change, which begins with `+`, `~` or `-`, and exits with 0 if the vendor's resources are the desired ones. With `--diff` it prints the same lines and changes nothing. A provider reads the present resources each time, so it needs no state of its own, and a deployment that was interrupted is repeated.
+
+> `r[provider.diff]` With `--diff`, a provider MUST NOT change a resource.
+>
+> `r[provider.repeat]` A provider MUST make no change if the resources are the desired ones.
+>
+> `r[provider.failed]` `locket deploy` MUST NOT publish a configuration if the provider of machines has failed, and MUST fail if the provider of names has failed.
 
 ### Records
 
-A module states the DNS records of its services in `locket.records`. The target of a record is a name or a host. `Configuration` contains the records of all hosts, and one record for the `address` of each app, whose target is the public hosts.
+A module states the records of its services in `locket.records`, each with a type, a name and a content. Where the content is omitted, it is the addresses of the public hosts. `locket deploy` reads them from the evaluated hosts, so the log does not contain them.
 
-A public host publishes `address/<host>`, which contains the IPv4 and IPv6 addresses at which it can be reached. A provider of DNS handles both `configuration` and `address`, so a record follows the address of its host.
+> `r[provider.names]` The zones in `names` MUST contain the records of the apps and the modules, and no other.
 
-### Changes
+### Data
 
-On `configuration` and on `address`, the crate requests the present resources. When every `answer` is there, it compares them with the desired ones and requests the changes: first what others need, such as an address before its machine, and deletions in the reverse order. It stores nothing: the service is asked each time.
+A provider deletes only what it can make again: records and settings. A bucket and a disk are never deleted, changed in place or replaced. The machine has deletion protection. A machine that is no longer declared remains until the user deletes it with the vendor's tool.
 
-> `r[provider.exact]` After its last `answer`, a namespace MUST contain the declared resources and no other, except those that the service creates and does not let anybody delete.
->
-> `r[provider.repeat]` A provider MUST request no change if the present resources are the desired ones.
->
-> `r[provider.deployed]` A provider MUST NOT request changes for a configuration that is not the current one.
-
-### Deletion of data
-
-A kind of resource declares whether it contains data: a disk, a bucket. `locket deploy` runs the providers as `locket diff` does, on a copy of the log whose outside performs requests that only read. If a change deletes data, `locket deploy` publishes nothing, unless `--delete` names the resource. The named resources are part of `Configuration`.
-
-> `r[provider.data]` A host MUST NOT perform a request that deletes data unless the current configuration names the resource.
-
-### Machines
-
-`hosts.<name>.google-cloud` declares a machine. The provider creates its address, its disk from the image of the release, and the instance. The instance needs the credential of the host, which must not be in the log. A request can therefore contain the name of a secret in place of its value, and the host that performs the request inserts it.
-
-> `r[provider.secret]` An event MUST NOT contain a credential.
+> `r[provider.data]` A provider MUST NOT delete a resource that contains data.
 
 ### The first deployment
 
-The log needs a storage, and its host needs a machine, and both can be resources. `locket deploy` starts the log in memory if the storage does not exist, and runs the providers itself. When the storage exists, it copies the log there. When the log host has started, it opens the storage, by which the process of `locket deploy` loses its access to it.
+The provider of machines makes the storage, the address, and the machine, whose metadata contains its credential. The image writes the credential to the boot partition at its first start. `locket deploy` then waits for the log, as it always does, and publishes. The host switches, learns its address, and publishes `address/<host>`, which the provider of names receives.
 
-> `r[provider.first]` An interrupted first deployment MUST be completed by repeating it.
+### The edge
+
+The provider `cloudflare` creates the records of apps with `proxied`, and those of modules without it, since the proxy passes on only HTTP. A visitor then connects to Cloudflare, which connects to the public host, checks its certificate, and passes the request on. The host does the same with and without the edge ([RFC 0003](0003-addresses.md)): it obtains its certificates with the challenge `http-01`, which passes through the proxy, and an app receives nothing that identifies a visitor.
+
+The defaults of a zone are right, except these:
+
+| Setting | Default | Value | Reason |
+|---|---|---|---|
+| `ssl` | chosen by a scan | `strict` | Without it, Cloudflare may accept any certificate of the host. |
+| `min_tls_version` | `1.0` | `1.2` | |
+| `browser_cache_ttl` | 4 hours | 0 | The default replaces a shorter `Cache-Control` of the app. |
+| `email_obfuscation` | on | off | It inserts a script into pages. |
+| `disable_rum`, a configuration rule | false | true | Web Analytics inserts a script into the pages of free zones. |
+| `edge_ttl`, a cache rule | by file extension | `bypass_by_default` | The cache keeps what the app allows with `Cache-Control`, also HTML, and nothing else. |
+
+No program of Cloudflare runs on a host.
 
 ## Security considerations
 
-The host of a provider can read the token of its account. A provider in `hosts = [ "server" ]` therefore lets an attacker on `server` change the DNS records of the locket. The alternative, tokens that exist only on the machine from which the user deploys, does not let a record follow the address of a host.
+The credentials of the vendors are on the machine from which the user deploys, and on no host. Cloudflare reads and can change the traffic of the apps behind its proxy. The MX record of a mail server on a public host contains the address of the host, so the edge does not hide it. The metadata of a machine can be read by its processes and by the members of the project.
 
 ## Drawbacks
 
-- A resource that somebody else creates in a namespace is deleted.
+- An address that changes reaches the DNS with the next deployment.
+- Two languages: a provider is not checked by the compiler. `shellcheck` runs when it is built, and a test runs it against stand-ins.
+- `gcloud` with its dependencies is 1.0 GiB, and takes about 2 s for each question.
 - A change that is made by hand remains until the next deployment.
-- The comparison is a sequence of handlers, which is harder to follow than a program that waits for each answer. It is written once.
 
 ## Rationale and alternatives
 
-**Why is a provider an app?** It needs a credential, requests, retries, a record of what happened and a preview. An app has them. The alternative is a program that `locket deploy` runs, which was the design before this one. It cannot follow an address, and ends when the user closes the laptop.
+**Why not a part of `locket`?** Both forms were written and tried against stand-ins of the services. The programs have 71 lines for Google Cloud and 49 for Cloudflare. In Rust, with plain HTTP, they are 168 and 111, and 38 that both share. The official crates for Google Cloud add 40 crates to the lock file, and their types differ for each resource. In a script, an error in a test looks like a missing resource; `google-cloud` therefore reads each resource in an assignment.
 
-**Why not OpenTofu?** Its state is a file that has to be stored, locked and secured, and its providers do not run in the sandbox of an app. This RFC needs no state.
+**Why not an app with a trait?** The previous draft did that. It needed a comparison in several handlers, secrets inside requests, a log in memory for the first deployment, and a token on a host. In exchange, a record followed an address without a deployment.
 
-**Why no periodic comparison?** Nothing has required it. It can be added with a timer.
+**Why not OpenTofu?** It has the providers and the preview, and a state file that has to be stored, locked and kept secret.
+
+**Why not rely on the edge?** If hosts used a certificate of Cloudflare's own authority, `crates/web` would lose about 180 of 733 lines: the orders, their renewal, and the redirect. A mail server on the host still needs a public certificate. Without an account at Cloudflare, a locket would have no public site. The choice of the app, the way to another host, private addresses, and the relay remain in both cases.
+
+**Why no edge that Locket hides?** `proxied` is one field in the provider. A fact for it in Locket would name a feature that most DNS services do not have.
+
+**Why no DNS server of our own?** It was tried: 233 lines answer from a map, with DNSSEC, and unbound and BIND accept the answers. It needs a registrar that delegates to other servers. Cloudflare's registrar does not ([agreement](https://www.cloudflare.com/domain-registration-agreement/), 6.1), and its proxy needs the zone at Cloudflare, except on the Business plan. As a provider of `names`, it can be added without a change of this RFC.
 
 ## Prior art
 
-- [Terraform](https://developer.hashicorp.com/terraform/plugin/framework): a provider with a schema, a plan before the changes.
-- [Kubernetes controllers](https://kubernetes.io/docs/concepts/architecture/controller/): comparison of the desired and the present state.
+- [Terraform](https://developer.hashicorp.com/terraform/language/providers): providers outside the program, and a plan before the changes.
 - [ExternalDNS](https://github.com/kubernetes-sigs/external-dns): records that follow the services of a cluster.
+- [Git credential helpers](https://git-scm.com/docs/gitcredentials): a program that is found by its name, with text on standard input and output.
 
 ## Unresolved questions
 
-1. Whether two providers are enough to know the trait. A third one, for another cloud, is written before the trait is stable.
-2. How a request contains a secret in a body that the provider encodes.
-3. Whether the undeclared resources of an account that existed before Locket are shown once before they are deleted. For the first deployment of a namespace, `locket diff` shows all of them.
+1. Whether the image removes the credential from the metadata, or `gcloud` does after the first connection.
+2. Whether the two programs behave with the vendors as with the stand-ins. Neither has run against an account.
+3. Whether a home server, whose address changes, needs a deployment for it, or a timer that runs the provider of names.
