@@ -15,9 +15,9 @@ use locket_core::{
     AppendError, Author, Batch, Call, Event, Input, Key, Log, Page, Position, Record,
 };
 use locket_log::{Error, Store};
+use object_store::{ObjectStoreExt as _, memory::InMemory};
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng, seq::IndexedRandom as _};
 use serde::{Deserialize, Serialize};
-use slatedb::object_store::memory::InMemory;
 use tokio::{
     join,
     runtime::Builder,
@@ -167,7 +167,13 @@ async fn handle(store: &Store) {
 
 /// Serves the log until another process takes it over.
 async fn process(bucket: Bucket, history: Shared, mut rng: SmallRng) -> Result<(), Error> {
-    let store = Store::open(Arc::new(bucket)).await?;
+    let store = loop {
+        match Store::open(Arc::new(bucket.clone())).await {
+            Ok(store) => break store,
+            Err(Error::Storage(_)) => sleep(Duration::from_secs(1)).await,
+            Err(error) => return Err(error),
+        }
+    };
     let mut fork = || SmallRng::seed_from_u64(rng.random());
     let (first, second, third, fourth) = (fork(), fork(), fork(), fork());
     select! {
@@ -188,6 +194,9 @@ async fn process(bucket: Bucket, history: Shared, mut rng: SmallRng) -> Result<(
 async fn run(seed: u64) {
     let mut rng = SmallRng::seed_from_u64(seed);
     let objects = Arc::new(InMemory::new());
+    // An empty snapshot. The next one is written after file 1000.
+    let snapshot = format!("snapshot/{:020}", 980 + rng.random_range(0..20));
+    objects.put(&snapshot.into(), vec![0; 3].into()).await.unwrap();
     let history = Shared::default();
     let mut replaced = Vec::new();
     for _ in 0..rng.random_range(1..6) {
@@ -207,11 +216,12 @@ async fn run(seed: u64) {
             replaced.push(tasks);
         }
     }
-    sleep(Duration::from_secs(5)).await;
+    // The processes that are still opening the log do so before the last one.
+    sleep(Duration::from_secs(60)).await;
     let store = Store::open(Arc::new(Bucket::new(&objects, 0..1, 0))).await.unwrap();
     for mut tasks in replaced {
         // r[log.order]: a process without the log ends.
-        let ended = timeout(Duration::from_secs(120), tasks.join_next()).await;
+        let ended = timeout(Duration::from_secs(600), tasks.join_next()).await;
         drop(ended.expect("the process ends").unwrap().unwrap());
     }
 
