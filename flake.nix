@@ -103,6 +103,7 @@
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           import ./nix/tests/host.nix { inherit self pkgs; }
+          // import ./nix/tests/locket.nix { inherit self pkgs; }
         )
       );
       devShells = each (pkgs: {

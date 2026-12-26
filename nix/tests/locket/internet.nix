@@ -1,0 +1,47 @@
+# The internet of the test: the public cache, which has `paths`, and the service that sends emails.
+{ certificates, paths }:
+{ lib, pkgs, ... }:
+let
+  # Writes each request to a line of `/tmp/emails`.
+  emails = pkgs.writers.writePython3 "emails" { flakeIgnore = [ "E501" ]; } ''
+    import json
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+    class Emails(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            email = {"path": self.path, "headers": dict(self.headers), "body": json.loads(body)}
+            with open("/tmp/emails", "a") as file:
+                print(json.dumps(email), file=file)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"id": "1"}')
+
+
+    HTTPServer(("127.0.0.1", 8080), Emails).serve_forever()
+  '';
+  proxy = name: to: {
+    onlySSL = true;
+    sslCertificate = "${certificates}/${name}/cert.pem";
+    sslCertificateKey = "${certificates}/${name}/key.pem";
+    locations."/".proxyPass = to;
+  };
+in
+{
+  virtualisation.additionalPaths = paths;
+  services.harmonia.cache.enable = true;
+  systemd.services.emails = {
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig.ExecStart = emails;
+  };
+  services.nginx = {
+    enable = true;
+    recommendedProxySettings = true;
+    virtualHosts = lib.mapAttrs proxy {
+      "cache.nixos.org" = "http://127.0.0.1:5000";
+      "api.resend.com" = "http://127.0.0.1:8080";
+    };
+  };
+  networking.firewall.enable = false;
+}
