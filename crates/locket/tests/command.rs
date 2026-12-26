@@ -62,3 +62,15 @@ fn the_help_names_every_command() {
     }
     assert_eq!(locket(directory.path(), &["help"], "").status.code(), Some(2));
 }
+
+#[test]
+fn a_new_app_has_its_name() {
+    let directory = tempfile::tempdir().unwrap();
+    assert!(locket(directory.path(), &["new", "app", "blog"], "").status.success());
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        let text = fs::read_to_string(directory.path().join("blog").join(file)).unwrap();
+        assert!(text.contains("name = \"blog\"") && !text.contains("comments"), "{file}");
+    }
+    let again = locket(directory.path(), &["new", "app", "blog"], "");
+    assert_eq!(text(&again.stderr), "error: `blog`: File exists (os error 17)\n");
+}

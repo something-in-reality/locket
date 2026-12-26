@@ -55,6 +55,7 @@
                 # The WIT packages, and the links of the apps to them.
                 (lib.fileset.fileFilter (file: file.hasExt "wit" || file.type == "symlink") ./.)
                 ./crates/locket/src/help.txt
+                ./example/comments/flake.nix
               ];
             };
             # The tests of the runtime build its apps and those of the example.
@@ -88,10 +89,6 @@
       lib = {
         mkFlake = import ./nix/configuration.nix inputs;
         mkApp = import ./nix/app.nix { inherit each craneFor; };
-      };
-      templates.app = {
-        path = ./example/comments;
-        description = "An app that answers web requests";
       };
       packages = each (pkgs: {
         default = (workspace pkgs).package;
