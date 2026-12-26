@@ -42,7 +42,13 @@
           craneLib = (crane.mkLib pkgs).overrideToolchain rust;
           common = {
             pname = "locket";
-            src = craneLib.cleanCargoSource ./.;
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                (craneLib.fileset.commonCargoSources ./.)
+                ./wit
+              ];
+            };
             strictDeps = true;
           };
           args = common // {

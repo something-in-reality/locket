@@ -1,0 +1,55 @@
+//! Events, the log that orders them, and the configuration of a locket.
+//!
+//! An [`Event`] sets the value of a [`Key`]. The [`Log`] keeps all events in one order, and has two
+//! operations on them: [`read`](Log::read) returns a [`Page`] of events, and
+//! [`append`](Log::append) adds a [`Batch`] of them. Large contents are blobs, which have two more:
+//! [`store`](Log::store) and [`load`](Log::load).
+//!
+//! # Examples
+//!
+//! A host switches to the system of each configuration, and publishes the outcome:
+//!
+//! ```
+//! use locket_core::{
+//!     Batch, Configuration, HostName, Key, Log, Outcome, PublicKey, Signed, Switched, System,
+//! };
+//!
+//! # async fn switch(system: &System) -> Outcome { Outcome::Switched }
+//! async fn run(
+//!     log: &impl Log,
+//!     locket: &PublicKey,
+//!     host: &HostName,
+//! ) -> Result<(), Box<dyn std::error::Error>> {
+//!     let mut after = None;
+//!     loop {
+//!         let page = log.read(&[Key::of::<Signed<Configuration>>("")], after).await;
+//!         if let Some(event) = page.events.last()
+//!             && let Some(signed) = event.decode::<Signed<Configuration>>()?
+//!             && let Configuration { number, hosts, .. } = signed.verify(locket)?
+//!             && let Some(system) = hosts.get(host)
+//!         {
+//!             let outcome = switch(system).await;
+//!             let mut batch = Batch::after(page.position);
+//!             batch.publish(host, Some(&Switched { number, outcome }));
+//!             log.append(batch).await?;
+//!         }
+//!         after = Some(page.position);
+//!     }
+//! }
+//! ```
+
+mod configuration;
+mod encoding;
+mod event;
+mod key;
+mod log;
+mod records;
+
+pub use configuration::{
+    App, AppName, Archive, Argument, Configuration, HostName, InvalidName, System,
+};
+pub use encoding::{DecodeError, Digest, Encoded, Signed};
+pub use event::{Author, Event, Key, Position, Record};
+pub use key::{DecryptError, Encrypted, PublicKey, SecretKey, derive_key};
+pub use log::{AppendError, Batch, Log, Page};
+pub use records::{Answer, Connected, Failed, Handled, Outcome, Request, Switched};

@@ -1,0 +1,27 @@
+[package]
+name = "locket-core"
+description = "The events, the log and the configuration of a locket"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-siv.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+data-encoding.workspace = true
+derive_more.workspace = true
+iroh-base.workspace = true
+jiff.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+wit-bindgen.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

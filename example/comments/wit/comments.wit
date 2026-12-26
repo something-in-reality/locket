@@ -1,0 +1,16 @@
+package example:comments@1.0.0;
+
+/// A comment on a page. The id is `<page>/<number>`.
+interface comment {
+    record comment { author: string, text: string }
+
+    /// Returns the current comments on the page `prefix` and the pages below it.
+    %list: async func(prefix: string) -> list<tuple<string, comment>>;
+    /// Sets the comment `id`, or removes it.
+    publish: func(id: string, value: option<comment>);
+}
+
+/// Also exports `wasi:http/handler`, by the crate `wasip3`.
+world comments {
+    import comment;
+}

@@ -1,0 +1,22 @@
+/// The parameters of an app. The configuration supplies an argument for each.
+package locket:host@0.6.0;
+
+/// An account at an external service.
+///
+/// Its argument is the origin of the service, such as `https://api.example.org`, and a secret.
+interface account {
+    use locket:events/request@1.0.0.{request};
+
+    /// Requests that the host performs `request`, and publishes the response as an `answer`.
+    ///
+    /// A request replaces an earlier one with the same `id` that has no answer yet.
+    send: func(id: string, request: request);
+
+    /// Withdraws the request `id` if it has no answer yet.
+    withdraw: func(id: string);
+}
+
+/// A text.
+interface setting {
+    get: func() -> string;
+}
