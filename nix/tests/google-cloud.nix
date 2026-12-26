@@ -92,6 +92,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("only root reaches the metadata server after a restart, too"):
           cloud.succeed("systemctl start nginx")
+          cloud.wait_for_open_port(80)
           server.succeed(get)
           server.fail(f"setpriv --reuid=1000 --clear-groups {get}")
     '';
