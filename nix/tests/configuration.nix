@@ -98,10 +98,7 @@ let
       expected = [ ];
     };
     testOtherBootLoader = {
-      expr = refused {
-        boot.loader.systemd-boot.enable = lib.mkForce false;
-        boot.loader.grub.device = "/dev/sda";
-      };
+      expr = refused { boot.loader.systemd-boot.enable = lib.mkForce false; };
       expected = [ "host `server` does not use systemd-boot: set `boot.loader.systemd-boot.enable`" ];
     };
     testNoEfiPartition = {

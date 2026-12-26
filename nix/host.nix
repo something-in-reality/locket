@@ -235,6 +235,7 @@ in
     systemd.sockets.sshd.listenStreams = [ "/run/sshd.socket" ];
 
     boot = {
+      loader.grub.enable = lib.mkDefault false;
       loader.systemd-boot.bootCounting = {
         enable = true;
         tries = 1;
