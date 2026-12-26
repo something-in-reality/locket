@@ -41,7 +41,8 @@ pub trait Log: Send + Sync {
 
     /// Appends all events of `batch`, or none, and returns the position of the last one.
     ///
-    /// Appending a batch again returns its position. The batches of one caller are appended in the
+    /// Appending a batch again returns its position. A batch without events returns the position up
+    /// to which what it has read is unchanged. The batches of one caller are appended in the
     /// order in which their futures are first polled.
     ///
     /// # Errors

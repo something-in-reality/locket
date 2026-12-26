@@ -1,0 +1,139 @@
+//! The tests that every implementation of [`Log`] passes.
+
+use std::pin::pin;
+
+use serde::{Deserialize, Serialize};
+use tokio::{io::AsyncReadExt as _, join};
+
+use crate::{AppendError, Batch, Digest, Event, Key, Log, Position, Record};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Stock(u32);
+
+impl Record for Stock {
+    const TYPE: &'static str = "stock@1";
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Photo(Digest);
+
+impl Record for Photo {
+    const TYPE: &'static str = "photo@1";
+}
+
+/// Tests the logs that `open` returns, each of which is empty.
+///
+/// # Panics
+///
+/// Panics if a log does not have the guarantees of [`Log`].
+pub async fn test<L: Log>(open: impl AsyncFn() -> L) {
+    order(open().await).await;
+    conflict(open().await).await;
+    blobs(open().await).await;
+}
+
+/// Creates a batch that sets the stock of each id.
+fn batch(after: Position, stock: &[(&str, u32)]) -> Batch {
+    let mut batch = Batch::after(after);
+    for (id, quantity) in stock {
+        batch.publish(id, Some(&Stock(*quantity)));
+    }
+    batch
+}
+
+fn stock(id: &str) -> Key {
+    Key::of::<Stock>(id)
+}
+
+/// Returns the id and the stock of each event.
+fn values(events: &[Event]) -> Vec<(&str, Option<u32>)> {
+    let value = |event: &Event| event.decode::<Stock>().unwrap().map(|Stock(quantity)| quantity);
+    events.iter().map(|event| (event.key.id(), value(event))).collect()
+}
+
+// r[log.order] r[log.retention]
+async fn order(log: impl Log) {
+    let empty = log.read(&[Key::ALL], None).await;
+    assert_eq!(empty.events, []);
+
+    // A read waits for the first event with one of its prefixes. The batches of one caller are in
+    // the order of the calls.
+    let mut removal = batch(empty.position, &[("tea", 2)]);
+    removal.publish::<Stock>("apple/red", None);
+    let prefixes = [stock("apple"), stock("tea")];
+    let (page, other, first, last) = join!(
+        log.read(&prefixes, Some(empty.position)),
+        log.append(batch(empty.position, &[("pear", 9)])),
+        log.append(batch(empty.position, &[("apple/red", 1), ("apple/green", 3)])),
+        async {
+            let first = log.read(&prefixes, Some(empty.position)).await;
+            removal.after = first.position;
+            log.append(removal).await
+        },
+    );
+    let (other, first, last) = (other.unwrap(), first.unwrap(), last.unwrap());
+    assert!(empty.position < other && other < first && first < last);
+    assert_eq!(values(&page.events), [("apple/green", Some(3)), ("apple/red", Some(1))]);
+
+    // Every event remains, and each reader sees the same ones.
+    let all = log.read(&[Key::ALL], Some(empty.position)).await;
+    let expected = [
+        ("pear", Some(9)),
+        ("apple/green", Some(3)),
+        ("apple/red", Some(1)),
+        ("apple/red", None),
+        ("tea", Some(2)),
+    ];
+    assert_eq!((values(&all.events), all.position), (expected.to_vec(), last));
+    assert!(all.events.is_sorted_by(|a, b| a.position < b.position));
+    assert_eq!(all.events.last().unwrap().position, last);
+    assert_eq!(page.events, all.events[1..3]);
+    let rest = log.read(&prefixes, Some(first)).await;
+    assert_eq!(rest.events, all.events[3..]);
+
+    // The current events are those that no other supersedes. A prefix ends with a segment.
+    let current = log.read(&[stock("apple"), stock("te"), stock("apple/green")], None).await;
+    assert_eq!((&current.events[..], current.position), (&all.events[1..2], last));
+}
+
+// r[log.conflict]
+async fn conflict(log: impl Log) {
+    let start = log.read(&[], None).await.position;
+    let sale = batch(start, &[("apple/red", 1), ("pear", 1)]);
+    let sold = log.append(sale.clone()).await.unwrap();
+
+    // Of two batches that are computed from the same position, the second conflicts as a whole if it
+    // publishes or has read what the first published.
+    let conflict = |id| Err(AppendError::Conflict(stock(id)));
+    assert_eq!(log.append(batch(start, &[("kiwi", 1), ("pear", 2)])).await, conflict("pear"));
+    let mut read = batch(start, &[("kiwi", 1)]);
+    read.reads.insert(stock("apple"));
+    assert_eq!(log.append(read.clone()).await, conflict("apple/red"));
+    assert_eq!(log.read(&[stock("kiwi")], None).await.events, []);
+
+    read.reads = [stock("app"), stock("apple/red/small")].into();
+    let kiwi = log.append(read).await.unwrap();
+    let next = log.append(batch(sold, &[("pear", 0)])).await.unwrap();
+    assert!(sold < kiwi && kiwi < next);
+
+    // An identical batch is answered by its position, also after later events.
+    assert_eq!(log.append(sale).await, Ok(sold));
+    assert_eq!(log.read(&[Key::ALL], None).await.position, next);
+}
+
+// r[log.blobs]
+async fn blobs(log: impl Log) {
+    let contents = Vec::from_iter((0..100_000_u32).flat_map(u32::to_le_bytes));
+    let digest = Digest::from(blake3::hash(&contents));
+    let mut batch = Batch::after(log.read(&[], None).await.position);
+    batch.publish("beach", Some(&Photo(digest)));
+
+    assert!(log.load(digest).await.is_none());
+    assert_eq!(log.append(batch.clone()).await, Err(AppendError::MissingBlob(digest)));
+
+    assert_eq!(log.store(&contents[..]).await.unwrap(), digest);
+    let mut stored = Vec::new();
+    pin!(log.load(digest).await.unwrap()).read_to_end(&mut stored).await.unwrap();
+    assert!(stored == contents);
+    log.append(batch).await.unwrap();
+}
