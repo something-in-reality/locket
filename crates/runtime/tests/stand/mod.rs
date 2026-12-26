@@ -3,27 +3,32 @@
 #![allow(dead_code, reason = "each test uses a part of it")]
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    env, fs, io,
+    collections::{BTreeMap, VecDeque},
+    env, fs,
+    future::pending,
+    io::{self, Cursor},
     path::Path,
+    pin::pin,
     process::Command,
     slice,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::Duration,
 };
 
 use bytes::Bytes;
 use jiff::Timestamp;
 use locket_core::{
-    App, AppName, Argument, Author, Batch, Configuration, Declared, Encoded, Encrypted, Event,
-    HostName, Key, Log, Position, Record, SecretKey, Signed,
+    App, AppName, AppendError, Argument, Author, Batch, Call, Configuration, Declared, Digest,
+    Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position, Record,
+    SecretKey, Signed,
 };
-use locket_log::{Durable, Ordered, Store, storage};
-use locket_runtime::{Outside, Runtime};
+use locket_runtime::{Outside, Result, Runtime};
 use serde::{Deserialize, Serialize};
 use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    sync::Notify,
     task::yield_now,
-    time::{Instant, timeout},
+    time::{Instant, sleep, timeout},
 };
 
 /// Declares the Rust types of the events of the test apps.
@@ -46,6 +51,7 @@ records! {
     Comment = "comment@1" { author: String, text: String }
     Note = "note@1" { text: String }
     Count = "count@1" { visits: u32 }
+    Tally = "tally@1" { orders: u32 }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +61,8 @@ pub(crate) enum Probe {
     Panic,
     Endless,
     Send(String),
+    Numbers,
+    Memory,
 }
 
 impl Record for Probe {
@@ -66,7 +74,12 @@ static COMPONENTS: LazyLock<BTreeMap<&str, Vec<u8>>> = LazyLock::new(|| {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("apps");
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let packages = [
-        ("tests/apps", "--examples", "examples", &["sales", "supply", "probe", "counter"][..]),
+        (
+            "tests/apps",
+            "--examples",
+            "examples",
+            &["sales", "supply", "probe", "counter", "buyer"][..],
+        ),
         ("../../example/alerts", "--lib", "", &["alerts"]),
         ("../../example/comments", "--lib", "", &["comments"]),
     ];
@@ -112,29 +125,293 @@ pub(crate) fn account(hosts: &[&str]) -> Argument {
     Argument::Account { origin, token: hosts.iter().map(token).collect() }
 }
 
+/// A log without a database, so that nothing but the test decides the order of its operations.
+#[derive(Clone)]
+pub(crate) struct Memory {
+    state: Arc<Mutex<State>>,
+    appended: Arc<Notify>,
+    start: Instant,
+    author: Author,
+}
+
+#[derive(Default)]
+struct State {
+    /// The event with the position `n` has the index `n - 1`.
+    events: Vec<Event>,
+    /// The position of each batch by its number.
+    batches: BTreeMap<u128, Position>,
+    blobs: BTreeMap<Digest, Bytes>,
+}
+
+impl State {
+    fn end(&self) -> Position {
+        (self.events.len() as u64).into()
+    }
+}
+
+impl Memory {
+    pub(crate) fn new() -> Self {
+        let (state, appended) = (Arc::default(), Arc::default());
+        Self { state, appended, start: Instant::now(), author: Author::Locket }
+    }
+
+    /// Returns the log for the events of `author`.
+    pub(crate) fn of(&self, author: Author) -> Self {
+        Self { author, ..self.clone() }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("no panic")
+    }
+
+    pub(crate) fn events(&self) -> Vec<Event> {
+        self.state().events.clone()
+    }
+
+    fn blob(&self, digest: Digest) -> Option<Cursor<Bytes>> {
+        self.state().blobs.get(&digest).cloned().map(Cursor::new)
+    }
+
+    /// Returns a log of its own with the first `length` events of this one.
+    fn before(&self, length: usize) -> Self {
+        let state = self.state();
+        let (events, blobs) = (state.events[..length].to_vec(), state.blobs.clone());
+        let state = State { events, blobs, ..State::default() };
+        Self { state: Arc::new(Mutex::new(state)), ..self.clone() }
+    }
+}
+
+impl Log for Memory {
+    async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
+        let is_read = |event: &&Event| prefixes.iter().any(|it| event.key.starts_with(it));
+        loop {
+            let appended = self.appended.notified();
+            let page = {
+                let state = self.state();
+                let events = state.events.iter().filter(is_read).cloned();
+                let events = if let Some(after) = after {
+                    events.filter(|event| event.position > after).collect()
+                } else {
+                    let latest = events.map(|event| (event.key.clone(), event));
+                    let latest = latest.collect::<BTreeMap<_, _>>().into_values();
+                    let mut current: Vec<_> = latest.filter(|it| it.value.is_some()).collect();
+                    current.sort_by_key(|event| event.position);
+                    current
+                };
+                Page { events, position: state.end() }
+            };
+            if after.is_none() || !page.events.is_empty() {
+                return page;
+            }
+            appended.await;
+        }
+    }
+
+    async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
+        yield_now().await;
+        let mut state = self.state();
+        if let Some(position) = state.batches.get(&batch.id) {
+            return Ok(*position);
+        }
+        let conflict = state.events.iter().find(|Event { key, position, .. }| {
+            let is_read = batch.reads.iter().any(|it| key.starts_with(it));
+            *position > batch.after && (is_read || batch.events.contains_key(key))
+        });
+        if let Some(event) = conflict {
+            return Err(AppendError::Conflict(event.key.clone()));
+        }
+        let input = match &batch.call {
+            Some(Call { input: Input::Request(digest), .. }) => Some(digest),
+            _ => None,
+        };
+        let mut used = batch.events.values().flatten().flat_map(Encoded::blobs).chain(input);
+        if let Some(missing) = used.find(|digest| !state.blobs.contains_key(digest)) {
+            return Err(AppendError::MissingBlob(*missing));
+        }
+        let author = match (&self.author, batch.call) {
+            (Author::Host(host), Some(call)) => Author::App(call, host.clone()),
+            (author, _) => author.clone(),
+        };
+        let time = Timestamp::UNIX_EPOCH + self.start.elapsed();
+        for (key, value) in batch.events {
+            let position = (state.events.len() as u64 + 1).into();
+            state.events.push(Event { key, value, position, time, author: author.clone() });
+        }
+        let end = state.end();
+        state.batches.insert(batch.id, end);
+        self.appended.notify_waiters();
+        Ok(end)
+    }
+
+    async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
+        let mut bytes = Vec::new();
+        pin!(contents).read_to_end(&mut bytes).await?;
+        let digest = blake3::hash(&bytes).into();
+        self.state().blobs.insert(digest, bytes.into());
+        Ok(digest)
+    }
+
+    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
+        yield_now().await;
+        self.blob(digest)
+    }
+}
+
+/// A web request as the log keeps it.
+#[derive(Clone, Deserialize)]
+struct Visit {
+    seed: [u8; 32],
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    time: Timestamp,
+    #[serde(with = "http_serde::method")]
+    method: http::Method,
+    #[serde(with = "http_serde::uri")]
+    url: http::Uri,
+    #[serde(with = "http_serde::header_map")]
+    headers: http::HeaderMap,
+    body: Bytes,
+}
+
+/// What an app has before a call: the log as it was, and the time and the seed of a web request.
+/// It catches the batch of the call.
+#[derive(Clone)]
+struct Past {
+    log: Arc<Mutex<Memory>>,
+    visit: Arc<Mutex<Option<Visit>>>,
+    caught: Arc<Mutex<Option<Batch>>>,
+}
+
+impl Past {
+    fn log(&self) -> Memory {
+        self.log.lock().expect("no panic").clone()
+    }
+
+    fn visit(&self) -> Visit {
+        self.visit.lock().expect("no panic").clone().expect("a web request")
+    }
+}
+
+impl Log for Past {
+    async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
+        self.log().read(prefixes, after).await
+    }
+
+    async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
+        if batch.call.is_none() {
+            return self.log().append(batch).await;
+        }
+        self.caught.lock().expect("no panic").get_or_insert(batch);
+        pending().await
+    }
+
+    async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
+        self.log().store(contents).await
+    }
+
+    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
+        yield_now().await;
+        self.log().blob(digest)
+    }
+}
+
+impl Outside for Past {
+    async fn send(&self, _: http::Request<Bytes>) -> io::Result<http::Response<Bytes>> {
+        pending().await
+    }
+
+    fn now(&self) -> Timestamp {
+        self.visit().time
+    }
+
+    fn seed(&self) -> [u8; 32] {
+        self.visit().seed
+    }
+}
+
+/// Runs every call of a log again on fresh runtimes, from the events before it and the blobs alone,
+/// and checks that it publishes the same events. Returns the number of the calls.
+pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
+    let events = log.events();
+    let past = Past {
+        log: Arc::new(Mutex::new(log.before(0))),
+        visit: Arc::default(),
+        caught: Arc::default(),
+    };
+    let mut runtimes = BTreeMap::new();
+    let (mut calls, mut length) = (0, 0);
+    for batch in events.chunk_by(|one, other| one.author == other.author) {
+        let before = log.before(length);
+        length += batch.len();
+        let Author::App(call, host) = &batch[0].author else { continue };
+        let configuration = &events[usize::try_from(u64::from(call.configuration))? - 1];
+        let signed = configuration.decode::<Signed<Configuration>>()?.expect("a configuration");
+        let locket = SecretKey::from_bytes(&[1; 32]).public();
+        let declared = signed.verify(&locket)?.declared.decode::<Declared>()?;
+
+        *past.log.lock().expect("no panic") = before.of(Author::Host(host.clone()));
+        *past.caught.lock().expect("no panic") = None;
+        if !runtimes.contains_key(host) {
+            let (log, durable) = (past.clone(), past.clone());
+            let runtime = Runtime::new(host.clone(), key(host), log, durable, past.clone())?;
+            runtimes.insert(host.clone(), runtime);
+        }
+        let declared = &declared.apps[&call.app];
+        let app = runtimes[host].load(call.app.clone(), declared, configuration).await?;
+        let caught = async {
+            loop {
+                if let Some(batch) = past.caught.lock().expect("no panic").take() {
+                    return batch;
+                }
+                sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let caught = async {
+            let caught = timeout(Duration::from_secs(60), caught).await;
+            caught.unwrap_or_else(|_| {
+                for Event { position, key, value, author, .. } in &events[..length] {
+                    println!("{position} {key} {} {author:?}", value.is_some());
+                }
+                panic!("{call:?} is not repeated on {host}")
+            })
+        };
+        let again = if let Input::Request(digest) = call.input {
+            let mut blob = Vec::new();
+            let contents = log.load(digest).await.expect("the request is stored");
+            pin!(contents).read_to_end(&mut blob).await?;
+            let visit = postcard::from_bytes::<Visit>(&blob)?;
+            let mut request = http::Request::new(visit.body.clone());
+            *request.method_mut() = visit.method.clone();
+            *request.uri_mut() = visit.url.clone();
+            *request.headers_mut() = visit.headers.clone();
+            *past.visit.lock().expect("no panic") = Some(visit);
+            tokio::select! { again = caught => again, _ = app.respond(request) => unreachable!() }
+        } else {
+            tokio::select! { again = caught => again, () = app.run() => unreachable!() }
+        };
+        assert_eq!(again.call.as_ref(), Some(call));
+        let events = batch.iter().map(|event| (event.key.clone(), event.value.clone()));
+        assert_eq!(again.events, events.collect(), "{call:?}");
+        calls += 1;
+    }
+    Ok(calls)
+}
+
 /// A locket whose log is in memory.
 pub(crate) struct Locket {
-    pub(crate) store: Store,
-    pub(crate) number: u64,
+    pub(crate) log: Memory,
 }
 
 impl Locket {
-    pub(crate) async fn new() -> Self {
-        let storage = storage("memory:///", None).expect("a storage");
-        Self { store: Store::open(storage).await.expect("the log opens"), number: 0 }
+    pub(crate) fn new() -> Self {
+        Self { log: Memory::new() }
     }
 
-    pub(crate) fn log(&self, name: &str) -> Ordered {
-        self.store.ordered(Author::Host(host(name)))
+    pub(crate) fn log(&self, name: &str) -> Memory {
+        self.log.of(Author::Host(host(name)))
     }
 
-    pub(crate) fn runtime<O: Outside>(
-        &self,
-        name: &str,
-        outside: O,
-    ) -> Runtime<Ordered, Durable, O> {
-        let durable = self.store.durable(Author::Host(host(name)));
-        Runtime::new(host(name), key(&host(name)), self.log(name), durable, outside)
+    pub(crate) fn runtime<O: Outside>(&self, name: &str, outside: O) -> Runtime<Memory, Memory, O> {
+        Runtime::new(host(name), key(&host(name)), self.log(name), self.log(name), outside)
             .expect("the runtime starts")
     }
 
@@ -151,17 +428,17 @@ impl Locket {
         App { hosts, component, arguments }
     }
 
-    /// Publishes a configuration with `apps`, and returns its position.
-    pub(crate) async fn deploy(&mut self, apps: &BTreeMap<AppName, App>) -> Position {
-        self.number += 1;
+    /// Publishes a configuration with `apps`, and returns its event.
+    pub(crate) async fn deploy(&self, apps: &BTreeMap<AppName, App>) -> Event {
         let configuration = Configuration {
-            number: self.number,
+            number: 1,
             hosts: BTreeMap::new(),
             declared: Encoded::new(&Declared { apps: apps.clone(), ..Default::default() }),
             commit: String::new(),
         };
         let signed = Signed::new(&configuration, &SecretKey::from_bytes(&[1; 32]));
-        self.publish("", Some(&signed)).await
+        self.publish("", Some(&signed)).await;
+        self.log.events().pop().expect("the configuration")
     }
 
     pub(crate) async fn publish<T: Record>(&self, id: &str, value: Option<&T>) -> Position {
@@ -191,20 +468,9 @@ impl Locket {
             }
         };
         let found = timeout(Duration::from_secs(3600), found).await;
-        found.unwrap_or_else(|_| panic!("nothing has published {}/{id}", T::TYPE))
-    }
-
-    /// Returns every event of the log.
-    pub(crate) async fn events(&self) -> Vec<Event> {
-        let log = self.log("server");
-        let end = log.read(&[], None).await.position;
-        let (mut events, mut after) = (Vec::new(), Position::from(0));
-        while after < end {
-            let page = log.read(&[Key::ALL], Some(after)).await;
-            events.extend(page.events);
-            after = page.position;
-        }
-        events
+        let failures = self.log("server").read(&[Key::of::<Failed>("")], None).await.events;
+        let failures = failures.iter().map(Event::decode::<Failed>).collect::<Vec<_>>();
+        found.unwrap_or_else(|_| panic!("nothing has published {}/{id}: {failures:?}", T::TYPE))
     }
 }
 
@@ -246,8 +512,4 @@ impl Outside for Script {
     fn seed(&self) -> [u8; 32] {
         [7; 32]
     }
-}
-
-pub(crate) fn names(apps: &BTreeMap<AppName, App>) -> BTreeSet<AppName> {
-    apps.keys().cloned().collect()
 }

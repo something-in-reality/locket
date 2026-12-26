@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
-use locket_core::{Archive, Encrypted, Failed, HostName, Log, Outcome, SecretKey, System};
+use locket_core::{Archive, Encrypted, FailedUnit, HostName, Log, Outcome, SecretKey, System};
 use tokio::io::empty;
 use tokio::process::Command;
 use tokio::time::sleep;
@@ -101,7 +101,7 @@ pub(crate) async fn publish_failed(host: &HostName, log: &impl Log) {
             let mut failures = BTreeMap::new();
             for unit in units.iter().flatten() {
                 let reason = journal(&format!("--unit={unit}")).await;
-                failures.insert(format!("{host}/{unit}"), Failed { reason, event: None });
+                failures.insert(format!("{host}/{unit}"), FailedUnit { reason });
             }
             publish(log, &host.to_string(), failures).await;
             published = units;

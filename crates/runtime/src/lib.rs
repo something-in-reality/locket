@@ -8,20 +8,20 @@
 //!
 //! # Examples
 //!
-//! Running an app under the configuration at a position of the log:
+//! Running an app of a configuration, which is an event of the log:
 //!
 //! ```
-//! use locket_core::{App, AppName, Log, Position};
+//! use locket_core::{App, AppName, Event, Log};
 //! use locket_runtime::{Outside, Result, Runtime};
 //!
 //! async fn run(
 //!     runtime: &Runtime<impl Log + 'static, impl Log + 'static, impl Outside>,
 //!     name: AppName,
 //!     app: &App,
-//!     configuration: Position,
+//!     configuration: &Event,
 //! ) -> Result<()> {
-//!     let app = runtime.load(name, app).await?;
-//!     app.run(configuration).await;
+//!     let app = runtime.load(name, app, configuration).await?;
+//!     app.run().await;
 //!     Ok(())
 //! }
 //! ```

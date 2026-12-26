@@ -15,7 +15,7 @@ wasip3::http::service::export!(Counter);
 
 impl Guest for Counter {
     async fn handle(_: Request) -> Result<Response, ErrorCode> {
-        let visits = count::read(String::new()).await.map_or(0, |count| count.visits) + 1;
+        let visits = count::read("").map_or(0, |count| count.visits) + 1;
         count::publish("", Some(Count { visits }));
         http_into_wasi_response(http::Response::new(visits.to_string()))
     }

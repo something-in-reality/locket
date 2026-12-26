@@ -4,7 +4,7 @@ use derive_more::{Display, From, Into};
 use jiff::{Timestamp, fmt::serde::timestamp::millisecond};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{AppName, DecodeError, Encoded, HostName};
+use crate::{AppName, DecodeError, Digest, Encoded, HostName};
 
 /// A type whose values are published as events.
 ///
@@ -39,15 +39,15 @@ pub trait Record: Serialize + DeserializeOwned {
 /// # Examples
 ///
 /// ```
-/// use locket_core::{Failed, Key};
+/// use locket_core::{FailedUnit, Key};
 ///
-/// let key = Key::of::<Failed>("server/stalwart.service");
-/// assert_eq!(key.to_string(), "failed@1/server/stalwart.service");
+/// let key = Key::of::<FailedUnit>("server/stalwart.service");
+/// assert_eq!(key.to_string(), "failed-unit@1/server/stalwart.service");
 /// assert_eq!(key.id(), "server/stalwart.service");
 ///
-/// assert!(key.starts_with(&Key::of::<Failed>("server")));
-/// assert!(!key.starts_with(&Key::of::<Failed>("serv")));
-/// assert!(key.starts_with(&Key::of::<Failed>("")));
+/// assert!(key.starts_with(&Key::of::<FailedUnit>("server")));
+/// assert!(!key.starts_with(&Key::of::<FailedUnit>("serv")));
+/// assert!(key.starts_with(&Key::of::<FailedUnit>("")));
 /// assert!(key.starts_with(&Key::ALL));
 /// ```
 #[derive(
@@ -153,6 +153,31 @@ pub enum Author {
     Locket,
     /// A host.
     Host(HostName),
-    /// An app, and the host that ran it.
-    App(AppName, HostName),
+    /// A call of an app, and the host that ran it.
+    App(Call, HostName),
+}
+
+/// A call of an app, which has the same result whenever it is repeated.
+///
+/// It is a function of the component and the arguments, which the configuration contains, of its
+/// input, and of the values that it reads. These are the current ones before its first event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    /// The app.
+    pub app: AppName,
+    /// The position of a configuration that contains the app as the host ran it.
+    pub configuration: Position,
+    /// What the app has handled.
+    pub input: Input,
+}
+
+/// The input of a [`Call`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Input {
+    /// The event at a position.
+    Event(Position),
+    /// A web request. The blob contains the request, and the time and the seed of the call.
+    ///
+    /// The seed is random, so the digest does not disclose the request after the blob has expired.
+    Request(Digest),
 }
