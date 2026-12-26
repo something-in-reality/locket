@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io, pin::pin, time::Duration};
+use std::{collections::HashMap, io, pin::pin, sync::Arc, time::Duration};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use locket_core::{AppendError, Batch, Digest, Key, Log, Page, Position, PublicKey};
@@ -16,18 +16,21 @@ use crate::{
 };
 
 /// The log of another host.
+#[derive(Clone)]
 pub(crate) struct Client {
     net: Net,
     host: PublicKey,
-    connection: Mutex<Option<Connection>>,
+    connection: Arc<Mutex<Option<Connection>>>,
     /// For the prefixes of a `read` with a position: the position of the last page, and the stream
     /// on which the next one arrives.
-    pages: Mutex<HashMap<Vec<Key>, (Position, RecvStream)>>,
+    pages: Arc<Mutex<Pages>>,
 }
+
+type Pages = HashMap<Vec<Key>, (Position, RecvStream)>;
 
 impl Client {
     pub(crate) fn new(net: Net, host: PublicKey) -> Self {
-        Self { net, host, connection: Mutex::default(), pages: Mutex::default() }
+        Self { net, host, connection: Arc::default(), pages: Arc::default() }
     }
 
     /// Opens a stream, on a new connection if there is none.

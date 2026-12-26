@@ -10,15 +10,15 @@
 //!
 //! ```no_run
 //! use locket_core::{Author, Log, PublicKey, SecretKey};
-//! use locket_net::{Net, Stream, presets};
+//! use locket_net::{Net, Public, Stream};
 //!
 //! # async fn start_session(stream: Stream) {}
-//! async fn run<L: Log + 'static>(
+//! async fn run<L: Log + 'static, F: Future<Output = L> + Send + 'static>(
 //!     key: SecretKey,
 //!     locket: PublicKey,
-//!     log: impl Fn(Author) -> L + Send + Sync + 'static,
+//!     log: impl Fn(Author) -> F + Send + Sync + 'static,
 //! ) -> Result<(), Box<dyn std::error::Error>> {
-//!     let net = Net::host(key, presets::N0).await?;
+//!     let net = Net::host(key, Public).await?;
 //!     let router = net.serve(locket, Some(log), start_session);
 //!     net.online().await;
 //!     # std::future::pending::<()>().await;
@@ -31,10 +31,10 @@
 //!
 //! ```no_run
 //! use locket_core::{Key, Log, PublicKey, SecretKey};
-//! use locket_net::{Net, presets};
+//! use locket_net::{Net, Public};
 //!
 //! async fn print(locket: SecretKey, log_host: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
-//!     let log = Net::locket(locket, presets::N0).await?.log(log_host);
+//!     let log = Net::locket(locket, Public).await?.log(log_host);
 //!     for event in log.read(&[Key::ALL], None).await.events {
 //!         println!("{} {}", event.position, event.key);
 //!     }
@@ -48,17 +48,32 @@ mod wire;
 
 use std::{collections::BTreeMap, io};
 
+use futures::FutureExt;
 use iroh::{
     Endpoint,
-    endpoint::{Connection, RecvStream, SendStream, presets::Preset},
+    endpoint::{
+        Builder, Connection, RecvStream, SendStream,
+        presets::{self, Preset},
+    },
     protocol::Router,
 };
+use iroh_mdns_address_lookup::MdnsAddressLookup;
 use locket_core::{Author, HostName, Log, PublicKey, SecretKey};
 use tokio::{io::Join, sync::watch};
 
 use crate::{client::Client, server::Handler, wire::Call};
 
-pub use iroh::endpoint::{BindError, presets};
+pub use iroh::endpoint::BindError;
+
+/// The relays and the address lookup that iroh's maintainers run, and mDNS in the local network.
+#[derive(Clone, Copy, Debug)]
+pub struct Public;
+
+impl Preset for Public {
+    fn apply(self, builder: Builder) -> Builder {
+        presets::N0.apply(builder).address_lookup(MdnsAddressLookup::builder())
+    }
+}
 
 /// The connection of a machine to the hosts of its locket.
 ///
@@ -79,7 +94,7 @@ pub type Stream = Join<RecvStream, SendStream>;
 impl Net {
     /// Connects a host, whose endpoint ID is the public half of `key`.
     ///
-    /// `preset` configures the relays, and how the addresses of other hosts are found.
+    /// `preset` configures the relays, and how the addresses of other hosts are found, such as [`Public`].
     ///
     /// # Errors
     ///
@@ -106,7 +121,7 @@ impl Net {
     /// transferred through a temporary file, and [`load`](Log::load) returns it after it has
     /// verified the digest.
     #[must_use]
-    pub fn log(&self, host: PublicKey) -> impl Log + use<> {
+    pub fn log(&self, host: PublicKey) -> impl Log + Clone + use<> {
         Client::new(self.clone(), host)
     }
 
@@ -127,21 +142,26 @@ impl Net {
     /// passes its stream to `login`.
     ///
     /// The log host has a `log`. It returns the log for a peer, given the author of the peer's
-    /// batches: [`Author::Locket`] or [`Author::Host`]. Its futures are ready when what they return
-    /// is durable. The log is served to the holders of the locket's key and to the hosts of the
+    /// batches: [`Author::Locket`] or [`Author::Host`]. The calls of the peers wait for it, and
+    /// logins do not. Its futures are ready when what they return is durable. The log is served to the holders of the locket's key and to the hosts of the
     /// current configuration, and a host that is removed loses its connection. Only a holder of the
     /// key can append a configuration.
-    pub fn serve<L: Log + 'static, F: Future<Output = ()> + Send + 'static>(
+    pub fn serve<L, G, F>(
         &self,
         locket: PublicKey,
-        log: Option<impl Fn(Author) -> L + Send + Sync + 'static>,
+        log: Option<impl Fn(Author) -> G + Send + Sync + 'static>,
         login: impl Fn(Stream) -> F + Send + Sync + 'static,
-    ) -> Router {
+    ) -> Router
+    where
+        L: Log + 'static,
+        G: Future<Output = L> + Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+    {
         let handler = Handler {
             net: self.clone(),
             locket,
-            log: log.map(|log| Box::new(log) as _),
-            login: Box::new(move |stream| Box::pin(login(stream))),
+            log: log.map(|log| Box::new(move |peer| log(peer).boxed()) as _),
+            login: Box::new(move |stream| login(stream).boxed()),
         };
         Router::builder(self.endpoint.clone()).accept(wire::ALPN, handler).spawn()
     }

@@ -24,7 +24,7 @@ const CONFIGURATION: &str = Signed::<Configuration>::TYPE;
 pub(crate) struct Handler<L> {
     pub(crate) net: Net,
     pub(crate) locket: PublicKey,
-    pub(crate) log: Option<Box<dyn Fn(Author) -> L + Send + Sync>>,
+    pub(crate) log: Option<Box<dyn Fn(Author) -> BoxFuture<'static, L> + Send + Sync>>,
     pub(crate) login: Box<dyn Fn(Stream) -> BoxFuture<'static, ()> + Send + Sync>,
 }
 
@@ -68,7 +68,7 @@ impl<L: Log> Handler<L> {
     /// Returns the name of the host `id` in the current configuration, or in the next one after a
     /// position.
     async fn member(&self, id: PublicKey, after: &mut Option<Position>) -> Option<HostName> {
-        let log = self.log.as_ref()?(Author::Locket);
+        let log = self.log.as_ref()?(Author::Locket).await;
         let page = log.read(&[Key::of::<Signed<Configuration>>("")], *after).await;
         *after = Some(page.position);
         let signed = page.events.last()?.decode::<Signed<Configuration>>().ok()??;
@@ -78,10 +78,9 @@ impl<L: Log> Handler<L> {
 
     /// Answers the calls of a peer until the connection ends.
     async fn serve(&self, connection: &Connection, peer: &Author) {
-        let log = self.log.as_ref().map(|log| log(peer.clone()));
         stream::unfold((), async |()| Some((connection.accept_bi().await.ok()?, ())))
             .for_each_concurrent(None, async |(to, from)| {
-                if let Err(error) = self.answer(to, from, log.as_ref(), peer).await {
+                if let Err(error) = self.answer(to, from, peer).await {
                     tracing::debug!("a call of {} ended: {error}", connection.remote_id());
                 }
             })
@@ -92,11 +91,16 @@ impl<L: Log> Handler<L> {
         &self,
         mut to: SendStream,
         mut from: RecvStream,
-        log: Option<&L>,
         peer: &Author,
     ) -> io::Result<()> {
-        match (wire::receive(&mut from).await?, log) {
-            (Call::Read(prefixes, mut after), Some(log)) => loop {
+        let call = wire::receive(&mut from).await?;
+        if call == Call::Login && *peer == Author::Locket {
+            (self.login)(tokio::io::join(from, to)).await;
+            return Ok(());
+        }
+        let log = self.log.as_ref().ok_or(io::ErrorKind::Unsupported)?(peer.clone()).await;
+        match call {
+            Call::Read(prefixes, mut after) => loop {
                 let page = tokio::select! {
                     page = log.read(&prefixes, after) => page,
                     _ = to.stopped() => return Ok(()),
@@ -106,25 +110,19 @@ impl<L: Log> Handler<L> {
                     return Ok(());
                 }
             },
-            (Call::Append(batch), Some(log))
+            Call::Append(batch)
                 if *peer == Author::Locket
                     || !batch.events.keys().any(|key| key.type_name() == CONFIGURATION) =>
             {
                 wire::send(&mut to, &log.append(batch).await).await
             }
-            (Call::Store, Some(log)) => {
-                wire::send(&mut to, &log.store(wire::receive_blob(from)).await?).await
-            }
-            (Call::Load(digest), Some(log)) => {
+            Call::Store => wire::send(&mut to, &log.store(wire::receive_blob(from)).await?).await,
+            Call::Load(digest) => {
                 let Some(contents) = log.load(digest).await else {
                     return wire::send(&mut to, &false).await;
                 };
                 wire::send(&mut to, &true).await?;
                 wire::send_blob(&mut to, contents).await
-            }
-            (Call::Login, _) if *peer == Author::Locket => {
-                (self.login)(tokio::io::join(from, to)).await;
-                Ok(())
             }
             _ => Err(io::ErrorKind::PermissionDenied.into()),
         }

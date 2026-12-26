@@ -4,6 +4,7 @@
 
 use std::{
     collections::BTreeMap,
+    future::{Ready, ready},
     mem::forget,
     net::{Ipv4Addr, UdpSocket},
     time::Duration,
@@ -12,7 +13,10 @@ use std::{
 use iroh::{
     EndpointAddr, RelayMode, TransportAddr,
     address_lookup::MemoryLookup,
-    endpoint::{Builder, PortmapperConfig, presets::Preset},
+    endpoint::{
+        Builder, PortmapperConfig,
+        presets::{self, Preset},
+    },
     protocol::Router,
 };
 use locket_core::{
@@ -20,7 +24,7 @@ use locket_core::{
     System, contract,
 };
 use locket_log::{Durable, Store, storage};
-use locket_net::{Net, Stream, presets};
+use locket_net::{Net, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     join,
@@ -83,7 +87,7 @@ impl Machines {
     /// Serves the log on the log host.
     async fn serve(&self) -> (Net, Router) {
         let store = self.store.clone();
-        let log = move |author| store.durable(author);
+        let log = move |author| ready(store.durable(author));
         let net = self.host(&self.server).await;
         let router = net.serve(self.locket.public(), Some(log), echo);
         (net, router)
@@ -238,7 +242,7 @@ async fn a_login_requires_the_key_and_no_log() {
     let machines = Machines::new().await;
     let server = machines.server.public();
     let net = machines.host(&machines.server).await;
-    let _router = net.serve(machines.locket.public(), None::<fn(Author) -> Durable>, echo);
+    let _router = net.serve(machines.locket.public(), None::<fn(Author) -> Ready<Durable>>, echo);
 
     let sent = vec![7; 1_000_000];
     let login = async |net: Net| {
