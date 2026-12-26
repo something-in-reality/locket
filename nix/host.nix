@@ -82,17 +82,7 @@ in
         type = lib.types.attrsOf lib.types.path;
         description = "The encrypted secrets, by their paths in `/run/secrets`.";
       };
-      public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP, HTTPS and the relay";
-      certificates = lib.mkOption {
-        type = lib.types.listOf lib.types.str;
-        default = [ ];
-        example = [ "mail.example.org" ];
-        description = ''
-          The names, besides those of apps, for which a public host obtains a certificate. The file
-          `/run/certificates/<name>` contains the private key and the chain in the PEM format. Only root can read it,
-          and it appears when the first certificate has been issued.
-        '';
-      };
+      public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP and HTTPS";
     };
 
     # A service that names a secret restarts when the secret changes.
@@ -204,11 +194,9 @@ in
     # A switch starts each active target again, and would wait for `locket-connected`.
     systemd.targets.boot-complete.unitConfig.X-OnlyManualStart = true;
 
-    # HTTP, HTTPS and the relay.
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.public [
       80
       443
-      3340
     ];
 
     services.openssh = {

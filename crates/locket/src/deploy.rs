@@ -12,9 +12,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
-    self as core, App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared,
-    Digest, Encoded, Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Signed, Switched,
-    System, derive_key,
+    App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared, Digest, Encoded,
+    Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Signed, Switched, System,
+    derive_key,
 };
 use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Shape, World, link};
@@ -146,13 +146,10 @@ impl<L: Log> Locket<L> {
         let archives = old.values().flat_map(|host| &host.archives);
         let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, public, certificates, .. }) in hosts {
+        for (name, nix::Host { path, secrets, public, .. }) in hosts {
             let key = self.host(&name);
             if public {
-                // No host has this name, as it contains a space.
-                let shared = derive_key(&self.key, "public hosts").to_bytes();
-                let public = core::Public { key: Encrypted::new(&shared, &key), certificates };
-                linked.declared.public.insert(name.clone(), public);
+                linked.declared.public.insert(name.clone());
             }
             let secrets = secrets.iter().map(|(secret, file)| {
                 let contents = key::unseal(file, &format!("modules/{secret}.secret"), &self.key)?;

@@ -48,7 +48,6 @@ let
         path = "${hosts.nixosConfigurations.server.config.system.build.toplevel}";
         secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
         public = true;
-        certificates = [ "mail.example.org" ];
       };
     };
     testWorkstation = {

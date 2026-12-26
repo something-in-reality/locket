@@ -119,7 +119,6 @@ let
     path = systems.${name}.config.system.build.toplevel;
     secrets = secretsOf host;
     inherit (host) public;
-    certificates = systems.${name}.config.services.locketd.certificates or [ ];
   };
 
   # The address of an app, which no other app has. It is private, or a host is public.
