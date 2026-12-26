@@ -226,10 +226,10 @@ async fn a_host_does_not_append_a_configuration() {
 
     let start = position(&log).await;
     let mut batch = Batch::after(start);
-    batch.publish("", Some(&machines.configuration(&[])));
+    batch.publish("", Some(&machines.configuration(&[("workstation", &key)])));
     assert_eq!(batch.events.keys().next().unwrap().type_name(), Signed::<Configuration>::TYPE);
     assert!(timeout(Duration::from_secs(2), log.append(batch)).await.is_err());
-    assert_eq!(position(&log).await, start);
+    assert_eq!(position(&machines.store.durable(Author::Locket)).await, start);
 }
 
 // r[host.login] r[key.authority]
