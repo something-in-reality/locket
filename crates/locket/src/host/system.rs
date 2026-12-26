@@ -10,12 +10,18 @@ use locket_core::{Archive, Encrypted, Failed, HostName, Log, Outcome, SecretKey,
 use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout};
 
-use super::{machine::Machine, state::publish};
+use super::{launchd, machine::Machine, state::publish};
+
+/// Whether launchd and nix-darwin take the place of systemd and NixOS.
+const IS_MAC: bool = cfg!(target_os = "macos");
 
 const RUNNING: &str = "/run/current-system";
-const BOOTED: &str = "/run/booted-system";
+const BOOTED: &str = if IS_MAC { PROFILE } else { "/run/booted-system" };
 /// The system that starts at the next boot.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
+
+/// The profile that is set before a switch. On macOS, the activation sets [`PROFILE`] at its end.
+const NEXT: &str = if IS_MAC { "/nix/var/nix/profiles/locket" } else { PROFILE };
 
 /// The unit that runs `switch-to-configuration`. It continues if the switch restarts the daemon.
 const SWITCH: &str = "locket-switch";
@@ -115,8 +121,7 @@ async fn observe(machine: &impl Machine, wanted: &str) -> Result<State> {
         is_booted &= booted == target(machine, &format!("{PROFILE}/{part}")).await?;
     }
     let is_copied = machine.run("nix-store", &["--check-validity", wanted]).await.is_ok();
-    let activate = format!("{wanted}/bin/switch-to-configuration");
-    let fits = is_copied && (running == wanted || machine.run(&activate, &["check"]).await.is_ok());
+    let fits = is_copied && (running == wanted || fits(machine, wanted).await);
     Ok(State {
         running,
         booted: target(machine, BOOTED).await?,
@@ -135,8 +140,18 @@ async fn target(machine: &impl Machine, link: &str) -> Result<String> {
     machine.run("readlink", &["--canonicalize-missing", link]).await
 }
 
-/// Returns the attempts that each boot entry of `system` has left.
+/// Returns whether the machine can switch to `system` without a reboot.
+async fn fits(machine: &impl Machine, system: &str) -> bool {
+    let activate = format!("{system}/bin/switch-to-configuration");
+    IS_MAC || machine.run(&activate, &["check"]).await.is_ok()
+}
+
+/// Returns the attempts that each boot entry of `system` has left. On macOS, each system has one
+/// without a limit.
 async fn entries(machine: &impl Machine, system: &str) -> Result<Vec<Option<u64>>> {
+    if IS_MAC {
+        return Ok(vec![None]);
+    }
     let entries = machine.run("bootctl", &["list", "--json=short"]).await?;
     let entries = serde_json::from_str::<Vec<Value>>(&entries)?.into_iter();
     let init = format!("init={system}/");
@@ -145,6 +160,9 @@ async fn entries(machine: &impl Machine, system: &str) -> Result<Vec<Option<u64>
 }
 
 async fn is_switching(machine: &impl Machine) -> Result<bool> {
+    if IS_MAC {
+        return launchd::is_switching(machine).await;
+    }
     let state = ["show", "--property=ActiveState", "--value", SWITCH];
     Ok(!matches!(&*systemctl(machine, &state).await?, "inactive" | "failed"))
 }
@@ -188,7 +206,7 @@ pub(crate) async fn switch(
                 let _ = timeout(Duration::from_secs(10), report(Outcome::Pending)).await;
             }
             if matches!(step, Step::Switch | Step::Boot) {
-                machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await?;
+                machine.run("nix-env", &["--profile", NEXT, "--set", wanted]).await?;
             }
             match step {
                 Step::Wait => sleep(Duration::from_secs(1)).await,
@@ -197,15 +215,7 @@ pub(crate) async fn switch(
                 }
                 Step::Switch => {
                     has_tried = true;
-                    // The watch starts first, as the switch can end in emergency mode, and with this
-                    // release, as the daemon of the next one may not start.
-                    systemctl(machine, &["start", "--no-block", "locket-connected"]).await?;
-                    let unit = &*format!("--unit={SWITCH}");
-                    let name = &*format!("--property=SyslogIdentifier={SWITCH}");
-                    let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", unit, name];
-                    let run = [&run[..], &[activate, "switch"]].concat();
-                    // It can fail although the system runs, because one of its units has failed.
-                    drop(machine.run("systemd-run", &run).await);
+                    start_switch(machine, activate).await?;
                 }
                 Step::Boot => drop(machine.run(activate, &["boot"]).await?),
                 Step::Stay => sleep(Duration::from_secs(10)).await,
@@ -214,7 +224,7 @@ pub(crate) async fn switch(
                     pending::<()>().await;
                 }
                 Step::Fail => {
-                    let messages = journal(machine, &format!("--identifier={SWITCH}")).await;
+                    let messages = journal(machine, "identifier", SWITCH).await;
                     return Ok(Some(Outcome::Failed(messages)));
                 }
                 Step::End(outcome) => return Ok(Some(outcome)),
@@ -234,6 +244,22 @@ pub(crate) async fn switch(
             }
         }
     }
+}
+
+/// Starts the switch to a system, whose program for it is `activate`.
+async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
+    if IS_MAC {
+        return launchd::switch(machine).await;
+    }
+    // The watch starts first, as the switch can end in emergency mode, and with this release, as
+    // the daemon of the next one may not start.
+    systemctl(machine, &["start", "--no-block", "locket-connected"]).await?;
+    let unit = &*format!("--unit={SWITCH}");
+    let name = &*format!("--property=SyslogIdentifier={SWITCH}");
+    let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", unit, name, activate, "switch"];
+    // It can fail although the system runs, because one of its units has failed.
+    drop(machine.run("systemd-run", &run).await);
+    Ok(())
 }
 
 // r[host.connected]
@@ -292,9 +318,13 @@ fn secrets(path: &str) -> PathBuf {
     Path::new(SECRETS).join(path.rsplit('/').next().unwrap_or_default())
 }
 
-/// Writes the secrets of the running system into the directory `/run/secrets`.
-pub(crate) async fn decrypt_secrets(machine: &impl Machine, key: &SecretKey) -> Result<()> {
-    let system = target(machine, RUNNING).await?;
+/// Writes the secrets of the system to which `link` leads into the directory `/run/secrets`.
+pub(crate) async fn decrypt_secrets(
+    machine: &impl Machine,
+    key: &SecretKey,
+    link: &str,
+) -> Result<()> {
+    let system = target(machine, link).await?;
     let file = machine.read(&secrets(&system)).await?;
     let file = file.with_context(|| format!("the secrets of `{system}` are missing"))?;
     for (name, secret) in serde_json::from_slice::<BTreeMap<String, Encrypted>>(&file)? {
@@ -309,15 +339,11 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
     let mut published = None;
     loop {
         sleep(Duration::from_secs(10)).await;
-        let list = ["list-units", "--state=failed", "--plain", "--no-legend", "--full"];
-        let Ok(list) = systemctl(machine, &list).await else { continue };
-        // The name is the first word of a line.
-        let units = list.lines().filter_map(|line| line.split(' ').next()).map(ToOwned::to_owned);
-        let units = Some(units.collect::<Vec<_>>());
+        let Ok(units) = failed_units(machine).await.map(Some) else { continue };
         if units != published {
             let mut failures = BTreeMap::new();
             for unit in units.iter().flatten() {
-                let reason = journal(machine, &format!("--unit={unit}")).await;
+                let reason = journal(machine, "unit", unit).await;
                 failures.insert(format!("{host}/{unit}"), Failed { reason, event: None });
             }
             publish(log, &host.to_string(), failures).await;
@@ -326,14 +352,28 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
     }
 }
 
+async fn failed_units(machine: &impl Machine) -> Result<Vec<String>> {
+    if IS_MAC {
+        return launchd::failed(machine).await;
+    }
+    let list = ["list-units", "--state=failed", "--plain", "--no-legend", "--full"];
+    let list = systemctl(machine, &list).await?;
+    // The name is the first word of a line.
+    Ok(list.lines().filter_map(|line| line.split(' ').next()).map(Into::into).collect())
+}
+
 async fn systemctl(machine: &impl Machine, arguments: &[&str]) -> Result<String> {
     machine.run("systemctl", arguments).await
 }
 
-/// Returns the last lines of the journal that match `filter`.
-async fn journal(machine: &impl Machine, filter: &str) -> String {
-    let lines = [filter, "--lines=20", "--output=cat"];
-    let lines = machine.run("journalctl", &lines).await;
+/// Returns the last messages of a unit or a program.
+async fn journal(machine: &impl Machine, field: &str, name: &str) -> String {
+    let (filter, file) = (format!("--{field}={name}"), format!("/var/log/{name}.log"));
+    let lines = if IS_MAC {
+        machine.run("tail", &["-n", "20", &file]).await
+    } else {
+        machine.run("journalctl", &[&filter, "--lines=20", "--output=cat"]).await
+    };
     lines.unwrap_or_else(|error| error.to_string())
 }
 

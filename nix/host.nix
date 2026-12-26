@@ -3,11 +3,11 @@
 # This module and `locket` share:
 #
 # - `$CREDENTIALS_DIRECTORY/locket`: the credential of the host.
-# - `locket host secrets`: decrypts the secrets of `/run/current-system` into the directory `/run/secrets`.
+# - `locket host secrets <system>`: decrypts the secrets of the system into the directory `/run/secrets`.
 # - `locket-connected.service`, which runs `locket host watch <seconds>`: it ends when the host has been connected, and
 #   fails if the host has to reboot. The daemon starts it before a switch.
-# - `/run/sshd.socket`: `sshd -i` serves each connection, and accepts the keys in `/run/locket/authorized_keys`, a file that
-#   the daemon writes, for every user.
+# - `$LOCKET_SSHD`: `sshd -i` serves each connection to this Unix socket, and accepts the keys in
+#   `/run/locket/authorized_keys`, a file that the daemon writes, for every user.
 {
   config,
   lib,
@@ -113,6 +113,7 @@ in
         wantedBy = [ "multi-user.target" ];
         unitConfig.RequiresMountsFor = credential;
         path = [ config.nix.package ];
+        environment.LOCKET_SSHD = "/run/sshd.socket";
         # One restart at the end of a switch, if this unit has changed.
         stopIfChanged = false;
         serviceConfig = {
@@ -142,7 +143,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = "${daemon} secrets";
+          ExecStart = "${daemon} secrets /run/current-system";
           LoadCredential = "locket:${credential}";
           RuntimeDirectory = "secrets";
           RuntimeDirectoryMode = "0700";
@@ -183,7 +184,7 @@ in
       ports = [ ];
       authorizedKeysFiles = [ "/run/locket/authorized_keys" ];
     };
-    systemd.sockets.sshd.listenStreams = [ "/run/sshd.socket" ];
+    systemd.sockets.sshd.listenStreams = [ config.systemd.services.locket.environment.LOCKET_SSHD ];
 
     boot = {
       loader.grub.enable = lib.mkDefault false;

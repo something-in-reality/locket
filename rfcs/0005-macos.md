@@ -125,7 +125,7 @@ A Mac that runs a guest has its credential, and can read its disk in any case.
 The login port has these limits:
 
 - Every program on the Mac can connect to `sshd`, and reaches the part of it that runs before authentication. Without an accepted key it gets no further.
-- `locket run` does not check the key of `sshd`, since the connection between the machines authenticates the host. A program that holds the port in place of launchd could answer as `sshd`, and read what is typed in the session. launchd holds the port from the start of the machine on.
+- `locket run` does not check the key of `sshd`, since the connection between the machines authenticates the host. A program that holds the port in place of launchd could answer as `sshd`, and read what is typed in the session. launchd holds the port from loading the job on, which it does at the start of the machine.
 - If the port is occupied when launchd loads the job, logins fail or reach the other program. Whether launchd reports this is not verified.
 
 A program with Full Disk Access gives it to what it starts. If the launcher is `/usr/bin/env`, the permission applies to every launchd job that begins with this program.

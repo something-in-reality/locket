@@ -262,7 +262,7 @@ impl Simulated {
             kind
         };
         let key = self.world().key.clone();
-        let _ = system::decrypt_secrets(self, &key).await;
+        let _ = system::decrypt_secrets(self, &key, "/run/current-system").await;
         self.world().is_switching = false;
         if kind != Kind::Good && kind != Kind::Offline && kind != Kind::Panics
             || self.world().random.random()
@@ -385,7 +385,7 @@ impl Machine for Simulated {
         Ok(())
     }
 
-    async fn connect(&self, _: &Path) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
         Err::<tokio::io::DuplexStream, _>(io::ErrorKind::Unsupported.into())
     }
 }
@@ -583,7 +583,9 @@ async fn run(
         });
     }
     let (secrets, of_locket) = (machine.clone(), key.clone());
-    units.spawn_local(async move { drop(system::decrypt_secrets(&secrets, &of_locket).await) });
+    units.spawn_local(async move {
+        drop(system::decrypt_secrets(&secrets, &of_locket, "/run/current-system").await);
+    });
     let mut ended = machine.end.subscribe();
     loop {
         let runs = {

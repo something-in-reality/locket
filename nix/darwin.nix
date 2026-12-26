@@ -7,7 +7,7 @@
 # - `/nix/var/nix/profiles/locket`: the system to switch to. The daemon starts `locket-switch`, which activates it and then
 #   makes it the system of the next start.
 # - `/var/log/<name>.log`: what the daemon `<name>` prints. The end of it is the reason of a failure.
-# - `$LOCKET_SSHD`: `sshd` serves each connection to this address, and accepts the key in `/etc/ssh/locket_authorized_keys`, a
+# - `$LOCKET_SSHD`: `sshd` serves each connection to this address, and accepts the key in `/etc/ssh/locket/authorized_keys`, a
 #   file that the daemon writes, for every user. For a Unix socket, the `sshd` of macOS can't begin a session, as its audit
 #   needs the address of the peer.
 {
@@ -70,7 +70,7 @@ in
         "/usr/sbin/sshd"
         "-i"
         "-oAuthenticationMethods=publickey"
-        "-oAuthorizedKeysFile=/etc/ssh/locket_authorized_keys"
+        "-oAuthorizedKeysFile=/etc/ssh/locket/authorized_keys"
       ];
       Sockets.Listeners = sshd;
       inetdCompatibility.Wait = false;
