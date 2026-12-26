@@ -177,16 +177,13 @@ pub(crate) async fn switch(
 ) {
     let wanted = &*system.path.to_string_lossy();
     let activate = &*format!("{wanted}/bin/switch-to-configuration");
-    let (mut has_tried, mut interval) = (false, Duration::from_secs(1));
+    let (mut has_tried, mut is_announced) = (false, false);
+    let mut interval = Duration::from_secs(1);
     loop {
         let step = async {
             let secrets_file = serde_json::to_vec(&system.secrets)?;
             machine.write(&secrets(wanted), Some(&secrets_file)).await?;
             let step = next(&observe(machine, wanted).await?, wanted, has_tried);
-            if matches!(step, Step::Stay | Step::Reboot) {
-                // A host whose log is unavailable reboots nevertheless.
-                let _ = timeout(Duration::from_secs(10), report(Outcome::Pending)).await;
-            }
             if matches!(step, Step::Switch | Step::Boot) {
                 machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await?;
             }
@@ -208,7 +205,16 @@ pub(crate) async fn switch(
                     drop(machine.run("systemd-run", &run).await);
                 }
                 Step::Boot => drop(machine.run(activate, &["boot"]).await?),
-                Step::Stay => sleep(Duration::from_secs(10)).await,
+                // A host whose log is unavailable reboots nevertheless. The state is observed again
+                // before the reboot, as a user can log in in the meantime.
+                Step::Stay | Step::Reboot if !is_announced => {
+                    let _ = timeout(Duration::from_secs(10), report(Outcome::Pending)).await;
+                    is_announced = true;
+                }
+                Step::Stay => {
+                    sleep(Duration::from_secs(10)).await;
+                    is_announced = false;
+                }
                 Step::Reboot => {
                     systemctl(machine, &["reboot"]).await?;
                     pending::<()>().await;

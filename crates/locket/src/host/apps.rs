@@ -3,24 +3,27 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use locket_core::{
-    self as core, AppName, Argument, Author, Batch, Configuration, Credential, Declared, Failed,
-    HostName, Key, Log, Position, Signed, Switched,
+    self as core, AppName, Author, Batch, Configuration, Credential, Declared, Failed, HostName,
+    Key, Log, Position, Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::state::{accept, publish};
-use super::web::{Addresses, Internet};
-use super::{machine::Native, system};
+use super::state::publish;
+use super::{machine::Native, system, web::Internet};
 
 /// The apps that run on the host.
 pub(crate) struct Apps<L: 'static, D: 'static> {
     pub(crate) host: HostName,
     pub(crate) runtime: Runtime<L, D, Internet>,
     pub(crate) running: BTreeMap<AppName, Running<L, D>>,
-    pub(crate) addresses: watch::Sender<Addresses<L, D>>,
+    /// The same apps, for web requests.
+    pub(crate) served: watch::Sender<Served<L, D>>,
 }
+
+/// The apps by their names.
+pub(crate) type Served<L, D> = BTreeMap<AppName, Arc<App<L, D, Internet>>>;
 
 pub(crate) struct Running<L: 'static, D: 'static> {
     declared: core::App,
@@ -38,8 +41,12 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
             after = Some(page.position);
             for event in &page.events {
                 let last = current.as_ref().map_or(0, |(_, configuration)| configuration.number);
-                let accepted = accept(event, &credential.locket, last);
-                current = accepted.map(|it| (event.position, it)).or(current);
+                match Configuration::accept(event, &credential.locket, last) {
+                    Some(configuration) => current = Some((event.position, configuration)),
+                    None => {
+                        tracing::warn!("the configuration at {} is not valid", event.position);
+                    }
+                }
             }
             let Some((position, configuration)) = &current else { continue };
             self.run(&log, *position, configuration).await;
@@ -97,10 +104,7 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
             running.insert(name, Running { declared, app, _task: AbortOnDropHandle::new(task) });
         }
         self.running = running;
-        let address = |app: &Running<L, D>| match app.declared.arguments.get("address") {
-            Some(Argument::Setting(address)) => Some((address.clone(), Arc::clone(&app.app))),
-            _ => None,
-        };
-        self.addresses.send_replace(self.running.values().filter_map(address).collect());
+        let served = self.running.iter().map(|(name, it)| (name.clone(), Arc::clone(&it.app)));
+        self.served.send_replace(served.collect());
     }
 }

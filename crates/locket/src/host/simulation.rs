@@ -90,6 +90,8 @@ struct World {
     // The surroundings.
     has_network: bool,
     session: Option<&'static str>,
+    /// The time of the last login.
+    login: Instant,
     /// The number of calls until the power is cut, or until the daemon crashes.
     calls: Option<u32>,
     crashes: bool,
@@ -235,10 +237,10 @@ impl Simulated {
     /// Ends the boot because the host decides so.
     fn reboot(&self) {
         // r[host.connected]
-        assert!(
-            !matches!(self.world().session, Some("active" | "online")),
-            "a user who is logged in is cut off"
-        );
+        let is_used = matches!(self.world().session, Some("active" | "online"));
+        // A login can coincide with the reboot.
+        let is_used = is_used && self.world().login.elapsed() > Duration::from_secs(1);
+        assert!(!is_used, "a user who is logged in is cut off");
         self.finish(End::Reboot);
     }
 
@@ -456,6 +458,7 @@ async fn live(
         connected: None,
         has_network: true,
         session: None,
+        login: Instant::now(),
         calls: None,
         crashes: false,
         log: Vec::new(),
@@ -493,6 +496,7 @@ async fn live(
                     1 => world.has_network ^= true,
                     2 if !world.is_emergency => {
                         world.session = Some(["active", "online"][random.random_range(0..2)]);
+                        world.login = Instant::now();
                     }
                     _ => world.session = world.session.map(|_| "closing"),
                 }

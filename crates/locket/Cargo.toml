@@ -18,13 +18,12 @@ derive_more.workspace = true
 futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 jiff.workspace = true
 locket-core.workspace = true
 locket-log.workspace = true
 locket-net.workspace = true
 locket-runtime.workspace = true
+locket-web.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustix = { workspace = true, features = ["process", "system"] }
