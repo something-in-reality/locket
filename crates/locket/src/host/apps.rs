@@ -1,18 +1,17 @@
 //! The apps of the host.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
 
 use locket_core::{
     AppName, Configuration, Credential, Declared, DurableLog, Event, Failed, HostName, Key, Log,
-    Outcome, Signed, Switched,
+    Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
-use tokio::{sync::watch, time::sleep};
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::state::publish;
-use super::system;
-use super::web::Internet;
+use super::{machine::Native, system, web::Internet};
 
 /// The apps that run on the host.
 pub(crate) struct Apps<L: 'static, D: 'static> {
@@ -52,20 +51,8 @@ impl<L: Log + 'static, D: DurableLog + 'static> Apps<L, D> {
                 let id = self.host.to_string();
                 publish(&log, &id, [(id.clone(), switched)].into()).await;
             };
-            let copied = async {
-                let mut interval = Duration::from_secs(1);
-                while let Err(error) = system::copy(system, &log).await {
-                    let error = format!("the system can't be copied: {error:#}");
-                    tracing::warn!("{error}");
-                    if interval.as_secs() == 1 {
-                        report(Outcome::Failed(error)).await;
-                    }
-                    sleep(interval).await;
-                    interval = (2 * interval).min(Duration::from_secs(100));
-                }
-            };
             tokio::select! {
-                () = copied => report(system::switch(system, &credential.key).await).await,
+                () = system::switch(&Native, system, &log, report) => {}
                 // A newer configuration takes the place of this one.
                 _ = log.read(&key, after) => {}
             }

@@ -37,8 +37,9 @@ pub(crate) async fn run(destination: &str, command: &[String]) -> Result<ExitCod
     let socket = directory.path().join("agent");
     let mut agent = Command::new("ssh-agent");
     agent.arg("-D").arg("-a").arg(&socket).stdout(Stdio::null()).kill_on_drop(true);
-    let _agent = agent.spawn().context("`ssh-agent`")?;
+    let mut agent = agent.spawn().context("`ssh-agent`")?;
     while !socket.exists() {
+        ensure!(agent.try_wait()?.is_none(), "`ssh-agent` has ended");
         sleep(Duration::from_millis(5)).await;
     }
     let session = PrivateKey::from(Ed25519Keypair::from_seed(&locket.to_bytes()));

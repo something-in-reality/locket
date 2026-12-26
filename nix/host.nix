@@ -1,14 +1,11 @@
 # A NixOS host: the daemon `locket host`, its secrets, and how it switches to another system.
 #
-# This module and the daemon share:
+# This module and `locket` share:
 #
 # - `$CREDENTIALS_DIRECTORY/locket`: the credential of the host.
-# - `/run/locket/connected`: the daemon creates it every 10 s while it is connected to a relay or another host.
-# - `/var/lib/locket/secrets/<name>`: the secrets of the system `/nix/store/<name>`, which the daemon writes before it
-#   switches. `locket host secrets` decrypts those of `/run/current-system` into the directory `/run/secrets`.
-# - `locket-switch <path>`: the daemon runs it for the system of the current configuration, also after a start. Its status
-#   is the outcome: 0 if the system runs, 3 if its boot has failed, 4 if a reboot is pending, and any other if the switch
-#   has failed. The switch restarts the daemon if its unit has changed.
+# - `locket host secrets`: decrypts the secrets of `/run/current-system` into the directory `/run/secrets`.
+# - `locket-connected.service`, which runs `locket host watch <seconds>`: it ends when the host has been connected, and
+#   fails if the host has to reboot. The daemon starts it before a switch.
 # - `/run/sshd.socket`: `sshd -i` serves each connection, and accepts the keys in `/run/locket/authorized_keys`, a file that
 #   the daemon writes, for every user.
 {
@@ -31,43 +28,6 @@ let
     "sysinit.target"
     "sysinit-reactivation.target"
   ];
-
-  profile = "/nix/var/nix/profiles/system";
-
-  # The boot entries of a system. systemd-boot appends `+<tries left>` to the name of one that has not started yet, and
-  # `+0-1` to that of one that has failed.
-  entriesOf =
-    system: ''grep -ls "init=$(readlink -f ${system})/" ${esp}/loader/entries/nixos-*.conf'';
-
-  # Whether the kernel and the switch inhibitors of the next boot are those of this one.
-  isBooted =
-    let
-      parts = system: "$(readlink -f ${system}/{kernel,initrd,kernel-modules,switch-inhibitors})";
-    in
-    ''[ "${parts "/run/booted-system"}" = "${parts profile}" ]'';
-
-  # Whether a user has a session. One in the state `closing` has ended and left processes behind.
-  isLoggedIn = "loginctl show-session --property=State --value $(${userSessions}) | grep -qxE 'active|online'";
-  userSessions = ''loginctl list-sessions --json=short | jq -r '.[] | select(.class | startswith("user")).session' '';
-
-  switch = pkgs.writeShellScript "locket-switch" ''
-    set -e
-    system=$(readlink -f "$1")
-    if [ "$(readlink -f /run/current-system ${profile} | uniq)" != "$system" ]; then
-      if ${entriesOf "$system"} | grep -qF +0-; then exit 3; fi
-      nix-env --profile ${profile} --set "$system"
-      if "$system/bin/switch-to-configuration" check; then
-        # It starts first, as the switch can end in emergency mode, which stops this script.
-        systemctl start --no-block locket-connected
-        "$system/bin/switch-to-configuration" switch || [ "$(readlink -f /run/current-system)" = "$system" ]
-      else
-        "$system/bin/switch-to-configuration" boot
-      fi
-    fi
-    if ${isBooted}; then exit; fi
-    systemctl start locket-reboot
-    exit 4
-  '';
 in
 {
   options = {
@@ -156,20 +116,13 @@ in
         description = "Locket";
         wantedBy = [ "multi-user.target" ];
         unitConfig.RequiresMountsFor = credential;
-        path = [
-          config.nix.package
-          (pkgs.writeShellScriptBin "locket-switch" ''
-            # In a unit of its own, which continues when the daemon restarts, and one after another.
-            exec systemd-run --quiet --collect --wait --setenv=PATH="$PATH" --property=SyslogIdentifier=locket-switch \
-              ${lib.getExe' pkgs.util-linux "flock"} /run/lock/locket-switch ${switch} "$1"
-          '')
-        ];
+        path = [ config.nix.package ];
         # One restart at the end of a switch, if this unit has changed.
         stopIfChanged = false;
         serviceConfig = {
           ExecStart = daemon;
           LoadCredential = "locket:${credential}";
-          # The daemon ends before the `locket-switch` that waits for its restart.
+          # The daemon ends before the `systemd-run` that waits for the switch.
           KillMode = "mixed";
           Restart = "always";
           RestartSec = 5;
@@ -200,52 +153,21 @@ in
         };
       };
 
-      # `boot-complete.target` starts it in a boot that systemd-boot counts, and `locket-switch` after a switch.
+      # `boot-complete.target` starts it in a boot that systemd-boot counts. The daemon starts it before a switch.
       locket-connected = {
-        description = "Reboots unless the host connects or the system has booted before";
+        description = "Waits until the host has been connected";
+        # Its failure keeps the boot from counting as good.
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];
-        unitConfig.DefaultDependencies = false;
+        unitConfig = {
+          DefaultDependencies = false;
+          FailureAction = "reboot";
+        };
         restartIfChanged = false;
-        path = [
-          pkgs.jq
-          pkgs.util-linux
-        ];
-        environment.LIMIT = "600";
-        serviceConfig.Type = "oneshot";
-        script = ''
-          while :; do
-            SECONDS=0
-            flock --timeout "$LIMIT" /run/lock/locket-switch true || true
-            system=$(readlink -f /run/current-system)
-            # The daemon notices after up to 20 s that the switch has broken its connection.
-            sleep 30
-            rm -f /run/locket/connected
-            until [ -e /run/locket/connected ]; do
-              if [ $SECONDS -ge $LIMIT ]; then
-                # A system that has booted before has an entry without a counter.
-                if ${entriesOf "/run/current-system"} | grep -qvF +; then exit; fi
-                ${isLoggedIn} || { systemctl reboot; exit 1; }
-              fi
-              sleep 1
-            done
-            # Begins again if another switch has begun in the meantime.
-            if flock --nonblock /run/lock/locket-switch true && [ "$(readlink -f /run/current-system)" = "$system" ]; then
-              exit
-            fi
-          done
-        '';
-      };
-
-      locket-reboot = {
-        description = "Reboots once nobody is logged in";
-        path = [ pkgs.jq ];
-        script = ''
-          until ${isBooted}; do
-            ${isLoggedIn} || { systemctl reboot; exit; }
-            sleep 10
-          done
-        '';
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${daemon} watch 600";
+        };
       };
     };
 
