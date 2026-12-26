@@ -21,6 +21,8 @@
     }
   ];
 
+  services.locket.state = [ "/var/lib/stalwart" ];
+
   services.stalwart = {
     enable = true;
     stateVersion = "27.05";
