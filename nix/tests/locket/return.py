@@ -1,18 +1,14 @@
-with subtest("hosts that lose their network or end in emergency mode return to their previous systems"):
-    before = {name: host.succeed("readlink -f /run/current-system") for name, host in hosts.items()}
+with subtest("a host that loses its network returns to its previous system"):
+    before = server.succeed("readlink -f /run/current-system").strip()
     commit("return")
     workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
-    # Each reboots into its new system, which fails again, and then into the previous one.
-    rebooted = {name: 0 for name in hosts}
-    while min(rebooted.values()) < 2:
-        for name, host in hosts.items():
-            if rebooted[name] < 2 and host.process.poll() is not None:
-                host.wait_for_shutdown(long)
-                host.start()
-                rebooted[name] += 1
-        internet.sleep(duration=dt.timedelta(seconds=2))
-    for name, host in hosts.items():
-        host.wait_for_unit("multi-user.target", timeout=long)
-        assert host.succeed("readlink -f /run/current-system") == before[name]
-    for name in hosts:
-        wait_for(f"switched@1/{name} .*number: 2, outcome: came-back")
+    # It reboots into its new system, which has no network either, and then into the previous one.
+    for _ in range(2):
+        server.wait_for_shutdown(long)
+        server.start()
+    server.wait_for_unit("multi-user.target", timeout=long)
+    server.succeed(f"test $(readlink -f /run/current-system) = {before}")
+    wait_for("switched@1/server .*number: 2, outcome: came-back")
+
+with subtest("a host that has booted before remains when it has lost all others"):
+    workstation.succeed("test $(cut -d. -f1 /proc/uptime) -gt 240")

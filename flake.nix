@@ -86,10 +86,8 @@
             test = craneLib.cargoTest (
               args
               // {
-                env = {
-                  LOG_RUNS = 500;
-                  SEEDS = 100;
-                };
+                LOG_RUNS = 500;
+                SEEDS = 100;
               }
             );
           };

@@ -45,9 +45,16 @@ let
   # The versions of the configuration. A version after `example` changes `hosts` by a module for each, and by `edit`.
   versions = {
     example = { };
-    # `server` has another file, and the app `comments` is not declared.
+    # `server` has another file, `workstation` misses a disk, and the app `comments` is not declared.
     changed = {
       hosts.server = "environment.etc.changed.text = \"\";";
+      hosts.workstation = ''
+        fileSystems."/data" = {
+          device = "/dev/disk/by-partlabel/none";
+          fsType = "ext4";
+          options = [ "x-systemd.device-timeout=20s" ];
+        };
+      '';
       edit = "sed -i '/apps.comments = {/,/};/d' flake.nix";
     };
     # `server` needs a reboot, and the kernel of `workstation` panics.
@@ -55,17 +62,11 @@ let
       server = "system.switch.inhibitors.test = \"2\";";
       workstation = "boot.kernelParams = [ \"rdinit=/none\" ];";
     };
-    # `server` has no network, and `workstation` ends in emergency mode, already in the switch.
-    return.hosts = {
-      server = "systemd.network.networks.vlan-2.linkConfig.ActivationPolicy = \"always-down\";";
-      workstation = ''
-        fileSystems."/data" = {
-          device = "/dev/disk/by-partlabel/none";
-          fsType = "ext4";
-          options = [ "x-systemd.device-timeout=20s" ];
-        };
-      '';
-    };
+    # `server` has no network. One attempt in place of three, each of which lasts for minutes.
+    return.hosts.server = ''
+      systemd.network.networks.vlan-2.linkConfig.ActivationPolicy = "always-down";
+      boot.loader.systemd-boot.bootCounting.tries = 1;
+    '';
   };
   # The module that each host has, and no other.
   last = {
@@ -133,17 +134,16 @@ let
   image =
     paths:
     (self.inputs.nixpkgs.lib.nixosSystem {
+      specialArgs.inputs.locket = self;
       modules = [
-        ../host.nix
+        (import ../host.nix {
+          package = locket;
+          secrets = { };
+          public = false;
+        })
         "${repositories.example}/example/modules/test"
         (import ./disk.nix paths)
-        {
-          nixpkgs.hostPlatform = platform;
-          services.locket = {
-            package = locket;
-            secrets = { };
-          };
-        }
+        { nixpkgs.hostPlatform = platform; }
       ];
     }).config.system.build;
 

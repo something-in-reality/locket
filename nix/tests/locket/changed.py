@@ -26,7 +26,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
     server.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
     commit("changed")
     changes = locket("diff")
-    assert "~ server" in changes and "- comments" in changes and "workstation" not in changes, changes
+    assert "~ server" in changes and "- comments" in changes, changes
     printed = locket("deploy")
     assert re.fullmatch(r"deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}", printed), printed
     server.succeed("test -e /etc/changed")
@@ -35,3 +35,16 @@ with subtest("a switch in place removes an app, and a session survives it"):
     assert "handled@1/comments" not in locket("log")
     for name in hosts:
         assert outcomes(name, 2) == ["switched"], outcomes(name, 2)
+
+with subtest("a host whose disk is missing remains reachable, also in a boot that is not counted"):
+    wait_for("failed@1/workstation/data.mount")
+    for _ in range(2):
+        workstation.shutdown()
+        start(workstation)
+        workstation.wait_until_succeeds("test -e /run/locket/connected", timeout=long)
+        wait_for("connected@1/workstation")
+        # The boot counts as good, so the next one is not counted.
+        system = "$(readlink -f /run/current-system)"
+        good = f"grep -ls init={system}/ /boot/loader/entries/*.conf | grep -vF +"
+        workstation.wait_until_succeeds(good, timeout=long)
+    assert outcomes("workstation", 2) == ["switched"], outcomes("workstation", 2)

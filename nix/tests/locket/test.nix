@@ -1,10 +1,13 @@
 # The module `test`, which the hosts of `example/` have beside their own in a test.
 {
-  config,
+  inputs,
   lib,
   pkgs,
   ...
 }:
+let
+  locket = inputs.locket.packages.${pkgs.stdenv.hostPlatform.system}.default;
+in
 {
   imports = [ ./machine.nix ];
   # The driver numbers the machines by their names: `internet`, `server`, `workstation`.
@@ -23,13 +26,13 @@
   ];
   # 90 s in place of 600 s.
   systemd.services.locket-connected.serviceConfig.ExecStart =
-    lib.mkForce "${lib.getExe' config.services.locket.package "locket"} host watch 90";
+    lib.mkForce "${locket}/bin/locket host watch 90";
   # Its voices have 700 MB.
   services.speechd.enable = false;
   # What the user of the workstation runs. `nix` evaluates and builds nothing: it prints what the flake check has
   # evaluated, and everything is built.
   environment.systemPackages = [
-    config.services.locket.package
+    locket
     pkgs.git
     (lib.hiPrio (
       pkgs.writeShellScriptBin "nix" ''
