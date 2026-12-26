@@ -99,9 +99,18 @@
         mkFlake = import ./nix/configuration.nix inputs;
         mkApp = import ./nix/app.nix { inherit each craneFor; };
       };
-      packages = each (pkgs: {
-        default = (workspace pkgs).package;
-      });
+      packages = each (
+        pkgs:
+        {
+          default = (workspace pkgs).package;
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          image-google-cloud = import ./nix/image.nix {
+            inherit self;
+            platform = pkgs.stdenv.hostPlatform.system;
+          };
+        }
+      );
       checks = each (
         pkgs:
         (workspace pkgs).checks

@@ -99,6 +99,7 @@ let
           inherit (host) public;
         })
       ]
+      ++ lib.optional ((config.google-cloud.machines or { }) ? ${name}) ./google-cloud.nix
       ++ lib.optionals (host.users != [ ]) [
         hjem.${if isDarwin host then "darwinModules" else "nixosModules"}.default
         {
