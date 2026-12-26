@@ -6,7 +6,9 @@
 use std::{collections::BTreeMap, future::pending, path::Path, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use locket_core::{Archive, Encrypted, FailedUnit, HostName, Log, Outcome, SecretKey, System};
+use locket_core::{
+    Archive, Encrypted, Event, FailedUnit, HostName, Key, Log, Outcome, SecretKey, System,
+};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -265,7 +267,7 @@ pub(crate) async fn switch(
                     pending::<()>().await;
                 }
                 Step::Fail => {
-                    let messages = journal(machine, "identifier", SWITCH).await;
+                    let messages = journal(machine, SWITCH).await;
                     return Ok(Some(Outcome::Failed(messages)));
                 }
                 Step::End(outcome) => {
@@ -316,8 +318,7 @@ async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
     // is of this release, as the daemon of the next one may not start.
     let watch = "--property=Wants=locket-connected.service";
     let unit = &*format!("--unit={SWITCH}");
-    let name = &*format!("--property=SyslogIdentifier={SWITCH}");
-    let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", watch, unit, name];
+    let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", watch, unit];
     // `test` is `switch` without the boot loader.
     let run = [&run[..], &[activate, "test"]].concat();
     // It can fail although the system runs, because one of its units has failed.
@@ -411,7 +412,7 @@ pub(crate) async fn decrypt_secrets(
 }
 
 // r[host.units]
-/// Publishes the units that have failed.
+/// Publishes the units that have failed. An event keeps the reason of the first failure.
 pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log: &impl Log) {
     let mut published = None;
     loop {
@@ -419,10 +420,16 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
         let Some(units) = logged(failed_units(machine).await) else { continue };
         let units = Some(units);
         if units != published {
+            let current = log.read(&[Key::of::<FailedUnit>(host)], None).await.events;
             let mut failures = BTreeMap::new();
             for unit in units.iter().flatten() {
-                let reason = journal(machine, "unit", unit).await;
-                failures.insert(format!("{host}/{unit}"), FailedUnit { reason });
+                let id = format!("{host}/{unit}");
+                let first = current.iter().find(|event| event.key.id() == id);
+                let failure = match first.map(Event::decode) {
+                    Some(Ok(Some(failure))) => failure,
+                    _ => FailedUnit { reason: journal(machine, unit).await },
+                };
+                failures.insert(id, failure);
             }
             publish(log, &host.to_string(), failures).await;
             published = units;
@@ -449,20 +456,113 @@ async fn systemctl(machine: &impl Machine, arguments: &[&str]) -> Result<String>
     machine.run("systemctl", arguments).await
 }
 
-/// Returns the last messages of a unit or a program.
-async fn journal(machine: &impl Machine, field: &str, name: &str) -> String {
-    let (filter, file) = (format!("--{field}={name}"), format!("/var/log/{name}.log"));
+/// Returns the last messages of the last run of a unit.
+async fn journal(machine: &impl Machine, unit: &str) -> String {
+    let (filter, file) = (format!("--unit={unit}"), format!("/var/log/{unit}.log"));
     let lines = if IS_MAC {
         machine.run("tail", &["-n", "20", &file]).await
     } else {
-        machine.run("journalctl", &[&filter, "--lines=20", "--output=cat"]).await
+        let filter = [&filter, "--invocation=0", "--lines=20", "--output=cat"];
+        machine.run("journalctl", &filter).await
     };
-    lines.unwrap_or_else(|error| error.to_string())
+    match lines {
+        Ok(lines) if lines.is_empty() => "no output".into(),
+        Ok(lines) => lines,
+        Err(error) => error.to_string(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::BTreeSet, io, sync::Mutex};
+
+    use locket_core::{Author, Position};
+    use locket_log::{Store, storage};
+    use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
+
     use super::*;
+
+    /// A machine with failed units, whose journal has something new at each call.
+    #[derive(Default)]
+    struct Failing {
+        units: Mutex<BTreeSet<&'static str>>,
+        calls: Mutex<u32>,
+    }
+
+    #[expect(clippy::unused_async_trait_impl, reason = "the trait has asynchronous functions")]
+    impl Machine for Failing {
+        async fn pipe(&self, program: &str, _: &[&str], _: impl AsyncRead) -> Result<String> {
+            if program == "journalctl" {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                return Ok(format!("message {calls}"));
+            }
+            let units = self.units.lock().unwrap();
+            let lines = units.iter().map(|unit| format!("{unit} loaded failed failed"));
+            Ok(lines.collect::<Vec<_>>().join("\n"))
+        }
+
+        async fn read(&self, _: &Path) -> io::Result<Option<Vec<u8>>> {
+            unreachable!()
+        }
+
+        async fn write(&self, _: &Path, _: &[u8]) -> io::Result<()> {
+            unreachable!()
+        }
+
+        async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+            Err::<DuplexStream, _>(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    // r[host.units]
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_unit_keeps_its_first_reason() {
+        let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
+        let host = "server".parse::<HostName>().unwrap();
+        let log = store.log(Author::Host(host.clone()));
+        let machine = Failing::default();
+        // Each run is a daemon that has started again.
+        let run = async |units: [&'static str; 2]| {
+            *machine.units.lock().unwrap() = units.into();
+            let daemon = publish_failed(&machine, &host, &log);
+            assert!(timeout(Duration::from_secs(35), daemon).await.is_err());
+        };
+        let events = async || {
+            let events = log.read(&[Key::of::<FailedUnit>("")], None).await.events;
+            let value = |event: &Event| {
+                let failure = event.decode::<FailedUnit>().unwrap().unwrap();
+                (event.key.id().to_owned(), (event.position, failure.reason))
+            };
+            events.iter().map(value).collect::<BTreeMap<String, (Position, String)>>()
+        };
+
+        run(["a.service", "a.service"]).await;
+        let first = events().await;
+        assert_eq!(first["server/a.service"].1, "message 1");
+        // While the daemon runs, another unit fails.
+        let daemon = publish_failed(&machine, &host, &log);
+        let fails = async {
+            sleep(Duration::from_secs(15)).await;
+            machine.units.lock().unwrap().insert("b.service");
+            sleep(Duration::from_secs(15)).await;
+        };
+        tokio::select! { () = daemon => {}, () = fails => {} }
+        let second = events().await;
+        assert_eq!(second["server/a.service"], first["server/a.service"]);
+        assert_eq!(second["server/b.service"].1, "message 2");
+
+        run(["a.service", "b.service"]).await;
+        assert_eq!(events().await, second);
+
+        // A unit that has started in the meantime fails for the first time again.
+        run(["b.service", "b.service"]).await;
+        assert_eq!(events().await.len(), 1);
+        run(["a.service", "b.service"]).await;
+        assert_eq!(events().await["server/a.service"].1, "message 3");
+        assert_eq!(events().await["server/b.service"], second["server/b.service"]);
+    }
 
     // r[host.switch]
     #[test]
