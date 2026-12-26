@@ -42,7 +42,7 @@ use std::{future::pending, io, sync::Arc, time::Duration};
 
 use derive_more::Debug;
 use jiff::Timestamp;
-use locket_core::{AppendError, Author, Batch, Digest, Key, Log, Page, Position};
+use locket_core::{AppendError, Author, Batch, Digest, DurableLog, Key, Log, Page, Position};
 use slatedb::object_store::{
     self, ObjectStore, local::LocalFileSystem, parse_url_opts, path::Path, prefix::PrefixStore,
 };
@@ -243,6 +243,8 @@ impl Durable {
         reply
     }
 }
+
+impl DurableLog for Durable {}
 
 impl Log for Durable {
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {

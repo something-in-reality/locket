@@ -9,11 +9,11 @@
 //! The log host serves its log and accepts logins:
 //!
 //! ```no_run
-//! use locket_core::{Author, Log, PublicKey, SecretKey};
+//! use locket_core::{Author, DurableLog, PublicKey, SecretKey};
 //! use locket_net::{Net, Public, Stream};
 //!
 //! # async fn start_session(stream: Stream) {}
-//! async fn run<L: Log + 'static, F: Future<Output = L> + Send + 'static>(
+//! async fn run<L: DurableLog + 'static, F: Future<Output = L> + Send + 'static>(
 //!     key: SecretKey,
 //!     locket: PublicKey,
 //!     log: impl Fn(Author) -> F + Send + Sync + 'static,
@@ -58,7 +58,7 @@ use iroh::{
     protocol::{Router, RouterBuilder},
 };
 use iroh_mdns_address_lookup::MdnsAddressLookup;
-use locket_core::{Author, HostName, Log, PublicKey, SecretKey, relay_token};
+use locket_core::{Author, DurableLog, HostName, PublicKey, SecretKey, relay_token};
 use tokio::{io::Join, sync::watch};
 
 use crate::{client::Client, server::Handler, wire::Call};
@@ -125,10 +125,10 @@ impl Net {
     /// Returns the log that `host` serves.
     ///
     /// It connects when it is used, and again after 1 s when the connection is lost. A blob is
-    /// transferred through a temporary file, and [`load`](Log::load) returns it after it has
-    /// verified the digest.
+    /// transferred through a temporary file, and [`load`](locket_core::Log::load) returns it after
+    /// it has verified the digest.
     #[must_use]
-    pub fn log(&self, host: PublicKey) -> impl Log + Clone + use<> {
+    pub fn log(&self, host: PublicKey) -> impl DurableLog + Clone + use<> {
         Client::new(self.clone(), host)
     }
 
@@ -160,7 +160,7 @@ impl Net {
         login: impl Fn(Stream) -> F + Send + Sync + 'static,
     ) -> RouterBuilder
     where
-        L: Log + 'static,
+        L: DurableLog + 'static,
         G: Future<Output = L> + Send + 'static,
         F: Future<Output = ()> + Send + 'static,
     {

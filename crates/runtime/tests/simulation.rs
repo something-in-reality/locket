@@ -17,8 +17,8 @@ use bytes::Bytes;
 use futures::future::{join, join_all, poll_fn, select};
 use jiff::Timestamp;
 use locket_core::{
-    self as core, AppName, AppendError, Argument, Author, Batch, Connected, Digest, Event, Failed,
-    FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
+    self as core, AppName, AppendError, Argument, Author, Batch, Connected, Digest, DurableLog,
+    Event, Failed, FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
 };
 use locket_runtime::{App, Outside, Runtime};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -61,6 +61,8 @@ impl<L> Slow<L> {
         }
     }
 }
+
+impl<L: Log> DurableLog for Slow<L> {}
 
 impl<L: Log> Log for Slow<L> {
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {

@@ -19,8 +19,8 @@ use bytes::Bytes;
 use jiff::Timestamp;
 use locket_core::{
     App, AppName, AppendError, Argument, Author, Batch, Call, Configuration, Declared, Digest,
-    Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position, Record,
-    SecretKey, Signed,
+    DurableLog, Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position,
+    Record, SecretKey, Signed,
 };
 use locket_runtime::{Outside, Result, Runtime};
 use serde::{Deserialize, Serialize};
@@ -181,6 +181,8 @@ impl Memory {
     }
 }
 
+impl DurableLog for Memory {}
+
 impl Log for Memory {
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
         let is_read = |event: &&Event| prefixes.iter().any(|it| event.key.starts_with(it));
@@ -290,6 +292,8 @@ impl Past {
         self.visit.lock().expect("no panic").clone().expect("a web request")
     }
 }
+
+impl DurableLog for Past {}
 
 impl Log for Past {
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {

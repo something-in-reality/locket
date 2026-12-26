@@ -16,7 +16,7 @@ use std::{collections::BTreeMap, env, fs, path::Path, time::Duration};
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use http::Request;
-use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage};
+use locket_core::{Author, Connected, Credential, DurableLog, HostName, Key, Log, Storage};
 use locket_log::{Store, storage};
 use locket_net::{Net, Public, Stream};
 use locket_runtime::Runtime;
@@ -107,7 +107,7 @@ async fn open(Storage { url, key }: &Storage) -> Store {
 }
 
 /// Runs what the log declares for this host, and publishes its state.
-async fn follow<L: Log + 'static, D: Log + Clone + 'static>(
+async fn follow<L: Log + 'static, D: DurableLog + Clone + 'static>(
     credential: &Credential,
     log: L,
     durable: D,

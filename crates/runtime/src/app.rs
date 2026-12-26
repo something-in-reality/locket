@@ -8,8 +8,8 @@ use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri};
 use locket_core::{
     self as core, Answer, AppName, AppendError, Argument, Author, Batch, Call, Configuration,
-    Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, SecretKey,
-    Signed,
+    DurableLog, Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record,
+    SecretKey, Signed,
 };
 use tokio::io::AsyncReadExt;
 use wasmtime::{
@@ -29,8 +29,7 @@ use crate::{
 ///
 /// It uses the log in two ways. The apps read `log`, whose futures can complete before the events
 /// are durable. The effects of the apps, which are requests to accounts and web responses, follow
-/// `durable`, whose futures complete when every event that has been ordered up to then is durable.
-/// A client of a remote log is both.
+/// `durable`. A client of a remote log is both.
 pub struct Runtime<L: 'static, D, O> {
     host: HostName,
     key: SecretKey,
@@ -52,7 +51,7 @@ struct Loaded<L: 'static> {
     accounts: Arc<BTreeMap<String, Account>>,
 }
 
-impl<L: Log + 'static, D: Log + 'static, O: Outside> Runtime<L, D, O> {
+impl<L: Log + 'static, D: DurableLog + 'static, O: Outside> Runtime<L, D, O> {
     /// Creates a runtime on the host `host`, which has the key `key`.
     ///
     /// # Errors
@@ -163,7 +162,7 @@ struct Progress {
     at: Position,
 }
 
-impl<L: Log + 'static, D: Log + 'static, O: Outside> App<L, D, O> {
+impl<L: Log + 'static, D: DurableLog + 'static, O: Outside> App<L, D, O> {
     /// Handles the events of the log, and performs the requests of the app. It does not return.
     ///
     /// An event type that is new to the app is handled from its configuration on. If a call fails,
