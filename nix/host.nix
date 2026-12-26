@@ -1,16 +1,16 @@
-# A NixOS host: `locketd`, its secrets, and how it switches to another system.
+# A NixOS host: the daemon `locket host`, its secrets, and how it switches to another system.
 #
-# This module and `locketd` share:
+# This module and the daemon share:
 #
 # - `$CREDENTIALS_DIRECTORY/locket`: the credential of the host.
-# - `/run/locket/connected`: `locketd` creates it once it has connected to a relay or another host.
-# - `/var/lib/locket/secrets/<name>`: the secrets of the system `/nix/store/<name>`, which `locketd` writes before it
-#   switches. `locketd secrets` decrypts those of `/run/current-system` into the directory `/run/secrets`.
-# - `locket-switch <path>`: `locketd` runs it for the system of the current configuration, also after a start. Its status
+# - `/run/locket/connected`: the daemon creates it every 10 s while it is connected to a relay or another host.
+# - `/var/lib/locket/secrets/<name>`: the secrets of the system `/nix/store/<name>`, which the daemon writes before it
+#   switches. `locket host secrets` decrypts those of `/run/current-system` into the directory `/run/secrets`.
+# - `locket-switch <path>`: the daemon runs it for the system of the current configuration, also after a start. Its status
 #   is the outcome: 0 if the system runs, 3 if its boot has failed, 4 if a reboot is pending, and any other if the switch
-#   has failed. It restarts `locketd` when it has switched.
+#   has failed. The switch restarts the daemon if its unit has changed.
 # - `/run/sshd.socket`: `sshd -i` serves each connection, and accepts the keys in `/run/locket/authorized_keys`, a file that
-#   `locketd` writes, for every user.
+#   the daemon writes, for every user.
 {
   config,
   lib,
@@ -19,10 +19,10 @@
   ...
 }:
 let
-  cfg = config.services.locketd;
+  cfg = config.services.locket;
   host = config.networking.hostName;
   isDefined = option: lib.length option.definitions > 1;
-  locketd = lib.getExe' cfg.package "locketd";
+  daemon = "${lib.getExe' cfg.package "locket"} host";
 
   esp = config.boot.loader.efi.efiSysMountPoint;
   credential = "${esp}/loader/credentials/locket.cred";
@@ -57,14 +57,9 @@ let
       if ${entriesOf "$system"} | grep -qF +0-; then exit 3; fi
       nix-env --profile ${profile} --set "$system"
       if "$system/bin/switch-to-configuration" check; then
-        # Waits for a new connection from here on, as the switch can end in emergency mode, which stops this script.
-        rm -f /run/locket/connected
+        # It starts first, as the switch can end in emergency mode, which stops this script.
         systemctl start --no-block locket-connected
-        if ! "$system/bin/switch-to-configuration" switch && [ "$(readlink -f /run/current-system)" != "$system" ]; then
-          touch /run/locket/connected
-          exit 1
-        fi
-        systemctl restart locketd
+        "$system/bin/switch-to-configuration" switch || [ "$(readlink -f /run/current-system)" = "$system" ]
       else
         "$system/bin/switch-to-configuration" boot
       fi
@@ -76,10 +71,10 @@ let
 in
 {
   options = {
-    services.locketd = {
+    services.locket = {
       package = lib.mkOption {
         type = lib.types.package;
-        description = "The package with `locketd`.";
+        description = "The package with `locket`.";
       };
       secrets = lib.mkOption {
         type = lib.types.attrsOf lib.types.path;
@@ -142,23 +137,24 @@ in
     ];
 
     systemd.services = {
-      locketd = {
+      locket = {
         description = "Locket";
         wantedBy = [ "multi-user.target" ];
         unitConfig.RequiresMountsFor = credential;
         path = [
           config.nix.package
           (pkgs.writeShellScriptBin "locket-switch" ''
-            # In a unit of its own, which continues when `locketd` restarts, and one after another.
+            # In a unit of its own, which continues when the daemon restarts, and one after another.
             exec systemd-run --quiet --collect --wait --setenv=PATH="$PATH" --property=SyslogIdentifier=locket-switch \
               ${lib.getExe' pkgs.util-linux "flock"} /run/lock/locket-switch ${switch} "$1"
           '')
         ];
-        restartIfChanged = false;
+        # One restart at the end of a switch, if this unit has changed.
+        stopIfChanged = false;
         serviceConfig = {
-          ExecStart = locketd;
+          ExecStart = daemon;
           LoadCredential = "locket:${credential}";
-          # `locketd` ends before the `locket-switch` that restarts it.
+          # The daemon ends before the `locket-switch` that waits for its restart.
           KillMode = "mixed";
           Restart = "always";
           RestartSec = 5;
@@ -182,7 +178,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = "${locketd} secrets";
+          ExecStart = "${daemon} secrets";
           LoadCredential = "locket:${credential}";
           RuntimeDirectory = "secrets";
           RuntimeDirectoryMode = "0700";
@@ -191,22 +187,37 @@ in
 
       # `boot-complete.target` starts it in a boot that systemd-boot counts, and `locket-switch` after a switch.
       locket-connected = {
-        description = "Reboots unless locketd connects or the system has booted before";
+        description = "Reboots unless the host connects or the system has booted before";
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];
         unitConfig.DefaultDependencies = false;
         restartIfChanged = false;
-        path = [ pkgs.jq ];
+        path = [
+          pkgs.jq
+          pkgs.util-linux
+        ];
         environment.LIMIT = "600";
         serviceConfig.Type = "oneshot";
         script = ''
-          until [ -e /run/locket/connected ]; do
-            if [ $SECONDS -ge $LIMIT ]; then
-              # A system that has booted before has an entry without a counter.
-              if ${entriesOf "/run/current-system"} | grep -qvF +; then exit; fi
-              ${isLoggedIn} || { systemctl reboot; exit 1; }
+          while :; do
+            SECONDS=0
+            flock --timeout "$LIMIT" /run/lock/locket-switch true || true
+            system=$(readlink -f /run/current-system)
+            # The daemon notices after up to 20 s that the switch has broken its connection.
+            sleep 30
+            rm -f /run/locket/connected
+            until [ -e /run/locket/connected ]; do
+              if [ $SECONDS -ge $LIMIT ]; then
+                # A system that has booted before has an entry without a counter.
+                if ${entriesOf "/run/current-system"} | grep -qvF +; then exit; fi
+                ${isLoggedIn} || { systemctl reboot; exit 1; }
+              fi
+              sleep 1
+            done
+            # Begins again if another switch has begun in the meantime.
+            if flock --nonblock /run/lock/locket-switch true && [ "$(readlink -f /run/current-system)" = "$system" ]; then
+              exit
             fi
-            sleep 1
           done
         '';
       };

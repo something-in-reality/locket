@@ -6,11 +6,16 @@ use std::{
     process::Stdio,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
 use locket_core::{AppName, Digest, HostName};
 use serde::{Deserialize, de::DeserializeOwned};
-use tokio::process::{Child, Command};
+use tokio::{
+    io::empty,
+    process::{Child, Command},
+};
+
+use crate::process::output;
 
 /// The configuration, as `flake.nix` declares it.
 #[derive(Deserialize)]
@@ -65,7 +70,8 @@ pub(crate) async fn apps() -> Result<BTreeMap<AppName, App>> {
 }
 
 async fn evaluate<T: DeserializeOwned>(arguments: &[&str]) -> Result<T> {
-    let json = output(Command::new("nix").args(["eval", "--json"]).args(arguments)).await?;
+    let json =
+        output(Command::new("nix").args(["eval", "--json"]).args(arguments), empty()).await?;
     Ok(serde_json::from_str(&json)?)
 }
 
@@ -84,7 +90,7 @@ pub(crate) async fn closure(
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let store = async |options: &str, paths: &[PathBuf]| {
         let mut command = Command::new("nix-store");
-        let paths = output(command.args(options.split(' ')).args(paths)).await?;
+        let paths = output(command.args(options.split(' ')).args(paths), empty()).await?;
         anyhow::Ok(paths.lines().map(PathBuf::from).collect::<Vec<_>>())
     };
     let all = store("--query --requisites", &[system.to_owned()]).await?;
@@ -117,48 +123,15 @@ pub(crate) async fn commit(deployed: &str) -> Result<String> {
         is_successor || deployed.is_empty(),
         "this branch does not contain the deployed commit {deployed}: pull or merge it"
     );
-    Ok(git(&["rev-parse", "HEAD"]).await?.trim().to_owned())
+    git(&["rev-parse", "HEAD"]).await
 }
 
 /// Runs a command of Git, and returns its output.
 pub(crate) async fn git(arguments: &[&str]) -> Result<String> {
-    output(Command::new("git").args(arguments)).await
+    output(Command::new("git").args(arguments), empty()).await
 }
 
 /// Returns the first seven characters of a commit or a digest.
 pub(crate) fn short(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
-}
-
-/// Returns the standard output of a process.
-///
-/// Its error is the last message of Nix or Git, without the trace before it.
-async fn output(command: &mut Command) -> Result<String> {
-    let output = command.stdin(Stdio::null()).output().await.context("`nix` or `git`")?;
-    if !output.status.success() {
-        bail!("{}", message(&String::from_utf8_lossy(&output.stderr)));
-    }
-    Ok(String::from_utf8(output.stdout)?)
-}
-
-fn message(stderr: &str) -> &str {
-    let start = ["error:", "fatal:"].iter().filter_map(|it| Some(stderr.rfind(it)? + it.len()));
-    stderr[start.max().unwrap_or(0)..].trim()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_has_no_trace() {
-        let trace = "error:\n       … while calling the 'throw' builtin\n         at /nix/store/x:1:2:\n\n       \
-                     error: app `blog`: there is no host `web`: add `hosts.web`\n";
-        assert_eq!(message(trace), "app `blog`: there is no host `web`: add `hosts.web`");
-        let trace = "error:\n       … while evaluating the option `x':\n\n       error:\n       \
-                     Failed assertions:\n       - set `y`\n";
-        assert_eq!(message(trace), "Failed assertions:\n       - set `y`");
-        assert_eq!(message("fatal: not a git repository\n"), "not a git repository");
-        assert_eq!(message("something else\n"), "something else");
-    }
 }

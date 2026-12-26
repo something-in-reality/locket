@@ -1,4 +1,4 @@
-# `example/` on two hosts, deployed with `locket` to `locketd`. A third machine is the internet: the public cache and the
+# `example/` on two hosts, deployed with `locket`. A third machine is the internet: the public cache and the
 # service that sends emails.
 #
 # `example/` differs in this from what it is in the repository:
@@ -97,7 +97,7 @@ let
         (import ./disk.nix paths)
         {
           nixpkgs.hostPlatform = platform;
-          services.locketd = {
+          services.locket = {
             package = locket;
             secrets = { };
           };

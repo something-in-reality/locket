@@ -9,7 +9,7 @@ with subtest("a service has its secret, and a user the files of `home/`"):
 
 with subtest("a login does not depend on the log"):
     # Without its storage, the log host opens no log.
-    server.succeed("mv /var/lib/locket/log /root/log && touch /var/lib/locket/log && systemctl restart locketd")
+    server.succeed("mv /var/lib/locket/log /root/log && touch /var/lib/locket/log && systemctl restart locket")
     assert locket("run alice@server whoami") == "alice\n"
     server.succeed("rm /var/lib/locket/log && mv /root/log /var/lib/locket/log")
     assert "comment@1/hello/000000" in locket("log")

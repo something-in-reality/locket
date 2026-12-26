@@ -26,7 +26,7 @@ with subtest("the app `alerts` sends one email"):
     assert email["headers"]["authorization"] == "Bearer token"
 
 with subtest("the log host does not send it again after a start"):
-    server.succeed("systemctl restart locketd")
+    server.succeed("systemctl restart locket")
     wait_for("answer@1/alerts/resend/workstation")
     internet.sleep(duration=dt.timedelta(seconds=20))
     assert len(emails()) == 1

@@ -43,7 +43,7 @@ def booted(name):
 
 
 def log_in():
-    """Logs in as `locketd` connects a login, which does not need `locketd` to be connected."""
+    """Logs in as the daemon connects a login, which does not need the daemon to be connected."""
     ssh = "ssh -o StrictHostKeyChecking=no alice@unix/run/sshd.socket"
     machine.succeed(f"systemd-run --unit=session {ssh} sleep infinity")
     machine.wait_until_succeeds("loginctl list-sessions | grep alice")

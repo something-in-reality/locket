@@ -15,7 +15,7 @@ use wasmtime::{Result, ensure};
 
 /// The network, the clock and the randomness that apps use.
 ///
-/// `locketd` implements it with the network. A simulation generates answers, faults and times from
+/// `locket host` implements it with the network. A simulation generates answers, faults and times from
 /// a seed, and runs under [tokio's paused clock](https://docs.rs/tokio/latest/tokio/time/fn.pause.html), which measures the intervals
 /// between attempts.
 pub trait Outside: Send + Sync + 'static {

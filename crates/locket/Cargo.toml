@@ -12,23 +12,33 @@ publish.workspace = true
 anyhow.workspace = true
 bip39.workspace = true
 blake3.workspace = true
+bytes.workspace = true
 clap.workspace = true
 derive_more.workspace = true
 futures.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 jiff.workspace = true
 locket-core.workspace = true
+locket-log.workspace = true
 locket-net.workspace = true
 locket-runtime.workspace = true
 rand.workspace = true
-rustix = { workspace = true, features = ["system"] }
+reqwest.workspace = true
+rustix = { workspace = true, features = ["process", "system"] }
 serde.workspace = true
 serde_json.workspace = true
 ssh-key.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
-locket-log.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

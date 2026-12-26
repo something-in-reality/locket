@@ -20,12 +20,12 @@ let
     module: (nixosConfigurations.machine.extendModules { modules = [ module ]; }).config.system.build;
 
   initrd = text: { boot.initrd.systemd.contents."/etc/test".text = text; };
-  # Has no address, so `locketd` does not connect.
+  # Has no address, so the daemon does not connect.
   offline.systemd.network.networks.ethernet.address = [ "192.0.2.15/24" ];
 
   systems = lib.mapAttrs (name: module: (machine module).toplevel) {
     # Another secret.
-    good.services.locketd.secrets."machine/token" = lib.mkForce (pkgs.writeText "token" "");
+    good.services.locket.secrets."machine/token" = lib.mkForce (pkgs.writeText "token" "");
     newer.environment.etc.test.text = "newer";
     inherit offline;
     # Another initrd, as with another kernel.
@@ -80,7 +80,7 @@ lib.mapAttrs'
           booted("good")
 
       with subtest("keeps a system that has booted before when the network is away"):
-          machine.succeed("ip address flush eth0; systemctl restart locketd")
+          machine.succeed("ip address flush eth0; systemctl restart locket")
           machine.succeed("systemctl start locket-connected", timeout=boot)
           machine.fail("test -e /run/locket/connected")
           reboot()

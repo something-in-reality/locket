@@ -2354,21 +2354,30 @@ dependencies = [
  "anyhow",
  "bip39",
  "blake3",
+ "bytes",
  "clap",
  "derive_more",
  "futures",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff",
  "locket-core",
  "locket-log",
  "locket-net",
  "locket-runtime",
  "rand 0.10.4",
+ "reqwest",
  "rustix",
  "serde",
  "serde_json",
  "ssh-key",
  "tempfile",
  "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2458,32 +2467,6 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "wit-parser",
-]
-
-[[package]]
-name = "locketd"
-version = "0.6.0"
-dependencies = [
- "bytes",
- "data-encoding",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jiff",
- "locket-core",
- "locket-log",
- "locket-net",
- "locket-runtime",
- "rand 0.10.4",
- "reqwest",
- "rustix",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

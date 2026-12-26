@@ -95,7 +95,7 @@ let
       ++ lib.optionals (!isDarwin host) [
         ./host.nix
         {
-          services.locketd = {
+          services.locket = {
             package = lib.mkDefault self.packages.${host.platform}.default;
             secrets = secretsOf host;
           };
