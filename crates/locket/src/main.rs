@@ -11,7 +11,7 @@ mod nix;
 mod process;
 mod run;
 
-use std::{fs, io, io::Read, io::Write, process::ExitCode};
+use std::{fs, io, io::Read, io::Write, process::ExitCode, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -61,10 +61,17 @@ enum Command {
     /// Run the daemon of this host
     #[command(hide = true)]
     Host {
-        /// Decrypt the secrets of the running system instead
-        #[arg(value_parser = ["secrets"])]
-        task: Option<String>,
+        #[command(subcommand)]
+        task: Option<Task>,
     },
+}
+
+#[derive(clap::Subcommand)]
+enum Task {
+    /// Decrypt the secrets of the running system
+    Secrets,
+    /// Wait until the host is connected, and fail after SECONDS if it has to reboot
+    Watch { seconds: u64 },
 }
 
 #[derive(clap::Subcommand)]
@@ -119,7 +126,10 @@ async fn execute(command: Command) -> Result<ExitCode> {
             println!("{}", key::credential(host, &nix::configuration().await?, &key::locket()?)?);
         }
         Command::Host { task: None } => host::run().await?,
-        Command::Host { task: Some(_) } => host::secrets()?,
+        Command::Host { task: Some(Task::Secrets) } => host::secrets().await?,
+        Command::Host { task: Some(Task::Watch { seconds }) } => {
+            host::watch(Duration::from_secs(seconds)).await?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
