@@ -43,7 +43,9 @@ let
     in
     ''[ "${parts "/run/booted-system"}" = "${parts profile}" ]'';
 
-  isLoggedIn = ''loginctl list-sessions --json=short | jq --exit-status 'any(.class | startswith("user"))' > /dev/null'';
+  # Whether a user has a session. One in the state `closing` has ended and left processes behind.
+  isLoggedIn = "loginctl show-session --property=State --value $(${userSessions}) | grep -qxE 'active|online'";
+  userSessions = ''loginctl list-sessions --json=short | jq -r '.[] | select(.class | startswith("user")).session' '';
 
   switch = pkgs.writeShellScript "locket-switch" ''
     set -e
@@ -117,7 +119,7 @@ in
           config.nix.package
           (pkgs.writeShellScriptBin "locket-switch" ''
             # In a unit of its own, which continues when `locketd` restarts, and one after another.
-            exec systemd-run --quiet --collect --wait --setenv=PATH="$PATH" \
+            exec systemd-run --quiet --collect --wait --setenv=PATH="$PATH" --property=SyslogIdentifier=locket-switch \
               ${lib.getExe' pkgs.util-linux "flock"} /run/lock/locket-switch ${switch} "$1"
           '')
         ];

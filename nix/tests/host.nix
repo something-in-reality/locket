@@ -7,7 +7,7 @@ let
     (self.lib.mkFlake { inputs.self.outPath = "${self}/nix/tests/host"; } {
       log = {
         hosts = [ "machine" ];
-        storage = "/var/lib/locket/log";
+        storage = "file:///var/lib/locket/log";
       };
       hosts.machine = {
         platform = pkgs.stdenv.hostPlatform.system;
@@ -125,6 +125,7 @@ pkgs.testers.runNixOSTest {
 
 
       def log_out():
+          """Ends the session, whose `sleep` continues."""
           machine.succeed("systemctl stop session")
 
 
