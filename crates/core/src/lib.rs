@@ -50,11 +50,12 @@ mod log;
 mod records;
 
 pub use configuration::{
-    App, AppName, Archive, Argument, Configuration, Declared, HostName, InvalidName, System,
+    App, AppName, Archive, Argument, Configuration, Declared, HostName, InvalidName, Service,
+    System,
 };
 pub use credential::{Credential, Storage};
 pub use encoding::{DecodeError, Digest, Encoded, Signed};
 pub use event::{Author, Event, Key, Position, Record};
-pub use key::{DecryptError, Encrypted, PublicKey, SecretKey, derive_key};
+pub use key::{DecryptError, Encrypted, PublicKey, SecretKey, derive_key, relay_token};
 pub use log::{AppendError, Batch, Log, Page};
 pub use records::{Address, Answer, Connected, Failed, Handled, Outcome, Request, Switched};

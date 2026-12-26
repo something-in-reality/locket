@@ -80,26 +80,21 @@ in
         type = lib.types.attrsOf lib.types.path;
         description = "The encrypted secrets, by their paths in `/run/secrets`.";
       };
-      public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP and HTTPS";
-    };
-
-    locket.records = lib.mkOption {
-      type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
-      default = [ ];
-      apply = map (record: { ttl = 1; } // record);
-      example = [
-        { name = "mail.example.org"; }
-        {
-          name = "example.org";
-          type = "MX";
-          content = "mail.example.org";
-          priority = 10;
-        }
-      ];
-      description = ''
-        The DNS records of the services, with the fields of Cloudflare's API. One without a type has the addresses of the
-        public hosts.
-      '';
+      addresses = lib.mkOption {
+        type = lib.types.attrsOf lib.types.port;
+        default = { };
+        example."mail.example.org" = 8080;
+        description = ''
+          The addresses of the services of this host that answer HTTP, and their ports at the loopback address. They
+          are reached like the addresses of apps.
+        '';
+      };
+      records = lib.mkOption {
+        type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+        default = [ ];
+        description = "The DNS records of the services, with the fields of Cloudflare's API. One without a `type` has the addresses of the public hosts.";
+      };
+      public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP, HTTPS and the relay";
     };
 
     # A service that names a secret restarts when the secret changes.
@@ -257,9 +252,11 @@ in
     # A switch starts each active target again, and would wait for `locket-connected`.
     systemd.targets.boot-complete.unitConfig.X-OnlyManualStart = true;
 
+    # HTTP, HTTPS and the relay.
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.public [
       80
       443
+      3340
     ];
 
     services.openssh = {

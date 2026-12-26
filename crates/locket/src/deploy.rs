@@ -12,19 +12,15 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
-    Address, App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared, Digest,
-    Encoded, Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Signed, Switched, System,
+    App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared, Digest, Encoded,
+    Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Service, Signed, Switched, System,
     derive_key,
 };
 use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Shape, World, link};
-use serde_json::Value;
 use tokio::time::{Instant, timeout};
 
-use crate::{
-    diff, key, nix,
-    providers::{account, google_cloud, line, records},
-};
+use crate::{diff, key, nix, providers};
 
 /// The contents of an archive that the log does not have.
 const ABSENT: [u8; 32] = [0; 32];
@@ -56,83 +52,29 @@ struct Linked {
     shapes: BTreeMap<String, Shape>,
     /// The components that the log does not have.
     components: Vec<PathBuf>,
-    /// The records of the modules.
-    records: Vec<Value>,
+    /// The DNS records of the modules.
+    records: Vec<serde_json::Value>,
 }
 
-/// Creates a client of the log, which connects when it is used.
-pub(crate) async fn open() -> Result<Locket<impl Log>> {
+/// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is set.
+pub(crate) async fn open(shows: Option<bool>) -> Result<Locket<impl Log>> {
     let (key, declared) = (key::locket()?, nix::configuration().await?);
+    // r[provider.failed]
+    if let Some(shows) = shows {
+        providers::machines(&key, &declared, shows).await?;
+    }
     let (net, host) = (Net::locket(key.clone(), Public).await?, &declared.log.hosts[0]);
     let log = net.log(derive_key(&key, &host.to_string()).public());
+    if timeout(Duration::from_secs(5), log.read(&[], None)).await.is_err() {
+        eprintln!("waiting for `{host}`, which serves the log");
+        log.read(&[], None).await;
+    }
     Ok(Locket { key, declared, log })
 }
 
 impl<L: Log> Locket<L> {
-    /// Waits until the log answers.
-    pub(crate) async fn connect(&self) {
-        if timeout(Duration::from_secs(5), self.log.read(&[], None)).await.is_err() {
-            eprintln!("waiting for `{}`, which serves the log", self.declared.log.hosts[0]);
-            self.log.read(&[], None).await;
-        }
-    }
-
-    /// Makes the machines and the storage of the log, or prints what would change.
-    async fn machines(&self, shows: bool) -> Result<()> {
-        let Some(google_cloud) = &self.declared.google_cloud else { return Ok(()) };
-        let token = google_cloud::token(&self.token("google-cloud.secret")?).await?;
-        let credential = |host: &HostName| key::credential(host.clone(), &self.declared, &self.key);
-        google_cloud.apply(&account(token, shows), &self.declared.log.storage, credential).await
-    }
-
-    /// Makes the records of the apps and of `modules`, or prints what would change. Without a provider, it prints them.
-    async fn names(&self, declared: &Declared, modules: &[Value], shows: bool) -> Result<()> {
-        let public = declared.public.iter().map(HostName::to_string).collect();
-        let waits = !shows && self.declared.cloudflare.is_some();
-        let records = records(declared, modules, &self.addresses(&public, waits).await);
-        let Some(cloudflare) = &self.declared.cloudflare else {
-            for record in &records {
-                println!("  {}", line(record));
-            }
-            return Ok(());
-        };
-        let account = account(self.token("cloudflare.secret")?, shows);
-        cloudflare.apply(&account, &records).await
-    }
-
-    /// Returns the known addresses of the hosts `public`.
-    ///
-    /// If `waits` is set, each host that is connected has one.
-    async fn addresses(&self, public: &BTreeSet<String>, waits: bool) -> Vec<Address> {
-        let keys = [Key::of::<Address>(""), Key::of::<Connected>("")];
-        let (mut missing, mut addresses) = (BTreeSet::new(), BTreeMap::new());
-        let mut page = self.log.read(&keys, None).await;
-        loop {
-            for event in page.events.iter().filter(|event| public.contains(event.key.id())) {
-                let host = event.key.id().to_owned();
-                if let Ok(Some(address)) = event.decode::<Address>() {
-                    addresses.insert(host, address);
-                } else if let Ok(Some(Connected::Connected)) = event.decode() {
-                    missing.insert(host);
-                }
-            }
-            missing.retain(|host| !addresses.contains_key(host));
-            if !waits || missing.is_empty() {
-                return addresses.into_values().collect();
-            }
-            page = self.log.read(&keys, Some(page.position)).await;
-        }
-    }
-
-    /// Returns the credential of a vendor, from a file beside `flake.nix`.
-    fn token(&self, file: &str) -> Result<String> {
-        Ok(String::from_utf8(key::unseal(Path::new(file), file, &self.key)?)?.trim().to_owned())
-    }
-
     /// Prints what a deployment would change.
     pub(crate) async fn diff(&self) -> Result<()> {
-        self.machines(true).await?;
-        self.connect().await;
         let deployed = self.deployed().await?;
         let (hosts, Linked { declared, mut worlds, records, .. }) = self.prepare(&deployed).await?;
         for App { component, .. } in deployed.declared.apps.values() {
@@ -147,14 +89,11 @@ impl<L: Log> Locket<L> {
             diff::app(app, &worlds)
         }));
         println!("{}", if changes.is_empty() { "no changes".into() } else { changes.join("\n") });
-        self.names(&declared, &records, true).await
+        providers::names(self, &declared, &records, true).await
     }
 
     /// Deploys the configuration, and prints the outcome of each host. Fails if one has not switched.
     pub(crate) async fn deploy(&self) -> Result<ExitCode> {
-        // r[provider.failed]
-        self.machines(false).await?;
-        self.connect().await;
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
         let (mut hosts, Linked { declared, shapes, components, records, .. }) =
@@ -173,9 +112,8 @@ impl<L: Log> Locket<L> {
             anyhow!("another deployment was published in the meantime: run `locket deploy` again")
         })?;
         println!("deployment {number}");
-        let follow = self.follow(position, &next, |line| println!("{line}"));
-        let (succeeded, named) = future::join(follow, self.names(&declared, &records, false)).await;
-        named?;
+        let succeeded = self.follow(position, &next, |line| println!("{line}")).await;
+        providers::names(self, &declared, &records, false).await?;
         Ok(u8::from(!succeeded).into())
     }
 
@@ -215,11 +153,22 @@ impl<L: Log> Locket<L> {
         let archives = old.values().flat_map(|host| &host.archives);
         let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, public, records, .. }) in hosts {
+        for (name, nix::Host { path, secrets, public, addresses, records, .. }) in hosts {
             linked.records.extend(records);
             let key = self.host(&name);
             if public {
                 linked.declared.public.insert(name.clone());
+            }
+            for (address, port) in addresses {
+                let of_app = Some(&Argument::Setting(address.clone()));
+                let mut apps = linked.declared.apps.values();
+                let service = Service { host: name.clone(), port };
+                ensure!(
+                    !apps.any(|app| app.arguments.get("address") == of_app)
+                        && linked.declared.services.insert(address.clone(), service).is_none(),
+                    "host `{name}` has a service with the address `{address}`, which is taken: \
+                     change one of them"
+                );
             }
             let secrets = secrets.iter().map(|(secret, file)| {
                 let contents = key::unseal(file, &format!("modules/{secret}.secret"), &self.key)?;
@@ -424,27 +373,6 @@ mod tests {
         assert_eq!(origin, "https://example.org");
         let server = "server".parse().unwrap();
         assert_eq!(**token[&server].decrypt(&locket.host(&server)).unwrap(), *b"token");
-    }
-
-    #[tokio::test]
-    async fn a_public_host_that_is_connected_has_an_address() {
-        let locket = locket().await;
-        let publish = async |host, ipv4: Option<&str>| {
-            let mut batch = Batch::after(locket.log.read(&[], None).await.position);
-            match ipv4.map(str::to_owned) {
-                None => batch.publish(host, Some(&Connected::Connected)),
-                ipv4 => batch.publish(host, Some(&Address { ipv4, ipv6: None })),
-            }
-            locket.log.append(batch).await.unwrap();
-        };
-        publish("laptop", Some("203.0.113.1")).await;
-        publish("server", None).await;
-        let public = ["offline", "server"].map(str::to_owned).into();
-        assert_eq!(locket.addresses(&public, false).await, []);
-        let (addresses, ()) =
-            tokio::join!(locket.addresses(&public, true), publish("server", Some("203.0.113.7")));
-        assert_eq!(addresses.len(), 1);
-        assert_eq!(addresses[0].ipv4.as_deref(), Some("203.0.113.7"));
     }
 
     #[tokio::test]

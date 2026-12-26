@@ -1,15 +1,5 @@
 # A mail server that sends through a relay, whose password is `relay.secret`.
 {
-  locket.records = [
-    { name = "mail.example.org"; }
-    {
-      name = "example.org";
-      type = "MX";
-      content = "mail.example.org";
-      priority = 10;
-    }
-  ];
-
   # The proxy answers the challenges from the directory `webroot`.
   security.acme = {
     acceptTerms = true;
@@ -19,6 +9,17 @@
       postRun = "systemctl restart stalwart";
     };
   };
+
+  services.locket.addresses."mail.example.org" = 8080;
+  services.locket.records = [
+    { name = "mail.example.org"; }
+    {
+      name = "example.org";
+      type = "MX";
+      content = "mail.example.org";
+      priority = 10;
+    }
+  ];
 
   services.stalwart = {
     enable = true;
@@ -38,6 +39,10 @@
       server.listener.smtp = {
         bind = [ "[::]:25" ];
         protocol = "smtp";
+      };
+      server.listener.http = {
+        bind = [ "127.0.0.1:8080" ];
+        protocol = "http";
       };
       queue.strategy.route = [ { "else" = "'relay'"; } ];
       queue.route.relay = {

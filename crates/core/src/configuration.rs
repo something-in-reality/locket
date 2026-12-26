@@ -7,7 +7,7 @@ use std::{
 use derive_more::Display;
 use serde::{Deserialize, Serialize};
 
-use crate::{Digest, Encoded, Encrypted, PublicKey, Record, Signed};
+use crate::{Digest, Encoded, Encrypted, Event, PublicKey, Record, Signed};
 
 /// The desired state of a locket.
 ///
@@ -27,6 +27,17 @@ pub struct Configuration {
 
 impl Record for Signed<Configuration> {
     const TYPE: &'static str = "configuration@1";
+}
+
+impl Configuration {
+    // r[key.authority]
+    /// Returns the configuration that `event` publishes, if it is valid: it has a signature of the
+    /// key of `locket`, and a greater number than `last`, that of the current configuration.
+    #[must_use]
+    pub fn accept(event: &Event, locket: &PublicKey, last: u64) -> Option<Self> {
+        let signed = event.decode::<Signed<Self>>().ok()??;
+        signed.verify(locket).ok().filter(|configuration| configuration.number > last)
+    }
 }
 
 /// The desired state of a host.
@@ -61,6 +72,17 @@ pub struct Declared {
     pub apps: BTreeMap<AppName, App>,
     /// The hosts that accept connections from outside the locket.
     pub public: BTreeSet<HostName>,
+    /// The services of modules that answer web requests, by their addresses.
+    pub services: BTreeMap<String, Service>,
+}
+
+/// A service of a module that answers web requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    /// The host that imports the module.
+    pub host: HostName,
+    /// The port at the loopback address of the host.
+    pub port: u16,
 }
 
 /// The desired state of an app.

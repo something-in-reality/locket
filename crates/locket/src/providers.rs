@@ -2,89 +2,118 @@
 //!
 //! The present resources are read each time, so nothing about them is stored.
 
-pub(crate) mod cloudflare;
+mod cloudflare;
 pub(crate) mod google_cloud;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Result, ensure};
-use locket_core::{Address, App, Argument, Declared};
-use reqwest::{Method, StatusCode, header::CONTENT_TYPE};
+use http::{Method, Request, StatusCode, header};
+use locket_core::{Address, Argument, Declared, Key, Log, SecretKey};
+use locket_runtime::Outside;
 use serde_json::{Value, json};
 
-/// Sends a request with JSON, or without a body if it is null, and returns the answer.
+use crate::{deploy::Locket, host::web::Internet, key, nix::Configuration};
+
+/// Makes the storage of the log and the machines, or prints what would change.
+pub(crate) async fn machines(key: &SecretKey, of: &Configuration, shows: bool) -> Result<()> {
+    let Some(project) = &of.google_cloud else { return Ok(()) };
+    let token = google_cloud::token(&secret("google-cloud.secret", key)?).await?;
+    google_cloud::apply(&account(&token, shows)?, project, of, key).await
+}
+
+/// Makes the records of the apps and of `modules`, or prints what would change.
 ///
-/// [`account`] uses the network, and a test answers from memory.
-pub(crate) trait Send: AsyncFn(Method, &str, &Value) -> Result<(StatusCode, Value)> {}
-impl<F: AsyncFn(Method, &str, &Value) -> Result<(StatusCode, Value)>> Send for F {}
+/// Without a token of Cloudflare, it prints the records.
+pub(crate) async fn names(
+    Locket { key, log, .. }: &Locket<impl Log>,
+    next: &Declared,
+    modules: &[Value],
+    shows: bool,
+) -> Result<()> {
+    let keys = next.public.iter().map(|host| Key::of::<Address>(&host.to_string()));
+    let events = log.read(&keys.collect::<Vec<_>>(), None).await.events;
+    let hosts: Vec<_> = events.iter().filter_map(|event| event.decode().ok()?).collect();
+    let records = records(next, modules, &hosts);
+    if !Path::new(cloudflare::SECRET).exists() {
+        records.iter().map(line).for_each(|line| println!("  {line}"));
+        return Ok(());
+    }
+    ensure!(!hosts.is_empty(), "no public host has an address yet: run `locket deploy` again");
+    cloudflare::apply(&account(&secret(cloudflare::SECRET, key)?, shows)?, &records).await
+}
+
+fn secret(file: &str, key: &SecretKey) -> Result<String> {
+    Ok(String::from_utf8(key::unseal(Path::new(file), file, key)?)?.trim().to_owned())
+}
 
 /// An account at a vendor.
-pub(crate) struct Account<'a, S> {
-    pub(crate) send: S,
+struct Account<O> {
+    /// The network. A test answers from memory.
+    outside: O,
+    authorization: String,
     /// Whether changes are printed and not made.
-    pub(crate) shows: bool,
-    pub(crate) print: &'a dyn Fn(String),
+    shows: bool,
 }
 
-/// Returns the account with `token`, whose changes are printed to the standard output.
-pub(crate) fn account(token: String, shows: bool) -> Account<'static, impl Send> {
-    let client = reqwest::Client::new();
-    let send = async move |method: Method, url: &str, body: &Value| {
-        let body = if body.is_null() { String::new() } else { body.to_string() };
-        let request = client.request(method, url).bearer_auth(&token).body(body);
-        let response = request.header(CONTENT_TYPE, "application/json").send().await?;
-        let (status, text) = (response.status(), response.text().await?);
-        Ok((status, serde_json::from_str(&text).unwrap_or(text.into())))
-    };
-    Account { send, shows, print: &|line| println!("{line}") }
+fn account(token: &str, shows: bool) -> Result<Account<Internet>> {
+    Ok(Account { outside: Internet::new()?, authorization: format!("Bearer {token}"), shows })
 }
 
-impl<S: Send> Account<'_, S> {
+impl<O: Outside> Account<O> {
     /// Returns a resource, or null if it does not exist.
     async fn get(&self, url: &str) -> Result<Value> {
-        let (status, mut answer) = (self.send)(Method::GET, url, &Value::Null).await?;
-        if status == StatusCode::NOT_FOUND {
+        self.call(Method::GET, url, &Value::Null).await
+    }
+
+    /// Sends a request with JSON, or without a body if it is null, and returns the answer when what it asks for is done.
+    async fn call(&self, method: Method, url: &str, body: &Value) -> Result<Value> {
+        let request = Request::builder().method(&method).uri(url);
+        let request = request.header(header::AUTHORIZATION, &self.authorization);
+        let request = request.header(header::CONTENT_TYPE, "application/json");
+        let body = if body.is_null() { String::new() } else { body.to_string() };
+        let response = self.outside.send(request.body(body.into())?).await?;
+        if response.status() == StatusCode::NOT_FOUND && method == Method::GET {
             return Ok(Value::Null);
         }
-        ensure!(status.is_success(), "{url}: {status}: {answer}");
-        // Cloudflare puts it into an envelope.
+        let mut answer = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        let status = response.status();
+        ensure!(status.is_success() && answer["error"].is_null(), "{url}: {status}: {answer}");
+        if answer["kind"] == "compute#operation" && answer["status"] != "DONE" {
+            let url = format!("{}/wait", answer["selfLink"].as_str().unwrap_or_default());
+            return Box::pin(self.call(Method::POST, &url, &Value::Null)).await;
+        }
+        // Cloudflare puts a resource into an envelope.
         Ok(answer.get_mut("result").map(Value::take).unwrap_or(answer))
     }
 
     // r[provider.diff]
     /// Prints a change, and makes it.
-    async fn change(&self, line: String, method: Method, url: &str, body: &Value) -> Result<()> {
-        (self.print)(line);
-        if self.shows {
-            return Ok(());
-        }
-        let (mut status, mut answer) = (self.send)(method, url, body).await?;
-        // Compute Engine answers before it has made the change.
-        while answer["kind"] == "compute#operation" && answer["status"] != "DONE" {
-            let url = format!("{}/wait", answer["selfLink"].as_str().unwrap_or_default());
-            (status, answer) = (self.send)(Method::POST, &url, &Value::Null).await?;
-        }
-        let is_made = status.is_success() && answer["error"].is_null();
-        ensure!(is_made, "{url}: {status}: {answer}");
-        Ok(())
+    async fn change(&self, line: &str, method: Method, url: &str, body: &Value) -> Result<()> {
+        println!("{line}");
+        if self.shows { Ok(()) } else { self.call(method, url, body).await.map(drop) }
     }
 
-    /// Makes the resource at `url` by a request to its `collection`, if there is none.
-    async fn make(&self, name: &str, url: &str, collection: &str, body: &Value) -> Result<()> {
-        if !self.get(url).await?.is_null() {
-            return Ok(());
+    /// Returns the resource `id` of a `collection`, and makes it if there is none.
+    async fn make(&self, collection: &str, id: &str, body: &Value) -> Result<Value> {
+        let url = format!("{}/{id}", collection.split('?').next().unwrap_or_default());
+        if self.get(&url).await?.is_null() {
+            let kind = url.rsplit('/').nth(1).unwrap_or_default();
+            self.change(&format!("+ {kind} {id}"), Method::POST, collection, body).await?;
         }
-        self.change(format!("+ {name}"), Method::POST, collection, body).await
+        self.get(&url).await
     }
 
-    /// Changes the resource at `url` unless it has the fields of `body`.
-    async fn set(&self, name: &str, method: Method, url: &str, body: &Value) -> Result<()> {
-        if contains(&self.get(url).await?, body) {
-            return Ok(());
+    /// Replaces the resource at `url` by `body`, unless it has its fields.
+    async fn set(&self, name: &str, url: &str, body: &Value) -> Result<()> {
+        let is_set = contains(&self.get(url).await?, body);
+        if is_set {
+            Ok(())
+        } else {
+            self.change(&format!("~ {name}"), Method::PUT, url, body).await
         }
-        self.change(format!("~ {name}"), method, url, body).await
     }
 }
 
@@ -99,32 +128,28 @@ fn contains(present: &Value, desired: &Value) -> bool {
     }
 }
 
-/// Returns the records of the apps, which are `proxied`, and those of `modules`, as the API of Cloudflare names their fields.
+/// Returns the records of the addresses of apps and services, which are `proxied`, and those of `modules`.
 ///
-/// One without a type has the addresses of the public hosts.
-pub(crate) fn records(declared: &Declared, modules: &[Value], hosts: &[Address]) -> Vec<Value> {
-    let name = |app: &App| match app.arguments.get("address") {
-        Some(Argument::Setting(address)) => Some(address.split('/').next()?.to_owned()),
-        _ => None,
-    };
-    let names: BTreeSet<_> = declared.apps.values().filter_map(name).collect();
-    let names = names.iter().filter(|name| name.rsplit('.').next() != Some("localhost"));
-    let apps = names.map(|name| json!({ "name": name, "proxied": true }));
-    let (mut records, addresses): (Vec<_>, Vec<_>) =
-        apps.chain(modules.iter().cloned()).partition(|record| record["type"].is_string());
-    for host in hosts {
-        for (ty, address) in [("A", &host.ipv4), ("AAAA", &host.ipv6)] {
-            records.extend(addresses.iter().filter(|_| address.is_some()).map(|record| {
-                json!({ "name": record["name"], "proxied": record["proxied"] == true, "type": ty,
-                    "content": address, "ttl": 1 })
-            }));
-        }
+/// One of a module without a type has the addresses of the public hosts, and its name is not proxied.
+fn records(declared: &Declared, modules: &[Value], hosts: &[Address]) -> Vec<Value> {
+    let apps = declared.apps.values().filter_map(|app| app.arguments.get("address"));
+    let apps = apps.filter_map(|it| if let Argument::Setting(it) = it { Some(it) } else { None });
+    let names = apps.chain(declared.services.keys()).filter_map(|it| it.split('/').next());
+    let names = names.filter(|name| !name.ends_with("localhost")).map(|name| (name, true));
+    let (mut records, others): (Vec<_>, Vec<_>) =
+        modules.iter().cloned().partition(|record| record["type"].is_string());
+    let others = others.iter().filter_map(|record| Some((record["name"].as_str()?, false)));
+    for (name, proxied) in names.chain(others).collect::<BTreeMap<_, _>>() {
+        let addresses = hosts.iter().flat_map(|it| [("A", &it.ipv4), ("AAAA", &it.ipv6)]);
+        records.extend(addresses.filter(|(_, address)| address.is_some()).map(|(ty, address)| {
+            json!({ "name": name, "type": ty, "content": address, "proxied": proxied })
+        }));
     }
     records
 }
 
 /// Returns a record as a line of text.
-pub(crate) fn line(record: &Value) -> String {
+fn line(record: &Value) -> String {
     let field = |name| record[name].as_str().unwrap_or_default();
     format!("{} {} {}", field("name"), field("type"), field("content"))
 }

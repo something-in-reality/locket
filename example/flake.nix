@@ -27,7 +27,6 @@
         image = "projects/example/global/images/locket-0-6-0";
         machines.server = "c4a-standard-1";
       };
-      cloudflare.zones = [ "example.org" ];
 
       hosts.server = {
         platform = "aarch64-linux";

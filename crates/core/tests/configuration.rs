@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use locket_core::{
-    App, Archive, Configuration, Declared, DecodeError, Digest, Encoded, HostName, InvalidName,
-    SecretKey, Signed, System,
+    App, Archive, Author, Configuration, Declared, DecodeError, Digest, Encoded, Event, HostName,
+    InvalidName, Key, SecretKey, Signed, System,
 };
 
 fn configuration(archive: Digest, component: Digest) -> Result<Configuration, InvalidName> {
@@ -49,4 +49,24 @@ fn every_digest_is_a_blob_of_the_event() {
     let signed = Signed::new(&configuration(archive, component).unwrap(), &SecretKey::generate());
 
     assert_eq!(*Encoded::new(&signed).blobs(), BTreeSet::from([archive, component]));
+}
+
+// r[key.authority]
+#[test]
+fn a_valid_configuration_is_signed_and_newer() {
+    let (locket, other) = (SecretKey::generate(), SecretKey::generate());
+    let accepted = |signer: &SecretKey, number| {
+        let configuration = configuration([1; 32].into(), [2; 32].into()).unwrap();
+        let signed = Signed::new(&Configuration { number, ..configuration }, signer);
+        let event = Event {
+            key: Key::of::<Signed<Configuration>>(""),
+            value: Some(Encoded::new(&signed)),
+            position: 1.into(),
+            time: "2026-12-26T00:00:00Z".parse().unwrap(),
+            author: Author::Locket,
+        };
+        Configuration::accept(&event, &locket.public(), 3).map(|accepted| accepted.number)
+    };
+    assert_eq!([2, 3, 4].map(|number| accepted(&locket, number)), [None, None, Some(4)]);
+    assert_eq!(accepted(&other, 4), None);
 }

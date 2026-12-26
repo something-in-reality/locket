@@ -2,7 +2,7 @@
 //!
 //! A [`Web`] serves the port of HTTP to the programs of its host, and to everyone if the host is
 //! public. It passes a request to the app with the longest matching address, on this host or, over
-//! iroh, on another host of the locket. What it does follows from the current events of the log.
+//! iroh, on another host of the locket. A public host is also a relay for the locket. What it does follows from the current events of the log.
 //!
 //! # Examples
 //!
@@ -24,6 +24,7 @@
 //! ```
 
 mod proxy;
+mod relay;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -42,7 +43,7 @@ use iroh::{
 };
 use iroh_util::connection_pool::ConnectionPool;
 use locket_core::{Address, AppName, Batch, Credential, Log};
-use tokio::sync::{SetOnce, watch};
+use tokio::sync::{Semaphore, SetOnce, watch};
 
 use crate::state::State;
 
@@ -67,6 +68,8 @@ struct Site {
     /// The connections to other hosts.
     pool: ConnectionPool,
     state: watch::Sender<State>,
+    /// The bodies of requests that can still be read, in bytes.
+    memory: Semaphore,
     respond: Respond,
 }
 
@@ -80,7 +83,7 @@ impl Web {
     ///
     /// # Errors
     ///
-    /// Returns an error if the port can't be bound.
+    /// Returns an error if a port can't be bound.
     pub async fn serve<F>(
         self,
         endpoint: &Endpoint,
@@ -95,13 +98,15 @@ impl Web {
             credential: credential.clone(),
             pool: ConnectionPool::new(endpoint.clone(), ALPN, proxy::pool()),
             state: watch::Sender::new(State::read(credential, &log).await),
+            memory: Semaphore::new(proxy::MEMORY),
             respond: Box::new(move |app, request| respond(app, request).boxed()),
         });
         let _ = self.0.set(site.clone());
         tokio::select! {
-            result = site.listen(80) => result,
+            result = site.listen(80, 3340) => result,
             () = site.follow(&log) => Ok(()),
             () = site.publish_address(endpoint, &log) => Ok(()),
+            () = site.use_relays(endpoint, 3340) => Ok(()),
         }
     }
 }
@@ -126,7 +131,7 @@ impl Site {
 
     /// Returns whether the host accepts connections from outside the locket.
     fn is_public(&self, state: &State) -> bool {
-        state.declared.public.contains(&self.credential.name)
+        state.public.contains(&self.credential.name)
     }
 
     /// Publishes the addresses of this host as iroh determines them, while it is public.

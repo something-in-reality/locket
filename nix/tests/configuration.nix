@@ -56,17 +56,14 @@ let
         path = "${hosts.nixosConfigurations.server.config.system.build.toplevel}";
         secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
         public = true;
+        addresses."mail.example.org" = 8080;
         records = [
-          {
-            name = "mail.example.org";
-            ttl = 1;
-          }
+          { name = "mail.example.org"; }
           {
             name = "example.org";
             type = "MX";
             content = "mail.example.org";
             priority = 10;
-            ttl = 1;
           }
         ];
       };

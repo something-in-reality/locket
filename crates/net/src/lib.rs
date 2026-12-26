@@ -18,8 +18,8 @@
 //!     locket: PublicKey,
 //!     log: impl Fn(Author) -> F + Send + Sync + 'static,
 //! ) -> Result<(), Box<dyn std::error::Error>> {
-//!     let net = Net::host(key, Public).await?;
-//!     let router = net.serve(locket, Some(log), start_session).spawn();
+//!     let net = Net::host(key, locket, Public).await?;
+//!     let router = net.serve(Some(log), start_session).spawn();
 //!     net.online().await;
 //!     # std::future::pending::<()>().await;
 //!     router.shutdown().await?;
@@ -46,11 +46,11 @@ mod client;
 mod server;
 mod wire;
 
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, pin::pin, sync::Arc};
 
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt};
 use iroh::{
-    Endpoint,
+    Endpoint, RelayConfig,
     endpoint::{
         Builder, Connection, RecvStream, SendStream,
         presets::{self, Preset},
@@ -58,7 +58,7 @@ use iroh::{
     protocol::{Router, RouterBuilder},
 };
 use iroh_mdns_address_lookup::MdnsAddressLookup;
-use locket_core::{Author, HostName, Log, PublicKey, SecretKey};
+use locket_core::{Author, HostName, Log, PublicKey, SecretKey, relay_token};
 use tokio::{io::Join, sync::watch};
 
 use crate::{client::Client, server::Handler, wire::Call};
@@ -83,6 +83,8 @@ pub struct Net {
     endpoint: Endpoint,
     /// The key that signs the proof of each connection.
     key: SecretKey,
+    /// The public key of the locket.
+    locket: PublicKey,
     /// The number of connections to other machines of the locket.
     connections: watch::Sender<usize>,
     hosts: watch::Sender<BTreeMap<HostName, usize>>,
@@ -92,15 +94,19 @@ pub struct Net {
 pub type Stream = Join<RecvStream, SendStream>;
 
 impl Net {
-    /// Connects a host, whose endpoint ID is the public half of `key`.
+    /// Connects a host of the locket `locket`. Its endpoint ID is the public half of `key`.
     ///
     /// `preset` configures the relays, and how the addresses of other hosts are found, such as [`Public`].
     ///
     /// # Errors
     ///
     /// Returns an error if the endpoint can't be bound.
-    pub async fn host(key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
-        Self::bind(key.clone(), key, preset).await
+    pub async fn host(
+        key: SecretKey,
+        locket: PublicKey,
+        preset: impl Preset,
+    ) -> Result<Self, BindError> {
+        Self::bind(key.clone(), key, locket, preset).await
     }
 
     /// Connects a machine that holds the key of the locket.
@@ -112,7 +118,8 @@ impl Net {
     ///
     /// Returns an error if the endpoint can't be bound.
     pub async fn locket(key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
-        Self::bind(SecretKey::generate(), key, preset).await
+        let locket = key.public();
+        Self::bind(SecretKey::generate(), key, locket, preset).await
     }
 
     /// Returns the log that `host` serves.
@@ -139,8 +146,8 @@ impl Net {
     /// Returns a router that accepts connections once it is spawned, until it is shut down or
     /// dropped. Other protocols of iroh can be added to it.
     ///
-    /// The host accepts a login only from a holder of the key whose public half is `locket`, and
-    /// passes its stream to `login`.
+    /// The host accepts a login only from a holder of the locket's key, and passes its stream to
+    /// `login`.
     ///
     /// The log host has a `log`. It returns the log for a peer, given the author of the peer's
     /// batches: [`Author::Locket`] or [`Author::Host`]. The calls of the peers wait for it, and
@@ -149,7 +156,6 @@ impl Net {
     /// key can append a configuration.
     pub fn serve<L, G, F>(
         &self,
-        locket: PublicKey,
         log: Option<impl Fn(Author) -> G + Send + Sync + 'static>,
         login: impl Fn(Stream) -> F + Send + Sync + 'static,
     ) -> RouterBuilder
@@ -160,7 +166,6 @@ impl Net {
     {
         let handler = Handler {
             net: self.clone(),
-            locket,
             log: log.map(|log| Box::new(move |peer| log(peer).boxed()) as _),
             login: Box::new(move |stream| login(stream).boxed()),
         };
@@ -185,10 +190,15 @@ impl Net {
         }
     }
 
-    async fn bind(id: SecretKey, key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
+    async fn bind(
+        id: SecretKey,
+        key: SecretKey,
+        locket: PublicKey,
+        preset: impl Preset,
+    ) -> Result<Self, BindError> {
         let endpoint = Endpoint::builder(preset).secret_key(id).bind().await?;
         let (connections, hosts) = (watch::Sender::default(), watch::Sender::default());
-        Ok(Self { endpoint, key, connections, hosts })
+        Ok(Self { endpoint, key, locket, connections, hosts })
     }
 
     /// Returns the iroh endpoint, on which other protocols can run.
@@ -198,11 +208,25 @@ impl Net {
     }
 
     async fn connect(&self, host: PublicKey) -> io::Result<Connection> {
+        self.use_relay(host).await;
         let connection = self.endpoint.connect(host, wire::ALPN).await.map_err(io::Error::other)?;
         let proof = self.key.sign(&wire::proof(&connection)?);
         connection.open_uni().await?.write_all(&proof.to_bytes()).await?;
         self.count(&connection);
         Ok(connection)
+    }
+
+    /// Sends the token of the locket to the relay of `host`, if that is one of the locket.
+    async fn use_relay(&self, host: PublicKey) {
+        let Ok(lookup) = self.endpoint.address_lookup() else { return };
+        let mut found = pin!(lookup.resolve(host).filter_map(async |item| item.ok()?.ok()));
+        let Some(item) = found.next().await else { return };
+        // The relays of iroh have a certificate, and those of a locket do not.
+        for url in item.endpoint_info().relay_urls().filter(|url| url.scheme() == "http") {
+            let relay = RelayConfig::new(url.clone(), None);
+            let relay = relay.with_auth_token(relay_token(&self.locket));
+            self.endpoint.insert_relay(url.clone(), Arc::new(relay)).await;
+        }
     }
 
     /// Counts `connection` until it is closed.
