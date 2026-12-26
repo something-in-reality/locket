@@ -1,0 +1,223 @@
+//! The guarantees of RFC 0003, between two hosts on this machine.
+
+use std::{
+    collections::BTreeMap,
+    net::{TcpListener, UdpSocket},
+    time::Duration,
+};
+
+use http::{Uri, header::HOST};
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use iroh::{
+    EndpointAddr, RelayMode, TransportAddr,
+    address_lookup::MemoryLookup,
+    endpoint::{PortmapperConfig, presets},
+    protocol::Router,
+};
+use locket_core::{
+    App, Argument, Author, Configuration, Connected, Declared, Encoded, HostName, Record,
+    SecretKey, Signed, System, derive_key,
+};
+use locket_log::{Durable, Store, storage};
+use tokio::{net::TcpStream, time::sleep};
+use tokio_util::task::AbortOnDropHandle;
+
+use super::*;
+
+/// A locket with the public host `server` and the host `workstation`. Its log is in memory.
+struct Locket {
+    key: SecretKey,
+    store: Store,
+    addresses: MemoryLookup,
+}
+
+/// A host whose web requests are answered.
+struct Host {
+    site: Arc<Site>,
+    endpoint: Endpoint,
+    _router: Router,
+    _task: AbortOnDropHandle<()>,
+}
+
+impl Locket {
+    /// Publishes a configuration with apps, given by their names, hosts and addresses.
+    async fn new(apps: &[(&str, &str, &str)]) -> Self {
+        let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
+        let locket = Self { key: SecretKey::generate(), store, addresses: MemoryLookup::new() };
+        let component = locket.log().store(&b"component"[..]).await.unwrap();
+        let app = |(name, host, address): &(&str, &str, &str)| {
+            let address = Argument::Setting((*address).to_owned());
+            let app = App {
+                hosts: [host.parse().unwrap()].into(),
+                component,
+                arguments: [("address".to_owned(), address)].into(),
+            };
+            (name.parse().unwrap(), app)
+        };
+        let declared = Declared {
+            apps: apps.iter().map(app).collect(),
+            public: ["server".parse().unwrap()].into(),
+        };
+        let hosts = ["server", "workstation"].map(|name| {
+            let system = System {
+                id: derive_key(&locket.key, name).public(),
+                path: "/nix/store/system".into(),
+                cached: Vec::new(),
+                archives: Vec::new(),
+                secrets: BTreeMap::new(),
+            };
+            (name.parse::<HostName>().unwrap(), system)
+        });
+        let configuration = Configuration {
+            number: 1,
+            hosts: hosts.into(),
+            declared: Encoded::new(&declared),
+            commit: String::new(),
+        };
+        locket.publish("", Some(&Signed::new(&configuration, &locket.key))).await;
+        locket.publish("server", Some(&Connected::Connected)).await;
+        locket.publish("workstation", Some(&Connected::Connected)).await;
+        locket
+    }
+
+    fn log(&self) -> Durable {
+        self.store.durable(Author::Locket)
+    }
+
+    async fn publish<T: Record>(&self, id: &str, value: Option<&T>) {
+        let mut batch = Batch::after(self.log().read(&[], None).await.position);
+        batch.publish(id, value);
+        self.log().append(batch).await.unwrap();
+    }
+
+    /// Runs a host, whose apps answer with the name of the host and what they receive.
+    async fn host(&self, name: &'static str) -> Host {
+        let key = derive_key(&self.key, name);
+        let address = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let addresses = EndpointAddr::from_parts(key.public(), [TransportAddr::Ip(address)]);
+        self.addresses.set_endpoint_info(addresses);
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(key.clone())
+            .relay_mode(RelayMode::Disabled)
+            .portmapper_config(PortmapperConfig::Disabled)
+            .address_lookup(self.addresses.clone())
+            .clear_ip_transports()
+            .bind_addr(address)
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let credential = Credential {
+            name: name.parse().unwrap(),
+            locket: self.key.public(),
+            log_host: key.public(),
+            storage: None,
+            key,
+        };
+        let respond = move |app: AppName, request: Request<Bytes>| {
+            let (head, body) = request.into_parts();
+            let text =
+                format!("{name} {app} {} {} {:?} {body:?}", head.method, head.uri, head.headers);
+            async move { Some(Response::new(text.into())) }.boxed()
+        };
+        let site = Arc::new(Site {
+            state: watch::Sender::new(State::read(&credential, &self.log()).await),
+            credential,
+            pool: ConnectionPool::new(endpoint.clone(), ALPN, proxy::pool()),
+            respond: Box::new(respond),
+        });
+        let web = Web::default();
+        web.0.set(site.clone()).ok().unwrap();
+        let router = Router::builder(endpoint.clone()).accept(ALPN, web).spawn();
+        let (log, running) = (self.log(), site.clone());
+        let task = tokio::spawn(async move { running.follow(&log).await });
+        Host { site, endpoint, _router: router, _task: AbortOnDropHandle::new(task) }
+    }
+}
+
+impl Host {
+    /// Sends a request with headers that identify a visitor, and returns the status and the body.
+    async fn post(&self, is_outside: bool, url: &str) -> (u16, String) {
+        let (stream, accepted) = tokio::io::duplex(1024);
+        tokio::spawn(self.site.clone().serve_visitor(accepted, is_outside));
+        let url = url.parse::<Uri>().unwrap();
+        let request = Request::post(url.path_and_query().unwrap().as_str())
+            .header(HOST, url.host().unwrap())
+            .header("accept", "text/html")
+            .header("cookie", "visitor=1")
+            .header("forwarded", "for=192.0.2.1")
+            .header("x-forwarded-for", "192.0.2.1")
+            .body(Full::new(Bytes::from_static(b"hello")))
+            .unwrap();
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+        tokio::spawn(connection);
+        let (head, body) = sender.send_request(request).await.unwrap().into_parts();
+        let body = body.collect().await.unwrap().to_bytes();
+        (head.status.as_u16(), String::from_utf8(body.to_vec()).unwrap())
+    }
+}
+
+// r[proxy.match] r[proxy.headers] r[proxy.private]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_reaches_the_app_with_the_longest_address_on_its_host() {
+    let locket = Locket::new(&[
+        ("blog", "workstation", "example.org"),
+        ("charts", "server", "example.org/charts"),
+        ("notes", "workstation", "notes.localhost"),
+    ])
+    .await;
+    let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
+    let answer = |app: &str, url: &str| {
+        (200, format!("{app} POST {url} {{\"accept\": \"text/html\"}} b\"hello\""))
+    };
+    let status = |status| (status, String::new());
+
+    for (url, app) in [
+        ("http://example.org/charts?year=2026", "server charts"),
+        ("http://example.org/charts/1", "server charts"),
+        ("http://example.org/", "workstation blog"),
+        ("http://EXAMPLE.org/chartsx", "workstation blog"),
+    ] {
+        assert_eq!(server.post(true, url).await, answer(app, url));
+    }
+    assert_eq!(server.post(true, "http://example.org.evil/").await, status(404));
+    assert_eq!(server.post(true, "http://www.example.org/").await, status(404));
+
+    // Only the programs of the host reach a private address, wherever the app runs.
+    let private = "http://notes.localhost/";
+    assert_eq!(server.post(true, private).await, status(404));
+    assert_eq!(server.post(false, private).await, answer("workstation notes", private));
+
+    locket.publish::<Connected>("workstation", None).await;
+    let is_known = |state: &State| state.connected.len() == 1;
+    server.site.state.subscribe().wait_for(is_known).await.unwrap();
+    assert_eq!(server.post(true, "http://example.org/").await, status(503));
+}
+
+// r[address.public]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_public_host_listens_at_all_addresses() {
+    let locket = Locket::new(&[]).await;
+    for (name, is_public) in [("workstation", false), ("server", true)] {
+        let site = locket.host(name).await.site;
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let _task = AbortOnDropHandle::new(tokio::spawn(async move { site.listen(port).await }));
+        while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(TcpStream::connect(("::1", port)).await.is_ok(), is_public);
+    }
+}
+
+// r[proxy.private]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_has_no_connection_to_the_apps() {
+    let locket = Locket::new(&[("notes", "server", "notes.localhost")]).await;
+    let (server, stranger) = (locket.host("server").await, locket.host("stranger").await);
+    let connection = stranger.endpoint.connect(server.endpoint.id(), ALPN).await.unwrap();
+    let (mut to, mut from) = connection.open_bi().await.unwrap();
+    to.write_all(b"GET http://notes.localhost/ HTTP/1.1\r\n\r\n").await.unwrap();
+    assert!(from.read_to_end(1000).await.is_err());
+}

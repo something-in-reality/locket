@@ -43,11 +43,13 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 iroh = "1.7"
 iroh-base = { version = "1.7", features = ["key"] }
 iroh-mdns-address-lookup = "0.6"
+iroh-util = "0.7"
 jiff = { version = "1", features = ["serde"] }
 locket-core = { path = "crates/core" }
 locket-log = { path = "crates/log" }
 locket-net = { path = "crates/net" }
 locket-runtime = { path = "crates/runtime" }
+locket-web = { path = "crates/web" }
 object_store = { version = "0.14", default-features = false, features = ["gcp"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.10"

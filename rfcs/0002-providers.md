@@ -36,7 +36,7 @@ $ locket diff
 
 `google-cloud.secret` beside `flake.nix` contains the key of a service account with the role Owner of the project, in which the APIs of Compute Engine and IAM are enabled. `cloudflare.secret` contains a token that can read the zones and edit their DNS, settings, configuration rules and cache rules. `locket secret seal` writes both.
 
-Without `google-cloud`, a host is any machine that was started from the image and has received its credential, and `log.storage` is any URL. Without `cloudflare`, `locket deploy` prints the records, and the user enters them where the domain is managed.
+Without `google-cloud`, a host is any machine that was started from the image and has received its credential, and `log.storage` is any URL. Without `cloudflare`, `locket deploy` and `locket diff` print the records with the addresses that are known, and the user enters them where the domain is managed.
 
 ### Sources without GitHub
 
@@ -51,7 +51,7 @@ git push alice@server:/srv/git/blog.git main       # inputs.blog.url = "git+ssh:
 
 ### Order
 
-`locket deploy` makes the machines and the storage before it uses the log. It then waits for the log, as it always does, and publishes the configuration. After that, it waits until each public host that is connected has published its `address`, and makes the records. The first deployment is therefore an ordinary one: the machine starts, connects, switches, and publishes its address.
+`locket deploy` makes the machines and the storage before it uses the log. It then waits for the log, as it always does, and publishes the configuration. After that, it waits until each public host that is connected has published its `address`, and makes the records at Cloudflare. The first deployment is therefore an ordinary one: the machine starts, connects, switches, and publishes its address.
 
 `locket diff` prints the same changes and makes none. An interrupted deployment is repeated.
 

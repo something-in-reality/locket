@@ -95,7 +95,7 @@ let
       ++ lib.optionals (!isDarwin host) [
         ./host.nix
         {
-          services.locketd = {
+          services.locket = {
             package = lib.mkDefault self.packages.${host.platform}.default;
             secrets = secretsOf host;
             inherit (host) public;
@@ -119,7 +119,6 @@ let
     path = systems.${name}.config.system.build.toplevel;
     secrets = secretsOf host;
     inherit (host) public;
-    certificates = systems.${name}.config.services.locketd.certificates or [ ];
     records = systems.${name}.config.locket.records or [ ];
   };
 

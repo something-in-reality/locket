@@ -41,6 +41,14 @@ let
   apps = example components { };
   mac = example { } { hosts.laptop.platform = "aarch64-darwin"; };
 
+  # What a host refuses if its owner has configured it in another way.
+  refused =
+    module:
+    let
+      inherit (hosts.nixosConfigurations.server.extendModules { modules = [ module ]; }) config;
+    in
+    map (it: it.message) (lib.filter (it: !it.assertion) config.assertions);
+
   failures = lib.runTests {
     testServer = {
       expr = value hosts "hosts" "server";
@@ -48,7 +56,6 @@ let
         path = "${hosts.nixosConfigurations.server.config.system.build.toplevel}";
         secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
         public = true;
-        certificates = [ "mail.example.org" ];
         records = [
           {
             name = "mail.example.org";
@@ -99,6 +106,38 @@ let
     testMac = {
       expr = mac.darwinConfigurations.laptop.config.networking.hostName;
       expected = "laptop";
+    };
+    testServerIsAccepted = {
+      expr = refused { };
+      expected = [ ];
+    };
+    testOtherBootLoader = {
+      expr = refused { boot.loader.systemd-boot.enable = lib.mkForce false; };
+      expected = [ "host `server` does not use systemd-boot: set `boot.loader.systemd-boot.enable`" ];
+    };
+    testNoEfiPartition = {
+      expr = refused { boot.loader.efi.efiSysMountPoint = "/efi"; };
+      expected = [ "host `server` has no EFI partition at `/efi`: set `fileSystems.\"/efi\"`" ];
+    };
+    testSshd = {
+      expr = refused { services.openssh.enable = true; };
+      expected = [
+        "host `server` runs `sshd`: set `services.openssh.ports`, or to `[ ]` for `locket run` alone"
+      ];
+    };
+    testSshdWithPorts = {
+      expr =
+        (hosts.nixosConfigurations.workstation.extendModules {
+          modules = [
+            {
+              services.openssh = {
+                enable = true;
+                ports = [ 22 ];
+              };
+            }
+          ];
+        }).config.networking.firewall.allowedTCPPorts;
+      expected = [ 22 ];
     };
     testNoInput = fails { apps.blog.hosts = [ "server" ]; } "apps" "blog";
     testNoHost = fails { apps.alerts.hosts = [ "none" ]; } "apps" "alerts";

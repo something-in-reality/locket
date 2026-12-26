@@ -1,74 +1,95 @@
 //! The daemon of a host.
 //!
-//! It connects the host to the log, and runs what the configuration declares for it: the system
-//! and the apps. The log host also serves the log. `locketd secrets` decrypts the secrets of the
-//! running system.
+//! It connects the host to the log, runs what the current configuration declares for it, which is
+//! the system and the apps, and answers web requests. The log host also serves the log.
 //!
 //! The state is that of the log and of the running system: a start does the same as a new
 //! configuration.
 
 mod apps;
-mod host;
 mod state;
+mod system;
 mod web;
 
-use std::{collections::BTreeMap, env, error::Error, fs, path::Path, time::Duration};
+use std::{collections::BTreeMap, env, fs, path::Path, time::Duration};
 
-use data_encoding::BASE64;
-use futures::{FutureExt, TryFutureExt};
-use locket_core::{Author, Connected, Credential, HostName, Key, Log, PublicKey, Storage};
+use anyhow::{Context, Result, anyhow};
+use bytes::Bytes;
+use http::Request;
+use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage};
 use locket_log::{Store, storage};
 use locket_net::{Net, Public, Stream};
 use locket_runtime::Runtime;
+use locket_web::Web;
+use ssh_key::public::{Ed25519PublicKey, KeyData};
 use tokio::runtime::Builder;
 use tokio::time::{Instant, sleep, timeout};
 use tokio::{net::UnixStream, signal::unix, sync::watch};
 use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
-use crate::{apps::Apps, state::publish};
-
-type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
+use self::{
+    apps::{Apps, Served},
+    state::publish,
+};
 
 /// The log, once the log host has opened it.
 static STORE: tokio::sync::SetOnce<Store> = tokio::sync::SetOnce::const_new();
 
-/// Runs until the process is terminated or the log is closed.
-#[tokio::main]
-async fn main() -> Result<()> {
+/// Writes the secrets of the running system into the directory `/run/secrets`.
+pub(crate) fn secrets() -> Result<()> {
+    system::decrypt_secrets(&credential()?.key)
+}
+
+fn credential() -> Result<Credential> {
+    let directory = env::var("CREDENTIALS_DIRECTORY").context("there is no credential")?;
+    Ok(serde_json::from_slice(&fs::read(Path::new(&directory).join("locket"))?)?)
+}
+
+/// Runs the daemon until it is terminated or the log is closed.
+pub(crate) async fn run() -> Result<()> {
     let targets = Targets::new().with_target("locket", tracing::Level::INFO);
     tracing_subscriber::registry().with(layer().without_time()).with(targets).init();
-    let file = Path::new(&env::var("CREDENTIALS_DIRECTORY")?).join("locket");
-    let credential = serde_json::from_slice::<Credential>(&fs::read(file)?)?;
-    if env::args().nth(1).as_deref() == Some("secrets") {
-        return host::decrypt_secrets(&credential.key);
-    }
     let mut terminate = unix::signal(unix::SignalKind::terminate())?;
+    let credential = credential()?;
     let net = Net::host(credential.key.clone(), Public).await?;
-    fs::write("/run/locket/authorized_keys", authorized_key(&credential.locket))?;
+    let login_key = KeyData::from(Ed25519PublicKey(*credential.locket.as_bytes()));
+    let login_key = ssh_key::PublicKey::from(login_key).to_openssh()?;
+    fs::write("/run/locket/authorized_keys", login_key)?;
     let log = |peer| async { STORE.wait().await.durable(peer) };
+    let web = Web::default();
     let router = net.serve(credential.locket, credential.storage.as_ref().map(|_| log), login);
-    let online = net.online().map(|()| fs::write("/run/locket/connected", ""));
+    let router = router.accept(locket_web::ALPN, web.clone()).spawn();
     let result = tokio::select! {
-        result = work(&credential, &net) => result,
-        Err(error) = online => Err(error.into()),
+        result = work(&credential, &net, web) => result,
+        Err(error) = mark_connected(&net) => Err(error),
         _ = terminate.recv() => Ok(()),
     };
     router.shutdown().await?;
     result
 }
 
+/// Creates the file `/run/locket/connected` every 10 s while this host is connected to a relay or
+/// to another machine.
+async fn mark_connected(net: &Net) -> Result<()> {
+    loop {
+        net.online().await;
+        fs::write("/run/locket/connected", "")?;
+        sleep(Duration::from_secs(10)).await;
+    }
+}
+
 /// Follows the log, which the log host opens first.
-async fn work(credential: &Credential, net: &Net) -> Result<()> {
+async fn work(credential: &Credential, net: &Net, web: Web) -> Result<()> {
     let Some(storage) = &credential.storage else {
         let log = net.log(credential.log_host);
-        return follow(credential, log.clone(), log).await;
+        return follow(credential, log.clone(), log, net, web).await;
     };
     let store = open(storage).await;
     let host = Author::Host(credential.name.clone());
     tokio::select! {
-        result = follow(credential, store.ordered(host.clone()), store.durable(host)) => result,
+        result = follow(credential, store.ordered(host.clone()), store.durable(host), net, web) => result,
         () = publish_connected(&credential.name, &store, net.hosts()) => Ok(()),
-        error = store.closed() => Err(error.to_string().into()),
+        error = store.closed() => Err(anyhow!("the log is closed: {error}")),
     }
 }
 
@@ -90,17 +111,29 @@ async fn follow<L: Log + 'static, D: Log + Clone + 'static>(
     credential: &Credential,
     log: L,
     durable: D,
+    net: &Net,
+    web: Web,
 ) -> Result<()> {
     let (host, key) = (credential.name.clone(), credential.key.clone());
-    let runtime = Runtime::new(host.clone(), key, log, durable.clone(), web::Internet::new()?)?;
-    let (addresses, served) = watch::channel(BTreeMap::new());
-    let apps = Apps { host, runtime, running: BTreeMap::new(), addresses };
+    let runtime = Runtime::new(host.clone(), key, log, durable.clone(), web::Internet::new()?)
+        .map_err(|error| anyhow!("{error:#}"))?;
+    let (served, apps) = watch::channel(Served::new());
+    let respond = move |name, request: Request<Bytes>| {
+        let app = apps.borrow().get(&name).cloned();
+        async move { Some(app?.respond(request).await) }
+    };
+    let apps = Apps { host, runtime, running: BTreeMap::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = Box::leak(Box::new(threads));
-    threads.spawn(web::serve(served).inspect_err(|error| tracing::error!("port 80: {error}")));
+    let (endpoint, requests, log) = (net.endpoint().clone(), credential.clone(), durable.clone());
+    threads.spawn(async move {
+        if let Err(error) = web.serve(&endpoint, &requests, log, respond).await {
+            tracing::error!("web requests are not answered: {error}");
+        }
+    });
     tokio::select! {
-        ended = threads.spawn(apps.follow(credential.locket, durable.clone())) => Ok(ended?),
-        () = host::publish_failed(&credential.name, &durable) => Ok(()),
+        ended = threads.spawn(apps.follow(credential.clone(), durable.clone())) => Ok(ended?),
+        () = system::publish_failed(&credential.name, &durable) => Ok(()),
     }
 }
 
@@ -143,25 +176,11 @@ async fn login(mut stream: Stream) {
     }
 }
 
-/// Returns `key` in the format of the file `authorized_keys`.
-fn authorized_key(key: &PublicKey) -> String {
-    let encoded = [b"\0\0\0\x0bssh-ed25519\0\0\0\x20", &key.as_bytes()[..]].concat();
-    format!("ssh-ed25519 {}\n", BASE64.encode(&encoded))
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-
-    #[test]
-    fn sshd_accepts_the_key_of_the_locket() {
-        // The public key of RFC 8032, section 7.1, test 1.
-        let key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
-        let expected = "AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea";
-        assert_eq!(authorized_key(&key.parse().unwrap()), format!("ssh-ed25519 {expected}\n"));
-    }
 
     #[tokio::test(start_paused = true)]
     async fn a_host_is_removed_when_it_has_not_returned() {

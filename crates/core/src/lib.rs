@@ -50,7 +50,7 @@ mod log;
 mod records;
 
 pub use configuration::{
-    App, AppName, Archive, Argument, Configuration, Declared, HostName, InvalidName, Public, System,
+    App, AppName, Archive, Argument, Configuration, Declared, HostName, InvalidName, System,
 };
 pub use credential::{Credential, Storage};
 pub use encoding::{DecodeError, Digest, Encoded, Signed};

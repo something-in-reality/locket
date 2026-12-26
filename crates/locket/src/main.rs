@@ -1,11 +1,14 @@
-//! The command `locket`, which deploys hosts and apps from one Nix configuration.
+//! The command `locket`, which deploys hosts and apps from one Nix configuration, and the daemon
+//! `locket host`, which runs on each host.
 
 mod deploy;
 mod diff;
 mod events;
+mod host;
 mod key;
 mod new;
 mod nix;
+mod process;
 mod providers;
 mod run;
 
@@ -56,6 +59,13 @@ enum Command {
     /// is `~/.config` if `XDG_CONFIG_HOME` is not set. This command makes the root key if there is
     /// none. To restore it, write the words to this file.
     Key { host: Option<HostName> },
+    /// Run the daemon of this host
+    #[command(hide = true)]
+    Host {
+        /// Decrypt the secrets of the running system instead
+        #[arg(value_parser = ["secrets"])]
+        task: Option<String>,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -109,6 +119,8 @@ async fn execute(command: Command) -> Result<ExitCode> {
         Command::Key { host: Some(host) } => {
             println!("{}", key::credential(host, &nix::configuration().await?, &key::locket()?)?);
         }
+        Command::Host { task: None } => host::run().await?,
+        Command::Host { task: Some(_) } => host::secrets()?,
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -12,9 +12,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
-    self as core, Address, App, AppName, Archive, Argument, Batch, Configuration, Connected,
-    Declared, Digest, Encoded, Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Signed,
-    Switched, System, derive_key,
+    Address, App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared, Digest,
+    Encoded, Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Signed, Switched, System,
+    derive_key,
 };
 use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Shape, World, link};
@@ -85,10 +85,11 @@ impl<L: Log> Locket<L> {
         google_cloud.apply(&account(token, shows), &self.declared.log.storage, credential).await
     }
 
-    /// Makes the records of the apps and of `modules`, or prints what would change.
+    /// Makes the records of the apps and of `modules`, or prints what would change. Without a provider, it prints them.
     async fn names(&self, declared: &Declared, modules: &[Value], shows: bool) -> Result<()> {
-        let public = declared.public.keys().map(HostName::to_string).collect();
-        let records = records(declared, modules, &self.addresses(&public, shows).await);
+        let public = declared.public.iter().map(HostName::to_string).collect();
+        let waits = !shows && self.declared.cloudflare.is_some();
+        let records = records(declared, modules, &self.addresses(&public, waits).await);
         let Some(cloudflare) = &self.declared.cloudflare else {
             for record in &records {
                 println!("  {}", line(record));
@@ -101,8 +102,8 @@ impl<L: Log> Locket<L> {
 
     /// Returns the known addresses of the hosts `public`.
     ///
-    /// Unless `shows` is set, it waits for that of each host that is connected.
-    async fn addresses(&self, public: &BTreeSet<String>, shows: bool) -> Vec<Address> {
+    /// If `waits` is set, each host that is connected has one.
+    async fn addresses(&self, public: &BTreeSet<String>, waits: bool) -> Vec<Address> {
         let keys = [Key::of::<Address>(""), Key::of::<Connected>("")];
         let (mut missing, mut addresses) = (BTreeSet::new(), BTreeMap::new());
         let mut page = self.log.read(&keys, None).await;
@@ -116,7 +117,7 @@ impl<L: Log> Locket<L> {
                 }
             }
             missing.retain(|host| !addresses.contains_key(host));
-            if shows || missing.is_empty() {
+            if !waits || missing.is_empty() {
                 return addresses.into_values().collect();
             }
             page = self.log.read(&keys, Some(page.position)).await;
@@ -214,14 +215,11 @@ impl<L: Log> Locket<L> {
         let archives = old.values().flat_map(|host| &host.archives);
         let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, public, certificates, records, .. }) in hosts {
+        for (name, nix::Host { path, secrets, public, records, .. }) in hosts {
             linked.records.extend(records);
             let key = self.host(&name);
             if public {
-                // No host has this name, as it contains a space.
-                let shared = derive_key(&self.key, "public hosts").to_bytes();
-                let public = core::Public { key: Encrypted::new(&shared, &key), certificates };
-                linked.declared.public.insert(name.clone(), public);
+                linked.declared.public.insert(name.clone());
             }
             let secrets = secrets.iter().map(|(secret, file)| {
                 let contents = key::unseal(file, &format!("modules/{secret}.secret"), &self.key)?;
@@ -442,9 +440,9 @@ mod tests {
         publish("laptop", Some("203.0.113.1")).await;
         publish("server", None).await;
         let public = ["offline", "server"].map(str::to_owned).into();
-        assert_eq!(locket.addresses(&public, true).await, []);
+        assert_eq!(locket.addresses(&public, false).await, []);
         let (addresses, ()) =
-            tokio::join!(locket.addresses(&public, false), publish("server", Some("203.0.113.7")));
+            tokio::join!(locket.addresses(&public, true), publish("server", Some("203.0.113.7")));
         assert_eq!(addresses.len(), 1);
         assert_eq!(addresses[0].ipv4.as_deref(), Some("203.0.113.7"));
     }

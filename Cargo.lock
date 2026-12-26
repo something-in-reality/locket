@@ -2098,6 +2098,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "iroh-util"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "889d5cc9da2eaac9f63657237c491db17d1fe9fffdc7c0f2f0e04c49d5d45053"
+dependencies = [
+ "derive_more",
+ "iroh",
+ "n0-error",
+ "n0-future",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2354,14 +2368,18 @@ dependencies = [
  "anyhow",
  "bip39",
  "blake3",
+ "bytes",
  "clap",
  "derive_more",
  "futures",
+ "http",
+ "http-body-util",
  "jiff",
  "locket-core",
  "locket-log",
  "locket-net",
  "locket-runtime",
+ "locket-web",
  "object_store",
  "rand 0.10.4",
  "reqwest",
@@ -2371,6 +2389,9 @@ dependencies = [
  "ssh-key",
  "tempfile",
  "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2463,29 +2484,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "locketd"
+name = "locket-web"
 version = "0.6.0"
 dependencies = [
  "bytes",
- "data-encoding",
+ "derive_more",
  "futures",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
- "jiff",
+ "iroh",
+ "iroh-util",
  "locket-core",
  "locket-log",
- "locket-net",
- "locket-runtime",
- "rand 0.10.4",
- "reqwest",
- "rustix",
- "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

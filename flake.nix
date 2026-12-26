@@ -83,7 +83,15 @@
             );
             doc = craneLib.cargoDoc (args // { env.RUSTDOCFLAGS = "--deny warnings"; });
             fmt = craneLib.cargoFmt { inherit (common) pname src; };
-            test = craneLib.cargoTest args;
+            test = craneLib.cargoTest (
+              args
+              // {
+                env = {
+                  LOG_RUNS = 500;
+                  SEEDS = 100;
+                };
+              }
+            );
           };
         };
     in
@@ -101,12 +109,17 @@
         // {
           configuration = import ./nix/tests/configuration.nix { inherit self pkgs; };
         }
-        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          host = import ./nix/tests/host.nix { inherit self pkgs; };
-        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+          import ./nix/tests/host.nix { inherit self pkgs; }
+          // import ./nix/tests/locket.nix { inherit self pkgs; }
+        )
       );
       devShells = each (pkgs: {
-        default = (craneFor pkgs).devShell { };
+        default = (craneFor pkgs).devShell {
+          packages = [ pkgs.cargo-nextest ];
+          # The checks before a push.
+          shellHook = "git config core.hooksPath .githooks";
+        };
       });
       formatter = each (pkgs: pkgs.nixfmt-tree);
     };
