@@ -7,9 +7,11 @@ hosts = {"server": server, "workstation": workstation}
 
 def commit(version):
     """Makes a version of the configuration the current commit of the user's repository."""
+    workstation.succeed("rm -rf ~/evaluated ~/next")
+    workstation.copy_from_host(evaluated[version], "/root/evaluated")
+    workstation.copy_from_host(repositories[version], "/root/next")
     workstation.succeed(
-        f"ln -sfn {evaluated[version]} ~/evaluated",
-        f"cp -rT --no-preserve=mode {repositories[version]} ~/locket",
+        "cp -rT ~/next ~/locket",
         f"cd ~/locket && git init -q && git add -A && git commit -qm {version}",
     )
 

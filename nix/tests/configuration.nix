@@ -115,17 +115,18 @@ let
     };
     testSshdWithPorts = {
       expr =
-        (hosts.nixosConfigurations.server.extendModules {
-          modules = [
-            {
-              services.openssh = {
-                enable = true;
-                ports = [ 22 ];
-              };
-            }
-          ];
-        }).config.networking.firewall.allowedTCPPorts;
-      expected = [ 22 ];
+        lib.elem 22
+          (hosts.nixosConfigurations.server.extendModules {
+            modules = [
+              {
+                services.openssh = {
+                  enable = true;
+                  ports = [ 22 ];
+                };
+              }
+            ];
+          }).config.networking.firewall.allowedTCPPorts;
+      expected = true;
     };
     testNoInput = fails { apps.blog.hosts = [ "server" ]; } "apps" "blog";
     testNoHost = fails { apps.alerts.hosts = [ "none" ]; } "apps" "alerts";

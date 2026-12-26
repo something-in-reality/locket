@@ -3,8 +3,8 @@ with subtest("the app `comments` answers, and its event is in the log"):
     assert request() == "Alice: Welcome!\n200"
     assert re.search(r'comments@server +comment@1/hello/000000 .*"Welcome!"', locket("log"))
 
-with subtest("a service has its secret, and a user the files of `home/`"):
-    server.succeed("test $(cat /run/credentials/stalwart.service/relay) = password")
+with subtest("a host has its secret, and a user the files of `home/`"):
+    server.succeed("test $(cat /run/secrets/mail/relay) = password")
     assert "name = Alice" in locket("run alice@server cat .config/git/config")
 
 with subtest("a login does not depend on the log"):
