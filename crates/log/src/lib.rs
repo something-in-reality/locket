@@ -86,7 +86,7 @@ pub fn storage(url: &str, credential: Option<&str>) -> object_store::Result<Arc<
 pub struct Store {
     events: Events,
     storage: Arc<dyn ObjectStore>,
-    /// The blobs in the storage. An append holds the lock while it is ordered.
+    /// The blobs in the storage. An append holds the lock, so one is ordered at a time.
     blobs: Arc<Mutex<BTreeSet<Digest>>>,
     /// Notifies of an append.
     appended: watch::Sender<()>,
@@ -201,11 +201,10 @@ impl Log for Ordered {
             (Author::Host(host), Some(app)) => Author::App(app.clone(), host.clone()),
             (author, _) => author.clone(),
         };
-        let blobs = Arc::clone(&self.store.blobs).lock_owned().await;
-        let Store { events, appended, .. } = self.store.clone();
+        let Store { events, blobs, appended, .. } = self.store.clone();
         // The task completes also if the caller drops the future.
         let append = tokio::spawn(async move {
-            let position = events.append(batch, author, &blobs).await;
+            let position = events.append(batch, author, &*blobs.lock().await).await;
             appended.send_replace(());
             position
         });
