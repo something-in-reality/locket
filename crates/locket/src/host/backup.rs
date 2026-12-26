@@ -5,7 +5,7 @@ use std::{convert::Infallible, io, path::Path, time::Duration};
 use anyhow::{Context, Result};
 use futures::TryFutureExt;
 use locket_core::{Credential, HostName, derive_key};
-use locket_net::Net;
+use locket_net::{Net, Protocol};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional};
 use tokio::{net::UnixListener, time::sleep};
 
@@ -37,7 +37,7 @@ async fn accept(credential: &Credential, net: &Net) -> Result<Infallible> {
             if credential.storage.is_some() {
                 return serve(&credential.name, &mut connection).await;
             }
-            let mut stream = net.stream(credential.log_host).await?;
+            let mut stream = net.stream(credential.log_host, Protocol::Backup).await?;
             copy_bidirectional(&mut connection, &mut stream).await
         };
         tokio::spawn(connected.inspect_err(|error| tracing::warn!("no repository: {error}")));

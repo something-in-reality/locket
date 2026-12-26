@@ -24,12 +24,13 @@ use locket_core::{
     System, contract,
 };
 use locket_log::{Store, storage};
-use locket_net::{Net, Stream};
+use locket_net::{Net, Protocol, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     join,
     time::{sleep, timeout},
 };
+use tokio_util::task::AbortOnDropHandle;
 
 /// The machines of a locket.
 struct Machines {
@@ -39,6 +40,13 @@ struct Machines {
     server: SecretKey,
     addresses: MemoryLookup,
     store: Store,
+}
+
+/// A log host that serves the log.
+struct LogHost {
+    net: Net,
+    router: Router,
+    _follower: AbortOnDropHandle<()>,
 }
 
 /// Configures the endpoint of a key, which always has the same address of this machine.
@@ -85,23 +93,27 @@ impl Machines {
     }
 
     /// Serves the log on the log host.
-    async fn serve(&self) -> (Net, Router) {
+    async fn serve(&self) -> LogHost {
         let store = self.store.clone();
         let log = move |author| ready(store.log(author));
         let net = self.host(&self.server).await;
-        let router = net.serve(Some(log), echo).spawn();
-        (net, router)
+        let router = net.serve(Some(log), echo);
+        let (follower, log) = (net.clone(), self.store.log(Author::Locket));
+        let follower = tokio::spawn(async move { follower.follow(&log).await });
+        LogHost { net, router, _follower: AbortOnDropHandle::new(follower) }
     }
 
     /// Publishes a configuration with these hosts.
     async fn deploy(&self, hosts: &[(&str, &SecretKey)]) {
         let log = self.store.log(Author::Locket);
-        let mut batch = Batch::after(position(&log).await);
-        batch.publish("", Some(&self.configuration(hosts)));
+        let after = position(&log).await;
+        let mut batch = Batch::after(after);
+        // Each configuration has a greater number than the previous one.
+        batch.publish("", Some(&self.configuration(u64::from(after) + 1, hosts)));
         log.append(batch).await.unwrap();
     }
 
-    fn configuration(&self, hosts: &[(&str, &SecretKey)]) -> Signed<Configuration> {
+    fn configuration(&self, number: u64, hosts: &[(&str, &SecretKey)]) -> Signed<Configuration> {
         let system = |key: &SecretKey| System {
             id: key.public(),
             path: "/nix/store/system".into(),
@@ -110,7 +122,7 @@ impl Machines {
             secrets: BTreeMap::new(),
         };
         let configuration = Configuration {
-            number: 1,
+            number,
             hosts: hosts.iter().map(|(name, key)| (name.parse().unwrap(), system(key))).collect(),
             declared: Encoded::new(&()),
             commit: String::new(),
@@ -120,7 +132,7 @@ impl Machines {
 }
 
 /// Answers a stream with the peer and what it receives.
-async fn echo(peer: Author, mut stream: Stream) {
+async fn echo(peer: Author, _: Protocol, mut stream: Stream) {
     let mut received = Vec::new();
     if stream.read_to_end(&mut received).await.is_ok() {
         stream.write_all(format!("{peer:?}").as_bytes()).await.unwrap();
@@ -167,7 +179,7 @@ async fn calls_wait_while_the_log_is_unavailable() {
         // This read begins before the log becomes unavailable, and the others after it.
         join!(log.read(&prefixes, Some(start)), async {
             sleep(Duration::from_millis(500)).await;
-            log_host.1.shutdown().await.unwrap();
+            log_host.router.shutdown().await.unwrap();
             drop(log_host);
             join!(
                 log.append(failed(start, "1")),
@@ -194,7 +206,7 @@ async fn calls_wait_while_the_log_is_unavailable() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_hosts_and_holders_of_the_key_are_accepted() {
     let machines = Machines::new().await;
-    let (net, _router) = machines.serve().await;
+    let log_host = machines.serve().await;
     let (key, server) = (SecretKey::generate(), machines.server.public());
     let log = machines.host(&key).await.log(server);
     assert!(answers(&machines.holder().await.log(server)).await);
@@ -203,7 +215,7 @@ async fn only_hosts_and_holders_of_the_key_are_accepted() {
     machines.deploy(&[("workstation", &key)]).await;
     assert!(answers(&log).await);
     let connected = BTreeMap::from([("workstation".parse().unwrap(), 1)]);
-    assert_eq!(*net.hosts().borrow(), connected);
+    assert_eq!(*log_host.net.hosts().borrow(), connected);
 
     // A removed host loses its connection, on which a read waits.
     let start = position(&log).await;
@@ -218,7 +230,7 @@ async fn only_hosts_and_holders_of_the_key_are_accepted() {
         });
     assert!(page.is_err());
     // It has been connected in the last 60 s.
-    assert_eq!(*net.hosts().borrow(), connected);
+    assert_eq!(*log_host.net.hosts().borrow(), connected);
 }
 
 // r[log.members]
@@ -232,23 +244,23 @@ async fn a_host_does_not_append_a_configuration() {
 
     let start = position(&log).await;
     let mut batch = Batch::after(start);
-    batch.publish("", Some(&machines.configuration(&[("workstation", &key)])));
+    batch.publish("", Some(&machines.configuration(u64::MAX, &[("workstation", &key)])));
     assert_eq!(batch.events.keys().next().unwrap().type_name(), Signed::<Configuration>::TYPE);
     assert!(timeout(Duration::from_secs(2), log.append(batch)).await.is_err());
     assert_eq!(position(&machines.store.log(Author::Locket)).await, start);
 }
 
-// r[host.login] r[key.authority]
+// r[host.login]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_login_requires_the_key_and_no_log() {
+async fn a_login_requires_no_log() {
     let machines = Machines::new().await;
     let server = machines.server.public();
     let net = machines.host(&machines.server).await;
-    let _router = net.serve(None::<fn(Author) -> Ready<locket_log::Local>>, echo).spawn();
+    let _router = net.serve(None::<fn(Author) -> Ready<locket_log::Local>>, echo);
 
     let sent = vec![7; 1_000_000];
     let login = async |net: Net| {
-        let mut stream = net.stream(server).await?;
+        let mut stream = net.stream(server, Protocol::Login).await?;
         stream.write_all(&sent).await?;
         stream.shutdown().await?;
         let mut received = Vec::new();
@@ -261,25 +273,53 @@ async fn a_login_requires_the_key_and_no_log() {
     assert!(first.unwrap() == received && second.unwrap() == received);
     // r[host.connected]
     timeout(Duration::from_secs(1), net.online()).await.unwrap();
-
-    let host = machines.host(&SecretKey::generate()).await;
-    assert!(login(host).await.is_err());
 }
 
-// r[backup.own]
+// r[key.authority] r[log.members] r[backup.own]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stream_of_a_host_has_its_name() {
+async fn a_stranger_reaches_neither_login_nor_web() {
     let machines = Machines::new().await;
     let (workstation, server) = (SecretKey::generate(), machines.server.public());
     machines.deploy(&[("workstation", &workstation)]).await;
-    let _served = machines.serve().await;
-    let peer = async |net: Net| {
-        let mut stream = net.stream(server).await?;
-        stream.shutdown().await?;
+    let _log_host = machines.serve().await;
+    let user = machines.holder().await;
+    let host = machines.host(&workstation).await;
+    let stranger = machines.host(&SecretKey::generate()).await;
+    // Holds the key of another locket.
+    let other = Machines { locket: SecretKey::generate(), ..machines }.holder().await;
+
+    // Returns the peer that the server has passed on with the stream, if it has.
+    let peer = async |net: &Net, protocol| {
+        let stream = net.stream(server, protocol).await;
         let mut peer = String::new();
-        stream.read_to_string(&mut peer).await.map(|_| peer)
+        if let Ok(mut stream) = stream {
+            let _ = stream.shutdown().await;
+            let _ = stream.read_to_string(&mut peer).await;
+        }
+        peer
     };
-    let name = peer(machines.host(&workstation).await).await.unwrap();
-    assert_eq!(name, r#"Host(HostName("workstation"))"#);
-    assert!(peer(machines.host(&SecretKey::generate()).await).await.is_err());
+    let name = r#"Host(HostName("workstation"))"#;
+    for (net, login, others) in
+        [(&user, "Locket", ""), (&host, "", name), (&stranger, "", ""), (&other, "", "")]
+    {
+        assert_eq!(peer(net, Protocol::Login).await, login);
+        assert_eq!(peer(net, Protocol::Backup).await, others);
+        assert_eq!(peer(net, Protocol::Web).await, others);
+    }
+}
+
+// r[proxy.limit]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_does_not_wait_for_web_requests() {
+    let machines = Machines::new().await;
+    let key = SecretKey::generate();
+    machines.deploy(&[("workstation", &key)]).await;
+    let _log_host = machines.serve().await;
+    let (host, server) = (machines.host(&key).await, machines.server.public());
+    let mut requests = Vec::new();
+    for _ in 0..128 {
+        let stream = timeout(Duration::from_secs(2), host.stream(server, Protocol::Web));
+        requests.push(stream.await.unwrap().unwrap());
+    }
+    assert!(answers(&host.log(server)).await);
 }

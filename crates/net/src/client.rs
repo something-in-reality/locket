@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::RecvStream;
 use locket_core::{AppendError, Batch, Digest, Key, Log, Page, Position, PublicKey};
 use tokio::{
     fs::File,
@@ -23,7 +23,6 @@ use crate::{
 pub(crate) struct Client {
     net: Net,
     host: PublicKey,
-    connection: Arc<Mutex<Option<Connection>>>,
     /// For the prefixes of a `read` with a position: the position of the last page, and the stream
     /// on which the next one arrives.
     pages: Arc<Mutex<Pages>>,
@@ -33,19 +32,7 @@ type Pages = HashMap<Vec<Key>, (Position, RecvStream)>;
 
 impl Client {
     pub(crate) fn new(net: Net, host: PublicKey) -> Self {
-        Self { net, host, connection: Arc::default(), pages: Arc::default() }
-    }
-
-    /// Opens a stream, on a new connection if there is none.
-    async fn call(&self, call: &Call) -> io::Result<(SendStream, RecvStream)> {
-        let mut current = self.connection.lock().await;
-        let connection = match current.take().filter(|it| it.close_reason().is_none()) {
-            Some(connection) => connection,
-            None => self.net.connect(self.host).await?,
-        };
-        let connection = current.insert(connection).clone();
-        drop(current);
-        wire::call(&connection, call).await
+        Self { net, host, pages: Arc::default() }
     }
 }
 
@@ -59,7 +46,7 @@ impl Log for Client {
             let open = self.pages.lock().await.remove(prefixes);
             let mut from = match open.filter(|(position, _)| Some(*position) == after) {
                 Some((_, from)) => from,
-                None => self.call(&Call::Read(prefixes.to_vec(), after)).await?.1,
+                None => self.net.call(self.host, &Call::Read(prefixes.to_vec(), after)).await?.1,
             };
             let page: Page = wire::receive(&mut from).await?;
             if after.is_some() {
@@ -72,7 +59,7 @@ impl Log for Client {
 
     async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
         let call = Call::Append(batch);
-        retry(|| async { wire::receive(&mut self.call(&call).await?.1).await }).await
+        retry(|| async { wire::receive(&mut self.net.call(self.host, &call).await?.1).await }).await
     }
 
     async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
@@ -81,7 +68,7 @@ impl Log for Client {
         Ok(retry(|| async {
             let mut file = File::from_std(file.try_clone()?);
             file.rewind().await?;
-            let (mut to, mut from) = self.call(&Call::Store).await?;
+            let (mut to, mut from) = self.net.call(self.host, &Call::Store).await?;
             wire::send_blob(&mut to, file).await?;
             wire::receive(&mut from).await
         })
@@ -90,7 +77,7 @@ impl Log for Client {
 
     async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
         retry(|| async {
-            let (_to, mut from) = self.call(&Call::Load(digest)).await?;
+            let (_to, mut from) = self.net.call(self.host, &Call::Load(digest)).await?;
             if !wire::receive(&mut from).await? {
                 return Ok(None);
             }

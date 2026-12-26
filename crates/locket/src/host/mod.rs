@@ -12,32 +12,36 @@ mod launchd;
 mod machine;
 #[cfg(test)]
 mod simulation;
-mod state;
 mod system;
 pub(crate) mod web;
 
-use std::{collections::BTreeMap, env, io, path::Path, time::Duration};
+use std::{collections::BTreeMap, env, io, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use http::Request;
-use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage};
+use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage, publish};
 use locket_log::{Store, storage};
-use locket_net::{Net, Public, Stream};
+use locket_net::{Net, Protocol, Public, Stream};
 use locket_runtime::Runtime;
 use locket_web::Web;
 use ssh_key::public::{Ed25519PublicKey, KeyData};
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Handle};
 use tokio::time::{Instant, sleep, timeout};
-use tokio::{signal::unix, sync::watch};
+use tokio::{
+    signal::unix,
+    sync::{SetOnce, watch},
+};
 use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
 use self::apps::{Apps, Served};
 use self::machine::{Machine, Native};
-use self::state::publish;
 
 /// The log, once the log host has opened it.
-static STORE: tokio::sync::SetOnce<Store> = tokio::sync::SetOnce::const_new();
+static STORE: SetOnce<Store> = SetOnce::const_new();
+
+/// The web requests to this host, once it has read the log, and the threads that run the apps.
+static WEB: SetOnce<(Handle, Arc<Web>)> = SetOnce::const_new();
 
 /// Writes the secrets of the system to which `link` leads into the directory `/run/secrets`.
 pub(crate) async fn secrets(link: &str) -> Result<()> {
@@ -75,11 +79,9 @@ pub(crate) async fn run() -> Result<()> {
     let file = Path::new(directory).join("authorized_keys");
     Native.write(&file, login_key.as_bytes()).await?;
     let log = |peer| async { STORE.wait().await.log(peer) };
-    let web = Web::default();
     let router = net.serve(credential.storage.as_ref().map(|_| log), accept);
-    let router = router.accept(locket_web::ALPN, web.clone()).spawn();
     let result = tokio::select! {
-        result = work(&credential, &net, web) => result,
+        result = work(&credential, &net) => result,
         Err(error) = mark_connected(&credential, &net) => Err(error),
         never = backup::listen(&credential, &net) => match never {},
         _ = terminate.recv() => Ok(()),
@@ -103,15 +105,15 @@ async fn mark_connected(credential: &Credential, net: &Net) -> Result<()> {
 }
 
 /// Follows the log, which the log host opens first.
-async fn work(credential: &Credential, net: &Net, web: Web) -> Result<()> {
+async fn work(credential: &Credential, net: &Net) -> Result<()> {
     let Some(storage) = &credential.storage else {
         let log = net.log(credential.log_host);
-        return follow(credential, log, net, web).await;
+        return follow(credential, log, net).await;
     };
     let store = open(storage).await;
     let host = Author::Host(credential.name.clone());
     tokio::select! {
-        result = follow(credential, store.log(host), net, web) => result,
+        result = follow(credential, store.log(host), net) => result,
         () = publish_connected(&credential.name, &store, net.hosts()) => Ok(()),
         error = store.closed() => Err(anyhow!("the log is closed: {error}")),
     }
@@ -135,7 +137,6 @@ async fn follow<L: Log + Clone + 'static>(
     credential: &Credential,
     log: L,
     net: &Net,
-    web: Web,
 ) -> Result<()> {
     let (host, key) = (credential.name.clone(), credential.key.clone());
     let runtime = Runtime::new(host.clone(), key, log.clone(), web::Internet::new()?);
@@ -147,16 +148,19 @@ async fn follow<L: Log + Clone + 'static>(
     let apps = Apps { host, runtime, running: Vec::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = &*Box::leak(Box::new(threads));
-    let (net, requests, durable) = (net.clone(), credential.clone(), log.clone());
+    let (on_web, requests, durable) = (net.clone(), credential.clone(), log.clone());
     threads.spawn(async move {
-        if let Err(error) = web.serve(&net, &requests, durable, respond).await {
+        let web = Arc::new(Web::new(&on_web, requests, respond).await);
+        let _ = WEB.set((Handle::current(), Arc::clone(&web)));
+        if let Err(error) = web.serve(&durable).await {
             tracing::error!("web requests are not answered: {error}");
         }
     });
-    let (follower, durable) = (credential.clone(), log.clone());
+    let (follower, durable) = (net.clone(), log.clone());
     tokio::select! {
         ended = threads.spawn_blocking(|| threads.block_on(apps.follow(follower, durable))) => Ok(ended?),
         () = system::publish_failed(&Native, &credential.name, &log) => Ok(()),
+        () = net.follow(&log) => Ok(()),
     }
 }
 
@@ -188,17 +192,26 @@ async fn publish_connected(
 }
 
 // r[host.login] r[backup.own]
-/// Connects the user to `sshd`, whose address is in `LOCKET_SSHD`, and a host to the repository of its backup.
-async fn accept(peer: Author, mut stream: Stream) {
+/// Connects a login to `sshd`, whose address is in `LOCKET_SSHD`, a backup to the repository of the
+/// host, and a web request to its app.
+async fn accept(peer: Author, protocol: Protocol, mut stream: Stream) {
     let connected = async {
-        if let Author::Host(host) = &peer {
-            return backup::serve(host, &mut stream).await;
-        } else if peer != Author::Locket {
-            return Err(io::ErrorKind::PermissionDenied.into());
+        match (protocol, &peer) {
+            (Protocol::Login, _) => {
+                let address = env::var("LOCKET_SSHD").map_err(io::Error::other)?;
+                let mut sshd = Native.connect(&address).await?;
+                tokio::io::copy_bidirectional(&mut stream, &mut sshd).await.map(drop)
+            }
+            (Protocol::Web, _) => {
+                let (threads, web) = WEB.wait().await;
+                threads.spawn(async move { web.answer_host(stream).await });
+                Ok(())
+            }
+            (Protocol::Backup, Author::Host(host)) => {
+                backup::serve(host, &mut stream).await.map(drop)
+            }
+            (Protocol::Backup, _) => Err(io::ErrorKind::PermissionDenied.into()),
         }
-        let address = env::var("LOCKET_SSHD").map_err(io::Error::other)?;
-        let mut sshd = Native.connect(&address).await?;
-        tokio::io::copy_bidirectional(&mut stream, &mut sshd).await
     };
     // A client ends a login by ending its connection.
     if let Err(error) = connected.await

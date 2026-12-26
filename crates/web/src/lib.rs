@@ -1,34 +1,34 @@
 //! Answers web requests with the apps of a locket.
 //!
-//! A [`Web`] serves HTTP to the programs of its host, and HTTPS to everyone if the host is
-//! public. It passes a request to the app with the longest matching address, on this host or, over
-//! iroh, on another host of the locket. A public host is also a relay for the locket. What it does follows from the current events of the log.
+//! A [`Web`] serves HTTP to the programs of its host, and HTTPS to everyone if the host is public.
+//! It passes a request to the app with the longest matching address, on this host or, by a stream
+//! of the [`Net`], on another host of the locket. A public host is also a relay for the locket. What
+//! it does follows from the [`State`] of the hosts.
 //!
 //! # Examples
 //!
 //! ```no_run
+//! use std::sync::Arc;
+//!
 //! use bytes::Bytes;
 //! use http::{Request, Response};
-//! use iroh::protocol::Router;
 //! use locket_core::{AppName, Credential, Log};
 //! use locket_net::Net;
 //! use locket_web::Web;
 //!
-//! async fn run(net: &Net, credential: &Credential, log: impl Log) -> std::io::Result<()> {
-//!     let web = Web::default();
-//!     let router = Router::builder(net.endpoint().clone());
-//!     let _router = router.accept(locket_web::ALPN, web.clone()).spawn();
+//! async fn run(net: &Net, credential: Credential, log: &impl Log) -> std::io::Result<()> {
 //!     let respond = async |app: AppName, _: Request<Bytes>| {
 //!         Some(Response::new(format!("I am {app}").into()))
 //!     };
-//!     web.serve(net, credential, log, move |app, request| respond(app, request)).await
+//!     let web = Web::new(net, credential, move |app, request| respond(app, request)).await;
+//!     Arc::new(web).serve(log).await
 //! }
 //! ```
 
 mod certificates;
 mod proxy;
 mod relay;
-mod state;
+mod routes;
 #[cfg(test)]
 mod tests;
 
@@ -36,46 +36,28 @@ use std::{io, sync::Arc};
 
 use bytes::Bytes;
 use derive_more::Debug;
-use futures::{FutureExt, future::BoxFuture, future::join_all};
+use futures::{FutureExt, future::BoxFuture};
 use http::{Request, Response};
-use iroh::{
-    Endpoint, Watcher,
-    endpoint::Connection,
-    protocol::{AcceptError, ProtocolHandler},
-    unstable_net_report::NetReport,
-};
-use iroh_util::connection_pool::ConnectionPool;
-use locket_core::{Address, AppName, Batch, Credential, Log};
-use locket_net::Net;
-use tokio::sync::{Semaphore, SetOnce, watch};
+use iroh::{Watcher, unstable_net_report::NetReport};
+use locket_core::{Address, AppName, Credential, Log, publish};
+use locket_net::{Net, RELAY, State};
+use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 
-use crate::{certificates::Orders, state::State};
-
-/// The ALPN protocol of web requests between hosts: HTTP/1.1, with one request on each stream.
-pub const ALPN: &[u8] = b"locket/http/1";
-
-/// The web requests to a host, from its visitors and from the other hosts of the locket.
-///
-/// It is the handler of the protocol [`ALPN`]. The requests of other hosts wait until
-/// [`serve`](Self::serve) has read the log. Clones share the requests.
-#[derive(Clone, Debug, Default)]
-pub struct Web(#[debug(skip)] Arc<SetOnce<Arc<Site>>>);
-
-/// The port of the relay.
-const RELAY: u16 = 3340;
+use crate::certificates::Orders;
 
 /// Answers a request with an app of this host, or returns `None` if it does not run.
 type Respond = Box<
     dyn Fn(AppName, Request<Bytes>) -> BoxFuture<'static, Option<Response<Bytes>>> + Send + Sync,
 >;
 
-/// A host that answers web requests.
-struct Site {
+/// The web requests to a host, from its visitors and from the other hosts of the locket.
+#[derive(Debug)]
+#[debug("Web")]
+pub struct Web {
     credential: Credential,
-    /// The connections to other hosts.
-    pool: ConnectionPool,
-    state: watch::Sender<State>,
+    net: Net,
+    state: watch::Receiver<State>,
     orders: watch::Sender<Orders>,
     tls: TlsAcceptor,
     /// The connections of visitors that can still be accepted.
@@ -84,98 +66,69 @@ struct Site {
 }
 
 impl Web {
-    /// Answers the requests as the configuration in `log` declares, and publishes the addresses of
-    /// this host while it is public.
+    /// Returns the web requests to the host with this credential, once `net` has the state of the
+    /// hosts.
     ///
     /// `respond` answers with an app that the configuration declares for this host, or returns
-    /// `None` if the app does not run. The futures of `log` are ready when what they return is
-    /// durable.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a port can't be bound.
-    pub async fn serve<F>(
-        self,
+    /// `None` if the app does not run.
+    pub async fn new<F>(
         net: &Net,
-        credential: &Credential,
-        log: impl Log,
+        credential: Credential,
         respond: impl Fn(AppName, Request<Bytes>) -> F + Send + Sync + 'static,
-    ) -> io::Result<()>
+    ) -> Self
     where
         F: Future<Output = Option<Response<Bytes>>> + Send + 'static,
     {
         let orders = watch::Sender::default();
-        let site = Arc::new(Site {
-            credential: credential.clone(),
-            pool: ConnectionPool::new(net.endpoint().clone(), ALPN, proxy::pool()),
+        Self {
+            credential,
+            net: net.clone(),
+            state: net.state().await,
             tls: certificates::tls(orders.subscribe()),
             orders,
-            state: watch::Sender::new(State::read(credential, &log).await),
             visitors: Arc::new(Semaphore::new(proxy::VISITORS)),
             respond: Box::new(move |app, request| respond(app, request).boxed()),
-        });
-        let _ = self.0.set(site.clone());
-        tokio::select! {
-            result = site.listen([80, 443, RELAY], certificates::lets_encrypt) => result,
-            () = site.follow(net, &log) => Ok(()),
-            () = site.publish_address(net.endpoint(), &log) => Ok(()),
         }
     }
-}
 
-impl ProtocolHandler for Web {
-    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        self.0.wait().await.serve_host(connection).await;
-        Ok(())
-    }
-}
-
-impl Site {
-    /// Keeps the state equal to the log, and uses the relays that it names.
-    async fn follow(&self, net: &Net, log: &impl Log) {
-        let mut position = self.state.borrow().position;
-        loop {
-            let relays = relay::relays(&self.state.borrow(), RELAY);
-            join_all(relays.into_iter().map(|url| net.use_relay(url))).await;
-            let page = log.read(&State::keys(), Some(position)).await;
-            position = page.position;
-            self.state.send_modify(|state| state.apply(&self.credential, &page));
+    /// Answers visitors as the configuration declares, and publishes the addresses of this host
+    /// while it is public.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a port can't be bound.
+    pub async fn serve(self: Arc<Self>, log: &impl Log) -> io::Result<()> {
+        tokio::select! {
+            result = self.listen([80, 443, RELAY], certificates::lets_encrypt) => result,
+            () = self.publish_address(log) => Ok(()),
         }
     }
 
     /// Returns whether the host accepts connections from outside the locket.
     fn is_public(&self, state: &State) -> bool {
-        state.public.contains(&self.credential.name)
+        state.declared.public.contains(&self.credential.name)
     }
 
     /// Publishes the addresses of this host as iroh determines them, while it is public or there is
     /// no configuration.
-    async fn publish_address(&self, endpoint: &Endpoint, log: &impl Log) {
-        let (mut state, mut reports) = (self.state.subscribe(), endpoint.net_report());
-        let host = &self.credential.name;
+    async fn publish_address(&self, log: &impl Log) {
+        let (mut state, mut reports) = (self.state.clone(), self.net.endpoint().net_report());
+        let host = self.credential.name.to_string();
+        // Before the first configuration, `locket deploy` makes the DNS records with it.
+        let is_wanted = |state: &State| self.is_public(state) || state.number() == 0;
         loop {
             // A report without either address says that there is no connection at present.
             let address = reports.get().filter(NetReport::has_udp).map(|report| Address {
                 ipv4: report.global_v4.map(|it| it.ip().to_string()),
                 ipv6: report.global_v6.map(|it| it.ip().to_string()),
             });
-            let batch = {
-                let state = state.borrow_and_update();
-                let is_new = address.is_some() && address.as_ref() != state.addresses.get(host);
-                let mut batch = Batch::after(state.position);
-                // Before the first configuration, `locket deploy` makes the DNS records with it.
-                if (self.is_public(&state) || state.hosts.is_empty()) && is_new {
-                    batch.publish(host, address.as_ref());
-                }
-                batch
-            };
-            if !batch.events.is_empty() {
-                // After a conflict, the state changes.
-                let _ = log.append(batch).await;
+            let wanted = is_wanted(&state.borrow());
+            if let (Some(address), true) = (address, wanted) {
+                publish(log, &host, [(host.clone(), address)].into()).await;
             }
             tokio::select! {
                 _ = reports.updated() => {}
-                _ = state.changed() => {}
+                _ = state.wait_for(|state| is_wanted(state) != wanted) => {}
             }
         }
     }

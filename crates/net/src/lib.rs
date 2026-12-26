@@ -1,8 +1,10 @@
-//! The network of a locket: the log between hosts, and streams of other protocols.
+//! The network of a locket: the state of its hosts, the log between them, and streams of other
+//! protocols.
 //!
 //! [`Net`] is the connection of a machine to the others. Its [`log`](Net::log) is that of another
 //! host, and [`serve`](Net::serve) serves the log of this one. A [`stream`](Net::stream) carries
-//! another protocol: a login, which does not depend on the log, or a backup.
+//! another [`Protocol`]. On a host, [`follow`](Net::follow) keeps the [`State`] of the hosts, which
+//! determines whose connections the host accepts.
 //!
 //! # Examples
 //!
@@ -10,16 +12,16 @@
 //!
 //! ```no_run
 //! use locket_core::{Author, Log, PublicKey, SecretKey};
-//! use locket_net::{Net, Public, Stream};
+//! use locket_net::{Net, Protocol, Public, Stream};
 //!
-//! # async fn start_session(peer: Author, stream: Stream) {}
+//! # async fn start_session(peer: Author, protocol: Protocol, stream: Stream) {}
 //! async fn run<L: Log + 'static, F: Future<Output = L> + Send + 'static>(
 //!     key: SecretKey,
 //!     locket: PublicKey,
 //!     log: impl Fn(Author) -> F + Send + Sync + 'static,
 //! ) -> Result<(), Box<dyn std::error::Error>> {
 //!     let net = Net::host(key, locket, Public).await?;
-//!     let router = net.serve(Some(log), start_session).spawn();
+//!     let router = net.serve(Some(log), start_session);
 //!     net.online().await;
 //!     # std::future::pending::<()>().await;
 //!     router.shutdown().await?;
@@ -45,25 +47,40 @@
 mod client;
 mod mdns;
 mod server;
+mod state;
 mod wire;
 
-use std::{collections::BTreeMap, io, pin::pin, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    pin::pin,
+    sync::Arc,
+};
 
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, StreamExt, future::join_all};
 use iroh::{
     Endpoint, RelayConfig, RelayUrl,
     endpoint::{
-        Builder, Connection, RecvStream, SendStream,
+        Builder, Connection, QuicTransportConfig, RecvStream, SendStream,
         presets::{self, Preset},
     },
-    protocol::{Router, RouterBuilder},
+    protocol::Router,
 };
 use locket_core::{Author, HostName, Log, PublicKey, SecretKey, relay_token};
-use tokio::{io::Join, sync::watch};
+use tokio::{
+    io::Join,
+    sync::{Mutex, SetOnce, watch},
+};
 
 use crate::{client::Client, server::Handler, wire::Call};
 
 pub use iroh::endpoint::BindError;
+pub use state::{RELAY, State};
+pub use wire::Protocol;
+
+/// The streams that a peer can have open on a connection. The default of iroh, 100, is less than
+/// the visitors whose requests a host can pass on, and the log would wait for them.
+const STREAMS: u32 = 1024;
 
 /// The relays and the address lookup that iroh's maintainers run, and mDNS in the local network.
 #[derive(Clone, Copy, Debug)]
@@ -87,8 +104,13 @@ pub struct Net {
     locket: PublicKey,
     /// The number of connections to other machines of the locket.
     connections: watch::Sender<usize>,
+    /// The connections that this machine has opened, by their hosts.
+    opened: Arc<Mutex<Opened>>,
+    state: Arc<SetOnce<watch::Sender<State>>>,
     hosts: watch::Sender<BTreeMap<HostName, usize>>,
 }
+
+type Opened = HashMap<PublicKey, Arc<Mutex<Option<Connection>>>>;
 
 /// The bytes of another protocol, in both directions.
 pub type Stream = Join<RecvStream, SendStream>;
@@ -137,28 +159,28 @@ impl Net {
     /// # Errors
     ///
     /// Returns an error if the host can't be reached. If the host rejects the stream, reading from
-    /// the stream returns an error or nothing.
-    pub async fn stream(&self, host: PublicKey) -> io::Result<Stream> {
-        let (to, from) = wire::call(&self.connect(host).await?, &Call::Stream).await?;
+    /// it returns an error or nothing.
+    pub async fn stream(&self, host: PublicKey, protocol: Protocol) -> io::Result<Stream> {
+        let (to, from) = self.call(host, &Call::Stream(protocol)).await?;
         Ok(tokio::io::join(from, to))
     }
 
-    /// Returns a router that accepts connections once it is spawned, until it is shut down or
-    /// dropped. Other protocols of iroh can be added to it.
+    /// Accepts the connections of other machines until the router is shut down or dropped.
     ///
-    /// The host passes the streams of the holders of the locket's key to `stream`, with their peer.
-    /// The log host also accepts those of the hosts of the current configuration.
+    /// A machine is accepted if it holds the key of the locket, or if it is a host of the
+    /// [`State`]. A host that is removed loses its connection. The hosts wait until
+    /// [`follow`](Self::follow) has read the log, and the holders of the key do not.
+    ///
+    /// Each stream is passed to `stream` with its peer. A [`Protocol::Login`] is one of
+    /// [`Author::Locket`], and every other stream is one of an [`Author::Host`].
     ///
     /// The log host has a `log`. It returns the log for a peer, given the author of the peer's
-    /// batches: [`Author::Locket`] or [`Author::Host`]. The calls of the peers wait for it, and
-    /// streams of [`Author::Locket`] do not. Its futures are ready when what they return is durable. The log is served to the holders of the locket's key and to the hosts of the
-    /// current configuration, and a host that is removed loses its connection. Only a holder of the
-    /// key can append a configuration.
+    /// batches. Only a holder of the key can append a configuration.
     pub fn serve<L, G, F>(
         &self,
         log: Option<impl Fn(Author) -> G + Send + Sync + 'static>,
-        stream: impl Fn(Author, Stream) -> F + Send + Sync + 'static,
-    ) -> RouterBuilder
+        stream: impl Fn(Author, Protocol, Stream) -> F + Send + Sync + 'static,
+    ) -> Router
     where
         L: Log + 'static,
         G: Future<Output = L> + Send + 'static,
@@ -167,9 +189,31 @@ impl Net {
         let handler = Handler {
             net: self.clone(),
             log: log.map(|log| Box::new(move |peer| log(peer).boxed()) as _),
-            stream: Box::new(move |peer, bytes| stream(peer, bytes).boxed()),
+            stream: Box::new(move |peer, protocol, bytes| stream(peer, protocol, bytes).boxed()),
         };
-        Router::builder(self.endpoint.clone()).accept(wire::ALPN, handler)
+        Router::builder(self.endpoint.clone()).accept(wire::ALPN, handler).spawn()
+    }
+
+    /// Keeps the state of the hosts equal to `log`, and uses the relays of the public hosts. Does
+    /// not return.
+    pub async fn follow(&self, log: &impl Log) {
+        let page = log.read(&State::keys(), None).await;
+        let (mut state, mut after) = (State::default(), page.position);
+        state.apply(page, &self.locket);
+        let _ = self.state.set(watch::Sender::new(state));
+        let state = self.state.wait().await;
+        loop {
+            let relays = state.borrow().relays();
+            join_all(relays.into_iter().map(|url| self.use_relay(url))).await;
+            let page = log.read(&State::keys(), Some(after)).await;
+            after = page.position;
+            state.send_modify(|state| state.apply(page, &self.locket));
+        }
+    }
+
+    /// Returns the state of the hosts, once [`follow`](Self::follow) has read the log.
+    pub async fn state(&self) -> watch::Receiver<State> {
+        self.state.wait().await.subscribe()
     }
 
     /// Returns the hosts that are connected to the log of this host, or were in the last 60 s, and
@@ -196,15 +240,38 @@ impl Net {
         locket: PublicKey,
         preset: impl Preset,
     ) -> Result<Self, BindError> {
-        let endpoint = Endpoint::builder(preset).secret_key(id).bind().await?;
-        let (connections, hosts) = (watch::Sender::default(), watch::Sender::default());
-        Ok(Self { endpoint, key, locket, connections, hosts })
+        let streams = QuicTransportConfig::builder().max_concurrent_bidi_streams(STREAMS.into());
+        let endpoint = Endpoint::builder(preset).secret_key(id).transport_config(streams.build());
+        Ok(Self {
+            endpoint: endpoint.bind().await?,
+            key,
+            locket,
+            connections: watch::Sender::default(),
+            opened: Arc::default(),
+            state: Arc::default(),
+            hosts: watch::Sender::default(),
+        })
     }
 
-    /// Returns the iroh endpoint, on which other protocols can run.
+    /// Returns the iroh endpoint.
     #[must_use]
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    /// Opens a stream with a call, on a new connection if there is none.
+    async fn call(&self, host: PublicKey, call: &Call) -> io::Result<(SendStream, RecvStream)> {
+        let opened = Arc::clone(self.opened.lock().await.entry(host).or_default());
+        let mut opened = opened.lock().await;
+        let connection = match opened.take().filter(|it| it.close_reason().is_none()) {
+            Some(connection) => connection,
+            None => self.connect(host).await?,
+        };
+        let connection = opened.insert(connection).clone();
+        drop(opened);
+        let (mut to, from) = connection.open_bi().await?;
+        wire::send(&mut to, call).await?;
+        Ok((to, from))
     }
 
     async fn connect(&self, host: PublicKey) -> io::Result<Connection> {
@@ -217,7 +284,7 @@ impl Net {
     }
 
     /// Uses a relay of the locket, beside those with which this machine was connected.
-    pub async fn use_relay(&self, url: RelayUrl) {
+    async fn use_relay(&self, url: RelayUrl) {
         let relay = RelayConfig::new(url.clone(), None).with_auth_token(relay_token(&self.locket));
         self.endpoint.insert_relay(url, Arc::new(relay)).await;
     }

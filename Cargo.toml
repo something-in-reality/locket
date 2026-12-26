@@ -45,7 +45,6 @@ iroh = "1.7"
 iroh-base = { version = "1.7", features = ["key"] }
 iroh-mdns-address-lookup = "0.6"
 iroh-relay = { version = "1.7", default-features = false, features = ["server"] }
-iroh-util = "0.7"
 jiff = { version = "1", features = ["serde"] }
 locket-core = { path = "crates/core" }
 locket-log = { path = "crates/log" }
