@@ -42,27 +42,52 @@ let
       printf token | locket secret seal apps/alerts/resend.secret
       ${edit}
     '';
-  # The versions of the configuration. In one after `example`, no host but `host` has another system.
+  # The versions of the configuration. A version after `example` changes `hosts` by a module for each, and by `edit`.
   versions = {
-    example.edit = "";
+    example = { };
     # `server` has another file, and the app `comments` is not declared.
     changed = {
-      host = "server";
-      edit = ''
-        echo '{ environment.etc.changed.text = ""; }' > modules/changed.nix
-        sed -i 's/"mail"/"mail" "changed"/; /apps.comments = {/,/};/d' flake.nix
-      '';
+      hosts.server = "environment.etc.changed.text = \"\";";
+      edit = "sed -i '/apps.comments = {/,/};/d' flake.nix";
     };
-    # The kernel of the workstation panics.
-    panic = {
-      host = "workstation";
-      edit = ''
-        echo '{ boot.kernelParams = [ "rdinit=/none" ]; }' > modules/panic.nix
-        sed -i 's/"desktop"/"desktop" "panic"/' flake.nix
+    # `server` needs a reboot, and the kernel of `workstation` panics.
+    restart.hosts = {
+      server = "system.switch.inhibitors.test = \"2\";";
+      workstation = "boot.kernelParams = [ \"rdinit=/none\" ];";
+    };
+    # `server` has no network, and `workstation` ends in emergency mode, already in the switch.
+    return.hosts = {
+      server = "systemd.network.networks.vlan-2.linkConfig.ActivationPolicy = \"always-down\";";
+      workstation = ''
+        fileSystems."/data" = {
+          device = "/dev/disk/by-partlabel/none";
+          fsType = "ext4";
+          options = [ "x-systemd.device-timeout=20s" ];
+        };
       '';
     };
   };
-  repositories = lib.mapAttrs (_: version: repository version.edit) versions;
+  # The module that each host has, and no other.
+  last = {
+    server = "mail";
+    workstation = "desktop";
+  };
+  repositories = lib.mapAttrs (
+    _:
+    {
+      edit ? "",
+      hosts ? { },
+    }:
+    repository (
+      lib.concatLines (
+        lib.mapAttrsToList (host: module: ''
+          cp ${pkgs.writeText "module" "{ ${module} }"} modules/${host}.nix
+          sed -i 's/"${last.${host}}"/"${last.${host}}" "${host}"/' flake.nix
+        '') hosts
+        ++ [ edit ]
+      )
+    )
+  ) versions;
 
   outputsOf =
     repository:
@@ -81,9 +106,7 @@ let
     inherit (outputs.${name}.legacyPackages.${platform}) apps;
     hosts =
       outputs.example.legacyPackages.${platform}.hosts
-      // lib.optionalAttrs (version ? host) {
-        ${version.host} = outputs.${name}.legacyPackages.${platform}.hosts.${version.host};
-      };
+      // lib.intersectAttrs (version.hosts or { }) outputs.${name}.legacyPackages.${platform}.hosts;
   }) versions;
 
   # What `nix eval` prints for each version of the configuration, by attribute.
@@ -158,9 +181,15 @@ let
   };
 
   test =
-    name: used:
+    version:
+    let
+      used = [
+        "example"
+        version
+      ];
+    in
     pkgs.testers.runNixOSTest {
-      name = "locket-${name}";
+      name = "locket-${version}";
       globalTimeout = 60 * 60;
       nodes = {
         internet = import ./locket/internet.nix {
@@ -181,18 +210,10 @@ let
           root_key = "${rootKey}"
           qemu_img = "${nodes.server.virtualisation.qemu.package}/bin/qemu-img"
           ${builtins.readFile ./locket/common.py}
-          ${builtins.readFile ./locket/${name}.py}
+          ${builtins.readFile ./locket/${version}.py}
         '';
     };
 in
-lib.mapAttrs' (name: used: lib.nameValuePair "locket-${name}" (test name used)) {
-  deploy = [ "example" ];
-  change = [
-    "example"
-    "changed"
-  ];
-  return = [
-    "example"
-    "panic"
-  ];
-}
+lib.genAttrs' [ "changed" "restart" "return" ] (
+  version: lib.nameValuePair "locket-${version}" (test version)
+)

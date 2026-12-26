@@ -26,10 +26,10 @@ def wait_for(line):
     workstation.wait_until_succeeds(f"cd ~/locket/example && locket log | grep '{line}'", timeout=long)
 
 
-def outcomes(host):
-    """Returns the number and the outcome of each `switched` of a host, from the first to the last."""
+def outcomes(host, number):
+    """Returns the outcomes of a deployment that a host has published, from the first to the last."""
     events = workstation.execute(f"cd ~/locket/example && timeout 10 locket log switched/{host}")[1]
-    return re.findall(r"number: (\d+), outcome: ([a-z-]+)", events)
+    return re.findall(rf"number: {number}, outcome: ([a-z-]+)", events)
 
 
 def request(arguments=""):
