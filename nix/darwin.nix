@@ -14,6 +14,7 @@
   package,
   # The encrypted secrets, by their paths in `/run/secrets`.
   secrets,
+  ...
 }:
 {
   config,
@@ -30,6 +31,8 @@ let
   };
 in
 {
+  imports = [ ./host-options.nix ];
+
   options.services.locket.launcher = lib.mkOption {
     type = lib.types.path;
     default = "/usr/bin/env";
