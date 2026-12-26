@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use locket_core::{
-    Accepted, Deployment, Digest, Event, HostName, Json, Key, LocketKey, Member, Members, Rejected,
-    RootKey, SecretKey, Signed, Timestamp, accept,
+    Accepted, Deployment, Digest, Event, HostName, Json, Key, LocketKey, Member, Members, Prefix,
+    Rejected, RootKey, SecretKey, Signed, Timestamp, accept,
 };
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
@@ -329,4 +329,23 @@ fn a_key_has_one_of_three_forms() {
     ] {
         assert!(text.parse::<Key>().is_err(), "{text}");
     }
+}
+
+#[test]
+fn a_prefix_without_a_slash_is_one_key() {
+    let requested = |prefix: &str| {
+        let prefix: Prefix = prefix.parse().unwrap();
+        let keys = [
+            "deployment",
+            "deployments/1",
+            "notes/note/1",
+            "notes/note/10",
+        ];
+        keys.map(|key| prefix.contains(&key.parse().unwrap()))
+    };
+    assert_eq!(requested(""), [true, true, true, true]);
+    assert_eq!(requested("deployment"), [true, false, false, false]);
+    assert_eq!(requested("notes/"), [false, false, true, true]);
+    assert_eq!(requested("notes/note/1"), [false, false, true, false]);
+    assert!("deploy".parse::<Prefix>().is_err());
 }

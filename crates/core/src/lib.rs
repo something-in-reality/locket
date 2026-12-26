@@ -17,10 +17,10 @@ pub use age::pq::{Identity, Recipient};
 pub use deployment::{
     Accepted, Deployment, Member, Members, Namespace, Rejected, RemoteId, accept,
 };
-pub use event::{Digest, Event, Key};
+pub use event::{Digest, Entry, Event, Key, Position};
 pub use iroh_base::{PublicKey, SecretKey, Signature};
 pub use jiff::Timestamp;
 pub use keys::{HostKey, LocketKey, RootKey};
 pub use serde_json::Value as Json;
 pub use signed::{Signable, Signed, SignedError, Verified};
-pub use text::{AppName, HostName, LocketName, ParseError, StorePath};
+pub use text::{AppName, HostName, LocketName, ParseError, Prefix, StorePath};

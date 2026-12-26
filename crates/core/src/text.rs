@@ -3,6 +3,8 @@ use std::str::FromStr;
 use derive_more::Display;
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
+use crate::Key;
+
 /// An error that is returned if a text is not a value of the expected type.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid `{found}`: expected {expected}")]
@@ -64,6 +66,28 @@ text!(
     is_store_path,
     "`/nix/store/<hash>-<name>`"
 );
+
+text!(
+    /// The keys that a reader requests: a single key, or every key that starts with a text.
+    ///
+    /// Such a text is empty or ends with `/`. `deployment` is therefore the key `deployment` alone.
+    Prefix,
+    is_prefix,
+    "a key, or a text that is empty or ends with `/`"
+);
+
+impl Prefix {
+    /// Returns whether the reader requests `key`.
+    #[must_use]
+    pub fn contains(&self, key: &Key) -> bool {
+        let (key, prefix) = (key.to_string(), self.as_ref());
+        key == prefix || (prefix.is_empty() || prefix.ends_with('/')) && key.starts_with(prefix)
+    }
+}
+
+fn is_prefix(text: &str) -> bool {
+    text.is_empty() || text.ends_with('/') || text.parse::<Key>().is_ok()
+}
 
 fn is_label(text: &str) -> bool {
     let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';

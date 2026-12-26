@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::rust::unwrap_or_skip;
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::{AppName, HostName, Json, ParseError, Timestamp};
+use crate::{AppName, HostName, Json, ParseError, Signed, Timestamp};
 
 /// A signed, immutable record in the log.
 ///
@@ -29,6 +29,20 @@ pub struct Event {
     pub blob: Option<Digest>,
     /// The time at which the signer created the event.
     pub time: Timestamp,
+}
+
+/// The place of an event in the log: 1 for the first event, then one more for each.
+pub type Position = u64;
+
+/// An event as the log returns it.
+///
+/// The position is assigned by the log and is not covered by the signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// The position of the event.
+    pub position: Position,
+    /// The event as its signer signed it.
+    pub event: Signed<Event>,
 }
 
 /// The key of an event.
