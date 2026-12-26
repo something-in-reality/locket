@@ -89,9 +89,9 @@ mod tests {
     #[test]
     fn a_line_has_the_author_the_key_and_the_value() {
         let locket = SecretKey::generate();
-        let apps = Encoded::new(&());
+        let declared = Encoded::new(&());
         let (hosts, commit) = (BTreeMap::new(), "9c1d07e55".to_owned());
-        let configuration = Configuration { number: 3, hosts, apps, commit };
+        let configuration = Configuration { number: 3, hosts, declared, commit };
         let line = |author, key: Key, value: Option<Encoded>| {
             let (position, time) = (1.into(), jiff::Timestamp::UNIX_EPOCH);
             let event = Event { key, value, position, time, author };

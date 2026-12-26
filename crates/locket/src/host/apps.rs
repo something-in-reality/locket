@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use locket_core::{
-    self as core, AppName, Argument, Author, Batch, Configuration, Failed, HostName, Key, Log,
-    Outcome, Position, PublicKey, Signed, Switched,
+    self as core, AppName, Argument, Author, Batch, Configuration, Declared, Failed, HostName, Key,
+    Log, Outcome, Position, PublicKey, Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
 use tokio::{sync::watch, time::sleep};
@@ -75,8 +75,8 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
     /// An app that has not changed continues, unless it has failed. An app that can't be loaded,
     /// for example because it needs a newer release, is published as failed until it can.
     async fn run(&mut self, log: &D, position: Position, configuration: &Configuration) {
-        let apps = match configuration.apps.decode::<BTreeMap<AppName, core::App>>() {
-            Ok(apps) => apps,
+        let apps = match configuration.declared.decode::<Declared>() {
+            Ok(declared) => declared.apps,
             Err(error) => return tracing::error!("the apps can't be decoded: {error}"),
         };
         self.runtime.retain(position, &apps.keys().cloned().collect()).await;

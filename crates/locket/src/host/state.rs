@@ -55,8 +55,8 @@ mod tests {
     fn a_configuration_is_signed_and_not_older() {
         let (locket, other) = (SecretKey::generate(), SecretKey::generate());
         let accepted = |signer: &SecretKey, number| {
-            let (hosts, apps) = (BTreeMap::new(), Encoded::new(&()));
-            let configuration = Configuration { number, hosts, apps, commit: String::new() };
+            let (hosts, declared) = (BTreeMap::new(), Encoded::new(&()));
+            let configuration = Configuration { number, hosts, declared, commit: String::new() };
             let event = Event {
                 key: Key::of::<Signed<Configuration>>(""),
                 value: Some(Encoded::new(&Signed::new(&configuration, signer))),

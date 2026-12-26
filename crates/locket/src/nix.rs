@@ -35,6 +35,9 @@ pub(crate) struct Log {
 pub(crate) struct Host {
     pub(crate) path: PathBuf,
     pub(crate) secrets: BTreeMap<String, PathBuf>,
+    pub(crate) public: bool,
+    /// The names for which its modules use a certificate.
+    pub(crate) certificates: BTreeSet<String>,
     pub(crate) outputs: String,
 }
 

@@ -19,10 +19,8 @@ pub struct Configuration {
     pub number: u64,
     /// The hosts.
     pub hosts: BTreeMap<HostName, System>,
-    /// The apps, as a `BTreeMap<AppName, App>`.
-    ///
-    /// A host decodes them with the release to which it has switched.
-    pub apps: Encoded,
+    /// The [`Declared`] state, which a host decodes with the release that it runs.
+    pub declared: Encoded,
     /// The Git commit of the configuration.
     pub commit: String,
 }
@@ -54,6 +52,26 @@ pub struct Archive {
     pub path: PathBuf,
     /// The output of `nix-store --export`.
     pub contents: Digest,
+}
+
+/// The part of the desired state that the running release reads, so its shape can change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Declared {
+    /// The apps.
+    pub apps: BTreeMap<AppName, App>,
+    /// The hosts that accept connections from outside the locket.
+    pub public: BTreeMap<HostName, Public>,
+}
+
+/// What a public host needs to answer web requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Public {
+    /// The key of the public hosts, encrypted for the host.
+    ///
+    /// The keys of the ACME account and of all certificates are derived from it.
+    pub key: Encrypted,
+    /// The names for which the modules of the host use a certificate.
+    pub certificates: BTreeSet<String>,
 }
 
 /// The desired state of an app.

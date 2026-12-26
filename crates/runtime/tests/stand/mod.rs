@@ -15,8 +15,8 @@ use std::{
 use bytes::Bytes;
 use jiff::Timestamp;
 use locket_core::{
-    App, AppName, Argument, Author, Batch, Configuration, Encoded, Encrypted, Event, HostName, Key,
-    Log, Position, Record, SecretKey, Signed,
+    App, AppName, Argument, Author, Batch, Configuration, Declared, Encoded, Encrypted, Event,
+    HostName, Key, Log, Position, Record, SecretKey, Signed,
 };
 use locket_log::{Durable, Ordered, Store, storage};
 use locket_runtime::{Outside, Runtime};
@@ -157,7 +157,7 @@ impl Locket {
         let configuration = Configuration {
             number: self.number,
             hosts: BTreeMap::new(),
-            apps: Encoded::new(apps),
+            declared: Encoded::new(&Declared { apps: apps.clone(), ..Default::default() }),
             commit: String::new(),
         };
         let signed = Signed::new(&configuration, &SecretKey::from_bytes(&[1; 32]));

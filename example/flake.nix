@@ -23,6 +23,7 @@
 
       hosts.server = {
         platform = "aarch64-linux";
+        public = true;
         users = [ "alice" ];
         modules = [
           "base"
