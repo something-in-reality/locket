@@ -14,6 +14,7 @@ fn configuration(archive: Digest, component: Digest) -> Result<Configuration, In
     let system = System {
         id: SecretKey::generate().public(),
         path: "/nix/store/system".into(),
+        cached: Vec::new(),
         archives: vec![Archive { path: "/nix/store/system".into(), contents: archive }],
         secrets: BTreeMap::new(),
     };

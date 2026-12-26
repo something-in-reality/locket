@@ -105,6 +105,7 @@ impl Machines {
         let system = |key: &SecretKey| System {
             id: key.public(),
             path: "/nix/store/system".into(),
+            cached: Vec::new(),
             archives: Vec::new(),
             secrets: BTreeMap::new(),
         };

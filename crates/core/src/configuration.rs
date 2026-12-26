@@ -38,6 +38,8 @@ pub struct System {
     pub id: PublicKey,
     /// The store path of the NixOS or nix-darwin system.
     pub path: PathBuf,
+    /// The store paths of a public cache that the archives reference, or `path` if it is in one.
+    pub cached: Vec<PathBuf>,
     /// The store paths of the closure that no public cache contains, each after those that it
     /// references.
     pub archives: Vec<Archive>,
