@@ -1425,6 +1425,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "locket-log"
+version = "0.6.0"
+dependencies = [
+ "locket-core",
+]
+
+[[package]]
+name = "locket-net"
+version = "0.6.0"
+dependencies = [
+ "locket-core",
+]
+
+[[package]]
+name = "locketd"
+version = "0.6.0"
+dependencies = [
+ "locket-core",
+ "locket-log",
+ "locket-net",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
