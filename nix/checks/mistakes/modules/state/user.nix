@@ -1,1 +1,0 @@
-{ locket.state = [ "~somebody/notes" ]; }

@@ -1,3 +1,0 @@
-{
-  desk.sheets.greeting = "hello";
-}

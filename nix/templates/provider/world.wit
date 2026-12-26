@@ -1,8 +1,0 @@
-package paper:paper;
-
-/// Makes the sheets of each desk that `accounts.paper` has.
-world paper {
-    include locket:controller/controller@4.0.0;
-    import wasi:http/client@0.3.2;
-    import locket:key/open@3.0.0;
-}

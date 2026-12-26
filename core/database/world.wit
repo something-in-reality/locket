@@ -1,7 +1,0 @@
-package locket:database-component;
-
-/// The database, native on its one host.
-world database {
-    export locket:database/read@3.0.0;
-    export locket:database/write@3.0.0;
-}
