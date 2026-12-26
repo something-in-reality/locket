@@ -85,6 +85,7 @@ let
       # A host does not depend on the apps.
       specialArgs.inputs = removeAttrs inputs (lib.attrNames config.apps);
       modules = [
+        ./state-options.nix
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = host.platform;
@@ -107,6 +108,7 @@ let
             }
         )
       ]
+      ++ lib.optional (!isDarwin host) ./state.nix
       ++ lib.optionals (host.users != [ ]) [
         hjem.${if isDarwin host then "darwinModules" else "nixosModules"}.default
         {
