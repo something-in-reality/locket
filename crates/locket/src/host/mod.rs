@@ -7,6 +7,7 @@
 //! configuration.
 
 mod apps;
+mod backup;
 mod launchd;
 mod machine;
 #[cfg(test)]
@@ -75,11 +76,12 @@ pub(crate) async fn run() -> Result<()> {
     Native.write(&file, login_key.as_bytes()).await?;
     let log = |peer| async { STORE.wait().await.log(peer) };
     let web = Web::default();
-    let router = net.serve(credential.storage.as_ref().map(|_| log), login);
+    let router = net.serve(credential.storage.as_ref().map(|_| log), accept);
     let router = router.accept(locket_web::ALPN, web.clone()).spawn();
     let result = tokio::select! {
         result = work(&credential, &net, web) => result,
         Err(error) = mark_connected(&credential, &net) => Err(error),
+        Err(error) = backup::listen(&credential, &net) => Err(error),
         _ = terminate.recv() => Ok(()),
     };
     router.shutdown().await?;
@@ -185,10 +187,15 @@ async fn publish_connected(
     }
 }
 
-// r[host.login]
-/// Connects a login to `sshd`, whose address is in `LOCKET_SSHD`.
-async fn login(mut stream: Stream) {
+// r[host.login] r[backup.own]
+/// Connects the user to `sshd`, whose address is in `LOCKET_SSHD`, and a host to the repository of its backup.
+async fn accept(peer: Author, mut stream: Stream) {
     let connected = async {
+        if let Author::Host(host) = &peer {
+            return backup::serve(host, &mut stream).await;
+        } else if peer != Author::Locket {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let address = env::var("LOCKET_SSHD").map_err(io::Error::other)?;
         let mut sshd = Native.connect(&address).await?;
         tokio::io::copy_bidirectional(&mut stream, &mut sshd).await
@@ -197,7 +204,7 @@ async fn login(mut stream: Stream) {
     if let Err(error) = connected.await
         && error.kind() != io::ErrorKind::NotConnected
     {
-        tracing::warn!("a login has ended: {error}");
+        tracing::warn!("a stream of {peer:?} has ended: {error}");
     }
 }
 

@@ -420,20 +420,20 @@ async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
         let received = stream.read_u8().await.unwrap();
         stream.write_u8(received).await.unwrap();
     };
-    let login = move |stream| echo(stream);
+    let login = move |_, stream| echo(stream);
     let _router = host.serve(None::<fn(Author) -> Ready<locket_log::Local>>, login).spawn();
     host.online().await;
 
     // The command knows only the address of the host.
     let limit = Duration::from_secs(10);
     let command = Net::locket(locket.key.clone(), Outside(url.clone(), None, id)).await.unwrap();
-    let mut stream = timeout(limit, command.login(id)).await.unwrap().unwrap();
+    let mut stream = timeout(limit, command.stream(id)).await.unwrap().unwrap();
     stream.write_u8(7).await.unwrap();
     assert_eq!(stream.read_u8().await.unwrap(), 7);
 
     // Another locket has another token.
     let stranger = Net::locket(SecretKey::generate(), Outside(url, None, id)).await.unwrap();
-    assert!(!matches!(timeout(limit, stranger.login(id)).await, Ok(Ok(_))));
+    assert!(!matches!(timeout(limit, stranger.stream(id)).await, Ok(Ok(_))));
 }
 
 // r[certificate.renewed]

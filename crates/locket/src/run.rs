@@ -66,7 +66,7 @@ pub(crate) async fn run(destination: &str, command: &[String]) -> Result<ExitCod
 /// Connects the standard input and output to a login at the host, until the host ends it.
 async fn connect(locket: &SecretKey, host: &HostName) -> Result<()> {
     let net = Net::locket(locket.clone(), Public).await?;
-    let login = net.login(derive_key(locket, &host.to_string()).public()).await;
+    let login = net.stream(derive_key(locket, &host.to_string()).public()).await;
     let login =
         login.map_err(|_| anyhow!("can't connect to `{host}`: see `locket log connected`"))?;
     let (mut from, mut to) = split(login);
