@@ -1,0 +1,18 @@
+Deploys hosts and apps from one Nix configuration
+
+Usage: locket <COMMAND>
+
+Commands:
+  deploy                Build the configuration in this directory, and deploy it
+  diff                  Print what a deployment would change
+  update [INPUT]        Update the inputs of the flake, or one of them
+  seal <PATH>           Encrypt the standard input into the file PATH
+  read <PATH>           Decrypt the file PATH to the standard output
+  log [KEY]             Print the current value of each key, or follow all events of one key
+  key [HOST]            Print the root key, or the credential of a host
+  new app <NAME>        Create an app in a new directory
+  run <HOST> [COMMAND]  Open a shell on a host, or run a command there
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
