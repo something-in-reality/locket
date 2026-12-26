@@ -2496,7 +2496,9 @@ dependencies = [
  "object_store",
  "postcard",
  "rand",
+ "reqwest",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2529,6 +2531,7 @@ dependencies = [
 name = "locket-runtime"
 version = "0.6.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "bytes",
  "futures",
@@ -2537,6 +2540,8 @@ dependencies = [
  "http-serde",
  "jiff",
  "locket-core",
+ "locket-log",
+ "object_store",
  "postcard",
  "rand",
  "serde",

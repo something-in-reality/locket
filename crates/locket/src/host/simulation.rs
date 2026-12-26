@@ -580,10 +580,15 @@ impl Machine for Simulated {
 }
 
 /// A log with an archive for each system, whose contents are its path.
+#[derive(Clone)]
 struct Archives(BTreeMap<Digest, String>);
 
 #[expect(clippy::unused_async_trait_impl, reason = "the trait has asynchronous functions")]
 impl Log for Archives {
+    fn ordered(&self) -> Self {
+        self.clone()
+    }
+
     async fn read(&self, _: &[Key], _: Option<Position>) -> Page {
         pending().await
     }

@@ -15,21 +15,39 @@ impl Record for Shape {
     const TYPE: &'static str = "shape@1";
 }
 
+/// Declares the kinds without parts, each with the name of its values in wasmtime.
+macro_rules! scalars {
+    ($($kind:ident: $value:ident),*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        pub(crate) enum Scalar { $($kind),* }
+
+        impl Scalar {
+            fn new(ty: &Type) -> Option<Self> {
+                match ty { $(Type::$kind => Some(Self::$kind),)* _ => None }
+            }
+
+            fn decode(self, from: &mut &[u8]) -> Result<Val> {
+                match self { $(Self::$kind => Ok(Val::$value(take(from)?)),)* }
+            }
+
+            fn encode<S: Serializer>(self, value: &Val, to: S) -> Result<S::Ok, S::Error> {
+                match (self, value) {
+                    $((Self::$kind, Val::$value(it)) => it.serialize(to),)*
+                    _ => Err(serde::ser::Error::custom("the value has another shape")),
+                }
+            }
+        }
+    };
+}
+
+scalars! {
+    Bool: Bool, U8: U8, U16: U16, U32: U32, U64: U64, S8: S8, S16: S16, S32: S32, S64: S64,
+    F32: Float32, F64: Float64, Char: Char, String: String
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Kind {
-    Bool,
-    U8,
-    U16,
-    U32,
-    U64,
-    S8,
-    S16,
-    S32,
-    S64,
-    F32,
-    F64,
-    Char,
-    String,
+    Scalar(Scalar),
     List(Box<Kind>),
     Option(Box<Kind>),
     Tuple(Vec<Kind>),
@@ -102,21 +120,10 @@ impl Shape {
 impl Kind {
     pub(crate) fn new(resolve: &Resolve, ty: &Type) -> Result<Self> {
         let boxed = |ty| Self::new(resolve, ty).map(Box::new);
+        if let Some(scalar) = Scalar::new(ty) {
+            return Ok(Self::Scalar(scalar));
+        }
         Ok(match ty {
-            Type::Bool => Self::Bool,
-            Type::U8 => Self::U8,
-            Type::U16 => Self::U16,
-            Type::U32 => Self::U32,
-            Type::U64 => Self::U64,
-            Type::S8 => Self::S8,
-            Type::S16 => Self::S16,
-            Type::S32 => Self::S32,
-            Type::S64 => Self::S64,
-            Type::F32 => Self::F32,
-            Type::F64 => Self::F64,
-            Type::Char => Self::Char,
-            Type::String => Self::String,
-            Type::ErrorContext => bail!("an event contains no `error-context`"),
             Type::Id(id) => match &resolve.types[*id].kind {
                 TypeDefKind::Type(ty) => Self::new(resolve, ty)?,
                 TypeDefKind::List(ty) => Self::List(boxed(ty)?),
@@ -144,30 +151,14 @@ impl Kind {
                 }
                 other => bail!("an event contains no `{}`", other.as_str()),
             },
+            _ => bail!("an event contains no `error-context`"),
         })
     }
 
     /// Decodes a value, and removes its encoding from the front of `from`.
     fn decode(&self, from: &mut &[u8]) -> Result<Val> {
-        fn take<T: DeserializeOwned>(from: &mut &[u8]) -> Result<T> {
-            let (value, rest) = postcard::take_from_bytes(from)?;
-            *from = rest;
-            Ok(value)
-        }
         Ok(match self {
-            Self::Bool => Val::Bool(take(from)?),
-            Self::U8 => Val::U8(take(from)?),
-            Self::U16 => Val::U16(take(from)?),
-            Self::U32 => Val::U32(take(from)?),
-            Self::U64 => Val::U64(take(from)?),
-            Self::S8 => Val::S8(take(from)?),
-            Self::S16 => Val::S16(take(from)?),
-            Self::S32 => Val::S32(take(from)?),
-            Self::S64 => Val::S64(take(from)?),
-            Self::F32 => Val::Float32(take(from)?),
-            Self::F64 => Val::Float64(take(from)?),
-            Self::Char => Val::Char(take(from)?),
-            Self::String => Val::String(take(from)?),
+            Self::Scalar(scalar) => scalar.decode(from)?,
             Self::List(item) => {
                 let length = take::<usize>(from)?;
                 Val::List((0..length).map(|_| item.decode(from)).collect::<Result<_>>()?)
@@ -198,6 +189,13 @@ impl Kind {
     }
 }
 
+/// Decodes a value, and removes its encoding from the front of `from`.
+fn take<T: DeserializeOwned>(from: &mut &[u8]) -> Result<T> {
+    let (value, rest) = postcard::take_from_bytes(from)?;
+    *from = rest;
+    Ok(value)
+}
+
 /// A value of a kind, which has the encoding of the Rust type of the same shape.
 struct Typed<'a>(&'a Kind, &'a Val);
 
@@ -217,19 +215,7 @@ impl Serialize for Typed<'_> {
             index.ok_or_else(|| serde::ser::Error::custom("the value has no such case"))
         };
         match (self.0, self.1) {
-            (Kind::Bool, Val::Bool(it)) => it.serialize(to),
-            (Kind::U8, Val::U8(it)) => it.serialize(to),
-            (Kind::U16, Val::U16(it)) => it.serialize(to),
-            (Kind::U32, Val::U32(it)) => it.serialize(to),
-            (Kind::U64, Val::U64(it)) => it.serialize(to),
-            (Kind::S8, Val::S8(it)) => it.serialize(to),
-            (Kind::S16, Val::S16(it)) => it.serialize(to),
-            (Kind::S32, Val::S32(it)) => it.serialize(to),
-            (Kind::S64, Val::S64(it)) => it.serialize(to),
-            (Kind::F32, Val::Float32(it)) => it.serialize(to),
-            (Kind::F64, Val::Float64(it)) => it.serialize(to),
-            (Kind::Char, Val::Char(it)) => it.serialize(to),
-            (Kind::String, Val::String(it)) => it.serialize(to),
+            (Kind::Scalar(scalar), value) => scalar.encode(value, to),
             (Kind::List(item), Val::List(items)) => {
                 to.collect_seq(items.iter().map(|it| Typed(item, it)))
             }

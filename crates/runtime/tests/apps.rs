@@ -7,11 +7,11 @@ use std::{collections::BTreeMap, time::Duration};
 use bytes::Bytes;
 use futures::future::join_all;
 use locket_core::{
-    Answer, Argument, Author, Connected, Failed, FailedUnit, Input, Outcome, Request, Switched,
-    contract,
+    Answer, Argument, Author, Connected, Event, Failed, FailedUnit, Input, Outcome, Request,
+    Switched, contract,
 };
 use locket_runtime::{Result, World, link};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 use stand::{
     Comment, Locket, Memory, Note, Order, Probe, Sale, Script, Stock, Tally, account, app,
@@ -157,7 +157,7 @@ async fn a_request_has_the_origin_of_its_account() -> Result<()> {
     let failed = tokio::select! {
         failed = async {
             locket.wait::<Answer>("probe/service/1").await;
-            locket.wait::<Failed>("probe").await
+            locket.wait::<Failed>("probe/command@1").await
         } => failed,
         () = probe.run() => unreachable!(),
     };
@@ -236,7 +236,7 @@ async fn an_app_stops_at_the_event_at_which_it_panics() -> Result<()> {
     let position = locket.publish("1", Some(&Probe::Panic)).await;
     locket.publish("2", Some(&Probe::Inputs)).await;
     let failed = tokio::select! {
-        failed = locket.wait::<Failed>("probe") => failed,
+        failed = locket.wait::<Failed>("probe/command@1") => failed,
         () = probe.run() => unreachable!(),
     };
     assert!(failed.reason.contains("asked to"), "{}", failed.reason);
@@ -327,7 +327,7 @@ async fn the_next_version_is_not_stopped_by_a_failure_of_the_previous_one() -> R
     run!(old);
     locket.publish("1", Some(&Sale { item: "apple".into(), quantity: 3 })).await;
     run!(old);
-    assert!(locket.current::<Failed>("supply").await.is_some());
+    assert!(locket.current::<Failed>("supply/sale@1").await.is_some());
 
     let second = locket.deploy(&BTreeMap::from([(app("supply"), new.clone())])).await;
     let runtime = locket.runtime("workstation", Script::default());
@@ -338,9 +338,80 @@ async fn the_next_version_is_not_stopped_by_a_failure_of_the_previous_one() -> R
     assert_eq!(locket.log.events().len(), length);
 
     run!(new);
-    assert_eq!(locket.current::<Failed>("supply").await, None);
+    assert_eq!(locket.current::<Failed>("supply/sale@1").await, None);
     assert_eq!(locket.current::<Stock>("apple").await, Some(Stock { quantity: 5 }));
     assert!(locket.current::<FailedUnit>("supply/mail.service").await.is_some());
+    Ok(())
+}
+
+// r[app.failure]
+/// The other host publishes again and again that it can't load the apps.
+#[tokio::test(start_paused = true)]
+async fn a_host_that_can_not_load_an_app_does_not_affect_the_others() -> Result<()> {
+    let locket = Locket::new();
+    let probe = locket.app("probe", &["a", "b"], [("service", account(&["a", "b"]))]).await;
+    let address = Argument::Setting("example.org".into());
+    let counter = locket.app("counter", &["a", "b"], [("address", address)]).await;
+    let apps = [(app("probe"), probe.clone()), (app("counter"), counter.clone())];
+    let configuration = locket.deploy(&apps.into()).await;
+    let runtime = locket.runtime("a", Script::default());
+    let load = async || runtime.load(app("probe"), &probe, &configuration).await;
+    let failure = Failed { reason: "the import is unknown".into() };
+    let other = async {
+        loop {
+            for id in ["probe/b", "counter/b"] {
+                locket.publish(id, Some(&failure)).await;
+            }
+            sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let calls = async {
+        for number in 0..20 {
+            locket.publish(&number.to_string(), Some(&Probe::Inputs)).await;
+        }
+        locket.publish("last", Some(&Probe::Panic)).await;
+        for _ in 0..2 {
+            let probe = load().await?;
+            let _ = timeout(Duration::from_secs(1), probe.run()).await;
+        }
+        let counter = runtime.load(app("counter"), &counter, &configuration).await?;
+        for _ in 0..2 {
+            let request = http::Request::builder().uri("https://example.org/panic");
+            let request = request.body(Bytes::new()).expect("a request");
+            assert_eq!(counter.respond(request).await.status(), 500);
+        }
+        Ok::<_, locket_runtime::Error>(())
+    };
+    tokio::select! { result = calls => result?, () = other => unreachable!() }
+
+    let events = locket.log.events();
+    let is_call = |event: &&Event| matches!(event.author, Author::App(..));
+    let keys = events.iter().filter(is_call).map(|event| event.key.to_string());
+    let failures = keys.filter(|key| key.starts_with("failed@1/")).collect::<Vec<_>>();
+    assert_eq!(failures, ["failed@1/probe/command@1", "failed@1/counter"]);
+    assert_eq!(locket.log.conflicts(), 0, "a call is repeated");
+    Ok(())
+}
+
+// r[effect.key]
+/// The log is restored as it was before the first request.
+#[tokio::test(start_paused = true)]
+async fn requests_before_and_after_a_restore_have_different_keys() -> Result<()> {
+    let locket = Locket::new();
+    let declared = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("probe"), declared.clone())])).await;
+    let older = Locket { log: locket.log.before(locket.log.events().len()) };
+    let mut keys = Vec::new();
+    for locket in [&locket, &older] {
+        let service = Script::default();
+        let runtime = locket.runtime("server", service.clone());
+        let probe = runtime.load(app("probe"), &declared, &configuration).await?;
+        locket.publish("1", Some(&Probe::Send("/".into()))).await;
+        let _ = timeout(Duration::from_secs(1), probe.run()).await;
+        let [(_, request)] = &service.sent()[..] else { panic!("there is one request") };
+        keys.push(request.headers()["idempotency-key"].clone());
+    }
+    assert_ne!(keys[0], keys[1]);
     Ok(())
 }
 
@@ -355,7 +426,7 @@ async fn a_call_has_a_limit_of_fuel() -> Result<()> {
     locket.publish("1", Some(&Probe::Endless)).await;
     let mut turns = 0;
     let failed = tokio::select! {
-        failed = locket.wait::<Failed>("probe") => failed,
+        failed = locket.wait::<Failed>("probe/command@1") => failed,
         () = probe.run() => unreachable!(),
         () = async { loop { sleep(Duration::from_millis(1)).await; turns += 1; } } => unreachable!(),
     };
@@ -374,7 +445,7 @@ async fn a_call_has_a_limit_of_memory() -> Result<()> {
     let probe = runtime.load(app("probe"), &probe, &configuration).await?;
     locket.publish("1", Some(&Probe::Memory)).await;
     let failed = tokio::select! {
-        failed = locket.wait::<Failed>("probe") => failed,
+        failed = locket.wait::<Failed>("probe/command@1") => failed,
         () = probe.run() => unreachable!(),
     };
     assert!(failed.reason.contains("memory allocation"), "{}", failed.reason);

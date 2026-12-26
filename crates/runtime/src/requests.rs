@@ -118,7 +118,8 @@ fn to_http(request: &Request, account: &Account, event: &Event) -> Result<http::
     let mut uri = account.origin.clone().into_parts();
     uri.path_and_query = head.uri.into_parts().path_and_query;
     head.uri = Uri::from_parts(uri)?;
-    let key = blake3::hash(format!("{}@{}", event.key, event.position).as_bytes()).to_hex();
+    let key = blake3::hash(format!("{}@{}@{}", event.key, event.position, event.time).as_bytes())
+        .to_hex();
     head.headers.remove(header::HOST);
     head.headers.insert(header::AUTHORIZATION, account.authorization.clone());
     head.headers.insert("idempotency-key", HeaderValue::from_str(&key)?);

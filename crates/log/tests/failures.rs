@@ -7,15 +7,15 @@ mod support;
 use std::{
     collections::BTreeMap,
     env,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
     time::Duration,
 };
 
 use locket_core::{
-    AppendError, Author, Batch, Call, Event, Input, Key, Log, Page, Position, Record,
+    AppendError, Author, Batch, Call, Digest, Event, Input, Key, Log, Page, Position, Record,
 };
 use locket_log::{Error, Store};
-use object_store::{ObjectStoreExt as _, memory::InMemory};
+use object_store::{ObjectStoreExt as _, path::Path};
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng, seq::IndexedRandom as _};
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -26,7 +26,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use support::Bucket;
+use support::{Bucket, Objects};
 
 /// A value with the position of the event that caused it.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +34,14 @@ struct Note(Position);
 
 impl Record for Note {
     const TYPE: &'static str = "note@1";
+}
+
+/// A value that references a blob.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Photo(Digest);
+
+impl Record for Photo {
+    const TYPE: &'static str = "photo@1";
 }
 
 /// The number of increments.
@@ -86,7 +94,7 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
             let hosts = ["server", "workstation"].map(|name| Author::Host(name.parse().unwrap()));
             let author = [&hosts[..], &[Author::Locket]].concat().choose(&mut rng).unwrap().clone();
             let reads = random_prefixes(&mut rng);
-            let page = store.durable(author.clone()).read(&reads, None).await;
+            let page = store.log(author.clone()).read(&reads, None).await;
             let mut batch = Batch::after(page.position);
             for id in ["a/x", "a/y", "b"].sample(&mut rng, 2) {
                 batch.publish(id, rng.random_bool(0.7).then_some(&Note(page.position)));
@@ -96,6 +104,11 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
                 configuration: page.position,
                 input: Input::Event(page.position),
             });
+            if rng.random_bool(0.3) {
+                let photo = rng.random::<[u8; 16]>();
+                let digest = store.log(author.clone()).store(&photo[..]).await.unwrap();
+                batch.publish("beach", Some(&Photo(digest)));
+            }
             let mut history = history.lock().unwrap();
             history.batches += 1;
             batch.publish(format!("batch/{}", history.batches), Some(&Note(page.position)));
@@ -105,7 +118,7 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
             history.pages.push((reads, None, page));
             (author, batch)
         };
-        let log = store.durable(author.clone());
+        let log = store.log(author.clone());
         let mut append = Append { history, batch: Some((author, batch.clone())) };
         select! {
             result = log.append(batch) => {
@@ -119,7 +132,7 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
 
 /// Increments a counter, like the visitors of a web app.
 async fn increment(store: &Store, history: &Shared) {
-    let log = store.durable(Author::Host("server".parse().unwrap()));
+    let log = store.log(Author::Host("server".parse().unwrap()));
     let counter = [Key::of::<Counter>("")];
     loop {
         let page = log.read(&counter, None).await;
@@ -134,9 +147,21 @@ async fn increment(store: &Store, history: &Shared) {
     }
 }
 
+/// Sends web requests that only read.
+async fn visit(store: &Store, mut rng: SmallRng) {
+    let log = store.log(Author::Host("server".parse().unwrap()));
+    loop {
+        let page = log.read(&[Key::ALL], None).await;
+        let mut batch = Batch::after(page.position);
+        batch.reads.insert(Key::ALL);
+        drop(log.append(batch).await);
+        sleep(Duration::from_secs(rng.random_range(1..50))).await;
+    }
+}
+
 /// Follows the log from outside its process.
 async fn observe(store: &Store, history: &Shared, mut rng: SmallRng) {
-    let log = store.durable(Author::Locket);
+    let log = store.log(Author::Locket);
     let prefixes = random_prefixes(&mut rng);
     let mut after = None;
     loop {
@@ -149,7 +174,7 @@ async fn observe(store: &Store, history: &Shared, mut rng: SmallRng) {
 
 /// Handles every event below `a` once, as an app in the process of the log.
 async fn handle(store: &Store) {
-    let log = store.ordered(Author::Host("server".parse().unwrap()));
+    let log = store.log(Author::Host("server".parse().unwrap())).ordered();
     let handled = log.read(&[Key::of::<Note>("handled")], None).await;
     let handled = handled.events.first().map(|event| event.decode::<Note>().unwrap().unwrap().0);
     let mut after = handled.unwrap_or(0.into());
@@ -175,30 +200,39 @@ async fn process(bucket: Bucket, history: Shared, mut rng: SmallRng) -> Result<(
         }
     };
     let mut fork = || SmallRng::seed_from_u64(rng.random());
-    let (first, second, third, fourth) = (fork(), fork(), fork(), fork());
+    let (first, second, third, fourth, fifth) = (fork(), fork(), fork(), fork(), fork());
+    let writes = rng.random_bool(0.8);
+    let write = async {
+        if writes {
+            join!(
+                write(&store, &history, first),
+                write(&store, &history, second),
+                write(&store, &history, third),
+                increment(&store, &history),
+                increment(&store, &history),
+                handle(&store),
+            );
+        }
+    };
     select! {
-        _ = async { join!(
-            write(&store, &history, first),
-            write(&store, &history, second),
-            write(&store, &history, third),
-            increment(&store, &history),
-            increment(&store, &history),
-            observe(&store, &history, fourth),
-            handle(&store),
-        ) } => {}
+        _ = async { join!(write, observe(&store, &history, fourth), visit(&store, fifth)) } => {}
         _ = store.closed() => {}
     }
+    let log = store.log(Author::Locket);
+    let reply = timeout(Duration::from_secs(1), log.read(&[], None)).await;
+    assert!(reply.is_err(), "a closed log replies");
     Ok(())
 }
 
 async fn run(seed: u64) {
     let mut rng = SmallRng::seed_from_u64(seed);
-    let objects = Arc::new(InMemory::new());
+    let objects = Arc::new(Objects::default());
     // An empty snapshot. The next one is written after file 1000.
     let snapshot = format!("snapshot/{:020}", 980 + rng.random_range(0..20));
-    objects.put(&snapshot.into(), vec![0; 3].into()).await.unwrap();
+    let bucket = Bucket::new(&objects, 0..1, 0);
+    bucket.put(&snapshot.into(), vec![0; 3].into()).await.unwrap();
     let history = Shared::default();
-    let mut replaced = Vec::new();
+    let (mut replaced, mut suspended) = (Vec::new(), Vec::<Bucket>::new());
     for _ in 0..rng.random_range(1..6) {
         let bucket = Bucket::new(&objects, 30..80, rng.random());
         let mut tasks = JoinSet::new();
@@ -210,22 +244,37 @@ async fn run(seed: u64) {
         for _ in 0..rng.random_range(0..200) {
             yield_now().await;
         }
-        if rng.random_bool(0.6) {
+        if rng.random_bool(0.5) {
             bucket.killed.set(()).unwrap();
         } else {
             replaced.push(tasks);
+            if rng.random_bool(0.5) {
+                bucket.suspended.send_replace(true);
+                suspended.push(bucket);
+            }
         }
+        if rng.random_bool(0.3) {
+            objects.pass_a_month();
+        }
+        if rng.random_bool(0.2) {
+            for bucket in suspended.drain(..) {
+                bucket.suspended.send_replace(false);
+            }
+        }
+    }
+    for bucket in &suspended {
+        bucket.suspended.send_replace(false);
     }
     // The processes that are still opening the log do so before the last one.
     sleep(Duration::from_secs(60)).await;
     let store = Store::open(Arc::new(Bucket::new(&objects, 0..1, 0))).await.unwrap();
     for mut tasks in replaced {
-        // r[log.order]: a process without the log ends.
-        let ended = timeout(Duration::from_secs(600), tasks.join_next()).await;
+        // A process without the log ends within 60 s, so it answers no read from a state that is older.
+        let ended = timeout(Duration::from_secs(70), tasks.join_next()).await;
         drop(ended.expect("the process ends").unwrap().unwrap());
     }
 
-    let log = store.durable(Author::Locket);
+    let log = store.log(Author::Locket);
     let end = log.read(&[], None).await.position;
     let mut events = Vec::new();
     let mut after = Position::from(0);
@@ -234,11 +283,15 @@ async fn run(seed: u64) {
         events.extend(page.events);
         after = page.position;
     }
-    check(&events, end, &history.lock().unwrap());
+    for event in log.read(&[Key::of::<Photo>("beach")], None).await.events {
+        let Photo(digest) = event.decode().unwrap().unwrap();
+        assert!(log.load(digest).await.is_some(), "a current event references a blob that is lost");
+    }
+    check(&events, end, &history.lock().unwrap(), &objects);
 }
 
 /// Compares the answers and the pages with the events that the log has at the end.
-fn check(events: &[Event], end: Position, history: &History) {
+fn check(events: &[Event], end: Position, history: &History, objects: &Objects) {
     // r[log.order]
     assert!(events.is_sorted_by(|a, b| a.position < b.position));
     for (prefixes, after, page) in &history.pages {
@@ -284,7 +337,11 @@ fn check(events: &[Event], end: Position, history: &History) {
             Err(AppendError::Conflict(key)) => {
                 assert!(events.iter().any(|event| event.key == *key && conflicts(batch, event)));
             }
-            Err(error) => panic!("{error}"),
+            // r[log.retention]
+            Err(AppendError::MissingBlob(digest)) => {
+                let blob = Path::from(format!("blobs/{digest}"));
+                assert!(objects.age(&blob) > 0, "a blob that was stored lately is missing");
+            }
         }
     }
     let batches = Key::of::<Note>("batch");
@@ -305,6 +362,49 @@ fn check(events: &[Event], end: Position, history: &History) {
     let caused = events.iter().filter(|event| event.key.starts_with(&Key::of::<Note>("a")));
     let caused: Vec<_> = caused.map(|event| event.position).collect();
     assert!(caused.starts_with(&handled.collect::<Vec<_>>()));
+}
+
+/// An app that appends without end waits while the storage fails.
+#[tokio::test(start_paused = true)]
+async fn an_append_waits_while_many_events_are_not_durable() {
+    #[derive(Serialize, Deserialize)]
+    struct Text(String);
+
+    impl Record for Text {
+        const TYPE: &'static str = "text@1";
+    }
+
+    let bucket = Bucket::new(&Arc::default(), 0..1, 0);
+    let store = Store::open(Arc::new(bucket.clone())).await.unwrap();
+    let log = store.log(Author::Locket).ordered();
+    let append = async |size: usize| {
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        batch.publish("", Some(&Text("x".repeat(size << 20))));
+        timeout(Duration::from_mins(10), log.append(batch)).await
+    };
+
+    bucket.is_down.store(true, Relaxed);
+    let mut appended = 0;
+    while append(1).await.is_ok() {
+        appended += 1;
+        assert!(appended < 100, "the events fill the memory");
+    }
+    assert_eq!(appended, 16);
+    assert_eq!(log.read(&[], None).await.position, appended.into());
+
+    bucket.is_down.store(false, Relaxed);
+    for _ in 0..200 {
+        append(1).await.unwrap().unwrap();
+    }
+    assert_eq!(log.read(&[], None).await.position, (appended + 200).into());
+
+    // A batch above the limit is appended, and the next one waits for it.
+    store.log(Author::Locket).read(&[], None).await;
+    bucket.is_down.store(true, Relaxed);
+    append(20).await.unwrap().unwrap();
+    append(1).await.unwrap_err();
+    bucket.is_down.store(false, Relaxed);
+    append(1).await.unwrap().unwrap();
 }
 
 /// Runs `LOG_RUNS` histories, the first of which has the seed `LOG_SEED`.

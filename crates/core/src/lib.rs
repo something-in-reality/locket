@@ -57,7 +57,7 @@ pub use credential::{Credential, Storage};
 pub use encoding::{DecodeError, Digest, Encoded, Signed};
 pub use event::{Author, Call, Event, Input, Key, Position, Record};
 pub use key::{DecryptError, Encrypted, PublicKey, SecretKey, derive_key, relay_token};
-pub use log::{AppendError, Batch, DurableLog, Log, Page};
+pub use log::{AppendError, Batch, Log, Page};
 pub use records::{
     Address, Answer, Connected, Failed, FailedUnit, Handled, Outcome, Request, Switched,
 };

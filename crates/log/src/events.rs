@@ -37,8 +37,9 @@ pub(crate) struct Events {
     current: BTreeMap<Key, Position>,
     /// The position of the last event, which may not be kept.
     pub(crate) position: Position,
-    /// The time at which each blob was stored.
-    pub(crate) blobs: BTreeMap<Digest, Timestamp>,
+    pub(crate) blobs: BTreeSet<Digest>,
+    /// The size in bytes of the events that are not durable.
+    pub(crate) pending: usize,
 }
 
 impl Events {
@@ -87,15 +88,14 @@ impl Events {
         let events = self.entries.range(self.count(after)..).map(|entry| &entry.event);
         let events = events.filter(|it| prefixes.iter().any(|prefix| it.key.starts_with(prefix)));
         let events: Vec<_> = events.take(PAGE).cloned().collect();
-        let last = events.last().filter(|_| events.len() == PAGE);
-        let position = last.map_or(self.position, |event| event.position);
+        let position = events.get(PAGE - 1).map_or(self.position, |event| event.position);
         Page { events, position }
     }
 
     /// Orders the events of `batch`.
     pub(crate) fn append(
         &mut self,
-        batch: Batch,
+        batch: &Batch,
         author: &Author,
     ) -> Result<Position, AppendError> {
         let mut later = self.entries.range(self.count(batch.after)..);
@@ -111,12 +111,14 @@ impl Events {
         }
         let referenced = batch.events.values().flatten().flat_map(Encoded::blobs);
         let mut referenced = referenced.chain(request(batch.call.as_ref()));
-        if let Some(missing) = referenced.find(|blob| !self.blobs.contains_key(blob)) {
+        if let Some(missing) = referenced.find(|blob| !self.blobs.contains(blob)) {
             return Err(AppendError::MissingBlob(*missing));
         }
         // The encoding of an event has the time in milliseconds.
         let time = Timestamp::now().round(Unit::Millisecond).expect("the time is in the range");
-        for (key, value) in batch.events {
+        for (key, value) in batch.events.clone() {
+            let size = key.id().len() + value.as_ref().map_or(0, |value| value.bytes().len());
+            self.pending += size_of::<Entry>() + size;
             let position = (u64::from(self.position) + 1).into();
             let event = Event { key, value, position, time, author: author.clone() };
             self.push(Entry { batch: batch.id, event });
@@ -125,11 +127,11 @@ impl Events {
     }
 
     // r[log.retention]
-    /// Drops the events that have not been live since `start`, and the blobs that none of the others
-    /// references and that were stored before `start`. Returns these blobs.
+    /// Drops the events that have not been live since `start`, and the blobs in `old` that none of the
+    /// others references. Returns these blobs.
     ///
     /// An event is live while it is current, or is named by the call of a current event.
-    pub(crate) fn expire(&mut self, start: Timestamp) -> Vec<Digest> {
+    pub(crate) fn expire(&mut self, start: Timestamp, mut old: Vec<Digest>) -> Vec<Digest> {
         let (mut superseded, mut kept) = (HashMap::new(), BTreeSet::new());
         let mut referenced = BTreeSet::<Digest>::new();
         // A call names earlier events than its own.
@@ -149,9 +151,9 @@ impl Events {
             }
         }
         self.entries.retain(|entry| kept.contains(&entry.event.position));
-        let expired =
-            |blob: &Digest, time: &mut Timestamp| *time < start && !referenced.contains(blob);
-        self.blobs.extract_if(.., expired).map(|(blob, _)| blob).collect()
+        old.retain(|blob| !referenced.contains(blob));
+        self.blobs.retain(|blob| !old.contains(blob));
+        old
     }
 }
 
@@ -195,21 +197,28 @@ mod tests {
                 batch: 0,
                 event: Event { key: key.into(), value, position, time, author },
             });
-            events.blobs.extend(blob.map(|blob| (digest(blob), time)));
         }
-        events.blobs.extend([(digest("unused"), day(1)), (digest("new"), day(50))]);
+        let old = [
+            "superseded long ago",
+            "superseded lately",
+            "removed long ago",
+            "removed lately",
+            "current",
+        ];
+        let old: Vec<_> = old.into_iter().chain(["unused"]).map(digest).collect();
+        events.blobs.extend(&old);
         let kept = |events: &Events| -> Vec<u64> {
             events.entries.iter().map(|entry| entry.event.position.into()).collect()
         };
 
-        let expired: BTreeSet<_> = events.expire(day(30)).into_iter().collect();
+        let expired: BTreeSet<_> = events.expire(day(30), old).into_iter().collect();
         assert_eq!(kept(&events), [2, 4, 5, 7, 8]);
         assert_eq!(
             expired,
             ["superseded long ago", "removed long ago", "unused"].map(digest).into()
         );
 
-        events.expire(day(60));
+        events.expire(day(60), Vec::new());
         assert_eq!(kept(&events), [5, 7]);
         // Positions are not used again.
         assert_eq!(events.current(&[Key::ALL]).position, 8.into());
@@ -236,7 +245,7 @@ mod tests {
             (51, "visits", Author::Locket),
         ];
         let mut events = Events::default();
-        events.blobs.insert(digest("request"), day(5));
+        events.blobs.insert(digest("request"));
         let add = |events: &mut Events, range: std::ops::Range<usize>| {
             for (position, (time, key, author)) in
                 (1..).zip(&history).skip(range.start).take(range.len())
@@ -254,11 +263,11 @@ mod tests {
 
         add(&mut events, 0..8);
         // The input of the call of `stock` is only named by an event that is not current.
-        assert_eq!(events.expire(day(50)), []);
+        assert_eq!(events.expire(day(50), vec![digest("request")]), []);
         assert_eq!(kept(&events), [2, 3, 4, 5, 6, 7, 8]);
 
         add(&mut events, 8..10);
-        assert_eq!(events.expire(day(60)), [digest("request")]);
+        assert_eq!(events.expire(day(60), vec![digest("request")]), [digest("request")]);
         assert_eq!(kept(&events), [6, 7, 8, 9, 10]);
     }
 }
