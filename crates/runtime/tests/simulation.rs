@@ -30,7 +30,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use stand::{Count, Locket, Memory, Order, Probe, Stock, account, app, host, key, repeat, seeds};
+use stand::{
+    Count, Locket, Memory, Order, Probe, Script, Stock, account, app, host, key, repeat, seeds,
+};
 
 /// One of them has the name of an app.
 const HOSTS: [&str; 3] = ["sales", "b", "c"];
@@ -321,6 +323,16 @@ async fn order_and_deploy(
     }
 }
 
+/// Returns the apps on one host. While they exist, no simulation has to compile them.
+async fn compiled() -> Vec<App<Memory, Script>> {
+    let locket = Locket::new();
+    let versions = apps(&locket).await;
+    let event = locket.deploy(&versions[0]).await;
+    let runtime = locket.runtime("b", Script::default());
+    let apps = versions.iter().flatten().map(|(name, app)| runtime.load(name.clone(), app, &event));
+    join_all(apps).await.into_iter().map(|app| app.expect("the app is linked")).collect()
+}
+
 /// Runs a locket until every order is settled and every visitor is gone.
 async fn simulate(seed: u64) -> Ended {
     let random: Random = Arc::new(Mutex::new((StdRng::seed_from_u64(seed), Vec::new())));
@@ -343,8 +355,7 @@ async fn simulate(seed: u64) -> Ended {
             observed: Arc::clone(&observed),
             log: locket.log.clone(),
         };
-        let runtime =
-            Runtime::new(host(name), key(&host(name)), log, outside).expect("the runtime starts");
+        let runtime = Runtime::new(host(name), key(&host(name)), log, outside);
         let load = async |app: &AppName, (configuration, version): (Position, usize)| {
             let events = locket.log.events();
             let event = events.iter().find(|event| event.position == configuration);
@@ -593,7 +604,8 @@ fn run(seed: u64) -> Ended {
 // r[app.atomic] r[app.position] r[app.order] r[app.consistent] r[app.repeatable] r[effect.key] r[log.order]
 #[test]
 fn the_log_is_as_if_the_calls_had_run_one_after_another() {
-    for seed in seeds(12) {
+    let _compiled = Builder::new_current_thread().build().expect("a runtime").block_on(compiled());
+    for seed in seeds(100) {
         let first = run(seed);
         check(&first);
         let again = run(seed);

@@ -31,6 +31,7 @@ use stand::{Script, app, component, deploy, host, key, seeds};
 struct History {
     /// The number of visits that have begun.
     begun: u32,
+    responses: usize,
     /// The numbers in the responses to visits.
     visits: BTreeSet<u32>,
     /// The greatest number in a response.
@@ -61,6 +62,7 @@ async fn visit(
 
         let count = count.parse::<u32>().unwrap();
         let mut history = history.lock().unwrap();
+        history.responses += 1;
         assert!(count <= history.begun, "the visit {count} has not begun");
         if is_look {
             assert!(count >= before, "the count is {count} after a response with {before}");
@@ -94,11 +96,12 @@ async fn load(store: &Store, declared: &App) -> locket_runtime::App<Local, Scrip
     let configuration: Event =
         log.read(&[Key::of::<Signed<Configuration>>("")], None).await.events.remove(0);
     let runtime = Runtime::new(host("server"), key(&host("server")), log, Script::default());
-    runtime.unwrap().load(app("counter"), declared, &configuration).await.unwrap()
+    runtime.load(app("counter"), declared, &configuration).await.unwrap()
 }
 
 /// Deploys the counter, serves it by a few processes, one after another, and counts at the end.
-async fn run(seed: u64) {
+/// Returns the number of responses, which is 0 if each process has ended too early.
+async fn run(seed: u64) -> usize {
     let mut rng = SmallRng::seed_from_u64(seed);
     let objects = Arc::new(Objects::default());
     let store = Store::open(Arc::new(Bucket::new(&objects, 0..1, 0))).await.unwrap();
@@ -109,6 +112,9 @@ async fn run(seed: u64) {
         arguments: [("address".to_owned(), Argument::Setting("example.org".into()))].into(),
     };
     deploy(&log, &BTreeMap::<AppName, _>::from([(app("counter"), declared.clone())])).await;
+
+    // The component remains compiled.
+    let _counter = load(&store, &declared).await;
 
     let history = Mutex::default();
     for _ in 0..rng.random_range(2..5) {
@@ -127,15 +133,20 @@ async fn run(seed: u64) {
     let text = std::str::from_utf8(response.body()).unwrap();
     let count = text.split(' ').next().unwrap().parse::<u32>().unwrap() - 1;
     let history = history.into_inner().unwrap();
-    assert!(history.last > 0, "nobody has a response");
     assert!((history.last..=history.begun).contains(&count), "{count} visits are in the log");
+    history.responses
 }
 
 // r[log.durable] r[app.consistent]
 #[test]
 fn web_requests_are_strictly_serializable_when_the_log_host_fails() {
-    for seed in seeds(4) {
+    let run = |seed| {
         let runtime = Builder::new_current_thread().enable_all().start_paused(true).build();
-        runtime.unwrap().block_on(run(seed));
-    }
+        runtime.unwrap().block_on(run(seed))
+    };
+    let responses = seeds(30).map(run).collect::<Vec<_>>();
+    let empty = responses.iter().filter(|responses| **responses == 0).count();
+    let (histories, responses) = (responses.len(), responses.iter().sum::<usize>());
+    println!("{responses} responses in {histories} histories, of which {empty} are empty");
+    assert!(histories < 30 || responses > 10 * histories, "there are {responses} responses");
 }
