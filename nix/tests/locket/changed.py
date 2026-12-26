@@ -10,6 +10,9 @@ with subtest("a host has its secret, and a user the files of `home/`"):
 with subtest("a login does not depend on the log"):
     # Without its storage, the log host opens no log. A system that has not booted well yet would be given up.
     server.wait_for_unit("boot-complete.target", timeout=long)
+    # A switch to a system that fails returns to this one.
+    kept = "readlink -f /nix/var/nix/profiles/system-profiles/booted"
+    assert server.succeed(kept) == server.succeed("readlink -f /run/booted-system")
     server.succeed("mv /var/lib/locket/log /root/log && touch /var/lib/locket/log && systemctl restart locket")
     assert locket("run alice@server whoami") == "alice\n"
     server.succeed("rm /var/lib/locket/log && mv /root/log /var/lib/locket/log")
