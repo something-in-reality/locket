@@ -117,7 +117,7 @@ impl Events {
         let mut later = batches(&snapshot, batch.after).await?;
         while let Some(entry) = later.next().await? {
             let (last, appended) = Appended::decode(&entry)?;
-            if appended.batch == batch {
+            if appended.batch.id == batch.id {
                 return Ok(Ok(last.into()));
             }
             let conflict = appended.into_events(last).find(|Event { key, position, .. }| {
@@ -140,7 +140,12 @@ impl Events {
             let mut write = WriteBatch::new();
             write.put(log_key(last), postcard::to_stdvec(&appended)?);
             for event in appended.into_events(last) {
-                write.put(format!("k{}", event.key), postcard::to_stdvec(&event)?);
+                let key = format!("k{}", event.key);
+                if event.value.is_some() {
+                    write.put(key, postcard::to_stdvec(&event)?);
+                } else {
+                    write.delete(key);
+                }
             }
             self.0.write_with_options(write, &WriteOptions { seqnum: last }).await?;
         }

@@ -1721,6 +1721,7 @@ dependencies = [
  "iroh-base",
  "jiff",
  "postcard",
+ "rand 0.10.4",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -1732,12 +1733,14 @@ dependencies = [
 name = "locket-log"
 version = "0.6.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "derive_more",
  "futures",
  "jiff",
  "locket-core",
  "postcard",
+ "rand 0.10.4",
  "serde",
  "slatedb",
  "tempfile",

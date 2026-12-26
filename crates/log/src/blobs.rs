@@ -110,3 +110,53 @@ pub(crate) async fn retain(
     storage.delete_stream(expired).try_collect::<Vec<_>>().await.map_err(io::Error::from)?;
     Ok(stored)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use locket_core::{Author, Batch, Record};
+    use serde::{Deserialize, Serialize};
+    use tokio::time::sleep;
+
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct Photo(Digest);
+
+    impl Record for Photo {
+        const TYPE: &'static str = "photo@1";
+    }
+
+    // r[log.retention]
+    #[tokio::test]
+    async fn a_blob_is_retained_for_30_days_after_its_last_event() {
+        let storage = crate::storage("memory:///", None).unwrap();
+        let events = Events::open(Arc::clone(&storage)).await.unwrap();
+        let mut blobs = BTreeSet::new();
+        for contents in ["unused", "superseded", "current"] {
+            let (digest, file) = receive(contents.as_bytes()).await.unwrap();
+            write(&storage, digest, file).await.unwrap();
+            blobs.insert(digest);
+        }
+        let digest = |contents| Digest::from(blake3::hash(contents));
+        let publish = async |contents| {
+            let mut batch = Batch::after(events.current(&[]).await.unwrap().position);
+            batch.publish("beach", Some(&Photo(digest(contents))));
+            events.append(batch, Author::Locket, &blobs).await.unwrap().unwrap();
+        };
+        publish(b"superseded").await;
+        let stored = Timestamp::now();
+        sleep(Duration::from_millis(10)).await;
+        publish(b"current").await;
+        let superseded = Timestamp::now();
+
+        let retained = async |now| retain(&storage, &events, now).await.unwrap();
+        let [unused, first, last] = [&b"unused"[..], b"superseded", b"current"].map(digest);
+        assert_eq!(retained(superseded).await, [unused, first, last].into());
+        assert_eq!(retained(stored + RETENTION).await, [first, last].into());
+        assert_eq!(retained(superseded + RETENTION).await, [last].into());
+        assert!(read(&storage, first).await.unwrap().is_none());
+        assert!(read(&storage, last).await.unwrap().is_some());
+    }
+}

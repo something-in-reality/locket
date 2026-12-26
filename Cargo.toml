@@ -27,6 +27,7 @@ allow_attributes_without_reason = "warn"
 
 [workspace.dependencies]
 aes-siv = "0.8"
+async-trait = "0.1"
 blake3 = "1"
 bytes = { version = "1", features = ["serde"] }
 data-encoding = "2"
@@ -39,7 +40,7 @@ jiff = { version = "1", features = ["serde"] }
 locket-core = { path = "crates/core" }
 locket-log = { path = "crates/log" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
-rand = { version = "0.10", default-features = false, features = ["std_rng"] }
+rand = "0.10"
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
 serde = { version = "1", features = ["derive"] }
 slatedb = { version = "=0.18.1", default-features = false, features = ["gcp", "moka"] }

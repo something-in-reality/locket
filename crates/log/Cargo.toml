@@ -24,7 +24,10 @@ tokio-util.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+async-trait.workspace = true
+locket-core = { workspace = true, features = ["contract"] }
+rand.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -93,7 +93,7 @@ impl Key {
 /// The value that a key has from a position on.
 ///
 /// It supersedes the previous event of the key. The event that no other supersedes is the *current*
-/// one.
+/// one, unless it removes the key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     /// The name of the value.

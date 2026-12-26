@@ -41,7 +41,8 @@ pub trait Log: Send + Sync {
 
     /// Appends all events of `batch`, or none, and returns the position of the last one.
     ///
-    /// Appending a batch again returns its position. The batches of one caller are appended in the
+    /// Appending a batch again returns its position. A batch without events returns the position up
+    /// to which what it has read is unchanged. The batches of one caller are appended in the
     /// order in which their futures are first polled.
     ///
     /// # Errors
@@ -92,6 +93,8 @@ pub struct Page {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Batch {
+    /// A random number that identifies the batch. Two batches with the same contents are different.
+    pub id: u128,
     /// The position up to which the log had been read.
     pub after: Position,
     /// The app that computed the batch.
@@ -106,7 +109,13 @@ impl Batch {
     /// Creates an empty batch, computed from the log as it was at `position`.
     #[must_use]
     pub fn after(position: Position) -> Self {
-        Self { after: position, app: None, reads: BTreeSet::new(), events: BTreeMap::new() }
+        Self {
+            id: rand::random(),
+            after: position,
+            app: None,
+            reads: BTreeSet::new(),
+            events: BTreeMap::new(),
+        }
     }
 
     /// Sets the value `id` of the type `T`, or removes it.
