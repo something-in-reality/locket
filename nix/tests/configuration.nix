@@ -1,4 +1,4 @@
-# Evaluates `example/`, and what it becomes with a mistake.
+# Evaluates `example/`, also with a mistake, and builds its apps.
 { self, pkgs }:
 let
   inherit (pkgs) lib;
@@ -21,8 +21,9 @@ let
           };
       }
     );
-  component = name: { packages.${platform}.default = pkgs.writeText "${name}.wasm" ""; };
-  components = lib.genAttrs [ "alerts" "comments" ] component;
+  components = lib.genAttrs [ "alerts" "comments" ] (
+    name: (import ../../example/${name}/flake.nix).outputs { locket = self; }
+  );
 
   value =
     outputs: kind: name:
@@ -69,10 +70,11 @@ let
       expected = {
         hosts = [ "server" ];
         component = "${components.alerts.packages.${platform}.default}";
-        arguments = {
-          to.text = "alice@example.org";
-          resend.secret = "${../../example/apps/alerts/resend.secret}";
+        settings = {
+          resend = "https://api.resend.com";
+          to = "alice@example.org";
         };
+        secrets.resend = "${../../example/apps/alerts/resend.secret}";
       };
     };
     testMac = {
@@ -84,4 +86,7 @@ let
     testNoModule = fails { hosts.server.modules = [ "none" ]; } "hosts" "server";
   };
 in
-if failures == [ ] then pkgs.emptyFile else throw (lib.generators.toPretty { } failures)
+if failures == [ ] then
+  pkgs.linkFarm "configuration" apps.legacyPackages.${platform}.apps
+else
+  throw (lib.generators.toPretty { } failures)

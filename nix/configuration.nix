@@ -53,6 +53,13 @@ let
         )
       );
 
+  # The secrets of the modules of a host, by `<module>/<name>`.
+  secretsOf =
+    host:
+    lib.concatMapAttrs (module: lib.mapAttrs' (secret: lib.nameValuePair "${module}/${secret}")) (
+      lib.genAttrs host.modules (module: secretsIn "modules/${module}")
+    );
+
   # The files below `<directory>/home`, by their path in a home directory, as `hjem.users.<name>.files` has them.
   homeIn =
     directory:
@@ -74,6 +81,8 @@ let
   system =
     name: host:
     (if isDarwin host then nix-darwin.lib.darwinSystem else lib.nixosSystem) {
+      # A host does not depend on the apps.
+      specialArgs.inputs = removeAttrs inputs (lib.attrNames config.apps);
       modules = [
         {
           networking.hostName = name;
@@ -97,9 +106,7 @@ let
 
   hostOf = name: host: {
     path = systems.${name}.config.system.build.toplevel;
-    secrets = lib.concatMapAttrs (
-      module: lib.mapAttrs' (secret: lib.nameValuePair "${module}/${secret}")
-    ) (lib.genAttrs host.modules (module: secretsIn "modules/${module}"));
+    secrets = secretsOf host;
   };
 
   appOf =
@@ -112,9 +119,8 @@ let
       component =
         source.packages.${platform}.default
           or (throw "app `${name}`: its flake has no component: set `packages.${platform}.default`");
-      arguments =
-        lib.mapAttrs (_: text: { inherit text; }) (removeAttrs app [ "hosts" ])
-        // lib.mapAttrs (_: secret: { inherit secret; }) (secretsIn "apps/${name}");
+      settings = removeAttrs app [ "hosts" ];
+      secrets = secretsIn "apps/${name}";
     };
 in
 {

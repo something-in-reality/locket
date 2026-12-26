@@ -31,15 +31,21 @@
       each =
         f:
         lib.genAttrs [ "aarch64-linux" "x86_64-linux" "aarch64-darwin" ] (
-          platform: f nixpkgs.legacyPackages.${platform} (workspace nixpkgs.legacyPackages.${platform})
+          platform: f nixpkgs.legacyPackages.${platform}
         );
 
-      # The Cargo workspace on the toolchain of rust-toolchain.toml.
+      # crane with the toolchain of rust-toolchain.toml.
+      craneFor =
+        pkgs:
+        (crane.mkLib pkgs).overrideToolchain (
+          pkgs: (rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ./rust-toolchain.toml
+        );
+
+      # The Cargo workspace.
       workspace =
         pkgs:
         let
-          rust = pkgs: (rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ./rust-toolchain.toml;
-          craneLib = (crane.mkLib pkgs).overrideToolchain rust;
+          craneLib = craneFor pkgs;
           common = {
             pname = "locket";
             src = lib.fileset.toSource {
@@ -66,7 +72,6 @@
           };
         in
         {
-          toolchain = rust pkgs;
           package = craneLib.buildPackage (args // { doCheck = false; });
           checks = {
             clippy = craneLib.cargoClippy (
@@ -79,20 +84,27 @@
         };
     in
     {
-      lib.mkFlake = import ./nix/configuration.nix inputs;
-      packages = each (_: workspace: { default = workspace.package; });
+      lib = {
+        mkFlake = import ./nix/configuration.nix inputs;
+        mkApp = import ./nix/app.nix { inherit each craneFor; };
+      };
+      templates.app = {
+        path = ./example/comments;
+        description = "An app that answers web requests";
+      };
+      packages = each (pkgs: {
+        default = (workspace pkgs).package;
+      });
       checks = each (
-        pkgs: workspace:
-        workspace.checks
+        pkgs:
+        (workspace pkgs).checks
         // {
           configuration = import ./nix/tests/configuration.nix { inherit self pkgs; };
         }
       );
-      devShells = each (
-        pkgs: workspace: {
-          default = pkgs.mkShell { packages = [ workspace.toolchain ]; };
-        }
-      );
-      formatter = each (pkgs: _: pkgs.nixfmt-tree);
+      devShells = each (pkgs: {
+        default = (craneFor pkgs).devShell { };
+      });
+      formatter = each (pkgs: pkgs.nixfmt-tree);
     };
 }

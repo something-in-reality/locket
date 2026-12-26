@@ -3,8 +3,14 @@
 
   inputs = {
     locket.url = "path:..";
-    alerts.url = "path:./alerts";
-    comments.url = "path:./comments";
+    alerts = {
+      url = "path:./alerts";
+      inputs.locket.follows = "locket";
+    };
+    comments = {
+      url = "path:./comments";
+      inputs.locket.follows = "locket";
+    };
   };
 
   outputs =
@@ -34,6 +40,7 @@
 
       apps.alerts = {
         hosts = [ "server" ];
+        resend = "https://api.resend.com";
         to = "alice@example.org";
       };
       apps.comments = {
