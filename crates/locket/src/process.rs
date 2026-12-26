@@ -8,7 +8,7 @@ use tokio::{io::AsyncRead, process::Command};
 /// Runs a program, and returns its output without the white space at both ends.
 ///
 /// Its error is the last message of Nix or Git without the trace before it, or all that another
-/// program has printed.
+/// program has printed. If a program prints nothing, it is the name and the status.
 pub(crate) async fn output(command: &mut Command, input: impl AsyncRead) -> Result<String> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let program = command.as_std().get_program().display().to_string();
@@ -19,7 +19,10 @@ pub(crate) async fn output(command: &mut Command, input: impl AsyncRead) -> Resu
     }
     let output = child.wait_with_output().await?;
     if !output.status.success() {
-        bail!("{}", message(&String::from_utf8_lossy(&output.stderr)));
+        match message(&String::from_utf8_lossy(&output.stderr)) {
+            "" => bail!("`{program}`: {}", output.status),
+            message => bail!("{message}"),
+        }
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
@@ -53,6 +56,8 @@ mod tests {
         let input = tokio::io::repeat(0);
         let sh = output(Command::new("sh").args(["-c", "echo no >&2; exit 1"]), input).await;
         assert_eq!(sh.unwrap_err().to_string(), "no");
+        let silent = output(Command::new("sh").args(["-c", "exit 4"]), tokio::io::empty()).await;
+        assert_eq!(silent.unwrap_err().to_string(), "`sh`: exit status: 4");
         let missing = output(&mut Command::new("no-such-program"), tokio::io::empty()).await;
         assert_eq!(missing.unwrap_err().to_string(), "`no-such-program`");
     }

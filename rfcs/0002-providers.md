@@ -48,7 +48,7 @@ git push alice@server:/srv/git/blog.git main       # inputs.blog.url = "git+ssh:
 
 ### Order
 
-`locket deploy` makes the machines and the storage before it uses the log, and then waits for the log, as it always does. It makes the records before it publishes the configuration: a public host orders the certificate of a new name as soon as it has the configuration, and a certificate authority limits the orders that fail because the name does not resolve.
+`locket deploy` makes the storage and the machines first, and then waits for the log, as it always does. It makes the records before it publishes the configuration: a public host orders the certificate of a new name as soon as it has the configuration, and a certificate authority limits the orders that fail because the name does not resolve.
 
 The records contain the addresses of all public hosts, `address/<host>` in the log:
 
@@ -71,17 +71,26 @@ Locket makes six kinds of resources: the service account `locket`, the bucket of
 
 > `r[provider.data]` Locket MUST NOT delete, replace or restart a machine, and MUST NOT delete a bucket or a disk.
 >
-> `r[provider.identity]` Locket MUST NOT make a machine for a host while the project contains one with its name.
+> `r[provider.identity]` Locket MUST NOT make a machine for a host that has or can have one elsewhere.
 
-A second machine would have the key of the host, and both would take the log from each other. These changes of the configuration therefore have these results:
+A second machine would have the key of the host, and that of the log host would also open the log, which takes it from the first. Whether a host answers at the moment decides nothing. Locket makes a machine for a host if the project contains no instance with its name in any zone, and one of these holds:
 
-| Change | Result |
+1. The storage of the log contains no object. The log has then never been opened, so no host has joined the locket.
+2. The project contains an address with the name of the host that no instance uses. Locket has made the machine before, and the user has deleted it, or the previous deployment was interrupted.
+3. The host is not the log host, and the log contains neither `connected/<host>` nor `switched/<host>`.
+
+In every other case `locket deploy` ends with an error, and has made no machine for the host. For the second condition, a user who moves a host from Google Cloud to another place also removes it from `machines`. For the first one, the log of a host in `machines` has to be in a bucket, since a log in a directory cannot be seen from outside.
+
+| Situation | Result |
 |---|---|
-| `zone`, or the type of a machine | An error that names the present machine. The user changes it in Google Cloud, or deletes it. |
-| `project`, with a key for the new one only | An error, since the new account cannot read the bucket. Only a service account was made. |
-| `project`, with a key for both, or with a log that is not in a bucket | A second machine for each host. Locket does not detect this: the user deletes the old machines first. |
-| `log.storage` | A second, empty bucket. No host uses it until its credential is replaced (RFC 0001, "Hosts"). |
+| A server exists elsewhere, or its instance has another name, and somebody declares it in `machines` | An error, also while it is down. |
+| `zone`, or the type of a machine, is changed | An error that names the present machine. The user changes it in Google Cloud, or deletes it, and the next deployment makes it as declared. |
+| `project` is changed | An error: the new project has no address with the name of the host, or its account cannot read the bucket. |
+| The log host is down, and another host is new in `machines` | `locket deploy` waits for the log. |
+| `log.storage` is changed | A second, empty bucket. No host uses it until its credential is replaced (RFC 0001, "Hosts"). |
 | A machine is no longer declared | It remains, with deletion protection, until the user deletes it. |
+
+One case remains. An empty storage is that of a new locket. If a server runs elsewhere, and the same change of the configuration names an empty storage and declares the server in `machines`, Locket makes a machine for it. So it does if the server was prepared by hand and has not started Locket yet. A server that exists is therefore not declared in `machines`.
 
 ### The credential of a machine
 

@@ -446,7 +446,8 @@ impl Simulated {
     async fn start_secrets(&self) {
         if !self.world().has_secrets {
             let key = self.world().key.clone();
-            let has_secrets = system::decrypt_secrets(self, &key).await.is_ok();
+            let has_secrets =
+                system::decrypt_secrets(self, &key, "/run/current-system").await.is_ok();
             self.world().has_secrets = has_secrets;
         }
     }
@@ -574,7 +575,7 @@ impl Machine for Simulated {
         Ok(())
     }
 
-    async fn connect(&self, _: &Path) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
         Err::<tokio::io::DuplexStream, _>(io::ErrorKind::Unsupported.into())
     }
 }

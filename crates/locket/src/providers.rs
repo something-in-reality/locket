@@ -15,13 +15,13 @@ use locket_core::{Address, Declared, HostName, Key, Log, SecretKey, is_private};
 use locket_runtime::Outside;
 use serde_json::{Value, json};
 
-use crate::{host::web::Internet, key, nix::Configuration};
+use crate::{deploy::Locket, host::web::Internet, key};
 
 /// Makes the storage of the log and the machines, or prints what would change.
-pub(crate) async fn machines(key: &SecretKey, of: &Configuration, shows: bool) -> Result<()> {
-    let Some(project) = &of.google_cloud else { return Ok(()) };
-    let token = google_cloud::token(&secret("google-cloud.secret", key)?).await?;
-    google_cloud::apply(&account(&token, shows)?, project, of, key).await
+pub(crate) async fn machines(of: &Locket<impl Log>, shows: bool) -> Result<()> {
+    let Some(project) = &of.declared.google_cloud else { return Ok(()) };
+    let token = google_cloud::token(&secret("google-cloud.secret", &of.key)?).await?;
+    google_cloud::apply(&account(&token, shows)?, project, of).await
 }
 
 /// Returns the account at Cloudflare, if there is a token.
