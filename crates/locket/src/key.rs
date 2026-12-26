@@ -24,15 +24,15 @@ pub(crate) fn root() -> Result<Mnemonic> {
     fs::create_dir_all(file.parent().context("the file has no directory")?)?;
     let mut created = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?;
     writeln!(created, "{words}")?;
-    eprintln!("made a new root key in `{}`: write down its 24 words", file.display());
+    eprintln!("made the root key `{}`: keep a copy of its 24 words", file.display());
     Ok(words)
 }
 
 /// Returns the key of the locket.
 pub(crate) fn locket() -> Result<SecretKey> {
     let (file, words) = read()?;
+    let file = file.display();
     let words = words.with_context(|| {
-        let file = file.display();
         format!(
             "there is no root key: write your 24 words to `{file}`, or make one with `locket key`"
         )
@@ -55,12 +55,12 @@ fn read() -> Result<(PathBuf, Option<Mnemonic>)> {
     Ok((file, words))
 }
 
-/// Decrypts a file that `locket seal` has written. The user knows it as `name`.
+/// Decrypts a file that `locket secret seal` has written. The user knows it as `name`.
 pub(crate) fn unseal(file: &Path, name: &str, locket: &SecretKey) -> Result<Vec<u8>> {
     let text = fs::read_to_string(file).with_context(|| format!("`{name}`"))?;
     let secret = text.parse::<Encrypted>().and_then(|secret| secret.decrypt(locket));
     let secret = secret.map_err(|_| {
-        anyhow!("`{name}` is not encrypted for this locket: write it with `locket seal {name}`")
+        anyhow!("`{name}` is not encrypted for this locket: write it with `locket secret seal`")
     })?;
     Ok(secret.to_vec())
 }

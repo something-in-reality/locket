@@ -38,7 +38,7 @@
 mod blobs;
 mod events;
 
-use std::{collections::BTreeSet, future::pending, io, sync::Arc, time::Duration};
+use std::{future::pending, io, sync::Arc, time::Duration};
 
 use derive_more::Debug;
 use jiff::Timestamp;
@@ -53,7 +53,7 @@ use tokio::{
 };
 use url::Url;
 
-use crate::events::Events;
+use crate::{blobs::Blobs, events::Events};
 
 /// The time between the first event that is not durable and the write that contains it.
 const WRITE_DELAY: Duration = Duration::from_millis(3);
@@ -87,7 +87,7 @@ pub struct Store {
     events: Events,
     storage: Arc<dyn ObjectStore>,
     /// The blobs in the storage. An append holds the lock, so one is ordered at a time.
-    blobs: Arc<Mutex<BTreeSet<Digest>>>,
+    blobs: Arc<Mutex<Blobs>>,
     /// Notifies of an append.
     appended: watch::Sender<()>,
     failure: Arc<SetOnce<Error>>,
@@ -96,14 +96,15 @@ pub struct Store {
 impl Store {
     /// Opens the log in `storage`, or creates it.
     ///
-    /// It also deletes the blobs that no current event has referenced for 30 days.
+    /// A task then deletes the blobs that no current event has referenced for 30 days.
     ///
     /// # Errors
     ///
     /// Returns an error if the storage can't be read or written.
     pub async fn open(storage: Arc<dyn ObjectStore>) -> Result<Self, Error> {
         let events = Events::open(Arc::clone(&storage)).await?;
-        let blobs = blobs::retain(&storage, &events, Timestamp::now()).await?;
+        let start = Timestamp::now() - blobs::RETENTION;
+        let blobs = blobs::list(&storage, start).await?;
         let store = Self {
             events,
             storage,
@@ -117,6 +118,11 @@ impl Store {
             if let Err(error) = write(events, appended).await {
                 drop(failure.set(error));
             }
+        });
+        let Self { events, storage, blobs, .. } = store.clone();
+        tokio::spawn(async move {
+            // What an error leaves behind is deleted when the log is opened again.
+            drop(blobs::expire(&storage, &events, &blobs, start).await);
         });
         Ok(store)
     }
@@ -204,7 +210,7 @@ impl Log for Ordered {
         let Store { events, blobs, appended, .. } = self.store.clone();
         // The task completes also if the caller drops the future.
         let append = tokio::spawn(async move {
-            let position = events.append(batch, author, &*blobs.lock().await).await;
+            let position = events.append(batch, author, &mut *blobs.lock().await).await;
             appended.send_replace(());
             position
         });
@@ -213,9 +219,10 @@ impl Log for Ordered {
 
     async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
         let (digest, contents) = blobs::receive(contents).await?;
+        self.store.blobs.lock().await.entry(digest).and_modify(|is_used| *is_used = true);
         let stored = blobs::write(&self.store.storage, digest, contents).await;
         self.store.available(stored).await;
-        self.store.blobs.lock().await.insert(digest);
+        self.store.blobs.lock().await.insert(digest, true);
         Ok(digest)
     }
 

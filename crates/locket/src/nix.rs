@@ -30,7 +30,7 @@ pub(crate) struct Log {
 pub(crate) struct Host {
     pub(crate) path: PathBuf,
     pub(crate) secrets: BTreeMap<String, PathBuf>,
-    pub(crate) derivation: String,
+    pub(crate) outputs: String,
 }
 
 /// An app as Nix describes it.
@@ -40,12 +40,12 @@ pub(crate) struct App {
     pub(crate) component: PathBuf,
     pub(crate) settings: BTreeMap<String, String>,
     pub(crate) secrets: BTreeMap<String, PathBuf>,
-    pub(crate) derivation: String,
+    pub(crate) outputs: String,
 }
 
-/// Decodes a file that describes a host or an app, and adds the derivation that builds what it names.
+/// Decodes a file that describes a host or an app, and adds what builds all that it names.
 const DESCRIPTION: &str = "file: with builtins;
-    fromJSON (unsafeDiscardStringContext file.text) // { derivation = file.drvPath; }";
+    fromJSON (unsafeDiscardStringContext file.text) // { outputs = \"${file.drvPath}^*\"; }";
 
 /// Evaluates the configuration in this directory.
 pub(crate) async fn configuration() -> Result<Configuration> {
@@ -67,12 +67,6 @@ pub(crate) async fn apps() -> Result<BTreeMap<AppName, App>> {
 async fn evaluate<T: DeserializeOwned>(arguments: &[&str]) -> Result<T> {
     let json = output(Command::new("nix").args(["eval", "--json"]).args(arguments)).await?;
     Ok(serde_json::from_str(&json)?)
-}
-
-/// Builds derivations.
-pub(crate) async fn build(derivations: impl Iterator<Item = &String>) -> Result<()> {
-    let outputs = derivations.map(|path| format!("{path}^*")).collect::<Vec<_>>();
-    run(["build", "--no-link"].into_iter().chain(outputs.iter().map(String::as_str))).await
 }
 
 /// Runs a command of Nix, which prints its progress and its errors.
@@ -116,7 +110,6 @@ pub(crate) fn export(path: &Path) -> Result<Child> {
 /// Returns the current commit, which contains all changes and succeeds the deployed commit.
 // r[deploy.successor]
 pub(crate) async fn commit(deployed: &str) -> Result<String> {
-    let git = async |arguments: &[&str]| output(Command::new("git").args(arguments)).await;
     let changes = git(&["status", "--porcelain", "--untracked-files=no"]).await?;
     ensure!(changes.is_empty(), "there are changes without a commit: commit them");
     let is_successor = git(&["merge-base", "--is-ancestor", deployed, "HEAD"]).await.is_ok();
@@ -127,10 +120,9 @@ pub(crate) async fn commit(deployed: &str) -> Result<String> {
     Ok(git(&["rev-parse", "HEAD"]).await?.trim().to_owned())
 }
 
-/// Makes a new file visible to Nix, which ignores what Git does not track.
-pub(crate) async fn track(path: &Path) {
-    // The file may be outside of a repository.
-    drop(output(Command::new("git").args(["add", "--intent-to-add"]).arg(path)).await);
+/// Runs a command of Git, and returns its output.
+pub(crate) async fn git(arguments: &[&str]) -> Result<String> {
+    output(Command::new("git").args(arguments)).await
 }
 
 /// Returns the first seven characters of a commit or a digest.
