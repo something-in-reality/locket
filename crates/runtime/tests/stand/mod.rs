@@ -586,9 +586,14 @@ impl Locket {
 
     pub(crate) async fn publish<T: Record>(&self, id: &str, value: Option<&T>) -> Position {
         let log = self.log("server");
-        let mut batch = Batch::after(log.read(&[], None).await.position);
-        batch.publish(id, value);
-        log.append(batch).await.expect("nobody else publishes the key")
+        loop {
+            let mut batch = Batch::after(log.read(&[], None).await.position);
+            batch.publish(id, value);
+            match log.append(batch).await {
+                Err(AppendError::Conflict(_)) => {}
+                appended => return appended.expect("it has no blobs"),
+            }
+        }
     }
 
     pub(crate) async fn current<T: Record>(&self, id: &str) -> Option<T> {
