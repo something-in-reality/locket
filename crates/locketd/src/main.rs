@@ -66,12 +66,10 @@ async fn work(credential: &Credential, net: &Net) -> Result<()> {
         return follow(credential, log.clone(), log).await;
     };
     let store = open(storage).await?;
-    drop(STORE.set(store.clone()));
     let host = Author::Host(credential.name.clone());
-    let log = store.durable(host.clone());
     tokio::select! {
-        result = follow(credential, store.ordered(host), log.clone()) => result,
-        () = publish_connected(&credential.name, &log, net.hosts()) => Ok(()),
+        result = follow(credential, store.ordered(host.clone()), store.durable(host)) => result,
+        () = publish_connected(&credential.name, &store, net.hosts()) => Ok(()),
         error = store.closed() => Err(error.to_string().into()),
     }
 }
@@ -112,14 +110,15 @@ fn give_way() {
     let _ = rustix::process::setpriority_process(None, 10);
 }
 
-/// Publishes the hosts that are connected, of which the log host is one.
+/// Publishes the hosts that are connected, of which the log host is one, and then serves the log.
 async fn publish_connected(
     host: &HostName,
-    log: &impl Log,
+    store: &Store,
     mut hosts: watch::Receiver<BTreeMap<HostName, usize>>,
 ) {
     const LIMIT: Duration = Duration::from_secs(60);
     let start = Instant::now();
+    let log = store.durable(Author::Host(host.clone()));
     let before = log.read(&[Key::of::<Connected>("")], None).await.events;
     loop {
         // The hosts that were connected before this start have the same time to connect again.
@@ -127,7 +126,8 @@ async fn publish_connected(
         let expected = expected.map(|event| event.key.id().to_owned());
         let connected = hosts.borrow_and_update().clone().into_keys().chain([host.clone()]);
         let connected = connected.map(|host| host.to_string()).chain(expected);
-        publish(log, "", connected.map(|id| (id, Connected::Connected)).collect()).await;
+        publish(&log, "", connected.map(|id| (id, Connected::Connected)).collect()).await;
+        let _ = STORE.set(store.clone());
         let _ = timeout(LIMIT, hosts.changed()).await;
     }
 }
@@ -175,7 +175,7 @@ mod tests {
 
         let (hosts, connections) = watch::channel(BTreeMap::new());
         let published = async |limit| {
-            let _ = timeout(limit, publish_connected(&host, &log, connections.clone())).await;
+            let _ = timeout(limit, publish_connected(&host, &store, connections.clone())).await;
             let events = log.read(&[Key::of::<Connected>("")], None).await.events;
             events.iter().map(|event| event.key.id().to_owned()).collect::<BTreeSet<_>>()
         };
