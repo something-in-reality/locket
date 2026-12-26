@@ -7,6 +7,7 @@ use std::{
     env, fs, io,
     path::Path,
     process::Command,
+    slice,
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
@@ -20,7 +21,10 @@ use locket_core::{
 use locket_log::{Durable, Ordered, Store, storage};
 use locket_runtime::{Outside, Runtime};
 use serde::{Deserialize, Serialize};
-use tokio::time::{Instant, timeout};
+use tokio::{
+    task::yield_now,
+    time::{Instant, timeout},
+};
 
 /// Declares the Rust types of the events of the test apps.
 macro_rules! records {
@@ -41,6 +45,7 @@ records! {
     Receipt = "receipt@1" { status: u16 }
     Comment = "comment@1" { author: String, text: String }
     Note = "note@1" { text: String }
+    Count = "count@1" { visits: u32 }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +54,7 @@ pub(crate) enum Probe {
     Notes,
     Panic,
     Endless,
+    Send(String),
 }
 
 impl Record for Probe {
@@ -60,7 +66,7 @@ static COMPONENTS: LazyLock<BTreeMap<&str, Vec<u8>>> = LazyLock::new(|| {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("apps");
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let packages = [
-        ("tests/apps", "--examples", "examples", &["sales", "supply", "probe"][..]),
+        ("tests/apps", "--examples", "examples", &["sales", "supply", "probe", "counter"][..]),
         ("../../example/alerts", "--lib", "", &["alerts"]),
         ("../../example/comments", "--lib", "", &["comments"]),
     ];
@@ -167,7 +173,7 @@ impl Locket {
 
     pub(crate) async fn current<T: Record>(&self, id: &str) -> Option<T> {
         let key = Key::of::<T>(id);
-        let page = self.log("server").read(&[key.clone()], None).await;
+        let page = self.log("server").read(slice::from_ref(&key), None).await;
         let event = page.events.into_iter().find(|event| event.key == key)?;
         event.decode().expect("the value has its shape")
     }
@@ -202,11 +208,14 @@ impl Locket {
     }
 }
 
+/// A request, and when it was sent.
+type Sent = (Instant, http::Request<Bytes>);
+
 /// An outside whose service returns the statuses of a script, and then 200.
 #[derive(Clone, Default)]
 pub(crate) struct Script {
     pub(crate) statuses: Arc<Mutex<VecDeque<Option<u16>>>>,
-    pub(crate) sent: Arc<Mutex<Vec<(Instant, http::Request<Bytes>)>>>,
+    pub(crate) sent: Arc<Mutex<Vec<Sent>>>,
 }
 
 impl Script {
@@ -215,13 +224,14 @@ impl Script {
         Self { statuses: Arc::new(Mutex::new(statuses.to_vec().into())), sent: Arc::default() }
     }
 
-    pub(crate) fn sent(&self) -> Vec<(Instant, http::Request<Bytes>)> {
+    pub(crate) fn sent(&self) -> Vec<Sent> {
         self.sent.lock().expect("no panic").clone()
     }
 }
 
 impl Outside for Script {
     async fn send(&self, request: http::Request<Bytes>) -> io::Result<http::Response<Bytes>> {
+        yield_now().await;
         self.sent.lock().expect("no panic").push((Instant::now(), request));
         let status = self.statuses.lock().expect("no panic").pop_front().unwrap_or(Some(200));
         let status = status.ok_or(io::ErrorKind::ConnectionRefused)?;

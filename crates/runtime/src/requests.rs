@@ -6,12 +6,12 @@ use std::{
 };
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, StatusCode, Uri, header, uri::PathAndQuery};
+use http::{HeaderValue, StatusCode, Uri, header, uri::PathAndQuery};
 use jiff::Timestamp;
 use locket_core::{Answer, AppName, Batch, Connected, Event, HostName, Key, Log, Request};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
-use wasmtime::{Result, format_err};
+use wasmtime::{Result, ensure};
 
 /// The network, the clock and the randomness that apps use.
 ///
@@ -88,17 +88,9 @@ async fn attempt<L: Log, O: Outside>(
     event: Event,
 ) {
     let id = event.key.id();
-    let request = match event.decode::<Request>() {
-        Ok(Some(request)) => id.split('/').nth(1).and_then(|name| {
-            let mut request = to_http(&request, accounts.get(name)?).ok()?;
-            let key = blake3::hash(format!("{}@{}", event.key, event.position).as_bytes());
-            let key = HeaderValue::from_str(&key.to_hex()).ok()?;
-            request.headers_mut().insert("idempotency-key", key);
-            Some(request)
-        }),
-        _ => None,
-    };
-    let Some(request) = request else { return };
+    let account = id.split('/').nth(1).and_then(|name| accounts.get(name));
+    let (Ok(Some(request)), Some(account)) = (event.decode::<Request>(), account) else { return };
+    let Ok(request) = to_http(&request, account, &event) else { return };
     let mut interval = Duration::from_secs(1);
     let response = loop {
         match timeout(LIMIT, outside.send(request.clone())).await {
@@ -123,19 +115,28 @@ fn is_temporary(status: StatusCode) -> bool {
     status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429)
 }
 
-/// Returns the request with the origin and the credential of `account`.
-pub(crate) fn to_http(request: &Request, account: &Account) -> Result<http::Request<Bytes>> {
+/// Returns the request of an event, with the origin and the credential of its account.
+fn to_http(request: &Request, account: &Account, event: &Event) -> Result<http::Request<Bytes>> {
+    let (mut head, body) = check(request)?.into_parts();
     let mut uri = account.origin.clone().into_parts();
-    uri.path_and_query = Some(PathAndQuery::try_from(request.path.as_str())?);
-    let mut headers = HeaderMap::new();
+    uri.path_and_query = head.uri.into_parts().path_and_query;
+    head.uri = Uri::from_parts(uri)?;
+    let key = blake3::hash(format!("{}@{}", event.key, event.position).as_bytes()).to_hex();
+    head.headers.remove(header::HOST);
+    head.headers.insert(header::AUTHORIZATION, account.authorization.clone());
+    head.headers.insert("idempotency-key", HeaderValue::from_str(&key)?);
+    Ok(http::Request::from_parts(head, body))
+}
+
+/// Returns the request without an origin, or an error if it is not valid HTTP.
+pub(crate) fn check(request: &Request) -> Result<http::Request<Bytes>> {
+    // Another beginning could change the host of the URL.
+    ensure!(request.path.starts_with('/'), "the path `{}` does not start with `/`", request.path);
+    let mut http = http::Request::builder()
+        .method(request.method.as_str())
+        .uri(PathAndQuery::try_from(request.path.as_str())?);
     for (name, value) in &request.headers {
-        headers.append(http::HeaderName::try_from(name)?, HeaderValue::try_from(value)?);
+        http = http.header(name, value);
     }
-    headers.remove(header::HOST);
-    headers.insert(header::AUTHORIZATION, account.authorization.clone());
-    let mut http = http::Request::new(Bytes::from(request.body.clone()));
-    *http.method_mut() = request.method.parse().map_err(|_| format_err!("invalid method"))?;
-    *http.uri_mut() = Uri::from_parts(uri)?;
-    *http.headers_mut() = headers;
-    Ok(http)
+    Ok(http.body(Bytes::from(request.body.clone()))?)
 }

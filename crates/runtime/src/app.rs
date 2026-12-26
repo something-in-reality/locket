@@ -242,14 +242,14 @@ impl<L: Log + 'static, D: Log + 'static, O: Outside> App<L, D, O> {
                     if event.key != own {
                         events.push_back(event);
                     } else if let Ok(Some(Handled { position })) = event.decode() {
-                        progress.handled = position.into();
+                        progress.handled = progress.handled.max(position.into());
                     }
                 }
                 continue;
             };
             let handler = &self.handlers[event.key.type_name()];
             let (log, mut batch) = (self.log.clone(), self.batch(progress.at));
-            batch.reads.extend([own.clone(), Key::of::<Failed>(&self.name)]);
+            batch.reads.insert(own.clone());
             let Ended { result, mut batch } =
                 Call::handle(&self.component, handler, event, log, batch).await;
             let failed = result.is_err();
@@ -281,15 +281,18 @@ impl<L: Log + 'static, D: Log + 'static, O: Outside> App<L, D, O> {
         loop {
             let page = self.log.read(&keys, None).await;
             let mut batch = self.batch(page.position);
-            let mut handled = None;
+            let (mut handled, mut stopped) = (None, None);
             for event in page.events {
                 if let Ok(Some(Handled { position })) = event.decode() {
                     handled = Some(Position::from(position));
                 } else if start && event.position < configuration {
                     batch.publish::<Failed>(&self.name, None);
-                } else if let Ok(Some(Failed { event: Some(_), .. })) = event.decode() {
-                    return None;
+                } else if let Ok(Some(Failed { event, .. })) = event.decode() {
+                    stopped = event.map(Position::from);
                 }
+            }
+            if stopped > handled {
+                return None;
             }
             if start && handled.is_none() {
                 batch.publish(&self.name, Some(&Handled { position: configuration.into() }));

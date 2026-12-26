@@ -30,7 +30,7 @@ use wasmtime_wasi_http::{
     p3::{self, bindings::ServicePre},
 };
 
-use crate::{Parameter, Shape, World};
+use crate::{Parameter, Shape, World, requests};
 
 /// The processor time that a call can use.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -156,8 +156,9 @@ impl<L: Log + 'static> Call<L> {
             );
         }
         // A panic prints its message, and then traps.
-        let reason = |error| if output.is_empty() { format!("{error:#}") } else { output };
-        Ended { result: result.map_err(reason), batch: store.into_data().batch }
+        let reason = |error: wasmtime::Error| format!("{output}\n{}", error.root_cause());
+        let result = result.map_err(|error| reason(error).trim_start().to_owned());
+        Ended { result, batch: store.into_data().batch }
     }
 
     /// Returns the current values of `prefix` and of the keys below it, as the call sees them.
@@ -250,7 +251,7 @@ fn read<L: Log + 'static>(
 /// function has no value.
 fn publish<L: Log + 'static>(
     instance: &mut LinkerInstance<'_, Call<L>>,
-    name: &str,
+    name: &'static str,
     prefix: &Key,
     shape: &Shape,
 ) -> Result<()> {
@@ -263,6 +264,9 @@ fn publish<L: Log + 'static>(
             _ => bail!("the parameters are not an id and a value"),
         };
         let value = value.map(|value| shape.encode(value));
+        if let (Some(value), "send") = (&value, name) {
+            requests::check(&value.decode()?)?;
+        }
         store.data_mut().batch.events.insert(below(&prefix, id), value);
         Ok(())
     })

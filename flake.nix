@@ -46,7 +46,17 @@
               root = ./.;
               fileset = lib.fileset.unions [
                 (craneLib.fileset.commonCargoSources ./.)
-                ./wit
+                # The WIT packages, and the links of the apps to them.
+                (lib.fileset.fileFilter (file: file.hasExt "wit" || file.type == "symlink") ./.)
+              ];
+            };
+            # The tests of the runtime build its apps and those of the example.
+            cargoVendorDir = craneLib.vendorMultipleCargoDeps {
+              cargoLockList = [
+                ./Cargo.lock
+                ./crates/runtime/tests/apps/Cargo.lock
+                ./example/alerts/Cargo.lock
+                ./example/comments/Cargo.lock
               ];
             };
             strictDeps = true;

@@ -9,6 +9,7 @@ use std::{
 };
 
 use exports::test::shop::on_command::{Command, Guest, Meta};
+use locket::events::request::Request;
 use test::shop::note::{self, Note};
 
 struct Probe;
@@ -44,6 +45,12 @@ impl Guest for Probe {
             Some(Command::Endless) => loop {
                 std::hint::black_box(());
             },
+            Some(Command::Send(path)) => {
+                println!("sending to {path}");
+                let request =
+                    Request { method: "GET".into(), path, headers: Vec::new(), body: Vec::new() };
+                service::send(&event.id, &request);
+            }
             None => {}
         }
     }

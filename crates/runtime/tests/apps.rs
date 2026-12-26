@@ -34,6 +34,8 @@ fn an_import_without_a_source_is_an_error() -> Result<()> {
              `apps/alerts/resend.secret`",
             "app `alerts` needs the setting `to`: set `to` to a text",
             "app `blog` answers HTTP: set `address`",
+            "app `probe` needs the account `service`: set `service` to its origin, and add \
+             `apps/probe/service.secret`",
             "app `probe` has no parameter `to`",
             "app `probe` handles `command@1`, which nothing publishes",
             "app `supply` handles `sale@1`, which nothing publishes",
@@ -105,6 +107,34 @@ async fn a_request_is_repeated_until_it_is_answered() -> Result<()> {
     Ok(())
 }
 
+// r[effect.credential]
+#[tokio::test(start_paused = true)]
+async fn a_request_has_the_origin_of_its_account() -> Result<()> {
+    let mut locket = Locket::new().await;
+    let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
+    let service = Script::default();
+    let probe = locket.runtime("server", service.clone()).load(app("probe"), &probe).await?;
+    locket.publish("server", Some(&Connected::Connected)).await;
+    locket.publish("1", Some(&Probe::Send("//evil.example/a?b".into()))).await;
+    locket.publish("2", Some(&Probe::Send("@evil.example".into()))).await;
+    let failed = tokio::select! {
+        failed = async {
+            locket.wait::<Answer>("probe/service/1").await;
+            locket.wait::<Failed>("probe").await
+        } => failed,
+        () = probe.run(configuration) => unreachable!(),
+    };
+    assert_eq!(
+        failed.reason,
+        "sending to @evil.example\nthe path `@evil.example` does not start with `/`"
+    );
+    let [(_, request)] = &service.sent()[..] else { panic!("one request is valid") };
+    let printed = request.uri().to_string().parse::<http::Uri>().expect("a URL");
+    assert_eq!(printed.host(), Some("service.example"));
+    Ok(())
+}
+
 // r[app.consistent] r[log.durable]
 #[tokio::test(start_paused = true)]
 async fn web_requests_at_the_same_time_have_one_order() -> Result<()> {
@@ -134,7 +164,7 @@ async fn web_requests_at_the_same_time_have_one_order() -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn a_call_observes_the_time_of_its_event_and_its_own_events() -> Result<()> {
     let mut locket = Locket::new().await;
-    let probe = locket.app("probe", &["server"], []).await;
+    let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
     let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
     let app = locket.runtime("server", Script::default()).load(app("probe"), &probe).await?;
     let position = locket.publish("inputs", Some(&Probe::Inputs)).await;
@@ -155,7 +185,7 @@ async fn a_call_observes_the_time_of_its_event_and_its_own_events() -> Result<()
 #[tokio::test(start_paused = true)]
 async fn an_app_stops_at_the_event_at_which_it_panics() -> Result<()> {
     let mut locket = Locket::new().await;
-    let probe = locket.app("probe", &["server"], []).await;
+    let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
     let apps = BTreeMap::from([(app("probe"), probe.clone())]);
     let configuration = locket.deploy(&apps).await;
     let runtime = locket.runtime("server", Script::default());
@@ -204,7 +234,7 @@ async fn an_app_stops_at_the_event_at_which_it_panics() -> Result<()> {
 #[tokio::test]
 async fn a_call_has_a_limit_of_processor_time() -> Result<()> {
     let mut locket = Locket::new().await;
-    let probe = locket.app("probe", &["server"], []).await;
+    let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
     let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
     let probe = locket.runtime("server", Script::default()).load(app("probe"), &probe).await?;
     locket.publish("1", Some(&Probe::Endless)).await;
