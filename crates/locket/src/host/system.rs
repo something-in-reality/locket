@@ -7,12 +7,12 @@ use std::{collections::BTreeMap, future::pending, path::Path, path::PathBuf, tim
 
 use anyhow::{Context, Result, ensure};
 use locket_core::{
-    Archive, Encrypted, Event, FailedUnit, HostName, Key, Log, Outcome, SecretKey, System,
+    Archive, Encrypted, Event, FailedUnit, HostName, Key, Log, Outcome, SecretKey, System, publish,
 };
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
 
-use super::{launchd, machine::Machine, state::publish};
+use super::{launchd, machine::Machine};
 
 /// Whether launchd and nix-darwin take the place of systemd and NixOS.
 const IS_MAC: bool = cfg!(target_os = "macos");

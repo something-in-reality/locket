@@ -132,6 +132,32 @@ impl Batch {
     }
 }
 
+/// Makes the values of the type `T` below `prefix` equal to `values`, which are given by their ids.
+pub async fn publish<T: Record>(log: &impl Log, prefix: &str, values: BTreeMap<String, T>) {
+    loop {
+        let page = log.read(&[Key::of::<T>(prefix)], None).await;
+        let batch = changes(&page, &values);
+        if batch.events.is_empty() || log.append(batch).await.is_ok() {
+            return;
+        }
+    }
+}
+
+fn changes<T: Record>(current: &Page, values: &BTreeMap<String, T>) -> Batch {
+    let mut batch = Batch::after(current.position);
+    for (id, value) in values {
+        batch.publish(id, Some(value));
+    }
+    for Event { key, value, .. } in &current.events {
+        match batch.events.get(key) {
+            Some(new) if new == value => drop(batch.events.remove(key)),
+            None => drop(batch.events.insert(key.clone(), None)),
+            _ => {}
+        }
+    }
+    batch
+}
+
 /// An error returned when the log rejects a [`Batch`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum AppendError {

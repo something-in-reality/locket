@@ -4,13 +4,12 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use locket_core::{
     AppName, Configuration, Credential, Declared, Event, Failed, HostName, Key, Log, Signed,
-    Switched,
+    Switched, publish,
 };
 use locket_runtime::{App, Runtime};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::state::publish;
 use super::{machine::Native, system, web::Internet};
 
 /// The apps that run on the host.

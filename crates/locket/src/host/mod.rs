@@ -12,7 +12,6 @@ mod launchd;
 mod machine;
 #[cfg(test)]
 mod simulation;
-mod state;
 mod system;
 pub(crate) mod web;
 
@@ -21,7 +20,7 @@ use std::{collections::BTreeMap, env, io, path::Path, time::Duration};
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use http::Request;
-use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage};
+use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage, publish};
 use locket_log::{Store, storage};
 use locket_net::{Net, Public, Stream};
 use locket_runtime::Runtime;
@@ -34,7 +33,6 @@ use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
 use self::apps::{Apps, Served};
 use self::machine::{Machine, Native};
-use self::state::publish;
 
 /// The log, once the log host has opened it.
 static STORE: tokio::sync::SetOnce<Store> = tokio::sync::SetOnce::const_new();
