@@ -14,9 +14,10 @@ derive_more.workspace = true
 futures.workspace = true
 jiff.workspace = true
 locket-core.workspace = true
+object_store = { workspace = true, features = ["fs"] }
 postcard.workspace = true
+rand.workspace = true
 serde.workspace = true
-slatedb.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
@@ -26,7 +27,6 @@ url.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 locket-core = { workspace = true, features = ["contract"] }
-rand.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

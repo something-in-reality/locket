@@ -3,19 +3,17 @@
 use std::{
     fmt,
     ops::Range,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use futures::stream::BoxStream;
-use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng};
-use slatedb::object_store::{
-    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
-    PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, memory::InMemory, path::Path,
+use object_store::{
+    CopyOptions, Error, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
+    ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, memory::InMemory,
+    path::Path,
 };
+use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng};
 use tokio::{sync::SetOnce, time::sleep};
 
 /// The access of one process to the objects. Each request takes a random time.
@@ -25,8 +23,8 @@ pub(crate) struct Bucket {
     /// The time of a request in milliseconds.
     pub(crate) delay: Range<u64>,
     pub(crate) rng: Arc<Mutex<SmallRng>>,
-    /// The number of requests that write an object.
-    pub(crate) puts: Arc<AtomicUsize>,
+    /// Whether writes fail now and then.
+    pub(crate) has_faults: bool,
     /// Set when the process is killed. No request completes after it.
     pub(crate) killed: Arc<SetOnce<()>>,
 }
@@ -35,9 +33,9 @@ impl Bucket {
     pub(crate) fn new(objects: &Arc<InMemory>, delay: Range<u64>, seed: u64) -> Self {
         Self {
             objects: Arc::clone(objects),
+            has_faults: delay.start > 0,
             delay,
             rng: Arc::new(Mutex::new(SmallRng::seed_from_u64(seed))),
-            puts: Arc::default(),
             killed: Arc::default(),
         }
     }
@@ -57,6 +55,17 @@ impl Bucket {
             } => response,
         }
     }
+
+    /// Performs a write. One in twenty fails, and the answer to one in twenty is lost.
+    async fn write<T>(&self, write: impl Future<Output = Result<T>>) -> Result<T> {
+        let chance = self.rng.lock().unwrap().random_range(0..20);
+        let error = Error::Generic { store: "bucket", source: "503".into() };
+        match chance {
+            0 if self.has_faults => self.request(async { Err(error) }).await,
+            1 if self.has_faults => self.request(write).await.and(Err(error)),
+            _ => self.request(write).await,
+        }
+    }
 }
 
 impl fmt::Display for Bucket {
@@ -73,8 +82,7 @@ impl ObjectStore for Bucket {
         body: PutPayload,
         options: PutOptions,
     ) -> Result<PutResult> {
-        self.puts.fetch_add(1, Relaxed);
-        self.request(self.objects.put_opts(at, body, options)).await
+        self.write(self.objects.put_opts(at, body, options)).await
     }
 
     async fn put_multipart_opts(
