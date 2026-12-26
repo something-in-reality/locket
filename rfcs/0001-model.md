@@ -128,13 +128,13 @@ impl Consumer for Billing {
     async fn handle(events: Vec<Event>) -> Result<Vec<Put>, Error> {
         events.iter().map(|event| {
             let order: Order = event.json()?;
-            Put::json(format!("invoice/{}", order.id), 1, &Invoice::for_order(&order))
+            Put::json(format!("billing/invoice/{}", order.id), 1, &Invoice::for_order(&order))
         }).collect()
     }
 }
 ```
 
-With `subscribe = [ "shop/order/" ]`, `Billing` runs on any host, does not call `shop`, and needs no database.
+With `subscribe = [ "shop/order/" ]`, the app `billing` runs on any host, does not call `shop`, and needs no database.
 
 ### Operation by example
 
@@ -231,7 +231,7 @@ pub struct Members {
 /// The public keys and the authority of one host.
 pub struct Member {
     pub endpoint_id: PublicKey,
-    pub recipient: age::Recipient,
+    pub recipient: age::pq::Recipient,
     /// Whether the host can sign deployments and open shells on other hosts.
     pub deploy: bool,
 }
@@ -247,7 +247,7 @@ A change to `members` requires the locket's key.
 
 The signature, not the transport, authenticates a deployment. A host obtains it from the log host, from any other host, or from the credential with which it first boots.
 
-> `r[deployment.authorized]` A host MUST reject a deployment that is not signed by the locket's key or by a member whose `deploy` is true, or whose `members` is not signed by the locket's key.
+> `r[deployment.authorized]` A host MUST reject a deployment that is not signed by the locket's key or by a member whose `deploy` is true, or whose `members` is not signed by the locket's key. The members are those of the deployment itself. It MUST reject one without a blob.
 >
 > `r[deployment.monotonic]` A host MUST reject a deployment whose version is not greater than that of the newest one it has accepted, or whose `members` has a lower version.
 >
@@ -289,7 +289,7 @@ The modules of a host's system contribute resources to one manifest, `/etc/locke
 pub type Manifest = BTreeMap<Namespace, BTreeMap<ResourceName, Attributes>>;
 ```
 
-A `ResourceName` is `<kind>/<name>`. `Attributes` is a JSON object in which a value can refer to an attribute of another resource, such as a server's address. The controller resolves the reference from the current state that the same host has read.
+A `Namespace` is `<provider>/<name>`, such as `cloudflare/example.org`, and a `ResourceName` is `<kind>/<name>`. `Attributes` is a JSON object in which a value can refer to an attribute of another resource, such as a server's address. The controller resolves the reference from the current state that the same host has read.
 
 ```wit
 /// Maps resources to the API of one external service.
@@ -447,7 +447,7 @@ Directories that a module lists in `locket.state` persist; the root file system 
 
 **Two authorization models.** Within a host, an app is limited by *capabilities*: it reaches only the interfaces that its world imports. Between hosts, access is decided by *identity*: the endpoint ID of the peer or the signer of the event. The runtime of the writing host enforces `r[app.prefix]`; the log does not.
 
-**A compromised deploying host** controls the locket. If it also manages accounts, it holds their tokens and the keys of the servers that it creates. Recovery requires the root key: remove the host from `members`, replace the tokens, and give the affected servers new names, because a host key follows from its name.
+**A compromised deploying host** controls the locket. A host that has not yet seen the `members` that remove it still accepts its deployments. If it also manages accounts, it holds their tokens and the keys of the servers that it creates. Recovery requires the root key: remove the host from `members`, replace the tokens, and give the affected servers new names, because a host key follows from its name.
 
 **A compromised log host** can read all events, withhold them, and delete the storage, whose provider retains deleted objects for a limited time. It cannot sign a deployment or an event of another host, provided that its `deploy` is false and that it is not the builder.
 
