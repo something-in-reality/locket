@@ -117,7 +117,7 @@ impl Events {
         let mut later = batches(&snapshot, batch.after).await?;
         while let Some(entry) = later.next().await? {
             let (last, appended) = Appended::decode(&entry)?;
-            if appended.batch == batch {
+            if appended.batch.id == batch.id {
                 return Ok(Ok(last.into()));
             }
             let conflict = appended.into_events(last).find(|Event { key, position, .. }| {

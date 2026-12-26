@@ -34,6 +34,14 @@ impl Record for Note {
     const TYPE: &'static str = "note@1";
 }
 
+/// The number of increments.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Counter(usize);
+
+impl Record for Counter {
+    const TYPE: &'static str = "counter@1";
+}
+
 /// What the callers outside the log host know.
 #[derive(Default)]
 struct History {
@@ -42,6 +50,8 @@ struct History {
     /// The batches whose append was dropped without an answer.
     unanswered: Vec<(Author, Batch)>,
     answers: Vec<(Author, Batch, Result<Position, AppendError>)>,
+    /// The increments of the counter that are acknowledged, and those without an answer.
+    increments: (usize, usize),
     pages: Vec<(Vec<Key>, Option<Position>, Page)>,
 }
 
@@ -101,6 +111,23 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
     }
 }
 
+/// Increments a counter, like the visitors of a web app.
+async fn increment(store: &Store, history: &Shared) {
+    let log = store.durable(Author::Host("server".parse().unwrap()));
+    let counter = [Key::of::<Counter>("")];
+    loop {
+        let page = log.read(&counter, None).await;
+        let count = page.events.first().map_or(0, |it| it.decode::<Counter>().unwrap().unwrap().0);
+        let mut batch = Batch::after(page.position);
+        batch.publish("", Some(&Counter(count + 1)));
+        history.lock().unwrap().increments.1 += 1;
+        let result = log.append(batch).await;
+        let increments = &mut history.lock().unwrap().increments;
+        increments.1 -= 1;
+        increments.0 += usize::from(result.is_ok());
+    }
+}
+
 /// Follows the log from outside its process.
 async fn observe(store: &Store, history: &Shared, mut rng: SmallRng) {
     let log = store.durable(Author::Locket);
@@ -142,6 +169,8 @@ async fn process(bucket: Bucket, history: Shared, mut rng: SmallRng) -> Result<(
             write(&store, &history, first),
             write(&store, &history, second),
             write(&store, &history, third),
+            increment(&store, &history),
+            increment(&store, &history),
             observe(&store, &history, fourth),
             handle(&store),
         ) } => {}
@@ -246,6 +275,13 @@ fn check(events: &[Event], end: Position, history: &History) {
     let mut batches: Vec<_> = events.iter().filter(|it| it.key.starts_with(&batches)).collect();
     batches.sort_by_key(|event| &event.key);
     assert!(batches.is_sorted_by(|a, b| a.key < b.key), "a batch is in the log once");
+
+    // r[log.conflict]: every acknowledged increment is counted.
+    let counter = events.iter().rfind(|event| event.key == Key::of::<Counter>(""));
+    let count = counter.map_or(0, |event| event.decode::<Counter>().unwrap().unwrap().0);
+    let (acknowledged, unanswered) = history.increments;
+    let expected = acknowledged..=acknowledged + unanswered;
+    assert!(expected.contains(&count), "{count} increments are counted of {expected:?}");
 
     // r[log.durable]: the app has handled each event once, and no event has lost its cause.
     let handled = events.iter().filter(|event| event.key == Key::of::<Note>("handled"));

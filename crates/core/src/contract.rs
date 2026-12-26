@@ -116,8 +116,11 @@ async fn conflict(log: impl Log) {
     let next = log.append(batch(sold, &[("pear", 0)])).await.unwrap();
     assert!(sold < kiwi && kiwi < next);
 
-    // An identical batch is answered by its position, also after later events.
+    // The same batch is answered by its position, also after later events. Another one with the same
+    // contents conflicts.
+    let equal = Batch { id: Batch::after(start).id, ..sale.clone() };
     assert_eq!(log.append(sale).await, Ok(sold));
+    assert_eq!(log.append(equal).await, conflict("apple/red"));
     assert_eq!(log.read(&[Key::ALL], None).await.position, next);
 }
 
