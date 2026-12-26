@@ -25,7 +25,7 @@ let
   daemon = "${lib.getExe' cfg.package "locket"} host";
 
   esp = config.boot.loader.efi.efiSysMountPoint;
-  credential = "${esp}/loader/credentials/locket.cred";
+  credential = "${esp}/loader/credentials/locket-host.cred";
   # Reached before other services start, at a boot and in a switch.
   early = [
     "sysinit.target"

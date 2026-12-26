@@ -43,7 +43,7 @@ let
   };
   first = machine {
     imports = [ (import ./disk.nix (lib.attrValues systems)) ];
-    image.repart.partitions.esp.contents."/loader/credentials/locket.cred".source =
+    image.repart.partitions.esp.contents."/loader/credentials/locket-host.cred".source =
       pkgs.writeText "credential" "";
   };
 in

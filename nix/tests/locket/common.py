@@ -61,7 +61,7 @@ workstation.succeed(
 commit("example")
 for name, host in hosts.items():
     credential = locket(f"key {name}").strip()
-    host.succeed(f"mkdir -p /boot/loader/credentials && echo '{credential}' > /boot/loader/credentials/locket.cred")
+    host.succeed(f"mkdir -p /boot/loader/credentials && echo '{credential}' > /boot/loader/credentials/locket-host.cred")
 
 # The initrd of the image is another one, so both reboot. QEMU ends at a reboot.
 workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
