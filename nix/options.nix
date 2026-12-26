@@ -1,0 +1,72 @@
+# The options of a locket's configuration.
+{ config, lib, ... }:
+let
+  inherit (lib) mkOption types;
+
+  names =
+    description:
+    mkOption {
+      inherit description;
+      type = types.listOf types.str;
+      default = [ ];
+    };
+
+  # The hosts of `owner`, each declared in `hosts`.
+  pool =
+    owner: description:
+    mkOption {
+      inherit description;
+      type = types.nonEmptyListOf types.str;
+      apply = map (
+        host:
+        if config.hosts ? ${host} then
+          host
+        else
+          throw "${owner}: there is no host `${host}`: add `hosts.${host}`"
+      );
+    };
+in
+{
+  options = {
+    log = {
+      hosts = pool "log" "The host that serves the log.";
+      storage = mkOption {
+        type = types.str;
+        description = "The bucket or the directory that stores the log.";
+        example = "gs://example-log";
+      };
+    };
+
+    hosts = mkOption {
+      description = "The hosts, by name.";
+      type = types.attrsOf (
+        types.submodule {
+          options = {
+            platform = mkOption {
+              type = types.str;
+              description = "The platform. That of a nix-darwin host ends in `-darwin`.";
+              example = "aarch64-linux";
+            };
+            users = names "The files or directories in `users/` that the host imports.";
+            modules = names "The files or directories in `modules/` that the host imports.";
+          };
+        }
+      );
+    };
+
+    apps = mkOption {
+      description = "The apps, by name. The component of an app is that of the flake input with its name.";
+      default = { };
+      type = types.attrsOf (
+        types.submodule (
+          { name, ... }:
+          {
+            # The arguments of the app's parameters.
+            freeformType = types.attrsOf types.str;
+            options.hosts = pool "app `${name}`" "The hosts that run the app.";
+          }
+        )
+      );
+    };
+  };
+}

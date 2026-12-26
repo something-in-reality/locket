@@ -3,6 +3,14 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    nix-darwin = {
+      url = "github:nix-darwin/nix-darwin";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    hjem = {
+      url = "github:feel-co/hjem";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     crane.url = "github:ipetkov/crane";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -11,11 +19,12 @@
   };
 
   outputs =
-    {
+    inputs@{
       self,
       nixpkgs,
       crane,
       rust-overlay,
+      ...
     }:
     let
       inherit (nixpkgs) lib;
@@ -54,8 +63,15 @@
         };
     in
     {
+      lib.mkFlake = import ./nix/configuration.nix inputs;
       packages = each (_: workspace: { default = workspace.package; });
-      checks = each (_: workspace: workspace.checks);
+      checks = each (
+        pkgs: workspace:
+        workspace.checks
+        // {
+          configuration = import ./nix/tests/configuration.nix { inherit self pkgs; };
+        }
+      );
       devShells = each (
         pkgs: workspace: {
           default = pkgs.mkShell { packages = [ workspace.toolchain ]; };
