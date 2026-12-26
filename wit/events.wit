@@ -47,8 +47,8 @@ interface on-switched {
 }
 
 interface failed {
-    /// The failure of an app. The id is `<app>` if a call has failed, and `<app>/<host>` if the host
-    /// can't load the app.
+    /// The failure of an app. The id is `<app>/<type>` if the call for an event of the type has failed,
+    /// `<app>` if a web call has failed, and `<app>/<host>` if the host can't load the app.
     record failed {
         /// The error message.
         reason: string,

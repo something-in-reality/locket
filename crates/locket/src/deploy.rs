@@ -13,8 +13,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
     App, AppName, AppendError, Archive, Argument, Batch, Configuration, Connected, Declared,
-    Digest, Encoded, Encrypted, Failed, Handled, HostName, Key, Log, Outcome, Position, Request,
-    Route, SecretKey, Signed, Switched, System, Target, derive_key, is_private,
+    Digest, Encoded, Encrypted, HostName, Key, Log, Outcome, Position, Route, SecretKey, Signed,
+    Switched, System, Target, derive_key, is_private,
 };
 use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Shape, World, begin, link};
@@ -132,7 +132,7 @@ impl<L: Log> Locket<L> {
                 "another deployment was published in the meantime: run `locket deploy` again"
             );
             let mut batch = Batch::after(deployed.position);
-            begin(&self.log, &mut batch, &deployed.declared.apps, &apps).await;
+            begin(&self.log, &mut batch, &apps).await;
             batch.publish("", Some(&signed));
             // r[event.shape]
             for (ty, shape) in &linked.shapes {
@@ -359,8 +359,9 @@ fn routes(
 mod tests {
     use std::{cell::RefCell, path::Path};
 
-    use locket_core::Author;
+    use locket_core::{Author, Failed, Handled, Request};
     use locket_log::{Local, Store, storage};
+    use locket_runtime::Parameter;
     use serde_json::json;
 
     use super::*;
@@ -397,6 +398,7 @@ mod tests {
         };
         let publish = async |next: &Configuration, types: &[&str]| {
             let mut world = World::of(COMPONENT).unwrap();
+            world.parameters.insert("mail".into(), Parameter::Account);
             let shape = &Shape::core()["switched@1"];
             world.handles = types.iter().map(|ty| ((*ty).to_owned(), shape.clone())).collect();
             let (declared, worlds) = (next.declared.decode().unwrap(), [(component, world)].into());
@@ -418,6 +420,7 @@ mod tests {
         for app in ["blog", "shop"] {
             batch.publish(format_args!("{app}/order@1"), Some(&Handled { position: Some(1) }));
             batch.publish(format_args!("{app}/mail/1"), Some(&request));
+            batch.publish(format_args!("{app}/former/1"), Some(&request));
             batch.publish(app, Some(&Failed { reason: String::new() }));
             batch.publish(format_args!("{app}/server"), Some(&Failed { reason: String::new() }));
         }

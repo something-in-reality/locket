@@ -137,9 +137,14 @@ pub(crate) fn account(hosts: &[&str]) -> Argument {
 #[derive(Clone)]
 pub(crate) struct Memory {
     state: Arc<Mutex<State>>,
-    appended: Arc<Notify>,
+    /// Notifies of each change of the state.
+    changed: Arc<Notify>,
     start: Instant,
     author: Author,
+    /// Whether the futures wait until what they return is durable.
+    is_durable: bool,
+    /// Whether the user runs in the process of the log, so that it can observe an event before.
+    is_local: bool,
 }
 
 #[derive(Default)]
@@ -149,23 +154,157 @@ struct State {
     /// The position of each batch by its number.
     batches: BTreeMap<u128, Position>,
     blobs: BTreeMap<Digest, Bytes>,
+    /// The number of batches that were rejected because of a later event.
+    conflicts: usize,
+    /// The number of events that are durable. They remain when the log host fails.
+    durable: usize,
+    /// Whether an event becomes durable only by [`Memory::write`].
+    is_lagging: bool,
+    /// How often the log host has failed.
+    failures: usize,
 }
 
 impl State {
     fn end(&self) -> Position {
         (self.events.len() as u64).into()
     }
+
+    fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
+        let is_read = |event: &&Event| prefixes.iter().any(|it| event.key.starts_with(it));
+        let events = self.events.iter().filter(is_read).cloned();
+        let events = if let Some(after) = after {
+            events.filter(|event| event.position > after).collect()
+        } else {
+            let latest = events.map(|event| (event.key.clone(), event));
+            let latest = latest.collect::<BTreeMap<_, _>>().into_values();
+            let mut current: Vec<_> = latest.filter(|it| it.value.is_some()).collect();
+            current.sort_by_key(|event| event.position);
+            current
+        };
+        Page { events, position: self.end() }
+    }
+
+    fn append(
+        &mut self,
+        batch: &Batch,
+        author: &Author,
+        time: Timestamp,
+    ) -> Result<Position, AppendError> {
+        if let Some(position) = self.batches.get(&batch.id) {
+            return Ok(*position);
+        }
+        let conflict = self.events.iter().find(|Event { key, position, .. }| {
+            let is_read = batch.reads.iter().any(|it| key.starts_with(it));
+            *position > batch.after && (is_read || batch.events.contains_key(key))
+        });
+        if let Some(event) = conflict {
+            self.conflicts += 1;
+            return Err(AppendError::Conflict(event.key.clone()));
+        }
+        let input = match &batch.call {
+            Some(Call { input: Input::Request(digest), .. }) => Some(digest),
+            _ => None,
+        };
+        let mut used = batch.events.values().flatten().flat_map(Encoded::blobs).chain(input);
+        if let Some(missing) = used.find(|digest| !self.blobs.contains_key(digest)) {
+            return Err(AppendError::MissingBlob(*missing));
+        }
+        let author = match (author, &batch.call) {
+            (Author::Host(host), Some(call)) => Author::App(call.clone(), host.clone()),
+            (author, _) => author.clone(),
+        };
+        for (key, value) in batch.events.clone() {
+            let position = (self.events.len() as u64 + 1).into();
+            self.events.push(Event { key, value, position, time, author: author.clone() });
+        }
+        if !self.is_lagging {
+            self.durable = self.events.len();
+        }
+        self.batches.insert(batch.id, self.end());
+        Ok(self.end())
+    }
 }
 
 impl Memory {
     pub(crate) fn new() -> Self {
-        let (state, appended) = (Arc::default(), Arc::default());
-        Self { state, appended, start: Instant::now(), author: Author::Locket }
+        Self {
+            state: Arc::default(),
+            changed: Arc::default(),
+            start: Instant::now(),
+            author: Author::Locket,
+            is_durable: true,
+            is_local: false,
+        }
     }
 
     /// Returns the log for the events of `author`.
     pub(crate) fn of(&self, author: Author) -> Self {
         Self { author, ..self.clone() }
+    }
+
+    /// Returns the log for the process that serves it.
+    pub(crate) fn local(&self) -> Self {
+        Self { is_local: true, ..self.clone() }
+    }
+
+    /// From now on, events are durable only after [`write`](Self::write).
+    pub(crate) fn lag(&self) {
+        self.state().is_lagging = true;
+    }
+
+    /// Makes every event durable.
+    pub(crate) fn write(&self) {
+        let mut state = self.state();
+        if state.durable < state.events.len() {
+            state.durable = state.events.len();
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Loses the events that are not durable, as if the log host failed and started again.
+    pub(crate) fn fail(&self) {
+        let mut state = self.state();
+        let durable = state.durable;
+        state.events.truncate(durable);
+        state.batches.retain(|_, position| u64::from(*position) <= durable as u64);
+        state.failures += 1;
+        self.changed.notify_waiters();
+    }
+
+    /// Waits until the log host fails.
+    pub(crate) async fn failed(&self) {
+        let failures = self.state().failures;
+        loop {
+            let changed = self.changed.notified();
+            if self.state().failures > failures {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Returns the events that are durable.
+    pub(crate) fn durable(&self) -> Vec<Event> {
+        let state = self.state();
+        state.events[..state.durable].to_vec()
+    }
+
+    /// Waits until the first `length` events are durable, if the futures of this log do. Returns
+    /// whether the log host has not failed since it had failed `failures` times.
+    async fn is_released(&self, length: usize, failures: usize) -> bool {
+        loop {
+            let changed = self.changed.notified();
+            {
+                let state = self.state();
+                if state.failures > failures {
+                    return false;
+                }
+                if !self.is_durable || state.durable >= length {
+                    return true;
+                }
+            }
+            changed.await;
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -176,83 +315,58 @@ impl Memory {
         self.state().events.clone()
     }
 
+    pub(crate) fn conflicts(&self) -> usize {
+        self.state().conflicts
+    }
+
     fn blob(&self, digest: Digest) -> Option<Cursor<Bytes>> {
         self.state().blobs.get(&digest).cloned().map(Cursor::new)
     }
 
     /// Returns a log of its own with the first `length` events of this one.
-    fn before(&self, length: usize) -> Self {
+    pub(crate) fn before(&self, length: usize) -> Self {
         let state = self.state();
         let (events, blobs) = (state.events[..length].to_vec(), state.blobs.clone());
-        let state = State { events, blobs, ..State::default() };
+        let state = State { events, blobs, durable: length, ..State::default() };
         Self { state: Arc::new(Mutex::new(state)), ..self.clone() }
     }
 }
 
+/// A host repeats what the log host has not replied to when it failed.
 impl Log for Memory {
     fn ordered(&self) -> Self {
-        self.clone()
+        Self { is_durable: !self.is_local, ..self.clone() }
     }
 
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
-        let is_read = |event: &&Event| prefixes.iter().any(|it| event.key.starts_with(it));
         loop {
-            let appended = self.appended.notified();
-            let page = {
+            let changed = self.changed.notified();
+            let (page, length, failures) = {
                 let state = self.state();
-                let events = state.events.iter().filter(is_read).cloned();
-                let events = if let Some(after) = after {
-                    events.filter(|event| event.position > after).collect()
-                } else {
-                    let latest = events.map(|event| (event.key.clone(), event));
-                    let latest = latest.collect::<BTreeMap<_, _>>().into_values();
-                    let mut current: Vec<_> = latest.filter(|it| it.value.is_some()).collect();
-                    current.sort_by_key(|event| event.position);
-                    current
-                };
-                Page { events, position: state.end() }
+                (state.read(prefixes, after), state.events.len(), state.failures)
             };
-            if after.is_none() || !page.events.is_empty() {
+            if after.is_some() && page.events.is_empty() {
+                changed.await;
+            } else if self.is_released(length, failures).await {
                 return page;
             }
-            appended.await;
         }
     }
 
     async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
-        yield_now().await;
-        let mut state = self.state();
-        if let Some(position) = state.batches.get(&batch.id) {
-            return Ok(*position);
+        loop {
+            yield_now().await;
+            let time = Timestamp::UNIX_EPOCH + self.start.elapsed();
+            let (position, length, failures) = {
+                let mut state = self.state();
+                let position = state.append(&batch, &self.author, time);
+                (position, state.events.len(), state.failures)
+            };
+            self.changed.notify_waiters();
+            if self.is_released(length, failures).await {
+                return position;
+            }
         }
-        let conflict = state.events.iter().find(|Event { key, position, .. }| {
-            let is_read = batch.reads.iter().any(|it| key.starts_with(it));
-            *position > batch.after && (is_read || batch.events.contains_key(key))
-        });
-        if let Some(event) = conflict {
-            return Err(AppendError::Conflict(event.key.clone()));
-        }
-        let input = match &batch.call {
-            Some(Call { input: Input::Request(digest), .. }) => Some(digest),
-            _ => None,
-        };
-        let mut used = batch.events.values().flatten().flat_map(Encoded::blobs).chain(input);
-        if let Some(missing) = used.find(|digest| !state.blobs.contains_key(digest)) {
-            return Err(AppendError::MissingBlob(*missing));
-        }
-        let author = match (&self.author, batch.call) {
-            (Author::Host(host), Some(call)) => Author::App(call, host.clone()),
-            (author, _) => author.clone(),
-        };
-        let time = Timestamp::UNIX_EPOCH + self.start.elapsed();
-        for (key, value) in batch.events {
-            let position = (state.events.len() as u64 + 1).into();
-            state.events.push(Event { key, value, position, time, author: author.clone() });
-        }
-        let end = state.end();
-        state.batches.insert(batch.id, end);
-        self.appended.notify_waiters();
-        Ok(end)
     }
 
     async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
@@ -458,12 +572,7 @@ impl Locket {
             |event: &Event| event.key.type_name() == <Signed<Configuration>>::TYPE;
         loop {
             let mut batch = Batch::after(log.read(&[], None).await.position);
-            let old = log.events().into_iter().rfind(is_configuration);
-            let old = old.and_then(|event| event.decode::<Signed<Configuration>>().ok()?);
-            let old = old.map(|signed| signed.verify(&SecretKey::from_bytes(&[1; 32]).public()));
-            let old = old.map(|old| old.expect("a signature").declared.decode::<Declared>());
-            let old = old.map_or_default(|old| old.expect("the apps").apps);
-            begin(&log, &mut batch, &old, &worlds).await;
+            begin(&log, &mut batch, &worlds).await;
             batch.publish("", Some(&signed));
             match log.append(batch).await {
                 Err(AppendError::Conflict(_)) => {}

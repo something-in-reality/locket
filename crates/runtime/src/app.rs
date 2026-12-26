@@ -1,15 +1,15 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    fmt, slice,
+    collections::{BTreeMap, VecDeque},
+    fmt,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri};
 use locket_core::{
-    self as core, Answer, AppName, AppendError, Argument, Author, Batch, Call, Configuration,
-    Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, Request,
-    SecretKey, Signed,
+    self as core, Answer, AppName, AppendError, Argument, Batch, Call, Configuration, Encoded,
+    Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, Request, SecretKey,
+    Signed,
 };
 use tokio::io::AsyncReadExt;
 use wasmtime::{
@@ -20,7 +20,7 @@ use wasmtime::{
 use wasmtime_wasi_http::p3::bindings::ServicePre;
 
 use crate::{
-    Outside, Shape, World,
+    Outside, Parameter, Shape, World,
     call::{Ended, State, Visit, linker},
     requests::{Account, perform},
 };
@@ -178,7 +178,8 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     /// Answers a web request.
     ///
     /// The events of the call and every event before them are durable when this returns. The
-    /// response has the status 404 if the app has no web handler, and 500 if the call fails.
+    /// response has the status 404 if the app has no web handler, 500 if the call fails, and 503 if
+    /// there is a later configuration.
     ///
     /// Dropping the future ends the call. Its events may still be appended.
     pub async fn respond(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
@@ -192,15 +193,21 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         let digest = blake3::hash(visit.bytes()).into();
         let mut is_stored = false;
         loop {
-            let failed = Key::of::<Failed>(&self.name);
-            let page = self.log.read(slice::from_ref(&failed), None).await;
-            let batch = self.batch(page.position, Input::Request(digest));
+            let configuration = Key::of::<Signed<Configuration>>("");
+            let states = [configuration.clone(), Key::of::<Failed>(&self.name)];
+            let page = self.log.read(&states, None).await;
+            // r[app.configuration]
+            if !page.events.iter().any(|event| event.position == self.configuration) {
+                return status(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            let mut batch = self.batch(page.position, Input::Request(digest));
+            batch.reads.insert(configuration);
             let Ended { result, mut batch } =
                 State::respond(service, &decoded, self.log.clone(), batch).await;
             let response = result.unwrap_or_else(|reason| {
                 batch.events.clear();
                 // One failure is published until the next configuration, whatever visitors send.
-                if page.events.iter().all(|event| event.key != failed) {
+                if page.events.iter().all(|event| event.key != states[1]) {
                     batch.publish(&self.name, Some(&Failed { reason }));
                 }
                 status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -244,7 +251,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
                 read = page.position;
                 let is_state = |event: &Event| {
                     event.position > progress.at
-                        && self.states().iter().any(|state| event.key.starts_with(state))
+                        && self.states().any(|state| event.key.starts_with(&state))
                 };
                 if page.events.iter().any(is_state) {
                     let Some(now) = self.progress().await else { return };
@@ -262,12 +269,13 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
                 State::handle(&self.loaded.component, handle, event, self.seed(event), log, batch)
                     .await;
             let has_failed = result.is_err();
+            let id = format!("{}/{ty}", self.name);
             if let Err(reason) = result {
                 batch.events.clear();
-                batch.publish(&self.name, Some(&Failed { reason }));
+                batch.publish(id, Some(&Failed { reason }));
             } else {
                 let position = Some(event.position.into());
-                batch.publish(format_args!("{}/{ty}", self.name), Some(&Handled { position }));
+                batch.publish(id, Some(&Handled { position }));
             }
             match self.log.append(batch).await {
                 Ok(_) if has_failed => return,
@@ -285,25 +293,23 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     }
 
     /// Returns the keys and prefixes on which it depends whether the app handles an event.
-    fn states(&self) -> [Key; 3] {
-        let (handled, failed) = (Key::of::<Handled>(&self.name), Key::of::<Failed>(&self.name));
-        [Key::of::<Signed<Configuration>>(""), handled, failed]
+    fn states(&self) -> impl Iterator<Item = Key> {
+        let types = self.loaded.handlers.keys();
+        let failed = types.map(|ty| Key::of::<Failed>(format_args!("{}/{ty}", self.name)));
+        let handled = Key::of::<Handled>(&self.name);
+        failed.chain([Key::of::<Signed<Configuration>>(""), handled])
     }
 
     /// Returns the progress of the app, or `None` if a call that handles an event has failed or there
     /// is a later configuration.
     async fn progress(&self) -> Option<Progress> {
-        let page = self.log.read(&self.states(), None).await;
+        let page = self.log.read(&self.states().collect::<Vec<_>>(), None).await;
         let mut handled = BTreeMap::new();
         for event in page.events {
-            if event.key.type_name() == <Signed<Configuration>>::TYPE {
-                if event.position != self.configuration {
-                    return None;
-                }
-            } else if let Ok(Some(Handled { position })) = event.decode() {
+            if let Ok(Some(Handled { position })) = event.decode() {
                 let ty = event.key.id().rsplit('/').next().unwrap_or_default();
                 handled.insert(ty.to_owned(), position.map_or(event.position, Position::from));
-            } else if let Author::App(Call { input: Input::Event(_), .. }, _) = event.author {
+            } else if event.position != self.configuration {
                 return None;
             }
         }
@@ -325,34 +331,29 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
 
 /// Adds to the batch of a deployment the state with which its apps begin.
 ///
-/// Each event type that an app did not handle before gets a position. Those of the types that it no
-/// longer handles, every failure, and the state of the apps that are only in `old`, are removed. The
-/// batch conflicts with a call that changes this state.
-pub async fn begin(
-    log: &impl Log,
-    batch: &mut Batch,
-    old: &BTreeMap<AppName, core::App>,
-    apps: &BTreeMap<AppName, &World>,
-) {
-    let types = apps.iter().flat_map(|(app, world)| world.handles.keys().map(move |ty| (app, ty)));
-    let new = types.map(|(app, ty)| Key::of::<Handled>(format_args!("{app}/{ty}")));
-    let new: BTreeSet<_> = new.collect();
-    let start = Encoded::new(&Handled { position: None });
-    batch.events.extend(new.iter().map(|key| (key.clone(), Some(start.clone()))));
+/// Each event type that is new to an app gets a position. The positions of the types that an app no
+/// longer handles, the requests to accounts that it no longer has, and every failure are removed.
+/// The batch conflicts with a call that changes this state.
+pub async fn begin(log: &impl Log, batch: &mut Batch, apps: &BTreeMap<AppName, &World>) {
+    let mut kept = Vec::new();
+    for (app, world) in apps {
+        for ty in world.handles.keys() {
+            batch.publish(format_args!("{app}/{ty}"), Some(&Handled { position: None }));
+        }
+        let accounts = world.parameters.iter().filter(|(_, it)| **it == Parameter::Account);
+        kept.extend(accounts.map(|(name, _)| Key::of::<Request>(format_args!("{app}/{name}"))));
+    }
+    kept.extend(batch.events.keys().filter(|key| key.type_name() == Handled::TYPE).cloned());
     let states = [Key::of::<Handled>(""), Key::of::<Request>(""), Key::of::<Failed>("")];
     for Event { key, .. } in log.read(&states, None).await.events {
-        let app = key.id().split('/').next().and_then(|app| app.parse::<AppName>().ok());
-        let is_request = key.type_name() == Request::TYPE;
-        if new.contains(&key) || is_request && app.is_some_and(|app| apps.contains_key(&app)) {
+        if kept.iter().any(|kept| key.starts_with(kept)) {
             batch.events.remove(&key);
         } else {
             batch.events.insert(key, None);
         }
     }
-    batch.reads.insert(Key::of::<Failed>(""));
-    for app in old.keys().filter(|app| !apps.contains_key(*app)) {
-        batch.reads.extend(states.iter().map(|state| Key::from(format!("{state}/{app}"))));
-    }
+    let [_, requests, failures] = states;
+    batch.reads.extend([requests, failures]);
 }
 
 fn status(status: StatusCode) -> http::Response<Bytes> {
