@@ -142,7 +142,7 @@ async fn output(command: &mut Command) -> Result<String> {
 }
 
 fn message(stderr: &str) -> &str {
-    let start = ["error: ", "fatal: "].iter().filter_map(|it| Some(stderr.rfind(it)? + it.len()));
+    let start = ["error:", "fatal:"].iter().filter_map(|it| Some(stderr.rfind(it)? + it.len()));
     stderr[start.max().unwrap_or(0)..].trim()
 }
 
@@ -155,6 +155,9 @@ mod tests {
         let trace = "error:\n       … while calling the 'throw' builtin\n         at /nix/store/x:1:2:\n\n       \
                      error: app `blog`: there is no host `web`: add `hosts.web`\n";
         assert_eq!(message(trace), "app `blog`: there is no host `web`: add `hosts.web`");
+        let trace = "error:\n       … while evaluating the option `x':\n\n       error:\n       \
+                     Failed assertions:\n       - set `y`\n";
+        assert_eq!(message(trace), "Failed assertions:\n       - set `y`");
         assert_eq!(message("fatal: not a git repository\n"), "not a git repository");
         assert_eq!(message("something else\n"), "something else");
     }
