@@ -376,7 +376,9 @@ impl Simulated {
         self.call("  writes `loader.conf`".into()).await;
         let mut world = self.world();
         world.has_leftover = false;
-        let generations = world.generations.iter().filter(|(_, it)| it.system == system);
+        let generations = world.generations.iter();
+        let generations =
+            generations.filter(|(id, it)| it.system == system && world.entries.contains_key(id));
         let default = generations.max_by_key(|(version, it)| (it.is_other, **version));
         let default = default.map(|(version, _)| *version);
         world.loader = default.filter(|version| world.entries[version].left != Some(0));
@@ -410,7 +412,12 @@ impl Simulated {
             world.has_secrets = false;
             kind
         };
-        self.wait(5).await?;
+        let result = self.wait(30).await;
+        if result.is_err() && self.world().random.random() {
+            // What stops the switch can stop the daemon too.
+            self.finish(End::Daemon);
+        }
+        result?;
         self.start_secrets().await;
         self.world().memory.remove(Path::new(START_LIST));
         if matches!(kind, Kind::Emergency | Kind::Broken | Kind::NoLog)
@@ -425,6 +432,9 @@ impl Simulated {
     async fn wait(&self, seconds: u64) -> Result<()> {
         for _ in 0..seconds {
             sleep(Duration::from_secs(1)).await;
+            if self.is_over() {
+                pending::<()>().await;
+            }
             if std::mem::take(&mut self.world().is_stopped) {
                 bail!("the switch is stopped");
             }
@@ -488,6 +498,10 @@ impl Machine for Simulated {
                 world.set_profile(profile.contains("/system-profiles/"), path);
                 Ok(String::new())
             }
+            ("find", ["/run/nixos", ..]) => {
+                let is_half = self.world().memory.contains_key(Path::new(START_LIST));
+                Ok(if is_half { START_LIST } else { "" }.into())
+            }
             ("mkdir", _) => Ok(String::new()),
             ("bootctl", ["--print-esp-path"]) => Ok("/boot".into()),
             ("rm", ["--force", "/boot/loader/loader.tmp"]) => {
@@ -503,14 +517,6 @@ impl Machine for Simulated {
                 Box::pin(self.activate(system, "boot")).await?;
                 Ok(String::new())
             }
-            ("systemctl", ["start", "--no-block", "locket-connected"]) => {
-                // It continues if it runs already.
-                if !std::mem::replace(&mut self.world().is_watching, true) {
-                    let boot = self.clone();
-                    spawn_local(async move { boot.watch().await });
-                }
-                Ok(String::new())
-            }
             ("systemctl", ["start", "locket-secrets"]) => {
                 let boot = self.clone();
                 spawn_local(async move { boot.start_secrets().await }).await?;
@@ -520,6 +526,12 @@ impl Machine for Simulated {
                 assert!(!self.world().is_switching, "two switches run at the same time");
                 (self.world().is_switching, self.world().is_stopped) = (true, false);
                 let action = (*action).to_owned();
+                assert!(arguments.contains(&"--property=Wants=locket-connected.service"));
+                // It continues if it runs already.
+                if !std::mem::replace(&mut self.world().is_watching, true) {
+                    let boot = self.clone();
+                    spawn_local(async move { boot.watch().await });
+                }
                 let system = program.split_once("/bin/").expect("a program").0.to_owned();
                 let boot = self.clone();
                 // It continues if its caller ends.
@@ -612,12 +624,12 @@ fn system_at(number: usize) -> String {
     format!("/nix/store/{number}")
 }
 
-/// Lets a host with the system 0 live through a deployment of `deployed`, or else through random
+/// Lets a host with the system 0 live through deployments of `deployed`, or else through random
 /// ones with faults. Checks how it ends, and returns what has happened.
 async fn live(
     mut random: StdRng,
     systems: BTreeMap<String, Kept>,
-    deployed: Option<usize>,
+    deployed: &[usize],
 ) -> Vec<String> {
     let paths = systems.keys().cloned().collect::<Vec<_>>();
     let first = paths[0].clone();
@@ -669,11 +681,15 @@ async fn live(
         }
     };
     let surroundings = async {
-        let (deployments, faults) = if deployed.is_some() { (1, 1) } else { (6, 4) };
-        for number in 1..=random.random_range(0..deployments).max(1) {
-            let system = deployed.unwrap_or_else(|| random.random_range(0..paths.len()));
+        for (number, system) in (1..).zip(deployed) {
+            configuration.send_replace((number, system_at(*system)));
+            sleep(Duration::from_hours(1)).await;
+        }
+        let deployments = if deployed.is_empty() { random.random_range(1..6) } else { 0 };
+        for number in 1..=deployments {
+            let system = random.random_range(0..paths.len());
             configuration.send_replace((number, system_at(system)));
-            for _ in 0..random.random_range(0..faults) {
+            for _ in 0..random.random_range(0..4) {
                 let wait = [5, 60, 900][random.random_range(0..3)];
                 sleep(Duration::from_secs(random.random_range(0..wait))).await;
                 let mut world = world.lock().expect("no panic");
@@ -693,7 +709,8 @@ async fn live(
         let boots = boots(&world) - before;
         assert!(boots < 12, "the host reboots without end: {boots} {:#?}", world.log);
     };
-    select! { () = host => {}, () = surroundings => {} }
+    // The order is always the same, so that a seed has one result.
+    select! { biased; () = host => {}, () = surroundings => {} }
 
     let world = world.lock().expect("no panic");
     let (number, wanted) = &*configuration.borrow();
@@ -708,11 +725,16 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
         || format!("{number} {wanted} {outcome:?} {:#?}\n{:#?}", world.systems, world.log);
     let runs = world.kept(&world.running);
     let is_half = world.memory.contains_key(Path::new(START_LIST));
+    // After a switch that is stopped, the daemon of the previous system continues. If the daemon
+    // then ends too, only the next boot finds out that the release does not start.
+    if is_half && matches!(runs.kind, Kind::Broken | Kind::NoLog) {
+        return;
+    }
     // Only a boot shows that a kernel panics.
     let works = matches!(runs.kind, Kind::Good | Kind::Panics | Kind::Unplugged);
-    // The daemon of the previous system continues after a switch that is stopped.
     let works = works && world.is_online() || is_half;
     let next = &world.entries[&world.next_entry()].system;
+    let is_default = world.entries[&world.default_entry()].system == wanted;
     assert!(works, "the host ends on a system that does not work: {}", context());
     match outcome {
         Some(Outcome::Switched) => {
@@ -731,8 +753,12 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
             assert_ne!(world.running, wanted, "{}", context());
             assert!(world.has_failed(wanted), "{}", context());
         }
-        Some(Outcome::Failed(_)) => {
-            let is_true = world.running != wanted || next != wanted || world.has_chosen || is_half;
+        Some(Outcome::Failed(reason)) => {
+            assert!(!reason.contains("loader.tmp"), "a file is left: {}", context());
+            // `bootctl` ignores that the entry in `loader.conf` has failed, so the host writes the
+            // file again, and publishes it if that fails.
+            let is_next = next == wanted && is_default;
+            let is_true = world.running != wanted || !is_next || world.has_chosen || is_half;
             assert!(is_true, "the system runs: {}", context());
         }
         _ => panic!("the host has not published an outcome: {}", context()),
@@ -792,6 +818,7 @@ async fn run(
             );
         };
         let end = select! {
+            biased;
             () = daemon => unreachable!("the daemon does not end"),
             end = ended.wait_for(Option::is_some) => end.expect("the machine has the sender").to_owned(),
         };
@@ -842,6 +869,7 @@ async fn follow(
         };
         let system = declared(&path, key);
         let changed = select! {
+            biased;
             () = system::switch(machine, &system, &**log, report) => configurations.changed().await,
             changed = async { configurations.clone().changed().await } => changed,
         };
@@ -883,7 +911,7 @@ fn a_host_ends_on_a_system_that_works() {
                 (system_at(number), Kept { kind, kernel, inhibitor })
             });
             let systems = systems.collect();
-            live(random, systems, None).await
+            live(random, systems, &[]).await
         });
         if number("SEED").is_some() {
             println!("{}", life.join("\n"));
@@ -898,12 +926,32 @@ fn a_release_that_cannot_open_the_log_is_replaced() {
         let life = simulate(seed, async |random| {
             let kept = |kind| Kept { kind, kernel: 0, inhibitor: 0 };
             let systems = [(system_at(0), kept(Kind::Good)), (system_at(1), kept(Kind::NoLog))];
-            live(random, systems.into(), Some(1)).await
+            live(random, systems.into(), &[1]).await
         });
         let boots = life.iter().filter_map(|line| line.strip_prefix("boot /nix/store/"));
         let boots = boots.filter_map(|line| line.split(' ').next()).collect::<Vec<_>>();
         assert_eq!(boots, ["0", "1", "1", "1", "0"]);
         let outcome = life.iter().rfind(|line| line.starts_with("1 ")).expect("an outcome");
         assert!(outcome.contains("CameBack"), "{outcome}");
+    }
+}
+
+// r[host.connected]
+#[test]
+fn a_switch_that_breaks_the_network_ends_with_a_reboot() {
+    for seed in 0..20 {
+        let life = simulate(seed, async |random| {
+            let kept = |kind, kernel| Kept { kind, kernel, inhibitor: 0 };
+            let systems = [
+                (system_at(0), kept(Kind::Good, 0)),
+                (system_at(1), kept(Kind::Unplugged, 0)),
+                (system_at(2), kept(Kind::Good, 1)),
+            ];
+            // The system 1 has booted successfully when the host switches to it again, and the
+            // system 2 makes the host boot the system 0 before that.
+            live(random, systems.into(), &[1, 2, 0, 1]).await
+        });
+        let outcome = life.iter().rfind(|line| line.starts_with("4 ")).expect("an outcome");
+        assert!(outcome.contains("Switched"), "{outcome}");
     }
 }
