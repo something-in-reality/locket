@@ -7,14 +7,20 @@ mod key;
 mod nix;
 mod run;
 
-use std::{io::Read, path::PathBuf, process::ExitCode};
+use std::{fs, io::Read, path::PathBuf, process::ExitCode};
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use locket_core::{AppName, Encrypted, HostName};
 
-/// The template of a new app.
-const TEMPLATE: &str = "github:something-in-reality/locket#app";
+/// The files of a new app, which are those of `example/comments`.
+const APP: [(&str, &str); 5] = [
+    ("Cargo.lock", include_str!("../../../example/comments/Cargo.lock")),
+    ("Cargo.toml", include_str!("../../../example/comments/Cargo.toml")),
+    ("flake.nix", include_str!("../../../example/comments/flake.nix")),
+    ("src/lib.rs", include_str!("../../../example/comments/src/lib.rs")),
+    ("wit/comments.wit", include_str!("../../../example/comments/wit/comments.wit")),
+];
 
 /// Deploys hosts and apps from one Nix configuration
 #[derive(Parser)]
@@ -81,7 +87,7 @@ async fn execute(command: Command) -> Result<ExitCode> {
             let mut secret = Vec::new();
             std::io::stdin().read_to_end(&mut secret)?;
             let secret = format!("{}\n", Encrypted::new(&secret, &locket));
-            std::fs::write(&path, secret).with_context(|| format!("`{}`", path.display()))?;
+            fs::write(&path, secret).with_context(|| format!("`{}`", path.display()))?;
             nix::track(&path).await;
         }
         Command::Read { path } => {
@@ -94,7 +100,15 @@ async fn execute(command: Command) -> Result<ExitCode> {
             println!("{}", key::credential(host, &nix::configuration().await?, &key::locket()?)?);
         }
         Command::New { name, .. } => {
-            nix::run(["flake", "new", "--template", TEMPLATE, &name.to_string()]).await?;
+            let directory = PathBuf::from(name.to_string());
+            for folder in ["", "src", "wit"] {
+                fs::create_dir(directory.join(folder)).with_context(|| format!("`{name}`"))?;
+            }
+            for (file, text) in APP {
+                let text = text.replace("\"comments\"", &format!("\"{name}\""));
+                fs::write(directory.join(file), text)?;
+            }
+            nix::track(&directory).await;
         }
         Command::Run { host, command } => return run::run(&host, &command).await,
     }
