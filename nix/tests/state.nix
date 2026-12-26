@@ -245,6 +245,18 @@ pkgs.testers.runNixOSTest {
         assert len(snapshots(workstation)) == 3
         workstation.succeed("restic-state check", timeout=long)
 
+    with subtest("the daemon runs without the password file, and writes it later"):
+        # A file can't replace a directory.
+        workstation.succeed("rm /var/lib/locket/backup.key && mkdir /var/lib/locket/backup.key")
+        workstation.succeed("systemctl restart locket")
+        workstation.wait_until_succeeds("journalctl -u locket | grep 'there is no backup'", timeout=long)
+        workstation.wait_for_file("/run/locket/connected", timeout=long)
+        workstation.fail("systemctl start restic-backups-state", timeout=600)
+        workstation.succeed("test $(systemctl show --property=NRestarts --value locket) = 0")
+        workstation.succeed("rmdir /var/lib/locket/backup.key")
+        workstation.wait_for_file("/run/locket/backup", timeout=long)
+        back_up(workstation)
+
     with subtest("rejects another password"):
         restic = f"restic --repo {storage}/workstation snapshots"
         status, _ = server.execute(f"RESTIC_PASSWORD_FILE=/var/lib/locket/backup.key {restic}", timeout=600)

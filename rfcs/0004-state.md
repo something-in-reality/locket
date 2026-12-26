@@ -93,6 +93,10 @@ restic --repo gs:example-log:/backup/workstation restore latest --target .
 
 A backup that fails is the event `failed-unit/<host>/restic-backups-state.service`, by `r[host.units]`, and the next one that succeeds removes it. A host that is running therefore either has a backup of the last hour or this event. A host that is off has no `connected/<host>`.
 
+> `r[backup.failure]` The daemon MUST accept logins while it can't serve the backup.
+
+The daemon tries again every minute, so a host with a full disk remains accessible.
+
 ### Mirrors
 
 A mirror is a copy of the storage, made by the provider of the bucket or by `rclone copy`. Locket has no part in it. The order of the copy makes it consistent: the log before `blobs/`, as an event is stored after the blobs that it references and a blob outlives its last reference by 30 days, and in `backup/` first `snapshots/`, then `index/`, then `data/`.

@@ -81,7 +81,7 @@ pub(crate) async fn run() -> Result<()> {
     let result = tokio::select! {
         result = work(&credential, &net, web) => result,
         Err(error) = mark_connected(&credential, &net) => Err(error),
-        Err(error) = backup::listen(&credential, &net) => Err(error),
+        never = backup::listen(&credential, &net) => match never {},
         _ = terminate.recv() => Ok(()),
     };
     router.shutdown().await?;
