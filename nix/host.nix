@@ -170,6 +170,7 @@ in
       # `boot-complete.target` starts it in a boot that systemd-boot counts. The unit of a switch starts it.
       locket-connected = {
         description = "Waits until the host has been connected";
+        path = [ config.nix.package ];
         # Its failure keeps the boot from counting as good.
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];

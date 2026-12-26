@@ -497,10 +497,6 @@ impl Machine for Simulated {
                 world.set_profile(profile.contains("/system-profiles/"), path);
                 Ok(String::new())
             }
-            ("find", ["/run/nixos", ..]) => {
-                let is_half = self.world().memory.contains_key(Path::new(START_LIST));
-                Ok(if is_half { START_LIST } else { "" }.into())
-            }
             ("mkdir", _) => Ok(String::new()),
             ("bootctl", ["--print-esp-path"]) => Ok("/boot".into()),
             ("rm", ["--force", "/boot/loader/loader.tmp"]) => {
