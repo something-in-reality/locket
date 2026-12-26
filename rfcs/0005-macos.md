@@ -1,0 +1,153 @@
+- Feature Name: `macos`
+- Start Date: 2026-12-27
+- Status: Draft
+
+# RFC 0005: Hosts with macOS
+
+## Summary
+
+A host whose platform ends in `-darwin` runs the same daemon as a NixOS host and switches to a system of [nix-darwin](https://github.com/nix-darwin/nix-darwin). launchd takes the place of systemd. A guest on such a host is a NixOS host that a module of nix-darwin starts, and Locket has no part in it.
+
+## Motivation
+
+RFC 0001 specifies hosts with NixOS. macOS has no boot entries, no credentials of services and no state `failed`, so four of its rules need another form or do not apply.
+
+## Guide-level explanation
+
+```nix
+hosts.laptop = {
+  platform = "aarch64-darwin";
+  users = [ "alice" ];
+  modules = [ "base" "macos" ];
+};
+```
+
+A Mac receives its credential before its first system:
+
+```sh
+sudo install -d -m 0700 /var/lib/locket/credential
+locket key laptop | sudo tee /var/lib/locket/credential/locket > /dev/null
+sudo darwin-rebuild switch --flake .#laptop
+```
+
+After that, `locket deploy` and `locket run laptop` work as for every other host. The system of a Mac is built on a Mac: `locket deploy` runs on a Mac, or on a machine whose Nix has a [remote builder](https://nix.dev/manual/nix/latest/advanced-topics/distributed-builds) for `aarch64-darwin`.
+
+macOS protects some files from every program, also from root. The owner gives a program the permission Full Disk Access in System Settings > Privacy & Security, at the Mac:
+
+| Program | Needed for |
+|---|---|
+| `services.locket.launcher` | switching to a system that installs apps |
+| `/usr/sbin/sshd` | files such as `~/Documents` in a login |
+
+A daemon that needs a secret runs while the secret exists:
+
+```nix
+launchd.daemons.sync = {
+  script = "exec sync --token-file /run/secrets/macos/sync";
+  serviceConfig.KeepAlive.PathState."/run/secrets/macos/sync" = true;
+};
+```
+
+### Guests
+
+A guest is a host of its own. Its credential is a secret of the Mac that runs it:
+
+```sh
+locket key vm | locket secret seal modules/macos/vm.secret
+```
+
+With [Hypervisor](https://github.com/something-in-reality/hypervisor), the module `macos` then contains:
+
+```nix
+services.hypervisor = {
+  enable = true;
+  guests.vm = {
+    memory = "12GiB";
+    disk = "250GiB";
+    image = ./disk.raw.zst;
+    credentials.locket-host = "/run/secrets/macos/vm";
+  };
+};
+```
+
+An activation makes the disk of a guest that has none, and writes the credential to its boot partition. The guest starts, connects, and switches to its system.
+
+## Reference-level explanation
+
+| | NixOS | macOS |
+|---|---|---|
+| Credential | `locket-host.cred` on the boot partition | `/var/lib/locket/credential/locket` |
+| Switch | `switch-to-configuration switch` | `activate` |
+| Next start | a boot entry with one attempt | the system of the profile |
+| Secrets | `/run/secrets`, in memory | `/run/secrets`, on the disk until the next start |
+| Login | a socket unit with `sshd -i` at a Unix socket | a launchd job with `sshd -i` at `127.0.0.1:23522` |
+| Failure of a service | the state `failed` | the last exit status |
+| Messages of a service | the journal | `/var/log/<name>.log` |
+
+### Switch
+
+The rules `r[host.once]` and `r[host.connected]` do not apply, since macOS has no boot assessment. The outcomes are `switched` and `failed`.
+
+The daemon copies the system, makes it the current one of the profile `/nix/var/nix/profiles/locket`, writes its secrets, and starts the launchd job `org.nixos.locket-switch`. The job runs `activate` of this profile, and then makes the system the current one of the profile `system`. `services.locket.launcher` is the program of the job, and by default `/usr/bin/env`. Its definition is the same in every system, so an activation does not end it, while the job of the daemon is replaced if it has changed. A start of the daemon continues with what it finds: it waits for the job if that runs, and otherwise compares `/run/current-system` and the profile with the configuration.
+
+> `r[macos.profile]` A host MUST make a system the current one of the profile `system` only after its activation has succeeded.
+
+At a start, nix-darwin sets `/run/current-system` to the system of this profile without activating it. After a failed activation, a restart would otherwise make the failed system the running one.
+
+> `r[macos.restart]` A host with macOS MUST NOT restart the machine.
+
+### Secrets
+
+The daemon writes the secrets of the system before an activation, and again when it starts, as `/run` is emptied when the machine starts. A secret that has changed does not restart the daemons that use it.
+
+### Failed jobs
+
+> `r[macos.failed]` A host MUST publish `failed` for each launchd daemon with the label prefix `org.nixos.` that does not run and whose last exit status is not 0, and remove it when this is no longer so.
+
+This replaces `r[host.units]`. `failed/<host>/<name>` has the label without the prefix, and its `reason` is the end of `/var/log/<name>.log`, to which the daemon has to write its messages. launchd starts a job with `KeepAlive` again after 10 s without a limit, so such a job can be published as failed and removed in turn.
+
+### Login
+
+launchd listens at `127.0.0.1:23522` and starts `sshd -i` for each connection. It accepts public keys only: that of the locket, and those that the configuration declares for a user. Remote Login can be off. If it is restricted to some users, the restriction applies.
+
+A Unix socket is not possible. The `sshd` of macOS sets up an audit session with the address of its peer, and ends with `Could not create new audit session` if there is none.
+
+### Sleep
+
+A Mac that sleeps is absent: after 60 s, the log host removes `connected/<host>`. When it wakes, the daemon connects again and handles the current `configuration`.
+
+## Security considerations
+
+The secrets are on the disk, in a directory that only root can read. Without FileVault, who has the machine can start it and read them.
+
+A Mac that runs a guest has its credential, and can read its disk in any case.
+
+The login port has these limits:
+
+- Every program on the Mac can connect to `sshd`, and reaches the part of it that runs before authentication. Without an accepted key it gets no further.
+- `locket run` does not check the key of `sshd`, since the connection between the machines authenticates the host. A program that holds the port in place of launchd could answer as `sshd`, and read what is typed in the session. launchd holds the port from the start of the machine on.
+- If the port is occupied when launchd loads the job, logins fail or reach the other program. Whether launchd reports this is not verified.
+
+A program with Full Disk Access gives it to what it starts. If the launcher is `/usr/bin/env`, the permission applies to every launchd job that begins with this program.
+
+## Drawbacks
+
+- A system that activates and breaks the connection is repaired at the Mac.
+- The image of a guest is a part of the system of the Mac, and `locket deploy` stores it in the log if no public cache has it.
+
+## Rationale and alternatives
+
+**Why is the launcher an option?** macOS gives the permission to a program at a path, and identifies a program without a certificate by its hash. Both change with each release of Locket. A program that only starts another one, and remains when Locket is updated, keeps the permission. Such a program has about 15 lines, and is needed only on a Mac whose system has apps and whose owner does not want to give the permission to `/usr/bin/env`.
+
+**Why no way back?** nix-darwin activates in place and has no test of a system. A return would be another activation, of the previous system, with the same risk.
+
+**Why no guests in Locket?** Locket 5 made them with a program for this purpose. The modules of the hypervisor and the credential as a secret do the same.
+
+## Unresolved questions
+
+1. The backup (RFC 0004) on macOS: a launchd daemon with the commands of NixOS' module for restic, about 25 lines.
+2. Whether a permission for the launcher `/usr/bin/env` applies to the activation that it becomes. With a launcher that remains the parent of the activation it does (tested on macOS 27.2).
+
+## Future possibilities
+
+A deployment from a NixOS host could build the system of a Mac over `locket run`. Nix connects to `ssh-ng://<host>` with the program `ssh` of the `PATH`, and has no variable for another program. A program `ssh` that drops the options of Nix, prints the line `started` that Nix waits for, and calls `locket run <host> nix-daemon --stdio` would connect it to the store of the Mac.
