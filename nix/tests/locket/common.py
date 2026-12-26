@@ -7,9 +7,11 @@ hosts = {"server": server, "workstation": workstation}
 
 def commit(version):
     """Makes a version of the configuration the current commit of the user's repository."""
+    workstation.succeed("rm -rf ~/evaluated ~/next")
+    workstation.copy_from_host(evaluated[version], "/root/evaluated")
+    workstation.copy_from_host(repositories[version], "/root/next")
     workstation.succeed(
-        f"ln -sfn {evaluated[version]} ~/evaluated",
-        f"cp -rT --no-preserve=mode {repositories[version]} ~/locket",
+        "cp -rT ~/next ~/locket",
         f"cd ~/locket && git init -q && git add -A && git commit -qm {version}",
     )
 
@@ -24,10 +26,10 @@ def wait_for(line):
     workstation.wait_until_succeeds(f"cd ~/locket/example && locket log | grep '{line}'", timeout=long)
 
 
-def outcomes(host):
-    """Returns the number and the outcome of each `switched` of a host, from the first to the last."""
+def outcomes(host, number):
+    """Returns the outcomes of a deployment that a host has published, from the first to the last."""
     events = workstation.execute(f"cd ~/locket/example && timeout 10 locket log switched/{host}")[1]
-    return re.findall(r"number: (\d+), outcome: ([a-z-]+)", events)
+    return re.findall(rf"number: {number}, outcome: ([a-z-]+)", events)
 
 
 def request(arguments=""):

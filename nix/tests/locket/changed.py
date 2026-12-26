@@ -1,0 +1,51 @@
+with subtest("the app `comments` answers, and its event is in the log"):
+    comment("Welcome!")
+    assert request() == "Alice: Welcome!\n200"
+    assert re.search(r'comments@server +comment@1/hello/000000 .*"Welcome!"', locket("log"))
+
+with subtest("a host has its secret, and a user the files of `home/`"):
+    server.succeed("test $(cat /run/secrets/mail/relay) = password")
+    assert "name = Alice" in locket("run alice@server cat .config/git/config")
+
+with subtest("a login does not depend on the log"):
+    # Without its storage, the log host opens no log. A system that has not booted well yet would be given up.
+    server.wait_for_unit("boot-complete.target", timeout=long)
+    server.succeed("mv /var/lib/locket/log /root/log && touch /var/lib/locket/log && systemctl restart locket")
+    assert locket("run alice@server whoami") == "alice\n"
+    server.succeed("rm /var/lib/locket/log && mv /root/log /var/lib/locket/log")
+    assert "comment@1/hello/000000" in locket("log")
+
+with subtest("a unit that has failed is in the log until it is reset"):
+    server.succeed("systemd-run --unit=broken false")
+    wait_for("failed@1/server/broken.service")
+    server.succeed("systemctl reset-failed broken")
+    workstation.wait_until_fails("cd ~/locket/example && locket log | grep broken.service", timeout=long)
+
+with subtest("a switch in place removes an app, and a session survives it"):
+    workstation.succeed("cd ~/locket/example && (locket run alice@server 'sleep 60; echo survived' > ~/session 2>&1 &)")
+    server.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
+    commit("changed")
+    changes = locket("diff")
+    assert "~ server" in changes and "- comments" in changes, changes
+    printed = locket("deploy")
+    # The DNS records of the mail server come first, as the locket has no provider for them.
+    assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
+    server.succeed("test -e /etc/changed")
+    workstation.wait_until_succeeds("grep survived ~/session", timeout=long)
+    assert request() == "404"
+    assert "handled@1/comments" not in locket("log")
+    for name in hosts:
+        assert outcomes(name, 2) == ["switched"], outcomes(name, 2)
+
+with subtest("a host whose disk is missing remains reachable, also in a boot that is not counted"):
+    wait_for("failed@1/workstation/data.mount")
+    for _ in range(2):
+        workstation.shutdown()
+        start(workstation)
+        workstation.wait_until_succeeds("test -e /run/locket/connected", timeout=long)
+        wait_for("connected@1/workstation")
+        # The boot counts as good, so the next one is not counted.
+        system = "$(readlink -f /run/current-system)"
+        good = f"grep -ls init={system}/ /boot/loader/entries/*.conf | grep -vF +"
+        workstation.wait_until_succeeds(good, timeout=long)
+    assert outcomes("workstation", 2) == ["switched"], outcomes("workstation", 2)

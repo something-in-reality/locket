@@ -87,10 +87,8 @@
               args
               // {
                 nativeBuildInputs = [ pkgs.pebble ];
-                env = {
-                  LOG_RUNS = 500;
-                  SEEDS = 100;
-                };
+                LOG_RUNS = 500;
+                SEEDS = 100;
               }
             );
           };
@@ -111,8 +109,7 @@
           configuration = import ./nix/tests/configuration.nix { inherit self pkgs; };
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-          import ./nix/tests/host.nix { inherit self pkgs; }
-          // import ./nix/tests/locket.nix { inherit self pkgs; }
+          import ./nix/tests/locket.nix { inherit self pkgs; }
         )
       );
       devShells = each (pkgs: {

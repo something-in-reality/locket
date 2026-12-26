@@ -9,17 +9,23 @@
 # - `/run/sshd.socket`: `sshd -i` serves each connection, and accepts the keys in `/run/locket/authorized_keys`, a file that
 #   the daemon writes, for every user.
 {
+  package,
+  # The encrypted secrets, by their paths in `/run/secrets`.
+  secrets,
+  # Whether machines outside the locket can connect to the ports of HTTP, HTTPS and the relay.
+  public,
+}:
+{
   config,
   lib,
   options,
-  pkgs,
   ...
 }:
 let
-  cfg = config.services.locket;
   host = config.networking.hostName;
-  isDefined = option: lib.length option.definitions > 1;
-  daemon = "${lib.getExe' cfg.package "locket"} host";
+  # Whether the owner of the machine has defined an option, which this module defines with the priority 1400.
+  isDefined = option: option.highestPrio < 1400;
+  daemon = "${lib.getExe' package "locket"} host";
 
   esp = config.boot.loader.efi.efiSysMountPoint;
   credential = "${esp}/loader/credentials/locket-host.cred";
@@ -32,14 +38,6 @@ in
 {
   options = {
     services.locket = {
-      package = lib.mkOption {
-        type = lib.types.package;
-        description = "The package with `locket`.";
-      };
-      secrets = lib.mkOption {
-        type = lib.types.attrsOf lib.types.path;
-        description = "The encrypted secrets, by their paths in `/run/secrets`.";
-      };
       addresses = lib.mkOption {
         type = lib.types.attrsOf lib.types.port;
         default = { };
@@ -54,7 +52,6 @@ in
         default = [ ];
         description = "The DNS records of the services, with the fields of Cloudflare's API. One without a `type` has the addresses of the public hosts.";
       };
-      public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP, HTTPS and the relay";
     };
 
     # A service that names a secret restarts when the secret changes.
@@ -74,7 +71,7 @@ in
           in
           {
             restartTriggers = lib.attrValues (
-              lib.filterAttrs (name: _: lib.hasInfix "/run/secrets/${name}" text) cfg.secrets
+              lib.filterAttrs (name: _: lib.hasInfix "/run/secrets/${name}" text) secrets
             );
           }
         )
@@ -87,7 +84,12 @@ in
         lib.types.submodule (
           { name, ... }:
           {
-            config.options = lib.mkIf (name == esp) [ "umask=0077" ];
+            config.options = lib.mkIf (name == esp) (
+              lib.mkAfter [
+                "fmask=0077"
+                "dmask=0077"
+              ]
+            );
           }
         )
       );
@@ -101,11 +103,21 @@ in
         message = "host `${host}` does not use systemd-boot: set `boot.loader.systemd-boot.enable`";
       }
       {
-        assertion = config.fileSystems ? ${esp};
-        message = "host `${host}` has no EFI partition at `${esp}`: set `fileSystems.\"${esp}\"`";
+        # `systemd-bless-boot` finds no other.
+        assertion =
+          config.fileSystems ? ${esp}
+          && lib.elem esp [
+            "/boot"
+            "/boot/efi"
+            "/efi"
+          ];
+        message = "host `${host}` has no EFI partition at `/boot`, `/boot/efi` or `/efi`: set `fileSystems` and `boot.loader.efi.efiSysMountPoint`";
       }
       {
-        # This module is one of the definitions of each option.
+        assertion = config.boot.loader.systemd-boot.xbootldrMountPoint == null;
+        message = "host `${host}` has a partition for boot entries: remove `boot.loader.systemd-boot.xbootldrMountPoint`";
+      }
+      {
         assertion = isDefined options.services.openssh.enable -> isDefined options.services.openssh.ports;
         message = "host `${host}` runs `sshd`: set `services.openssh.ports`, or to `[ ]` for `locket run` alone";
       }
@@ -131,7 +143,7 @@ in
         };
       };
 
-      locket-secrets = lib.mkIf (cfg.secrets != { }) {
+      locket-secrets = lib.mkIf (secrets != { }) {
         description = "Decrypts the secrets of the system";
         wantedBy = early;
         before = early;
@@ -142,13 +154,15 @@ in
             "/var/lib/locket"
           ];
         };
-        restartTriggers = lib.attrValues cfg.secrets;
+        restartTriggers = lib.attrValues secrets;
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = "${daemon} secrets";
           LoadCredential = "locket:${credential}";
           RuntimeDirectory = "secrets";
+          # A switch that changes a secret stops this unit, and the others keep theirs until it has started again.
+          RuntimeDirectoryPreserve = true;
           RuntimeDirectoryMode = "0700";
         };
       };
@@ -171,30 +185,32 @@ in
       };
     };
 
+    # A file system that is missing is a failed unit, and the host remains reachable.
+    systemd.enableEmergencyMode = lib.mkDefault false;
+
     # A switch starts each active target again, and would wait for `locket-connected`.
     systemd.targets.boot-complete.unitConfig.X-OnlyManualStart = true;
 
     # HTTP, HTTPS and the relay.
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.public [
+    networking.firewall.allowedTCPPorts = lib.mkIf public [
       80
       443
       3340
     ];
 
     services.openssh = {
-      enable = true;
+      enable = lib.mkOverride 1400 true;
       startWhenNeeded = true;
-      ports = [ ];
+      ports = lib.mkOverride 1400 [ ];
       authorizedKeysFiles = [ "/run/locket/authorized_keys" ];
+      # A session whose connection is dead does not hold back a reboot.
+      settings.ClientAliveInterval = lib.mkDefault 60;
     };
     systemd.sockets.sshd.listenStreams = [ "/run/sshd.socket" ];
 
     boot = {
       loader.grub.enable = lib.mkDefault false;
-      loader.systemd-boot.bootCounting = {
-        enable = true;
-        tries = 1;
-      };
+      loader.systemd-boot.bootCounting.enable = true;
       kernelParams = [
         "panic=10"
         "boot.panic_on_fail"

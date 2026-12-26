@@ -41,13 +41,16 @@ let
   apps = example components { };
   mac = example { } { hosts.laptop.platform = "aarch64-darwin"; };
 
-  # What a host refuses if its owner has configured it in another way.
-  refused =
-    module:
-    let
-      inherit (hosts.nixosConfigurations.server.extendModules { modules = [ module ]; }) config;
-    in
-    map (it: it.message) (lib.filter (it: !it.assertion) config.assertions);
+  # The host `server` with another module of its owner, and what is refused of it.
+  changed = module: hosts.nixosConfigurations.server.extendModules { modules = [ module ]; };
+  failed = config: map (it: it.message) (lib.filter (it: !it.assertion) config.assertions);
+  refused = module: failed (changed module).config;
+  # The ways in which an owner enables `sshd`.
+  sshd = [
+    true
+    (lib.mkDefault true)
+    (lib.mkForce true)
+  ];
 
   failures = lib.runTests {
     testServer = {
@@ -113,33 +116,56 @@ let
       expected = [ "host `server` does not use systemd-boot: set `boot.loader.systemd-boot.enable`" ];
     };
     testNoEfiPartition = {
-      expr = refused { boot.loader.efi.efiSysMountPoint = "/efi"; };
-      expected = [ "host `server` has no EFI partition at `/efi`: set `fileSystems.\"/efi\"`" ];
+      expr = refused {
+        boot.loader.efi.efiSysMountPoint = "/esp";
+        fileSystems."/esp" = {
+          device = "/dev/disk/by-partlabel/esp";
+          fsType = "vfat";
+        };
+      };
+      expected = [
+        "host `server` has no EFI partition at `/boot`, `/boot/efi` or `/efi`: set `fileSystems` and `boot.loader.efi.efiSysMountPoint`"
+      ];
+    };
+    testXbootldr = {
+      expr = refused { boot.loader.systemd-boot.xbootldrMountPoint = "/xbootldr"; };
+      expected = [
+        "host `server` has a partition for boot entries: remove `boot.loader.systemd-boot.xbootldrMountPoint`"
+      ];
     };
     testSshd = {
-      expr = refused { services.openssh.enable = true; };
-      expected = [
+      expr = map (enable: refused { services.openssh = { inherit enable; }; }) sshd;
+      expected = map (_: [
         "host `server` runs `sshd`: set `services.openssh.ports`, or to `[ ]` for `locket run` alone"
-      ];
+      ]) sshd;
     };
     testSshdWithPorts = {
       expr =
-        (hosts.nixosConfigurations.workstation.extendModules {
-          modules = [
-            {
-              services.openssh = {
-                enable = true;
-                ports = [ 22 ];
-              };
-            }
+        lib.concatMap
+          (
+            ports:
+            map (
+              enable:
+              let
+                inherit (changed { services.openssh = { inherit enable ports; }; }) config;
+              in
+              lib.elem 22 config.networking.firewall.allowedTCPPorts && failed config == [ ]
+            ) sshd
+          )
+          [
+            [ 22 ]
+            (lib.mkForce [ 22 ])
           ];
-        }).config.networking.firewall.allowedTCPPorts;
-      expected = [ 22 ];
+      expected = lib.replicate 6 true;
+    };
+    testEsp = {
+      expr =
+        lib.last
+          (changed { fileSystems."/boot".options = [ "fmask=0022" ]; }).config.fileSystems."/boot".options;
+      expected = "dmask=0077";
     };
     testNoInput = fails { apps.blog.hosts = [ "server" ]; } "apps" "blog";
     testNoHost = fails { apps.alerts.hosts = [ "none" ]; } "apps" "alerts";
-    testNotPublic = fails { hosts.server.public = lib.mkForce false; } "apps" "comments";
-    testSameAddress = fails { apps.alerts.address = "example.org"; } "apps" "comments";
     testNoModule = fails { hosts.server.modules = [ "none" ]; } "hosts" "server";
   };
 in

@@ -44,15 +44,53 @@ let
       printf token | locket secret seal apps/alerts/resend.secret
       ${edit}
     '';
-  repositories = lib.mapAttrs (_: repository) {
-    example = "";
-    # The kernel of the workstation panics.
-    panic = ''
-      echo '{ boot.kernelParams = [ "rdinit=/none" ]; }' > modules/panic.nix
-      sed -i 's/"desktop"/"desktop" "panic"/' flake.nix
+  # The versions of the configuration. A version after `example` changes `hosts` by a module for each, and by `edit`.
+  versions = {
+    example = { };
+    # `server` has another file, `workstation` misses a disk, and the app `comments` is not declared.
+    changed = {
+      hosts.server = "environment.etc.changed.text = \"\";";
+      hosts.workstation = ''
+        fileSystems."/data" = {
+          device = "/dev/disk/by-partlabel/none";
+          fsType = "ext4";
+          options = [ "x-systemd.device-timeout=20s" ];
+        };
+      '';
+      edit = "sed -i '/apps.comments = {/,/};/d' flake.nix";
+    };
+    # `server` needs a reboot, and the kernel of `workstation` panics.
+    restart.hosts = {
+      server = "system.switch.inhibitors.test = \"2\";";
+      workstation = "boot.kernelParams = [ \"rdinit=/none\" ];";
+    };
+    # `server` has no network. One attempt in place of three, each of which lasts for minutes.
+    return.hosts.server = ''
+      systemd.network.networks.vlan-2.linkConfig.ActivationPolicy = "always-down";
+      boot.loader.systemd-boot.bootCounting.tries = 1;
     '';
-    withoutComments = "sed -i '/apps.comments = {/,/};/d' flake.nix";
   };
+  # The module that each host has, and no other.
+  last = {
+    server = "mail";
+    workstation = "desktop";
+  };
+  repositories = lib.mapAttrs (
+    _:
+    {
+      edit ? "",
+      hosts ? { },
+    }:
+    repository (
+      lib.concatLines (
+        lib.mapAttrsToList (host: module: ''
+          cp ${pkgs.writeText "module" "{ ${module} }"} modules/${host}.nix
+          sed -i 's/"${last.${host}}"/"${last.${host}}" "${host}"/' flake.nix
+        '') hosts
+        ++ [ edit ]
+      )
+    )
+  ) versions;
 
   outputsOf =
     repository:
@@ -67,13 +105,18 @@ let
       comments = app "comments";
     };
   outputs = lib.mapAttrs (_: outputsOf) repositories;
+  descriptions = lib.mapAttrs (name: version: {
+    inherit (outputs.${name}.legacyPackages.${platform}) apps;
+    hosts =
+      outputs.example.legacyPackages.${platform}.hosts
+      // lib.intersectAttrs (version.hosts or { }) outputs.${name}.legacyPackages.${platform}.hosts;
+  }) versions;
 
   # What `nix eval` prints for each version of the configuration, by attribute.
   evaluated = lib.mapAttrs (
-    _:
-    { locket, legacyPackages, ... }:
+    version:
+    { hosts, apps }:
     let
-      inherit (legacyPackages.${platform}) hosts apps;
       described =
         file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { outputs = ""; };
       printed = lib.mapAttrs (name: value: pkgs.writeText name (builtins.toJSON value));
@@ -82,45 +125,39 @@ let
       printed (
         lib.mapAttrs' (name: host: lib.nameValuePair "hosts.${name}" (described host)) hosts
         // {
-          inherit locket;
+          inherit (outputs.${version}) locket;
           apps = lib.mapAttrs (_: described) apps;
         }
       )
     )
-  ) outputs;
+  ) descriptions;
 
   # What every host starts from, with `paths` in its store.
   image =
     paths:
     (self.inputs.nixpkgs.lib.nixosSystem {
+      specialArgs.inputs.locket = self;
       modules = [
-        ../host.nix
+        (import ../host.nix {
+          package = locket;
+          secrets = { };
+          public = false;
+        })
         "${repositories.example}/example/modules/test"
         (import ./disk.nix paths)
-        {
-          nixpkgs.hostPlatform = platform;
-          services.locket = {
-            package = locket;
-            secrets = { };
-          };
-        }
+        { nixpkgs.hostPlatform = platform; }
       ];
     }).config.system.build;
 
-  # What the user's machine has built before.
-  built =
-    lib.concatMap (
-      it:
-      lib.concatMap lib.attrValues [
-        it.legacyPackages.${platform}.hosts
-        it.legacyPackages.${platform}.apps
-      ]
-    ) (lib.attrValues outputs)
-    ++ lib.attrValues repositories
-    ++ lib.attrValues evaluated;
-  disks = {
+  # The disks, of which that of the workstation has what its user has built before.
+  disksFor = versions: {
     server = (image [ ]).image;
-    workstation = (image built).image;
+    workstation =
+      (image (
+        lib.concatMap ({ hosts, apps }: lib.attrValues hosts ++ lib.attrValues apps) (
+          lib.attrVals versions descriptions
+        )
+      )).image;
   };
 
   # The packages of the hosts, without what the configuration generates.
@@ -146,9 +183,15 @@ let
   };
 
   test =
-    name:
+    version:
+    let
+      used = [
+        "example"
+        version
+      ];
+    in
     pkgs.testers.runNixOSTest {
-      name = "locket-${name}";
+      name = "locket-${version}";
       globalTimeout = 60 * 60;
       nodes = {
         internet = import ./locket/internet.nix {
@@ -163,14 +206,16 @@ let
         ''
           import subprocess
 
-          repositories = ${builtins.toJSON repositories}
-          evaluated = ${builtins.toJSON evaluated}
-          disks = ${builtins.toJSON disks}
+          repositories = ${builtins.toJSON (lib.getAttrs used repositories)}
+          evaluated = ${builtins.toJSON (lib.getAttrs used evaluated)}
+          disks = ${builtins.toJSON (disksFor used)}
           root_key = "${rootKey}"
           qemu_img = "${nodes.server.virtualisation.qemu.package}/bin/qemu-img"
           ${builtins.readFile ./locket/common.py}
-          ${builtins.readFile ./locket/${name}.py}
+          ${builtins.readFile ./locket/${version}.py}
         '';
     };
 in
-lib.genAttrs' [ "change" "deploy" "return" ] (name: lib.nameValuePair "locket-${name}" (test name))
+lib.genAttrs' [ "changed" "restart" "return" ] (
+  version: lib.nameValuePair "locket-${version}" (test version)
+)

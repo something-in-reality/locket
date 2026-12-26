@@ -40,7 +40,7 @@ pub(crate) async fn locket(name: &str) -> Result<()> {
         "`{name}` has the host `{host}`, which is this machine. Commit the files, and start it once.
 This replaces the configuration that the machine has now:\n
   locket key {host} | sudo install -D -m 600 /dev/stdin /boot/loader/credentials/locket-host.cred
-  nixos-rebuild switch --sudo --flake .#{host}"
+  nixos-rebuild switch --install-bootloader --sudo --flake .#{host}"
     );
     Ok(())
 }

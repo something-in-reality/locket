@@ -93,14 +93,11 @@ let
       ++ map (imported name "modules") host.modules
       ++ map (imported name "users") host.users
       ++ lib.optionals (!isDarwin host) [
-        ./host.nix
-        {
-          services.locket = {
-            package = lib.mkDefault self.packages.${host.platform}.default;
-            secrets = secretsOf host;
-            inherit (host) public;
-          };
-        }
+        (import ./host.nix {
+          package = self.packages.${host.platform}.default;
+          secrets = secretsOf host;
+          inherit (host) public;
+        })
       ]
       ++ lib.optionals (host.users != [ ]) [
         hjem.${if isDarwin host then "darwinModules" else "nixosModules"}.default
@@ -123,23 +120,6 @@ let
     records = systems.${name}.config.services.locket.records or [ ];
   };
 
-  # The address of an app, which no other app has. It is private, or a host is public.
-  addressOf =
-    name: address:
-    let
-      host = lib.head (lib.splitString "/" address);
-      isPrivate = host == "localhost" || lib.hasSuffix ".localhost" host;
-      others = lib.attrNames (
-        lib.filterAttrs (other: app: other != name && app.address or null == address) config.apps
-      );
-    in
-    if !isPrivate && !lib.any (host: host.public) (lib.attrValues config.hosts) then
-      throw "app `${name}` has the address `${address}`, and no host is public: set `public = true` on a host"
-    else if others != [ ] then
-      throw "the apps `${name}` and `${lib.head others}` have the address `${address}`: change one of them"
-    else
-      address;
-
   appOf =
     platform: name: app:
     let
@@ -150,9 +130,7 @@ let
       component =
         source.packages.${platform}.default
           or (throw "app `${name}`: its flake has no component: set `packages.${platform}.default`");
-      settings =
-        removeAttrs app [ "hosts" ]
-        // lib.optionalAttrs (app ? address) { address = addressOf name app.address; };
+      settings = removeAttrs app [ "hosts" ];
       secrets = secretsIn "apps/${name}";
     };
 in
