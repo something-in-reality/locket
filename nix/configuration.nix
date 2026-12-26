@@ -85,7 +85,6 @@ let
       # A host does not depend on the apps.
       specialArgs.inputs = removeAttrs inputs (lib.attrNames config.apps);
       modules = [
-        ./state-options.nix
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = host.platform;
@@ -94,19 +93,11 @@ let
       ++ map (imported name "modules") host.modules
       ++ map (imported name "users") host.users
       ++ [
-        (
-          if isDarwin host then
-            import ./darwin.nix {
-              package = self.packages.${host.platform}.default;
-              secrets = secretsOf host;
-            }
-          else
-            import ./host.nix {
-              package = self.packages.${host.platform}.default;
-              secrets = secretsOf host;
-              inherit (host) public;
-            }
-        )
+        (import (if isDarwin host then ./darwin.nix else ./host.nix) {
+          package = self.packages.${host.platform}.default;
+          secrets = secretsOf host;
+          inherit (host) public;
+        })
       ]
       ++ lib.optional ((config.google-cloud.machines or { }) ? ${name}) ./google-cloud.nix
       ++ lib.optional (!isDarwin host) ./state.nix
@@ -127,8 +118,7 @@ let
     path = systems.${name}.config.system.build.toplevel;
     secrets = secretsOf host;
     inherit (host) public;
-    addresses = systems.${name}.config.services.locket.addresses or { };
-    records = systems.${name}.config.services.locket.records or [ ];
+    inherit (systems.${name}.config.services.locket) addresses records;
   };
 
   appOf =

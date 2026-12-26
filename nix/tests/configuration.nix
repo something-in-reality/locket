@@ -111,7 +111,16 @@ let
       expr =
         let
           laptop = mac.darwinConfigurations.laptop.extendModules {
-            modules = [ { system.stateVersion = 6; } ];
+            modules = [
+              {
+                system.stateVersion = 6;
+                services.locket = {
+                  addresses."photos.example.org" = 2342;
+                  state = [ "/Users/alice" ];
+                  exclude = [ "/Users/alice/Library/Caches" ];
+                };
+              }
+            ];
           };
         in
         lib.isString laptop.config.system.build.toplevel.drvPath;

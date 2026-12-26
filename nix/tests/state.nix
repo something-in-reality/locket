@@ -59,7 +59,6 @@ let
     {
       imports = [
         "${modulesPath}/profiles/minimal.nix"
-        ../state-options.nix
         ../state.nix
       ];
       # The console of the driver's shell. systemd waits for it only for a limited time.
@@ -126,11 +125,11 @@ let
         '';
       };
       users.users.alice.isNormalUser = true;
-      locket.state = [
+      services.locket.state = [
         "/home/alice"
         "/var/lib/counter"
       ];
-      locket.exclude = [ "/home/*/.cache" ];
+      services.locket.exclude = [ "/home/*/.cache" ];
     };
 in
 pkgs.testers.runNixOSTest {

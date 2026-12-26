@@ -16,11 +16,11 @@ The events of a locket are in the log, and its systems follow from the configura
 
 ```nix
 # modules/mail/default.nix
-locket.state = [ "/var/lib/stalwart" ];
+services.locket.state = [ "/var/lib/stalwart" ];
 
 # users/alice/default.nix
-locket.state = [ "/home/alice" ];
-locket.exclude = [ "/home/alice/.cache" "/home/alice/.mozilla/firefox/*/storage/default/http*" ];
+services.locket.state = [ "/home/alice" ];
+services.locket.exclude = [ "/home/alice/.cache" "/home/alice/.mozilla/firefox/*/storage/default/http*" ];
 ```
 
 `restic-state` on a host is `restic` with the repository and the password of this host:
@@ -51,7 +51,7 @@ systemctl start stalwart
 
 ### State
 
-`locket.state` is a list of absolute paths, and `locket.exclude` a list of [patterns](https://restic.readthedocs.io/en/stable/040_backup.html#excluding-files) for files that the backup does not contain. Each module adds its own. Both options exist on NixOS and macOS.
+`services.locket.state` is a list of absolute paths, and `services.locket.exclude` a list of [patterns](https://restic.readthedocs.io/en/stable/040_backup.html#excluding-files) for files that the backup does not contain. Each module adds its own. Both options exist on NixOS and macOS.
 
 > `r[state.declared]` A path of a host that is not below a declared directory MUST be reproducible from the configuration and the log. A backup contains declared directories only.
 
