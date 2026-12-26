@@ -64,6 +64,11 @@ pub trait Log: Send + Sync {
     fn load(&self, digest: Digest) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send;
 }
 
+/// A [`Log`] whose futures complete when every event that has been ordered up to then is durable.
+///
+/// Replies to other hosts, effects and web responses depend on it.
+pub trait DurableLog: Log {}
+
 /// Events in the order of their positions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page {

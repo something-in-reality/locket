@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use locket_core::{
-    AppName, Configuration, Credential, Declared, Event, Failed, HostName, Key, Log, Outcome,
-    Signed, Switched,
+    AppName, Configuration, Credential, Declared, DurableLog, Event, Failed, HostName, Key, Log,
+    Outcome, Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
 use tokio::{sync::watch, time::sleep};
@@ -26,7 +26,7 @@ pub(crate) struct Apps<L: 'static, D: 'static> {
 /// The apps by their names.
 pub(crate) type Served<L, D> = BTreeMap<AppName, Arc<App<L, D, Internet>>>;
 
-impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
+impl<L: Log + 'static, D: DurableLog + 'static> Apps<L, D> {
     /// Runs the apps of the current configuration, and switches to its system.
     pub(crate) async fn follow(mut self, credential: Credential, log: D) {
         let key = [Key::of::<Signed<Configuration>>("")];
