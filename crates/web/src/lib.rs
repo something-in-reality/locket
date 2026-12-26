@@ -126,7 +126,7 @@ impl Site {
 
     /// Returns whether the host accepts connections from outside the locket.
     fn is_public(&self, state: &State) -> bool {
-        state.declared.public.contains(&self.credential.name)
+        state.public.contains(&self.credential.name)
     }
 
     /// Publishes the addresses of this host as iroh determines them, while it is public.

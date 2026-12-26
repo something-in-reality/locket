@@ -34,6 +34,7 @@ visitor ── example.org ──> server ── the locket's network ──> wo
 
 - `example.org/charts` is the app `charts`, and every other path of `example.org` is the app `blog`.
 - An address below `localhost` is private. It is served on each host of the locket at the loopback address, to programs on that host only. `http://notes.localhost` works in the browser of `workstation`, wherever the app runs.
+- A module can give the service at a local port an address too: `services.locket.addresses."mail.example.org" = 8080;`.
 - A module that provides a service of its own, such as mail, opens its ports and obtains its certificate as in any NixOS module, and states its records.
 
 ```text
@@ -45,7 +46,7 @@ error: the apps `blog` and `shop` have the address `example.org`: change one of 
 
 ### Public hosts
 
-`Declared` (RFC 0001) contains the names of the public hosts. iroh determines the IPv4 and the IPv6 address at which a host can be reached from outside ([QUIC address discovery](https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/)). A public host publishes them as `address/<host>`. The records of an app and of a module have the addresses of all public hosts, so they follow a change of an address.
+`Declared` (RFC 0001) contains the names of the public hosts, and the host and the port of each service that a module gives an address. iroh determines the IPv4 and the IPv6 address at which a host can be reached from outside ([QUIC address discovery](https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/)). A public host publishes them as `address/<host>`. The records of an app and of a module have the addresses of all public hosts, so they follow a change of an address.
 
 > `r[address.public]` A host that is not public MUST NOT accept a connection from outside the locket.
 
@@ -54,6 +55,8 @@ error: the apps `blog` and `shop` have the address `example.org`: change one of 
 Each host accepts HTTP at the loopback address, at port 80. A public host accepts HTTP and HTTPS at all its addresses, and redirects requests from outside by HTTP to HTTPS.
 
 The proxy chooses the app by the longest address that is a prefix of the URL in whole segments, and passes the request to a connected host of the app: itself, if it is one of them, and otherwise the first one. The request travels as HTTP/1.1 over a stream of a connection between the two hosts. The other host accepts it only from the hosts in the configuration, and does not pass it on. If no host of the app is connected, the status is 503, and if the other host does not answer, 502.
+
+A service of a module has an address like an app, and answers at a port of the loopback address of its host. It receives the request unchanged. The rules for apps below apply to it, except for the headers.
 
 An app receives the method, the URL, the body, and these headers: `Accept`, `Accept-Encoding`, `Accept-Language`, `Content-Encoding`, `Content-Type`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since` and `Range`. None of them identifies the visitor.
 

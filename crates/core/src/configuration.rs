@@ -61,6 +61,17 @@ pub struct Declared {
     pub apps: BTreeMap<AppName, App>,
     /// The hosts that accept connections from outside the locket.
     pub public: BTreeSet<HostName>,
+    /// The services of modules that answer web requests, by their addresses.
+    pub services: BTreeMap<String, Service>,
+}
+
+/// A service of a module that answers web requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    /// The host that imports the module.
+    pub host: HostName,
+    /// The port at the loopback address of the host.
+    pub port: u16,
 }
 
 /// The desired state of an app.

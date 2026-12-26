@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
     App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared, Digest, Encoded,
-    Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Signed, Switched, System,
+    Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Service, Signed, Switched, System,
     derive_key,
 };
 use locket_net::{Net, Public};
@@ -146,10 +146,21 @@ impl<L: Log> Locket<L> {
         let archives = old.values().flat_map(|host| &host.archives);
         let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, public, .. }) in hosts {
+        for (name, nix::Host { path, secrets, public, addresses, .. }) in hosts {
             let key = self.host(&name);
             if public {
                 linked.declared.public.insert(name.clone());
+            }
+            for (address, port) in addresses {
+                let of_app = Some(&Argument::Setting(address.clone()));
+                let mut apps = linked.declared.apps.values();
+                let service = Service { host: name.clone(), port };
+                ensure!(
+                    !apps.any(|app| app.arguments.get("address") == of_app)
+                        && linked.declared.services.insert(address.clone(), service).is_none(),
+                    "host `{name}` has a service with the address `{address}`, which is taken: \
+                     change one of them"
+                );
             }
             let secrets = secrets.iter().map(|(secret, file)| {
                 let contents = key::unseal(file, &format!("modules/{secret}.secret"), &self.key)?;

@@ -10,6 +10,8 @@
     };
   };
 
+  services.locket.addresses."mail.example.org" = 8080;
+
   services.stalwart = {
     enable = true;
     stateVersion = "27.05";
@@ -28,6 +30,10 @@
       server.listener.smtp = {
         bind = [ "[::]:25" ];
         protocol = "smtp";
+      };
+      server.listener.http = {
+        bind = [ "127.0.0.1:8080" ];
+        protocol = "http";
       };
       queue.strategy.route = [ { "else" = "'relay'"; } ];
       queue.route.relay = {

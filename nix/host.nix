@@ -80,6 +80,15 @@ in
         type = lib.types.attrsOf lib.types.path;
         description = "The encrypted secrets, by their paths in `/run/secrets`.";
       };
+      addresses = lib.mkOption {
+        type = lib.types.attrsOf lib.types.port;
+        default = { };
+        example."mail.example.org" = 8080;
+        description = ''
+          The addresses of the services of this host that answer HTTP, and their ports at the loopback address. They
+          are reached like the addresses of apps.
+        '';
+      };
       public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP and HTTPS";
     };
 

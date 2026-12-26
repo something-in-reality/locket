@@ -18,10 +18,14 @@ use iroh::{
 };
 use locket_core::{
     App, Argument, Author, Configuration, Connected, Declared, Encoded, HostName, Record,
-    SecretKey, Signed, System, derive_key,
+    SecretKey, Service, Signed, System, derive_key,
 };
 use locket_log::{Durable, Store, storage};
-use tokio::{net::TcpStream, time::sleep};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::sleep,
+};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::*;
@@ -42,8 +46,9 @@ struct Host {
 }
 
 impl Locket {
-    /// Publishes a configuration with apps, given by their names, hosts and addresses.
-    async fn new(apps: &[(&str, &str, &str)]) -> Self {
+    /// Publishes a configuration with apps, given by their names, hosts and addresses, and with
+    /// services, given by their addresses, hosts and ports.
+    async fn new(apps: &[(&str, &str, &str)], services: &[(&str, &str, u16)]) -> Self {
         let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
         let locket = Self { key: SecretKey::generate(), store, addresses: MemoryLookup::new() };
         let component = locket.log().store(&b"component"[..]).await.unwrap();
@@ -56,9 +61,13 @@ impl Locket {
             };
             (name.parse().unwrap(), app)
         };
+        let service = |(address, host, port): &(&str, &str, u16)| {
+            ((*address).to_owned(), Service { host: host.parse().unwrap(), port: *port })
+        };
         let declared = Declared {
             apps: apps.iter().map(app).collect(),
             public: ["server".parse().unwrap()].into(),
+            services: services.iter().map(service).collect(),
         };
         let hosts = ["server", "workstation"].map(|name| {
             let system = System {
@@ -162,12 +171,12 @@ impl Host {
 // r[proxy.match] r[proxy.headers] r[proxy.private]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_reaches_the_app_with_the_longest_address_on_its_host() {
-    let locket = Locket::new(&[
+    let apps = [
         ("blog", "workstation", "example.org"),
         ("charts", "server", "example.org/charts"),
         ("notes", "workstation", "notes.localhost"),
-    ])
-    .await;
+    ];
+    let locket = Locket::new(&apps, &[]).await;
     let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
     let answer = |app: &str, url: &str| {
         (200, format!("{app} POST {url} {{\"accept\": \"text/html\"}} b\"hello\""))
@@ -196,10 +205,41 @@ async fn a_request_reaches_the_app_with_the_longest_address_on_its_host() {
     assert_eq!(server.post(true, "http://example.org/").await, status(503));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_reaches_the_service_of_a_module_unchanged() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let unused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let services = [
+        ("mail.example.org", "workstation", port),
+        ("mail.example.org/admin", "workstation", unused),
+    ];
+    let locket = Locket::new(&[("blog", "server", "example.org")], &services).await;
+    let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
+    let service = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"hello") {
+            stream.read_buf(&mut request).await.unwrap();
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+        String::from_utf8(request).unwrap()
+    };
+
+    let url = "http://mail.example.org/login?next=1";
+    let (answer, request) = tokio::join!(server.post(true, url), service);
+    assert_eq!(answer, (200, "ok".to_owned()));
+    assert!(request.starts_with("POST /login?next=1 HTTP/1.1\r\n"), "{request}");
+    assert!(request.contains("cookie: visitor=1\r\n"), "{request}");
+
+    let (status, _) = server.post(true, "http://mail.example.org/admin").await;
+    assert_eq!(status, 502);
+}
+
 // r[address.public]
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_public_host_listens_at_all_addresses() {
-    let locket = Locket::new(&[]).await;
+    let locket = Locket::new(&[], &[]).await;
     for (name, is_public) in [("workstation", false), ("server", true)] {
         let site = locket.host(name).await.site;
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -214,7 +254,7 @@ async fn only_a_public_host_listens_at_all_addresses() {
 // r[proxy.private]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stranger_has_no_connection_to_the_apps() {
-    let locket = Locket::new(&[("notes", "server", "notes.localhost")]).await;
+    let locket = Locket::new(&[("notes", "server", "notes.localhost")], &[]).await;
     let (server, stranger) = (locket.host("server").await, locket.host("stranger").await);
     let connection = stranger.endpoint.connect(server.endpoint.id(), ALPN).await.unwrap();
     let (mut to, mut from) = connection.open_bi().await.unwrap();
