@@ -16,6 +16,7 @@
   package,
   # The encrypted secrets, by their paths in `/run/secrets`.
   secrets,
+  ...
 }:
 {
   config,
@@ -43,12 +44,16 @@ let
     PATH=${restic}/bin:$PATH
     restic-state cat config > /dev/null || restic-state init
     restic-state backup ${
-      lib.escapeShellArgs (map (it: "--exclude=${it}") config.locket.exclude ++ config.locket.state)
+      lib.escapeShellArgs (
+        map (it: "--exclude=${it}") config.services.locket.exclude ++ config.services.locket.state
+      )
     }
     restic-state forget --prune --keep-hourly 48 --keep-daily 14 --keep-weekly 4 --keep-monthly 6 --keep-tag keep
   '';
 in
 {
+  imports = [ ./host-options.nix ];
+
   options.services.locket.launcher = lib.mkOption {
     type = lib.types.path;
     default = "/usr/bin/env";
@@ -89,8 +94,8 @@ in
       StandardErrorPath = "/dev/null";
     };
 
-    environment.systemPackages = lib.mkIf (config.locket.state != [ ]) [ restic ];
-    launchd.daemons.restic-backups-state = lib.mkIf (config.locket.state != [ ]) {
+    environment.systemPackages = lib.mkIf (config.services.locket.state != [ ]) [ restic ];
+    launchd.daemons.restic-backups-state = lib.mkIf (config.services.locket.state != [ ]) {
       serviceConfig.ProgramArguments = [
         config.services.locket.launcher
         "${backup}"

@@ -13,7 +13,7 @@
   ...
 }:
 let
-  inherit (config.locket) state exclude;
+  inherit (config.services.locket) state exclude;
 
   # The services whose files are a part of the state.
   services = lib.attrNames (
@@ -29,6 +29,8 @@ let
     "for it in ${toString services}; do ! systemctl -q is-active $it || systemctl ${verb} $it; done";
 in
 {
+  imports = [ ./host-options.nix ];
+
   services.restic.backups.state = lib.mkIf (state != [ ]) {
     inherit exclude;
     paths = state;

@@ -6,7 +6,7 @@ with subtest("a host that loses its network returns to its previous system"):
     for _ in range(2):
         server.wait_for_shutdown(long)
         server.start()
-    server.wait_for_unit("multi-user.target", timeout=long)
+    wait_for_boot(server)
     server.succeed(f"test $(readlink -f /run/current-system) = {before}")
     wait_for("switched@1/server .*number: 2, outcome: came-back")
 

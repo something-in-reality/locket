@@ -14,10 +14,24 @@ with subtest("a login does not depend on the log"):
     kept = "readlink -f /nix/var/nix/profiles/system-profiles/booted"
     assert server.succeed(kept) == server.succeed("readlink -f /run/booted-system")
     server.fail("journalctl -b -u locket-connected | grep ' WARN '")
+    server.fail("journalctl -b -u locket | grep 'a login has ended'")
     server.succeed("mv /var/lib/locket/log /root/log && touch /var/lib/locket/log && systemctl restart locket")
     assert locket("run alice@server whoami") == "alice\n"
     server.succeed("rm /var/lib/locket/log && mv /root/log /var/lib/locket/log")
     assert "comment@1/hello/000000" in locket("log")
+
+with subtest("a host whose network comes after the daemon finds the log host"):
+    workstation.wait_for_unit("boot-complete.target", timeout=long)
+    workstation.succeed("networkctl down eth1")
+    workstation.wait_until_fails("ip route show default | grep .", timeout=long)
+    workstation.succeed("systemctl restart locket")
+    attempted = "journalctl --unit=locket --invocation=0 | grep 'the log is unavailable'"
+    workstation.wait_until_succeeds(attempted, timeout=long)
+    daemon = workstation.succeed("systemctl show --property=MainPID locket")
+    workstation.succeed("networkctl up eth1")
+    workstation.wait_until_succeeds("ip route show default | grep .", timeout=long)
+    workstation.wait_until_succeeds("test -e /run/locket/connected", timeout=dt.timedelta(minutes=2))
+    assert workstation.succeed("systemctl show --property=MainPID locket") == daemon
 
 with subtest("a unit that has failed is in the log until it is reset"):
     server.succeed("systemd-run --unit=broken false")
@@ -42,7 +56,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
         assert outcomes(name, 2) == ["switched"], outcomes(name, 2)
 
 with subtest("a host whose disk is missing remains reachable, also in a boot that is not counted"):
-    wait_for("failed-unit@1/workstation/data.mount")
+    wait_for("failed-unit@1/workstation/missing-file-systems.service .*data.mount")
     for _ in range(2):
         workstation.shutdown()
         start(workstation)
@@ -53,11 +67,18 @@ with subtest("a host whose disk is missing remains reachable, also in a boot tha
         good = f"grep -ls init={system}/ /boot/loader/entries/*.conf | grep -vF +"
         workstation.wait_until_succeeds(good, timeout=long)
     assert outcomes("workstation", 2) == ["switched"], outcomes("workstation", 2)
+    # The disk is back, as a file.
+    workstation.succeed(
+        "truncate --size=64M /disk && echo 'label: gpt\nname=none' | sfdisk /disk",
+        "losetup --partscan --find /disk && udevadm settle && mkfs.ext4 -q /dev/disk/by-partlabel/none",
+        "systemctl start local-fs.target && mountpoint /data",
+    )
+    workstation.wait_until_fails("cd ~/locket/example && locket log | grep missing-file-systems", timeout=long)
 
 with subtest("a switch that ended before it had started all units is done again by the next daemon"):
     before = server.succeed("readlink -f /run/current-system").strip()
-    activated = f"until test $(readlink -f /run/current-system) != {before}; do :; done"
-    server.succeed(f"systemd-run --unit=interrupt sh -c '{activated}; systemctl kill --signal=KILL locket-switch'")
+    interrupt = f"while test /run/current-system -ef {before}; do :; done; systemctl kill --signal=KILL locket-switch"
+    server.succeed(f"systemd-run --unit=interrupt --setenv=PATH sh -c '{interrupt}'")
     commit("example")
     workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
     wait_for("switched@1/server .*number: 3, outcome: failed")

@@ -36,24 +36,9 @@ let
   ];
 in
 {
-  options = {
-    services.locket = {
-      addresses = lib.mkOption {
-        type = lib.types.attrsOf lib.types.port;
-        default = { };
-        example."mail.example.org" = 8080;
-        description = ''
-          The addresses of the services of this host that answer HTTP, and their ports at the loopback address. They
-          are reached like the addresses of apps.
-        '';
-      };
-      records = lib.mkOption {
-        type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
-        default = [ ];
-        description = "The DNS records of the services, with the fields of Cloudflare's API. One without a `type` has the addresses of the public hosts.";
-      };
-    };
+  imports = [ ./host-options.nix ];
 
+  options = {
     # A service that names a secret restarts when the secret changes.
     systemd.services = lib.mkOption {
       type = lib.types.attrsOf (
@@ -169,6 +154,20 @@ in
         };
       };
 
+      # Runs whenever `local-fs.target` starts, also after this has failed.
+      missing-file-systems = {
+        description = "Fails if a file system is missing";
+        wantedBy = [ "local-fs.target" ];
+        after = [ "local-fs.target" ];
+        unitConfig.DefaultDependencies = false;
+        serviceConfig.Type = "oneshot";
+        script = ''
+          required=$(systemctl show --property=Requires --value local-fs.target)
+          missing=$(systemctl list-units --all --plain --no-legend --state=inactive,failed -- $required)
+          [ -z "$missing" ] || { echo "$missing"; exit 1; }
+        '';
+      };
+
       # `boot-complete.target` starts it in a boot that systemd-boot counts. The unit of a switch starts it.
       locket-connected = {
         description = "Waits until the host has been connected";
@@ -192,7 +191,7 @@ in
     environment.systemPackages = [ package ];
     nix.extraOptions = "extra-experimental-features = nix-command flakes";
 
-    # A file system that is missing is a failed unit, and the host remains reachable.
+    # A host remains reachable without one of its file systems, and `missing-file-systems` fails.
     systemd.enableEmergencyMode = lib.mkDefault false;
 
     # A switch starts each active target again, and would wait for `locket-connected`.

@@ -42,9 +42,20 @@ def comment(text):
     assert request(f"""--json '{{"author": "Alice", "text": "{text}"}}'""") == "201"
 
 
+def wait_for_boot(host):
+    """Waits until a machine has started. The driver alone gives up after 5 minutes, which a busy builder exceeds."""
+    for _ in range(3):
+        try:
+            host.connect()
+            break
+        except RuntimeError as error:
+            host.log(str(error))
+    host.wait_for_unit("multi-user.target", timeout=long)
+
+
 def start(host):
     host.start()
-    host.wait_for_unit("multi-user.target", timeout=long)
+    wait_for_boot(host)
 
 
 # Both hosts start from the image, and receive their credentials.
@@ -52,9 +63,10 @@ for name, host in hosts.items():
     image, disk = f"{disks[name]}/disk.raw", host.state_dir / f"{name}.qcow2"
     subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", image, disk], check=True)
 start_all()
+wait_for_boot(internet)
 internet.wait_for_unit("nginx", timeout=long)
 for host in hosts.values():
-    host.wait_for_unit("multi-user.target", timeout=long)
+    wait_for_boot(host)
     host.succeed("nix-store --load-db < /registration")
 workstation.succeed(
     f"mkdir -p ~/.config/locket && echo {root_key} > ~/.config/locket/root.key",
@@ -73,6 +85,6 @@ for host in hosts.values():
     host.wait_for_shutdown(long)
 start_all()
 for name, host in hosts.items():
-    host.wait_for_unit("multi-user.target", timeout=long)
+    wait_for_boot(host)
 for name in hosts:
     wait_for(f"switched@1/{name} .*number: 1, outcome: switched")

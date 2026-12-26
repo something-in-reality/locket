@@ -131,7 +131,7 @@ A Unix socket is not possible. The `sshd` of macOS sets up an audit session with
 
 ### Backup
 
-The launchd job `org.nixos.restic-backups-state` saves the directories of `locket.state` every hour, as RFC 0004 specifies it for NixOS. The program `restic-state` is the same. The differences are:
+The launchd job `org.nixos.restic-backups-state` saves the directories of `services.locket.state` every hour, as RFC 0004 specifies it for NixOS. The program `restic-state` is the same. The differences are:
 
 - launchd can't freeze a service. `r[backup.consistent]` does not hold: a file that is written during the backup can be saved in a state that it never had.
 - A backup reads the files that macOS protects, such as those in `~/Documents`, only if the launcher has Full Disk Access. Without it, restic saves the other files and ends with an error. The job then deletes no old backups, and is published as failed.
