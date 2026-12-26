@@ -29,6 +29,8 @@ use tokio::{
 use super::{machine::Machine, system};
 
 const LIMIT: Duration = Duration::from_secs(600);
+/// A file of `switch-to-configuration` with the units that it has yet to start.
+const START_LIST: &str = "/run/nixos/start-list";
 
 /// What happens to a machine with a system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +38,8 @@ enum Kind {
     Good,
     /// It has no network.
     Offline,
+    /// It has no network after a switch, and has one after a boot.
+    Unplugged,
     /// The kernel panics.
     Panics,
     /// A switch and a boot end in emergency mode, which stops the daemon.
@@ -63,6 +67,16 @@ enum End {
     Daemon,
 }
 
+/// A generation of a profile. Its number is the version of its boot entry.
+#[derive(Clone, Debug)]
+struct Generation {
+    system: String,
+    /// Whether the profile is the one below `system-profiles`.
+    is_other: bool,
+}
+
+/// A file in `loader/entries`, with the attempts that it has left.
+#[derive(Clone, Debug)]
 struct Entry {
     system: String,
     left: Option<u32>,
@@ -75,20 +89,35 @@ struct World {
     key: SecretKey,
     // The disk.
     store: BTreeSet<String>,
-    profile: String,
-    entries: Vec<Entry>,
+    generations: BTreeMap<usize, Generation>,
+    entries: BTreeMap<usize, Entry>,
+    /// The entry that `loader.conf` names.
+    loader: Option<usize>,
+    /// Whether `loader.tmp` exists.
+    has_leftover: bool,
+    /// The entry that the user has chosen in the menu.
+    chosen: Option<usize>,
     disk: BTreeMap<PathBuf, Vec<u8>>,
+    /// The number of the configuration that the host has received.
+    number: u64,
     // The memory.
     running: String,
     booted: String,
+    entry: usize,
     memory: BTreeMap<PathBuf, Vec<u8>>,
+    /// Whether the unit `locket-secrets` is active.
+    has_secrets: bool,
     is_switching: bool,
+    /// Whether the unit of the switch is stopped before its end.
+    is_stopped: bool,
     is_watching: bool,
     is_emergency: bool,
     /// The last time at which the daemon was connected.
     connected: Option<Instant>,
     // The surroundings.
     has_network: bool,
+    /// Whether a check of the user or another switch prevents each switch.
+    is_refused: bool,
     session: Option<&'static str>,
     /// The time of the last login.
     login: Instant,
@@ -111,51 +140,99 @@ impl World {
     }
 
     fn is_online(&self) -> bool {
-        self.has_network && self.kept(&self.running).kind != Kind::Offline
+        self.has_network
+            && match self.kept(&self.running).kind {
+                Kind::Offline => false,
+                Kind::Unplugged => self.booted == self.running,
+                _ => true,
+            }
     }
 
-    fn install(&mut self, system: &str) {
+    /// Adds a generation, unless the last one of the profile has the same system.
+    fn set_profile(&mut self, is_other: bool, system: &str) {
+        let last = self.generations.values().rfind(|it| it.is_other == is_other);
+        if last.is_none_or(|last| last.system != system) {
+            let version = self.generations.keys().last().map_or(0, |last| last + 1);
+            self.generations.insert(version, Generation { system: system.into(), is_other });
+        }
+    }
+
+    /// Writes the boot entries of the generations, and removes all others.
+    fn write_entries(&mut self, system: &str) {
         assert!(!self.has_failed(system), "a system that has failed is started again");
-        if !self.entries.iter().any(|entry| entry.system == system) {
-            self.entries.push(Entry { system: system.into(), left: Some(1) });
+        self.entries.retain(|version, _| self.generations.contains_key(version));
+        for (version, Generation { system, .. }) in &self.generations {
+            let entry = Entry { system: system.clone(), left: Some(3) };
+            self.entries.entry(*version).or_insert(entry);
         }
     }
 
     // r[host.switch]
     fn has_failed(&self, system: &str) -> bool {
         self.booted != system
-            && self.entries.iter().any(|entry| entry.system == system && entry.left == Some(0))
+            && self.entries.values().any(|entry| entry.system == system && entry.left == Some(0))
+    }
+
+    /// Removes the generations and the systems that nothing uses.
+    fn collect_garbage(&mut self) {
+        let last = |is_other| self.generations.iter().rfind(|(_, it)| it.is_other == is_other);
+        let kept = [last(false), last(true)].into_iter().flatten().map(|(version, _)| *version);
+        let kept = kept.collect::<BTreeSet<_>>();
+        self.generations.retain(|version, _| kept.contains(version));
+        let used = self.generations.values().map(|generation| &generation.system);
+        let used = used.chain([&self.running, &self.booted]).collect::<BTreeSet<_>>();
+        self.store.retain(|system| used.contains(system));
+        self.log.push("collect garbage".into());
+    }
+
+    /// Returns the entry that systemd-boot starts next.
+    fn next_entry(&self) -> usize {
+        let is_good =
+            |version: &usize| self.entries.get(version).is_some_and(|it| it.left != Some(0));
+        let named = [self.chosen, self.loader].into_iter().flatten().find(is_good);
+        let newest = || self.entries.keys().max_by_key(|version| (is_good(version), **version));
+        named.or_else(|| newest().copied()).expect("an entry")
+    }
+
+    /// Returns the default of `bootctl`, which ignores that an entry has no attempt left.
+    fn default_entry(&self) -> usize {
+        let mut named = [self.chosen, self.loader].into_iter().flatten();
+        let named = named.find(|version| self.entries.contains_key(version));
+        named.unwrap_or_else(|| self.next_entry())
     }
 
     /// Starts the system that systemd-boot chooses, and returns whether the boot is counted.
     fn boot(&mut self) -> bool {
-        loop {
-            let rank = |entry: &&mut Entry| (entry.left != Some(0), entry.system == self.profile);
-            let entry = self.entries.iter_mut().max_by_key(rank).expect("an entry");
+        for _ in 0..20 {
+            self.entry = self.next_entry();
+            let entry = self.entries.get_mut(&self.entry).expect("the entry");
             let is_counted = entry.left.is_some();
             entry.left = entry.left.map(|left| left.saturating_sub(1));
             self.booted.clone_from(&entry.system);
             self.log.push(format!("boot {} {is_counted}", self.booted));
-            if self.systems[&self.booted].kind != Kind::Panics {
+            let has_system = self.store.contains(&self.booted);
+            if has_system && self.systems[&self.booted].kind != Kind::Panics {
                 self.running.clone_from(&self.booted);
                 self.memory.clear();
-                (self.is_switching, self.is_watching) = (false, false);
+                (self.is_switching, self.is_watching, self.has_secrets) = (false, false, false);
                 self.is_emergency = self.kept(&self.running).kind == Kind::Emergency;
                 (self.session, self.connected) = (None, None);
                 return is_counted;
             }
         }
+        panic!("no system of the host starts: {:#?}", self.log);
     }
 
     // r[host.connected]
     /// Checks that the watch has a reason to reboot the host.
     fn check_watch(&self) {
-        let of_running = |entry: &&Entry| entry.system == self.running;
-        let has_booted = self.entries.iter().filter(of_running).any(|entry| entry.left.is_none());
-        assert!(!has_booted || self.is_emergency, "a system that has booted before is given up");
-        // The watch ignores a connection within the first 30 s after a switch.
-        let recently = Duration::from_mins(9);
-        let is_connected = self.connected.is_some_and(|at| at.elapsed() < recently);
+        let has_booted = |entry: &Entry| entry.system == self.running && entry.left.is_none();
+        let is_known = self.booted == self.running && self.entries.values().any(has_booted);
+        assert!(!is_known || self.is_emergency, "a system that has booted before is given up");
+        // The watch ignores a connection within the first 30 s after a switch, and can overlook one
+        // that begins while it decides.
+        let recently = Duration::from_secs(2)..Duration::from_mins(9);
+        let is_connected = self.connected.is_some_and(|at| recently.contains(&at.elapsed()));
         assert!(!is_connected, "a host that is connected is rebooted: {:#?}", self.log);
     }
 
@@ -163,22 +240,33 @@ impl World {
         if self.is_emergency {
             bail!("`/boot` is not mounted");
         }
-        let entries = self.entries.iter().map(|Entry { system, left }| {
+        let default = self.default_entry();
+        let entries = self.entries.iter().map(|(version, Entry { system, left })| {
             serde_json::json!({
-                "id": "nixos.conf", "type": "type1", "triesLeft": left,
+                "id": version.to_string(), "type": "type1", "triesLeft": left,
+                "isDefault": *version == default,
                 "options": format!("init={system}/init loglevel=4"),
             })
         });
         // The entry of the running boot, whose file has been removed.
-        let loader = serde_json::json!({ "id": "old.conf", "type": "loader", "triesLeft": null });
+        let loader = serde_json::json!({
+            "id": "old.conf", "type": "loader", "triesLeft": null, "isDefault": false,
+        });
         Ok(serde_json::Value::from_iter(entries.chain([loader])).to_string())
     }
 
     fn resolve(&self, link: &str) -> String {
+        let generations = self.generations.values();
+        let profile = generations.rev().find(|it| !it.is_other).expect("a generation");
+        let of_store;
         let (system, part) = match link.trim_start_matches('/').split('/').collect::<Vec<_>>()[..] {
             ["run", "current-system", ref part @ ..] => (&self.running, part.first().copied()),
             ["run", "booted-system", ref part @ ..] => (&self.booted, part.first().copied()),
-            [_, _, _, _, "system", ref part @ ..] => (&self.profile, part.first().copied()),
+            [_, _, _, _, "system", ref part @ ..] => (&profile.system, part.first().copied()),
+            ["nix", "store", number, ref part @ ..] => {
+                of_store = format!("/nix/store/{number}");
+                (&of_store, part.first().copied())
+            }
             _ => panic!("{link}"),
         };
         match part {
@@ -244,34 +332,80 @@ impl Simulated {
         self.finish(End::Reboot);
     }
 
-    /// Runs `switch-to-configuration switch`, also if the daemon ends in the meantime.
-    async fn switch(&self, system: &str) -> Result<()> {
-        self.call(format!("  writes the entry of {system}")).await;
-        self.world().install(system);
+    /// Runs the installer of the boot loader, which writes `loader.conf` last.
+    async fn install(&self, system: &str) -> Result<()> {
+        self.call(format!("  writes the entries for {system}")).await;
+        self.world().write_entries(system);
+        self.call("  writes `loader.tmp`".into()).await;
+        if std::mem::replace(&mut self.world().has_leftover, true) {
+            bail!("`loader.tmp` exists");
+        }
+        self.call("  writes `loader.conf`".into()).await;
+        let mut world = self.world();
+        world.has_leftover = false;
+        let generations = world.generations.iter().filter(|(_, it)| it.system == system);
+        let default = generations.max_by_key(|(version, it)| (it.is_other, **version));
+        let default = default.map(|(version, _)| *version);
+        world.loader = default.filter(|version| world.entries[version].left != Some(0));
+        Ok(())
+    }
+
+    /// Runs `switch-to-configuration`, also if the daemon ends in the meantime.
+    async fn activate(&self, system: &str, action: &str) -> Result<()> {
+        if self.world().is_refused {
+            bail!("a check before the switch has failed");
+        }
+        if action == "boot" {
+            return self.install(system).await;
+        }
         let seconds = [60, 60, 60, 1500][self.world().random.random_range(0..4)];
         let seconds = self.world().random.random_range(1..seconds);
-        sleep(Duration::from_secs(seconds)).await;
-        self.call(format!("  starts the units of {system}")).await;
+        self.wait(seconds).await?;
+        self.call(format!("  activates {system}")).await;
         let kind = {
             let mut world = self.world();
             let kind = world.kept(system).kind;
             if world.random.random_ratio(1, 10) && kind == Kind::Good {
-                world.is_switching = false;
                 bail!("a unit prevents the switch");
             }
             system.clone_into(&mut world.running);
             world.is_emergency = kind == Kind::Emergency;
+            if world.is_emergency {
+                world.session = None;
+            }
+            world.memory.insert(START_LIST.into(), Vec::new());
+            world.has_secrets = false;
             kind
         };
-        let key = self.world().key.clone();
-        let _ = system::decrypt_secrets(self, &key).await;
-        self.world().is_switching = false;
-        if kind != Kind::Good && kind != Kind::Offline && kind != Kind::Panics
+        self.wait(5).await?;
+        self.start_secrets().await;
+        self.world().memory.remove(Path::new(START_LIST));
+        if matches!(kind, Kind::Emergency | Kind::Broken | Kind::NoLog)
             || self.world().random.random()
         {
             self.finish(End::Daemon);
         }
         Ok(())
+    }
+
+    /// Waits, and fails if the unit of the switch is stopped.
+    async fn wait(&self, seconds: u64) -> Result<()> {
+        for _ in 0..seconds {
+            sleep(Duration::from_secs(1)).await;
+            if std::mem::take(&mut self.world().is_stopped) {
+                bail!("the switch is stopped");
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts the unit `locket-secrets`, unless it is active.
+    async fn start_secrets(&self) {
+        if !self.world().has_secrets {
+            let key = self.world().key.clone();
+            let has_secrets = system::decrypt_secrets(self, &key).await.is_ok();
+            self.world().has_secrets = has_secrets;
+        }
     }
 
     /// Runs the watch as a unit whose failure reboots the machine.
@@ -294,8 +428,7 @@ impl Machine for Simulated {
         input: impl AsyncRead,
     ) -> Result<String> {
         self.call(format!("{program} {}", arguments.join(" "))).await;
-        let (system, name) = program.split_once("/bin/").unwrap_or(("", program));
-        match (name, arguments) {
+        match (program, arguments) {
             ("readlink", ["--canonicalize-missing", links @ ..]) => {
                 let world = self.world();
                 Ok(links.iter().map(|it| world.resolve(it)).collect::<Vec<_>>().join("\n"))
@@ -315,20 +448,25 @@ impl Machine for Simulated {
                 self.world().store.insert(path);
                 Ok(String::new())
             }
-            ("nix-env", ["--profile", _, "--set", path]) => {
+            ("nix-env", ["--profile", profile, "--set", path]) => {
                 let mut world = self.world();
-                assert!(world.store.contains(*path), "the profile has a system without files");
-                (*path).clone_into(&mut world.profile);
+                anyhow::ensure!(world.store.contains(*path), "it is not valid");
+                world.set_profile(profile.contains("/system-profiles/"), path);
                 Ok(String::new())
             }
-            ("switch-to-configuration", ["check"]) => {
-                let world = self.world();
-                let fits = world.kept(system).inhibitor == world.kept(&world.running).inhibitor;
-                anyhow::ensure!(fits, "a switch inhibitor has changed");
+            ("mkdir", _) => Ok(String::new()),
+            ("bootctl", ["--print-esp-path"]) => Ok("/boot".into()),
+            ("rm", ["--force", "/boot/loader/loader.tmp"]) => {
+                self.world().has_leftover = false;
                 Ok(String::new())
             }
-            ("switch-to-configuration", ["boot"]) => {
-                self.world().install(system);
+            ("rm", ["--force", path]) => {
+                self.world().memory.remove(Path::new(path));
+                Ok(String::new())
+            }
+            (program, ["boot"]) => {
+                let system = program.split_once("/bin/").expect("a program").0;
+                Box::pin(self.activate(system, "boot")).await?;
                 Ok(String::new())
             }
             ("systemctl", ["start", "--no-block", "locket-connected"]) => {
@@ -339,13 +477,24 @@ impl Machine for Simulated {
                 }
                 Ok(String::new())
             }
-            ("systemd-run", [.., program, "switch"]) => {
+            ("systemctl", ["start", "locket-secrets"]) => {
+                let boot = self.clone();
+                spawn_local(async move { boot.start_secrets().await }).await?;
+                Ok(String::new())
+            }
+            ("systemd-run", [.., program, action]) => {
                 assert!(!self.world().is_switching, "two switches run at the same time");
-                self.world().is_switching = true;
+                (self.world().is_switching, self.world().is_stopped) = (true, false);
+                let action = (*action).to_owned();
                 let system = program.split_once("/bin/").expect("a program").0.to_owned();
                 let boot = self.clone();
                 // It continues if its caller ends.
-                spawn_local(async move { boot.switch(&system).await }).await??;
+                let switch = async move {
+                    let result = boot.activate(&system, &action).await;
+                    boot.world().is_switching = false;
+                    result
+                };
+                spawn_local(switch).await??;
                 Ok(String::new())
             }
             ("systemctl", ["show", ..]) => {
@@ -376,14 +525,11 @@ impl Machine for Simulated {
         Ok(files.get(path).cloned())
     }
 
-    async fn write(&self, path: &Path, contents: Option<&[u8]>) -> io::Result<()> {
+    async fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
         self.call(format!("write {}", path.display())).await;
         let mut world = self.world();
         let files = if path.starts_with("/run") { &mut world.memory } else { &mut world.disk };
-        match contents {
-            Some(contents) => drop(files.insert(path.into(), contents.into())),
-            None => drop(files.remove(path)),
-        }
+        files.insert(path.into(), contents.into());
         Ok(())
     }
 
@@ -446,17 +592,25 @@ async fn live(
         systems,
         key: key.clone(),
         store: [first.clone()].into(),
-        profile: first.clone(),
-        entries: vec![Entry { system: first.clone(), left: None }],
+        generations: [(0, Generation { system: first.clone(), is_other: false })].into(),
+        entries: [(0, Entry { system: first.clone(), left: None })].into(),
+        loader: Some(0),
+        has_leftover: false,
+        chosen: None,
         disk: BTreeMap::new(),
+        number: 0,
         running: first.clone(),
         booted: first.clone(),
+        entry: 0,
         memory: BTreeMap::new(),
+        has_secrets: false,
+        is_stopped: false,
         is_switching: false,
         is_watching: false,
         is_emergency: false,
         connected: None,
         has_network: true,
+        is_refused: false,
         session: None,
         login: Instant::now(),
         calls: None,
@@ -488,7 +642,7 @@ async fn live(
                 let wait = [5, 60, 900][random.random_range(0..3)];
                 sleep(Duration::from_secs(random.random_range(0..wait))).await;
                 let mut world = world.lock().expect("no panic");
-                match random.random_range(0..4) {
+                match random.random_range(0..8) {
                     0 => {
                         world.calls = Some(random.random_range(1..60));
                         world.crashes = random.random();
@@ -498,17 +652,30 @@ async fn live(
                         world.session = Some(["active", "online"][random.random_range(0..2)]);
                         world.login = Instant::now();
                     }
+                    3 => world.is_stopped = true,
+                    4 => world.is_refused ^= true,
+                    5 => world.collect_garbage(),
+                    6 => {
+                        let entries = world.entries.keys().copied().collect::<Vec<_>>();
+                        world.chosen =
+                            entries.get(random.random_range(0..2 * entries.len())).copied();
+                    }
                     _ => world.session = world.session.map(|_| "closing"),
                 }
             }
         }
         // From here on, nothing disturbs the host.
-        {
+        let boots = |world: &World| world.log.iter().filter(|it| it.starts_with("boot /")).count();
+        let before = {
             let mut world = world.lock().expect("no panic");
             (world.has_network, world.calls) = (true, None);
             world.session = world.session.map(|_| "closing");
-        }
-        sleep(Duration::from_hours(2)).await;
+            boots(&world)
+        };
+        sleep(Duration::from_hours(4)).await;
+        let world = world.lock().expect("no panic");
+        let boots = boots(&world) - before;
+        assert!(boots < 12, "the host reboots without end: {boots} {:#?}", world.log);
     };
     select! { () = host => {}, () = surroundings => {} }
 
@@ -525,29 +692,33 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
         || format!("{number} {wanted} {outcome:?} {:#?}\n{:#?}", world.systems, world.log);
     let runs = world.kept(&world.running);
     // Only a boot shows that a kernel panics.
-    let works = matches!(runs.kind, Kind::Good | Kind::Panics);
+    let works = matches!(runs.kind, Kind::Good | Kind::Panics | Kind::Unplugged);
+    let works = works && world.is_online();
+    let [next, default] = [world.next_entry(), world.default_entry()];
+    let [next, default] = [next, default].map(|version| &world.entries[&version].system);
+    let is_half = world.memory.contains_key(Path::new(START_LIST));
     assert!(works, "the host ends on a system that does not work: {}", context());
     match outcome {
         Some(Outcome::Switched) => {
             assert_eq!(world.running, wanted, "{}", context());
-            assert_eq!(world.profile, wanted, "{}", context());
-            assert!(world.entries.iter().any(|it| it.system == wanted), "{}", context());
+            let is_next = next == wanted || world.chosen.is_some();
+            assert!(is_next, "the next boot starts another system: {}", context());
+            assert!(!is_half, "the switch has not ended: {}", context());
             let booted = world.kept(&world.booted);
             let parts = (runs.kernel, runs.inhibitor);
             assert_eq!(parts, (booted.kernel, booted.inhibitor), "{}", context());
-            // The first system has started before the host received its secrets.
             let secret = world.memory.get(Path::new("/run/secrets/mail/relay"));
-            assert!(
-                wanted == system_at(0) || secret.is_some_and(|it| it == wanted.as_bytes()),
-                "{}",
-                context()
-            );
+            let has_secret = secret.is_some_and(|it| it == wanted.as_bytes());
+            assert!(has_secret, "the system has no secrets: {}", context());
         }
         Some(Outcome::CameBack(_)) => {
             assert_ne!(world.running, wanted, "{}", context());
             assert!(world.has_failed(wanted), "{}", context());
         }
-        Some(Outcome::Failed(_)) => assert_ne!(world.running, wanted, "{}", context()),
+        Some(Outcome::Failed(_)) => {
+            let is_true = world.running != wanted || default != wanted || is_half;
+            assert!(is_true, "the system runs: {}", context());
+        }
         _ => panic!("the host has not published an outcome: {}", context()),
     }
 }
@@ -580,14 +751,14 @@ async fn run(
             }
             let mut world = machine.world();
             world.is_watching = false;
-            let booted = world.booted.clone();
-            for entry in world.entries.iter_mut().filter(|entry| entry.system == booted) {
+            let booted = world.entry;
+            if let Some(entry) = world.entries.get_mut(&booted) {
                 entry.left = None;
             }
         });
     }
-    let (secrets, of_locket) = (machine.clone(), key.clone());
-    units.spawn_local(async move { drop(system::decrypt_secrets(&secrets, &of_locket).await) });
+    let secrets = machine.clone();
+    units.spawn_local(async move { secrets.start_secrets().await });
     let mut ended = machine.end.subscribe();
     loop {
         let runs = {
@@ -621,8 +792,8 @@ async fn run(
 async fn mark_connected(machine: &Simulated) {
     loop {
         if machine.world().is_online() {
+            drop(machine.write(Path::new(system::CONNECTED), b"").await);
             machine.world().connected = Some(Instant::now());
-            drop(machine.write(Path::new(system::CONNECTED), Some(b"")).await);
         }
         sleep(Duration::from_secs(10)).await;
     }
@@ -636,14 +807,22 @@ async fn follow(
     key: &SecretKey,
 ) {
     loop {
+        // A configuration arrives over the network, and the log keeps it.
+        while !machine.world().is_online() && machine.world().number != configurations.borrow().0 {
+            sleep(Duration::from_secs(1)).await;
+        }
         let (number, path) = configurations.borrow_and_update().clone();
+        machine.world().number = number;
         let report = async |outcome: Outcome| {
             // The log is unavailable without a network.
             while !machine.world().is_online() {
                 sleep(Duration::from_secs(1)).await;
             }
             if outcome == Outcome::Switched {
-                assert_eq!(machine.world().running, path, "the outcome is wrong");
+                let world = machine.world();
+                assert_eq!(world.running, path, "another system runs");
+                let default = &world.entries[&world.default_entry()].system;
+                assert_eq!(*default, path, "the next boot starts another system");
             }
             machine.world().log.push(format!("{number} {path} {outcome:?}"));
             outcomes.lock().expect("no panic").insert(number, outcome);
@@ -675,7 +854,14 @@ fn a_host_ends_on_a_system_that_works() {
     let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { 300 });
     for seed in (0..seeds).map(|n| start.wrapping_add(n)) {
         let life = simulate(seed, async |mut random| {
-            let kinds = [Kind::Offline, Kind::Panics, Kind::Emergency, Kind::Broken, Kind::NoLog];
+            let kinds = [
+                Kind::Offline,
+                Kind::Unplugged,
+                Kind::Panics,
+                Kind::Emergency,
+                Kind::Broken,
+                Kind::NoLog,
+            ];
             let systems = (0..5).map(|number| {
                 let kind = kinds[random.random_range(0..kinds.len())];
                 let is_good = number == 0 || random.random_ratio(2, 3);
@@ -702,9 +888,8 @@ fn a_release_that_cannot_open_the_log_is_replaced() {
             live(random, systems.into(), Some(1)).await
         });
         let boots = life.iter().filter(|line| line.starts_with("boot /")).collect::<Vec<_>>();
-        let expected =
-            ["boot /nix/store/0 false", "boot /nix/store/1 true", "boot /nix/store/0 false"];
-        assert_eq!(boots, expected);
+        let (old, new) = ("boot /nix/store/0 false", "boot /nix/store/1 true");
+        assert_eq!(boots, [old, new, new, new, old]);
         let outcome = life.iter().rfind(|line| line.starts_with("1 ")).expect("an outcome");
         assert!(outcome.contains("CameBack"), "{outcome}");
     }

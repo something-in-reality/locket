@@ -63,7 +63,7 @@ pub(crate) async fn run() -> Result<()> {
     let login_key = KeyData::from(Ed25519PublicKey(*credential.locket.as_bytes()));
     let login_key = ssh_key::PublicKey::from(login_key).to_openssh()?;
     let file = Path::new("/run/locket/authorized_keys");
-    Native.write(file, Some(login_key.as_bytes())).await?;
+    Native.write(file, login_key.as_bytes()).await?;
     let log = |peer| async { STORE.wait().await.durable(peer) };
     let web = Web::default();
     let router = net.serve(credential.storage.as_ref().map(|_| log), login);
@@ -86,7 +86,7 @@ async fn mark_connected(credential: &Credential, net: &Net) -> Result<()> {
     }
     loop {
         net.online().await;
-        Native.write(Path::new(system::CONNECTED), Some(b"")).await?;
+        Native.write(Path::new(system::CONNECTED), b"").await?;
         sleep(Duration::from_secs(10)).await;
     }
 }

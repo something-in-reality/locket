@@ -14,8 +14,9 @@ use super::{machine::Machine, state::publish};
 
 const RUNNING: &str = "/run/current-system";
 const BOOTED: &str = "/run/booted-system";
-/// The system that starts at the next boot.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
+/// The directory with further profiles, which have boot entries too.
+const PROFILES: &str = "/nix/var/nix/profiles/system-profiles";
 
 /// The unit that runs `switch-to-configuration`. It continues if the switch restarts the daemon.
 const SWITCH: &str = "locket-switch";
@@ -37,18 +38,20 @@ struct State {
     running: String,
     /// The path of the system that the machine has booted.
     booted: String,
-    /// The path of the system that starts at the next boot.
-    profile: String,
     /// Whether the machine has booted the kernel, the initrd, the modules and the switch inhibitors
-    /// of the profile.
+    /// of the wanted system.
     is_booted: bool,
+    /// Whether the boot loader starts the wanted system next.
+    is_next: bool,
     /// The attempts that each boot entry of the wanted system has left. A system that has started
     /// has an entry without a limit.
     entries: Vec<Option<u64>>,
     /// Whether the store has the wanted system.
     is_copied: bool,
-    /// Whether the machine can switch to the wanted system without a reboot.
+    /// Whether the switch inhibitors of the running and the wanted system are the same.
     fits: bool,
+    /// Whether no switch has ended before it had started all units.
+    is_complete: bool,
     /// Whether a switch is running.
     is_switching: bool,
     /// Whether a user has a session.
@@ -62,10 +65,10 @@ enum Step {
     Wait,
     /// Copies the system.
     Copy,
-    /// Switches to the system.
-    Switch,
     /// Makes it the system of the next boot.
     Boot,
+    /// Switches to the system.
+    Switch,
     /// Publishes `pending`, and waits until nobody is logged in.
     Stay,
     /// Publishes `pending`, and reboots.
@@ -78,9 +81,8 @@ enum Step {
 
 // r[host.switch]
 /// Returns the step that follows from `state` for a host whose configuration has the system
-/// `wanted`. `has_tried` is whether this configuration has led to a switch already.
-fn next(state: &State, wanted: &str, has_tried: bool) -> Step {
-    let is_next = state.profile == wanted && !state.entries.is_empty();
+/// `wanted`. `last` is the last of the steps `Boot` and `Switch` that this configuration has led to.
+fn next(state: &State, wanted: &str, last: &Step) -> Step {
     // The entry of a system that is booting has no attempt left until the boot has succeeded.
     let has_failed = state.booted != wanted && state.entries.contains(&Some(0));
     let reboot = if state.is_used { Step::Stay } else { Step::Reboot };
@@ -91,43 +93,54 @@ fn next(state: &State, wanted: &str, has_tried: bool) -> Step {
         Step::End(Outcome::Failed(reason.into()))
     } else if has_failed {
         Step::End(Outcome::CameBack("the system did not start".into()))
-    } else if state.running == wanted && is_next {
+    } else if state.running == wanted && state.is_next && state.is_complete {
         if state.is_booted { Step::End(Outcome::Switched) } else { reboot }
     } else if !state.is_copied {
         Step::Copy
-    } else if is_next && !state.fits {
-        reboot
-    } else if has_tried {
-        Step::Fail
-    } else if state.fits {
-        Step::Switch
-    } else {
+    } else if !state.is_next && *last == Step::Boot {
+        let reason = "the boot loader prefers another entry: see `bootctl list`";
+        Step::End(Outcome::Failed(reason.into()))
+    } else if !state.is_next {
         Step::Boot
+    } else if !state.fits {
+        reboot
+    } else if *last == Step::Switch {
+        Step::Fail
+    } else {
+        Step::Switch
     }
 }
 
 /// Returns the state of the machine in relation to the system `wanted`.
 async fn observe(machine: &impl Machine, wanted: &str) -> Result<State> {
-    let running = target(machine, RUNNING).await?;
     let mut is_booted = true;
     for part in ["kernel", "initrd", "kernel-modules", "switch-inhibitors"] {
-        let booted = target(machine, &format!("{BOOTED}/{part}")).await?;
-        is_booted &= booted == target(machine, &format!("{PROFILE}/{part}")).await?;
+        is_booted &= is_same(machine, part, BOOTED, wanted).await?;
     }
-    let is_copied = machine.run("nix-store", &["--check-validity", wanted]).await.is_ok();
-    let activate = format!("{wanted}/bin/switch-to-configuration");
-    let fits = is_copied && (running == wanted || machine.run(&activate, &["check"]).await.is_ok());
+    let mut is_complete = true;
+    for list in ["start", "restart", "reload"] {
+        let list = format!("/run/nixos/{list}-list");
+        is_complete &= machine.read(Path::new(&list)).await?.is_none();
+    }
+    let entries = entries(machine, wanted).await?;
     Ok(State {
-        running,
+        running: target(machine, RUNNING).await?,
         booted: target(machine, BOOTED).await?,
-        profile: target(machine, PROFILE).await?,
         is_booted,
-        entries: entries(machine, wanted).await?,
-        is_copied,
-        fits,
+        is_next: entries.iter().any(|entry| entry["isDefault"] == true),
+        entries: entries.iter().map(|entry| entry["triesLeft"].as_u64()).collect(),
+        is_copied: machine.run("nix-store", &["--check-validity", wanted]).await.is_ok(),
+        fits: is_same(machine, "switch-inhibitors", RUNNING, wanted).await?,
+        is_complete,
         is_switching: is_switching(machine).await?,
         is_used: is_used(machine).await,
     })
+}
+
+/// Returns whether two systems have the same `part`.
+async fn is_same(machine: &impl Machine, part: &str, one: &str, other: &str) -> Result<bool> {
+    let one = target(machine, &format!("{one}/{part}")).await?;
+    Ok(one == target(machine, &format!("{other}/{part}")).await?)
 }
 
 /// Returns the path to which a link leads.
@@ -135,13 +148,13 @@ async fn target(machine: &impl Machine, link: &str) -> Result<String> {
     machine.run("readlink", &["--canonicalize-missing", link]).await
 }
 
-/// Returns the attempts that each boot entry of `system` has left.
-async fn entries(machine: &impl Machine, system: &str) -> Result<Vec<Option<u64>>> {
+/// Returns the boot entries of `system`.
+async fn entries(machine: &impl Machine, system: &str) -> Result<Vec<Value>> {
     let entries = machine.run("bootctl", &["list", "--json=short"]).await?;
     let entries = serde_json::from_str::<Vec<Value>>(&entries)?.into_iter();
     let init = format!("init={system}/");
     let entries = entries.filter(|it| it["options"].as_str().is_some_and(|it| it.contains(&init)));
-    Ok(entries.map(|entry| entry["triesLeft"].as_u64()).collect())
+    Ok(entries.collect())
 }
 
 async fn is_switching(machine: &impl Machine) -> Result<bool> {
@@ -177,34 +190,44 @@ pub(crate) async fn switch(
 ) {
     let wanted = &*system.path.to_string_lossy();
     let activate = &*format!("{wanted}/bin/switch-to-configuration");
-    let (mut has_tried, mut is_announced) = (false, false);
+    let (mut last, mut is_announced) = (Step::Wait, false);
     let mut interval = Duration::from_secs(1);
     loop {
         let step = async {
             let secrets_file = serde_json::to_vec(&system.secrets)?;
-            machine.write(&secrets(wanted), Some(&secrets_file)).await?;
-            let step = next(&observe(machine, wanted).await?, wanted, has_tried);
-            if matches!(step, Step::Switch | Step::Boot) {
-                machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await?;
-            }
+            machine.write(&secrets(wanted), &secrets_file).await?;
+            let step = next(&observe(machine, wanted).await?, wanted, &last);
             match step {
                 Step::Wait => sleep(Duration::from_secs(1)).await,
                 Step::Copy => {
                     copy(machine, system, log).await.context("the system can't be copied")?;
                 }
+                Step::Boot => {
+                    // The booted system stays in the store and among the boot entries.
+                    let booted = target(machine, BOOTED).await?;
+                    let kept = format!("{PROFILES}/booted");
+                    machine.run("mkdir", &["--parents", PROFILES]).await?;
+                    machine.run("nix-env", &["--profile", &kept, "--set", &booted]).await?;
+                    machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await?;
+                    // The installer of the boot loader fails if an interrupted run has left it.
+                    let esp = machine.run("bootctl", &["--print-esp-path"]).await?;
+                    machine.run("rm", &["--force", &format!("{esp}/loader/loader.tmp")]).await?;
+                    machine.run(activate, &["boot"]).await?;
+                    last = Step::Boot;
+                }
                 Step::Switch => {
-                    has_tried = true;
+                    last = Step::Switch;
                     // The watch starts first, as the switch can end in emergency mode, and with this
                     // release, as the daemon of the next one may not start.
                     systemctl(machine, &["start", "--no-block", "locket-connected"]).await?;
                     let unit = &*format!("--unit={SWITCH}");
                     let name = &*format!("--property=SyslogIdentifier={SWITCH}");
                     let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", unit, name];
-                    let run = [&run[..], &[activate, "switch"]].concat();
+                    // `test` is `switch` without the boot loader.
+                    let run = [&run[..], &[activate, "test"]].concat();
                     // It can fail although the system runs, because one of its units has failed.
                     drop(machine.run("systemd-run", &run).await);
                 }
-                Step::Boot => drop(machine.run(activate, &["boot"]).await?),
                 // A host whose log is unavailable reboots nevertheless. The state is observed again
                 // before the reboot, as a user can log in in the meantime.
                 Step::Stay | Step::Reboot if !is_announced => {
@@ -223,7 +246,11 @@ pub(crate) async fn switch(
                     let messages = journal(machine, &format!("--identifier={SWITCH}")).await;
                     return Ok(Some(Outcome::Failed(messages)));
                 }
-                Step::End(outcome) => return Ok(Some(outcome)),
+                Step::End(outcome) => {
+                    // It has failed if the system ran before the host received the secrets.
+                    drop(systemctl(machine, &["start", "locket-secrets"]).await);
+                    return Ok(Some(outcome));
+                }
             }
             anyhow::Ok(None)
         };
@@ -248,7 +275,7 @@ pub(crate) async fn switch(
 /// # Errors
 ///
 /// Returns an error if the host has to reboot: the daemon has not been connected within `limit`,
-/// nobody is logged in, and the system has not booted successfully before.
+/// nobody is logged in, and the system has not booted successfully before or runs after a switch.
 pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()> {
     let (mut system, mut changed, mut settled) = (String::new(), Instant::now(), Instant::now());
     loop {
@@ -264,7 +291,7 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
         }
         // The daemon notices after up to 20 s that a switch has broken its connection.
         if settled.elapsed() < Duration::from_secs(30) {
-            drop(machine.write(Path::new(CONNECTED), None).await);
+            drop(machine.run("rm", &["--force", CONNECTED]).await);
         } else if let Ok(Some(_)) = machine.read(Path::new(CONNECTED)).await {
             if !is_switching {
                 return Ok(());
@@ -273,7 +300,9 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
         } else if settled.elapsed() >= limit && !is_used(machine).await {
             // In emergency mode, `/boot` may not be mounted.
             let entries = entries(machine, &system).await.unwrap_or_default();
-            ensure!(entries.contains(&None), "the host has not been connected for {limit:?}");
+            let is_known = entries.iter().any(|entry| entry["triesLeft"].is_null())
+                && target(machine, BOOTED).await? == system;
+            ensure!(is_known, "the host has not been connected for {limit:?}");
             return Ok(());
         }
     }
@@ -304,7 +333,7 @@ pub(crate) async fn decrypt_secrets(machine: &impl Machine, key: &SecretKey) -> 
     let file = machine.read(&secrets(&system)).await?;
     let file = file.with_context(|| format!("the secrets of `{system}` are missing"))?;
     for (name, secret) in serde_json::from_slice::<BTreeMap<String, Encrypted>>(&file)? {
-        machine.write(&Path::new(DECRYPTED).join(name), Some(&*secret.decrypt(key)?)).await?;
+        machine.write(&Path::new(DECRYPTED).join(name), &secret.decrypt(key)?).await?;
     }
     Ok(())
 }
@@ -353,48 +382,54 @@ mod tests {
         let new = State {
             running: "old".into(),
             booted: "old".into(),
-            profile: "old".into(),
             is_booted: true,
+            is_next: false,
             entries: vec![],
             is_copied: false,
             fits: false,
+            is_complete: true,
             is_switching: false,
             is_used: true,
         };
         let copied = State { is_copied: true, fits: true, ..new.clone() };
-        let inhibited = State { fits: false, ..copied.clone() };
+        let installed = State { is_next: true, entries: vec![Some(3)], ..copied.clone() };
         // The system runs after a switch, and has not booted yet.
-        let runs = State {
-            running: "new".into(),
-            profile: "new".into(),
-            entries: vec![Some(1)],
-            ..copied.clone()
-        };
-        let next = |state: &State| next(state, "new", false);
+        let runs = State { running: "new".into(), ..installed.clone() };
+        let after = |last, state: &State| next(state, "new", &last);
+        let next = |state: &State| after(Step::Wait, state);
         let came_back = |step| matches!(step, Step::End(Outcome::CameBack(_)));
+        let failed = |step| matches!(step, Step::End(Outcome::Failed(_)));
 
         assert_eq!(next(&new), Step::Copy);
-        assert_eq!(next(&copied), Step::Switch);
-        assert_eq!(super::next(&copied, "new", true), Step::Fail);
-        assert_eq!(next(&State { is_switching: true, ..copied.clone() }), Step::Wait);
-        assert_eq!(next(&runs), Step::End(Outcome::Switched));
+        assert_eq!(next(&copied), Step::Boot);
+        assert_eq!(next(&installed), Step::Switch);
+        assert_eq!(after(Step::Boot, &installed), Step::Switch);
+        assert_eq!(after(Step::Switch, &installed), Step::Fail);
+        assert_eq!(next(&State { is_switching: true, ..installed.clone() }), Step::Wait);
+        assert_eq!(after(Step::Switch, &runs), Step::End(Outcome::Switched));
 
         // Another kernel or switch inhibitor needs a reboot, which waits for the users.
-        assert_eq!(next(&inhibited), Step::Boot);
-        let waits = State { profile: "new".into(), entries: vec![Some(1)], ..inhibited };
+        let waits = State { fits: false, ..installed.clone() };
         assert_eq!(next(&waits), Step::Stay);
         assert_eq!(next(&State { is_used: false, ..waits }), Step::Reboot);
         assert_eq!(next(&State { is_booted: false, ..runs.clone() }), Step::Stay);
 
-        // An entry has no attempt left during the first boot, and after it has failed.
+        // The boot loader starts another system, although this one has an entry or runs: an
+        // interruption has kept `loader.conf`, or the user prefers another entry.
+        for state in [&installed, &runs] {
+            let other = State { is_next: false, ..state.clone() };
+            assert_eq!(next(&other), Step::Boot);
+            assert!(failed(after(Step::Boot, &other)));
+        }
+
+        // A switch has been interrupted before it had started all units.
+        assert_eq!(next(&State { is_complete: false, ..runs.clone() }), Step::Switch);
+
+        // An entry has no attempt left during the last attempt, and after it has failed.
         let boots = State { booted: "new".into(), entries: vec![Some(0)], ..runs.clone() };
         assert_eq!(next(&boots), Step::End(Outcome::Switched));
-        assert!(came_back(next(&State { entries: vec![None, Some(0)], ..copied.clone() })));
-        let failed = State { entries: vec![Some(0)], ..runs.clone() };
-        assert!(matches!(next(&failed), Step::End(Outcome::Failed(_))));
-
-        // The next boot has to start the system that runs.
-        assert_eq!(next(&State { entries: vec![], ..runs.clone() }), Step::Switch);
-        assert_eq!(next(&State { profile: "bad".into(), ..runs }), Step::Switch);
+        assert_eq!(next(&State { entries: vec![Some(1)], ..installed.clone() }), Step::Switch);
+        assert!(came_back(next(&State { entries: vec![None, Some(0)], ..installed })));
+        assert!(failed(next(&State { entries: vec![Some(0)], ..runs })));
     }
 }
