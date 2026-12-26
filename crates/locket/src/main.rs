@@ -69,8 +69,8 @@ enum Command {
 
 #[derive(clap::Subcommand)]
 enum Task {
-    /// Decrypt the secrets of the running system
-    Secrets,
+    /// Decrypt the secrets of SYSTEM, a store path or a link to one
+    Secrets { system: String },
     /// Wait until the host is connected, and fail after SECONDS if it has to reboot
     Watch { seconds: u64 },
 }
@@ -127,7 +127,7 @@ async fn execute(command: Command) -> Result<ExitCode> {
             println!("{}", key::credential(host, &nix::configuration().await?, &key::locket()?)?);
         }
         Command::Host { task: None } => host::run().await?,
-        Command::Host { task: Some(Task::Secrets) } => host::secrets().await?,
+        Command::Host { task: Some(Task::Secrets { system }) } => host::secrets(&system).await?,
         Command::Host { task: Some(Task::Watch { seconds }) } => {
             host::watch(Duration::from_secs(seconds)).await?;
         }

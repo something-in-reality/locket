@@ -92,12 +92,20 @@ let
       ]
       ++ map (imported name "modules") host.modules
       ++ map (imported name "users") host.users
-      ++ lib.optionals (!isDarwin host) [
-        (import ./host.nix {
-          package = self.packages.${host.platform}.default;
-          secrets = secretsOf host;
-          inherit (host) public;
-        })
+      ++ [
+        (
+          if isDarwin host then
+            import ./darwin.nix {
+              package = self.packages.${host.platform}.default;
+              secrets = secretsOf host;
+            }
+          else
+            import ./host.nix {
+              package = self.packages.${host.platform}.default;
+              secrets = secretsOf host;
+              inherit (host) public;
+            }
+        )
       ]
       ++ lib.optionals (host.users != [ ]) [
         hjem.${if isDarwin host then "darwinModules" else "nixosModules"}.default

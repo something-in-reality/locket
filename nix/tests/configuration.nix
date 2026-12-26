@@ -107,6 +107,16 @@ let
       expr = mac.darwinConfigurations.laptop.config.networking.hostName;
       expected = "laptop";
     };
+    testMacSystem = {
+      expr =
+        let
+          laptop = mac.darwinConfigurations.laptop.extendModules {
+            modules = [ { system.stateVersion = 6; } ];
+          };
+        in
+        lib.isString laptop.config.system.build.toplevel.drvPath;
+      expected = true;
+    };
     testServerIsAccepted = {
       expr = refused { };
       expected = [ ];
