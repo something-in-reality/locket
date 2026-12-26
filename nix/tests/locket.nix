@@ -42,15 +42,27 @@ let
       printf token | locket secret seal apps/alerts/resend.secret
       ${edit}
     '';
-  repositories = lib.mapAttrs (_: repository) {
-    example = "";
+  # The versions of the configuration. In one after `example`, no host but `host` has another system.
+  versions = {
+    example.edit = "";
+    # `server` has another file, and the app `comments` is not declared.
+    changed = {
+      host = "server";
+      edit = ''
+        echo '{ environment.etc.changed.text = ""; }' > modules/changed.nix
+        sed -i 's/"mail"/"mail" "changed"/; /apps.comments = {/,/};/d' flake.nix
+      '';
+    };
     # The kernel of the workstation panics.
-    panic = ''
-      echo '{ boot.kernelParams = [ "rdinit=/none" ]; }' > modules/panic.nix
-      sed -i 's/"desktop"/"desktop" "panic"/' flake.nix
-    '';
-    withoutComments = "sed -i '/apps.comments = {/,/};/d' flake.nix";
+    panic = {
+      host = "workstation";
+      edit = ''
+        echo '{ boot.kernelParams = [ "rdinit=/none" ]; }' > modules/panic.nix
+        sed -i 's/"desktop"/"desktop" "panic"/' flake.nix
+      '';
+    };
   };
+  repositories = lib.mapAttrs (_: version: repository version.edit) versions;
 
   outputsOf =
     repository:
@@ -65,13 +77,20 @@ let
       comments = app "comments";
     };
   outputs = lib.mapAttrs (_: outputsOf) repositories;
+  descriptions = lib.mapAttrs (name: version: {
+    inherit (outputs.${name}.legacyPackages.${platform}) apps;
+    hosts =
+      outputs.example.legacyPackages.${platform}.hosts
+      // lib.optionalAttrs (version ? host) {
+        ${version.host} = outputs.${name}.legacyPackages.${platform}.hosts.${version.host};
+      };
+  }) versions;
 
   # What `nix eval` prints for each version of the configuration, by attribute.
   evaluated = lib.mapAttrs (
-    _:
-    { locket, legacyPackages, ... }:
+    version:
+    { hosts, apps }:
     let
-      inherit (legacyPackages.${platform}) hosts apps;
       described =
         file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { outputs = ""; };
       printed = lib.mapAttrs (name: value: pkgs.writeText name (builtins.toJSON value));
@@ -80,12 +99,12 @@ let
       printed (
         lib.mapAttrs' (name: host: lib.nameValuePair "hosts.${name}" (described host)) hosts
         // {
-          inherit locket;
+          inherit (outputs.${version}) locket;
           apps = lib.mapAttrs (_: described) apps;
         }
       )
     )
-  ) outputs;
+  ) descriptions;
 
   # What every host starts from, with `paths` in its store.
   image =
@@ -105,20 +124,15 @@ let
       ];
     }).config.system.build;
 
-  # What the user's machine has built before.
-  built =
-    lib.concatMap (
-      it:
-      lib.concatMap lib.attrValues [
-        it.legacyPackages.${platform}.hosts
-        it.legacyPackages.${platform}.apps
-      ]
-    ) (lib.attrValues outputs)
-    ++ lib.attrValues repositories
-    ++ lib.attrValues evaluated;
-  disks = {
+  # The disks, of which that of the workstation has what its user has built before.
+  disksFor = versions: {
     server = (image [ ]).image;
-    workstation = (image built).image;
+    workstation =
+      (image (
+        lib.concatMap ({ hosts, apps }: lib.attrValues hosts ++ lib.attrValues apps) (
+          lib.attrVals versions descriptions
+        )
+      )).image;
   };
 
   # The packages of the hosts, without what the configuration generates.
@@ -144,7 +158,7 @@ let
   };
 
   test =
-    name:
+    name: used:
     pkgs.testers.runNixOSTest {
       name = "locket-${name}";
       globalTimeout = 60 * 60;
@@ -161,9 +175,9 @@ let
         ''
           import subprocess
 
-          repositories = ${builtins.toJSON repositories}
-          evaluated = ${builtins.toJSON evaluated}
-          disks = ${builtins.toJSON disks}
+          repositories = ${builtins.toJSON (lib.getAttrs used repositories)}
+          evaluated = ${builtins.toJSON (lib.getAttrs used evaluated)}
+          disks = ${builtins.toJSON (disksFor used)}
           root_key = "${rootKey}"
           qemu_img = "${nodes.server.virtualisation.qemu.package}/bin/qemu-img"
           ${builtins.readFile ./locket/common.py}
@@ -171,4 +185,14 @@ let
         '';
     };
 in
-lib.genAttrs' [ "change" "deploy" "return" ] (name: lib.nameValuePair "locket-${name}" (test name))
+lib.mapAttrs' (name: used: lib.nameValuePair "locket-${name}" (test name used)) {
+  deploy = [ "example" ];
+  change = [
+    "example"
+    "changed"
+  ];
+  return = [
+    "example"
+    "panic"
+  ];
+}

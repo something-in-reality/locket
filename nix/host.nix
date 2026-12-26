@@ -157,7 +157,7 @@ in
           (pkgs.writeShellScriptBin "locket-switch" ''
             # In a unit of its own, which continues when the daemon restarts, and one after another.
             exec systemd-run --quiet --collect --wait --setenv=PATH="$PATH" --property=SyslogIdentifier=locket-switch \
-              ${lib.getExe' pkgs.util-linux "flock"} /run/lock/locket-switch ${switch} "$1"
+              ${lib.getExe' pkgs.util-linux "flock"} /run/locket-switch.lock ${switch} "$1"
           '')
         ];
         # One restart at the end of a switch, if this unit has changed.
@@ -212,7 +212,7 @@ in
         script = ''
           while :; do
             SECONDS=0
-            flock --timeout "$LIMIT" /run/lock/locket-switch true || true
+            flock --timeout "$LIMIT" /run/locket-switch.lock true || true
             system=$(readlink -f /run/current-system)
             # The daemon notices after up to 20 s that the switch has broken its connection.
             sleep 30
@@ -226,7 +226,7 @@ in
               sleep 1
             done
             # Begins again if another switch has begun in the meantime.
-            if flock --nonblock /run/lock/locket-switch true && [ "$(readlink -f /run/current-system)" = "$system" ]; then
+            if flock --nonblock /run/locket-switch.lock true && [ "$(readlink -f /run/current-system)" = "$system" ]; then
               exit
             fi
           done
