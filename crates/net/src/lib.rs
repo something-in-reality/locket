@@ -19,7 +19,7 @@
 //!     log: impl Fn(Author) -> F + Send + Sync + 'static,
 //! ) -> Result<(), Box<dyn std::error::Error>> {
 //!     let net = Net::host(key, Public).await?;
-//!     let router = net.serve(locket, Some(log), start_session);
+//!     let router = net.serve(locket, Some(log), start_session).spawn();
 //!     net.online().await;
 //!     # std::future::pending::<()>().await;
 //!     router.shutdown().await?;
@@ -55,7 +55,7 @@ use iroh::{
         Builder, Connection, RecvStream, SendStream,
         presets::{self, Preset},
     },
-    protocol::Router,
+    protocol::{Router, RouterBuilder},
 };
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use locket_core::{Author, HostName, Log, PublicKey, SecretKey};
@@ -136,7 +136,8 @@ impl Net {
         Ok(tokio::io::join(from, to))
     }
 
-    /// Accepts connections until the router is shut down or dropped.
+    /// Returns a router that accepts connections once it is spawned, until it is shut down or
+    /// dropped. Other protocols of iroh can be added to it.
     ///
     /// The host accepts a login only from a holder of the key whose public half is `locket`, and
     /// passes its stream to `login`.
@@ -151,7 +152,7 @@ impl Net {
         locket: PublicKey,
         log: Option<impl Fn(Author) -> G + Send + Sync + 'static>,
         login: impl Fn(Stream) -> F + Send + Sync + 'static,
-    ) -> Router
+    ) -> RouterBuilder
     where
         L: Log + 'static,
         G: Future<Output = L> + Send + 'static,
@@ -163,7 +164,7 @@ impl Net {
             log: log.map(|log| Box::new(move |peer| log(peer).boxed()) as _),
             login: Box::new(move |stream| login(stream).boxed()),
         };
-        Router::builder(self.endpoint.clone()).accept(wire::ALPN, handler).spawn()
+        Router::builder(self.endpoint.clone()).accept(wire::ALPN, handler)
     }
 
     /// Returns the hosts that are connected to the log of this host, or were in the last 60 s, and
@@ -186,6 +187,12 @@ impl Net {
         let endpoint = Endpoint::builder(preset).secret_key(id).bind().await?;
         let (connected, hosts) = (watch::Sender::default(), watch::Sender::default());
         Ok(Self { endpoint, key, connected, hosts })
+    }
+
+    /// Returns the iroh endpoint, on which other protocols can run.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 
     async fn connect(&self, host: PublicKey) -> io::Result<Connection> {

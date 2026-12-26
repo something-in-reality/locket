@@ -1,7 +1,7 @@
 //! The daemon of a host.
 //!
 //! It connects the host to the log, and runs what the configuration declares for it: the system
-//! and the apps. The log host also serves the log. `locketd secrets` decrypts the secrets of the
+//! and the apps, and answers web requests. The log host also serves the log. `locketd secrets` decrypts the secrets of the
 //! running system.
 //!
 //! The state is that of the log and of the running system: a start does the same as a new
@@ -14,18 +14,24 @@ mod web;
 
 use std::{collections::BTreeMap, env, error::Error, fs, path::Path, time::Duration};
 
+use bytes::Bytes;
 use data_encoding::BASE64;
-use futures::{FutureExt, TryFutureExt};
+use futures::FutureExt;
+use http::Request;
 use locket_core::{Author, Connected, Credential, HostName, Key, Log, PublicKey, Storage};
 use locket_log::{Store, storage};
 use locket_net::{Net, Public, Stream};
 use locket_runtime::Runtime;
+use locket_web::Web;
 use tokio::runtime::Builder;
 use tokio::time::{Instant, sleep, timeout};
 use tokio::{net::UnixStream, signal::unix, sync::watch};
 use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
-use crate::{apps::Apps, state::publish};
+use crate::{
+    apps::{Apps, Served},
+    state::publish,
+};
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
@@ -46,10 +52,12 @@ async fn main() -> Result<()> {
     let net = Net::host(credential.key.clone(), Public).await?;
     fs::write("/run/locket/authorized_keys", authorized_key(&credential.locket))?;
     let log = |peer| async { STORE.wait().await.durable(peer) };
+    let web = Web::default();
     let router = net.serve(credential.locket, credential.storage.as_ref().map(|_| log), login);
+    let router = router.accept(locket_web::ALPN, web.clone()).spawn();
     let online = net.online().map(|()| fs::write("/run/locket/connected", ""));
     let result = tokio::select! {
-        result = work(&credential, &net) => result,
+        result = work(&credential, &net, web) => result,
         Err(error) = online => Err(error.into()),
         _ = terminate.recv() => Ok(()),
     };
@@ -58,15 +66,15 @@ async fn main() -> Result<()> {
 }
 
 /// Follows the log, which the log host opens first.
-async fn work(credential: &Credential, net: &Net) -> Result<()> {
+async fn work(credential: &Credential, net: &Net, web: Web) -> Result<()> {
     let Some(storage) = &credential.storage else {
         let log = net.log(credential.log_host);
-        return follow(credential, log.clone(), log).await;
+        return follow(credential, log.clone(), log, net, web).await;
     };
     let store = open(storage).await;
     let host = Author::Host(credential.name.clone());
     tokio::select! {
-        result = follow(credential, store.ordered(host.clone()), store.durable(host)) => result,
+        result = follow(credential, store.ordered(host.clone()), store.durable(host), net, web) => result,
         () = publish_connected(&credential.name, &store, net.hosts()) => Ok(()),
         error = store.closed() => Err(error.to_string().into()),
     }
@@ -90,14 +98,25 @@ async fn follow<L: Log + 'static, D: Log + Clone + 'static>(
     credential: &Credential,
     log: L,
     durable: D,
+    net: &Net,
+    web: Web,
 ) -> Result<()> {
     let (host, key) = (credential.name.clone(), credential.key.clone());
     let runtime = Runtime::new(host.clone(), key, log, durable.clone(), web::Internet::new()?)?;
-    let (addresses, served) = watch::channel(BTreeMap::new());
-    let apps = Apps { host, runtime, running: BTreeMap::new(), addresses };
+    let (served, apps) = watch::channel(Served::new());
+    let respond = move |name, request: Request<Bytes>| {
+        let app = apps.borrow().get(&name).cloned();
+        async move { Some(app?.respond(request).await) }
+    };
+    let apps = Apps { host, runtime, running: BTreeMap::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = Box::leak(Box::new(threads));
-    threads.spawn(web::serve(served).inspect_err(|error| tracing::error!("port 80: {error}")));
+    let (endpoint, requests, log) = (net.endpoint().clone(), credential.clone(), durable.clone());
+    threads.spawn(async move {
+        if let Err(error) = web.serve(&endpoint, &requests, log, respond).await {
+            tracing::error!("web requests are not answered: {error}");
+        }
+    });
     tokio::select! {
         ended = threads.spawn(apps.follow(credential.locket, durable.clone())) => Ok(ended?),
         () = host::publish_failed(&credential.name, &durable) => Ok(()),

@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs, sync::Arc};
 
 use locket_core::{
-    self as core, AppName, Argument, Configuration, Declared, Failed, HostName, Key, Log, Position,
+    self as core, AppName, Configuration, Declared, Failed, HostName, Key, Log, Position,
     PublicKey, Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
@@ -13,7 +13,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::{
     host,
     state::{Configurations, publish},
-    web::{Addresses, Internet},
+    web::Internet,
 };
 
 /// The apps that run on the host.
@@ -21,8 +21,12 @@ pub(crate) struct Apps<L: 'static, D: 'static> {
     pub(crate) host: HostName,
     pub(crate) runtime: Runtime<L, D, Internet>,
     pub(crate) running: BTreeMap<AppName, Running<L, D>>,
-    pub(crate) addresses: watch::Sender<Addresses<L, D>>,
+    /// The same apps, for web requests.
+    pub(crate) served: watch::Sender<Served<L, D>>,
 }
+
+/// The apps by their names.
+pub(crate) type Served<L, D> = BTreeMap<AppName, Arc<App<L, D, Internet>>>;
 
 pub(crate) struct Running<L: 'static, D: 'static> {
     declared: core::App,
@@ -96,10 +100,7 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
             running.insert(name, Running { declared, app, _task: AbortOnDropHandle::new(task) });
         }
         self.running = running;
-        let address = |app: &Running<L, D>| match app.declared.arguments.get("address") {
-            Some(Argument::Setting(address)) => Some((address.clone(), Arc::clone(&app.app))),
-            _ => None,
-        };
-        self.addresses.send_replace(self.running.values().filter_map(address).collect());
+        let served = self.running.iter().map(|(name, it)| (name.clone(), Arc::clone(&it.app)));
+        self.served.send_replace(served.collect());
     }
 }
