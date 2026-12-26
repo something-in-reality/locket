@@ -32,7 +32,6 @@ in
   # What the user of the workstation runs. `nix` evaluates and builds nothing: it prints what the flake check has
   # evaluated, and everything is built.
   environment.systemPackages = [
-    locket
     pkgs.git
     (lib.hiPrio (
       pkgs.writeShellScriptBin "nix" ''

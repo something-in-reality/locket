@@ -7,6 +7,7 @@
 //! configuration.
 
 mod apps;
+mod launchd;
 mod machine;
 #[cfg(test)]
 mod simulation;
@@ -14,12 +15,12 @@ mod state;
 mod system;
 pub(crate) mod web;
 
-use std::{collections::BTreeMap, env, path::Path, time::Duration};
+use std::{collections::BTreeMap, env, io, path::Path, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use http::Request;
-use locket_core::{Author, Connected, Credential, DurableLog, HostName, Key, Log, Storage};
+use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage};
 use locket_log::{Store, storage};
 use locket_net::{Net, Public, Stream};
 use locket_runtime::Runtime;
@@ -37,9 +38,9 @@ use self::state::publish;
 /// The log, once the log host has opened it.
 static STORE: tokio::sync::SetOnce<Store> = tokio::sync::SetOnce::const_new();
 
-/// Writes the secrets of the running system into the directory `/run/secrets`.
-pub(crate) async fn secrets() -> Result<()> {
-    system::decrypt_secrets(&Native, &credential().await?.key).await
+/// Writes the secrets of the system to which `link` leads into the directory `/run/secrets`.
+pub(crate) async fn secrets(link: &str) -> Result<()> {
+    system::decrypt_secrets(&Native, &credential().await?.key, link).await
 }
 
 /// Waits until the daemon has been connected, or fails if the host has to reboot.
@@ -68,9 +69,11 @@ pub(crate) async fn run() -> Result<()> {
     let net = Net::host(credential.key.clone(), credential.locket, Public).await?;
     let login_key = KeyData::from(Ed25519PublicKey(*credential.locket.as_bytes()));
     let login_key = ssh_key::PublicKey::from(login_key).to_openssh()?;
-    let file = Path::new("/run/locket/authorized_keys");
-    Native.write(file, login_key.as_bytes()).await?;
-    let log = |peer| async { STORE.wait().await.durable(peer) };
+    // `sshd` accepts no file below a directory that a group can write, as `/run` of macOS is.
+    let directory = if cfg!(target_os = "macos") { "/etc/ssh/locket" } else { "/run/locket" };
+    let file = Path::new(directory).join("authorized_keys");
+    Native.write(&file, login_key.as_bytes()).await?;
+    let log = |peer| async { STORE.wait().await.log(peer) };
     let web = Web::default();
     let router = net.serve(credential.storage.as_ref().map(|_| log), login);
     let router = router.accept(locket_web::ALPN, web.clone()).spawn();
@@ -101,12 +104,12 @@ async fn mark_connected(credential: &Credential, net: &Net) -> Result<()> {
 async fn work(credential: &Credential, net: &Net, web: Web) -> Result<()> {
     let Some(storage) = &credential.storage else {
         let log = net.log(credential.log_host);
-        return follow(credential, log.clone(), log, net, web).await;
+        return follow(credential, log, net, web).await;
     };
     let store = open(storage).await;
     let host = Author::Host(credential.name.clone());
     tokio::select! {
-        result = follow(credential, store.ordered(host.clone()), store.durable(host), net, web) => result,
+        result = follow(credential, store.log(host), net, web) => result,
         () = publish_connected(&credential.name, &store, net.hosts()) => Ok(()),
         error = store.closed() => Err(anyhow!("the log is closed: {error}")),
     }
@@ -126,16 +129,14 @@ async fn open(Storage { url, key }: &Storage) -> Store {
 }
 
 /// Runs what the log declares for this host, and publishes its state.
-async fn follow<L: Log + 'static, D: DurableLog + Clone + 'static>(
+async fn follow<L: Log + Clone + 'static>(
     credential: &Credential,
     log: L,
-    durable: D,
     net: &Net,
     web: Web,
 ) -> Result<()> {
     let (host, key) = (credential.name.clone(), credential.key.clone());
-    let runtime = Runtime::new(host.clone(), key, log, durable.clone(), web::Internet::new()?)
-        .map_err(|error| anyhow!("{error:#}"))?;
+    let runtime = Runtime::new(host.clone(), key, log.clone(), web::Internet::new()?);
     let (served, apps) = watch::channel(Served::new());
     let respond = move |name, request: Request<Bytes>| {
         let app = apps.borrow().get(&name).cloned();
@@ -144,16 +145,16 @@ async fn follow<L: Log + 'static, D: DurableLog + Clone + 'static>(
     let apps = Apps { host, runtime, running: Vec::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = &*Box::leak(Box::new(threads));
-    let (net, requests, log) = (net.clone(), credential.clone(), durable.clone());
+    let (net, requests, durable) = (net.clone(), credential.clone(), log.clone());
     threads.spawn(async move {
-        if let Err(error) = web.serve(&net, &requests, log, respond).await {
+        if let Err(error) = web.serve(&net, &requests, durable, respond).await {
             tracing::error!("web requests are not answered: {error}");
         }
     });
-    let (follower, log) = (credential.clone(), durable.clone());
+    let (follower, durable) = (credential.clone(), log.clone());
     tokio::select! {
-        ended = threads.spawn_blocking(|| threads.block_on(apps.follow(follower, log))) => Ok(ended?),
-        () = system::publish_failed(&Native, &credential.name, &durable) => Ok(()),
+        ended = threads.spawn_blocking(|| threads.block_on(apps.follow(follower, durable))) => Ok(ended?),
+        () = system::publish_failed(&Native, &credential.name, &log) => Ok(()),
     }
 }
 
@@ -170,7 +171,7 @@ async fn publish_connected(
 ) {
     const LIMIT: Duration = Duration::from_secs(60);
     let start = Instant::now();
-    let log = store.durable(Author::Host(host.clone()));
+    let log = store.log(Author::Host(host.clone()));
     let before = log.read(&[Key::of::<Connected>("")], None).await.events;
     loop {
         // The hosts that were connected before this start have the same time to connect again.
@@ -185,10 +186,11 @@ async fn publish_connected(
 }
 
 // r[host.login]
-/// Connects a login to `sshd`.
+/// Connects a login to `sshd`, whose address is in `LOCKET_SSHD`.
 async fn login(mut stream: Stream) {
     let connected = async {
-        let mut sshd = Native.connect(Path::new("/run/sshd.socket")).await?;
+        let address = env::var("LOCKET_SSHD").map_err(io::Error::other)?;
+        let mut sshd = Native.connect(&address).await?;
         tokio::io::copy_bidirectional(&mut stream, &mut sshd).await
     };
     if let Err(error) = connected.await {
@@ -207,7 +209,7 @@ mod tests {
         let storage = storage("memory:///", None).unwrap();
         let store = Store::open(storage).await.unwrap();
         let host = "server".parse::<HostName>().unwrap();
-        let log = store.ordered(Author::Host(host.clone()));
+        let log = store.log(Author::Host(host.clone()));
         let before = ["phone", "workstation"].map(|id| (id.to_owned(), Connected::Connected));
         publish(&log, "", before.into()).await;
 

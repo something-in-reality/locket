@@ -42,7 +42,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
         assert outcomes(name, 2) == ["switched"], outcomes(name, 2)
 
 with subtest("a host whose disk is missing remains reachable, also in a boot that is not counted"):
-    workstation.fail("mountpoint /data")
+    wait_for("failed-unit@1/workstation/missing-file-systems.service .*data.mount")
     for _ in range(2):
         workstation.shutdown()
         start(workstation)
@@ -53,6 +53,13 @@ with subtest("a host whose disk is missing remains reachable, also in a boot tha
         good = f"grep -ls init={system}/ /boot/loader/entries/*.conf | grep -vF +"
         workstation.wait_until_succeeds(good, timeout=long)
     assert outcomes("workstation", 2) == ["switched"], outcomes("workstation", 2)
+    # The disk is back, as a file.
+    workstation.succeed(
+        "truncate --size=64M /disk && echo 'label: gpt\nname=none' | sfdisk /disk",
+        "losetup --partscan --find /disk && udevadm settle && mkfs.ext4 -q /dev/disk/by-partlabel/none",
+        "systemctl start local-fs.target && mountpoint /data",
+    )
+    workstation.wait_until_fails("cd ~/locket/example && locket log | grep missing-file-systems", timeout=long)
 
 with subtest("a switch that ended before it had started all units is done again by the next daemon"):
     before = server.succeed("readlink -f /run/current-system").strip()

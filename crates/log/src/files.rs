@@ -6,8 +6,8 @@
 //! | `snapshot/<number>` | the events that were kept, up to this write |
 //! | `blobs/<digest>` | a blob |
 //!
-//! A process creates each file in `log` only if it does not exist. If the next one exists, another
-//! process has opened the log later.
+//! A process creates each file in `log` only if it does not exist. It begins with an empty file, so the
+//! process that had opened the log before can't create its next one. An empty file is never deleted.
 
 use std::{
     io::{self, Cursor},
@@ -18,11 +18,10 @@ use std::{
 };
 
 use futures::{StreamExt as _, TryStreamExt as _, stream};
-use jiff::Timestamp;
 use locket_core::Digest;
 use object_store::{
     Error::{AlreadyExists, NotFound, PermissionDenied, Unauthenticated},
-    ObjectStore, ObjectStoreExt as _, PutMode,
+    ObjectMeta, ObjectStore, ObjectStoreExt as _, PutMode,
     buffered::BufWriter,
     path::Path,
 };
@@ -51,15 +50,16 @@ pub(crate) struct Files {
 impl Files {
     /// Creates the next file, and then reads the last snapshot and the files after it.
     pub(crate) async fn open(storage: Storage, events: &mut Events) -> io::Result<Self> {
-        let snapshot = list::<u64>(&storage, "snapshot", 0).await?.into_iter().max();
-        let first = snapshot.map_or(0, |(number, _)| number);
-        let last = list::<u64>(&storage, "log", first).await?.into_iter().max();
-        let number = last.map_or(first, |(number, _)| number);
+        let snapshots = list::<u64>(&storage, "snapshot", 0).await?;
+        let snapshot = snapshots.iter().map(|(number, _)| *number).max();
+        let first = snapshot.unwrap_or(0);
+        let files = list::<u64>(&storage, "log", first).await?;
+        let number = files.iter().map(|(number, _)| *number).max().unwrap_or(first);
         let mut files = Self { storage, writer: rand::random(), number };
-        // The process that has the log can create files meanwhile.
-        while !files.put(&File::default()).await? {}
+        // An empty file. The process that has the log can create files meanwhile.
+        while !files.put(Vec::new()).await? {}
         let paths = (first + 1..=files.number).map(|number| path("log", number));
-        let paths = snapshot.map(|_| path("snapshot", first)).into_iter().chain(paths);
+        let paths = snapshot.map(|number| path("snapshot", number)).into_iter().chain(paths);
         let mut read = stream::iter(paths).map(|path| read(&files.storage, path)).buffered(64);
         while let Some(file) = read.try_next().await? {
             events.extend(file);
@@ -69,23 +69,22 @@ impl Files {
     }
 
     /// Creates the next file, or returns `false` if it exists.
-    async fn put(&mut self, file: &File) -> object_store::Result<bool> {
+    async fn put(&mut self, file: Vec<u8>) -> object_store::Result<bool> {
         let path = path("log", self.number + 1);
-        let created =
-            self.storage.put_opts(&path, encode(file).into(), PutMode::Create.into()).await;
-        let is_new = !matches!(created, Err(AlreadyExists { .. }));
-        if is_new {
-            created?;
-        }
+        let created = match self.storage.put_opts(&path, file.into(), PutMode::Create.into()).await
+        {
+            Err(AlreadyExists { .. }) => false,
+            result => result.map(|_| true)?,
+        };
         self.number += 1;
-        Ok(is_new)
+        Ok(created)
     }
 
     /// Creates the next file, or returns `false` if another process has created it.
-    pub(crate) async fn create(&mut self, mut file: File) -> io::Result<bool> {
+    pub(crate) async fn create(&mut self, file: &mut File) -> io::Result<bool> {
         file.writer = self.writer;
         loop {
-            match self.put(&file).await {
+            match self.put(encode(file)).await {
                 Ok(true) => return Ok(true),
                 Ok(false) => break,
                 Err(error @ (PermissionDenied { .. } | Unauthenticated { .. })) => Err(error)?,
@@ -93,8 +92,7 @@ impl Files {
             }
         }
         // The answer to an earlier request can be lost.
-        let found = read(&self.storage, path("log", self.number)).await?;
-        Ok(found.writer == self.writer)
+        Ok(read(&self.storage, path("log", self.number)).await?.writer == self.writer)
     }
 
     /// Returns whether another process has opened the log.
@@ -109,6 +107,9 @@ pub(crate) fn encode(file: &File) -> Vec<u8> {
 
 async fn read(storage: &Storage, path: Path) -> io::Result<File> {
     let file = storage.get(&path).await?.bytes().await?;
+    if file.is_empty() {
+        return Ok(File::default());
+    }
     postcard::from_bytes(&file).map_err(io::Error::other)
 }
 
@@ -120,17 +121,16 @@ pub(crate) fn blob(digest: Digest) -> Path {
     Path::from_iter(["blobs", &digest.to_string()])
 }
 
-/// Returns the names of the files in a directory, those in `log` and `snapshot` after `number`, and
-/// the times at which they were written.
+/// Returns the files in a directory by their names, those in `log` and `snapshot` after `number`.
 pub(crate) async fn list<T: FromStr>(
     storage: &Storage,
     directory: &str,
     number: u64,
-) -> io::Result<Vec<(T, Timestamp)>> {
+) -> io::Result<Vec<(T, ObjectMeta)>> {
     let files = storage.list_with_offset(Some(&Path::from(directory)), &path(directory, number));
     let files = files.try_filter_map(async |file| {
         let name = file.location.filename().and_then(|name| name.parse().ok());
-        Ok(name.zip(Timestamp::from_millisecond(file.last_modified.timestamp_millis()).ok()))
+        Ok(name.zip(Some(file)))
     });
     Ok(files.try_collect().await?)
 }

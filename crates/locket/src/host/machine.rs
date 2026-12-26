@@ -4,7 +4,9 @@ use std::{fs::Permissions, io, os::unix::fs::PermissionsExt, path::Path};
 
 use anyhow::Result;
 use tokio::io::{AsyncRead, AsyncWrite, empty};
-use tokio::{fs, net::UnixStream, process::Command};
+use tokio::net::{TcpStream, UnixStream};
+use tokio::{fs, process::Command};
+use tokio_util::either::Either;
 
 use crate::process::output;
 
@@ -31,8 +33,8 @@ pub(crate) trait Machine {
     /// opens `authorized_keys` as the user who logs in.
     async fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()>;
 
-    /// Connects to a Unix socket.
-    async fn connect(&self, socket: &Path) -> io::Result<impl AsyncRead + AsyncWrite + Unpin>;
+    /// Connects to `address`, the path of a Unix socket or an IP address with a port.
+    async fn connect(&self, address: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin>;
 }
 
 /// The machine of this process.
@@ -65,8 +67,12 @@ impl Machine for Native {
         Ok(())
     }
 
-    async fn connect(&self, socket: &Path) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-        UnixStream::connect(socket).await
+    async fn connect(&self, address: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+        if address.starts_with('/') {
+            Ok(Either::Left(UnixStream::connect(address).await?))
+        } else {
+            Ok(Either::Right(TcpStream::connect(address).await?))
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    future::ready,
+    future::{pending, ready},
     io,
     sync::{Arc, Mutex},
 };
@@ -11,13 +11,17 @@ use anyhow::Result;
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode};
 use jiff::Timestamp;
-use locket_core::{Address, Author, Batch, Declared, Log, Route, SecretKey, Target};
+use locket_core::{
+    Address, AppendError, Author, Batch, Connected, Declared, Digest, Key, Log, Outcome, Page,
+    Position, Route, SecretKey, Switched, Target,
+};
 use locket_log::{Store, storage};
 use locket_runtime::Outside;
 use serde_json::{Value, json};
+use tokio::io::AsyncRead;
 
 use super::{Account, cloudflare, contains, google_cloud, line, records};
-use crate::nix::Configuration;
+use crate::{deploy::Locket, nix::Configuration};
 
 /// The requests of a run that changes nothing.
 const NOTHING: [&str; 0] = [];
@@ -91,12 +95,16 @@ impl State {
             Method::GET if path.ends_with("/zones") || path.ends_with("/dns_records") => {
                 Some(below(path).into())
             }
-            Method::GET if path.ends_with("/aggregated/instances") => {
+            Method::GET if path.ends_with("/o") => Some(json!({ "items": below(path) })),
+            Method::GET if path.contains("/aggregated/") => {
                 let name = query.strip_prefix("filter=name%3D").unwrap();
-                let zone = path.replace("aggregated", "zones/us-central1-a");
-                let all = below(&zone).into_iter().filter(|it| it["name"] == name);
-                Some(json!({ "items": { "zones/a": { "warning": {} },
-                    "zones/us-central1-a": { "instances": all.collect::<Vec<_>>() } } }))
+                let kind = path.rsplit('/').next().unwrap();
+                let end = format!("/{kind}/{name}");
+                let all = self.resources.iter().filter(|(url, _)| url.ends_with(&end));
+                let all: Vec<_> = all.map(|(_, it)| it.clone()).collect();
+                let found =
+                    if all.is_empty() { json!({ "warning": {} }) } else { json!({ kind: all }) };
+                Some(json!({ "items": { "a": { "warning": {} }, "b": found } }))
             }
             // A policy is there with its bucket.
             Method::GET if path.ends_with("/iam") && !self.resources.contains_key(path) => {
@@ -117,6 +125,7 @@ impl State {
                 body["id"] = id.as_str().into();
                 if path.ends_with("/addresses") {
                     body["address"] = "203.0.113.7".into();
+                    body["status"] = "RESERVED".into();
                 }
                 if let Some(ty) = body["machineType"].as_str() {
                     body["machineType"] = format!("https://compute.googleapis.com/{ty}").into();
@@ -175,23 +184,70 @@ impl Vendor {
         (state.fails_after, state.is_busy) = (requests, false);
     }
 
-    /// Makes `server` in Google Cloud, and returns the requests that change something.
+    /// Makes `server`, which has the log, and returns the requests that change something.
     async fn google_cloud(&self, zone: &str, ty: &str, shows: bool) -> Result<Vec<String>> {
+        self.machines(&json!({ "server": ty }), zone, Silent, shows).await
+    }
+
+    async fn machines(
+        &self,
+        machines: &Value,
+        zone: &str,
+        log: impl Log,
+        shows: bool,
+    ) -> Result<Vec<String>> {
         let configuration = json!({
             "log": { "hosts": ["server"], "storage": "gs://log" },
-            "hosts": { "server": {} },
-            "google-cloud": { "project": "example", "zone": zone, "machines": { "server": ty },
+            "hosts": { "server": {}, "web": {} },
+            "google-cloud": { "project": "example", "zone": zone, "machines": machines,
                 "image": "projects/images/global/images/locket" },
         });
-        let of: Configuration = serde_json::from_value(configuration).unwrap();
-        let (account, key) = (self.account(shows), SecretKey::from_bytes(&[1; 32]));
-        google_cloud::apply(&account, of.google_cloud.as_ref().unwrap(), &of, &key).await?;
+        let declared: Configuration = serde_json::from_value(configuration).unwrap();
+        let locket = Locket { key: SecretKey::from_bytes(&[1; 32]), declared, log };
+        let project = locket.declared.google_cloud.as_ref().unwrap();
+        google_cloud::apply(&self.account(shows), project, &locket).await?;
         Ok(self.changes())
+    }
+
+    /// Opens the log for the first time, which creates an object.
+    fn open_log(&self) {
+        let url = "https://storage.googleapis.com/storage/v1/b/log/o/manifest".to_owned();
+        self.0.lock().unwrap().resources.insert(url, json!({ "name": "manifest" }));
+    }
+
+    /// Deletes the machines, as a user does.
+    fn delete_machines(&self) {
+        self.0.lock().unwrap().resources.retain(|url, _| !url.contains("/instances/"));
     }
 
     async fn records(&self, ipv4: &str, shows: bool) -> Result<Vec<String>> {
         cloudflare::apply(&self.account(shows), &desired(ipv4)).await?;
         Ok(self.changes())
+    }
+}
+
+/// The log while its host is not running.
+struct Silent;
+
+impl Log for Silent {
+    fn ordered(&self) -> Self {
+        Self
+    }
+
+    fn read(&self, _: &[Key], _: Option<Position>) -> impl Future<Output = Page> + Send {
+        pending()
+    }
+
+    fn append(&self, _: Batch) -> impl Future<Output = Result<Position, AppendError>> + Send {
+        pending()
+    }
+
+    fn store(&self, _: impl AsyncRead + Send) -> impl Future<Output = io::Result<Digest>> + Send {
+        pending()
+    }
+
+    fn load(&self, _: Digest) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send {
+        pending::<Option<tokio::io::Empty>>()
     }
 }
 
@@ -286,6 +342,68 @@ async fn a_host_has_one_machine() {
     }
 }
 
+const ELSEWHERE: &str = "has a machine elsewhere: declare none in this project";
+
+// r[provider.identity]
+#[tokio::test]
+async fn a_log_host_that_runs_elsewhere_gets_no_machine() {
+    // It is down, so only the storage says that it exists.
+    let vendor = Vendor::default();
+    vendor.open_log();
+    let error = vendor.google_cloud("us-central1-a", "small", false).await.unwrap_err();
+    assert_eq!(error.to_string(), format!("`server` {ELSEWHERE}"));
+    assert!(
+        vendor.resources().keys().all(|url| !url.contains("/zones/") && !url.contains("/regions/"))
+    );
+
+    // The machine that it has uses an address with its name.
+    let url =
+        "https://compute.googleapis.com/compute/v1/projects/example/regions/x/addresses/server";
+    let address = json!({ "name": "server", "status": "IN_USE" });
+    vendor.0.lock().unwrap().resources.insert(url.to_owned(), address);
+    let error = vendor.google_cloud("us-central1-a", "small", false).await.unwrap_err();
+    assert_eq!(error.to_string(), format!("`server` {ELSEWHERE}"));
+}
+
+// r[provider.identity]
+#[tokio::test]
+async fn a_deleted_machine_is_made_again() {
+    let vendor = Vendor::default();
+    vendor.google_cloud("us-central1-a", "small", false).await.unwrap();
+    vendor.open_log();
+    assert_eq!(vendor.google_cloud("us-central1-a", "small", false).await.unwrap(), NOTHING);
+    vendor.delete_machines();
+    let changes = ["POST regions/europe-west1/addresses", "POST zones/europe-west1-b/instances"];
+    assert_eq!(vendor.google_cloud("europe-west1-b", "large", false).await.unwrap(), changes);
+}
+
+// r[provider.identity]
+#[tokio::test]
+async fn a_host_that_the_log_knows_gets_no_machine() {
+    let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
+    let (log, vendor) = (store.log(Author::Locket), Vendor::default());
+    vendor.open_log();
+    let make = async |shows| {
+        vendor.machines(&json!({ "web": "small" }), "us-central1-a", log.clone(), shows).await
+    };
+    let publish = async |connected: Option<&Connected>, switched: Option<&Switched>| {
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        batch.publish("web", connected);
+        batch.publish("web", switched);
+        log.append(batch).await.unwrap();
+    };
+    let switched = Switched { number: 1, outcome: Outcome::Switched };
+    for (connected, switched) in [(Some(&Connected::Connected), None), (None, Some(&switched))] {
+        publish(connected, switched).await;
+        assert_eq!(make(false).await.unwrap_err().to_string(), format!("`web` {ELSEWHERE}"));
+    }
+
+    publish(None, None).await;
+    vendor.changes();
+    let changes = ["POST regions/us-central1/addresses", "POST zones/us-central1-a/instances"];
+    assert_eq!(make(false).await.unwrap(), changes);
+}
+
 // r[provider.diff] r[provider.repeat] r[provider.names]
 #[tokio::test]
 async fn cloudflare_has_the_desired_records_and_no_other() {
@@ -324,7 +442,7 @@ async fn cloudflare_has_the_desired_records_and_no_other() {
 #[tokio::test]
 async fn records_change_when_every_public_host_has_an_address() {
     let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
-    let (log, vendor) = (store.durable(Author::Locket), Vendor::cloudflare());
+    let (log, vendor) = (store.log(Author::Locket), Vendor::cloudflare());
     let publish = async |host, ipv4: &str| {
         let mut batch = Batch::after(log.read(&[], None).await.position);
         batch.publish(host, Some(&Address { ipv4: Some(ipv4.to_owned()), ipv6: None }));
