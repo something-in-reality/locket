@@ -24,7 +24,7 @@ const CONFIGURATION: &str = Signed::<Configuration>::TYPE;
 pub(crate) struct Handler<L> {
     pub(crate) net: Net,
     pub(crate) log: Option<Box<dyn Fn(Author) -> BoxFuture<'static, L> + Send + Sync>>,
-    pub(crate) login: Box<dyn Fn(Stream) -> BoxFuture<'static, ()> + Send + Sync>,
+    pub(crate) stream: Box<dyn Fn(Author, Stream) -> BoxFuture<'static, ()> + Send + Sync>,
 }
 
 impl<L: Log + 'static> ProtocolHandler for Handler<L> {
@@ -93,8 +93,8 @@ impl<L: Log> Handler<L> {
         peer: &Author,
     ) -> io::Result<()> {
         let call = wire::receive(&mut from).await?;
-        if call == Call::Login && *peer == Author::Locket {
-            (self.login)(tokio::io::join(from, to)).await;
+        if call == Call::Stream {
+            (self.stream)(peer.clone(), tokio::io::join(from, to)).await;
             return Ok(());
         }
         let log = self.log.as_ref().ok_or(io::ErrorKind::Unsupported)?(peer.clone()).await;

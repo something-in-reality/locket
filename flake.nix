@@ -118,6 +118,7 @@
           import ./nix/tests/locket.nix { inherit self pkgs; }
           // {
             google-cloud = import ./nix/tests/google-cloud.nix { inherit self pkgs; };
+            state = import ./nix/tests/state.nix { inherit self pkgs; };
           }
         )
       );
