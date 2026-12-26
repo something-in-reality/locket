@@ -4,8 +4,8 @@
 #
 # - `/var/lib/locket/credential/locket`: the credential of the host.
 # - `locket host secrets <system>`: decrypts the secrets of the system into the directory `/run/secrets`.
-# - `/nix/var/nix/profiles/locket`: the system to switch to. The daemon starts `locket-switch`, which makes it the system of
-#   the next start and activates it. If this fails, the previous system is that of the next start again.
+# - `/var/lib/locket/activating`: exists from the start of an activation until it has succeeded. The daemon starts
+#   `locket-switch`, which activates the system of the profile `system`.
 # - `/var/log/<name>.log`: what the daemon `<name>` prints. The end of it is the reason of a failure.
 # - `$LOCKET_SSHD`: `sshd` serves each connection to this address, and accepts the key in `/etc/ssh/locket/authorized_keys`, a
 #   file that the daemon writes, for every user. For a Unix socket, the `sshd` of macOS can't begin a session, as its audit
@@ -20,9 +20,6 @@ let
   cfg = config.services.locket;
   daemon = "${lib.getExe' cfg.package "locket"} host";
   credential = "/var/lib/locket/credential";
-  next = "/nix/var/nix/profiles/locket";
-  inherit (config.system) profile;
-  set = "${next}/sw/bin/nix-env -p ${profile} --set";
   sshd = {
     SockNodeName = "127.0.0.1";
     SockServiceName = "23522";
@@ -50,7 +47,7 @@ in
       script = ''
         exec >> /var/log/locket.log 2>&1
         /usr/bin/install -d -m 0700 /run/locket /run/secrets /var/lib/locket
-        ${daemon} secrets ${profile}
+        ${daemon} secrets ${config.system.profile}
         exec ${daemon}
       '';
       environment.CREDENTIALS_DIRECTORY = credential;
@@ -64,7 +61,7 @@ in
       cfg.launcher
       "/bin/sh"
       "-c"
-      "{ old=$(readlink -f ${profile}); ${set} $(cat ${next}/systemConfig) && ${next}/activate || { ${set} $old; false; }; } > /var/log/locket-switch.log 2>&1"
+      "cd /var/lib/locket && { touch activating && ${config.system.profile}/activate && rm activating; } > /var/log/locket-switch.log 2>&1"
     ];
 
     launchd.daemons.locket-sshd.serviceConfig = {

@@ -23,7 +23,6 @@ const CONFIGURATION: &str = Signed::<Configuration>::TYPE;
 #[debug("Handler")]
 pub(crate) struct Handler<L> {
     pub(crate) net: Net,
-    pub(crate) locket: PublicKey,
     pub(crate) log: Option<Box<dyn Fn(Author) -> BoxFuture<'static, L> + Send + Sync>>,
     pub(crate) login: Box<dyn Fn(Stream) -> BoxFuture<'static, ()> + Send + Sync>,
 }
@@ -36,7 +35,7 @@ impl<L: Log + 'static> ProtocolHandler for Handler<L> {
         let mut first = connection.accept_uni().await?;
         first.read_exact(&mut proof).await.map_err(AcceptError::from_err)?;
         let proof = Signature::from_bytes(&proof);
-        let peer = if self.locket.verify(&wire::proof(&connection)?, &proof).is_ok() {
+        let peer = if self.net.locket.verify(&wire::proof(&connection)?, &proof).is_ok() {
             Author::Locket
         } else if let Some(name) = self.member(id, &mut after).await {
             Author::Host(name)
@@ -72,7 +71,7 @@ impl<L: Log> Handler<L> {
         let page = log.read(&[Key::of::<Signed<Configuration>>("")], *after).await;
         *after = Some(page.position);
         let signed = page.events.last()?.decode::<Signed<Configuration>>().ok()??;
-        let hosts = signed.verify(&self.locket).ok()?.hosts;
+        let hosts = signed.verify(&self.net.locket).ok()?.hosts;
         hosts.into_iter().find_map(|(name, system)| (system.id == id).then_some(name))
     }
 

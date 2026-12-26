@@ -4,8 +4,7 @@ use anyhow::Result;
 
 use super::machine::Machine;
 
-/// The job that makes the system of the profile `locket` that of the profile `system`, and activates
-/// it.
+/// The job that activates the system of the profile `system`.
 const SWITCH: &str = "org.nixos.locket-switch";
 
 /// Starts an activation, which continues if it restarts the daemon.
@@ -52,7 +51,7 @@ mod tests {
             ready(Ok(None))
         }
 
-        fn write(&self, _: &Path, _: Option<&[u8]>) -> impl Future<Output = io::Result<()>> {
+        fn write(&self, _: &Path, _: &[u8]) -> impl Future<Output = io::Result<()>> {
             ready(Ok(()))
         }
 

@@ -56,7 +56,7 @@ let
         path = "${hosts.nixosConfigurations.server.config.system.build.toplevel}";
         secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
         public = true;
-        certificates = [ "mail.example.org" ];
+        addresses."mail.example.org" = 8080;
       };
     };
     testWorkstation = {
@@ -125,7 +125,7 @@ let
     };
     testSshdWithPorts = {
       expr =
-        (hosts.nixosConfigurations.server.extendModules {
+        (hosts.nixosConfigurations.workstation.extendModules {
           modules = [
             {
               services.openssh = {

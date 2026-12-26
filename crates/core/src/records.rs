@@ -3,6 +3,7 @@
 use crate::Record;
 
 pub use wit::locket::events::{
+    address::Address,
     answer::Answer,
     connected::Connected,
     failed::Failed,
@@ -18,6 +19,7 @@ mod wit {
         inline: "
             package locket:core;
             world records {
+                import locket:events/address@1.0.0;
                 import locket:events/answer@1.0.0;
                 import locket:events/connected@1.0.0;
                 import locket:events/failed@1.0.0;
@@ -30,6 +32,10 @@ mod wit {
         generate_unused_types: true,
         additional_derives: [PartialEq, Eq, serde::Serialize, serde::Deserialize],
     });
+}
+
+impl Record for Address {
+    const TYPE: &'static str = "address@1";
 }
 
 impl Record for Answer {
