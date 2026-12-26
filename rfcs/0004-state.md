@@ -71,7 +71,7 @@ The repository of a host is `backup/<host>/` in the storage, beside the objects 
 restic ── /run/locket/backup ── daemon ── stream to the log host ── daemon ── /run/backup.socket ── rclone ── storage
 ```
 
-The daemon connects each connection to the socket `/run/locket/backup` to a stream to the log host. There, a stream of a holder of the locket's key is a login (RFC 0001), and a stream of a host is a connection to its repository: the daemon connects it to `/run/backup.socket`, and writes the authenticated name of the host first. systemd starts [`rclone serve restic --stdio`](https://rclone.org/commands/rclone_serve_restic/) for each connection, with the storage in the credential of the log host.
+The daemon connects each connection to the socket `/run/locket/backup` to a stream to the log host. There, the daemon connects a stream with the protocol `backup` (RFC 0001) to `/run/backup.socket`, and writes the authenticated name of the host first. systemd starts [`rclone serve restic --stdio`](https://rclone.org/commands/rclone_serve_restic/) for each connection, with the storage in the credential of the log host.
 
 > `r[backup.own]` The log host MUST derive the path of a repository from the authenticated name of the host. A host MUST NOT reach the repository of another.
 

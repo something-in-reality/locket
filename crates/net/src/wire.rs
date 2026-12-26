@@ -29,7 +29,18 @@ pub(crate) enum Call {
     /// Is answered with `true` and the blob, or with `false`.
     Load(Digest),
     /// Is followed by bytes of another protocol, in both directions.
-    Stream,
+    Stream(Protocol),
+}
+
+/// The protocol of a stream between two machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Protocol {
+    /// SSH, for the user.
+    Login,
+    /// HTTP/2 with the repository of a host's backup, which the log host has.
+    Backup,
+    /// HTTP/1.1 with one web request.
+    Web,
 }
 
 /// Returns what the connecting machine signs with its key: the channel binding `tls-exporter` of
@@ -40,16 +51,6 @@ pub(crate) fn proof(connection: &Connection) -> io::Result<Vec<u8>> {
         .export_keying_material(&mut exported, b"EXPORTER-Channel-Binding", b"")
         .map_err(|_| io::ErrorKind::Unsupported)?;
     Ok([b"locket connection\0", &exported[..]].concat())
-}
-
-/// Opens a stream.
-pub(crate) async fn call(
-    connection: &Connection,
-    call: &Call,
-) -> io::Result<(SendStream, RecvStream)> {
-    let (mut to, from) = connection.open_bi().await?;
-    send(&mut to, call).await?;
-    Ok((to, from))
 }
 
 pub(crate) async fn send(
@@ -122,7 +123,9 @@ mod tests {
         )
         .await;
         sample(&Call::Read(vec![Key::ALL], None), "0000000400010000").await;
-        sample(&Call::Stream, "0000000104").await;
+        sample(&Call::Stream(Protocol::Login), "000000020400").await;
+        sample(&Call::Stream(Protocol::Backup), "000000020401").await;
+        sample(&Call::Stream(Protocol::Web), "000000020402").await;
         sample(&Bytes::from_static(b"part"), "000000050470617274").await;
         sample(&Call::Store, "0000000102").await;
         sample(

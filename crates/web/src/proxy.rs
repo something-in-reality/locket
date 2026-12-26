@@ -8,9 +8,8 @@ use http::{HeaderMap, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Either, Full, Limited};
 use hyper::{body::Incoming, client, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use iroh::endpoint::Connection;
-use iroh_util::connection_pool::Options;
 use locket_core::{Target, is_private};
+use locket_net::{Protocol, Stream};
 use rustls_acme::AcmeConfig;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -18,7 +17,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::Site;
+use crate::{Web, routes::route};
 
 /// A response, or the status of one without a body.
 type Answer = Result<Response<Contents>, StatusCode>;
@@ -32,18 +31,13 @@ const LIMIT: usize = 10 * 1024 * 1024;
 /// neither files nor memory left without a limit.
 pub(crate) const VISITORS: usize = 128;
 
+/// The time in which another host is connected.
+const CONNECT: Duration = Duration::from_secs(10);
+
 /// The time after which the connection of a visitor ends.
 const LIFETIME: Duration = Duration::from_mins(5);
 
-/// The options of the connections to other hosts.
-pub(crate) fn pool() -> Options {
-    let mut options = Options::default();
-    options.connect_timeout = Duration::from_secs(10);
-    options.idle_timeout = Duration::from_secs(60);
-    options
-}
-
-impl Site {
+impl Web {
     // r[address.public]
     /// Serves HTTP at the loopback address. While the host is public, it serves HTTP and HTTPS at
     /// all addresses, orders certificates, and runs a relay. The ports are those of HTTP, HTTPS and
@@ -53,7 +47,7 @@ impl Site {
         [http, https, relay]: [u16; 3],
         order: impl Fn(&str) -> AcmeConfig<io::Error>,
     ) -> io::Result<()> {
-        let mut state = self.state.subscribe();
+        let mut state = self.state.clone();
         loop {
             let is_public = self.is_public(&state.borrow_and_update());
             let address = if is_public { "::" } else { "127.0.0.1" };
@@ -79,13 +73,13 @@ impl Site {
                 sleep(Duration::from_secs(1)).await;
                 continue;
             };
-            let (site, visitor) = (self.clone(), visitor.ip().to_canonical());
+            let (web, visitor) = (self.clone(), visitor.ip().to_canonical());
             tokio::spawn(timeout(LIFETIME, async move {
                 let _permit = permit;
-                let answer = |request| site.answer(request, !visitor.is_loopback(), is_secure);
+                let answer = |request| web.answer(request, !visitor.is_loopback(), is_secure);
                 if !is_secure {
                     serve(stream, answer).await;
-                } else if let Ok(stream) = site.tls.accept(stream).await {
+                } else if let Ok(stream) = web.tls.accept(stream).await {
                     serve(stream, answer).await;
                 }
             }));
@@ -116,11 +110,11 @@ impl Site {
         }
         let host = {
             let state = self.state.borrow();
-            let route = state.find(&url, !is_outside).ok_or(StatusCode::NOT_FOUND)?;
+            let route = route(&url, &state.declared, !is_outside).ok_or(StatusCode::NOT_FOUND)?;
             let is_connected = |host: &&_| state.connected.contains_key(*host);
-            let host = route.hosts.iter().find(is_connected).and_then(|it| state.hosts.get(it));
+            let host = route.hosts.iter().find(is_connected).and_then(|it| state.id(it));
             // This host needs no connection to answer.
-            host.copied().filter(|_| !route.hosts.contains(&self.credential.name))
+            host.filter(|_| !route.hosts.contains(&self.credential.name))
         };
         if is_outside && !is_secure {
             let url = url.to_string().replacen("http", "https", 1);
@@ -130,17 +124,15 @@ impl Site {
         }
         *request.uri_mut() = url;
         let Some(host) = host else { return self.respond(request).await };
-        let connection = self.pool.get_or_connect(host).await.map_err(gateway)?;
-        let (to, from) = connection.open_bi().await.map_err(gateway)?;
-        // The pool keeps the connection while it is referenced.
-        exchange(tokio::io::join(from, to), connection, request).await
+        let stream = timeout(CONNECT, self.net.stream(host, Protocol::Web)).await;
+        exchange(stream.map_err(gateway)?.map_err(gateway)?, request).await
     }
 
     /// Answers with an app or a service that runs on this host.
     async fn respond(&self, mut request: Request<Incoming>) -> Answer {
         let target = {
             let state = self.state.borrow();
-            let route = state.find(request.uri(), true);
+            let route = route(request.uri(), &state.declared, true);
             let route = route.filter(|route| route.hosts.contains(&self.credential.name));
             route.ok_or(StatusCode::SERVICE_UNAVAILABLE)?.target.clone()
         };
@@ -150,7 +142,7 @@ impl Site {
                 let path = request.uri().path_and_query().cloned();
                 *request.uri_mut() = path.map_or_default(Uri::from);
                 let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await;
-                return exchange(stream.map_err(gateway)?, (), request).await;
+                return exchange(stream.map_err(gateway)?, request).await;
             }
         };
         let (mut head, body) = request.into_parts();
@@ -164,18 +156,9 @@ impl Site {
         Ok(response.ok_or(StatusCode::SERVICE_UNAVAILABLE)?.map(full))
     }
 
-    /// Answers the requests that another host passes to this one.
-    pub(crate) async fn serve_host(self: &Arc<Self>, connection: Connection) {
-        while let Ok((to, from)) = connection.accept_bi().await {
-            let id = connection.remote_id();
-            if !self.state.borrow().hosts.values().any(|host| *host == id) {
-                return connection.close(1u8.into(), b"this machine is not a host of the locket");
-            }
-            let site = self.clone();
-            tokio::spawn(async move {
-                serve(tokio::io::join(from, to), |request| site.respond(request)).await;
-            });
-        }
+    /// Answers a request that another host passes to this one.
+    pub async fn answer_host(&self, stream: Stream) {
+        serve(stream, |request| self.respond(request)).await;
     }
 }
 
@@ -215,18 +198,14 @@ fn is_cross_site(url: &Uri, headers: &HeaderMap) -> bool {
     site || headers.get(header::ORIGIN).is_some_and(|it| *it != origin)
 }
 
-/// Sends a request on a new stream, and drops `connection` when the stream has ended.
+/// Sends a request on a new stream.
 async fn exchange(
     stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    connection: impl Send + 'static,
     request: Request<Incoming>,
 ) -> Answer {
     let (mut sender, exchange) =
         client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(gateway)?;
-    tokio::spawn(async move {
-        let _connection = connection;
-        exchange.await
-    });
+    tokio::spawn(exchange);
     let response = sender.send_request(request).await.map_err(gateway)?;
     Ok(response.map(Either::Right))
 }

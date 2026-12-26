@@ -7,11 +7,11 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream},
     protocol::{AcceptError, ProtocolHandler},
 };
-use locket_core::{Author, Configuration, HostName, Key, Log, Position, PublicKey, Record, Signed};
+use locket_core::{Author, Configuration, Log, Record, Signed};
 use tokio::time::sleep;
 
 use crate::{
-    Net, Stream,
+    Net, Protocol, Stream,
     wire::{self, Call},
 };
 
@@ -24,34 +24,34 @@ const CONFIGURATION: &str = Signed::<Configuration>::TYPE;
 pub(crate) struct Handler<L> {
     pub(crate) net: Net,
     pub(crate) log: Option<Box<dyn Fn(Author) -> BoxFuture<'static, L> + Send + Sync>>,
-    pub(crate) stream: Box<dyn Fn(Author, Stream) -> BoxFuture<'static, ()> + Send + Sync>,
+    pub(crate) stream:
+        Box<dyn Fn(Author, Protocol, Stream) -> BoxFuture<'static, ()> + Send + Sync>,
 }
 
 impl<L: Log + 'static> ProtocolHandler for Handler<L> {
     // r[log.members] r[key.authority]
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        let (id, mut after) = (connection.remote_id(), None);
         let mut proof = [0; Signature::LENGTH];
         let mut first = connection.accept_uni().await?;
         first.read_exact(&mut proof).await.map_err(AcceptError::from_err)?;
         let proof = Signature::from_bytes(&proof);
-        let peer = if self.net.locket.verify(&wire::proof(&connection)?, &proof).is_ok() {
-            Author::Locket
-        } else if let Some(name) = self.member(id, &mut after).await {
-            Author::Host(name)
-        } else {
+        if self.net.locket.verify(&wire::proof(&connection)?, &proof).is_ok() {
+            self.net.count(&connection);
+            self.serve(&connection, &Author::Locket).await;
+            return Ok(());
+        }
+        let (id, mut state) = (connection.remote_id(), self.net.state().await);
+        let name = state.borrow().name(id).cloned();
+        let Some(name) = name else {
             connection.close(1u8.into(), b"this machine is not a member of the locket");
             return Ok(());
         };
+        let peer = Author::Host(name.clone());
         self.net.count(&connection);
-        let Author::Host(name) = &peer else {
-            self.serve(&connection, &peer).await;
-            return Ok(());
-        };
         self.net.hosts.send_modify(|hosts| *hosts.entry(name.clone()).or_default() += 1);
         tokio::select! {
             () = self.serve(&connection, &peer) => {}
-            () = async { while self.member(id, &mut after).await.as_ref() == Some(name) {} } => {}
+            _ = state.wait_for(|state| state.name(id) != Some(&name)) => {}
         }
         connection.close(1u8.into(), b"this host was removed");
         sleep(Duration::from_secs(60)).await;
@@ -64,17 +64,6 @@ impl<L: Log + 'static> ProtocolHandler for Handler<L> {
 }
 
 impl<L: Log> Handler<L> {
-    /// Returns the name of the host `id` in the current configuration, or in the next one after a
-    /// position.
-    async fn member(&self, id: PublicKey, after: &mut Option<Position>) -> Option<HostName> {
-        let log = self.log.as_ref()?(Author::Locket).await;
-        let page = log.read(&[Key::of::<Signed<Configuration>>("")], *after).await;
-        *after = Some(page.position);
-        let signed = page.events.last()?.decode::<Signed<Configuration>>().ok()??;
-        let hosts = signed.verify(&self.net.locket).ok()?.hosts;
-        hosts.into_iter().find_map(|(name, system)| (system.id == id).then_some(name))
-    }
-
     /// Answers the calls of a peer until the connection ends.
     async fn serve(&self, connection: &Connection, peer: &Author) {
         stream::unfold((), async |()| Some((connection.accept_bi().await.ok()?, ())))
@@ -93,8 +82,12 @@ impl<L: Log> Handler<L> {
         peer: &Author,
     ) -> io::Result<()> {
         let call = wire::receive(&mut from).await?;
-        if call == Call::Stream {
-            (self.stream)(peer.clone(), tokio::io::join(from, to)).await;
+        if let Call::Stream(protocol) = call {
+            // r[key.authority]
+            if (protocol == Protocol::Login) != (*peer == Author::Locket) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            (self.stream)(peer.clone(), protocol, tokio::io::join(from, to)).await;
             return Ok(());
         }
         let log = self.log.as_ref().ok_or(io::ErrorKind::Unsupported)?(peer.clone()).await;

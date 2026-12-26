@@ -13,7 +13,7 @@ use rustls_acme::{AcmeConfig, ResolvesServerCertAcme, UseChallenge, caches::DirC
 use tokio::{fs, sync::watch};
 use tokio_rustls::TlsAcceptor;
 
-use crate::Site;
+use crate::{Web, routes};
 
 /// The orders of certificates by their names. An order has the certificate once it is issued.
 pub(crate) type Orders = BTreeMap<String, Arc<ResolvesServerCertAcme>>;
@@ -46,13 +46,13 @@ pub(crate) fn lets_encrypt(name: &str) -> AcmeConfig<io::Error> {
         .directory_lets_encrypt(true)
 }
 
-impl Site {
+impl Web {
     // r[certificate.renewed]
     /// Obtains and renews the certificates of the public addresses. Does not return.
     pub(crate) async fn obtain_certificates(&self, order: impl Fn(&str) -> AcmeConfig<io::Error>) {
-        let mut state = self.state.subscribe();
+        let mut state = self.state.clone();
         loop {
-            let names = state.borrow_and_update().names();
+            let names = routes::names(&state.borrow().declared);
             // One order for each name, so that a name without a DNS record does not delay another.
             let order = |name: &String| {
                 (name.clone(), order(name).challenge_type(UseChallenge::Http01).state())
@@ -69,7 +69,7 @@ impl Site {
             });
             tokio::select! {
                 _ = join_all(events), if !names.is_empty() => {}
-                _ = state.wait_for(|state| state.names() != names) => {}
+                _ = state.wait_for(|state| routes::names(&state.declared) != names) => {}
             }
         }
     }

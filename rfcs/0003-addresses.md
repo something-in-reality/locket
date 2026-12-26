@@ -54,7 +54,7 @@ error: app `blog` and app `shop` have the address `example.org`: change one of t
 
 Each host accepts HTTP at the loopback address, at port 80. A public host accepts HTTP and HTTPS at all its addresses, and redirects requests from outside by HTTP to HTTPS.
 
-The proxy chooses the app by the longest address that is a prefix of the URL in whole segments, and passes the request to a connected host of the app: itself, if it is one of them, and otherwise the first one. The request travels as HTTP/1.1 over a stream of a connection between the two hosts. The other host accepts it only from the hosts in the configuration, and does not pass it on. If no host of the app is connected, the status is 503, and if the other host does not answer, 502.
+The proxy chooses the app by the longest address that is a prefix of the URL in whole segments, and passes the request to a connected host of the app: itself, if it is one of them, and otherwise the first one. The request travels as HTTP/1.1 over a stream of the connection between the two hosts (RFC 0001), which remains open. The other host accepts it only from the hosts in the configuration, and does not pass it on. If no host of the app is connected, the status is 503, and if the other host does not answer, 502.
 
 A service of a module has an address like an app, and answers at a port of the loopback address of its host. It receives the request unchanged. The rules for apps below apply to it, except for the headers.
 
@@ -62,7 +62,7 @@ An app receives the method, the URL, the body, and of the headers only `Content-
 
 The host that runs the app reads the whole body into memory, where it also has the log. A body has at most 10 MiB. The host that the visitor reaches does not store the body, and passes it on while it arrives.
 
-A host has at most 128 connections of visitors at a time, and each ends after 5 min, including the TLS handshake. Without these limits, slow connections would leave no files and no memory for the log, which is in the same process. A further visitor waits until a connection ends.
+A host has at most 128 connections of visitors at a time, and each ends after 5 min, including the TLS handshake. Without these limits, slow connections would leave no files and no memory for the log, which is in the same process. A further visitor waits until a connection ends. A connection between two hosts permits 1,024 streams, so the log, which uses the same connection, does not wait for web requests.
 
 A website that a person visits can make the browser send requests to an address below `localhost`. The browser states the origin of such a request in `Sec-Fetch-Site` or `Origin`, and the proxy rejects it with the status 403.
 
@@ -100,6 +100,7 @@ A machine reaches a host by the relay that the host prefers, so `locket` needs t
 - After a restart, a host answers no request until it has read the log, and no challenge for the certificate of a module either, since only the log says that the host is public.
 - A name is reachable by IPv4 only if a public host has an IPv4 address.
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
+- A host that disappears without closing its connections, for example because it sleeps, seems connected for up to 30 s. A request to one of its apps waits for this time, and is then answered with the status 502.
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
 - A transfer that takes more than 5 min is cut, also one of a module.
 - One visitor can occupy all 128 connections. The host then answers nobody else, and its log continues.

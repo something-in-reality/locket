@@ -25,11 +25,11 @@ use iroh::{
 };
 use iroh_relay::tls::CaTlsConfig;
 use locket_core::{
-    Author, Configuration, Connected, Declared, Encoded, HostName, PublicKey, Record, Route,
+    Author, Batch, Configuration, Connected, Declared, Encoded, HostName, PublicKey, Record, Route,
     SecretKey, Signed, System, Target, derive_key, relay_token,
 };
 use locket_log::{Store, storage};
-use locket_net::{Net, Stream};
+use locket_net::{Net, Protocol, Stream};
 use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs::default_provider};
 use rustls_acme::{AcmeConfig, caches::DirCache};
 use serde_json::json;
@@ -44,6 +44,9 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::*;
 
+/// The log of a host that is not the log host.
+const NO_LOG: Option<fn(Author) -> Ready<locket_log::Local>> = None;
+
 /// A locket with the public host `server` and the host `workstation`. Its log is in memory.
 struct Locket {
     key: SecretKey,
@@ -53,7 +56,7 @@ struct Locket {
 
 /// A host whose web requests are answered.
 struct Host {
-    site: Arc<Site>,
+    web: Arc<Web>,
     net: Net,
     _router: Router,
     _task: AbortOnDropHandle<()>,
@@ -129,24 +132,17 @@ impl Locket {
             let start = body.slice(..body.len().min(5));
             let text =
                 format!("{name} {app} {} {} {:?} {start:?}", head.method, head.uri, head.headers);
-            async move { Some(Response::new(text.into())) }.boxed()
+            async move { Some(Response::new(text.into())) }
         };
-        let orders = watch::Sender::default();
-        let site = Arc::new(Site {
-            tls: certificates::tls(orders.subscribe()),
-            orders,
-            state: watch::Sender::new(State::read(&credential, &self.log()).await),
-            credential,
-            pool: ConnectionPool::new(net.endpoint().clone(), ALPN, proxy::pool()),
-            visitors: Arc::new(Semaphore::new(proxy::VISITORS)),
-            respond: Box::new(respond),
+        let (log, follower) = (self.log(), net.clone());
+        let task = tokio::spawn(async move { follower.follow(&log).await });
+        let web = Arc::new(Web::new(&net, credential, respond).await);
+        let to_web = web.clone();
+        let router = net.serve(NO_LOG, move |_, _, stream| {
+            let web = to_web.clone();
+            async move { web.answer_host(stream).await }
         });
-        let web = Web::default();
-        web.0.set(site.clone()).ok().unwrap();
-        let router = Router::builder(net.endpoint().clone()).accept(ALPN, web).spawn();
-        let (log, running, follower) = (self.log(), site.clone(), net.clone());
-        let task = tokio::spawn(async move { running.follow(&follower, &log).await });
-        Host { site, net, _router: router, _task: AbortOnDropHandle::new(task) }
+        Host { web, net, _router: router, _task: AbortOnDropHandle::new(task) }
     }
 }
 
@@ -174,9 +170,9 @@ impl Host {
         request: Request<Full<Bytes>>,
     ) -> (u16, String) {
         let (stream, accepted) = tokio::io::duplex(1024);
-        let site = self.site.clone();
+        let web = self.web.clone();
         tokio::spawn(async move {
-            proxy::serve(accepted, |request| site.answer(request, is_outside, is_secure)).await;
+            proxy::serve(accepted, |request| web.answer(request, is_outside, is_secure)).await;
         });
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         tokio::spawn(connection);
@@ -228,7 +224,7 @@ async fn a_request_reaches_the_app_with_the_longest_address_on_its_host() {
 
     locket.publish::<Connected>("workstation", None).await;
     let is_known = |state: &State| state.connected.len() == 1;
-    server.site.state.subscribe().wait_for(is_known).await.unwrap();
+    server.web.state.clone().wait_for(is_known).await.unwrap();
     assert_eq!(server.post(true, "https://example.org/").await, status(503));
 }
 
@@ -251,12 +247,12 @@ async fn a_body_is_limited_on_each_host() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_visitor_waits_while_there_are_too_many() {
     let locket = Locket::new(&[("notes", "workstation", "notes.localhost")], &[]).await;
-    let site = locket.host("workstation").await.site;
+    let web = locket.host("workstation").await.web;
     // All but one of the visitors are there.
     let others = u32::try_from(proxy::VISITORS).unwrap() - 1;
-    let _others = site.visitors.clone().acquire_many_owned(others).await.unwrap();
+    let _others = web.visitors.clone().acquire_many_owned(others).await.unwrap();
     let ports = [free_port(), free_port(), free_port()];
-    let running = site.clone();
+    let running = web.clone();
     let _task = AbortOnDropHandle::new(tokio::spawn(async move {
         running.listen(ports, certificates::lets_encrypt).await
     }));
@@ -342,10 +338,10 @@ async fn a_request_reaches_the_service_of_a_module_unchanged() {
 async fn only_a_public_host_listens_at_all_addresses() {
     let locket = Locket::new(&[], &[]).await;
     for (name, is_public) in [("workstation", false), ("server", true)] {
-        let site = locket.host(name).await.site;
+        let web = locket.host(name).await.web;
         let ports = [free_port(), free_port(), free_port()];
         let _task = AbortOnDropHandle::new(tokio::spawn(async move {
-            site.listen(ports, certificates::lets_encrypt).await
+            web.listen(ports, certificates::lets_encrypt).await
         }));
         while TcpStream::connect(("127.0.0.1", ports[0])).await.is_err() {
             sleep(Duration::from_millis(10)).await;
@@ -363,11 +359,13 @@ async fn only_a_public_host_listens_at_all_addresses() {
 async fn a_stranger_has_no_connection_to_the_apps() {
     let locket = Locket::new(&[("notes", "server", "notes.localhost")], &[]).await;
     let (server, stranger) = (locket.host("server").await, locket.host("stranger").await);
-    let connection =
-        stranger.net.endpoint().connect(server.net.endpoint().id(), ALPN).await.unwrap();
-    let (mut to, mut from) = connection.open_bi().await.unwrap();
-    to.write_all(b"GET http://notes.localhost/ HTTP/1.1\r\n\r\n").await.unwrap();
-    assert!(from.read_to_end(1000).await.is_err());
+    let id = server.net.endpoint().id();
+    let mut stream = stranger.net.stream(id, Protocol::Web).await.unwrap();
+    // The host can reject the connection before or after this.
+    let _ = stream.write_all(b"GET http://notes.localhost/ HTTP/1.1\r\n\r\n").await;
+    let mut received = Vec::new();
+    let _ = stream.read_to_end(&mut received).await;
+    assert_eq!(received, b"");
 }
 
 /// Connects a host to those at the addresses, which are on this machine.
@@ -408,7 +406,7 @@ impl Preset for Outside {
 async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
     let locket = Locket::new(&[], &[]).await;
     let (server, port) = (locket.host("server").await, free_port());
-    let _relay = server.site.relay(port).await.unwrap();
+    let _relay = server.web.relay(port).await.unwrap();
     let url = format!("http://127.0.0.1:{port}").parse::<RelayUrl>().unwrap();
     let key = derive_key(&locket.key, "workstation");
     let (id, token) = (key.public(), relay_token(&locket.key.public()));
@@ -420,20 +418,20 @@ async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
         let received = stream.read_u8().await.unwrap();
         stream.write_u8(received).await.unwrap();
     };
-    let login = move |_, stream| echo(stream);
-    let _router = host.serve(None::<fn(Author) -> Ready<locket_log::Local>>, login).spawn();
+    let login = move |_, _, stream| echo(stream);
+    let _router = host.serve(NO_LOG, login);
     host.online().await;
 
     // The command knows only the address of the host.
     let limit = Duration::from_secs(10);
     let command = Net::locket(locket.key.clone(), Outside(url.clone(), None, id)).await.unwrap();
-    let mut stream = timeout(limit, command.stream(id)).await.unwrap().unwrap();
+    let mut stream = timeout(limit, command.stream(id, Protocol::Login)).await.unwrap().unwrap();
     stream.write_u8(7).await.unwrap();
     assert_eq!(stream.read_u8().await.unwrap(), 7);
 
     // Another locket has another token.
     let stranger = Net::locket(SecretKey::generate(), Outside(url, None, id)).await.unwrap();
-    assert!(!matches!(timeout(limit, stranger.stream(id)).await, Ok(Ok(_))));
+    assert!(!matches!(timeout(limit, stranger.stream(id, Protocol::Login)).await, Ok(Ok(_))));
 }
 
 // r[certificate.renewed]
@@ -441,10 +439,10 @@ async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
 async fn a_certificate_is_obtained_and_renewed() {
     let directory = tempfile::tempdir().unwrap();
     let locket = Locket::new(&[("blog", "server", "example.org")], &[]).await;
-    let site = locket.host("server").await.site;
+    let web = locket.host("server").await.web;
     let ports = [free_port(), free_port(), free_port()];
     let (order, _pebble) = pebble(directory.path(), ports).await;
-    let running = site.clone();
+    let running = web.clone();
     let _task =
         AbortOnDropHandle::new(tokio::spawn(async move { running.listen(ports, order).await }));
 

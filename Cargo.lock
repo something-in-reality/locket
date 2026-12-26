@@ -2166,20 +2166,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "iroh-util"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "889d5cc9da2eaac9f63657237c491db17d1fe9fffdc7c0f2f0e04c49d5d45053"
-dependencies = [
- "derive_more",
- "iroh",
- "n0-error",
- "n0-future",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2569,7 +2555,6 @@ dependencies = [
  "hyper-util",
  "iroh",
  "iroh-relay",
- "iroh-util",
  "locket-core",
  "locket-log",
  "locket-net",

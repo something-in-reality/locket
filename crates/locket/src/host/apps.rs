@@ -3,9 +3,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use locket_core::{
-    AppName, Configuration, Credential, Declared, Event, Failed, HostName, Key, Log, Signed,
-    Switched, publish,
+    AppName, Configuration, Declared, Event, Failed, HostName, Log, Switched, publish,
 };
+use locket_net::Net;
 use locket_runtime::{App, Runtime};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
@@ -26,23 +26,14 @@ pub(crate) type Served<L> = BTreeMap<AppName, Arc<App<L, Internet>>>;
 
 impl<L: Log + 'static> Apps<L> {
     /// Runs the apps of the current configuration, and switches to its system.
-    pub(crate) async fn follow(mut self, credential: Credential, log: L) {
-        let key = [Key::of::<Signed<Configuration>>("")];
-        let (mut current, mut after) = (None::<(Event, Configuration)>, None);
+    pub(crate) async fn follow(mut self, net: Net, log: L) {
+        let (mut state, mut last) = (net.state().await, 0);
         loop {
-            let page = log.read(&key, after).await;
-            after = Some(page.position);
-            for event in &page.events {
-                let last = current.as_ref().map_or(0, |(_, configuration)| configuration.number);
-                match Configuration::accept(event, &credential.locket, last) {
-                    Some(configuration) => current = Some((event.clone(), configuration)),
-                    None => {
-                        tracing::warn!("the configuration at {} is not valid", event.position);
-                    }
-                }
-            }
-            let Some((event, configuration)) = &current else { continue };
-            self.run(&log, event, configuration).await;
+            let current = state.wait_for(|state| state.number() > last).await;
+            let current = current.ok().and_then(|state| state.configuration.clone());
+            let Some((event, configuration)) = current else { return };
+            last = configuration.number;
+            self.run(&log, &event, &configuration).await;
 
             let Some(system) = configuration.hosts.get(&self.host) else { continue };
             let report = async |outcome| {
@@ -53,7 +44,7 @@ impl<L: Log + 'static> Apps<L> {
             tokio::select! {
                 () = system::switch(&Native, system, &log, report) => {}
                 // A newer configuration takes the place of this one.
-                _ = log.read(&key, after) => {}
+                _ = state.wait_for(|state| state.number() > last) => {}
             }
         }
     }
