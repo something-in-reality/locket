@@ -100,7 +100,7 @@ impl Trial {
         &self,
         method: Method,
         path: &str,
-        body: Value,
+        body: Option<Value>,
     ) -> Result<(StatusCode, String)> {
         let base = self.account["gcs_base_url"].as_str();
         let url = format!("{}/storage/v1/{path}", base.unwrap_or("https://storage.googleapis.com"));
@@ -111,7 +111,11 @@ impl Trial {
         let token =
             account.credentials().get_credential().await.map_err(|_| "Google gives no token")?;
         let request = Client::new().request(method, url).bearer_auth(&token.bearer);
-        let request = request.header("Content-Type", "application/json").body(body.to_string());
+        // Google resets the connection of a `GET` with a body.
+        let request = match body {
+            Some(body) => request.header("Content-Type", "application/json").body(body.to_string()),
+            None => request,
+        };
         let response = request.timeout(Duration::from_secs(30)).send().await?;
         Ok((response.status(), response.text().await?))
     }
@@ -133,7 +137,7 @@ impl Trial {
             ] },
         });
         let (status, text) =
-            self.request(Method::POST, &format!("b?project={project}"), bucket).await?;
+            self.request(Method::POST, &format!("b?project={project}"), Some(bucket)).await?;
         if status.is_success() {
             Ok(())
         } else {
@@ -162,7 +166,7 @@ impl Trial {
     /// Requests the deletion of the bucket, and returns the response, or `None` if it is gone.
     async fn try_remove(&self) -> Result<Option<String>> {
         let path = format!("b/{}", self.bucket);
-        if self.request(Method::GET, &path, Value::Null).await?.0 == StatusCode::NOT_FOUND {
+        if self.request(Method::GET, &path, None).await?.0 == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         let objects = storage(&format!("gs://{}", self.bucket), Some(&self.key))?;
@@ -170,9 +174,9 @@ impl Trial {
         let deletions = stream::iter(&all).map(|object| objects.delete(&object.location));
         let deleted = deletions.buffer_unordered(32).filter(|it| std::future::ready(it.is_ok()));
         println!("{} of {} objects are deleted", deleted.count().await, all.len());
-        let (status, text) = self.request(Method::DELETE, &path, Value::Null).await?;
+        let (status, text) = self.request(Method::DELETE, &path, None).await?;
         if status.is_success() {
-            let status = self.request(Method::GET, &path, Value::Null).await?.0;
+            let status = self.request(Method::GET, &path, None).await?.0;
             return Ok((status != StatusCode::NOT_FOUND).then(|| status.to_string()));
         }
         Ok(Some(format!("{status}: {text}")))
