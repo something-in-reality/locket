@@ -7,6 +7,7 @@ pub use wit::locket::events::{
     answer::Answer,
     connected::Connected,
     failed::Failed,
+    failed_unit::FailedUnit,
     handled::Handled,
     request::Request,
     switched::{Outcome, Switched},
@@ -23,6 +24,7 @@ mod wit {
                 import locket:events/answer@1.0.0;
                 import locket:events/connected@1.0.0;
                 import locket:events/failed@1.0.0;
+                import locket:events/failed-unit@1.0.0;
                 import locket:events/handled@1.0.0;
                 import locket:events/request@1.0.0;
                 import locket:events/switched@1.0.0;
@@ -48,6 +50,10 @@ impl Record for Connected {
 
 impl Record for Failed {
     const TYPE: &'static str = "failed@1";
+}
+
+impl Record for FailedUnit {
+    const TYPE: &'static str = "failed-unit@1";
 }
 
 impl Record for Handled {

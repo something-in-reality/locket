@@ -1,6 +1,6 @@
 - Feature Name: `addresses`
 - Start Date: 2026-12-27
-- Status: Draft. Not implemented yet: HTTPS and certificates. A public host answers at port 80.
+- Status: Draft
 
 # RFC 0003: Addresses
 
@@ -39,14 +39,14 @@ visitor ── example.org ──> server ── the locket's network ──> wo
 
 ```text
 error: app `blog` has the address `example.org`, and no host is public: set `public = true` on a host
-error: the apps `blog` and `shop` have the address `example.org`: change one of them
+error: app `blog` and app `shop` have the address `example.org`: change one of them
 ```
 
 ## Reference-level explanation
 
 ### Public hosts
 
-`Declared` (RFC 0001) contains the names of the public hosts, and the host and the port of each service that a module gives an address. iroh determines the IPv4 and the IPv6 address at which a host can be reached from outside ([QUIC address discovery](https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/)). A public host publishes them as `address/<host>`. The records of an app and of a module have the addresses of all public hosts, so they follow a change of an address.
+`Declared` (RFC 0001) contains the names of the public hosts, and for each address its hosts and what answers there: an app, or a service of a module at a port. iroh determines the IPv4 and the IPv6 address at which a host can be reached from outside ([QUIC address discovery](https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/)). A public host publishes them as `address/<host>`, and so does every host while there is no configuration, since the first deployment makes DNS records with them (RFC 0002). The records of an app and of a module have the addresses of all public hosts, so they follow a change of an address.
 
 > `r[address.public]` A host that is not public MUST NOT accept a connection from outside the locket.
 
@@ -58,17 +58,19 @@ The proxy chooses the app by the longest address that is a prefix of the URL in 
 
 A service of a module has an address like an app, and answers at a port of the loopback address of its host. It receives the request unchanged. The rules for apps below apply to it, except for the headers.
 
-An app receives the method, the URL, the body, and these headers: `Accept`, `Accept-Encoding`, `Accept-Language`, `Content-Encoding`, `Content-Type`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since` and `Range`. None of them identifies the visitor.
+An app receives the method, the URL, the body, and of the headers only `Content-Encoding`, `Content-Type`, `Range`, and those whose names begin with `Accept` or `If-`. None of them identifies the visitor.
 
-The host that runs the app reads the whole body into memory, where it also has the log. A body has at most 10 MiB, and the bodies of all requests that a host reads at the same time have 64 MiB; further requests with a body wait. The host that the visitor reaches does not store the body, and passes it on while it arrives.
+The host that runs the app reads the whole body into memory, where it also has the log. A body has at most 10 MiB. The host that the visitor reaches does not store the body, and passes it on while it arrives.
+
+A host has at most 128 connections of visitors at a time, and each ends after 5 min, including the TLS handshake. Without these limits, slow connections would leave no files and no memory for the log, which is in the same process. A further visitor waits until a connection ends.
 
 A website that a person visits can make the browser send requests to an address below `localhost`. The browser states the origin of such a request in `Sec-Fetch-Site` or `Origin`, and the proxy rejects it with the status 403.
 
 > `r[proxy.match]` A request MUST reach the app with the longest matching address, or be answered with the status 404 if there is none.
 >
-> `r[proxy.headers]` An app MUST NOT receive the address of the visitor, or a header that is not in this list.
+> `r[proxy.headers]` An app MUST NOT receive the address of the visitor, or another header than these.
 >
-> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413.
+> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413. A host MUST NOT have more than 128 connections of visitors at a time, and MUST end each after 5 min.
 >
 > `r[proxy.private]` A request from outside the locket MUST NOT reach an app whose address is below `localhost`.
 >
@@ -79,6 +81,8 @@ A website that a person visits can make the browser send requests to an address 
 A public host obtains a certificate for the name of each public address by ACME with the challenge `http-01`, which also passes a proxy that a provider places before the host. The certificates and the key of the account are in a directory of the host. It is a cache: a host that loses it orders again.
 
 A module whose service needs a certificate uses [`security.acme`](https://nixos.org/manual/nixos/stable/#module-security-acme) of NixOS with its default webroot, `/var/lib/acme/acme-challenge`. The proxy answers a challenge from this directory if it contains the token.
+
+An order that fails is repeated after 1 s and then after twice the previous interval, up to 4.5 h, and from 1 s again when the host restarts or the public names change; the records of a name should therefore exist before its address, since an authority limits the failures in an hour.
 
 > `r[certificate.renewed]` A certificate MUST be renewed at the latest when a third of its lifetime remains.
 
@@ -97,6 +101,8 @@ A machine reaches a host by the relay that the host prefers, so `locket` needs t
 - A name is reachable by IPv4 only if a public host has an IPv4 address.
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
+- A transfer that takes more than 5 min is cut, also one of a module.
+- One visitor can occupy all 128 connections. The host then answers nobody else, and its log continues.
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.
 - A link on a website to an address below `localhost` does not work, since the browser marks it like any other request of the site.
 - WebSockets do not work, since an app answers with a whole response.

@@ -1,14 +1,9 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, io, slice, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri, header, uri::PathAndQuery};
 use jiff::Timestamp;
-use locket_core::{Answer, AppName, Batch, Connected, Event, HostName, Key, Log, Request};
+use locket_core::{Answer, AppName, Author, Batch, Event, HostName, Key, Log, Request};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::{Result, ensure};
@@ -45,38 +40,38 @@ pub(crate) struct Account {
     pub(crate) authorization: HeaderValue,
 }
 
-/// Performs the requests of an app while this host is the first of `hosts` that is connected.
+/// The time after which another host than the publisher of a request performs it.
+const DELAY: Duration = Duration::from_secs(100);
+
+/// Performs the requests of an app.
+///
+/// The host that has published a request sends it at once. Every other host that runs the app
+/// sends it if there is no answer after [`DELAY`], so a request can be sent twice.
 pub(crate) async fn perform<L: Log + 'static, O: Outside>(
     log: &Arc<L>,
     outside: &Arc<O>,
     app: &AppName,
     host: &HostName,
-    hosts: &BTreeSet<HostName>,
     accounts: &Arc<BTreeMap<String, Account>>,
 ) {
-    let prefixes = [Key::of::<Request>(app), Key::of::<Connected>("")];
-    let mut current = BTreeMap::<Key, Event>::new();
-    let mut performed = BTreeMap::<Key, (Event, AbortOnDropHandle<()>)>::new();
+    let prefix = Key::of::<Request>(app);
+    let mut performed = BTreeMap::<Key, AbortOnDropHandle<()>>::new();
     let mut after = None;
     loop {
-        let page = log.read(&prefixes, after).await;
+        let page = log.read(slice::from_ref(&prefix), after).await;
         after = Some(page.position);
-        current.extend(page.events.into_iter().map(|event| (event.key.clone(), event)));
-        current.retain(|_, event| event.value.is_some());
-        let connected = |host: &&HostName| current.contains_key(&Key::of::<Connected>(host));
-        let first = hosts.iter().find(connected) == Some(host);
-        let requests = current.iter().filter(|(key, _)| first && key.starts_with(&prefixes[0]));
-        performed = requests
-            .map(|(key, event)| {
-                let running = performed.remove(key).filter(|(of, _)| of == event);
-                let start = || {
-                    let task =
-                        attempt(log.clone(), outside.clone(), accounts.clone(), event.clone());
-                    (event.clone(), AbortOnDropHandle::new(tokio::spawn(task)))
-                };
-                (key.clone(), running.unwrap_or_else(start))
-            })
-            .collect();
+        for event in page.events {
+            // A later event replaces the request, or removes it.
+            performed.remove(&event.key);
+            if event.value.is_some() {
+                let is_own =
+                    matches!(&event.author, Author::App(_, publisher) if publisher == host);
+                let delay = if is_own { Duration::ZERO } else { DELAY };
+                let (key, log, outside) = (event.key.clone(), log.clone(), outside.clone());
+                let task = attempt(log, outside, accounts.clone(), event, delay);
+                performed.insert(key, AbortOnDropHandle::new(tokio::spawn(task)));
+            }
+        }
     }
 }
 
@@ -86,11 +81,13 @@ async fn attempt<L: Log, O: Outside>(
     outside: Arc<O>,
     accounts: Arc<BTreeMap<String, Account>>,
     event: Event,
+    delay: Duration,
 ) {
     let id = event.key.id();
     let account = id.split('/').nth(1).and_then(|name| accounts.get(name));
     let (Ok(Some(request)), Some(account)) = (event.decode::<Request>(), account) else { return };
     let Ok(request) = to_http(&request, account, &event) else { return };
+    sleep(delay).await;
     let mut interval = Duration::from_secs(1);
     let response = loop {
         match timeout(LIMIT, outside.send(request.clone())).await {

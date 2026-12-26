@@ -1,226 +1,264 @@
-//! The events, in SlateDB.
-//!
-//! | Key | Value |
-//! |---|---|
-//! | `e`, position in big endian | the batch whose last event has this position |
-//! | `k`, key | the current event of the key |
-//!
-//! The sequence number of a write is the position of its last event.
+//! The events, in memory.
 
-use std::{
-    collections::BTreeMap,
-    ops::Bound::{Excluded, Unbounded},
-    sync::Arc,
-    time::Duration,
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+
+use jiff::{Timestamp, Unit};
+use locket_core::{
+    AppendError, Author, Batch, Call, Digest, Encoded, Event, Input, Key, Page, Position,
 };
-
-use jiff::{Timestamp, fmt::serde::timestamp::millisecond};
-use locket_core::{AppendError, Author, Batch, Encoded, Event, Key, Page, Position};
 use serde::{Deserialize, Serialize};
-use slatedb::{
-    Db, DbIterator, DbSnapshot, KeyValue, WriteBatch,
-    config::{
-        CompactionWorkerOptions, CompactorOptions, GarbageCollectorDirectoryOptions,
-        GarbageCollectorOptions, ScanOptions, Settings, WriteOptions,
-    },
-    object_store::ObjectStore,
-};
 
-use crate::{Error, blobs::Blobs};
+/// The number of events after which a page ends.
+const PAGE: usize = 1000;
 
-/// The size of the batches after which a page ends.
-const PAGE: usize = 1 << 20;
-
-/// A batch in the log.
-#[derive(Serialize, Deserialize)]
-struct Appended {
-    batch: Batch,
-    author: Author,
-    #[serde(with = "millisecond::required")]
-    time: Timestamp,
+/// An event, and the batch that it was appended with.
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    batch: u128,
+    event: Event,
 }
 
-impl Appended {
-    /// Returns the position of the last event, and the batch.
-    fn decode(entry: &KeyValue) -> Result<(u64, Self), postcard::Error> {
-        let position =
-            entry.key[1..].try_into().map_err(|_| postcard::Error::DeserializeBadEncoding)?;
-        Ok((u64::from_be_bytes(position), postcard::from_bytes(&entry.value)?))
-    }
-
-    /// Returns the events, the last of which has the position `last`.
-    fn into_events(self, last: u64) -> impl Iterator<Item = Event> {
-        let Self { batch, author, time } = self;
-        let first = last + 1 - batch.events.len() as u64;
-        (first..).zip(batch.events).map(move |(position, (key, value))| Event {
-            key,
-            value,
-            position: position.into(),
-            time,
-            author: author.clone(),
-        })
-    }
+/// Successive events, as they are stored.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct File {
+    /// A random number that identifies the process that has written the file.
+    pub(crate) writer: u128,
+    /// The position of the last event, which may not be kept.
+    pub(crate) position: Position,
+    entries: Vec<Entry>,
 }
 
-#[derive(Clone, derive_more::Debug)]
-#[debug("Events")]
-pub(crate) struct Events(Db);
+/// The events that are kept, and the blobs in the storage.
+#[derive(Default)]
+pub(crate) struct Events {
+    /// The events in the order of their positions.
+    entries: VecDeque<Entry>,
+    /// The position of the current event of each key.
+    current: BTreeMap<Key, Position>,
+    /// The position of the last event, which may not be kept.
+    pub(crate) position: Position,
+    /// The time at which each blob was stored.
+    pub(crate) blobs: BTreeMap<Digest, Timestamp>,
+}
 
 impl Events {
-    pub(crate) async fn open(storage: Arc<dyn ObjectStore>) -> Result<Self, slatedb::Error> {
-        Ok(Self(Db::builder("events", storage).with_settings(settings()).build().await?))
+    /// Adds the events of the next file.
+    pub(crate) fn extend(&mut self, file: File) {
+        file.entries.into_iter().for_each(|entry| self.push(entry));
+        self.position = self.position.max(file.position);
+    }
+
+    fn push(&mut self, entry: Entry) {
+        let Event { key, value, position, .. } = &entry.event;
+        if value.is_some() {
+            self.current.insert(key.clone(), *position);
+        } else {
+            self.current.remove(key);
+        }
+        self.position = *position;
+        self.entries.push_back(entry);
+    }
+
+    /// Returns the number of the entries up to a position.
+    fn count(&self, position: Position) -> usize {
+        self.entries.partition_point(|entry| entry.event.position <= position)
+    }
+
+    /// Returns a file with the events after a position, up to and including `last`.
+    pub(crate) fn file(&self, after: Position, last: Position) -> File {
+        let entries = self.entries.range(self.count(after)..self.count(last)).cloned().collect();
+        File { writer: 0, position: last, entries }
     }
 
     /// Returns the current events whose keys start with one of `prefixes`.
-    pub(crate) async fn current(&self, prefixes: &[Key]) -> Result<Page, Error> {
-        let snapshot = self.0.snapshot()?;
-        let mut events = BTreeMap::new();
-        for prefix in prefixes {
-            let start = format!("k{prefix}");
-            let mut found = snapshot.scan_prefix_with_options(start, .., &scan()).await?;
-            while let Some(entry) = found.next().await? {
-                let event: Event = postcard::from_bytes(&entry.value)?;
-                if event.key.starts_with(prefix) {
-                    events.insert(event.position, event);
-                }
-            }
-        }
-        Ok(Page { events: events.into_values().collect(), position: snapshot.seq().into() })
+    pub(crate) fn current(&self, prefixes: &[Key]) -> Page {
+        let selected = prefixes.iter().flat_map(|prefix| {
+            // The keys that begin with the text of the prefix, such as `a-b` for `a`.
+            let keys = prefix.clone()..=format!("{prefix}{}", char::MAX).into();
+            self.current.range(keys).filter(|(key, _)| key.starts_with(prefix))
+        });
+        let positions: BTreeSet<_> = selected.map(|(_, position)| *position).collect();
+        let event = |position| self.entries[self.count(position) - 1].event.clone();
+        Page { events: positions.into_iter().map(event).collect(), position: self.position }
     }
 
     /// Returns the first events after `after` whose keys start with one of `prefixes`.
-    pub(crate) async fn following(&self, prefixes: &[Key], after: Position) -> Result<Page, Error> {
-        let snapshot = self.0.snapshot()?;
-        let mut batches = batches(&snapshot, after).await?;
-        let mut page = Page { events: Vec::new(), position: snapshot.seq().into() };
-        let mut size = 0;
-        while let Some(entry) = batches.next().await? {
-            let (last, appended) = Appended::decode(&entry)?;
-            let count = page.events.len();
-            page.events.extend(appended.into_events(last).filter(|event| {
-                event.position > after && prefixes.iter().any(|it| event.key.starts_with(it))
-            }));
-            size += if page.events.len() > count { entry.value.len() } else { 0 };
-            if size >= PAGE {
-                page.position = last.into();
-                break;
-            }
-        }
-        Ok(page)
+    pub(crate) fn following(&self, prefixes: &[Key], after: Position) -> Page {
+        let events = self.entries.range(self.count(after)..).map(|entry| &entry.event);
+        let events = events.filter(|it| prefixes.iter().any(|prefix| it.key.starts_with(prefix)));
+        let events: Vec<_> = events.take(PAGE).cloned().collect();
+        let last = events.last().filter(|_| events.len() == PAGE);
+        let position = last.map_or(self.position, |event| event.position);
+        Page { events, position }
     }
 
-    /// Orders the events of `batch`. The caller orders one batch at a time.
-    pub(crate) async fn append(
-        &self,
+    /// Orders the events of `batch`.
+    pub(crate) fn append(
+        &mut self,
         batch: Batch,
-        author: Author,
-        blobs: &mut Blobs,
-    ) -> Result<Result<Position, AppendError>, Error> {
-        let snapshot = self.0.snapshot()?;
-        let mut later = batches(&snapshot, batch.after).await?;
-        while let Some(entry) = later.next().await? {
-            let (last, appended) = Appended::decode(&entry)?;
-            if appended.batch.id == batch.id {
-                return Ok(Ok(last.into()));
-            }
-            let conflict = appended.into_events(last).find(|Event { key, position, .. }| {
-                *position > batch.after
-                    && (batch.events.contains_key(key)
-                        || batch.reads.iter().any(|it| key.starts_with(it)))
-            });
-            if let Some(Event { key, .. }) = conflict {
-                return Ok(Err(AppendError::Conflict(key)));
-            }
+        author: &Author,
+    ) -> Result<Position, AppendError> {
+        let mut later = self.entries.range(self.count(batch.after)..);
+        if let Some(entry) = later.clone().rfind(|entry| entry.batch == batch.id) {
+            return Ok(entry.event.position);
         }
-        for blob in batch.events.values().flatten().flat_map(Encoded::blobs) {
-            let Some(is_used) = blobs.get_mut(blob) else {
-                return Ok(Err(AppendError::MissingBlob(*blob)));
-            };
-            *is_used = true;
+        // r[log.conflict]
+        let conflict = later.find(|Entry { event: Event { key, .. }, .. }| {
+            batch.events.contains_key(key) || batch.reads.iter().any(|it| key.starts_with(it))
+        });
+        if let Some(entry) = conflict {
+            return Err(AppendError::Conflict(entry.event.key.clone()));
         }
+        let referenced = batch.events.values().flatten().flat_map(Encoded::blobs);
+        let mut referenced = referenced.chain(request(batch.call.as_ref()));
+        if let Some(missing) = referenced.find(|blob| !self.blobs.contains_key(blob)) {
+            return Err(AppendError::MissingBlob(*missing));
+        }
+        // The encoding of an event has the time in milliseconds.
+        let time = Timestamp::now().round(Unit::Millisecond).expect("the time is in the range");
+        for (key, value) in batch.events {
+            let position = (u64::from(self.position) + 1).into();
+            let event = Event { key, value, position, time, author: author.clone() };
+            self.push(Entry { batch: batch.id, event });
+        }
+        Ok(self.position)
+    }
 
-        let last = snapshot.seq() + batch.events.len() as u64;
-        if !batch.events.is_empty() {
-            let appended = Appended { batch, author, time: Timestamp::now() };
-            let mut write = WriteBatch::new();
-            write.put(log_key(last), postcard::to_stdvec(&appended)?);
-            for event in appended.into_events(last) {
-                let key = format!("k{}", event.key);
-                if event.value.is_some() {
-                    write.put(key, postcard::to_stdvec(&event)?);
-                } else {
-                    write.delete(key);
+    // r[log.retention]
+    /// Drops the events that have not been live since `start`, and the blobs that none of the others
+    /// references and that were stored before `start`. Returns these blobs.
+    ///
+    /// An event is live while it is current, or is named by the call of a current event.
+    pub(crate) fn expire(&mut self, start: Timestamp) -> Vec<Digest> {
+        let (mut superseded, mut kept) = (HashMap::new(), BTreeSet::new());
+        let mut referenced = BTreeSet::<Digest>::new();
+        // A call names earlier events than its own.
+        for Entry { event, .. } in self.entries.iter().rev() {
+            let next = superseded.insert(&event.key, event.time);
+            let end = if event.value.is_some() { next } else { Some(event.time) };
+            let call = if let Author::App(call, _) = &event.author { Some(call) } else { None };
+            if end.is_none_or(|end| end > start) {
+                kept.insert(event.position);
+                kept.extend(call.map(|call| call.configuration));
+                if let Some(Call { input: Input::Event(position), .. }) = call {
+                    kept.insert(*position);
                 }
             }
-            self.0.write_with_options(write, &WriteOptions { seqnum: last }).await?;
+            if kept.contains(&event.position) {
+                referenced.extend(event.value.iter().flat_map(Encoded::blobs).chain(request(call)));
+            }
         }
-        Ok(Ok(last.into()))
-    }
-
-    /// Writes every event to the storage.
-    pub(crate) async fn write(&self) -> Result<(), slatedb::Error> {
-        self.0.flush().await
-    }
-
-    /// Waits until every event that has been ordered up to now is durable.
-    pub(crate) async fn durable(&self) -> Result<(), slatedb::Error> {
-        let last = self.0.snapshot()?.seq();
-        let mut status = self.0.subscribe();
-        // The sender is dropped with the database.
-        drop(status.wait_for(|status| status.durable_seq >= last).await);
-        Ok(())
-    }
-
-    /// Waits until the database is closed.
-    pub(crate) async fn closed(&self) {
-        let mut status = self.0.subscribe();
-        drop(status.wait_for(|status| status.close_reason.is_some()).await);
+        self.entries.retain(|entry| kept.contains(&entry.event.position));
+        let expired =
+            |blob: &Digest, time: &mut Timestamp| *time < start && !referenced.contains(blob);
+        self.blobs.extract_if(.., expired).map(|(blob, _)| blob).collect()
     }
 }
 
-fn log_key(position: u64) -> Vec<u8> {
-    [b"e", &position.to_be_bytes()[..]].concat()
+/// Returns the blob with the web request that a call answers.
+fn request(call: Option<&Call>) -> Option<&Digest> {
+    if let Input::Request(digest) = &call?.input { Some(digest) } else { None }
 }
 
-/// Returns the batches that contain the events after `position`.
-async fn batches(snapshot: &DbSnapshot, position: Position) -> Result<DbIterator, slatedb::Error> {
-    let start = u64::from(position).to_be_bytes();
-    snapshot.scan_prefix_with_options(b"e", (Excluded(start), Unbounded), &scan()).await
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Returns the options of a scan, which reads the storage in requests of 1 MiB.
-fn scan() -> ScanOptions {
-    ScanOptions::default().with_read_ahead_bytes(1 << 20).with_cache_blocks(true)
-}
+    fn digest(contents: &str) -> Digest {
+        blake3::hash(contents.as_bytes()).into()
+    }
 
-/// Returns settings with which an idle log sends a few requests per minute to the storage.
-fn settings() -> Settings {
-    let minute = Duration::from_mins(1);
-    let garbage = Some(GarbageCollectorDirectoryOptions {
-        interval: Some(60 * minute),
-        min_age: 24 * 60 * minute,
-        dry_run: false,
-    });
-    Settings {
-        flush_interval: None,
-        manifest_poll_interval: minute,
-        compactor_options: Some(CompactorOptions {
-            poll_interval: minute,
-            worker: Some(CompactionWorkerOptions {
-                compactions_poll_interval: minute,
-                ..CompactionWorkerOptions::default()
-            }),
-            ..CompactorOptions::default()
-        }),
-        garbage_collector_options: Some(GarbageCollectorOptions {
-            manifest_options: garbage,
-            wal_options: garbage,
-            compacted_options: garbage,
-            compactions_options: garbage,
-            // A directory does not support the conditional overwrites of boundary files.
-            boundary_files_enabled: false,
-            ..GarbageCollectorOptions::default()
-        }),
-        ..Settings::default()
+    /// Returns the time a number of days after the first event.
+    fn day(day: i64) -> Timestamp {
+        Timestamp::from_second(day * 24 * 60 * 60).unwrap()
+    }
+
+    // r[log.retention]
+    #[test]
+    fn an_event_is_kept_after_it_was_live() {
+        // The day, the key, and the blob that the value references, or a removal.
+        let history = [
+            (1, "a", Some("superseded long ago")),
+            (2, "b", Some("superseded lately")),
+            (3, "c", Some("removed long ago")),
+            (4, "d", Some("removed lately")),
+            (5, "a", Some("current")),
+            (6, "c", None),
+            (50, "b", Some("current too")),
+            (51, "d", None),
+        ];
+        let mut events = Events::default();
+        for (position, (time, key, blob)) in (1..).zip(history) {
+            let value = blob.map(|it| Encoded::new(&digest(it)));
+            let (position, time, author) = (Position::from(position), day(time), Author::Locket);
+            events.push(Entry {
+                batch: 0,
+                event: Event { key: key.into(), value, position, time, author },
+            });
+            events.blobs.extend(blob.map(|blob| (digest(blob), time)));
+        }
+        events.blobs.extend([(digest("unused"), day(1)), (digest("new"), day(50))]);
+        let kept = |events: &Events| -> Vec<u64> {
+            events.entries.iter().map(|entry| entry.event.position.into()).collect()
+        };
+
+        let expired: BTreeSet<_> = events.expire(day(30)).into_iter().collect();
+        assert_eq!(kept(&events), [2, 4, 5, 7, 8]);
+        assert_eq!(
+            expired,
+            ["superseded long ago", "removed long ago", "unused"].map(digest).into()
+        );
+
+        events.expire(day(60));
+        assert_eq!(kept(&events), [5, 7]);
+        // Positions are not used again.
+        assert_eq!(events.current(&[Key::ALL]).position, 8.into());
+        assert_eq!(events.current(&["d".into()]).events, []);
+    }
+
+    // r[log.retention]
+    #[test]
+    fn what_a_call_names_is_kept_with_its_event() {
+        let call = |input| {
+            let call = Call { app: "shop".parse().unwrap(), configuration: 3.into(), input };
+            Author::App(call, "server".parse().unwrap())
+        };
+        let history = [
+            (1, "order", Author::Locket),
+            (2, "stock", call(Input::Event(1.into()))),
+            (3, "configuration", Author::Locket),
+            (4, "sale", call(Input::Event(2.into()))),
+            (5, "visits", call(Input::Request(digest("request")))),
+            (10, "order", Author::Locket),
+            (10, "stock", Author::Locket),
+            (10, "configuration", Author::Locket),
+            (51, "sale", Author::Locket),
+            (51, "visits", Author::Locket),
+        ];
+        let mut events = Events::default();
+        events.blobs.insert(digest("request"), day(5));
+        let add = |events: &mut Events, range: std::ops::Range<usize>| {
+            for (position, (time, key, author)) in
+                (1..).zip(&history).skip(range.start).take(range.len())
+            {
+                let value = Some(Encoded::new(&0));
+                let (position, time) = (Position::from(position), day(*time));
+                let event =
+                    Event { key: (*key).into(), value, position, time, author: author.clone() };
+                events.push(Entry { batch: 0, event });
+            }
+        };
+        let kept = |events: &Events| -> Vec<u64> {
+            events.entries.iter().map(|entry| entry.event.position.into()).collect()
+        };
+
+        add(&mut events, 0..8);
+        // The input of the call of `stock` is only named by an event that is not current.
+        assert_eq!(events.expire(day(50)), []);
+        assert_eq!(kept(&events), [2, 3, 4, 5, 6, 7, 8]);
+
+        add(&mut events, 8..10);
+        assert_eq!(events.expire(day(60)), [digest("request")]);
+        assert_eq!(kept(&events), [6, 7, 8, 9, 10]);
     }
 }

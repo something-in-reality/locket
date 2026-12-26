@@ -11,6 +11,15 @@
   };
 
   services.locket.addresses."mail.example.org" = 8080;
+  services.locket.records = [
+    { name = "mail.example.org"; }
+    {
+      name = "example.org";
+      type = "MX";
+      content = "mail.example.org";
+      priority = 10;
+    }
+  ];
 
   services.stalwart = {
     enable = true;

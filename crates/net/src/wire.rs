@@ -90,7 +90,7 @@ pub(crate) fn receive_blob(from: RecvStream) -> impl AsyncRead {
 #[cfg(test)]
 mod tests {
     use data_encoding::HEXLOWER;
-    use locket_core::{AppendError, Author, Encoded, Event, Page, Record};
+    use locket_core::{self as core, AppendError, Author, Encoded, Event, Input, Page, Record};
 
     use super::*;
 
@@ -132,11 +132,14 @@ mod tests {
         .await;
 
         let mut batch = Batch { id: 7, ..Batch::after(position) };
-        batch.app = Some("shop".parse().unwrap());
+        let request = Input::Request(Digest::from([7; 32]));
+        let call =
+            |input| core::Call { app: "shop".parse().unwrap(), configuration: position, input };
+        batch.call = Some(call(request.clone()));
         batch.reads.insert(Key::from("order@1"));
         batch.publish("apple", Some(&Stock(5)));
         batch.publish::<Stock>("pear", None);
-        sample(&Call::Append(batch), "000000340107ac02010473686f7001076f726465724031020d73746f636b40312f6170706c65010105000c73746f636b40312f7065617200").await;
+        sample(&Call::Append(batch), "000000570107ac02010473686f70ac0201070707070707070707070707070707070707070707070707070707070707070701076f726465724031020d73746f636b40312f6170706c65010105000c73746f636b40312f7065617200").await;
 
         let event = |author| Event {
             key: key.clone(),
@@ -146,11 +149,11 @@ mod tests {
             author,
         };
         let host = || "server".parse().unwrap();
-        let app = Author::App("shop".parse().unwrap(), host());
+        let app = Author::App(call(Input::Event(position)), host());
         let events = vec![event(Author::Locket), event(Author::Host(host())), event(app)];
         sample(
             &Page { events, position },
-            "00000067030d73746f636b40312f6170706c6501010500ac0280b0adfad568000d73746f636b40312f6170706c6501010500ac0280b0adfad56801067365727665720d73746f636b40312f6170706c6501010500ac0280b0adfad568020473686f7006736572766572ac02",
+            "0000006c030d73746f636b40312f6170706c6501010500ac0280b0adfad568000d73746f636b40312f6170706c6501010500ac0280b0adfad56801067365727665720d73746f636b40312f6170706c6501010500ac0280b0adfad568020473686f70ac0200ac0206736572766572ac02",
         ).await;
 
         sample(&Ok::<_, AppendError>(position), "0000000300ac02").await;

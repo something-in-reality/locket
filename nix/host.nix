@@ -49,6 +49,11 @@ in
           are reached like the addresses of apps.
         '';
       };
+      records = lib.mkOption {
+        type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+        default = [ ];
+        description = "The DNS records of the services, with the fields of Cloudflare's API. One without a `type` has the addresses of the public hosts.";
+      };
       public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP, HTTPS and the relay";
     };
 

@@ -9,11 +9,11 @@
 //! The log host serves its log and accepts logins:
 //!
 //! ```no_run
-//! use locket_core::{Author, Log, PublicKey, SecretKey};
+//! use locket_core::{Author, DurableLog, PublicKey, SecretKey};
 //! use locket_net::{Net, Public, Stream};
 //!
 //! # async fn start_session(stream: Stream) {}
-//! async fn run<L: Log + 'static, F: Future<Output = L> + Send + 'static>(
+//! async fn run<L: DurableLog + 'static, F: Future<Output = L> + Send + 'static>(
 //!     key: SecretKey,
 //!     locket: PublicKey,
 //!     log: impl Fn(Author) -> F + Send + Sync + 'static,
@@ -50,7 +50,7 @@ use std::{collections::BTreeMap, io, pin::pin, sync::Arc};
 
 use futures::{FutureExt, StreamExt};
 use iroh::{
-    Endpoint, RelayConfig,
+    Endpoint, RelayConfig, RelayUrl,
     endpoint::{
         Builder, Connection, RecvStream, SendStream,
         presets::{self, Preset},
@@ -58,7 +58,7 @@ use iroh::{
     protocol::{Router, RouterBuilder},
 };
 use iroh_mdns_address_lookup::MdnsAddressLookup;
-use locket_core::{Author, HostName, Log, PublicKey, SecretKey, relay_token};
+use locket_core::{Author, DurableLog, HostName, PublicKey, SecretKey, relay_token};
 use tokio::{io::Join, sync::watch};
 
 use crate::{client::Client, server::Handler, wire::Call};
@@ -125,10 +125,10 @@ impl Net {
     /// Returns the log that `host` serves.
     ///
     /// It connects when it is used, and again after 1 s when the connection is lost. A blob is
-    /// transferred through a temporary file, and [`load`](Log::load) returns it after it has
-    /// verified the digest.
+    /// transferred through a temporary file, and [`load`](locket_core::Log::load) returns it after
+    /// it has verified the digest.
     #[must_use]
-    pub fn log(&self, host: PublicKey) -> impl Log + Clone + use<> {
+    pub fn log(&self, host: PublicKey) -> impl DurableLog + Clone + use<> {
         Client::new(self.clone(), host)
     }
 
@@ -160,7 +160,7 @@ impl Net {
         login: impl Fn(Stream) -> F + Send + Sync + 'static,
     ) -> RouterBuilder
     where
-        L: Log + 'static,
+        L: DurableLog + 'static,
         G: Future<Output = L> + Send + 'static,
         F: Future<Output = ()> + Send + 'static,
     {
@@ -208,7 +208,7 @@ impl Net {
     }
 
     async fn connect(&self, host: PublicKey) -> io::Result<Connection> {
-        self.use_relay(host).await;
+        self.use_relay_of(host).await;
         let connection = self.endpoint.connect(host, wire::ALPN).await.map_err(io::Error::other)?;
         let proof = self.key.sign(&wire::proof(&connection)?);
         connection.open_uni().await?.write_all(&proof.to_bytes()).await?;
@@ -216,16 +216,20 @@ impl Net {
         Ok(connection)
     }
 
-    /// Sends the token of the locket to the relay of `host`, if that is one of the locket.
-    async fn use_relay(&self, host: PublicKey) {
+    /// Uses a relay of the locket, beside those with which this machine was connected.
+    pub async fn use_relay(&self, url: RelayUrl) {
+        let relay = RelayConfig::new(url.clone(), None).with_auth_token(relay_token(&self.locket));
+        self.endpoint.insert_relay(url, Arc::new(relay)).await;
+    }
+
+    /// Uses the relay that `host` prefers, if it is one of the locket: only those have no TLS.
+    async fn use_relay_of(&self, host: PublicKey) {
         let Ok(lookup) = self.endpoint.address_lookup() else { return };
         let mut found = pin!(lookup.resolve(host).filter_map(async |item| item.ok()?.ok()));
-        let Some(item) = found.next().await else { return };
-        // The relays of iroh have a certificate, and those of a locket do not.
-        for url in item.endpoint_info().relay_urls().filter(|url| url.scheme() == "http") {
-            let relay = RelayConfig::new(url.clone(), None);
-            let relay = relay.with_auth_token(relay_token(&self.locket));
-            self.endpoint.insert_relay(url.clone(), Arc::new(relay)).await;
+        let found = found.next().await;
+        let urls = found.iter().flat_map(|item| item.endpoint_info().relay_urls());
+        for url in urls.filter(|url| url.scheme() == "http") {
+            self.use_relay(url.clone()).await;
         }
     }
 
