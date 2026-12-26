@@ -446,7 +446,8 @@ impl Simulated {
     async fn start_secrets(&self) {
         if !self.world().has_secrets {
             let key = self.world().key.clone();
-            let has_secrets = system::decrypt_secrets(self, &key).await.is_ok();
+            let has_secrets =
+                system::decrypt_secrets(self, &key, "/run/current-system").await.is_ok();
             self.world().has_secrets = has_secrets;
         }
     }
@@ -496,10 +497,6 @@ impl Machine for Simulated {
                 anyhow::ensure!(world.store.contains(*path), "it is not valid");
                 world.set_profile(profile.contains("/system-profiles/"), path);
                 Ok(String::new())
-            }
-            ("find", ["/run/nixos", ..]) => {
-                let is_half = self.world().memory.contains_key(Path::new(START_LIST));
-                Ok(if is_half { START_LIST } else { "" }.into())
             }
             ("mkdir", _) => Ok(String::new()),
             ("bootctl", ["--print-esp-path"]) => Ok("/boot".into()),
@@ -578,16 +575,21 @@ impl Machine for Simulated {
         Ok(())
     }
 
-    async fn connect(&self, _: &Path) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
         Err::<tokio::io::DuplexStream, _>(io::ErrorKind::Unsupported.into())
     }
 }
 
 /// A log with an archive for each system, whose contents are its path.
+#[derive(Clone)]
 struct Archives(BTreeMap<Digest, String>);
 
 #[expect(clippy::unused_async_trait_impl, reason = "the trait has asynchronous functions")]
 impl Log for Archives {
+    fn ordered(&self) -> Self {
+        self.clone()
+    }
+
     async fn read(&self, _: &[Key], _: Option<Position>) -> Page {
         pending().await
     }

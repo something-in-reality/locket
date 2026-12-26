@@ -27,7 +27,15 @@ url.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 locket-core = { workspace = true, features = ["contract"] }
-tokio = { workspace = true, features = ["test-util"] }
+reqwest.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "test-util"] }
+
+# Needs the key of an account, so it runs only by its name.
+[[test]]
+name = "bucket"
+harness = false
+test = false
 
 [lints]
 workspace = true

@@ -31,7 +31,7 @@ let
   imported =
     host: directory: name:
     lib.findFirst lib.pathExists
-      (throw "host `${host}`: there is no `${directory}/${name}`: add `${directory}/${name}.nix`")
+      (throw "host `${host}`: there is no `${directory}/${name}`: add `${directory}/${name}.nix`, or run `git add` if it exists")
       [
         "${root}/${directory}/${name}.nix"
         "${root}/${directory}/${name}/default.nix"
@@ -92,12 +92,20 @@ let
       ]
       ++ map (imported name "modules") host.modules
       ++ map (imported name "users") host.users
-      ++ lib.optionals (!isDarwin host) [
-        (import ./host.nix {
-          package = self.packages.${host.platform}.default;
-          secrets = secretsOf host;
-          inherit (host) public;
-        })
+      ++ [
+        (
+          if isDarwin host then
+            import ./darwin.nix {
+              package = self.packages.${host.platform}.default;
+              secrets = secretsOf host;
+            }
+          else
+            import ./host.nix {
+              package = self.packages.${host.platform}.default;
+              secrets = secretsOf host;
+              inherit (host) public;
+            }
+        )
       ]
       ++ lib.optional ((config.google-cloud.machines or { }) ? ${name}) ./google-cloud.nix
       ++ lib.optionals (host.users != [ ]) [

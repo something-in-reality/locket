@@ -1,5 +1,5 @@
 {
-  inputs.locket.url = "github:something-in-reality/locket";
+  inputs.locket.url = "github:something-in-reality/locket/0.6";
 
   outputs =
     inputs:
@@ -12,7 +12,10 @@
       hosts.laptop = {
         platform = "aarch64-linux";
         users = [ "alice" ];
-        modules = [ "base" ];
+        modules = [
+          "base"
+          "laptop"
+        ];
       };
     };
 }

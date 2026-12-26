@@ -3,11 +3,11 @@
 # This module and `locket` share:
 #
 # - `$CREDENTIALS_DIRECTORY/locket`: the credential of the host.
-# - `locket host secrets`: decrypts the secrets of `/run/current-system` into the directory `/run/secrets`.
+# - `locket host secrets <system>`: decrypts the secrets of the system into the directory `/run/secrets`.
 # - `locket-connected.service`, which runs `locket host watch <seconds>`: it ends when the host has been connected, and
 #   fails if the host has to reboot. The unit of a switch starts it.
-# - `/run/sshd.socket`: `sshd -i` serves each connection, and accepts the keys in `/run/locket/authorized_keys`, a file that
-#   the daemon writes, for every user.
+# - `$LOCKET_SSHD`: `sshd -i` serves each connection to this Unix socket, and accepts the keys in
+#   `/run/locket/authorized_keys`, a file that the daemon writes, for every user.
 {
   package,
   # The encrypted secrets, by their paths in `/run/secrets`.
@@ -119,7 +119,7 @@ in
       }
       {
         assertion = isDefined options.services.openssh.enable -> isDefined options.services.openssh.ports;
-        message = "host `${host}` runs `sshd`: set `services.openssh.ports`, or to `[ ]` for `locket run` alone";
+        message = "host `${host}` runs `sshd` without a port: set `services.openssh.ports` to `[ 22 ]`, or to `[ ]` if `locket run` is enough";
       }
     ];
 
@@ -129,6 +129,7 @@ in
         wantedBy = [ "multi-user.target" ];
         unitConfig.RequiresMountsFor = credential;
         path = [ config.nix.package ];
+        environment.LOCKET_SSHD = "/run/sshd.socket";
         # One restart at the end of a switch, if this unit has changed.
         stopIfChanged = false;
         serviceConfig = {
@@ -158,7 +159,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = "${daemon} secrets";
+          ExecStart = "${daemon} secrets /run/current-system";
           LoadCredential = "locket:${credential}";
           RuntimeDirectory = "secrets";
           # A switch that changes a secret stops this unit, and the others keep theirs until it has started again.
@@ -167,9 +168,24 @@ in
         };
       };
 
+      # Runs whenever `local-fs.target` starts, also after this has failed.
+      missing-file-systems = {
+        description = "Fails if a file system is missing";
+        wantedBy = [ "local-fs.target" ];
+        after = [ "local-fs.target" ];
+        unitConfig.DefaultDependencies = false;
+        serviceConfig.Type = "oneshot";
+        script = ''
+          required=$(systemctl show --property=Requires --value local-fs.target)
+          missing=$(systemctl list-units --all --plain --no-legend --state=inactive,failed -- $required)
+          [ -z "$missing" ] || { echo "$missing"; exit 1; }
+        '';
+      };
+
       # `boot-complete.target` starts it in a boot that systemd-boot counts. The unit of a switch starts it.
       locket-connected = {
         description = "Waits until the host has been connected";
+        path = [ config.nix.package ];
         # Its failure keeps the boot from counting as good.
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];
@@ -185,7 +201,11 @@ in
       };
     };
 
-    # A file system that is missing is a failed unit, and the host remains reachable.
+    # The command for whoever deploys from this host.
+    environment.systemPackages = [ package ];
+    nix.extraOptions = "extra-experimental-features = nix-command flakes";
+
+    # A host remains reachable without one of its file systems, and `missing-file-systems` fails.
     systemd.enableEmergencyMode = lib.mkDefault false;
 
     # A switch starts each active target again, and would wait for `locket-connected`.
@@ -206,7 +226,7 @@ in
       # A session whose connection is dead does not hold back a reboot.
       settings.ClientAliveInterval = lib.mkDefault 60;
     };
-    systemd.sockets.sshd.listenStreams = [ "/run/sshd.socket" ];
+    systemd.sockets.sshd.listenStreams = [ config.systemd.services.locket.environment.LOCKET_SSHD ];
 
     boot = {
       loader.grub.enable = lib.mkDefault false;
