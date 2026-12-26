@@ -47,10 +47,14 @@ interface on-switched {
 }
 
 interface failed {
+    use locket:log/types@0.6.0.{position};
+
     /// The failure of a unit or an app. The id is `<host>/<unit>` or `<app>`.
     record failed {
         /// The error message.
         reason: string,
+        /// The position of the event at which the app has stopped, if it was handling one.
+        event: option<position>,
     }
 }
 
@@ -58,6 +62,16 @@ interface on-failed {
     use locket:log/types@0.6.0.{meta};
     use failed.{failed};
     handle: async func(event: meta, value: option<failed>);
+}
+
+interface handled {
+    use locket:log/types@0.6.0.{position};
+
+    /// The progress of an app. The id is the name of the app.
+    record handled {
+        /// The position up to which the app has handled the log.
+        position: position,
+    }
 }
 
 interface request {

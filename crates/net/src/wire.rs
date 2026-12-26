@@ -131,12 +131,12 @@ mod tests {
         )
         .await;
 
-        let mut batch = Batch::after(position);
+        let mut batch = Batch { id: 7, ..Batch::after(position) };
         batch.app = Some("shop".parse().unwrap());
         batch.reads.insert(Key::from("order@1"));
         batch.publish("apple", Some(&Stock(5)));
         batch.publish::<Stock>("pear", None);
-        sample(&Call::Append(batch), "0000003301ac02010473686f7001076f726465724031020d73746f636b40312f6170706c65010105000c73746f636b40312f7065617200").await;
+        sample(&Call::Append(batch), "000000340107ac02010473686f7001076f726465724031020d73746f636b40312f6170706c65010105000c73746f636b40312f7065617200").await;
 
         let event = |author| Event {
             key: key.clone(),

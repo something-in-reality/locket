@@ -1,0 +1,28 @@
+[package]
+name = "test-apps"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+http = "1"
+wasip3 = { version = "0.12", features = ["http-compat"] }
+wit-bindgen = "0.64.1"
+
+[[example]]
+name = "sales"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "supply"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "counter"
+crate-type = ["cdylib"]

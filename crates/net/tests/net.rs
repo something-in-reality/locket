@@ -128,7 +128,7 @@ async fn position(log: &impl Log) -> Position {
 
 fn failed(after: Position, id: &str) -> Batch {
     let mut batch = Batch::after(after);
-    batch.publish(id, Some(&Failed { reason: "example".into() }));
+    batch.publish(id, Some(&Failed { event: None, reason: "example".into() }));
     batch
 }
 
