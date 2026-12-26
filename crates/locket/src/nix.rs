@@ -10,18 +10,21 @@ use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
 use locket_core::{AppName, Digest, HostName};
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 use tokio::{
     io::empty,
     process::{Child, Command},
 };
 
-use crate::process::output;
+use crate::{process::output, providers::google_cloud::GoogleCloud};
 
 /// The configuration, as `flake.nix` declares it.
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
     pub(crate) log: Log,
-    pub(crate) hosts: BTreeMap<HostName, serde_json::Value>,
+    pub(crate) hosts: BTreeMap<HostName, Value>,
+    pub(crate) google_cloud: Option<GoogleCloud>,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +41,8 @@ pub(crate) struct Host {
     pub(crate) public: bool,
     /// The local ports of the services of its modules, by their addresses.
     pub(crate) addresses: BTreeMap<String, u16>,
+    /// The records of its modules.
+    pub(crate) records: Vec<Value>,
     pub(crate) outputs: String,
 }
 

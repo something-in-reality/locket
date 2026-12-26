@@ -51,6 +51,7 @@ locket-log = { path = "crates/log" }
 locket-net = { path = "crates/net" }
 locket-runtime = { path = "crates/runtime" }
 locket-web = { path = "crates/web" }
+object_store = { version = "0.14", default-features = false, features = ["gcp"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.10"
 rcgen = "0.14.10"

@@ -20,7 +20,7 @@ use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Shape, World, link};
 use tokio::time::{Instant, timeout};
 
-use crate::{diff, key, nix};
+use crate::{diff, key, nix, providers};
 
 /// The contents of an archive that the log does not have.
 const ABSENT: [u8; 32] = [0; 32];
@@ -52,11 +52,17 @@ struct Linked {
     shapes: BTreeMap<String, Shape>,
     /// The components that the log does not have.
     components: Vec<PathBuf>,
+    /// The DNS records of the modules.
+    records: Vec<serde_json::Value>,
 }
 
-/// Connects to the log.
-pub(crate) async fn open() -> Result<Locket<impl Log>> {
+/// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is set.
+pub(crate) async fn open(shows: Option<bool>) -> Result<Locket<impl Log>> {
     let (key, declared) = (key::locket()?, nix::configuration().await?);
+    // r[provider.failed]
+    if let Some(shows) = shows {
+        providers::machines(&key, &declared, shows).await?;
+    }
     let (net, host) = (Net::locket(key.clone(), Public).await?, &declared.log.hosts[0]);
     let log = net.log(derive_key(&key, &host.to_string()).public());
     if timeout(Duration::from_secs(5), log.read(&[], None)).await.is_err() {
@@ -70,7 +76,7 @@ impl<L: Log> Locket<L> {
     /// Prints what a deployment would change.
     pub(crate) async fn diff(&self) -> Result<()> {
         let deployed = self.deployed().await?;
-        let (hosts, Linked { declared, mut worlds, .. }) = self.prepare(&deployed).await?;
+        let (hosts, Linked { declared, mut worlds, records, .. }) = self.prepare(&deployed).await?;
         for App { component, .. } in deployed.declared.apps.values() {
             if let Some(contents) = self.log.load(*component).await {
                 let mut bytes = Vec::new();
@@ -83,19 +89,23 @@ impl<L: Log> Locket<L> {
             diff::app(app, &worlds)
         }));
         println!("{}", if changes.is_empty() { "no changes".into() } else { changes.join("\n") });
-        Ok(())
+        let account = providers::cloudflare(&self.key, true)?;
+        providers::names(account.as_ref(), &self.log, &declared, &records).await
     }
 
     /// Deploys the configuration, and prints the outcome of each host. Fails if one has not switched.
     pub(crate) async fn deploy(&self) -> Result<ExitCode> {
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
-        let (mut hosts, Linked { declared, shapes, components, .. }) =
+        let (mut hosts, Linked { declared, shapes, components, records, .. }) =
             self.prepare(&deployed).await?;
         self.store(&mut hosts, &components).await?;
 
-        let (number, declared) = (deployed.configuration.number + 1, Encoded::new(&declared));
-        let next = Configuration { number, hosts, declared, commit };
+        let number = deployed.configuration.number + 1;
+        let next = Configuration { number, hosts, declared: Encoded::new(&declared), commit };
+        // A public host orders the certificate of a new name as soon as it has the configuration.
+        let account = providers::cloudflare(&self.key, false)?;
+        let named = providers::names(account.as_ref(), &self.log, &declared, &records).await;
         let mut batch = Batch::after(deployed.position);
         batch.publish("", Some(&Signed::new(&next, &self.key)));
         // r[event.shape]
@@ -107,6 +117,10 @@ impl<L: Log> Locket<L> {
         })?;
         println!("deployment {number}");
         let succeeded = self.follow(position, &next, |line| println!("{line}")).await;
+        // An address was not known yet.
+        if named.is_err() {
+            providers::names(account.as_ref(), &self.log, &declared, &records).await?;
+        }
         Ok(u8::from(!succeeded).into())
     }
 
@@ -150,7 +164,8 @@ impl<L: Log> Locket<L> {
         let archives = old.values().flat_map(|host| &host.archives);
         let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, .. }) in hosts {
+        for (name, nix::Host { path, secrets, records, .. }) in hosts {
+            linked.records.extend(records);
             let key = self.host(&name);
             let secrets = secrets.iter().map(|(secret, file)| {
                 let contents = key::unseal(file, &format!("modules/{secret}.secret"), &self.key)?;
@@ -390,7 +405,7 @@ mod tests {
             };
             let addresses = service.map(|address| (address.to_owned(), 8080));
             let host = json!({
-                "path": "", "secrets": {}, "outputs": "", "public": public,
+                "path": "", "secrets": {}, "outputs": "", "public": public, "records": [],
                 "addresses": addresses.into_iter().collect::<BTreeMap<_, _>>(),
             });
             let host = ("server".parse().unwrap(), serde_json::from_value(host).unwrap());

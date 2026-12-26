@@ -2582,6 +2582,7 @@ dependencies = [
  "locket-net",
  "locket-runtime",
  "locket-web",
+ "object_store",
  "rand 0.10.4",
  "reqwest",
  "rustix",

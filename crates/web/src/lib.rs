@@ -148,7 +148,8 @@ impl Site {
         state.public.contains(&self.credential.name)
     }
 
-    /// Publishes the addresses of this host as iroh determines them, while it is public.
+    /// Publishes the addresses of this host as iroh determines them, while it is public or there is
+    /// no configuration.
     async fn publish_address(&self, endpoint: &Endpoint, log: &impl Log) {
         let (mut state, mut reports) = (self.state.subscribe(), endpoint.net_report());
         let host = &self.credential.name;
@@ -162,7 +163,8 @@ impl Site {
                 let state = state.borrow_and_update();
                 let is_new = address.is_some() && address.as_ref() != state.addresses.get(host);
                 let mut batch = Batch::after(state.position);
-                if self.is_public(&state) && is_new {
+                // Before the first configuration, `locket deploy` makes the DNS records with it.
+                if (self.is_public(&state) || state.hosts.is_empty()) && is_new {
                     batch.publish(host, address.as_ref());
                 }
                 batch

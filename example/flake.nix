@@ -21,6 +21,13 @@
         storage = "gs://example-log";
       };
 
+      google-cloud = {
+        project = "example";
+        zone = "us-central1-a";
+        image = "projects/example/global/images/locket-0-6-0";
+        machines.server = "c4a-standard-1";
+      };
+
       hosts.server = {
         platform = "aarch64-linux";
         public = true;
