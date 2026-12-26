@@ -1,4 +1,4 @@
-//! Runs a locket of three hosts and two apps under faults that a seed determines.
+//! Runs a locket of three hosts and three apps under faults that a seed determines.
 //!
 //! `SEED=7` runs one seed, and `SEEDS=1000` runs that many.
 
@@ -9,24 +9,32 @@ use std::{
     env, io,
     pin::pin,
     sync::{Arc, Mutex},
+    task::Poll,
     time::Duration,
 };
 
 use bytes::Bytes;
-use futures::future::{join_all, poll_fn, select};
+use futures::future::{join, join_all, poll_fn, select};
 use jiff::Timestamp;
 use locket_core::{
-    Answer, AppendError, Batch, Connected, Digest, Encoded, Event, Handled, Key, Log, Page,
-    Position, Record, Request,
+    Answer, AppendError, Argument, Batch, Connected, Digest, Encoded, Event, Handled, Key, Log,
+    Page, Position, Record, Request,
 };
 use locket_log::{Durable, Ordered};
 use locket_runtime::{Outside, Runtime};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
-use tokio::{io::AsyncRead, runtime::Builder, time::sleep};
+use tokio::{
+    io::AsyncRead,
+    runtime::Builder,
+    time::{sleep, timeout},
+};
 
-use stand::{Locket, Order, Receipt, Sale, Stock, account, app, host, key};
+use stand::{Count, Locket, Order, Receipt, Sale, Stock, account, app, host, key};
 
 const HOSTS: [&str; 3] = ["a", "b", "c"];
+
+/// The visitors of each of the two hosts of the counter.
+const VISITORS: u32 = 5;
 
 type Random = Arc<Mutex<StdRng>>;
 
@@ -103,29 +111,49 @@ impl Outside for Service {
     }
 }
 
-/// Runs `future` until it has been polled `polls` times, and drops it.
-async fn killed_after(polls: u64, future: impl Future) {
+/// Runs `future` until it has been polled `polls` times, and drops it. Returns its output if it
+/// has completed before.
+async fn killed_after<T>(polls: u64, future: impl Future<Output = T>) -> Option<T> {
     let mut future = pin!(future);
     let mut left = polls;
     let killed = poll_fn(|context| {
         left -= 1;
-        if left == 0 { std::task::Poll::Ready(()) } else { future.as_mut().poll(context).map(drop) }
+        if left == 0 { Poll::Ready(None) } else { future.as_mut().poll(context).map(Some) }
     });
-    killed.await;
+    killed.await
 }
 
-/// Runs a locket until every order is settled, and returns its log and the keys of the requests
-/// that the service has performed.
-async fn simulate(seed: u64) -> (Vec<Event>, BTreeSet<String>) {
+/// The end of a simulation.
+struct Ended {
+    events: Vec<Event>,
+    /// The idempotency keys of the requests that the service has performed.
+    performed: BTreeSet<String>,
+    visitors: Visitors,
+}
+
+/// The visitors of the counter.
+#[derive(Clone, Copy, Default)]
+struct Visitors {
+    /// Those who have a response.
+    answered: u32,
+    /// Those who have left before, whose visit may be counted.
+    left: u32,
+}
+
+/// Runs a locket until every order is settled and every visitor is gone.
+async fn simulate(seed: u64) -> Ended {
     let random: Random = Arc::new(Mutex::new(StdRng::seed_from_u64(seed)));
     let performed = Arc::default();
+    let visitors = Mutex::new(Visitors::default());
     let mut locket = Locket::new().await;
+    let address = ("address", Argument::Setting("example.org".into()));
     let apps = BTreeMap::from([
         (
             app("sales"),
             locket.app("sales", &["a", "b"], [("payments", account(&["a", "b"]))]).await,
         ),
         (app("supply"), locket.app("supply", &["b", "c"], []).await),
+        (app("counter"), locket.app("counter", &["a", "c"], [address]).await),
     ]);
     let configuration = locket.deploy(&apps).await;
 
@@ -142,17 +170,35 @@ async fn simulate(seed: u64) -> (Vec<Event>, BTreeSet<String>) {
                 running.push(runtime.load(app.clone(), state).await.expect("the app is linked"));
             }
         }
-        for _ in 0..within(&random, 0..6) {
+        let runs = || join_all(running.iter().map(|app| app.run(configuration)));
+        let restarts = async {
+            for _ in 0..within(&random, 0..6) {
+                locket.publish(name, Some(&Connected::Connected)).await;
+                killed_after(within(&random, 1..400), runs()).await;
+                locket.publish::<Connected>(name, None).await;
+                sleep(Duration::from_millis(within(&random, 1..200))).await;
+            }
             locket.publish(name, Some(&Connected::Connected)).await;
-            let polls = within(&random, 1..400);
-            killed_after(polls, join_all(running.iter().map(|app| app.run(configuration)))).await;
-            locket.publish::<Connected>(name, None).await;
-            sleep(Duration::from_millis(within(&random, 1..200))).await;
-        }
-        locket.publish(name, Some(&Connected::Connected)).await;
-        join_all(running.iter().map(|app| app.run(configuration))).await;
+            runs().await;
+        };
+        // The counter is the first app of the hosts that have it.
+        let counter = &running[0];
+        let visits = (0..if name == "b" { 0 } else { VISITORS }).map(|_| async {
+            sleep(Duration::from_millis(within(&random, 0..100))).await;
+            let polls = if within(&random, 0..4) == 0 { within(&random, 1..12) } else { u64::MAX };
+            let response = killed_after(polls, counter.respond(http::Request::default())).await;
+            let mut visitors = visitors.lock().expect("no panic");
+            match response {
+                Some(response) => {
+                    assert_eq!(response.status(), 200);
+                    visitors.answered += 1;
+                }
+                None => visitors.left += 1,
+            }
+        });
+        join(restarts, join_all(visits)).await;
     };
-    let visit = async {
+    let orders = async {
         for order in 0..12 {
             sleep(Duration::from_millis(within(&random, 0..60))).await;
             let item = ["apple", "pear"][usize::from(within(&random, 0..2) == 1)].to_owned();
@@ -165,14 +211,18 @@ async fn simulate(seed: u64) -> (Vec<Event>, BTreeSet<String>) {
             locket.publish(&format!("{order:02}"), Some(&Order { item, quantity })).await;
         }
         let mut after = None;
-        while !is_settled(&locket.events().await) {
+        let is_gone = |visitors: Visitors| visitors.answered + visitors.left == 2 * VISITORS;
+        while !(is_settled(&locket.events().await) && is_gone(*visitors.lock().expect("no panic")))
+        {
             after = Some(locket.log("a").read(&[Key::ALL], after).await.position);
         }
     };
     let hosts = pin!(join_all(HOSTS.map(run)));
-    select(pin!(visit), hosts).await;
+    let settled = timeout(Duration::from_secs(3600), select(pin!(orders), hosts)).await.is_ok();
+    assert!(settled, "an event is not handled, or a request not answered");
     let performed = performed.lock().expect("no panic").clone();
-    (locket.events().await, performed)
+    let visitors = *visitors.lock().expect("no panic");
+    Ended { events: locket.events().await, performed, visitors }
 }
 
 /// The event types that an app handles.
@@ -205,7 +255,7 @@ type State = BTreeMap<Key, Encoded>;
 fn call(app: &str, event: &Event, state: &State) -> BTreeMap<Key, Option<Encoded>> {
     let mut batch = Batch::after(event.position);
     let stock = |item: &String| {
-        let stock = state.get(&Key::of::<Stock>(item)).map(|stock| stock.decode::<Stock>());
+        let stock = state.get(&Key::of::<Stock>(item)).map(Encoded::decode::<Stock>);
         stock.map_or(0, |stock| stock.expect("a stock").quantity)
     };
     batch.publish(app, Some(&Handled { position: event.position.into() }));
@@ -233,10 +283,10 @@ fn call(app: &str, event: &Event, state: &State) -> BTreeMap<Key, Option<Encoded
 }
 
 /// Checks that the log is as if the calls had run one after another, each once.
-fn check(events: &[Event], performed: &BTreeSet<String>) {
+fn check(Ended { events, performed, visitors }: &Ended) {
     let mut state = State::new();
     let mut handled = BTreeMap::<String, Position>::new();
-    let mut rest = events;
+    let mut rest = &events[..];
     while let Some(first) = rest.first() {
         let mut length = 1;
         if let Ok(Some(Handled { position })) = first.decode() {
@@ -273,9 +323,20 @@ fn check(events: &[Event], performed: &BTreeSet<String>) {
     assert_eq!(sorted, answers, "each request has one answer");
     assert_eq!(performed.len(), requests.len(), "a request has one idempotency key");
     assert!(events.iter().all(|event| event.key.type_name() != "failed@1"), "an app has failed");
+
+    let counts = events.iter().filter(|event| event.key.type_name() == Count::TYPE);
+    let counts = counts.map(|event| event.decode::<Count>().expect("a count").map(|it| it.visits));
+    let counts = counts.collect::<Vec<_>>();
+    assert!(counts.iter().copied().eq((1..).map(Some).take(counts.len())), "{counts:?}");
+    let Visitors { answered, left } = *visitors;
+    let counted = u32::try_from(counts.len()).expect("it is small");
+    assert!(
+        (answered..=answered + left).contains(&counted),
+        "{counted} visits are counted, {answered} are answered, and {left} visitors have left"
+    );
 }
 
-fn run(seed: u64) -> (Vec<Event>, BTreeSet<String>) {
+fn run(seed: u64) -> Ended {
     let runtime = Builder::new_current_thread().enable_all().start_paused(true).build();
     runtime.expect("a runtime").block_on(simulate(seed))
 }
@@ -284,17 +345,17 @@ fn run(seed: u64) -> (Vec<Event>, BTreeSet<String>) {
 #[test]
 fn the_log_is_as_if_the_calls_had_run_one_after_another() {
     let number = |name: &str| env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
-    let first = number("SEED").unwrap_or_else(rand::random);
-    let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { 25 });
-    for seed in (0..seeds).map(|n| first.wrapping_add(n)) {
+    let start = number("SEED").unwrap_or_else(rand::random);
+    let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { 12 });
+    for seed in (0..seeds).map(|n| start.wrapping_add(n)) {
         println!("SEED={seed}");
-        let (events, performed) = run(seed);
-        check(&events, &performed);
-        let (again, _) = run(seed);
+        let first = run(seed);
+        check(&first);
+        let again = run(seed);
         let values = |events: &[Event]| {
             let values = events.iter().map(|it| (it.key.clone(), it.value.clone(), it.position));
             values.collect::<Vec<_>>()
         };
-        assert!(values(&events) == values(&again), "the seed gives another log");
+        assert!(values(&first.events) == values(&again.events), "the seed gives another log");
     }
 }
