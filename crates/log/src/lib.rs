@@ -218,9 +218,10 @@ impl Shared {
         let snapshot = files::encode(&self.events().file(Position::default(), last));
         let snapshot = files::Contents::Left(Cursor::new(snapshot));
         files::write(&self.storage, files::path("snapshot", number), snapshot).await?;
-        // Times of the storage are compared with each other, and not with the clock of this host.
         let snapshots = files::list::<u64>(&self.storage, "snapshot", 0).await?;
-        let now = snapshots.iter().map(|(_, file)| file.last_modified).max().unwrap_or_default();
+        // The last time, by the storage, at which no other process had opened the log. A later one can
+        // have stored blobs since, which these events do not reference.
+        let now = self.storage.head(&files::path("log", number)).await?.last_modified;
         let start = now - RETENTION;
         let old = files::list::<u64>(&self.storage, "log", 0).await?.into_iter();
         let old = old.filter(|(_, file)| file.last_modified < start && file.size > 0);

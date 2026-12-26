@@ -7,15 +7,19 @@ mod support;
 use std::{
     collections::BTreeMap,
     env,
-    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
+use futures::{FutureExt as _, StreamExt as _};
 use locket_core::{
     AppendError, Author, Batch, Call, Digest, Event, Input, Key, Log, Page, Position, Record,
 };
 use locket_log::{Error, Store};
-use object_store::{ObjectStoreExt as _, path::Path};
+use object_store::{ObjectStore as _, ObjectStoreExt as _, memory::InMemory, path::Path};
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng, seq::IndexedRandom as _};
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -191,7 +195,12 @@ async fn handle(store: &Store) {
 }
 
 /// Serves the log until another process takes it over.
-async fn process(bucket: Bucket, history: Shared, mut rng: SmallRng) -> Result<(), Error> {
+async fn process(
+    bucket: Bucket,
+    opened: Arc<AtomicBool>,
+    history: Shared,
+    mut rng: SmallRng,
+) -> Result<(), Error> {
     let store = loop {
         match Store::open(Arc::new(bucket.clone())).await {
             Ok(store) => break store,
@@ -199,6 +208,7 @@ async fn process(bucket: Bucket, history: Shared, mut rng: SmallRng) -> Result<(
             Err(error) => return Err(error),
         }
     };
+    opened.store(true, Relaxed);
     let mut fork = || SmallRng::seed_from_u64(rng.random());
     let (first, second, third, fourth, fifth) = (fork(), fork(), fork(), fork(), fork());
     let writes = rng.random_bool(0.8);
@@ -236,10 +246,13 @@ async fn run(seed: u64) {
     for _ in 0..rng.random_range(1..6) {
         let bucket = Bucket::new(&objects, 30..80, rng.random());
         let mut tasks = JoinSet::new();
-        let process =
-            process(bucket.clone(), history.clone(), SmallRng::seed_from_u64(rng.random()));
-        tasks.spawn(process);
-        sleep(Duration::from_millis(rng.random_range(0..3000))).await;
+        let opened = Arc::<AtomicBool>::default();
+        let rng_of_process = SmallRng::seed_from_u64(rng.random());
+        tasks.spawn(process(bucket.clone(), opened.clone(), history.clone(), rng_of_process));
+        // Several processes can open the log at the same moment.
+        if rng.random_bool(0.7) {
+            sleep(Duration::from_millis(rng.random_range(0..3000))).await;
+        }
         // Each of these runs another task up to its next await.
         for _ in 0..rng.random_range(0..200) {
             yield_now().await;
@@ -248,7 +261,9 @@ async fn run(seed: u64) {
             bucket.killed.set(()).unwrap();
         } else {
             replaced.push(tasks);
-            if rng.random_bool(0.5) {
+            // While a process that opens the log is suspended for a month, the file that it is about to
+            // create can have been created and deleted.
+            if rng.random_bool(0.5) && opened.load(Relaxed) {
                 bucket.suspended.send_replace(true);
                 suspended.push(bucket);
             }
@@ -362,6 +377,40 @@ fn check(events: &[Event], end: Position, history: &History, objects: &Objects) 
     let caused = events.iter().filter(|event| event.key.starts_with(&Key::of::<Note>("a")));
     let caused: Vec<_> = caused.map(|event| event.position).collect();
     assert!(caused.starts_with(&handled.collect::<Vec<_>>()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_log_is_taken_over_while_it_is_written() {
+    for seed in 0..100 {
+        let objects = Arc::default();
+        let open = async |seed| {
+            let bucket = Bucket { has_faults: false, ..Bucket::new(&objects, 30..80, seed) };
+            Store::open(Arc::new(bucket)).await.unwrap()
+        };
+        let old = open(seed).await;
+        let log = old.log(Author::Locket);
+        let append = async {
+            loop {
+                let mut batch = Batch::after(log.read(&[], None).await.position);
+                batch.publish("", Some(&Counter(0)));
+                log.append(batch).await.unwrap();
+            }
+        };
+        select! {
+            () = append => {}
+            new = timeout(Duration::from_secs(60), sleep(Duration::from_secs(2)).then(|()| open(!seed))) => {
+                drop(new.expect("the other process always creates the next file first"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_log_that_cannot_be_read_is_not_changed() {
+    let storage = Arc::new(InMemory::new());
+    storage.put(&format!("log/{:020}", 1).into(), "damaged".into()).await.unwrap();
+    assert!(matches!(Store::open(storage.clone()).await, Err(Error::Storage(_))));
+    assert_eq!(storage.list(None).count().await, 1);
 }
 
 /// An app that appends without end waits while the storage fails.
