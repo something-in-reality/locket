@@ -196,6 +196,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_blob_is_loaded_from_memory_or_a_file() {
+        let storage = crate::storage("memory:///", None).unwrap();
+        for size in [IN_MEMORY - 1, IN_MEMORY, IN_MEMORY + 1] {
+            let expected = vec![7; usize::try_from(size).unwrap()];
+            let (digest, contents) = receive(&expected[..]).await.unwrap();
+            assert_eq!(digest, blake3::hash(&expected).into());
+            write(&storage, digest, contents).await.unwrap();
+            let mut stored = Vec::new();
+            let mut contents = read(&storage, digest).await.unwrap().unwrap();
+            contents.read_to_end(&mut stored).await.unwrap();
+            assert!(stored == expected);
+        }
+    }
+
+    #[tokio::test]
     async fn a_damaged_blob_is_missing() {
         let storage = crate::storage("memory:///", None).unwrap();
         let (digest, _) = receive(&b"contents"[..]).await.unwrap();
