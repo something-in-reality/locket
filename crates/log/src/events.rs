@@ -15,7 +15,7 @@ use std::{
 };
 
 use jiff::{Timestamp, fmt::serde::timestamp::millisecond};
-use locket_core::{AppendError, Author, Batch, Encoded, Event, Key, Page, Position};
+use locket_core::{AppendError, Author, Batch, Call, Encoded, Event, Input, Key, Page, Position};
 use serde::{Deserialize, Serialize};
 use slatedb::{
     Db, DbIterator, DbSnapshot, KeyValue, WriteBatch,
@@ -132,7 +132,12 @@ impl Events {
                 return Ok(Err(AppendError::Conflict(key)));
             }
         }
-        for blob in batch.events.values().flatten().flat_map(Encoded::blobs) {
+        let input = match &batch.call {
+            Some(Call { input: Input::Request(digest), .. }) => Some(digest),
+            _ => None,
+        };
+        let values = batch.events.values().flatten();
+        for blob in values.flat_map(Encoded::blobs).chain(input) {
             let Some(is_used) = blobs.get_mut(blob) else {
                 return Ok(Err(AppendError::MissingBlob(*blob)));
             };

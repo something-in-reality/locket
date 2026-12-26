@@ -6,7 +6,7 @@
 use std::{collections::BTreeMap, future::pending, path::Path, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use locket_core::{Archive, Encrypted, Failed, HostName, Log, Outcome, SecretKey, System};
+use locket_core::{Archive, Encrypted, FailedUnit, HostName, Log, Outcome, SecretKey, System};
 use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -98,7 +98,8 @@ fn next(state: &State, wanted: &str, last: &Step) -> Step {
     } else if !state.is_copied {
         Step::Copy
     } else if !state.is_next && *last == Step::Boot {
-        let reason = "the boot loader prefers another entry: see `bootctl list`";
+        let reason = "the EFI variables name another boot entry: remove it with \
+                      `bootctl set-preferred \"\"` and `bootctl set-default \"\"`";
         Step::End(Outcome::Failed(reason.into()))
     } else if !state.is_next {
         Step::Boot
@@ -247,7 +248,7 @@ pub(crate) async fn switch(
                     return Ok(Some(Outcome::Failed(messages)));
                 }
                 Step::End(outcome) => {
-                    // It has failed if the system ran before the host received the secrets.
+                    // The unit has failed if the system ran before the host received its secrets.
                     drop(systemctl(machine, &["start", "locket-secrets"]).await);
                     return Ok(Some(outcome));
                 }
@@ -353,7 +354,7 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
             let mut failures = BTreeMap::new();
             for unit in units.iter().flatten() {
                 let reason = journal(machine, &format!("--unit={unit}")).await;
-                failures.insert(format!("{host}/{unit}"), Failed { reason, event: None });
+                failures.insert(format!("{host}/{unit}"), FailedUnit { reason });
             }
             publish(log, &host.to_string(), failures).await;
             published = units;

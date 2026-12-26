@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncRead;
 
-use crate::{AppName, Digest, Encoded, Event, Key, Position, Record};
+use crate::{Call, Digest, Encoded, Event, Key, Position, Record};
 
 /// The log of a locket.
 ///
@@ -81,11 +81,11 @@ pub struct Page {
 /// # Examples
 ///
 /// ```
-/// # use locket_core::{Batch, Failed, Log, Outcome, Page, Switched};
+/// # use locket_core::{Batch, FailedUnit, Log, Outcome, Page, Switched};
 /// # async fn example(log: impl Log, page: Page) -> Result<(), locket_core::AppendError> {
 /// let mut batch = Batch::after(page.position);
 /// batch.publish("server", Some(&Switched { number: 42, outcome: Outcome::Switched }));
-/// batch.publish::<Failed>("server/stalwart.service", None);
+/// batch.publish::<FailedUnit>("server/stalwart.service", None);
 /// log.append(batch).await?;
 /// # Ok(())
 /// # }
@@ -96,8 +96,8 @@ pub struct Batch {
     pub id: u128,
     /// The position up to which the log had been read.
     pub after: Position,
-    /// The app that computed the batch.
-    pub app: Option<AppName>,
+    /// The call that computed the batch, if it was one of an app.
+    pub call: Option<Call>,
     /// The keys and prefixes that the events depend on.
     pub reads: BTreeSet<Key>,
     /// The values to set, or to remove if they are `None`.
@@ -111,7 +111,7 @@ impl Batch {
         Self {
             id: rand::random(),
             after: position,
-            app: None,
+            call: None,
             reads: BTreeSet::new(),
             events: BTreeMap::new(),
         }

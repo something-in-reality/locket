@@ -203,8 +203,8 @@ impl Log for Ordered {
     }
 
     async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
-        let author = match (&self.author, &batch.app) {
-            (Author::Host(host), Some(app)) => Author::App(app.clone(), host.clone()),
+        let author = match (&self.author, &batch.call) {
+            (Author::Host(host), Some(call)) => Author::App(call.clone(), host.clone()),
             (author, _) => author.clone(),
         };
         let Store { events, blobs, appended, .. } = self.store.clone();

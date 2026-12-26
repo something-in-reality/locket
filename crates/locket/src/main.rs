@@ -9,6 +9,7 @@ mod key;
 mod new;
 mod nix;
 mod process;
+mod providers;
 mod run;
 
 use std::{fs, io, io::Read, io::Write, process::ExitCode, time::Duration};
@@ -102,8 +103,8 @@ async fn main() -> ExitCode {
 async fn execute(command: Command) -> Result<ExitCode> {
     match command {
         Command::New { name } => new::locket(&name).await?,
-        Command::Deploy => return deploy::open().await?.deploy().await,
-        Command::Diff => deploy::open().await?.diff().await?,
+        Command::Deploy => return deploy::open(Some(false)).await?.deploy().await,
+        Command::Diff => deploy::open(Some(true)).await?.diff().await?,
         Command::Update { input } => {
             nix::run(["flake", "update"].into_iter().chain(input.as_deref())).await?;
         }

@@ -67,10 +67,12 @@ enum End {
     Daemon,
 }
 
-/// A generation of a profile. Its number is the version of its boot entry.
+/// A generation of a profile.
 #[derive(Clone, Debug)]
 struct Generation {
     system: String,
+    /// The number of the generation in its profile, which is the version of its boot entry.
+    number: usize,
     /// Whether the profile is the one below `system-profiles`.
     is_other: bool,
 }
@@ -79,6 +81,7 @@ struct Generation {
 #[derive(Clone, Debug)]
 struct Entry {
     system: String,
+    version: usize,
     left: Option<u32>,
 }
 
@@ -95,8 +98,9 @@ struct World {
     loader: Option<usize>,
     /// Whether `loader.tmp` exists.
     has_leftover: bool,
-    /// The entry that the user has chosen in the menu.
+    /// The entry that the user prefers, and whether this has ever changed.
     chosen: Option<usize>,
+    has_chosen: bool,
     disk: BTreeMap<PathBuf, Vec<u8>>,
     /// The number of the configuration that the host has received.
     number: u64,
@@ -152,18 +156,19 @@ impl World {
     fn set_profile(&mut self, is_other: bool, system: &str) {
         let last = self.generations.values().rfind(|it| it.is_other == is_other);
         if last.is_none_or(|last| last.system != system) {
-            let version = self.generations.keys().last().map_or(0, |last| last + 1);
-            self.generations.insert(version, Generation { system: system.into(), is_other });
+            let number = last.map_or(1, |last| last.number + 1);
+            let id = self.generations.keys().last().map_or(0, |last| last + 1);
+            self.generations.insert(id, Generation { system: system.into(), number, is_other });
         }
     }
 
     /// Writes the boot entries of the generations, and removes all others.
     fn write_entries(&mut self, system: &str) {
         assert!(!self.has_failed(system), "a system that has failed is started again");
-        self.entries.retain(|version, _| self.generations.contains_key(version));
-        for (version, Generation { system, .. }) in &self.generations {
-            let entry = Entry { system: system.clone(), left: Some(3) };
-            self.entries.entry(*version).or_insert(entry);
+        self.entries.retain(|id, _| self.generations.contains_key(id));
+        for (id, Generation { system, number, .. }) in &self.generations {
+            let entry = Entry { system: system.clone(), version: *number, left: Some(3) };
+            self.entries.entry(*id).or_insert(entry);
         }
     }
 
@@ -176,9 +181,10 @@ impl World {
     /// Removes the generations and the systems that nothing uses.
     fn collect_garbage(&mut self) {
         let last = |is_other| self.generations.iter().rfind(|(_, it)| it.is_other == is_other);
-        let kept = [last(false), last(true)].into_iter().flatten().map(|(version, _)| *version);
-        let kept = kept.collect::<BTreeSet<_>>();
-        self.generations.retain(|version, _| kept.contains(version));
+        let kept = [last(false), last(true)].into_iter().flatten().map(|(id, _)| *id);
+        // Nobody removes the system that they prefer.
+        let kept = kept.chain(self.chosen).collect::<BTreeSet<_>>();
+        self.generations.retain(|id, _| kept.contains(id));
         let used = self.generations.values().map(|generation| &generation.system);
         let used = used.chain([&self.running, &self.booted]).collect::<BTreeSet<_>>();
         self.store.retain(|system| used.contains(system));
@@ -187,17 +193,16 @@ impl World {
 
     /// Returns the entry that systemd-boot starts next.
     fn next_entry(&self) -> usize {
-        let is_good =
-            |version: &usize| self.entries.get(version).is_some_and(|it| it.left != Some(0));
+        let is_good = |id: &usize| self.entries.get(id).is_some_and(|it| it.left != Some(0));
         let named = [self.chosen, self.loader].into_iter().flatten().find(is_good);
-        let newest = || self.entries.keys().max_by_key(|version| (is_good(version), **version));
-        named.or_else(|| newest().copied()).expect("an entry")
+        let newest = || self.entries.iter().max_by_key(|(id, it)| (is_good(id), it.version));
+        named.or_else(|| newest().map(|(id, _)| *id)).expect("an entry")
     }
 
     /// Returns the default of `bootctl`, which ignores that an entry has no attempt left.
     fn default_entry(&self) -> usize {
         let mut named = [self.chosen, self.loader].into_iter().flatten();
-        let named = named.find(|version| self.entries.contains_key(version));
+        let named = named.find(|id| self.entries.contains_key(id));
         named.unwrap_or_else(|| self.next_entry())
     }
 
@@ -241,10 +246,10 @@ impl World {
             bail!("`/boot` is not mounted");
         }
         let default = self.default_entry();
-        let entries = self.entries.iter().map(|(version, Entry { system, left })| {
+        let entries = self.entries.iter().map(|(id, Entry { system, left, .. })| {
             serde_json::json!({
-                "id": version.to_string(), "type": "type1", "triesLeft": left,
-                "isDefault": *version == default,
+                "id": id.to_string(), "type": "type1", "triesLeft": left,
+                "isDefault": *id == default,
                 "options": format!("init={system}/init loglevel=4"),
             })
         });
@@ -592,11 +597,12 @@ async fn live(
         systems,
         key: key.clone(),
         store: [first.clone()].into(),
-        generations: [(0, Generation { system: first.clone(), is_other: false })].into(),
-        entries: [(0, Entry { system: first.clone(), left: None })].into(),
+        generations: [(0, Generation { system: first.clone(), number: 1, is_other: false })].into(),
+        entries: [(0, Entry { system: first.clone(), version: 1, left: None })].into(),
         loader: Some(0),
         has_leftover: false,
         chosen: None,
+        has_chosen: false,
         disk: BTreeMap::new(),
         number: 0,
         running: first.clone(),
@@ -656,9 +662,13 @@ async fn live(
                     4 => world.is_refused ^= true,
                     5 => world.collect_garbage(),
                     6 => {
-                        let entries = world.entries.keys().copied().collect::<Vec<_>>();
-                        world.chosen =
-                            entries.get(random.random_range(0..2 * entries.len())).copied();
+                        // Nobody prefers a system that is gone.
+                        let entries = world.entries.iter();
+                        let entries = entries.filter(|(_, entry)| world.store.contains(&entry.system));
+                        let entries = entries.map(|(id, _)| *id).collect::<Vec<_>>();
+                        let chosen = entries.get(random.random_range(0..2 * world.entries.len()));
+                        world.log.push(format!("the user prefers {chosen:?}"));
+                        (world.chosen, world.has_chosen) = (chosen.copied(), true);
                     }
                     _ => world.session = world.session.map(|_| "closing"),
                 }
@@ -691,17 +701,17 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
     let context =
         || format!("{number} {wanted} {outcome:?} {:#?}\n{:#?}", world.systems, world.log);
     let runs = world.kept(&world.running);
+    let is_half = world.memory.contains_key(Path::new(START_LIST));
     // Only a boot shows that a kernel panics.
     let works = matches!(runs.kind, Kind::Good | Kind::Panics | Kind::Unplugged);
-    let works = works && world.is_online();
-    let [next, default] = [world.next_entry(), world.default_entry()];
-    let [next, default] = [next, default].map(|version| &world.entries[&version].system);
-    let is_half = world.memory.contains_key(Path::new(START_LIST));
+    // The daemon of the previous system continues after a switch that is stopped.
+    let works = works && world.is_online() || is_half;
+    let next = &world.entries[&world.next_entry()].system;
     assert!(works, "the host ends on a system that does not work: {}", context());
     match outcome {
         Some(Outcome::Switched) => {
             assert_eq!(world.running, wanted, "{}", context());
-            let is_next = next == wanted || world.chosen.is_some();
+            let is_next = next == wanted || world.has_chosen;
             assert!(is_next, "the next boot starts another system: {}", context());
             assert!(!is_half, "the switch has not ended: {}", context());
             let booted = world.kept(&world.booted);
@@ -716,7 +726,7 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
             assert!(world.has_failed(wanted), "{}", context());
         }
         Some(Outcome::Failed(_)) => {
-            let is_true = world.running != wanted || default != wanted || is_half;
+            let is_true = world.running != wanted || world.has_chosen || is_half;
             assert!(is_true, "the system runs: {}", context());
         }
         _ => panic!("the host has not published an outcome: {}", context()),
@@ -819,10 +829,7 @@ async fn follow(
                 sleep(Duration::from_secs(1)).await;
             }
             if outcome == Outcome::Switched {
-                let world = machine.world();
-                assert_eq!(world.running, path, "another system runs");
-                let default = &world.entries[&world.default_entry()].system;
-                assert_eq!(*default, path, "the next boot starts another system");
+                assert_eq!(machine.world().running, path, "another system runs");
             }
             machine.world().log.push(format!("{number} {path} {outcome:?}"));
             outcomes.lock().expect("no panic").insert(number, outcome);

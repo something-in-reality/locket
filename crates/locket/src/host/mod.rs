@@ -12,7 +12,7 @@ mod machine;
 mod simulation;
 mod state;
 mod system;
-mod web;
+pub(crate) mod web;
 
 use std::{collections::BTreeMap, env, path::Path, time::Duration};
 
@@ -135,12 +135,12 @@ async fn follow<L: Log + 'static, D: Log + Clone + 'static>(
         let app = apps.borrow().get(&name).cloned();
         async move { Some(app?.respond(request).await) }
     };
-    let apps = Apps { host, runtime, running: BTreeMap::new(), served };
+    let apps = Apps { host, runtime, running: Vec::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = &*Box::leak(Box::new(threads));
-    let (endpoint, requests, log) = (net.endpoint().clone(), credential.clone(), durable.clone());
+    let (net, requests, log) = (net.clone(), credential.clone(), durable.clone());
     threads.spawn(async move {
-        if let Err(error) = web.serve(&endpoint, &requests, log, respond).await {
+        if let Err(error) = web.serve(&net, &requests, log, respond).await {
             tracing::error!("web requests are not answered: {error}");
         }
     });

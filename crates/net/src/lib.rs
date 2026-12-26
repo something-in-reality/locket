@@ -50,7 +50,7 @@ use std::{collections::BTreeMap, io, pin::pin, sync::Arc};
 
 use futures::{FutureExt, StreamExt};
 use iroh::{
-    Endpoint, RelayConfig,
+    Endpoint, RelayConfig, RelayUrl,
     endpoint::{
         Builder, Connection, RecvStream, SendStream,
         presets::{self, Preset},
@@ -208,7 +208,7 @@ impl Net {
     }
 
     async fn connect(&self, host: PublicKey) -> io::Result<Connection> {
-        self.use_relay(host).await;
+        self.use_relay_of(host).await;
         let connection = self.endpoint.connect(host, wire::ALPN).await.map_err(io::Error::other)?;
         let proof = self.key.sign(&wire::proof(&connection)?);
         connection.open_uni().await?.write_all(&proof.to_bytes()).await?;
@@ -216,16 +216,20 @@ impl Net {
         Ok(connection)
     }
 
-    /// Sends the token of the locket to the relay of `host`, if that is one of the locket.
-    async fn use_relay(&self, host: PublicKey) {
+    /// Uses a relay of the locket, beside those with which this machine was connected.
+    pub async fn use_relay(&self, url: RelayUrl) {
+        let relay = RelayConfig::new(url.clone(), None).with_auth_token(relay_token(&self.locket));
+        self.endpoint.insert_relay(url, Arc::new(relay)).await;
+    }
+
+    /// Uses the relay that `host` prefers, if it is one of the locket: only those have no TLS.
+    async fn use_relay_of(&self, host: PublicKey) {
         let Ok(lookup) = self.endpoint.address_lookup() else { return };
         let mut found = pin!(lookup.resolve(host).filter_map(async |item| item.ok()?.ok()));
-        let Some(item) = found.next().await else { return };
-        // The relays of iroh have a certificate, and those of a locket do not.
-        for url in item.endpoint_info().relay_urls().filter(|url| url.scheme() == "http") {
-            let relay = RelayConfig::new(url.clone(), None);
-            let relay = relay.with_auth_token(relay_token(&self.locket));
-            self.endpoint.insert_relay(url.clone(), Arc::new(relay)).await;
+        let found = found.next().await;
+        let urls = found.iter().flat_map(|item| item.endpoint_info().relay_urls());
+        for url in urls.filter(|url| url.scheme() == "http") {
+            self.use_relay(url.clone()).await;
         }
     }
 

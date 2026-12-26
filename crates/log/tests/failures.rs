@@ -11,7 +11,9 @@ use std::{
     time::Duration,
 };
 
-use locket_core::{AppendError, Author, Batch, Event, Key, Log, Page, Position, Record};
+use locket_core::{
+    AppendError, Author, Batch, Call, Event, Input, Key, Log, Page, Position, Record,
+};
 use locket_log::{Error, Store};
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng, seq::IndexedRandom as _};
 use serde::{Deserialize, Serialize};
@@ -89,7 +91,11 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
             for id in ["a/x", "a/y", "b"].sample(&mut rng, 2) {
                 batch.publish(id, rng.random_bool(0.7).then_some(&Note(page.position)));
             }
-            batch.app = rng.random_bool(0.5).then(|| "shop".parse().unwrap());
+            batch.call = rng.random_bool(0.5).then(|| Call {
+                app: "shop".parse().unwrap(),
+                configuration: page.position,
+                input: Input::Event(page.position),
+            });
             let mut history = history.lock().unwrap();
             history.batches += 1;
             batch.publish(format!("batch/{}", history.batches), Some(&Note(page.position)));
@@ -252,8 +258,8 @@ fn check(events: &[Event], end: Position, history: &History) {
                 || batch.reads.iter().any(|prefix| event.key.starts_with(prefix)))
     };
     for (author, batch, result) in &history.answers {
-        let author = match (author, &batch.app) {
-            (Author::Host(host), Some(app)) => Author::App(app.clone(), host.clone()),
+        let author = match (author, &batch.call) {
+            (Author::Host(host), Some(call)) => Author::App(call.clone(), host.clone()),
             (author, _) => author.clone(),
         };
         match result {

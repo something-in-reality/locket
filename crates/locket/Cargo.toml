@@ -24,6 +24,7 @@ locket-log.workspace = true
 locket-net.workspace = true
 locket-runtime.workspace = true
 locket-web.workspace = true
+object_store.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustix = { workspace = true, features = ["process", "system"] }

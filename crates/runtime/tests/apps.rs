@@ -6,11 +6,17 @@ use std::{collections::BTreeMap, time::Duration};
 
 use bytes::Bytes;
 use futures::future::join_all;
-use locket_core::{Answer, Argument, Connected, Failed, Handled, Outcome, Request, Switched};
+use locket_core::{
+    Answer, Argument, Author, Connected, Failed, FailedUnit, Input, Outcome, Request, Switched,
+    contract,
+};
 use locket_runtime::{Result, World, link};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
-use stand::{Comment, Locket, Note, Probe, Script, account, app, component, names};
+use stand::{
+    Comment, Locket, Memory, Note, Order, Probe, Sale, Script, Stock, Tally, account, app,
+    component, repeat,
+};
 
 // r[deploy.linked]
 #[test]
@@ -65,7 +71,7 @@ fn a_shape_is_published_once_and_never_changes() -> Result<()> {
 // r[effect.retry] r[effect.credential]
 #[tokio::test(start_paused = true)]
 async fn a_request_is_repeated_until_it_is_answered() -> Result<()> {
-    let mut locket = Locket::new().await;
+    let locket = Locket::new();
     let arguments = [
         ("resend", account(&["server", "workstation"])),
         ("to", Argument::Setting("alice@example.org".into())),
@@ -73,10 +79,12 @@ async fn a_request_is_repeated_until_it_is_answered() -> Result<()> {
     let alerts = locket.app("alerts", &["server", "workstation"], arguments).await;
     let configuration = locket.deploy(&BTreeMap::from([(app("alerts"), alerts.clone())])).await;
     let service = Script::new(&[None, Some(503), Some(429), Some(422)]);
-    let server = locket.runtime("server", service.clone()).load(app("alerts"), &alerts).await?;
-    let idle = Script::default();
-    let workstation = locket.runtime("workstation", idle.clone());
-    let workstation = workstation.load(app("alerts"), &alerts).await?;
+    let server = locket
+        .runtime("server", service.clone())
+        .load(app("alerts"), &alerts, &configuration)
+        .await?;
+    let workstation = locket.runtime("workstation", service.clone());
+    let workstation = workstation.load(app("alerts"), &alerts, &configuration).await?;
     let test = async {
         locket.publish("server", Some(&Connected::Connected)).await;
         locket.publish("workstation", Some(&Connected::Connected)).await;
@@ -86,8 +94,8 @@ async fn a_request_is_repeated_until_it_is_answered() -> Result<()> {
     };
     let answer = tokio::select! {
         answer = test => answer,
-        () = server.run(configuration) => unreachable!(),
-        () = workstation.run(configuration) => unreachable!(),
+        () = server.run() => unreachable!(),
+        () = workstation.run() => unreachable!(),
     };
 
     assert_eq!((answer.status, answer.body), (422, b"done".to_vec()));
@@ -103,18 +111,46 @@ async fn a_request_is_repeated_until_it_is_answered() -> Result<()> {
     assert_eq!(request.headers()["authorization"], "Bearer token");
     let body = String::from_utf8_lossy(request.body());
     assert!(body.contains("alice@example.org") && body.contains("no network"), "{body}");
-    assert!(idle.sent().is_empty(), "only the first host performs requests");
+    Ok(())
+}
+
+// r[effect.sender]
+#[tokio::test(start_paused = true)]
+async fn another_host_sends_a_request_whose_publisher_is_gone() -> Result<()> {
+    let locket = Locket::new();
+    let hosts = ["server", "workstation"];
+    let probe = locket.app("probe", &hosts, [("service", account(&hosts))]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
+    let load = async |host, service| {
+        locket.runtime(host, service).load(app("probe"), &probe, &configuration).await
+    };
+    let server = load("server", Script::new(&[None; 9])).await?;
+    locket.publish("1", Some(&Probe::Send("/".into()))).await;
+    tokio::select! {
+        _ = locket.wait::<Request>("probe/service/1") => {}
+        () = server.run() => unreachable!(),
+    }
+    let start = Instant::now();
+    let workstation = load("workstation", Script::default()).await?;
+    tokio::select! {
+        _ = locket.wait::<Answer>("probe/service/1") => {}
+        () = workstation.run() => unreachable!(),
+    }
+    assert_eq!(start.elapsed().as_secs(), 100);
     Ok(())
 }
 
 // r[effect.credential]
 #[tokio::test(start_paused = true)]
 async fn a_request_has_the_origin_of_its_account() -> Result<()> {
-    let mut locket = Locket::new().await;
+    let locket = Locket::new();
     let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
     let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
     let service = Script::default();
-    let probe = locket.runtime("server", service.clone()).load(app("probe"), &probe).await?;
+    let probe = locket
+        .runtime("server", service.clone())
+        .load(app("probe"), &probe, &configuration)
+        .await?;
     locket.publish("server", Some(&Connected::Connected)).await;
     locket.publish("1", Some(&Probe::Send("//evil.example/a?b".into()))).await;
     locket.publish("2", Some(&Probe::Send("@evil.example".into()))).await;
@@ -123,7 +159,7 @@ async fn a_request_has_the_origin_of_its_account() -> Result<()> {
             locket.wait::<Answer>("probe/service/1").await;
             locket.wait::<Failed>("probe").await
         } => failed,
-        () = probe.run(configuration) => unreachable!(),
+        () = probe.run() => unreachable!(),
     };
     assert_eq!(
         failed.reason,
@@ -138,11 +174,12 @@ async fn a_request_has_the_origin_of_its_account() -> Result<()> {
 // r[app.consistent] r[log.durable]
 #[tokio::test(start_paused = true)]
 async fn web_requests_at_the_same_time_have_one_order() -> Result<()> {
-    let locket = Locket::new().await;
+    let locket = Locket::new();
     let address = Argument::Setting("example.org".into());
     let comments = locket.app("comments", &["server"], [("address", address)]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("comments"), comments.clone())])).await;
     let runtime = locket.runtime("server", Script::default());
-    let comments = runtime.load(app("comments"), &comments).await?;
+    let comments = runtime.load(app("comments"), &comments, &configuration).await?;
     let request = |method: &str, body: String| {
         let request = http::Request::builder().method(method).uri("https://example.org/hello");
         request.body(Bytes::from(body)).expect("a request")
@@ -158,22 +195,27 @@ async fn web_requests_at_the_same_time_have_one_order() -> Result<()> {
     assert_eq!(lines, (0..8).map(|n| format!("a{n}: t{n}")).collect::<Vec<_>>());
     assert!(locket.current::<Comment>("hello/000007").await.is_some());
     assert_eq!(comments.respond(request("POST", "{".into())).await.status(), 400);
+    // r[app.repeatable]: the requests are in the log, except for those that only read.
+    assert_eq!(repeat(&locket.log).await?, 8);
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_call_observes_the_time_of_its_event_and_its_own_events() -> Result<()> {
-    let mut locket = Locket::new().await;
+    let locket = Locket::new();
     let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
     let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
-    let app = locket.runtime("server", Script::default()).load(app("probe"), &probe).await?;
+    let app = locket
+        .runtime("server", Script::default())
+        .load(app("probe"), &probe, &configuration)
+        .await?;
     let position = locket.publish("inputs", Some(&Probe::Inputs)).await;
     locket.publish("notes", Some(&Probe::Notes)).await;
     let (inputs, notes) = tokio::select! {
         notes = async { (locket.wait::<Note>("inputs").await, locket.wait::<Note>("notes").await) } => notes,
-        () = app.run(configuration) => unreachable!(),
+        () = app.run() => unreachable!(),
     };
-    let events = locket.events().await;
+    let events = locket.log.events();
     let event = events.iter().find(|event| event.position == position).expect("it is published");
     let time = event.time.as_millisecond().to_string();
     assert_eq!(inputs.text.split(' ').next(), Some(time.as_str()));
@@ -184,67 +226,177 @@ async fn a_call_observes_the_time_of_its_event_and_its_own_events() -> Result<()
 // r[app.failure]
 #[tokio::test(start_paused = true)]
 async fn an_app_stops_at_the_event_at_which_it_panics() -> Result<()> {
-    let mut locket = Locket::new().await;
+    let locket = Locket::new();
     let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
     let apps = BTreeMap::from([(app("probe"), probe.clone())]);
     let configuration = locket.deploy(&apps).await;
     let runtime = locket.runtime("server", Script::default());
-    let probe = runtime.load(app("probe"), &probe).await?;
+    let declared = probe;
+    let probe = runtime.load(app("probe"), &declared, &configuration).await?;
     let position = locket.publish("1", Some(&Probe::Panic)).await;
     locket.publish("2", Some(&Probe::Inputs)).await;
     let failed = tokio::select! {
         failed = locket.wait::<Failed>("probe") => failed,
-        () = probe.run(configuration) => unreachable!(),
+        () = probe.run() => unreachable!(),
     };
-    assert_eq!(failed.event, Some(position.into()));
     assert!(failed.reason.contains("asked to"), "{}", failed.reason);
+    let events = locket.log.events();
+    let Author::App(call, _) = &events.last().expect("the failure").author else { panic!() };
+    assert_eq!(call.input, Input::Event(position));
+    assert_eq!(repeat(&locket.log).await?, 1);
 
     // The same configuration doesn't repeat the call. A later one does.
-    let length = locket.events().await.len();
+    let length = locket.log.events().len();
     tokio::select! {
         () = sleep(Duration::from_secs(60)) => {}
-        () = probe.run(configuration) => unreachable!(),
+        () = probe.run() => unreachable!(),
     }
-    assert_eq!(locket.events().await.len(), length);
+    assert_eq!(locket.log.events().len(), length);
     locket.publish::<Probe>("1", None).await;
     let configuration = locket.deploy(&apps).await;
+    let probe = runtime.load(app("probe"), &declared, &configuration).await?;
     tokio::select! {
         () = sleep(Duration::from_secs(60)) => {}
-        () = probe.run(configuration) => unreachable!(),
+        () = probe.run() => unreachable!(),
     }
-    let again = locket.events().await;
+    let again = locket.log.events();
     let failures = again.iter().filter(|event| event.key.type_name() == "failed@1");
     assert_eq!(
         failures.map(|event| event.value.is_some()).collect::<Vec<_>>(),
         [true, false, true]
     );
+    Ok(())
+}
 
-    // Removing the app removes its state.
-    runtime.retain(configuration, &names(&apps)).await;
-    assert!(locket.current::<Handled>("probe").await.is_some());
-    runtime.retain(position, &names(&BTreeMap::new())).await;
-    assert!(locket.current::<Handled>("probe").await.is_some(), "the configuration is not current");
-    runtime.retain(configuration, &names(&BTreeMap::new())).await;
-    assert_eq!(locket.current::<Handled>("probe").await, None);
-    assert_eq!(locket.current::<Failed>("probe").await, None);
+#[tokio::test]
+async fn the_log_of_the_tests_has_the_guarantees_of_a_log() {
+    contract::test(async || Memory::new()).await;
+}
+
+/// Runs an app for a minute.
+macro_rules! run {
+    ($($app:expr);+) => {
+        tokio::select! {
+            () = sleep(Duration::from_secs(60)) => {}
+            $(() = $app.run() => unreachable!(),)+
+        }
+    };
+}
+
+// r[app.position]
+/// `supply` handles `sale`, and its next version, `buyer`, also `order`.
+#[tokio::test(start_paused = true)]
+async fn a_type_that_is_new_to_an_app_is_handled_from_its_configuration() -> Result<()> {
+    let locket = Locket::new();
+    let (old, new) =
+        (locket.app("supply", &["a", "b"], []).await, locket.app("buyer", &["a", "b"], []).await);
+    let first = locket.deploy(&BTreeMap::from([(app("supply"), old.clone())])).await;
+    let old = locket.runtime("a", Script::default()).load(app("supply"), &old, &first).await?;
+    let order = Order { item: "apple".into(), quantity: 1 };
+    let sale = Sale { item: "apple".into(), quantity: 1 };
+    run!(old);
+    locket.publish("early", Some(&order)).await;
+
+    let second = locket.deploy(&BTreeMap::from([(app("supply"), new.clone())])).await;
+    let new = locket.runtime("b", Script::default()).load(app("supply"), &new, &second).await?;
+    run!(old; new);
+    assert_eq!(locket.current::<Tally>("apple").await, None, "the order is an earlier event");
+
+    // The old version runs again, and handles nothing under the later configuration.
+    locket.publish("late", Some(&order)).await;
+    locket.publish("late", Some(&sale)).await;
+    run!(old);
+    assert_eq!(locket.current::<Stock>("apple").await, None);
+    run!(new);
+    assert_eq!(locket.current::<Tally>("apple").await, Some(Tally { orders: 1 }));
+    assert_eq!(locket.current::<Stock>("apple").await, Some(Stock { quantity: 5 }));
+    Ok(())
+}
+
+// r[app.failure]
+/// The host has the name of the app, and a unit of it has failed.
+#[tokio::test(start_paused = true)]
+async fn the_next_version_is_not_stopped_by_a_failure_of_the_previous_one() -> Result<()> {
+    let locket = Locket::new();
+    let hosts = ["supply", "workstation"];
+    let (old, new) =
+        (locket.app("supply", &hosts, []).await, locket.app("buyer", &hosts, []).await);
+    locket.publish("supply/mail.service", Some(&FailedUnit { reason: "broken".into() })).await;
+    let first = locket.deploy(&BTreeMap::from([(app("supply"), old.clone())])).await;
+    let old = locket.runtime("supply", Script::default()).load(app("supply"), &old, &first).await?;
+    run!(old);
+    locket.publish("1", Some(&Sale { item: "apple".into(), quantity: 3 })).await;
+    run!(old);
+    assert!(locket.current::<Failed>("supply").await.is_some());
+
+    let second = locket.deploy(&BTreeMap::from([(app("supply"), new.clone())])).await;
+    let runtime = locket.runtime("workstation", Script::default());
+    let new = runtime.load(app("supply"), &new, &second).await?;
+    // The host of the old version has not read the configuration yet.
+    let length = locket.log.events().len();
+    run!(old);
+    assert_eq!(locket.log.events().len(), length);
+
+    run!(new);
+    assert_eq!(locket.current::<Failed>("supply").await, None);
+    assert_eq!(locket.current::<Stock>("apple").await, Some(Stock { quantity: 5 }));
+    assert!(locket.current::<FailedUnit>("supply/mail.service").await.is_some());
     Ok(())
 }
 
 // r[app.failure]
 #[tokio::test]
-async fn a_call_has_a_limit_of_processor_time() -> Result<()> {
-    let mut locket = Locket::new().await;
+async fn a_call_has_a_limit_of_fuel() -> Result<()> {
+    let locket = Locket::new();
     let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
     let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
-    let probe = locket.runtime("server", Script::default()).load(app("probe"), &probe).await?;
+    let runtime = locket.runtime("server", Script::default());
+    let probe = runtime.load(app("probe"), &probe, &configuration).await?;
     locket.publish("1", Some(&Probe::Endless)).await;
     let mut turns = 0;
     let failed = tokio::select! {
         failed = locket.wait::<Failed>("probe") => failed,
-        () = probe.run(configuration) => unreachable!(),
+        () = probe.run() => unreachable!(),
         () = async { loop { sleep(Duration::from_millis(1)).await; turns += 1; } } => unreachable!(),
     };
-    assert!(failed.reason.contains("processor time"), "{}", failed.reason);
+    assert!(failed.reason.contains("fuel"), "{}", failed.reason);
     assert!(turns > 100, "other tasks had {turns} turns");
+    Ok(())
+}
+
+// r[app.failure]
+#[tokio::test(start_paused = true)]
+async fn a_call_has_a_limit_of_memory() -> Result<()> {
+    let locket = Locket::new();
+    let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
+    let runtime = locket.runtime("server", Script::default());
+    let probe = runtime.load(app("probe"), &probe, &configuration).await?;
+    locket.publish("1", Some(&Probe::Memory)).await;
+    let failed = tokio::select! {
+        failed = locket.wait::<Failed>("probe") => failed,
+        () = probe.run() => unreachable!(),
+    };
+    assert!(failed.reason.contains("memory allocation"), "{}", failed.reason);
+    Ok(())
+}
+
+// r[app.repeatable]
+/// The expected numbers are constants, so the test fails on a processor that has others.
+#[tokio::test(start_paused = true)]
+async fn numbers_and_waiting_are_the_same_on_every_host() -> Result<()> {
+    let locket = Locket::new();
+    let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("probe"), probe.clone())])).await;
+    let runtime = locket.runtime("server", Script::default());
+    let probe = runtime.load(app("probe"), &probe, &configuration).await?;
+    locket.publish("1", Some(&Probe::Numbers)).await;
+    let start = Instant::now();
+    let numbers = tokio::select! {
+        numbers = locket.wait::<Note>("1") => numbers,
+        () = probe.run() => unreachable!(),
+    };
+    assert!(start.elapsed() < Duration::from_secs(1), "a call does not wait");
+    assert_eq!(numbers.text, "7fc00000 [7fc00000, 7fc00000, 7fc00000, 7fc00000] 7fffffff 33800000");
     Ok(())
 }
