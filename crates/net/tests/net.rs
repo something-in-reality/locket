@@ -119,10 +119,11 @@ impl Machines {
     }
 }
 
-/// Answers a login with what it receives.
-async fn echo(mut stream: Stream) {
+/// Answers a stream with the peer and what it receives.
+async fn echo(peer: Author, mut stream: Stream) {
     let mut received = Vec::new();
     if stream.read_to_end(&mut received).await.is_ok() {
+        stream.write_all(format!("{peer:?}").as_bytes()).await.unwrap();
         stream.write_all(&received).await.unwrap();
     }
 }
@@ -247,7 +248,7 @@ async fn a_login_requires_the_key_and_no_log() {
 
     let sent = vec![7; 1_000_000];
     let login = async |net: Net| {
-        let mut stream = net.login(server).await?;
+        let mut stream = net.stream(server).await?;
         stream.write_all(&sent).await?;
         stream.shutdown().await?;
         let mut received = Vec::new();
@@ -256,10 +257,29 @@ async fn a_login_requires_the_key_and_no_log() {
     // Two machines can hold the key.
     let (laptop, desktop) = (machines.holder().await, machines.holder().await);
     let (first, second) = join!(login(laptop), login(desktop));
-    assert!(first.unwrap() == sent && second.unwrap() == sent);
+    let received = [b"Locket", &sent[..]].concat();
+    assert!(first.unwrap() == received && second.unwrap() == received);
     // r[host.connected]
     timeout(Duration::from_secs(1), net.online()).await.unwrap();
 
     let host = machines.host(&SecretKey::generate()).await;
     assert!(login(host).await.is_err());
+}
+
+// r[backup.own]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_of_a_host_has_its_name() {
+    let machines = Machines::new().await;
+    let (workstation, server) = (SecretKey::generate(), machines.server.public());
+    machines.deploy(&[("workstation", &workstation)]).await;
+    let _served = machines.serve().await;
+    let peer = async |net: Net| {
+        let mut stream = net.stream(server).await?;
+        stream.shutdown().await?;
+        let mut peer = String::new();
+        stream.read_to_string(&mut peer).await.map(|_| peer)
+    };
+    let name = peer(machines.host(&workstation).await).await.unwrap();
+    assert_eq!(name, r#"Host(HostName("workstation"))"#);
+    assert!(peer(machines.host(&SecretKey::generate()).await).await.is_err());
 }

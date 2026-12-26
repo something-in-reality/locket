@@ -141,6 +141,7 @@ in
           RestartSec = 5;
           RuntimeDirectory = "locket";
           StateDirectory = "locket";
+          StateDirectoryMode = "0700";
         };
       };
 

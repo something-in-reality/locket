@@ -28,8 +28,8 @@ pub(crate) enum Call {
     Store,
     /// Is answered with `true` and the blob, or with `false`.
     Load(Digest),
-    /// Is followed by the bytes of a login, in both directions.
-    Login,
+    /// Is followed by bytes of another protocol, in both directions.
+    Stream,
 }
 
 /// Returns what the connecting machine signs with its key: the channel binding `tls-exporter` of
@@ -122,7 +122,7 @@ mod tests {
         )
         .await;
         sample(&Call::Read(vec![Key::ALL], None), "0000000400010000").await;
-        sample(&Call::Login, "0000000104").await;
+        sample(&Call::Stream, "0000000104").await;
         sample(&Bytes::from_static(b"part"), "000000050470617274").await;
         sample(&Call::Store, "0000000102").await;
         sample(
