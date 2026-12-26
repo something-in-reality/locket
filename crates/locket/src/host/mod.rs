@@ -193,7 +193,10 @@ async fn login(mut stream: Stream) {
         let mut sshd = Native.connect(&address).await?;
         tokio::io::copy_bidirectional(&mut stream, &mut sshd).await
     };
-    if let Err(error) = connected.await {
+    // A client ends a login by ending its connection.
+    if let Err(error) = connected.await
+        && error.kind() != io::ErrorKind::NotConnected
+    {
         tracing::warn!("a login has ended: {error}");
     }
 }
