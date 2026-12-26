@@ -42,7 +42,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
         assert outcomes(name, 2) == ["switched"], outcomes(name, 2)
 
 with subtest("a host whose disk is missing remains reachable, also in a boot that is not counted"):
-    wait_for("failed-unit@1/workstation/data.mount")
+    workstation.fail("mountpoint /data")
     for _ in range(2):
         workstation.shutdown()
         start(workstation)

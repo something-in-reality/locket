@@ -186,7 +186,7 @@ in
       };
     };
 
-    # A file system that is missing is a failed unit, and the host remains reachable.
+    # A host remains reachable without one of its file systems.
     systemd.enableEmergencyMode = lib.mkDefault false;
 
     # A switch starts each active target again, and would wait for `locket-connected`.
