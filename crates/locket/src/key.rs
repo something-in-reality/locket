@@ -65,7 +65,7 @@ pub(crate) fn unseal(file: &Path, name: &str, locket: &SecretKey) -> Result<Vec<
     Ok(secret.to_vec())
 }
 
-/// Returns the credential of a host, as `locketd` reads it.
+/// Returns the credential of a host, as `locket host` reads it.
 pub(crate) fn credential(host: HostName, of: &Configuration, locket: &SecretKey) -> Result<String> {
     ensure!(of.hosts.contains_key(&host), "there is no host `{host}`: add `hosts.{host}`");
     let log_host = &of.log.hosts[0];

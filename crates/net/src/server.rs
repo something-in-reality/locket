@@ -44,7 +44,7 @@ impl<L: Log + 'static> ProtocolHandler for Handler<L> {
             connection.close(1u8.into(), b"this machine is not a member of the locket");
             return Ok(());
         };
-        self.net.connected.send_replace(true);
+        self.net.count(&connection);
         let Author::Host(name) = &peer else {
             self.serve(&connection, &peer).await;
             return Ok(());

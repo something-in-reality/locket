@@ -83,8 +83,8 @@ pub struct Net {
     endpoint: Endpoint,
     /// The key that signs the proof of each connection.
     key: SecretKey,
-    /// Whether another machine of the locket has been connected.
-    connected: watch::Sender<bool>,
+    /// The number of connections to other machines of the locket.
+    connections: watch::Sender<usize>,
     hosts: watch::Sender<BTreeMap<HostName, usize>>,
 }
 
@@ -174,19 +174,21 @@ impl Net {
         self.hosts.subscribe()
     }
 
-    /// Waits until this machine has connected to a relay or to another machine of the locket.
+    /// Waits until this machine is connected to a relay or to another machine of the locket.
+    ///
+    /// A connection that is broken counts for up to 20 s.
     pub async fn online(&self) {
-        let mut connected = self.connected.subscribe();
+        let mut connections = self.connections.subscribe();
         tokio::select! {
             () = self.endpoint.online() => {}
-            _ = connected.wait_for(|connected| *connected) => {}
+            _ = connections.wait_for(|connections| *connections > 0) => {}
         }
     }
 
     async fn bind(id: SecretKey, key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
         let endpoint = Endpoint::builder(preset).secret_key(id).bind().await?;
-        let (connected, hosts) = (watch::Sender::default(), watch::Sender::default());
-        Ok(Self { endpoint, key, connected, hosts })
+        let (connections, hosts) = (watch::Sender::default(), watch::Sender::default());
+        Ok(Self { endpoint, key, connections, hosts })
     }
 
     /// Returns the iroh endpoint, on which other protocols can run.
@@ -199,7 +201,17 @@ impl Net {
         let connection = self.endpoint.connect(host, wire::ALPN).await.map_err(io::Error::other)?;
         let proof = self.key.sign(&wire::proof(&connection)?);
         connection.open_uni().await?.write_all(&proof.to_bytes()).await?;
-        self.connected.send_replace(true);
+        self.count(&connection);
         Ok(connection)
+    }
+
+    /// Counts `connection` until it is closed.
+    fn count(&self, connection: &Connection) {
+        let (connections, closed) = (self.connections.clone(), connection.weak_handle().closed());
+        connections.send_modify(|connections| *connections += 1);
+        tokio::spawn(async move {
+            closed.await;
+            connections.send_modify(|connections| *connections -= 1);
+        });
     }
 }

@@ -1,6 +1,6 @@
 - Feature Name: `addresses`
 - Start Date: 2026-12-27
-- Status: Draft
+- Status: Draft. Not implemented yet: HTTPS and certificates. A public host answers at port 80.
 
 # RFC 0003: Addresses
 

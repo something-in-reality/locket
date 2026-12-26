@@ -5,7 +5,7 @@ use crate::{HostName, PublicKey, SecretKey};
 
 /// What a host needs to join its locket.
 ///
-/// `locket key` writes it, and `locketd` reads it. Its file is JSON.
+/// `locket key` writes it, and `locket host` reads it. Its file is JSON.
 ///
 /// # Examples
 ///

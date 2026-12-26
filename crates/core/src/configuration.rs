@@ -19,7 +19,7 @@ pub struct Configuration {
     pub number: u64,
     /// The hosts.
     pub hosts: BTreeMap<HostName, System>,
-    /// The [`Declared`] state, which a host decodes with the release to which it has switched.
+    /// The [`Declared`] state, which a host decodes with the release that it runs.
     pub declared: Encoded,
     /// The Git commit of the configuration.
     pub commit: String,
