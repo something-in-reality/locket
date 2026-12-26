@@ -14,7 +14,8 @@ with subtest("a login does not depend on the log"):
     kept = "readlink -f /nix/var/nix/profiles/system-profiles/booted"
     assert server.succeed(kept) == server.succeed("readlink -f /run/booted-system")
     server.fail("journalctl -b -u locket-connected | grep ' WARN '")
-    server.fail("journalctl -b -u locket | grep 'a login has ended'")
+    # The end of a login is no failure.
+    server.fail("journalctl -b -u locket | grep ' WARN locket::host: '")
     server.succeed("mv /var/lib/locket/log /root/log && touch /var/lib/locket/log && systemctl restart locket")
     assert locket("run alice@server whoami") == "alice\n"
     server.succeed("rm /var/lib/locket/log && mv /root/log /var/lib/locket/log")
