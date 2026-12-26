@@ -27,9 +27,9 @@ pub(crate) trait Machine {
     /// Returns the contents of a file, or `None` if it does not exist.
     async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
 
-    /// Replaces a file, or removes it. Every user who can enter its directory can read it: `sshd`
+    /// Creates or replaces a file. Every user who can enter its directory can read it: `sshd`
     /// opens `authorized_keys` as the user who logs in.
-    async fn write(&self, path: &Path, contents: Option<&[u8]>) -> io::Result<()>;
+    async fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()>;
 
     /// Connects to a Unix socket.
     async fn connect(&self, socket: &Path) -> io::Result<impl AsyncRead + AsyncWrite + Unpin>;
@@ -55,14 +55,14 @@ impl Machine for Native {
         }
     }
 
-    async fn write(&self, path: &Path, contents: Option<&[u8]>) -> io::Result<()> {
+    async fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
         let directory = path.parent().unwrap_or(path);
         fs::create_dir_all(directory).await?;
         let mode = Permissions::from_mode(0o644);
         let file = tempfile::Builder::new().permissions(mode).tempfile_in(directory)?;
-        fs::write(&file, contents.unwrap_or_default()).await?;
+        fs::write(&file, contents).await?;
         file.persist(path)?;
-        if contents.is_none() { fs::remove_file(path).await } else { Ok(()) }
+        Ok(())
     }
 
     async fn connect(&self, socket: &Path) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
@@ -80,12 +80,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("locket/authorized_keys");
         for contents in [&b"first"[..], b"second"] {
-            Native.write(&file, Some(contents)).await.unwrap();
+            Native.write(&file, contents).await.unwrap();
             assert_eq!(Native.read(&file).await.unwrap().unwrap(), contents);
             assert_eq!(fs::metadata(&file).await.unwrap().permissions().mode() & 0o777, 0o644);
         }
-        Native.write(&file, None).await.unwrap();
-        Native.write(&file, None).await.unwrap();
-        assert_eq!(Native.read(&file).await.unwrap(), None);
     }
 }

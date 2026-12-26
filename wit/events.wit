@@ -108,3 +108,19 @@ interface on-answer {
     use answer.{answer};
     handle: async func(event: meta, value: option<answer>);
 }
+
+interface address {
+    /// The IP addresses at which a public host can be reached. The id is the name of the host.
+    record address {
+        /// The IPv4 address, such as `203.0.113.7`.
+        ipv4: option<string>,
+        /// The IPv6 address, such as `2001:db8::7`.
+        ipv6: option<string>,
+    }
+}
+
+interface on-address {
+    use locket:log/types@0.6.0.{meta};
+    use address.{address};
+    handle: async func(event: meta, value: option<address>);
+}
