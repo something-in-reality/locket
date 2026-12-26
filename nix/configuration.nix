@@ -98,6 +98,7 @@ let
           services.locketd = {
             package = lib.mkDefault self.packages.${host.platform}.default;
             secrets = secretsOf host;
+            inherit (host) public;
           };
         }
       ]
@@ -117,7 +118,26 @@ let
   hostOf = name: host: {
     path = systems.${name}.config.system.build.toplevel;
     secrets = secretsOf host;
+    inherit (host) public;
+    certificates = systems.${name}.config.services.locketd.certificates or [ ];
   };
+
+  # The address of an app, which no other app has. It is private, or a host is public.
+  addressOf =
+    name: address:
+    let
+      host = lib.head (lib.splitString "/" address);
+      isPrivate = host == "localhost" || lib.hasSuffix ".localhost" host;
+      others = lib.attrNames (
+        lib.filterAttrs (other: app: other != name && app.address or null == address) config.apps
+      );
+    in
+    if !isPrivate && !lib.any (host: host.public) (lib.attrValues config.hosts) then
+      throw "app `${name}` has the address `${address}`, and no host is public: set `public = true` on a host"
+    else if others != [ ] then
+      throw "the apps `${name}` and `${lib.head others}` have the address `${address}`: change one of them"
+    else
+      address;
 
   appOf =
     platform: name: app:
@@ -129,7 +149,9 @@ let
       component =
         source.packages.${platform}.default
           or (throw "app `${name}`: its flake has no component: set `packages.${platform}.default`");
-      settings = removeAttrs app [ "hosts" ];
+      settings =
+        removeAttrs app [ "hosts" ]
+        // lib.optionalAttrs (app ? address) { address = addressOf name app.address; };
       secrets = secretsIn "apps/${name}";
     };
 in

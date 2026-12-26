@@ -12,8 +12,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
-    App, AppName, Archive, Argument, Batch, Configuration, Connected, Digest, Encoded, Encrypted,
-    HostName, Key, Log, Outcome, Position, SecretKey, Signed, Switched, System, derive_key,
+    self as core, App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared,
+    Digest, Encoded, Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Signed, Switched,
+    System, derive_key,
 };
 use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Shape, World, link};
@@ -38,14 +39,14 @@ struct Deployed {
     position: Position,
     /// The current configuration, or an empty one with the number 0.
     configuration: Configuration,
-    apps: BTreeMap<AppName, App>,
+    declared: Declared,
     shapes: BTreeMap<String, Shape>,
 }
 
-/// The apps of the next configuration.
+/// The apps and the public hosts of the next configuration.
 #[derive(Default)]
 struct Linked {
-    apps: BTreeMap<AppName, App>,
+    declared: Declared,
     worlds: BTreeMap<Digest, World>,
     /// The shapes of the event types that are new.
     shapes: BTreeMap<String, Shape>,
@@ -69,8 +70,8 @@ impl<L: Log> Locket<L> {
     /// Prints what a deployment would change.
     pub(crate) async fn diff(&self) -> Result<()> {
         let deployed = self.deployed().await?;
-        let (hosts, Linked { apps, mut worlds, .. }) = self.prepare(&deployed).await?;
-        for App { component, .. } in deployed.apps.values() {
+        let (hosts, Linked { declared, mut worlds, .. }) = self.prepare(&deployed).await?;
+        for App { component, .. } in deployed.declared.apps.values() {
             if let Some(contents) = self.log.load(*component).await {
                 let mut bytes = Vec::new();
                 tokio::io::copy(&mut pin!(contents), &mut bytes).await?;
@@ -78,7 +79,9 @@ impl<L: Log> Locket<L> {
             }
         }
         let mut changes = diff::lines(&deployed.configuration.hosts, &hosts, diff::host);
-        changes.extend(diff::lines(&deployed.apps, &apps, |app| diff::app(app, &worlds)));
+        changes.extend(diff::lines(&deployed.declared.apps, &declared.apps, |app| {
+            diff::app(app, &worlds)
+        }));
         println!("{}", if changes.is_empty() { "no changes".into() } else { changes.join("\n") });
         Ok(())
     }
@@ -87,11 +90,12 @@ impl<L: Log> Locket<L> {
     pub(crate) async fn deploy(&self) -> Result<ExitCode> {
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
-        let (mut hosts, Linked { apps, shapes, components, .. }) = self.prepare(&deployed).await?;
+        let (mut hosts, Linked { declared, shapes, components, .. }) =
+            self.prepare(&deployed).await?;
         self.store(&mut hosts, &components).await?;
 
-        let (number, apps) = (deployed.configuration.number + 1, Encoded::new(&apps));
-        let next = Configuration { number, hosts, apps, commit };
+        let (number, declared) = (deployed.configuration.number + 1, Encoded::new(&declared));
+        let next = Configuration { number, hosts, declared, commit };
         let mut batch = Batch::after(deployed.position);
         batch.publish("", Some(&Signed::new(&next, &self.key)));
         // r[event.shape]
@@ -109,8 +113,8 @@ impl<L: Log> Locket<L> {
     async fn deployed(&self) -> Result<Deployed> {
         let types = [Key::of::<Signed<Configuration>>(""), Key::of::<Shape>("")];
         let page = self.log.read(&types, None).await;
-        let (hosts, apps) = (BTreeMap::new(), Encoded::new(&BTreeMap::<AppName, App>::new()));
-        let mut configuration = Configuration { number: 0, hosts, apps, commit: String::new() };
+        let (hosts, declared) = (BTreeMap::new(), Encoded::new(&Declared::default()));
+        let mut configuration = Configuration { number: 0, hosts, declared, commit: String::new() };
         let mut shapes = BTreeMap::new();
         for event in &page.events {
             if let Ok(Some(signed)) = event.decode::<Signed<Configuration>>() {
@@ -119,9 +123,9 @@ impl<L: Log> Locket<L> {
                 shapes.insert(event.key.id().to_owned(), shape);
             }
         }
-        // Another release can encode the apps in another way.
-        let apps = configuration.apps.decode().unwrap_or_default();
-        Ok(Deployed { position: page.position, configuration, apps, shapes })
+        // Another release can encode this part in another way.
+        let declared = configuration.declared.decode().unwrap_or_default();
+        Ok(Deployed { position: page.position, configuration, declared, shapes })
     }
 
     /// Evaluates, builds and links the configuration.
@@ -137,13 +141,19 @@ impl<L: Log> Locket<L> {
         let outputs = built.map(|(_, host)| &host.outputs);
         let outputs = outputs.chain(apps.values().map(|app| &app.outputs)).map(String::as_str);
         nix::run(["build", "--no-link"].into_iter().chain(outputs)).await?;
-        let apps = self.link(deployed, apps)?;
+        let mut linked = self.link(deployed, apps)?;
 
         let archives = old.values().flat_map(|host| &host.archives);
         let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, .. }) in hosts {
+        for (name, nix::Host { path, secrets, public, certificates, .. }) in hosts {
             let key = self.host(&name);
+            if public {
+                // No host has this name, as it contains a space.
+                let shared = derive_key(&self.key, "public hosts").to_bytes();
+                let public = core::Public { key: Encrypted::new(&shared, &key), certificates };
+                linked.declared.public.insert(name.clone(), public);
+            }
             let secrets = secrets.iter().map(|(secret, file)| {
                 let contents = key::unseal(file, &format!("modules/{secret}.secret"), &self.key)?;
                 Ok((secret.clone(), Encrypted::new(&contents, &key)))
@@ -160,7 +170,7 @@ impl<L: Log> Locket<L> {
             };
             systems.insert(name, system);
         }
-        Ok((systems, apps))
+        Ok((systems, linked))
     }
 
     /// Returns the key of a host.
@@ -178,12 +188,12 @@ impl<L: Log> Locket<L> {
                 .map_err(|error| anyhow!("app `{name}`: its package is not an app: {error}"))?;
             let arguments = self.arguments(&name, &app)?;
             let component = Digest::from(blake3::hash(&component));
-            if !deployed.apps.values().any(|app| app.component == component) {
+            if !deployed.declared.apps.values().any(|app| app.component == component) {
                 next.components.push(app.component);
             }
             next.worlds.insert(component, world.clone());
             linked.insert(name.clone(), (world, arguments.clone()));
-            next.apps.insert(name, App { hosts: app.hosts, component, arguments });
+            next.declared.apps.insert(name, App { hosts: app.hosts, component, arguments });
         }
         next.shapes = link(&linked, &deployed.shapes).map_err(|errors| {
             anyhow!(errors.iter().map(LinkError::to_string).collect::<Vec<_>>().join("\nerror: "))

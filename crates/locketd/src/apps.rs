@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs, sync::Arc};
 
 use locket_core::{
-    self as core, AppName, Argument, Configuration, Failed, HostName, Key, Log, Position,
+    self as core, AppName, Argument, Configuration, Declared, Failed, HostName, Key, Log, Position,
     PublicKey, Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
@@ -66,9 +66,9 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
     /// Runs the apps of the configuration at `position`, and no others.
     ///
     /// An app that has not changed continues, unless it has failed.
-    async fn run(&mut self, log: &D, position: Position, declared: &Configuration) {
-        let apps = match declared.apps.decode::<BTreeMap<AppName, core::App>>() {
-            Ok(apps) => apps,
+    async fn run(&mut self, log: &D, position: Position, configuration: &Configuration) {
+        let apps = match configuration.declared.decode::<Declared>() {
+            Ok(declared) => declared.apps,
             Err(error) => return tracing::error!("the apps can't be decoded: {error}"),
         };
         self.runtime.retain(position, &apps.keys().cloned().collect()).await;
