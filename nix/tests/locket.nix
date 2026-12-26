@@ -1,5 +1,5 @@
-# `example/` on two hosts, deployed with `locket`. A third machine is the internet: the public cache and the
-# service that sends emails.
+# `example/` on two hosts, deployed with `locket`. A third machine is the internet: the public cache, the service
+# that sends emails, and the API of Cloudflare.
 #
 # `example/` differs in this from what it is in the repository:
 #
@@ -19,6 +19,7 @@ let
   certificates = pkgs.runCommand "certificates" { nativeBuildInputs = [ pkgs.minica ]; } ''
     mkdir $out && cd $out
     minica --domains cache.nixos.org
+    minica --domains api.cloudflare.com
     minica --domains api.resend.com
   '';
 
@@ -47,7 +48,8 @@ let
   # The versions of the configuration. A version after `example` changes `hosts` by a module for each, and by `edit`.
   versions = {
     example = { };
-    # `server` has another file, `workstation` misses a disk, and the app `comments` is not declared.
+    # `server` has another file, `workstation` misses a disk, and the app `comments` is not declared. No host is
+    # public, so the DNS records are those with a type, and Cloudflare has them.
     changed = {
       hosts.server = "environment.etc.changed.text = \"\";";
       hosts.workstation = ''
@@ -57,7 +59,11 @@ let
           options = [ "x-systemd.device-timeout=20s" ];
         };
       '';
-      edit = "sed -i '/apps.comments = {/,/};/d' flake.nix";
+      edit = ''
+        sed -i '/apps.comments = {/,/};/d; /public = true;/d' flake.nix
+        sed -i '/addresses."mail/d; /{ name = "mail.example.org"; }/d' modules/mail/default.nix
+        printf token | locket secret seal cloudflare.secret
+      '';
     };
     # `server` needs a reboot, and the kernel of `workstation` panics.
     restart.hosts = {

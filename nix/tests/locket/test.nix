@@ -21,6 +21,7 @@ in
     };
   });
   networking.hosts."192.168.1.1" = [
+    "api.cloudflare.com"
     "api.resend.com"
     "cache.nixos.org"
   ];

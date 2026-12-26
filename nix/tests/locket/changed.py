@@ -40,14 +40,33 @@ with subtest("a unit that has failed is in the log until it is reset"):
     server.succeed("systemctl reset-failed broken")
     workstation.wait_until_fails("cd ~/locket/example && locket log | grep broken.service", timeout=long)
 
+with subtest("no DNS record changes while the address of a public host is unknown"):
+    # A host learns its address from the relays of iroh, which the test does not have.
+    workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
+    error = workstation.fail("cd ~/locket/example && locket diff 2>&1")
+    assert "the public host `server` has no address yet" in error, error
+    internet.fail("test -e /tmp/cloudflare")
+
 with subtest("a switch in place removes an app, and a session survives it"):
     workstation.succeed("cd ~/locket/example && (locket run alice@server 'sleep 60; echo survived' > ~/session 2>&1 &)")
     server.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
     commit("changed")
     changes = locket("diff")
     assert "~ server" in changes and "- comments" in changes, changes
+    # Nobody has declared this DNS record.
+    deleted = "- example.org A 203.0.113.9\n"
+    assert deleted in changes, changes
+    internet.fail("test -e /tmp/cloudflare")
     printed = locket("deploy")
-    # The DNS records of the mail server come first, as the locket has no provider for them.
+    assert deleted + "+ example.org MX mail.example.org\n" in printed.partition("deployment 2\n")[0], printed
+    requests = [line.split()[:2] for line in internet.succeed("cat /tmp/cloudflare").splitlines()]
+    phases = ["http_config_settings", "http_request_cache_settings"]
+    assert requests == [
+        ["DELETE", "zones/1/dns_records/old"],
+        ["POST", "zones/1/dns_records"],
+        *(["PUT", f"zones/1/rulesets/phases/{phase}/entrypoint"] for phase in phases),
+    ], requests
+    assert locket("diff") == "no changes\n"
     assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
     server.succeed("test -e /etc/changed")
     workstation.wait_until_succeeds("grep survived ~/session", timeout=long)
@@ -80,6 +99,7 @@ with subtest("a switch that ended before it had started all units is done again 
     before = server.succeed("readlink -f /run/current-system").strip()
     interrupt = f"while test /run/current-system -ef {before}; do :; done; systemctl kill --signal=KILL locket-switch"
     server.succeed(f"systemd-run --unit=interrupt --setenv=PATH sh -c '{interrupt}'")
+    workstation.succeed("rm ~/locket/example/cloudflare.secret")
     commit("example")
     workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
     wait_for("switched@1/server .*number: 3, outcome: failed")
