@@ -12,17 +12,18 @@ mod host;
 mod state;
 mod web;
 
-use std::{collections::BTreeMap, env, error::Error, fs, io, path::Path, time::Duration};
+use std::{collections::BTreeMap, env, error::Error, fs, path::Path, time::Duration};
 
 use data_encoding::BASE64;
-use futures::TryFutureExt;
+use futures::{FutureExt, TryFutureExt};
 use locket_core::{Author, Connected, Credential, HostName, Key, Log, PublicKey, Storage};
-use locket_log::Store;
+use locket_log::{Store, storage};
 use locket_net::{Net, Public, Stream};
 use locket_runtime::Runtime;
 use tokio::runtime::Builder;
 use tokio::time::{Instant, sleep, timeout};
 use tokio::{net::UnixStream, signal::unix, sync::watch};
+use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
 use crate::{apps::Apps, state::publish};
 
@@ -34,7 +35,8 @@ static STORE: tokio::sync::SetOnce<Store> = tokio::sync::SetOnce::const_new();
 /// Runs until the process is terminated or the log is closed.
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_max_level(tracing::Level::WARN).without_time().init();
+    let targets = Targets::new().with_target("locket", tracing::Level::INFO);
+    tracing_subscriber::registry().with(layer().without_time()).with(targets).init();
     let file = Path::new(&env::var("CREDENTIALS_DIRECTORY")?).join("locket");
     let credential = serde_json::from_slice::<Credential>(&fs::read(file)?)?;
     if env::args().nth(1).as_deref() == Some("secrets") {
@@ -45,18 +47,14 @@ async fn main() -> Result<()> {
     fs::write("/run/locket/authorized_keys", authorized_key(&credential.locket))?;
     let log = |peer| async { STORE.wait().await.durable(peer) };
     let router = net.serve(credential.locket, credential.storage.as_ref().map(|_| log), login);
+    let online = net.online().map(|()| fs::write("/run/locket/connected", ""));
     let result = tokio::select! {
         result = work(&credential, &net) => result,
-        Err(error) = mark_online(&net) => Err(error.into()),
+        Err(error) = online => Err(error.into()),
         _ = terminate.recv() => Ok(()),
     };
     router.shutdown().await?;
     result
-}
-
-async fn mark_online(net: &Net) -> io::Result<()> {
-    net.online().await;
-    fs::write("/run/locket/connected", "")
 }
 
 /// Follows the log, which the log host opens first.
@@ -65,7 +63,7 @@ async fn work(credential: &Credential, net: &Net) -> Result<()> {
         let log = net.log(credential.log_host);
         return follow(credential, log.clone(), log).await;
     };
-    let store = open(storage).await?;
+    let store = open(storage).await;
     let host = Author::Host(credential.name.clone());
     tokio::select! {
         result = follow(credential, store.ordered(host.clone()), store.durable(host)) => result,
@@ -75,11 +73,12 @@ async fn work(credential: &Credential, net: &Net) -> Result<()> {
 }
 
 /// Opens the log, and tries again while its storage is unavailable.
-async fn open(Storage { url, key }: &Storage) -> Result<Store> {
-    let storage = locket_log::storage(url, key.as_deref())?;
+async fn open(Storage { url, key }: &Storage) -> Store {
     loop {
-        match Store::open(storage.clone()).await {
-            Ok(store) => return Ok(store),
+        tracing::info!("opening the log at {url}");
+        let log: Result<_> = async { Ok(Store::open(storage(url, key.as_deref())?).await?) }.await;
+        match log {
+            Ok(store) => return store,
             Err(error) => tracing::error!("the log can't be opened: {error}"),
         }
         sleep(Duration::from_secs(5)).await;
@@ -166,7 +165,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_host_is_removed_when_it_has_not_returned() {
-        let storage = locket_log::storage("memory:///", None).unwrap();
+        let storage = storage("memory:///", None).unwrap();
         let store = Store::open(storage).await.unwrap();
         let host = "server".parse::<HostName>().unwrap();
         let log = store.ordered(Author::Host(host.clone()));
