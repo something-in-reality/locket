@@ -178,7 +178,11 @@ impl<L: Log> Locket<L> {
         let built = hosts.iter().filter(|(name, host)| kept(name, &host.path).is_none());
         let outputs = built.map(|(_, host)| &host.outputs);
         let outputs = outputs.chain(apps.values().map(|app| &app.outputs)).map(String::as_str);
-        nix::run(["build", "--no-link"].into_iter().chain(outputs)).await?;
+        let mut outputs = outputs.peekable();
+        // Without arguments, `nix build` builds the default package of the flake.
+        if outputs.peek().is_some() {
+            nix::run(["build", "--no-link"].into_iter().chain(outputs)).await?;
+        }
         let mut linked = self.link(deployed, apps)?;
         linked.declared.routes = routes;
         let public = hosts.iter().filter(|(_, host)| host.public);
