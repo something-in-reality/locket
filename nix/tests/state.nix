@@ -86,9 +86,6 @@ let
       ];
       systemd.services.locket = {
         wantedBy = [ "multi-user.target" ];
-        # mDNS joins its group once, on the interface of the default route.
-        wants = [ "network-online.target" ];
-        after = [ "network-online.target" ];
         serviceConfig = {
           ExecStart = "${lib.getExe' locket "locket"} host";
           LoadCredential = "locket:${user}/${credential}.json";
@@ -273,7 +270,8 @@ pkgs.testers.runNixOSTest {
     with subtest("restores a host on a second machine"):
         workstation.shutdown()
         start(replacement)
-        replacement.wait_for_file("/run/locket/connected", timeout=long)
+        # The first connection can end while the network is still changing.
+        replacement.wait_until_succeeds("restic-state snapshots", timeout=long)
         replacement.succeed("restic-state restore latest --target / --ownership-by-name", timeout=long)
         is_consistent(replacement, "/var/lib/counter")
         replacement.succeed(
