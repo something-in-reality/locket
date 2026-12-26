@@ -1,14 +1,27 @@
-# Sends the mail of the host through a relay.
+# A mail server that sends through a relay, whose password is `relay.secret`.
 {
-  programs.msmtp = {
+  services.stalwart = {
     enable = true;
-    accounts.default = {
-      auth = true;
-      tls = true;
-      host = "smtp.example.org";
-      from = "server@example.org";
-      user = "server";
-      passwordeval = "cat /run/secrets/mail/relay";
+    stateVersion = "27.05";
+    credentials.relay = "/run/secrets/mail/relay";
+    settings = {
+      server.hostname = "mail.example.org";
+      server.listener.smtp = {
+        bind = [ "[::]:25" ];
+        protocol = "smtp";
+      };
+      queue.strategy.route = [ { "else" = "'relay'"; } ];
+      queue.route.relay = {
+        type = "relay";
+        address = "smtp.example.org";
+        port = 465;
+        protocol = "smtp";
+        tls.implicit = true;
+        auth = {
+          username = "example";
+          secret = "%{file:/run/credentials/stalwart.service/relay}%";
+        };
+      };
     };
   };
 }

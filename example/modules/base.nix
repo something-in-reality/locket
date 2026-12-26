@@ -10,7 +10,6 @@
       fsType = "vfat";
     };
   };
-  boot.loader.systemd-boot.enable = true;
 
   networking.useNetworkd = true;
   time.timeZone = "UTC";

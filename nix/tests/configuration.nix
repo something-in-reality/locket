@@ -65,6 +65,10 @@ let
         ];
       };
     };
+    testTriggers = {
+      expr = hosts.nixosConfigurations.server.config.systemd.services.stalwart.restartTriggers;
+      expected = [ "${../../example/modules/mail/relay.secret}" ];
+    };
     testApp = {
       expr = value apps "apps" "alerts";
       expected = {

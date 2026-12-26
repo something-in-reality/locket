@@ -5,6 +5,7 @@
 #   `App`, as `nix build .#hosts.<name>` builds it. Secrets and components are store paths.
 # - `nixosConfigurations.<name>` and `darwinConfigurations.<name>`.
 {
+  self,
   nixpkgs,
   nix-darwin,
   hjem,
@@ -91,6 +92,15 @@ let
       ]
       ++ map (imported name "modules") host.modules
       ++ map (imported name "users") host.users
+      ++ lib.optionals (!isDarwin host) [
+        ./host.nix
+        {
+          services.locketd = {
+            package = lib.mkDefault self.packages.${host.platform}.default;
+            secrets = secretsOf host;
+          };
+        }
+      ]
       ++ lib.optionals (host.users != [ ]) [
         hjem.${if isDarwin host then "darwinModules" else "nixosModules"}.default
         {
