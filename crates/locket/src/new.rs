@@ -8,13 +8,15 @@ use tokio::process::Command;
 
 use crate::{key, nix};
 
-const LOCKET: [(&str, &str); 3] = [
+const LOCKET: [(&str, &str); 4] = [
     ("flake.nix", include_str!("new/flake.nix")),
     ("modules/base.nix", include_str!("new/base.nix")),
+    ("modules/laptop/default.nix", include_str!("new/host.nix")),
     ("users/alice.nix", include_str!("../../../example/users/alice/default.nix")),
 ];
 
-const APP: [(&str, &str); 5] = [
+const APP: [(&str, &str); 6] = [
+    (".gitignore", "/target\n/result\n"),
     ("Cargo.lock", include_str!("../../../example/comments/Cargo.lock")),
     ("Cargo.toml", include_str!("../../../example/comments/Cargo.toml")),
     ("flake.nix", include_str!("../../../example/comments/flake.nix")),
@@ -28,17 +30,22 @@ pub(crate) async fn locket(name: &str) -> Result<()> {
     let host = rustix::system::uname().nodename().to_string_lossy().to_lowercase();
     let host = host.split('.').next().unwrap_or_default().parse::<HostName>()?.to_string();
     let platform = format!("{}-{}", env::consts::ARCH, env::consts::OS.replace("macos", "darwin"));
-    create(name, &LOCKET, &[("alice", &user), ("laptop", &host), ("aarch64-linux", &platform)])?;
+    // The installer of NixOS writes the release into this file.
+    let present = fs::read_to_string("/etc/nixos/configuration.nix").unwrap_or_default();
+    let version = present.split_once("stateVersion = \"").and_then(|it| it.1.split_once('"'));
+    let version = ("27.05", version.map_or("27.05", |it| it.0));
+    let names = [("alice", &*user), ("laptop", &host), ("aarch64-linux", &platform), version];
+    create(name, &LOCKET, &names)?;
     let hardware = Command::new("nixos-generate-config").arg("--show-hardware-config").output();
     // Only NixOS has the program.
     let hardware = hardware.await.map_or_else(|_| b"{ }\n".to_vec(), |output| output.stdout);
-    fs::write(format!("{name}/modules/hardware.nix"), hardware)?;
+    fs::write(format!("{name}/modules/{host}/hardware.nix"), hardware)?;
     nix::git(&["init", "--quiet", name]).await?;
     nix::git(&["-C", name, "add", "."]).await?;
     key::root()?;
     println!(
-        "`{name}` has the host `{host}`, which is this machine. Commit the files, and start it once.
-This replaces the configuration that the machine has now:\n
+        "`{name}` has the host `{host}`, which is this machine. Move its present configuration into
+`modules/{host}`, check `system.stateVersion` there, and commit the files. Then, in `{name}`:\n
   locket key {host} | sudo install -D -m 600 /dev/stdin /boot/loader/credentials/locket-host.cred
   nixos-rebuild switch --install-bootloader --sudo --flake .#{host}"
     );
@@ -47,9 +54,15 @@ This replaces the configuration that the machine has now:\n
 
 /// Creates an app that answers web requests in the new directory `name`.
 pub(crate) async fn app(name: &str) -> Result<()> {
-    create(name, &APP, &[("\"comments\"", &format!("\"{name}\""))])?;
+    create(name, &APP, &[("comments", name)])?;
     // Nix ignores what Git does not track in a repository.
     drop(nix::git(&["add", "--intent-to-add", name]).await);
+    println!(
+        "`{name}` is a copy of the example `comments`. Add it to the `flake.nix` of your locket:\n
+  inputs.{name}.url = \"path:./{name}\";
+  inputs.{name}.inputs.locket.follows = \"locket\";\n
+  apps.{name} = {{ hosts = [ \"<host>\" ]; address = \"{name}.localhost\"; }};"
+    );
     Ok(())
 }
 

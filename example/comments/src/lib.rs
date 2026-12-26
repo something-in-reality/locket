@@ -1,4 +1,4 @@
-//! Publishes the comments on the pages of a website, and lists them.
+//! Publishes a comment on a page of a website, and lists those that it has.
 //!
 //! ```text
 //! $ curl https://example.org/hello --json '{ "author": "Alice", "text": "Welcome!" }'
@@ -8,7 +8,7 @@
 
 wit_bindgen::generate!({ additional_derives: [serde::Deserialize] });
 
-use example::comments::comment;
+use example::pages::comment;
 use http::{Method, Response, StatusCode};
 use http_body_util::BodyExt;
 use wasip3::{
@@ -29,15 +29,19 @@ impl Guest for Comments {
 
 async fn respond(request: Request) -> Result<Response<String>, ErrorCode> {
     let page = request.uri().path().trim_matches('/').to_owned();
-    let comments = comment::list(&page);
+    let current = comment::list(&page);
     let (status, body) = match *request.method() {
         Method::GET => {
-            let lines = comments.iter().map(|(_, it)| format!("{}: {}\n", it.author, it.text));
+            let lines = current.iter().map(|(_, it)| format!("{}: {}\n", it.author, it.text));
             (StatusCode::OK, lines.collect())
         }
         Method::POST => match serde_json::from_slice(&request.collect().await?.to_bytes()) {
             Ok(comment) => {
-                comment::publish(&format!("{page}/{:06}", comments.len()), Some(&comment));
+                // The pages below this one count for themselves.
+                let number = |id: &str| id.strip_prefix(&format!("{page}/"))?.parse::<u32>().ok();
+                let last = current.iter().filter_map(|(id, _)| number(id)).max();
+                let next = last.map_or(0, |last| last + 1);
+                comment::publish(&format!("{page}/{next:06}"), Some(&comment));
                 (StatusCode::CREATED, String::new())
             }
             Err(error) => (StatusCode::BAD_REQUEST, error.to_string()),

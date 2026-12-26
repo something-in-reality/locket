@@ -10,6 +10,10 @@ with subtest("a host has its secret, and a user the files of `home/`"):
 with subtest("a login does not depend on the log"):
     # Without its storage, the log host opens no log. A system that has not booted well yet would be given up.
     server.wait_for_unit("boot-complete.target", timeout=long)
+    # A switch to a system that fails returns to this one.
+    kept = "readlink -f /nix/var/nix/profiles/system-profiles/booted"
+    assert server.succeed(kept) == server.succeed("readlink -f /run/booted-system")
+    server.fail("journalctl -b -u locket-connected | grep ' WARN '")
     server.succeed("mv /var/lib/locket/log /root/log && touch /var/lib/locket/log && systemctl restart locket")
     assert locket("run alice@server whoami") == "alice\n"
     server.succeed("rm /var/lib/locket/log && mv /root/log /var/lib/locket/log")
@@ -17,7 +21,7 @@ with subtest("a login does not depend on the log"):
 
 with subtest("a unit that has failed is in the log until it is reset"):
     server.succeed("systemd-run --unit=broken false")
-    wait_for("failed@1/server/broken.service")
+    wait_for("failed-unit@1/server/broken.service")
     server.succeed("systemctl reset-failed broken")
     workstation.wait_until_fails("cd ~/locket/example && locket log | grep broken.service", timeout=long)
 
@@ -38,7 +42,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
         assert outcomes(name, 2) == ["switched"], outcomes(name, 2)
 
 with subtest("a host whose disk is missing remains reachable, also in a boot that is not counted"):
-    wait_for("failed@1/workstation/data.mount")
+    wait_for("failed-unit@1/workstation/data.mount")
     for _ in range(2):
         workstation.shutdown()
         start(workstation)
@@ -49,3 +53,15 @@ with subtest("a host whose disk is missing remains reachable, also in a boot tha
         good = f"grep -ls init={system}/ /boot/loader/entries/*.conf | grep -vF +"
         workstation.wait_until_succeeds(good, timeout=long)
     assert outcomes("workstation", 2) == ["switched"], outcomes("workstation", 2)
+
+with subtest("a switch that ended before it had started all units is done again by the next daemon"):
+    before = server.succeed("readlink -f /run/current-system").strip()
+    activated = f"until test $(readlink -f /run/current-system) != {before}; do :; done"
+    server.succeed(f"systemd-run --unit=interrupt sh -c '{activated}; systemctl kill --signal=KILL locket-switch'")
+    commit("example")
+    workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
+    wait_for("switched@1/server .*number: 3, outcome: failed")
+    server.succeed("find /run/nixos -name '*-list' | grep list")
+    server.succeed("systemctl restart locket")
+    wait_for("switched@1/server .*number: 3, outcome: switched")
+    server.fail("find /run/nixos -name '*-list' | grep list")

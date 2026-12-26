@@ -31,7 +31,7 @@ let
   imported =
     host: directory: name:
     lib.findFirst lib.pathExists
-      (throw "host `${host}`: there is no `${directory}/${name}`: add `${directory}/${name}.nix`")
+      (throw "host `${host}`: there is no `${directory}/${name}`: add `${directory}/${name}.nix`, or run `git add` if it exists")
       [
         "${root}/${directory}/${name}.nix"
         "${root}/${directory}/${name}/default.nix"

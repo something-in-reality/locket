@@ -5,7 +5,7 @@
 # - `$CREDENTIALS_DIRECTORY/locket`: the credential of the host.
 # - `locket host secrets <system>`: decrypts the secrets of the system into the directory `/run/secrets`.
 # - `locket-connected.service`, which runs `locket host watch <seconds>`: it ends when the host has been connected, and
-#   fails if the host has to reboot. The daemon starts it before a switch.
+#   fails if the host has to reboot. The unit of a switch starts it.
 # - `$LOCKET_SSHD`: `sshd -i` serves each connection to this Unix socket, and accepts the keys in
 #   `/run/locket/authorized_keys`, a file that the daemon writes, for every user.
 {
@@ -119,7 +119,7 @@ in
       }
       {
         assertion = isDefined options.services.openssh.enable -> isDefined options.services.openssh.ports;
-        message = "host `${host}` runs `sshd`: set `services.openssh.ports`, or to `[ ]` for `locket run` alone";
+        message = "host `${host}` runs `sshd` without a port: set `services.openssh.ports` to `[ 22 ]`, or to `[ ]` if `locket run` is enough";
       }
     ];
 
@@ -168,7 +168,7 @@ in
         };
       };
 
-      # `boot-complete.target` starts it in a boot that systemd-boot counts. The daemon starts it before a switch.
+      # `boot-complete.target` starts it in a boot that systemd-boot counts. The unit of a switch starts it.
       locket-connected = {
         description = "Waits until the host has been connected";
         path = [ config.nix.package ];
@@ -186,6 +186,10 @@ in
         };
       };
     };
+
+    # The command for whoever deploys from this host.
+    environment.systemPackages = [ package ];
+    nix.extraOptions = "extra-experimental-features = nix-command flakes";
 
     # A file system that is missing is a failed unit, and the host remains reachable.
     systemd.enableEmergencyMode = lib.mkDefault false;

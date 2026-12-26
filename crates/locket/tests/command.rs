@@ -85,6 +85,8 @@ fn a_new_app_has_its_name() {
         let text = fs::read_to_string(directory.path().join("blog").join(file)).unwrap();
         assert!(text.contains("name = \"blog\"") && !text.contains("comments"), "{file}");
     }
+    let wit = fs::read_to_string(directory.path().join("blog/wit/blog.wit")).unwrap();
+    assert!(wit.contains("world blog {"));
     let again = locket(directory.path(), &["app", "new", "blog"], "");
     assert_eq!(text(&again.stderr), "error: `blog`: File exists (os error 17)\n");
 }
@@ -97,9 +99,15 @@ fn a_new_locket_has_this_machine_and_this_user() {
     assert!(text(&new.stderr).starts_with("made the root key "));
     let read = |file: &str| fs::read_to_string(directory.path().join("home").join(file)).unwrap();
     assert!(read("users/bob.nix").contains("users.users.bob = {"));
-    assert!(read("modules/hardware.nix").contains('{'));
     let flake = read("flake.nix");
+    let host = flake.split_once("hosts.").unwrap().1.split_once(' ').unwrap().0;
+    // Each host has its own disks.
+    assert!(!read("modules/base.nix").contains("hardware"));
+    assert!(read(&format!("modules/{host}/hardware.nix")).contains('{'));
+    assert!(read(&format!("modules/{host}/default.nix")).contains("system.stateVersion = "));
     assert!(flake.contains("users = [ \"bob\" ];") && !flake.contains("laptop"));
     assert!(flake.contains(&format!("platform = \"{}-", std::env::consts::ARCH)));
+    let version = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;
+    assert!(flake.contains(&format!("github:something-in-reality/locket/{version}\"")));
     assert!(directory.path().join("home/.git/index").exists());
 }
