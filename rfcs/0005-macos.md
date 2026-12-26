@@ -36,7 +36,7 @@ macOS protects some files from every program, also from root. The owner gives a 
 
 | Program | Needed for |
 |---|---|
-| `services.locket.launcher`, by default `/usr/bin/env` | switching to a system that installs apps |
+| `services.locket.launcher`, by default `/usr/bin/env` | switching to a system that installs apps, and the backup of protected files |
 | `/usr/sbin/sshd` | files such as `~/Documents` in a login |
 
 Whether the default is enough is not tested: `/usr/bin/env` becomes the program that it starts, and macOS may not apply its permission to that program. A launcher that remains the parent of the activation works (tested on macOS 27.2). Without the permission, a switch to a system with apps fails before it changes anything, and `switched` has the message of nix-darwin.
@@ -129,6 +129,14 @@ launchd listens at `127.0.0.1:23522` and starts `sshd -i` for each connection. I
 
 A Unix socket is not possible. The `sshd` of macOS sets up an audit session with the address of its peer, and ends with `Could not create new audit session` if there is none.
 
+### Backup
+
+The launchd job `org.nixos.restic-backups-state` saves the directories of `locket.state` every hour, as RFC 0004 specifies it for NixOS. The program `restic-state` is the same. The differences are:
+
+- launchd can't freeze a service. `r[backup.consistent]` does not hold: a file that is written during the backup can be saved in a state that it never had.
+- A backup reads the files that macOS protects, such as those in `~/Documents`, only if the launcher has Full Disk Access. Without it, restic saves the other files and ends with an error. The job then deletes no old backups, and is published as failed.
+- A Mac that sleeps is not saved. launchd starts the job once when it wakes, however many hours have passed.
+
 ### Sleep
 
 A Mac that sleeps is absent: after 60 s, the log host removes `connected/<host>`. When it wakes, the daemon connects again and handles the current `configuration`.
@@ -162,8 +170,7 @@ A program with Full Disk Access gives it to what it starts. If the launcher is `
 
 ## Unresolved questions
 
-1. The backup (RFC 0004) on macOS: a launchd daemon with the commands of NixOS' module for restic, about 25 lines.
-2. Which launcher is the default. `/usr/bin/env` needs no program of Locket, and is not tested with the permission (see above). A program that remains the parent has about 15 lines.
+1. Which launcher is the default. `/usr/bin/env` needs no program of Locket, and is not tested with the permission (see above). A program that remains the parent has about 15 lines.
 
 ## Future possibilities
 
