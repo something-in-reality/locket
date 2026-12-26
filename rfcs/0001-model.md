@@ -261,7 +261,7 @@ The signature, not the transport, authenticates a deployment. A host obtains it 
 
 A NixOS host applies a system as a *confirmed commit* ([RFC 6241 §8.4](https://www.rfc-editor.org/rfc/rfc6241#section-8.4)). The system profile names the last confirmed system.
 
-1. The host copies the closure from the builder and records the system in a second profile, `system-profiles/trial`, together with the version of the deployment.
+1. The host copies the closure from the builder and records the system in a second profile, `system-profiles/trial`, as the generation whose number is the version of the deployment.
 2. If the kernel, initrd, kernel modules, kernel parameters, switch inhibitors and `fstab` equal those of the booted system, the host runs `switch-to-configuration test`. Otherwise it installs a boot entry with one attempt, using systemd-boot's boot counting, and reboots.
 3. When `locketd` of the new system has connected to a relay or to another host, the host confirms the system: it writes the boot entries, removes the boot counter, sets the system profile, and writes the boot entries again. This order leaves a bootable default after an interruption at any step.
 4. Otherwise the host reboots after the confirm timeout.
@@ -276,7 +276,7 @@ The two profiles and the boot entries are the only state.
 >
 > `r[system.panic]` A NixOS host MUST set `panic=10` and `boot.panic_on_fail`, so that a failed boot ends in a reboot.
 >
-> `r[system.reported]` A host MUST append the outcome of each switch once the log is available: confirmed or rolled back, and the names of failed units. A failed unit MUST NOT cause a rollback. The builder reports a failed build.
+> `r[system.reported]` A host MUST append the outcome of each switch once the log is available: confirmed, with the names of failed units, or rolled back. A failed unit MUST NOT cause a rollback. The builder reports a failed build.
 
 A nix-darwin host activates the system and sets the profile without confirmation. The user has physical access and can run `darwin-rebuild --rollback`.
 
