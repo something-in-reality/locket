@@ -36,8 +36,10 @@ macOS protects some files from every program, also from root. The owner gives a 
 
 | Program | Needed for |
 |---|---|
-| `services.locket.launcher` | switching to a system that installs apps |
+| `services.locket.launcher`, by default `/usr/bin/env` | switching to a system that installs apps |
 | `/usr/sbin/sshd` | files such as `~/Documents` in a login |
+
+Whether the default is enough is not tested: `/usr/bin/env` becomes the program that it starts, and macOS may not apply its permission to that program. A launcher that remains the parent of the activation works (tested on macOS 27.2). Without the permission, a switch to a system with apps fails before it changes anything, and `switched` has the message of nix-darwin.
 
 A daemon that needs a secret runs while the secret exists:
 
@@ -146,7 +148,7 @@ A program with Full Disk Access gives it to what it starts. If the launcher is `
 ## Unresolved questions
 
 1. The backup (RFC 0004) on macOS: a launchd daemon with the commands of NixOS' module for restic, about 25 lines.
-2. Whether a permission for the launcher `/usr/bin/env` applies to the activation that it becomes. With a launcher that remains the parent of the activation it does (tested on macOS 27.2).
+2. Which launcher is the default. `/usr/bin/env` needs no program of Locket, and is not tested with the permission (see above). A program that remains the parent has about 15 lines.
 
 ## Future possibilities
 
