@@ -22,7 +22,7 @@ use locket_core::{
     Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position, Record,
     SecretKey, Signed,
 };
-use locket_runtime::{Outside, Result, Runtime};
+use locket_runtime::{Outside, Result, Runtime, World, begin};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -100,6 +100,14 @@ static COMPONENTS: LazyLock<BTreeMap<&str, Vec<u8>>> = LazyLock::new(|| {
         }
     }
     components
+});
+
+/// The worlds of the components.
+static WORLDS: LazyLock<BTreeMap<Digest, World>> = LazyLock::new(|| {
+    let worlds = COMPONENTS.values().map(|bytes| {
+        (blake3::hash(bytes).into(), World::of(bytes).expect("the component has a world"))
+    });
+    worlds.collect()
 });
 
 pub(crate) fn component(name: &str) -> &'static [u8] {
@@ -444,8 +452,27 @@ impl Locket {
             commit: String::new(),
         };
         let signed = Signed::new(&configuration, &SecretKey::from_bytes(&[1; 32]));
-        self.publish("", Some(&signed)).await;
-        self.log.events().pop().expect("the configuration")
+        let worlds = apps.iter().map(|(name, app)| (name.clone(), &WORLDS[&app.component]));
+        let (log, worlds) = (self.log.of(Author::Locket), worlds.collect());
+        let is_configuration =
+            |event: &Event| event.key.type_name() == <Signed<Configuration>>::TYPE;
+        loop {
+            let mut batch = Batch::after(log.read(&[], None).await.position);
+            let old = log.events().into_iter().rfind(is_configuration);
+            let old = old.and_then(|event| event.decode::<Signed<Configuration>>().ok()?);
+            let old = old.map(|signed| signed.verify(&SecretKey::from_bytes(&[1; 32]).public()));
+            let old = old.map(|old| old.expect("a signature").declared.decode::<Declared>());
+            let old = old.map_or_default(|old| old.expect("the apps").apps);
+            begin(&log, &mut batch, &old, &worlds).await;
+            batch.publish("", Some(&signed));
+            match log.append(batch).await {
+                Err(AppendError::Conflict(_)) => {}
+                appended => {
+                    appended.expect("the components are stored");
+                    return log.events().into_iter().rfind(is_configuration).expect("it is there");
+                }
+            }
+        }
     }
 
     pub(crate) async fn publish<T: Record>(&self, id: &str, value: Option<&T>) -> Position {

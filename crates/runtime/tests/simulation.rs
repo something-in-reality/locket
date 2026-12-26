@@ -164,11 +164,7 @@ struct Visitors {
 }
 
 /// Asks the counter for a page, and leaves it at times before there is a response.
-async fn visit(
-    counter: &App<Slow<Memory>, Service>,
-    random: &Random,
-    visitors: &Mutex<Visitors>,
-) {
+async fn visit(counter: &App<Slow<Memory>, Service>, random: &Random, visitors: &Mutex<Visitors>) {
     sleep(Duration::from_millis(within(random, 0..100))).await;
     let polls = if within(random, 0..4) == 0 { within(random, 1..12) } else { u64::MAX };
     let response = killed_after(polls, counter.respond(http::Request::default())).await;
@@ -322,20 +318,23 @@ fn types(app: &str, version: usize) -> &'static [&'static str] {
     }
 }
 
+/// Returns the position that `event` gives to an app for a type, or `None` if it removes it.
+fn position(event: &Event) -> Option<Position> {
+    let handled = event.decode::<Handled>().expect("a position")?;
+    Some(handled.position.map_or(event.position, Position::from))
+}
+
 /// Returns whether every event has been handled, and every request answered.
 fn is_settled(events: &[Event], deployments: &[(Position, usize)]) -> bool {
     let (_, version) = deployments.last().expect("the first");
     let handled = ["sales", "supply"].into_iter().all(|app| {
         ["answer@1", "order@1", "sale@1"].into_iter().all(|ty| {
             let key = Key::of::<Handled>(format_args!("{app}/{ty}"));
-            let handled = events.iter().rfind(|event| event.key == key);
-            let handled = handled.and_then(|event| event.decode::<Handled>().ok()?);
+            let handled = events.iter().rfind(|event| event.key == key).and_then(position);
             let last = events.iter().rfind(|event| event.key.type_name() == ty);
             match handled {
                 Some(_) if !types(app, *version).contains(&ty) => false,
-                Some(handled) => {
-                    last.is_none_or(|last| u64::from(last.position) <= handled.position)
-                }
+                Some(handled) => last.is_none_or(|last| last.position <= handled),
                 None => !types(app, *version).contains(&ty),
             }
         })
@@ -354,8 +353,7 @@ fn check(Ended { events, deployments, performed, visitors, .. }: &Ended) {
     for first in events {
         if first.key.type_name() == Handled::TYPE {
             let (app, ty) = first.key.id().split_once('/').expect("an app and a type");
-            let position = first.decode::<Handled>().expect("a position");
-            let position = position.map(|handled| Position::from(handled.position));
+            let position = position(first);
             let current = deployments.iter().rfind(|(position, _)| *position < first.position);
             let (configuration, version) = current.expect("the first");
             let is_handled = types(app, *version).contains(&ty);
@@ -365,7 +363,11 @@ fn check(Ended { events, deployments, performed, visitors, .. }: &Ended) {
                         is_handled,
                         "a position of `{app}` for `{ty}`, which it does not handle"
                     );
-                    assert_eq!(position, *configuration, "`{app}` begins with `{ty}`");
+                    assert_eq!(first.author, Author::Locket, "`{app}` begins with `{ty}`");
+                    let between =
+                        |it: &&Event| *configuration < it.position && it.position < position;
+                    let mut between = events.iter().filter(between);
+                    assert!(between.all(|it| it.author == Author::Locket), "it begins too late");
                     handled.insert((app, ty), position);
                 }
                 (Some(_), None) => {

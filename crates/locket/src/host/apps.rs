@@ -84,15 +84,11 @@ impl<L: Log + 'static> Apps<L> {
         self.running.clear();
         let mut served = Served::new();
         for (name, declared) in apps.into_iter().filter(|(_, app)| app.hosts.contains(&self.host)) {
-            let app = match self.runtime.load(name.clone(), &declared, event).await {
-                Ok(app) => Arc::new(app),
-                Err(error) => {
-                    let failure = Failed { reason: format!("{error:#}") };
-                    let id = name.to_string();
-                    publish(log, &id, [(id.clone(), failure)].into()).await;
-                    continue;
-                }
-            };
+            let id = format!("{name}/{}", self.host);
+            let app = self.runtime.load(name.clone(), &declared, event).await;
+            let failure = app.as_ref().err().map(|error| Failed { reason: format!("{error:#}") });
+            publish(log, &id, failure.map(|it| (id.clone(), it)).into_iter().collect()).await;
+            let Ok(app) = app.map(Arc::new) else { continue };
             served.insert(name, Arc::clone(&app));
             let task = tokio::spawn(async move { app.run().await });
             self.running.push(AbortOnDropHandle::new(task));

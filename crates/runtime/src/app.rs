@@ -1,6 +1,6 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
-    fmt,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt, slice,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -8,8 +8,8 @@ use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri};
 use locket_core::{
     self as core, Answer, AppName, AppendError, Argument, Author, Batch, Call, Configuration,
-    Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, SecretKey,
-    Signed,
+    Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, Request,
+    SecretKey, Signed,
 };
 use tokio::io::AsyncReadExt;
 use wasmtime::{
@@ -164,7 +164,7 @@ struct Progress {
 impl<L: Log + 'static, O: Outside> App<L, O> {
     /// Handles the events of the log, and performs the requests of the app. It does not return.
     ///
-    /// An event type that is new to the app is handled from its configuration on. If a call fails,
+    /// The deployment has set the position from which it handles each event type. If a call fails,
     /// the app publishes `failed` and handles no further event. It begins with the same event under
     /// a later configuration, under which every app is loaded and run again.
     ///
@@ -192,14 +192,15 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         let digest = blake3::hash(visit.bytes()).into();
         let mut is_stored = false;
         loop {
-            let page = self.log.read(&[Key::of::<Failed>(&self.name)], None).await;
+            let failed = Key::of::<Failed>(&self.name);
+            let page = self.log.read(slice::from_ref(&failed), None).await;
             let batch = self.batch(page.position, Input::Request(digest));
             let Ended { result, mut batch } =
                 State::respond(service, &decoded, self.log.clone(), batch).await;
             let response = result.unwrap_or_else(|reason| {
                 batch.events.clear();
                 // One failure is published until the next configuration, whatever visitors send.
-                if page.events.is_empty() {
+                if page.events.iter().all(|event| event.key != failed) {
                     batch.publish(&self.name, Some(&Failed { reason }));
                 }
                 status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -265,7 +266,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
                 batch.events.clear();
                 batch.publish(&self.name, Some(&Failed { reason }));
             } else {
-                let position = event.position.into();
+                let position = Some(event.position.into());
                 batch.publish(format_args!("{}/{ty}", self.name), Some(&Handled { position }));
             }
             match self.log.append(batch).await {
@@ -289,56 +290,24 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         [Key::of::<Signed<Configuration>>(""), handled, failed]
     }
 
-    /// Returns the progress of the app, or `None` if a call has failed under its configuration or
-    /// there is a later one.
-    ///
-    /// It creates the positions of the types that are new to the app, and removes those of the
-    /// types that the app no longer handles, and a failure of an earlier configuration.
+    /// Returns the progress of the app, or `None` if a call that handles an event has failed or there
+    /// is a later configuration.
     async fn progress(&self) -> Option<Progress> {
-        let [current, _, failed] = self.states();
-        loop {
-            let page = self.log.read(&self.states(), None).await;
-            let mut batch = Batch::after(page.position);
-            batch.reads.insert(current.clone());
-            let mut handled = BTreeMap::new();
-            for event in page.events {
-                if event.key == current {
-                    if event.position != self.configuration {
-                        return None;
-                    }
-                } else if event.key == failed {
-                    match event.author {
-                        Author::App(call, _) if call.configuration == self.configuration => {
-                            // A web call that has failed does not stop the app.
-                            if let Input::Event(_) = call.input {
-                                return None;
-                            }
-                        }
-                        // Another host of the app can't load it.
-                        Author::Host(host)
-                            if host != self.host && event.position > self.configuration => {}
-                        _ => batch.publish::<Failed>(&self.name, None),
-                    }
-                } else {
-                    let ty = event.key.id().rsplit('/').next().unwrap_or_default();
-                    match event.decode() {
-                        Ok(Some(Handled { position })) if self.loaded.handlers.contains_key(ty) => {
-                            handled.insert(ty.to_owned(), position.into());
-                        }
-                        _ => drop(batch.events.insert(event.key, None)),
-                    }
+        let page = self.log.read(&self.states(), None).await;
+        let mut handled = BTreeMap::new();
+        for event in page.events {
+            if event.key.type_name() == <Signed<Configuration>>::TYPE {
+                if event.position != self.configuration {
+                    return None;
                 }
+            } else if let Ok(Some(Handled { position })) = event.decode() {
+                let ty = event.key.id().rsplit('/').next().unwrap_or_default();
+                handled.insert(ty.to_owned(), position.map_or(event.position, Position::from));
+            } else if let Author::App(Call { input: Input::Event(_), .. }, _) = event.author {
+                return None;
             }
-            for ty in self.loaded.handlers.keys().filter(|ty| !handled.contains_key(*ty)) {
-                let position = self.configuration.into();
-                batch.publish(format_args!("{}/{ty}", self.name), Some(&Handled { position }));
-            }
-            if batch.events.is_empty() {
-                return Some(Progress { handled, at: page.position });
-            }
-            // On a conflict, another host of the app has done the same.
-            let _: Result<Position, AppendError> = self.log.append(batch).await;
         }
+        Some(Progress { handled, at: page.position })
     }
 
     /// Returns the seed of the random numbers with which the app handles an event.
@@ -351,6 +320,38 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         let (app, configuration) = (self.name.clone(), self.configuration);
         let call = Some(Call { app, configuration, input });
         Batch { call, ..Batch::after(position) }
+    }
+}
+
+/// Adds to the batch of a deployment the state with which its apps begin.
+///
+/// Each event type that an app did not handle before gets a position. Those of the types that it no
+/// longer handles, every failure, and the state of the apps that are only in `old`, are removed. The
+/// batch conflicts with a call that changes this state.
+pub async fn begin(
+    log: &impl Log,
+    batch: &mut Batch,
+    old: &BTreeMap<AppName, core::App>,
+    apps: &BTreeMap<AppName, &World>,
+) {
+    let types = apps.iter().flat_map(|(app, world)| world.handles.keys().map(move |ty| (app, ty)));
+    let new = types.map(|(app, ty)| Key::of::<Handled>(format_args!("{app}/{ty}")));
+    let new: BTreeSet<_> = new.collect();
+    let start = Encoded::new(&Handled { position: None });
+    batch.events.extend(new.iter().map(|key| (key.clone(), Some(start.clone()))));
+    let states = [Key::of::<Handled>(""), Key::of::<Request>(""), Key::of::<Failed>("")];
+    for Event { key, .. } in log.read(&states, None).await.events {
+        let app = key.id().split('/').next().and_then(|app| app.parse::<AppName>().ok());
+        let is_request = key.type_name() == Request::TYPE;
+        if new.contains(&key) || is_request && app.is_some_and(|app| apps.contains_key(&app)) {
+            batch.events.remove(&key);
+        } else {
+            batch.events.insert(key, None);
+        }
+    }
+    batch.reads.insert(Key::of::<Failed>(""));
+    for app in old.keys().filter(|app| !apps.contains_key(*app)) {
+        batch.reads.extend(states.iter().map(|state| Key::from(format!("{state}/{app}"))));
     }
 }
 
