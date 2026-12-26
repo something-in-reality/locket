@@ -8,14 +8,14 @@
 //! The sequence number of a write is the position of its last event.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ops::Bound::{Excluded, Unbounded},
     sync::Arc,
     time::Duration,
 };
 
 use jiff::{Timestamp, fmt::serde::timestamp::millisecond};
-use locket_core::{AppendError, Author, Batch, Digest, Encoded, Event, Key, Page, Position};
+use locket_core::{AppendError, Author, Batch, Encoded, Event, Key, Page, Position};
 use serde::{Deserialize, Serialize};
 use slatedb::{
     Db, DbIterator, DbSnapshot, KeyValue, WriteBatch,
@@ -26,10 +26,10 @@ use slatedb::{
     object_store::ObjectStore,
 };
 
-use crate::Error;
+use crate::{Error, blobs::Blobs};
 
-/// The number of events after which a page ends.
-const PAGE: usize = 1000;
+/// The size of the batches after which a page ends.
+const PAGE: usize = 1 << 20;
 
 /// A batch in the log.
 #[derive(Serialize, Deserialize)]
@@ -93,12 +93,15 @@ impl Events {
         let snapshot = self.0.snapshot()?;
         let mut batches = batches(&snapshot, after).await?;
         let mut page = Page { events: Vec::new(), position: snapshot.seq().into() };
+        let mut size = 0;
         while let Some(entry) = batches.next().await? {
             let (last, appended) = Appended::decode(&entry)?;
+            let count = page.events.len();
             page.events.extend(appended.into_events(last).filter(|event| {
                 event.position > after && prefixes.iter().any(|it| event.key.starts_with(it))
             }));
-            if page.events.len() >= PAGE {
+            size += if page.events.len() > count { entry.value.len() } else { 0 };
+            if size >= PAGE {
                 page.position = last.into();
                 break;
             }
@@ -111,7 +114,7 @@ impl Events {
         &self,
         batch: Batch,
         author: Author,
-        blobs: &BTreeSet<Digest>,
+        blobs: &mut Blobs,
     ) -> Result<Result<Position, AppendError>, Error> {
         let snapshot = self.0.snapshot()?;
         let mut later = batches(&snapshot, batch.after).await?;
@@ -129,9 +132,11 @@ impl Events {
                 return Ok(Err(AppendError::Conflict(key)));
             }
         }
-        let mut referenced = batch.events.values().flatten().flat_map(Encoded::blobs);
-        if let Some(missing) = referenced.find(|blob| !blobs.contains(blob)) {
-            return Ok(Err(AppendError::MissingBlob(*missing)));
+        for blob in batch.events.values().flatten().flat_map(Encoded::blobs) {
+            let Some(is_used) = blobs.get_mut(blob) else {
+                return Ok(Err(AppendError::MissingBlob(*blob)));
+            };
+            *is_used = true;
         }
 
         let last = snapshot.seq() + batch.events.len() as u64;
