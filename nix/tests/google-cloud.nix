@@ -44,6 +44,8 @@ pkgs.testers.runNixOSTest {
       directBoot.enable = false;
       mountHostNixStore = false;
       useEFIBoot = true;
+      # The only network is that of the metadata server, as in Google Cloud.
+      qemu.networkingOptions = lib.mkForce [ ];
     };
   };
   testScript =
