@@ -114,7 +114,11 @@ let
             modules = [
               {
                 system.stateVersion = 6;
-                services.locket.addresses."photos.example.org" = 2342;
+                services.locket = {
+                  addresses."photos.example.org" = 2342;
+                  state = [ "/Users/alice" ];
+                  exclude = [ "/Users/alice/Library/Caches" ];
+                };
               }
             ];
           };
