@@ -31,7 +31,9 @@ blake3 = "1"
 bytes = { version = "1", features = ["serde"] }
 data-encoding = "2"
 derive_more = { version = "2", features = ["debug", "display", "from", "into"] }
+iroh = "1.7"
 iroh-base = { version = "1.7", features = ["key"] }
+locket-core = { path = "crates/core" }
 jiff = { version = "1", features = ["serde"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }

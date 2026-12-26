@@ -1,0 +1,17 @@
+[package]
+name = "locket-net"
+description = "The network of a locket: the log between hosts, and logins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+iroh.workspace = true
+locket-core.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[lints]
+workspace = true
