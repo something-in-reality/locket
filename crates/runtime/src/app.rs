@@ -1,15 +1,15 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri};
 use locket_core::{
-    self as core, Answer, AppName, AppendError, Argument, Batch, Call, Configuration, Encoded,
-    Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, Request, SecretKey,
-    Signed,
+    self as core, Answer, AppName, AppendError, Argument, Batch, Call, Configuration, Digest,
+    Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, Request,
+    SecretKey, Signed,
 };
 use tokio::io::AsyncReadExt;
 use wasmtime::{
@@ -35,15 +35,53 @@ pub struct Runtime<L: 'static, O> {
     log: Arc<L>,
     durable: Arc<L>,
     outside: Arc<O>,
-    engine: Engine,
-    /// The apps that have been loaded, by which an app that has not changed is not compiled again.
-    loaded: Mutex<LoadedApps<L>>,
 }
 
-type LoadedApps<L> = BTreeMap<AppName, (core::App, Arc<Loaded<L>>)>;
+static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
+    let mut config = Config::new();
+    config
+        .wasm_component_model_async(true)
+        .wasm_component_model_implements(true)
+        // The same call has the same result, and uses the same fuel, on every processor.
+        .cranelift_nan_canonicalization(true)
+        .relaxed_simd_deterministic(true)
+        .memory_init_cow(false)
+        .consume_fuel(true);
+    Engine::new(&config).expect("the processor is supported")
+});
+
+/// The components that the apps of this process use, by which none of them is compiled again.
+static COMPILED: Mutex<BTreeMap<Digest, Weak<Compiled>>> = Mutex::new(BTreeMap::new());
+
+struct Compiled {
+    world: World,
+    component: Component,
+}
+
+impl Compiled {
+    /// Compiles the component `digest`, unless an app uses it.
+    async fn load(log: &impl Log, digest: Digest) -> Result<Arc<Self>> {
+        let all = || COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(compiled) = all().get(&digest).and_then(Weak::upgrade) {
+            return Ok(compiled);
+        }
+        let mut bytes = Vec::new();
+        let blob = log.load(digest).await;
+        let blob = blob.with_context(|| format!("the log has no blob {digest}"))?;
+        Box::pin(blob).read_to_end(&mut bytes).await?;
+        let (world, component) = (World::of(&bytes)?, Component::new(&ENGINE, &bytes)?);
+        let compiled = Arc::new(Self { world, component });
+        let mut all = all();
+        all.retain(|_, compiled| compiled.strong_count() > 0);
+        all.insert(digest, Arc::downgrade(&compiled));
+        Ok(compiled)
+    }
+}
 
 /// A component that is linked to its arguments.
 struct Loaded<L: 'static> {
+    /// Remains in [`COMPILED`] while the app exists.
+    _compiled: Arc<Compiled>,
     component: InstancePre<State<L>>,
     service: Option<ServicePre<State<L>>>,
     handlers: BTreeMap<String, (Shape, ComponentExportIndex)>,
@@ -52,23 +90,9 @@ struct Loaded<L: 'static> {
 
 impl<L: Log + 'static, O: Outside> Runtime<L, O> {
     /// Creates a runtime on the host `host`, which has the key `key`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the processor is not supported.
-    pub fn new(host: HostName, key: SecretKey, log: L, outside: O) -> Result<Self> {
-        let mut config = Config::new();
-        config
-            .wasm_component_model_async(true)
-            .wasm_component_model_implements(true)
-            // The same call has the same result, and uses the same fuel, on every processor.
-            .cranelift_nan_canonicalization(true)
-            .relaxed_simd_deterministic(true)
-            .memory_init_cow(false)
-            .consume_fuel(true);
-        let engine = Engine::new(&config)?;
+    pub fn new(host: HostName, key: SecretKey, log: L, outside: O) -> Self {
         let (log, durable, outside) = (Arc::new(log.ordered()), Arc::new(log), Arc::new(outside));
-        Ok(Self { host, key, log, durable, outside, engine, loaded: Mutex::default() })
+        Self { host, key, log, durable, outside }
     }
 
     /// Loads an app of a configuration, and links it to its arguments.
@@ -85,36 +109,22 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
         app: &core::App,
         configuration: &Event,
     ) -> Result<App<L, O>> {
-        let loaded = self.loaded().get(&name).filter(|(it, _)| it == app).map(|it| it.1.clone());
-        let loaded = match loaded {
-            Some(loaded) => loaded,
-            None => Arc::new(self.compile(&name, app).await?),
-        };
-        self.loaded().insert(name.clone(), (app.clone(), Arc::clone(&loaded)));
         Ok(App {
+            loaded: self.link(&name, app).await?,
             name,
             configuration: configuration.position,
             secret: blake3::hash(&postcard::to_stdvec(&configuration.value)?),
             host: self.host.clone(),
-            loaded,
             log: self.log.clone(),
             durable: self.durable.clone(),
             outside: self.outside.clone(),
         })
     }
 
-    fn loaded(&self) -> MutexGuard<'_, LoadedApps<L>> {
-        self.loaded.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    async fn compile(&self, name: &AppName, app: &core::App) -> Result<Loaded<L>> {
-        let mut bytes = Vec::new();
-        let blob = self.log.load(app.component).await;
-        let blob = blob.with_context(|| format!("the log has no blob {}", app.component))?;
-        Box::pin(blob).read_to_end(&mut bytes).await?;
-        let world = World::of(&bytes)?;
-        let component = Component::new(&self.engine, &bytes)?;
-        let linker = linker(&self.engine, name, &world, &app.arguments)?;
+    async fn link(&self, name: &AppName, app: &core::App) -> Result<Loaded<L>> {
+        let compiled = Compiled::load(&*self.log, app.component).await?;
+        let Compiled { world, component } = &*compiled;
+        let linker = linker(&ENGINE, name, world, &app.arguments)?;
         let mut accounts = BTreeMap::new();
         for (account, argument) in &app.arguments {
             let Argument::Account { origin, token } = argument else { continue };
@@ -132,9 +142,10 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
             let handle = handle.with_context(|| format!("no function handles `{ty}`"))?;
             handlers.insert(ty.clone(), (shape.clone(), handle));
         }
-        let component = linker.instantiate_pre(&component)?;
+        let component = linker.instantiate_pre(component)?;
         let service = world.web.then(|| ServicePre::new(component.clone())).transpose()?;
-        Ok(Loaded { component, service, handlers, accounts: Arc::new(accounts) })
+        let accounts = Arc::new(accounts);
+        Ok(Loaded { _compiled: compiled, component, service, handlers, accounts })
     }
 }
 
@@ -148,7 +159,7 @@ pub struct App<L: 'static, O> {
     /// The digest of the configuration, which only readers of the log know.
     secret: blake3::Hash,
     host: HostName,
-    loaded: Arc<Loaded<L>>,
+    loaded: Loaded<L>,
     log: Arc<L>,
     durable: Arc<L>,
     outside: Arc<O>,

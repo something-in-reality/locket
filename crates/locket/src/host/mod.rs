@@ -133,8 +133,7 @@ async fn follow<L: Log + Clone + 'static>(
     web: Web,
 ) -> Result<()> {
     let (host, key) = (credential.name.clone(), credential.key.clone());
-    let runtime = Runtime::new(host.clone(), key, log.clone(), web::Internet::new()?)
-        .map_err(|error| anyhow!("{error:#}"))?;
+    let runtime = Runtime::new(host.clone(), key, log.clone(), web::Internet::new()?);
     let (served, apps) = watch::channel(Served::new());
     let respond = move |name, request: Request<Bytes>| {
         let app = apps.borrow().get(&name).cloned();

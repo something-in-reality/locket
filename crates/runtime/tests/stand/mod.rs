@@ -481,7 +481,7 @@ pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
         *past.log.lock().expect("no panic") = before.of(Author::Host(host.clone()));
         *past.caught.lock().expect("no panic") = None;
         if !runtimes.contains_key(host) {
-            let runtime = Runtime::new(host.clone(), key(host), past.clone(), past.clone())?;
+            let runtime = Runtime::new(host.clone(), key(host), past.clone(), past.clone());
             runtimes.insert(host.clone(), runtime);
         }
         let declared = &declared.apps[&call.app];
@@ -581,7 +581,6 @@ impl Locket {
 
     pub(crate) fn runtime<O: Outside>(&self, name: &str, outside: O) -> Runtime<Memory, O> {
         Runtime::new(host(name), key(&host(name)), self.log(name), outside)
-            .expect("the runtime starts")
     }
 
     /// Stores the component `name`, and returns the app with its arguments.

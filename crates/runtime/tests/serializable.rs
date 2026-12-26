@@ -94,7 +94,7 @@ async fn load(store: &Store, declared: &App) -> locket_runtime::App<Local, Scrip
     let configuration: Event =
         log.read(&[Key::of::<Signed<Configuration>>("")], None).await.events.remove(0);
     let runtime = Runtime::new(host("server"), key(&host("server")), log, Script::default());
-    runtime.unwrap().load(app("counter"), declared, &configuration).await.unwrap()
+    runtime.load(app("counter"), declared, &configuration).await.unwrap()
 }
 
 /// Deploys the counter, serves it by a few processes, one after another, and counts at the end.
@@ -109,6 +109,9 @@ async fn run(seed: u64) {
         arguments: [("address".to_owned(), Argument::Setting("example.org".into()))].into(),
     };
     deploy(&log, &BTreeMap::<AppName, _>::from([(app("counter"), declared.clone())])).await;
+
+    // The component remains compiled.
+    let _counter = load(&store, &declared).await;
 
     let history = Mutex::default();
     for _ in 0..rng.random_range(2..5) {
@@ -134,7 +137,7 @@ async fn run(seed: u64) {
 // r[log.durable] r[app.consistent]
 #[test]
 fn web_requests_are_strictly_serializable_when_the_log_host_fails() {
-    for seed in seeds(4) {
+    for seed in seeds(30) {
         let runtime = Builder::new_current_thread().enable_all().start_paused(true).build();
         runtime.unwrap().block_on(run(seed));
     }
