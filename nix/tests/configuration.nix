@@ -136,7 +136,7 @@ let
     testSshd = {
       expr = map (enable: refused { services.openssh = { inherit enable; }; }) sshd;
       expected = map (_: [
-        "host `server` runs `sshd`: set `services.openssh.ports`, or to `[ ]` for `locket run` alone"
+        "host `server` runs `sshd` without a port: set `services.openssh.ports` to `[ 22 ]`, or to `[ ]` if `locket run` is enough"
       ]) sshd;
     };
     testSshdWithPorts = {

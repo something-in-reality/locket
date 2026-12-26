@@ -119,7 +119,7 @@ in
       }
       {
         assertion = isDefined options.services.openssh.enable -> isDefined options.services.openssh.ports;
-        message = "host `${host}` runs `sshd`: set `services.openssh.ports`, or to `[ ]` for `locket run` alone";
+        message = "host `${host}` runs `sshd` without a port: set `services.openssh.ports` to `[ 22 ]`, or to `[ ]` if `locket run` is enough";
       }
     ];
 
@@ -185,6 +185,10 @@ in
         };
       };
     };
+
+    # The command for whoever deploys from this host.
+    environment.systemPackages = [ package ];
+    nix.extraOptions = "extra-experimental-features = nix-command flakes";
 
     # A file system that is missing is a failed unit, and the host remains reachable.
     systemd.enableEmergencyMode = lib.mkDefault false;
