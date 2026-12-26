@@ -1753,10 +1753,12 @@ version = "0.6.0"
 dependencies = [
  "blake3",
  "bytes",
+ "futures",
  "http",
  "http-body-util",
  "jiff",
  "locket-core",
+ "locket-log",
  "postcard",
  "rand 0.10.4",
  "rustix",

@@ -28,5 +28,11 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 wit-parser.workspace = true
 
+[dev-dependencies]
+futures.workspace = true
+locket-log.workspace = true
+rand = { workspace = true, features = ["thread_rng"] }
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

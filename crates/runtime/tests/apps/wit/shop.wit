@@ -1,0 +1,78 @@
+package test:shop@1.0.0;
+
+interface order {
+    record order { item: string, quantity: u32 }
+}
+
+interface on-order {
+    use locket:log/types@0.6.0.{meta};
+    use order.{order};
+    handle: async func(event: meta, value: option<order>);
+}
+
+interface stock {
+    record stock { quantity: u32 }
+    read: async func(id: string) -> option<stock>;
+    publish: func(id: string, value: option<stock>);
+}
+
+interface sale {
+    record sale { item: string, quantity: u32 }
+    publish: func(id: string, value: option<sale>);
+}
+
+interface on-sale {
+    use locket:log/types@0.6.0.{meta};
+    use sale.{sale};
+    handle: async func(event: meta, value: option<sale>);
+}
+
+interface receipt {
+    record receipt { status: u16 }
+    publish: func(id: string, value: option<receipt>);
+}
+
+/// Sells what is in stock, and has each sale paid.
+world sales {
+    export on-order;
+    export locket:events/on-answer@1.0.0;
+    import stock;
+    import sale;
+    import receipt;
+    import payments: locket:host/account@0.6.0;
+}
+
+/// Orders new stock when an item is nearly sold out.
+world supply {
+    export on-sale;
+    import stock;
+}
+
+interface command {
+    variant command {
+        /// Publishes the clock and a random number.
+        inputs,
+        /// Publishes notes, and lists them.
+        notes,
+        panic,
+        endless,
+    }
+}
+
+interface on-command {
+    use locket:log/types@0.6.0.{meta};
+    use command.{command};
+    handle: async func(event: meta, value: option<command>);
+}
+
+interface note {
+    record note { text: string }
+    read: async func(id: string) -> option<note>;
+    %list: async func(prefix: string) -> list<tuple<string, note>>;
+    publish: func(id: string, value: option<note>);
+}
+
+world probe {
+    export on-command;
+    import note;
+}

@@ -37,6 +37,7 @@ http-body-util = "0.1"
 iroh-base = { version = "1.7", features = ["key"] }
 jiff = { version = "1", features = ["serde"] }
 locket-core = { path = "crates/core" }
+locket-log = { path = "crates/log" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
