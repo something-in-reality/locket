@@ -1,0 +1,87 @@
+# Evaluates `example/`, and what it becomes with a mistake.
+{ self, pkgs }:
+let
+  inherit (pkgs) lib;
+  platform = pkgs.stdenv.hostPlatform.system;
+
+  # The outputs of `example/` with `module`, whose apps have the components of `inputs`.
+  example =
+    inputs: module:
+    (import ../../example/flake.nix).outputs (
+      inputs
+      // {
+        self.outPath = "${self}/example";
+        locket.lib.mkFlake =
+          args: base:
+          self.lib.mkFlake args {
+            imports = [
+              base
+              module
+            ];
+          };
+      }
+    );
+  component = name: { packages.${platform}.default = pkgs.writeText "${name}.wasm" ""; };
+  components = lib.genAttrs [ "alerts" "comments" ] component;
+
+  value =
+    outputs: kind: name:
+    builtins.fromJSON (
+      builtins.unsafeDiscardStringContext outputs.legacyPackages.${platform}.${kind}.${name}.text
+    );
+  fails = module: kind: name: {
+    expr =
+      (builtins.tryEval (builtins.deepSeq (value (example components module) kind name) true)).success;
+    expected = false;
+  };
+
+  # A host does not depend on the inputs of the apps.
+  hosts = example { } { };
+  apps = example components { };
+  mac = example { } { hosts.laptop.platform = "aarch64-darwin"; };
+
+  failures = lib.runTests {
+    testServer = {
+      expr = value hosts "hosts" "server";
+      expected = {
+        path = "${hosts.nixosConfigurations.server.config.system.build.toplevel}";
+        secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
+      };
+    };
+    testWorkstation = {
+      expr = (value hosts "hosts" "workstation").secrets;
+      expected = { };
+    };
+    testHome = {
+      expr = lib.mapAttrs (
+        _: host: lib.attrNames host.config.hjem.users.alice.files
+      ) hosts.nixosConfigurations;
+      expected = {
+        server = [ ".config/git/config" ];
+        workstation = [
+          ".config/foot/foot.ini"
+          ".config/git/config"
+        ];
+      };
+    };
+    testApp = {
+      expr = value apps "apps" "alerts";
+      expected = {
+        hosts = [ "server" ];
+        component = "${components.alerts.packages.${platform}.default}";
+        arguments = {
+          to.text = "alice@example.org";
+          resend.secret = "${../../example/apps/alerts/resend.secret}";
+        };
+      };
+    };
+    testMac = {
+      expr = mac.darwinConfigurations.laptop.config.networking.hostName;
+      expected = "laptop";
+    };
+    testNoInput = fails { apps.blog.hosts = [ "server" ]; } "apps" "blog";
+    testNoHost = fails { apps.alerts.hosts = [ "none" ]; } "apps" "alerts";
+    testNoModule = fails { hosts.server.modules = [ "none" ]; } "hosts" "server";
+  };
+in
+if failures == [ ] then pkgs.emptyFile else throw (lib.generators.toPretty { } failures)
