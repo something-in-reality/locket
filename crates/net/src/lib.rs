@@ -42,18 +42,23 @@
 //! }
 //! ```
 
+mod client;
+mod server;
+mod wire;
+
 use std::{collections::BTreeMap, io};
 
 use iroh::{
-    endpoint::{RecvStream, SendStream, presets::Preset},
+    Endpoint,
+    endpoint::{Connection, RecvStream, SendStream, presets::Preset},
     protocol::Router,
 };
-use locket_core::{
-    AppendError, Author, Batch, Digest, HostName, Key, Log, Page, Position, PublicKey, SecretKey,
-};
-use tokio::{
-    io::{AsyncRead, Join},
-    sync::watch,
+use locket_core::{Author, HostName, Log, PublicKey, SecretKey};
+use tokio::{io::Join, sync::watch};
+
+use crate::{
+    client::Client,
+    server::{LogHandler, LoginHandler},
 };
 
 pub use iroh::endpoint::{BindError, presets};
@@ -62,7 +67,14 @@ pub use iroh::endpoint::{BindError, presets};
 ///
 /// It is an iroh endpoint. Clones share it.
 #[derive(Clone, Debug)]
-pub struct Net {}
+pub struct Net {
+    endpoint: Endpoint,
+    /// The key that signs the proof of each connection.
+    key: SecretKey,
+    /// Whether another machine of the locket has been connected.
+    connected: watch::Sender<bool>,
+    hosts: watch::Sender<BTreeMap<HostName, usize>>,
+}
 
 /// The bytes of a login, in both directions.
 pub type Stream = Join<RecvStream, SendStream>;
@@ -76,7 +88,7 @@ impl Net {
     ///
     /// Returns an error if the endpoint can't be bound.
     pub async fn host(key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
-        todo!()
+        Self::bind(key.clone(), key, preset).await
     }
 
     /// Connects a machine that holds the key of the locket.
@@ -88,7 +100,7 @@ impl Net {
     ///
     /// Returns an error if the endpoint can't be bound.
     pub async fn locket(key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
-        todo!()
+        Self::bind(SecretKey::generate(), key, preset).await
     }
 
     /// Returns the log that `host` serves.
@@ -102,7 +114,7 @@ impl Net {
     /// Panics if it is called outside of a Tokio runtime.
     #[must_use]
     pub fn log(&self, host: PublicKey) -> impl Log + use<> {
-        Client {}
+        Client::new(self.clone(), host)
     }
 
     /// Opens a login at `host`.
@@ -112,7 +124,8 @@ impl Net {
     /// Returns an error if the host can't be reached. If the host rejects the login, reading from
     /// the stream returns an error.
     pub async fn login(&self, host: PublicKey) -> io::Result<Stream> {
-        todo!()
+        let (_, to, from) = self.connect(host, wire::LOGIN).await?;
+        Ok(tokio::io::join(from, to))
     }
 
     /// Accepts connections until the router is shut down or dropped.
@@ -135,39 +148,51 @@ impl Net {
         L: Log + 'static,
         F: Future<Output = ()> + Send + 'static,
     {
-        todo!()
+        let net = self.clone();
+        let mut router = Router::builder(self.endpoint.clone())
+            .accept(wire::LOGIN, LoginHandler { net: net.clone(), locket, login });
+        if let Some(log) = log {
+            router = router.accept(wire::LOG, LogHandler { net, locket, log });
+        }
+        router.spawn()
     }
 
     /// Returns the hosts that are connected to the log of this host, or were in the last 60 s, and
     /// the number of their connections.
     #[must_use]
     pub fn hosts(&self) -> watch::Receiver<BTreeMap<HostName, usize>> {
-        todo!()
+        self.hosts.subscribe()
     }
 
     /// Waits until this machine has connected to a relay or to another machine of the locket.
     pub async fn online(&self) {
-        todo!()
-    }
-}
-
-/// The log of another host.
-struct Client {}
-
-impl Log for Client {
-    async fn read(&self, _: &[Key], _: Option<Position>) -> Page {
-        todo!()
+        let mut connected = self.connected.subscribe();
+        tokio::select! {
+            () = self.endpoint.online() => {}
+            _ = connected.wait_for(|connected| *connected) => {}
+        }
     }
 
-    async fn append(&self, _: Batch) -> Result<Position, AppendError> {
-        todo!()
+    async fn bind(id: SecretKey, key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
+        let endpoint = Endpoint::builder(preset).secret_key(id).bind().await?;
+        Ok(Self {
+            endpoint,
+            key,
+            connected: watch::Sender::default(),
+            hosts: watch::Sender::default(),
+        })
     }
 
-    async fn store(&self, _: impl AsyncRead + Send) -> io::Result<Digest> {
-        todo!()
-    }
-
-    async fn load(&self, _: Digest) -> Option<impl AsyncRead + Send> {
-        None::<tokio::io::Empty>
+    /// Opens a connection and its first stream, which begins with the proof.
+    async fn connect(
+        &self,
+        host: PublicKey,
+        protocol: &[u8],
+    ) -> io::Result<(Connection, SendStream, RecvStream)> {
+        let connection = self.endpoint.connect(host, protocol).await.map_err(io::Error::other)?;
+        let (mut to, from) = connection.open_bi().await?;
+        to.write_all(&self.key.sign(&wire::proof(&connection)?).to_bytes()).await?;
+        self.connected.send_replace(true);
+        Ok((connection, to, from))
     }
 }
