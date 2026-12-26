@@ -8,9 +8,12 @@ with subtest("everything continues after a reboot of the log host"):
 
 with subtest("an app that is no longer declared is removed"):
     commit("withoutComments")
-    assert locket("diff") == "- comments\n"
+    # The records of the mail server follow, as the locket has no provider for them.
+    records = r"(  \S+ (A|AAAA|MX) \S+\n)+"
+    printed = locket("diff")
+    assert re.fullmatch("- comments\n" + records, printed), printed
     printed = locket("deploy")
-    assert re.fullmatch(r"deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}", printed), printed
+    assert re.fullmatch(r"deployment 2\n" + records + r"( +(server|workstation) +switched +\d+ s\n){2}", printed), printed
     assert request() == "404"
     assert "handled@1/comments" not in locket("log")
     for name in hosts:
