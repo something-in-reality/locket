@@ -14,12 +14,13 @@ with subtest("a host with another switch inhibitor waits until nobody is logged 
     workstation.succeed(f"systemd-run --unit=session --setenv=HOME=/root --setenv=PATH=$PATH locket run alice@server '{session}'")
     server.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
     before = server.succeed("readlink -f /run/current-system").strip()
+    watched = "systemctl show --property=ExecMainStartTimestampMonotonic --value locket-connected"
+    since = workstation.succeed(watched)
     commit("restart")
     printed = locket("deploy")
     assert re.search(r"server +reboots when nobody is logged in", printed), printed
     assert re.search(r"workstation +switched", printed), printed
-    # Once in the first boot, and once with the switch in place.
-    workstation.succeed("test $(journalctl -b -u locket-connected | grep -c Starting) = 2")
+    assert workstation.succeed(watched) != since, "the watch has not started with the switch"
     server.sleep(duration=dt.timedelta(seconds=20))
     server.succeed(f"test $(readlink -f /run/current-system) = {before}")
     workstation.succeed("systemctl stop session")
