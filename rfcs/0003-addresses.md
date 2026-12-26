@@ -62,13 +62,15 @@ An app receives the method, the URL, the body, and of the headers only `Content-
 
 The host that runs the app reads the whole body into memory, where it also has the log. A body has at most 10 MiB. The host that the visitor reaches does not store the body, and passes it on while it arrives.
 
+A host has at most 128 connections of visitors at a time, and each ends after 5 min, including the TLS handshake. Without these limits, slow connections would leave no files and no memory for the log, which is in the same process. A further visitor waits until a connection ends.
+
 A website that a person visits can make the browser send requests to an address below `localhost`. The browser states the origin of such a request in `Sec-Fetch-Site` or `Origin`, and the proxy rejects it with the status 403.
 
 > `r[proxy.match]` A request MUST reach the app with the longest matching address, or be answered with the status 404 if there is none.
 >
 > `r[proxy.headers]` An app MUST NOT receive the address of the visitor, or another header than these.
 >
-> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413.
+> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413. A host MUST NOT have more than 128 connections of visitors at a time, and MUST end each after 5 min.
 >
 > `r[proxy.private]` A request from outside the locket MUST NOT reach an app whose address is below `localhost`.
 >
@@ -79,6 +81,8 @@ A website that a person visits can make the browser send requests to an address 
 A public host obtains a certificate for the name of each public address by ACME with the challenge `http-01`, which also passes a proxy that a provider places before the host. The certificates and the key of the account are in a directory of the host. It is a cache: a host that loses it orders again.
 
 A module whose service needs a certificate uses [`security.acme`](https://nixos.org/manual/nixos/stable/#module-security-acme) of NixOS with its default webroot, `/var/lib/acme/acme-challenge`. The proxy answers a challenge from this directory if it contains the token.
+
+An order that fails is repeated after 1 s and then after twice the previous interval, up to 4.5 h, and from 1 s again when the host restarts or the public names change; the records of a name should therefore exist before its address, since an authority limits the failures in an hour.
 
 > `r[certificate.renewed]` A certificate MUST be renewed at the latest when a third of its lifetime remains.
 
@@ -97,7 +101,8 @@ A machine reaches a host by the relay that the host prefers, so `locket` needs t
 - A name is reachable by IPv4 only if a public host has an IPv4 address.
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
-- A visitor who opens many connections can fill the memory of a host with bodies.
+- A transfer that takes more than 5 min is cut, also one of a module.
+- One visitor can occupy all 128 connections. The host then answers nobody else, and its log continues.
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.
 - A link on a website to an address below `localhost` does not work, since the browser marks it like any other request of the site.
 - WebSockets do not work, since an app answers with a whole response.

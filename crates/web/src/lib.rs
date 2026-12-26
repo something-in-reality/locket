@@ -47,7 +47,7 @@ use iroh::{
 use iroh_util::connection_pool::ConnectionPool;
 use locket_core::{Address, AppName, Batch, Credential, Log};
 use locket_net::Net;
-use tokio::sync::{SetOnce, watch};
+use tokio::sync::{Semaphore, SetOnce, watch};
 use tokio_rustls::TlsAcceptor;
 
 use crate::{certificates::Orders, state::State};
@@ -78,6 +78,8 @@ struct Site {
     state: watch::Sender<State>,
     orders: watch::Sender<Orders>,
     tls: TlsAcceptor,
+    /// The connections of visitors that can still be accepted.
+    visitors: Arc<Semaphore>,
     respond: Respond,
 }
 
@@ -109,6 +111,7 @@ impl Web {
             tls: certificates::tls(orders.subscribe()),
             orders,
             state: watch::Sender::new(State::read(credential, &log).await),
+            visitors: Arc::new(Semaphore::new(proxy::VISITORS)),
             respond: Box::new(move |app, request| respond(app, request).boxed()),
         });
         let _ = self.0.set(site.clone());

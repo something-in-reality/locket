@@ -15,7 +15,7 @@ use rustls_acme::AcmeConfig;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
-    time::sleep,
+    time::{sleep, timeout},
 };
 
 use crate::Site;
@@ -27,6 +27,13 @@ type Contents = Either<Full<Bytes>, Incoming>;
 
 /// The size of the body of a request to an app, in bytes. The host has it in memory.
 const LIMIT: usize = 10 * 1024 * 1024;
+
+/// The number of connections of visitors at a time. The log is in this process, and would have
+/// neither files nor memory left without a limit.
+pub(crate) const VISITORS: usize = 128;
+
+/// The time after which the connection of a visitor ends.
+const LIFETIME: Duration = Duration::from_mins(5);
 
 /// The options of the connections to other hosts.
 pub(crate) fn pool() -> Options {
@@ -65,20 +72,23 @@ impl Site {
 
     async fn accept(self: &Arc<Self>, listener: TcpListener, is_secure: bool) {
         loop {
+            // r[proxy.limit]
+            let permit = self.visitors.clone().acquire_owned().await;
             // A visitor can cause an error, and so can a lack of file descriptors.
             let Ok((stream, visitor)) = listener.accept().await else {
                 sleep(Duration::from_secs(1)).await;
                 continue;
             };
             let (site, visitor) = (self.clone(), visitor.ip().to_canonical());
-            tokio::spawn(async move {
+            tokio::spawn(timeout(LIFETIME, async move {
+                let _permit = permit;
                 let answer = |request| site.answer(request, !visitor.is_loopback(), is_secure);
                 if !is_secure {
                     serve(stream, answer).await;
                 } else if let Ok(stream) = site.tls.accept(stream).await {
                     serve(stream, answer).await;
                 }
-            });
+            }));
         }
     }
 

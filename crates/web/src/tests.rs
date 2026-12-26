@@ -138,6 +138,7 @@ impl Locket {
             state: watch::Sender::new(State::read(&credential, &self.log()).await),
             credential,
             pool: ConnectionPool::new(net.endpoint().clone(), ALPN, proxy::pool()),
+            visitors: Arc::new(Semaphore::new(proxy::VISITORS)),
             respond: Box::new(respond),
         });
         let web = Web::default();
@@ -244,6 +245,39 @@ async fn a_body_is_limited_on_each_host() {
             assert_eq!(server.send(true, true, request).await.0, expected, "{host} {size}");
         }
     }
+}
+
+// r[proxy.limit]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_visitor_waits_while_there_are_too_many() {
+    let locket = Locket::new(&[("notes", "workstation", "notes.localhost")], &[]).await;
+    let site = locket.host("workstation").await.site;
+    // All but one of the visitors are there.
+    let others = u32::try_from(proxy::VISITORS).unwrap() - 1;
+    let _others = site.visitors.clone().acquire_many_owned(others).await.unwrap();
+    let ports = [free_port(), free_port(), free_port()];
+    let running = site.clone();
+    let _task = AbortOnDropHandle::new(tokio::spawn(async move {
+        running.listen(ports, certificates::lets_encrypt).await
+    }));
+    let request = b"GET / HTTP/1.1\r\nHost: notes.localhost\r\n\r\n";
+    let visit = async || {
+        let mut stream = loop {
+            match TcpStream::connect(("127.0.0.1", ports[0])).await {
+                Ok(stream) => break stream,
+                Err(_) => sleep(Duration::from_millis(10)).await,
+            }
+        };
+        stream.write_all(request).await.unwrap();
+        stream
+    };
+
+    let mut last = visit().await;
+    assert_eq!(last.read_u8().await.unwrap(), b'H');
+    let mut next = visit().await;
+    assert!(timeout(Duration::from_millis(500), next.read_u8()).await.is_err());
+    drop(last);
+    assert_eq!(timeout(Duration::from_secs(10), next.read_u8()).await.unwrap().unwrap(), b'H');
 }
 
 // r[proxy.same-origin]
