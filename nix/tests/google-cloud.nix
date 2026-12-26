@@ -89,6 +89,10 @@ pkgs.testers.runNixOSTest {
           server.start()
           server.wait_for_unit("multi-user.target", timeout=long)
           server.succeed(f"test -s {credential}", "! systemctl is-failed locket-credential")
+
+      with subtest("only root reaches the metadata server after a restart, too"):
+          cloud.succeed("systemctl start nginx")
+          server.succeed(get)
           server.fail(f"setpriv --reuid=1000 --clear-groups {get}")
     '';
 }
