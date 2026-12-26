@@ -46,6 +46,7 @@ use locket_core::{Address, AppName, Batch, Credential, Log};
 use tokio::sync::{Semaphore, SetOnce, watch};
 
 use crate::state::State;
+pub use crate::state::is_private;
 
 /// The ALPN protocol of web requests between hosts: HTTP/1.1, with one request on each stream.
 pub const ALPN: &[u8] = b"locket/http/1";

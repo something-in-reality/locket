@@ -89,7 +89,8 @@ impl<L: Log> Locket<L> {
             diff::app(app, &worlds)
         }));
         println!("{}", if changes.is_empty() { "no changes".into() } else { changes.join("\n") });
-        providers::names(self, &declared, &records, true).await
+        let account = providers::cloudflare(&self.key, true)?;
+        providers::names(account, &self.log, &declared, &records).await
     }
 
     /// Deploys the configuration, and prints the outcome of each host. Fails if one has not switched.
@@ -113,7 +114,8 @@ impl<L: Log> Locket<L> {
         })?;
         println!("deployment {number}");
         let succeeded = self.follow(position, &next, |line| println!("{line}")).await;
-        providers::names(self, &declared, &records, false).await?;
+        let account = providers::cloudflare(&self.key, false)?;
+        providers::names(account, &self.log, &declared, &records).await?;
         Ok(u8::from(!succeeded).into())
     }
 

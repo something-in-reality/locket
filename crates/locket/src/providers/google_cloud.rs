@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
+use http::Method;
 use locket_core::{HostName, SecretKey};
 use locket_runtime::Outside;
 use object_store::gcp::GoogleCloudStorageBuilder;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Account;
 use crate::{key, nix::Configuration};
@@ -49,9 +50,19 @@ pub(super) async fn apply(
         let body = json!({ "name": bucket, "location": region,
             "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } } });
         account.make(&format!("{buckets}?project={project}"), bucket, &body).await?;
-        let body = json!({ "bindings": [{ "role": "roles/storage.objectUser",
-            "members": [format!("serviceAccount:{email}")] }] });
-        account.set("access to it", &format!("{buckets}/{bucket}/iam"), &body).await?;
+        // The present policy with one more binding. Its `etag` makes a change in between an error.
+        let url = format!("{buckets}/{bucket}/iam");
+        let mut policy = account.get(&format!("{url}?optionsRequestedPolicyVersion=3")).await?;
+        let mut bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
+        let role = "roles/storage.objectUser";
+        let member = json!(format!("serviceAccount:{email}"));
+        let has_member =
+            |it: &Value| it["members"].as_array().is_some_and(|all| all.contains(&member));
+        if !bindings.iter().any(|it| it["role"] == role && has_member(it)) {
+            bindings.push(json!({ "role": role, "members": [&member] }));
+            policy["bindings"] = bindings.into();
+            account.change(&format!("+ {member} of {bucket}"), Method::PUT, &url, &policy).await?;
+        }
     }
     // The firewall of the host decides, as on every other machine.
     let body = json!({ "name": "locket", "targetTags": ["locket"],

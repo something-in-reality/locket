@@ -104,7 +104,7 @@ impl State {
 }
 
 /// Returns whether only the programs of a host can reach `url`.
-pub(crate) fn is_private(url: &Uri) -> bool {
+pub fn is_private(url: &Uri) -> bool {
     let top = url.host().and_then(|host| host.rsplit('.').next());
     top.is_some_and(|top| top.eq_ignore_ascii_case("localhost"))
 }

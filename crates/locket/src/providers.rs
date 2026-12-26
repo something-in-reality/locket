@@ -9,13 +9,14 @@ mod tests;
 
 use std::{collections::BTreeMap, path::Path};
 
-use anyhow::{Result, ensure};
-use http::{Method, Request, StatusCode, header};
-use locket_core::{Address, Argument, Declared, Key, Log, SecretKey};
+use anyhow::{Result, bail, ensure};
+use http::{Method, Request, StatusCode, Uri, header};
+use locket_core::{Address, Argument, Declared, HostName, Key, Log, SecretKey};
 use locket_runtime::Outside;
+use locket_web::is_private;
 use serde_json::{Value, json};
 
-use crate::{deploy::Locket, host::web::Internet, key, nix::Configuration};
+use crate::{host::web::Internet, key, nix::Configuration};
 
 /// Makes the storage of the log and the machines, or prints what would change.
 pub(crate) async fn machines(key: &SecretKey, of: &Configuration, shows: bool) -> Result<()> {
@@ -24,25 +25,38 @@ pub(crate) async fn machines(key: &SecretKey, of: &Configuration, shows: bool) -
     google_cloud::apply(&account(&token, shows)?, project, of, key).await
 }
 
+/// Returns the account at Cloudflare, if there is a token.
+pub(crate) fn cloudflare(key: &SecretKey, shows: bool) -> Result<Option<Account<Internet>>> {
+    let is_there = Path::new(cloudflare::SECRET).exists();
+    let token = is_there.then(|| secret(cloudflare::SECRET, key)).transpose()?;
+    token.map(|token| account(&token, shows)).transpose()
+}
+
 /// Makes the records of the apps and of `modules`, or prints what would change.
 ///
-/// Without a token of Cloudflare, it prints the records.
+/// Without an account, it prints the records.
 pub(crate) async fn names(
-    Locket { key, log, .. }: &Locket<impl Log>,
+    account: Option<Account<impl Outside>>,
+    log: &impl Log,
     next: &Declared,
     modules: &[Value],
-    shows: bool,
 ) -> Result<()> {
     let keys = next.public.iter().map(|host| Key::of::<Address>(&host.to_string()));
     let events = log.read(&keys.collect::<Vec<_>>(), None).await.events;
-    let hosts: Vec<_> = events.iter().filter_map(|event| event.decode().ok()?).collect();
+    let address = |host: &HostName| {
+        events.iter().find(|event| event.key.id() == host.to_string())?.decode::<Address>().ok()?
+    };
+    let hosts: Vec<_> = next.public.iter().filter_map(address).collect();
     let records = records(next, modules, &hosts);
-    if !Path::new(cloudflare::SECRET).exists() {
+    let Some(account) = account else {
         records.iter().map(line).for_each(|line| println!("  {line}"));
         return Ok(());
+    };
+    // Without it, the records of the host would be deleted.
+    if let Some(host) = next.public.iter().find(|host| address(host).is_none()) {
+        bail!("the public host `{host}` has no address yet: run `locket deploy` again");
     }
-    ensure!(!hosts.is_empty(), "no public host has an address yet: run `locket deploy` again");
-    cloudflare::apply(&account(&secret(cloudflare::SECRET, key)?, shows)?, &records).await
+    cloudflare::apply(&account, &records).await
 }
 
 fn secret(file: &str, key: &SecretKey) -> Result<String> {
@@ -50,7 +64,7 @@ fn secret(file: &str, key: &SecretKey) -> Result<String> {
 }
 
 /// An account at a vendor.
-struct Account<O> {
+pub(crate) struct Account<O> {
     /// The network. A test answers from memory.
     outside: O,
     authorization: String,
@@ -105,16 +119,6 @@ impl<O: Outside> Account<O> {
         }
         self.get(&url).await
     }
-
-    /// Replaces the resource at `url` by `body`, unless it has its fields.
-    async fn set(&self, name: &str, url: &str, body: &Value) -> Result<()> {
-        let is_set = contains(&self.get(url).await?, body);
-        if is_set {
-            Ok(())
-        } else {
-            self.change(&format!("~ {name}"), Method::PUT, url, body).await
-        }
-    }
 }
 
 /// Returns whether `present` has the fields of `desired`. The order of a list does not matter.
@@ -134,11 +138,13 @@ fn contains(present: &Value, desired: &Value) -> bool {
 fn records(declared: &Declared, modules: &[Value], hosts: &[Address]) -> Vec<Value> {
     let apps = declared.apps.values().filter_map(|app| app.arguments.get("address"));
     let apps = apps.filter_map(|it| if let Argument::Setting(it) = it { Some(it) } else { None });
-    let names = apps.chain(declared.services.keys()).filter_map(|it| it.split('/').next());
-    let names = names.filter(|name| !name.ends_with("localhost")).map(|name| (name, true));
+    let urls = apps.chain(declared.services.keys()).map(|it| format!("http://{it}").parse::<Uri>());
+    let urls = urls.flatten().filter(|url| !is_private(url));
+    let names = urls.filter_map(|url| Some((url.host()?.to_owned(), true)));
     let (mut records, others): (Vec<_>, Vec<_>) =
         modules.iter().cloned().partition(|record| record["type"].is_string());
-    let others = others.iter().filter_map(|record| Some((record["name"].as_str()?, false)));
+    let others =
+        others.iter().filter_map(|record| Some((record["name"].as_str()?.to_owned(), false)));
     for (name, proxied) in names.chain(others).collect::<BTreeMap<_, _>>() {
         let addresses = hosts.iter().flat_map(|it| [("A", &it.ipv4), ("AAAA", &it.ipv6)]);
         records.extend(addresses.filter(|(_, address)| address.is_some()).map(|(ty, address)| {

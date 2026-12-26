@@ -50,7 +50,7 @@ git push alice@server:/srv/git/blog.git main       # inputs.blog.url = "git+ssh:
 
 `locket deploy` makes the machines and the storage before it uses the log. It then waits for the log, as it always does, publishes the configuration, and prints the outcomes of the hosts. At last it makes the records with the addresses that the public hosts have published. The first deployment is therefore an ordinary one.
 
-A public host publishes its `address` when it reads the configuration, while it switches. If it has none by the end of the deployment, because iroh could not determine it, the next deployment adds it. If no public host has one, the records remain as they are, and `locket deploy` fails.
+A public host publishes its `address` when it reads the configuration, while it switches. If one of them has none by the end of the deployment, because iroh could not determine it, `locket deploy` changes no record, names the host, and fails. The next deployment makes the records.
 
 `locket diff` prints the same changes and makes none. An interrupted deployment is repeated.
 
@@ -58,11 +58,13 @@ A public host publishes its `address` when it reads the configuration, while it 
 >
 > `r[provider.repeat]` A provider MUST make no change if the resources are the desired ones.
 >
+> `r[provider.address]` The records MUST NOT be changed while the address of a public host is unknown.
+>
 > `r[provider.failed]` `locket deploy` MUST NOT publish a configuration if the machines could not be made, and MUST fail if the records could not be made.
 
 ### Google Cloud
 
-Locket makes six kinds of resources: the service account `locket`, the bucket of `log.storage`, the access of this account to the bucket, a firewall rule, and for each of `machines` an address and an instance. The instances use the bucket without a key, and their access is limited to Cloud Storage. The firewall rule permits every port, since the firewall of the host decides, as on every other machine.
+Locket makes six kinds of resources: the service account `locket`, the bucket of `log.storage`, the access of this account to the bucket, a firewall rule, and for each of `machines` an address and an instance. The access is added to the policy of the bucket, whose other members remain. The instances use the bucket without a key, and their access is limited to Cloud Storage. The firewall rule permits every port, since the firewall of the host decides, as on every other machine.
 
 > `r[provider.data]` Locket MUST NOT delete, replace or restart a machine, and MUST NOT delete a bucket or a disk.
 >
@@ -103,6 +105,8 @@ services.locket.records = [
 
 > `r[provider.names]` A zone that contains a record of the locket MUST contain the records of the apps and the modules, and no other. A zone without one MUST NOT be changed.
 
+In such a zone, the phases of the configuration rules and of the cache rules contain the rule below, and no other.
+
 ### The edge
 
 The records of the addresses of apps and services are `proxied`. A name that a module states as a record is not, since the proxy passes on only HTTP. A visitor connects to Cloudflare, which connects to the public host, checks its certificate, and passes the request on. The host does the same with and without the edge ([RFC 0003](0003-addresses.md)): it obtains its certificates with the challenge `http-01`, which passes through the proxy, and an app receives nothing that identifies a visitor.
@@ -132,7 +136,7 @@ The credentials of the vendors are encrypted in the configuration, and on no hos
 
 ## Rationale and alternatives
 
-**Why a part of `locket`, and not a program on the vendor's tool?** Both were written. As scripts on `gcloud` and `curl` they had 120 lines, against 224 in Rust. `gcloud` with its dependencies is 1.0 GiB, a script is not checked by the compiler, and in bash an error in a test looks like a missing resource. In Rust, both providers run against a vendor in memory, which can fail at each request.
+**Why a part of `locket`, and not a program on the vendor's tool?** Both were written. As scripts on `gcloud` and `curl` they had 120 lines, against 242 in Rust. `gcloud` with its dependencies is 1.0 GiB, a script is not checked by the compiler, and in bash an error in a test looks like a missing resource. In Rust, both providers run against a vendor in memory, which can fail at each request.
 
 **Why no interface for other providers?** Without one, a locket at another vendor needs a machine that somebody has started, a URL, and the printed records. An interface is designed when a third provider exists.
 

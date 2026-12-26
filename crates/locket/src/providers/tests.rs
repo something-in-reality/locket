@@ -11,7 +11,8 @@ use anyhow::Result;
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode};
 use jiff::Timestamp;
-use locket_core::{Address, App, Argument, Declared, SecretKey, Service};
+use locket_core::{Address, App, Argument, Author, Batch, Declared, Log, SecretKey, Service};
+use locket_log::{Store, storage};
 use locket_runtime::Outside;
 use serde_json::{Value, json};
 
@@ -96,6 +97,11 @@ impl State {
                 let all = below(&zone).into_iter().filter(|it| it["name"] == name);
                 Some(json!({ "items": { "zones/a": { "warning": {} },
                     "zones/us-central1-a": { "instances": all.collect::<Vec<_>>() } } }))
+            }
+            // A policy is there with its bucket.
+            Method::GET if path.ends_with("/iam") && !self.resources.contains_key(path) => {
+                let bucket = self.resources.get(path.trim_end_matches("/iam"));
+                bucket.map(|_| json!({ "etag": "CAE=", "bindings": [] }))
             }
             Method::GET => self.resources.get(path).cloned(),
             Method::DELETE => self.resources.remove(path),
@@ -189,14 +195,49 @@ impl Vendor {
     }
 }
 
+#[tokio::test]
+async fn a_bucket_keeps_its_other_members() {
+    let (vendor, zone) = (Vendor::default(), "us-central1-a");
+    let bucket = "https://storage.googleapis.com/storage/v1/b/log";
+    // The role has another member, and one of the owners has another role.
+    let policy = json!({ "etag": "CAI=", "version": 3, "bindings": [
+        { "role": "roles/storage.objectUser", "members": ["serviceAccount:old@example.org"] },
+        { "role": "roles/storage.admin", "members": ["user:alice@example.org"],
+            "condition": { "expression": "true" } } ] });
+    let present =
+        [(bucket.to_owned(), json!({ "name": "log" })), (format!("{bucket}/iam"), policy.clone())];
+    vendor.0.lock().unwrap().resources.extend(present);
+    vendor.google_cloud(zone, "small", false).await.unwrap();
+    let after = vendor.resources()[&format!("{bucket}/iam")].clone();
+    assert_eq!([&after["etag"], &after["version"]], [&policy["etag"], &policy["version"]]);
+    let bindings = after["bindings"].as_array().unwrap();
+    assert_eq!(bindings[..2], policy["bindings"].as_array().unwrap()[..]);
+    assert_eq!(
+        bindings[2]["members"],
+        json!(["serviceAccount:locket@example.iam.gserviceaccount.com"])
+    );
+    assert_eq!(bindings.len(), 3);
+
+    // Cloud Storage joins the bindings of a role.
+    let all =
+        ["serviceAccount:old@example.org", "serviceAccount:locket@example.iam.gserviceaccount.com"];
+    let joined = json!({ "bindings": [{ "role": "roles/storage.objectUser", "members": all }] });
+    vendor.0.lock().unwrap().resources.insert(format!("{bucket}/iam"), joined);
+    assert_eq!(vendor.google_cloud(zone, "small", false).await.unwrap(), NOTHING);
+}
+
 /// The records of apps, services and a mail server, on a public host with this address.
 fn desired(ipv4: &str) -> Vec<Value> {
     let app = |address: &str| {
         let arguments = [("address".to_owned(), Argument::Setting(address.to_owned()))].into();
         App { hosts: ["server".parse().unwrap()].into(), component: [0; 32].into(), arguments }
     };
-    let apps =
-        [("blog", "example.org"), ("charts", "example.org/charts"), ("notes", "a.localhost")];
+    let apps = [
+        ("blog", "example.org"),
+        ("charts", "example.org/charts"),
+        ("notes", "a.localhost"),
+        ("wiki", "mylocalhost"),
+    ];
     let apps = apps.map(|(name, address)| (name.parse().unwrap(), app(address))).into();
     let service = Service { host: "server".parse().unwrap(), port: 8080 };
     let services = [("mail.example.org".to_owned(), service)].into();
@@ -205,7 +246,11 @@ fn desired(ipv4: &str) -> Vec<Value> {
         json!({ "name": "example.org", "type": "MX", "content": "mail.example.org", "priority": 10 }),
     ];
     let address = Address { ipv4: Some(ipv4.to_owned()), ipv6: Some("2001:db8::7".to_owned()) };
-    records(&Declared { apps, services, ..Declared::default() }, &modules, &[address])
+    let mut records =
+        records(&Declared { apps, services, ..Declared::default() }, &modules, &[address]);
+    // Only the name `localhost` itself is private.
+    assert_eq!(records.extract_if(.., |it| it["name"] == "mylocalhost").count(), 2);
+    records
 }
 
 // r[provider.diff] r[provider.repeat]
@@ -280,6 +325,40 @@ async fn cloudflare_has_the_desired_records_and_no_other() {
         cloudflare::apply(&vendor.account(false), &other).await.unwrap_err().to_string(),
         "the token in `cloudflare.secret` does not reach the zone of `a.badexample.org A 203.0.113.7`"
     );
+}
+
+// r[provider.address]
+#[tokio::test]
+async fn records_change_when_every_public_host_has_an_address() {
+    let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
+    let (log, vendor) = (store.durable(Author::Locket), Vendor::cloudflare());
+    let publish = async |host, ipv4: &str| {
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        batch.publish(host, Some(&Address { ipv4: Some(ipv4.to_owned()), ipv6: None }));
+        log.append(batch).await.unwrap();
+    };
+    let names = async |public: &[&str], modules: &[Value]| {
+        let public = public.iter().map(|host| host.parse().unwrap()).collect();
+        let next = Declared { public, ..Declared::default() };
+        super::names(Some(vendor.account(false)), &log, &next, modules).await?;
+        anyhow::Ok(vendor.changes().into_iter().filter(|it| !it.contains("phases")).count())
+    };
+    let mail = [json!({ "name": "mail.example.org" })];
+
+    // A locket without a public host has the records with a type.
+    let text = [json!({ "name": "example.org", "type": "TXT", "content": "\"v=spf1 -all\"" })];
+    assert_eq!(names(&[], &text).await.unwrap(), 2);
+
+    // The address of `spare` is not known yet, and one that is no longer public does not count.
+    publish("former", "203.0.113.9").await;
+    publish("server", "203.0.113.7").await;
+    let before = vendor.resources();
+    let error = names(&["server", "spare"], &mail).await.unwrap_err().to_string();
+    assert_eq!(error, "the public host `spare` has no address yet: run `locket deploy` again");
+    assert_eq!(vendor.resources(), before);
+
+    publish("spare", "203.0.113.8").await;
+    assert_eq!(names(&["server", "spare"], &mail).await.unwrap(), 3);
 }
 
 // r[provider.data]

@@ -49,7 +49,10 @@ pub(super) async fn apply(account: &Account<impl Outside>, desired: &[Value]) ->
         }
         for (phase, rule) in rules.as_object().into_iter().flatten() {
             let url = format!("{zone}/rulesets/phases/{phase}/entrypoint");
-            account.set(&format!("{phase} {rule}"), &url, &json!({ "rules": [rule] })).await?;
+            let rules = json!({ "rules": [rule] });
+            if !contains(&account.get(&url).await?, &rules) {
+                account.change(&format!("~ {phase} {rule}"), Method::PUT, &url, &rules).await?;
+            }
         }
     }
     Ok(())
