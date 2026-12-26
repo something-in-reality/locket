@@ -59,17 +59,19 @@ struct Linked {
 /// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is set.
 pub(crate) async fn open(shows: Option<bool>) -> Result<Locket<impl Log>> {
     let (key, declared) = (key::locket()?, nix::configuration().await?);
+    let host = declared.log.hosts[0].clone();
+    let net = Net::locket(key.clone(), Public).await?;
+    let log = net.log(derive_key(&key, &host.to_string()).public());
+    let locket = Locket { key, declared, log };
     // r[provider.failed]
     if let Some(shows) = shows {
-        providers::machines(&key, &declared, shows).await?;
+        providers::machines(&locket, shows).await?;
     }
-    let (net, host) = (Net::locket(key.clone(), Public).await?, &declared.log.hosts[0]);
-    let log = net.log(derive_key(&key, &host.to_string()).public());
-    if timeout(Duration::from_secs(5), log.read(&[], None)).await.is_err() {
+    if timeout(Duration::from_secs(5), locket.log.read(&[], None)).await.is_err() {
         eprintln!("waiting for `{host}`, which serves the log");
-        log.read(&[], None).await;
+        locket.log.read(&[], None).await;
     }
-    Ok(Locket { key, declared, log })
+    Ok(locket)
 }
 
 impl<L: Log> Locket<L> {
