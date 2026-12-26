@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use locket_core::{
-    self as core, AppName, Argument, Author, Batch, Configuration, Declared, Failed, HostName, Key,
-    Log, Outcome, Position, PublicKey, Signed, Switched,
+    self as core, AppName, Argument, Author, Batch, Configuration, Credential, Declared, Failed,
+    HostName, Key, Log, Outcome, Position, Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
 use tokio::{sync::watch, time::sleep};
@@ -30,7 +30,7 @@ pub(crate) struct Running<L: 'static, D: 'static> {
 
 impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
     /// Runs the apps of the current configuration, and switches to its system.
-    pub(crate) async fn follow(mut self, locket: PublicKey, log: D) {
+    pub(crate) async fn follow(mut self, credential: Credential, log: D) {
         let key = [Key::of::<Signed<Configuration>>("")];
         let (mut current, mut after) = (None::<(Position, Configuration)>, None);
         loop {
@@ -38,7 +38,7 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
             after = Some(page.position);
             for event in &page.events {
                 let last = current.as_ref().map_or(0, |(_, configuration)| configuration.number);
-                let accepted = accept(event, &locket, last);
+                let accepted = accept(event, &credential.locket, last);
                 current = accepted.map(|it| (event.position, it)).or(current);
             }
             let Some((position, configuration)) = &current else { continue };
@@ -63,7 +63,7 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
                 }
             };
             tokio::select! {
-                () = copied => report(system::switch(&system.path).await).await,
+                () = copied => report(system::switch(system, &credential.key).await).await,
                 // A newer configuration takes the place of this one.
                 _ = log.read(&key, after) => {}
             }

@@ -114,7 +114,7 @@ async fn follow<L: Log + 'static, D: Log + Clone + 'static>(
     let threads = Box::leak(Box::new(threads));
     threads.spawn(web::serve(served).inspect_err(|error| tracing::error!("port 80: {error}")));
     tokio::select! {
-        ended = threads.spawn(apps.follow(credential.locket, durable.clone())) => Ok(ended?),
+        ended = threads.spawn(apps.follow(credential.clone(), durable.clone())) => Ok(ended?),
         () = system::publish_failed(&credential.name, &durable) => Ok(()),
     }
 }

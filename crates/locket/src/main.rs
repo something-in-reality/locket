@@ -61,15 +61,10 @@ enum Command {
     /// Run the daemon of this host
     #[command(hide = true)]
     Host {
-        #[command(subcommand)]
-        task: Option<Task>,
+        /// Decrypt the secrets of the running system instead
+        #[arg(value_parser = ["secrets"])]
+        task: Option<String>,
     },
-}
-
-#[derive(clap::Subcommand)]
-enum Task {
-    /// Decrypt the secrets of the running system
-    Secrets,
 }
 
 #[derive(clap::Subcommand)]
@@ -124,7 +119,7 @@ async fn execute(command: Command) -> Result<ExitCode> {
             println!("{}", key::credential(host, &nix::configuration().await?, &key::locket()?)?);
         }
         Command::Host { task: None } => host::run().await?,
-        Command::Host { task: Some(Task::Secrets) } => host::secrets()?,
+        Command::Host { task: Some(_) } => host::secrets()?,
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -48,10 +48,15 @@ fn nix_store(operation: &str) -> Command {
     command
 }
 
-/// Switches to the system `path`. This restarts the daemon if its unit has changed.
-pub(crate) async fn switch(path: &Path) -> Outcome {
-    match Command::new("locket-switch").arg(path).status().await.map(|it| it.code()) {
-        Ok(Some(0)) => Outcome::Switched,
+/// Switches to `system`. This restarts the daemon if its unit has changed.
+pub(crate) async fn switch(system: &System, key: &SecretKey) -> Outcome {
+    let status = Command::new("locket-switch").arg(&system.path).status().await;
+    match status.map(|status| status.code()) {
+        Ok(Some(0)) => {
+            let renewed = renew_secrets(&system.secrets, key).await;
+            let failed = |error| Outcome::Failed(format!("the secrets are missing: {error:#}"));
+            renewed.map_or_else(failed, |()| Outcome::Switched)
+        }
         // r[host.once]
         Ok(Some(3)) => Outcome::CameBack("the system did not start".into()),
         Ok(Some(4)) => Outcome::Pending,
@@ -60,17 +65,38 @@ pub(crate) async fn switch(path: &Path) -> Outcome {
     }
 }
 
+/// Decrypts the secrets again if `/run/secrets` does not have them, and starts the units that have
+/// failed without them.
+///
+/// This is so if the system has been started before this host received its secrets.
+async fn renew_secrets(secrets: &BTreeMap<String, Encrypted>, key: &SecretKey) -> Result<()> {
+    let has = |(name, secret): (&String, &Encrypted)| {
+        let file = fs::read(Path::new("/run/secrets").join(name));
+        file.is_ok_and(|file| secret.decrypt(key).is_ok_and(|secret| *secret == file))
+    };
+    if secrets.iter().all(has) {
+        return Ok(());
+    }
+    systemctl(&["restart", "locket-secrets"]).await?;
+    for unit in failed_units().await? {
+        if systemctl(&["cat", &unit]).await?.contains("/run/secrets/") {
+            systemctl(&["restart", &unit]).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn systemctl(arguments: &[&str]) -> Result<String> {
+    output(Command::new("systemctl").args(arguments), empty()).await
+}
+
 // r[host.units]
 /// Publishes the units that have failed.
 pub(crate) async fn publish_failed(host: &HostName, log: &impl Log) {
     let mut published = None;
     loop {
         sleep(Duration::from_secs(10)).await;
-        let list = ["list-units", "--state=failed", "--plain", "--no-legend", "--full"];
-        let Ok(list) = output(Command::new("systemctl").args(list), empty()).await else {
-            continue;
-        };
-        let units = Some(units(&list));
+        let Ok(units) = failed_units().await.map(Some) else { continue };
         if units != published {
             let mut failures = BTreeMap::new();
             for unit in units.iter().flatten() {
@@ -81,6 +107,11 @@ pub(crate) async fn publish_failed(host: &HostName, log: &impl Log) {
             published = units;
         }
     }
+}
+
+async fn failed_units() -> Result<Vec<String>> {
+    let list = ["list-units", "--state=failed", "--plain", "--no-legend", "--full"];
+    Ok(units(&systemctl(&list).await?))
 }
 
 /// Returns the names of the units in a list of `systemctl`.

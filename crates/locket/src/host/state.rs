@@ -9,8 +9,7 @@ use locket_core::{Batch, Configuration, Event, Key, Log, Page, PublicKey, Record
 /// number than `last`.
 pub(crate) fn accept(event: &Event, locket: &PublicKey, last: u64) -> Option<Configuration> {
     let signed = event.decode::<Signed<Configuration>>().ok().flatten();
-    let configuration = signed.and_then(|signed| signed.verify(locket).ok());
-    let accepted = configuration.filter(|configuration| configuration.number > last);
+    let accepted = signed.and_then(|it| it.verify(locket).ok()).filter(|it| it.number > last);
     if accepted.is_none() {
         tracing::warn!("the configuration at {} is not valid", event.position);
     }
