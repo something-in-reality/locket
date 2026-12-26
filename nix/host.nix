@@ -127,6 +127,8 @@ in
         serviceConfig = {
           ExecStart = locketd;
           LoadCredential = "locket:${credential}";
+          # `locketd` ends before the `locket-switch` that restarts it.
+          KillMode = "mixed";
           Restart = "always";
           RestartSec = 5;
           RuntimeDirectory = "locket";
