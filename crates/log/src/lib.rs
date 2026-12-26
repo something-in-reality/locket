@@ -1,13 +1,9 @@
 //! The log of a locket in a bucket, a directory or memory.
 //!
-//! The log host opens the [`Store`]. It has two implementations of [`Log`], which differ in when
-//! their futures complete:
-//!
-//! - [`Ordered`] completes as soon as the events have their positions. It is for the apps that run
-//!   in this process.
-//! - [`Durable`] completes when every event that has been ordered up to then is also in the backing
-//!   store. It is for everything that leaves this process: a reply to another host, an effect, or a
-//!   web response.
+//! The log host opens the [`Store`], and [`Store::log`] returns the [`Log`] of an author. Its futures
+//! complete when every event that has been ordered up to then is also in the backing store. Those of
+//! [`Log::ordered`] complete as soon as the events have their positions, for the apps that run in
+//! this process.
 //!
 //! The events that are not yet durable are lost if the process fails. Only this process has
 //! observed them.
@@ -21,8 +17,8 @@
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let store = Store::open(storage("memory:///", None)?).await?;
-//! let apps = store.ordered(Author::Host("server".parse()?));
-//! let workstation = store.durable(Author::Host("workstation".parse()?));
+//! let apps = store.log(Author::Host("server".parse()?)).ordered();
+//! let workstation = store.log(Author::Host("workstation".parse()?));
 //!
 //! let mut batch = Batch::after(workstation.read(&[], None).await.position);
 //! batch.publish("workstation", Some(&Switched { number: 1, outcome: Outcome::Switched }));
@@ -47,7 +43,7 @@ use std::{
 
 use derive_more::Debug;
 use jiff::Timestamp;
-use locket_core::{AppendError, Author, Batch, Digest, DurableLog, Key, Log, Page, Position};
+use locket_core::{AppendError, Author, Batch, Digest, Key, Log, Page, Position};
 use object_store::{
     ObjectStore, ObjectStoreExt as _, local::LocalFileSystem, parse_url_opts, path::Path,
     prefix::PrefixStore,
@@ -151,20 +147,12 @@ impl Store {
         Ok(Self(shared))
     }
 
-    /// Returns the log for the apps in this process, whose events are of `author`.
+    /// Returns the log for the events of `author`.
     ///
-    /// The events of a batch with an app are of this app on the host `author`.
+    /// The events of a batch with a call are of this call on the host `author`.
     #[must_use]
-    pub fn ordered(&self, author: Author) -> Ordered {
-        Ordered { log: Arc::clone(&self.0), author }
-    }
-
-    /// Returns the log for everything that leaves this process, whose events are of `author`.
-    ///
-    /// The events of a batch with an app are of this app on the host `author`.
-    #[must_use]
-    pub fn durable(&self, author: Author) -> Durable {
-        Durable(self.ordered(author))
+    pub fn log(&self, author: Author) -> Local {
+        Local { log: Arc::clone(&self.0), author, is_durable: true }
     }
 
     /// Waits until this process can't use the log anymore, and returns the reason.
@@ -252,21 +240,42 @@ impl Shared {
     }
 }
 
-/// The [`Log`] whose futures complete when the events are ordered.
+/// The [`Log`] of one author.
 #[derive(Clone, Debug)]
-pub struct Ordered {
+pub struct Local {
     log: Arc<Shared>,
     author: Author,
+    /// Whether its futures wait until the events are durable.
+    is_durable: bool,
 }
 
-impl Log for Ordered {
+impl Local {
+    /// Returns `reply`, for a durable log when every event that has been ordered up to now is so.
+    async fn release<T>(&self, reply: T) -> T {
+        if self.is_durable {
+            let last = self.log.events().position;
+            // A log that is closed does not reply.
+            self.log.written(|it| *it >= last && !self.log.failure.initialized()).await;
+        }
+        reply
+    }
+}
+
+impl Log for Local {
+    fn ordered(&self) -> Self {
+        Self { is_durable: false, ..self.clone() }
+    }
+
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
-        let Some(mut after) = after else { return self.log.events().current(prefixes) };
+        let Some(mut after) = after else {
+            let page = self.log.events().current(prefixes);
+            return self.release(page).await;
+        };
         let mut appended = self.log.appended.subscribe();
         loop {
             let page = self.log.events().following(prefixes, after);
             if !page.events.is_empty() {
-                return page;
+                return self.release(page).await;
             }
             after = page.position;
             appended.changed().await.expect("the log has the sender");
@@ -278,18 +287,19 @@ impl Log for Ordered {
             (Author::Host(host), Some(call)) => Author::App(call.clone(), host.clone()),
             (author, _) => author.clone(),
         };
-        loop {
+        let result = loop {
             self.log.written(|_| self.log.events().pending <= PENDING).await;
             let result = self.log.events().append(&batch, &author);
             self.log.appended.send_replace(self.log.events().position);
-            let Err(AppendError::MissingBlob(digest)) = result else { return result };
+            let Err(AppendError::MissingBlob(digest)) = result else { break result };
             // The process that had opened the log before can have stored the blob.
             let _storing = self.log.blobs.read().await;
             if self.log.storage.head(&files::blob(digest)).await.is_err() {
-                return result;
+                break result;
             }
             self.log.events().blobs.insert(digest);
-        }
+        };
+        self.release(result).await
     }
 
     async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
@@ -298,45 +308,12 @@ impl Log for Ordered {
         let path = files::blob(digest);
         self.log.available(files::write(&self.log.storage, path, contents).await).await;
         self.log.events().blobs.insert(digest);
-        Ok(digest)
+        self.release(Ok(digest)).await
     }
 
     async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
-        self.log.available(files::read_blob(&self.log.storage, digest).await).await
-    }
-}
-
-/// The [`Log`] whose futures complete when every event that has been ordered up to then is durable.
-#[derive(Clone, Debug)]
-pub struct Durable(Ordered);
-
-impl Durable {
-    /// Returns `reply` when every event that has been ordered up to now is durable.
-    async fn release<T>(&self, reply: T) -> T {
-        let last = self.0.log.events().position;
-        // A log that is closed does not reply.
-        self.0.log.written(|it| *it >= last && !self.0.log.failure.initialized()).await;
-        reply
-    }
-}
-
-impl DurableLog for Durable {}
-
-impl Log for Durable {
-    async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
-        self.release(self.0.read(prefixes, after).await).await
-    }
-
-    async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
-        self.release(self.0.append(batch).await).await
-    }
-
-    async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
-        self.release(self.0.store(contents).await).await
-    }
-
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
-        self.release(self.0.load(digest).await).await
+        let blob = self.log.available(files::read_blob(&self.log.storage, digest).await).await;
+        self.release(blob).await
     }
 }
 

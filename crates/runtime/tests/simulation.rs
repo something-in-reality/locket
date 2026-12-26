@@ -1,4 +1,5 @@
-//! Runs a locket of three hosts and three apps under faults that a seed determines.
+//! Runs a locket of three hosts and four apps under faults that a seed determines. One of the hosts
+//! serves the log, and the service and the visitors outside remember what they have observed.
 //!
 //! `SEED=7` runs one seed, and `SEEDS=1000` runs that many.
 
@@ -6,7 +7,7 @@ mod stand;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, io,
+    io,
     pin::pin,
     sync::{Arc, Mutex},
     task::Poll,
@@ -14,11 +15,11 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::future::{join, join_all, poll_fn, select};
+use futures::future::{join, join_all, pending, poll_fn, select};
 use jiff::Timestamp;
 use locket_core::{
-    self as core, AppName, AppendError, Argument, Author, Batch, Connected, Digest, DurableLog,
-    Event, Failed, FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
+    self as core, Answer, AppName, AppendError, Argument, Author, Batch, Connected, Digest, Event,
+    Failed, FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
 };
 use locket_runtime::{App, Outside, Runtime};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -29,13 +30,16 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use stand::{Count, Locket, Memory, Order, Stock, account, app, host, key, repeat};
+use stand::{Count, Locket, Memory, Order, Probe, Stock, account, app, host, key, repeat, seeds};
 
 /// One of them has the name of an app.
 const HOSTS: [&str; 3] = ["sales", "b", "c"];
 
+/// The host that serves the log, and loses the events that are not durable when it is killed.
+const LOG_HOST: &str = "sales";
+
 /// The visitors of each of the two hosts of the counter.
-const VISITORS: u32 = 5;
+const VISITORS: u32 = 10;
 
 /// The random numbers of a simulation, and what has happened in it.
 type Random = Arc<Mutex<(StdRng, Vec<String>)>>;
@@ -62,9 +66,11 @@ impl<L> Slow<L> {
     }
 }
 
-impl<L: Log> DurableLog for Slow<L> {}
-
 impl<L: Log> Log for Slow<L> {
+    fn ordered(&self) -> Self {
+        Self(self.0.ordered(), self.1.clone())
+    }
+
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
         self.pass(format!("read {prefixes:?} after {after:?}")).await;
         let mut page = self.0.read(prefixes, after).await;
@@ -94,29 +100,65 @@ impl<L: Log> Log for Slow<L> {
     }
 }
 
+/// What people and the service outside have observed.
+#[derive(Clone, Default)]
+struct Observed {
+    /// The path and the body of each request that the service has received, by its idempotency key.
+    received: BTreeMap<String, (String, Bytes)>,
+    /// The visitors who have a response.
+    answered: u32,
+    /// The visitors who have left before, whose visit may be counted.
+    left: u32,
+    /// The visitors who only looked at the count.
+    looked: u32,
+    /// The greatest count in a response.
+    count: u32,
+    /// What contradicts the guarantees.
+    faults: Vec<String>,
+}
+
 /// A service that fails before or after it has performed a request.
 struct Service {
     random: Random,
-    performed: Arc<Mutex<BTreeSet<String>>>,
+    observed: Arc<Mutex<Observed>>,
+    log: Memory,
+}
+
+impl Service {
+    /// Compares a request with those before it, and with the events that can't be lost anymore.
+    fn receive(&self, request: http::Request<Bytes>) -> String {
+        let key = request.headers()["idempotency-key"].to_str().expect("text").to_owned();
+        let (path, body) = (request.uri().path().to_owned(), request.into_body());
+        let requests =
+            self.log.durable().into_iter().filter_map(|it| it.decode::<Request>().ok()?);
+        let is_durable = requests.into_iter().any(|it| it.path == path && it.body == body);
+        let mut observed = self.observed.lock().expect("no panic");
+        let content = (path.clone(), body);
+        if !is_durable {
+            observed.faults.push(format!("{path} is sent before its event is durable"));
+        }
+        let first = observed.received.entry(key).or_insert_with(|| content.clone()).clone();
+        if first != content {
+            observed.faults.push(format!("{path} has the idempotency key of {}", first.0));
+        }
+        path
+    }
 }
 
 impl Outside for Service {
     async fn send(&self, request: http::Request<Bytes>) -> io::Result<http::Response<Bytes>> {
+        let path = self.receive(request);
         sleep(Duration::from_millis(within(&self.random, 1..50))).await;
         let fault = within(&self.random, 0..6);
-        if fault == 0 {
-            return Err(io::ErrorKind::ConnectionRefused.into());
-        }
-        step(&self.random, format!("perform {} {fault}", request.uri()));
-        let key = request.headers()["idempotency-key"].to_str().expect("text").to_owned();
-        self.performed.lock().expect("no panic").insert(key);
+        step(&self.random, format!("perform {path} {fault}"));
         let status = match fault {
+            0 => return Err(io::ErrorKind::ConnectionRefused.into()),
             1 => return Err(io::ErrorKind::ConnectionReset.into()),
             2 => 503,
             3 => 422,
             _ => 200,
         };
-        Ok(http::Response::builder().status(status).body(Bytes::new()).expect("a response"))
+        Ok(http::Response::builder().status(status).body(path.into()).expect("a response"))
     }
 
     fn now(&self) -> Timestamp {
@@ -146,41 +188,72 @@ struct Ended {
     events: Vec<Event>,
     /// The position of each configuration, and the version of `supply` that it contains.
     deployments: Vec<(Position, usize)>,
-    /// The idempotency keys of the requests that the service has performed.
-    performed: BTreeSet<String>,
-    visitors: Visitors,
+    observed: Observed,
     steps: Vec<String>,
 }
 
-/// The visitors of the counter.
-#[derive(Clone, Copy, Default)]
-struct Visitors {
-    /// Those who have a response.
-    answered: u32,
-    /// Those who have left before, whose visit may be counted.
-    left: u32,
-}
-
-/// Asks the counter for a page, and leaves it at times before there is a response.
+/// Asks the counter for a page, and leaves at times before there is a response, or if the host fails.
+///
+/// `counter` returns the app under the configuration that is the current one when it begins.
 async fn visit(
-    counter: &App<Slow<Memory>, Slow<Memory>, Service>,
+    counter: impl AsyncFn() -> App<Slow<Memory>, Service>,
+    log: &Memory,
+    is_local: bool,
     random: &Random,
-    visitors: &Mutex<Visitors>,
+    observed: &Mutex<Observed>,
 ) {
-    sleep(Duration::from_millis(within(random, 0..100))).await;
-    let polls = if within(random, 0..4) == 0 { within(random, 1..12) } else { u64::MAX };
-    let response = killed_after(polls, counter.respond(http::Request::default())).await;
-    let mut visitors = visitors.lock().expect("no panic");
-    match response {
-        Some(response) => {
-            assert_eq!(response.status(), 200);
-            visitors.answered += 1;
+    sleep(Duration::from_millis(within(random, 0..300))).await;
+    let is_look = within(random, 0..2) == 0;
+    let polls = if within(random, 0..4) == 0 { within(random, 1..16) } else { u64::MAX };
+    let before = observed.lock().expect("no panic").count;
+    let answered = async {
+        loop {
+            let counter = counter().await;
+            sleep(Duration::from_millis(within(random, 0..100))).await;
+            let mut request = http::Request::default();
+            *request.uri_mut() = if is_look { "/count" } else { "/" }.parse().expect("a URL");
+            let response = counter.respond(request).await;
+            // There is a later configuration.
+            if response.status() != 503 {
+                return response;
+            }
         }
-        None => visitors.left += 1,
+    };
+    let failed = async {
+        log.failed().await;
+        if !is_local {
+            pending::<()>().await;
+        }
+    };
+    let response = tokio::select! {
+        biased;
+        () = failed => None,
+        response = killed_after(polls, answered) => response,
+    };
+    let durable = log.durable();
+    let mut observed = observed.lock().expect("no panic");
+    let Some(response) = response else {
+        *(if is_look { &mut observed.looked } else { &mut observed.left }) += 1;
+        return;
+    };
+    *(if is_look { &mut observed.looked } else { &mut observed.answered }) += 1;
+    let text = std::str::from_utf8(response.body()).expect("text");
+    let counts = text.split(' ').map(str::parse).collect::<Result<Vec<u32>, _>>();
+    let Ok([count, copy]) = counts.as_deref() else { panic!("{} {text}", response.status()) };
+    if count != copy {
+        observed.faults.push(format!("a response has parts of two states: {text}"));
     }
+    if *count < before {
+        observed.faults.push(format!("a response has the count {count} after one of {before}"));
+    }
+    let mut counts = durable.iter().filter_map(|event| event.decode::<Count>().ok()?);
+    if *count > 0 && !counts.any(|it| it.visits == *count) {
+        observed.faults.push(format!("the count {count} is in a response and not durable"));
+    }
+    observed.count = observed.count.max(*count);
 }
 
-/// Orders an item. At times, a person has counted its stock just before.
+/// Orders an item. At times, a person has counted its stock just before, or then sends a notice.
 async fn order(locket: &Locket, random: &Random, number: u32) {
     let small = |range| u32::try_from(within(random, range)).expect("it is small");
     let item = if small(0..2) == 0 { "apple" } else { "pear" };
@@ -188,32 +261,70 @@ async fn order(locket: &Locket, random: &Random, number: u32) {
         locket.publish(item, Some(&Stock { quantity: small(0..6) })).await;
     }
     let order = Order { item: item.to_owned(), quantity: small(0..4) };
-    locket.publish(&format!("{number:02}"), Some(&order)).await;
+    let id = format!("{number:02}");
+    locket.publish(&id, Some(&order)).await;
+    if small(0..2) == 0 {
+        // It can replace an earlier one that is not answered.
+        let notice = Probe::Send(format!("/notices/{number}"));
+        locket.publish(&(number % 3).to_string(), Some(&notice)).await;
+    }
 }
 
-/// Returns the apps of two configurations, between which `supply` has another version.
+/// Returns the apps of two configurations, between which `supply` and `mailer` have other versions.
 ///
-/// The first version fails at times. The second does not, and handles one more event type.
+/// The first version of `supply` fails at times. The second does not, and handles one more event
+/// type. The first version of `mailer` sends notices to an account, which the second does not have.
 async fn apps(locket: &Locket) -> [BTreeMap<AppName, core::App>; 2] {
     let payments = ("payments", account(&["b", "sales"]));
-    let address = ("address", Argument::Setting("example.org".into()));
-    let apps = [
-        (app("sales"), locket.app("sales", &["b", "sales"], [payments]).await),
-        (app("counter"), locket.app("counter", &["c", "sales"], [address]).await),
+    let service = ("service", account(&["b", "c"]));
+    let address = || ("address", Argument::Setting("example.org".into()));
+    let sales = locket.app("sales", &["b", "sales"], [payments]).await;
+    let counter = locket.app("counter", &["c", "sales"], [address()]).await;
+    let first = [
+        locket.app("supply", &["b", "c"], []).await,
+        locket.app("probe", &["b", "c"], [service]).await,
     ];
-    let supply = ["supply", "buyer"].map(async |version| {
-        let supply = (app("supply"), locket.app(version, &["b", "c"], []).await);
-        apps.clone().into_iter().chain([supply]).collect()
-    });
-    let [first, second] = supply;
-    [first.await, second.await]
+    let second = [
+        locket.app("buyer", &["b", "c"], []).await,
+        locket.app("counter", &["b", "c"], [address()]).await,
+    ];
+    [first, second].map(|[supply, mailer]| {
+        let (sales, counter) = (sales.clone(), counter.clone());
+        let apps = [("sales", sales), ("counter", counter), ("supply", supply), ("mailer", mailer)];
+        apps.map(|(name, state)| (app(name), state)).into()
+    })
+}
+
+/// Orders twelve times, and at times deploys the other version, and at the end the second.
+async fn order_and_deploy(
+    locket: &Locket,
+    random: &Random,
+    versions: &[BTreeMap<AppName, core::App>; 2],
+    deployed: &watch::Sender<(Position, usize)>,
+    deployments: &mut Vec<(Position, usize)>,
+) {
+    for number in 0..13 {
+        let (_, version) = *deployments.last().expect("the first");
+        let is_deployed = if number < 12 {
+            sleep(Duration::from_millis(within(random, 0..60))).await;
+            order(locket, random, number).await;
+            within(random, 0..4) == 0
+        } else {
+            // The first version could stop at a sale for ever.
+            version == 0
+        };
+        if is_deployed {
+            let position = locket.deploy(&versions[1 - version]).await.position;
+            deployments.push((position, 1 - version));
+            deployed.send_replace((position, 1 - version));
+        }
+    }
 }
 
 /// Runs a locket until every order is settled and every visitor is gone.
 async fn simulate(seed: u64) -> Ended {
     let random: Random = Arc::new(Mutex::new((StdRng::seed_from_u64(seed), Vec::new())));
-    let performed = Arc::default();
-    let visitors = Mutex::new(Visitors::default());
+    let observed = Arc::<Mutex<Observed>>::default();
     let locket = Locket::new();
     let versions = apps(&locket).await;
     let unit = FailedUnit { reason: "it is broken".into() };
@@ -221,28 +332,35 @@ async fn simulate(seed: u64) -> Ended {
     let configuration = locket.deploy(&versions[0]).await.position;
     let (deployed, current) = watch::channel((configuration, 0));
     let mut deployments = vec![(configuration, 0)];
+    locket.log.lag();
 
     let run = async |name: &'static str| {
-        let log: Slow<Memory> = Slow(locket.log(name), random.clone());
-        let durable: Slow<Memory> = Slow(locket.log(name), random.clone());
-        let outside = Service { random: random.clone(), performed: Arc::clone(&performed) };
-        let runtime = Runtime::new(host(name), key(&host(name)), log, durable, outside)
-            .expect("the runtime starts");
-        let load = async |(configuration, version): (Position, usize)| {
-            let mut loaded = Vec::new();
+        let is_local = name == LOG_HOST;
+        let log = if is_local { locket.log(name).local() } else { locket.log(name) };
+        let log = Slow(log, random.clone());
+        let outside = Service {
+            random: random.clone(),
+            observed: Arc::clone(&observed),
+            log: locket.log.clone(),
+        };
+        let runtime =
+            Runtime::new(host(name), key(&host(name)), log, outside).expect("the runtime starts");
+        let load = async |app: &AppName, (configuration, version): (Position, usize)| {
             let events = locket.log.events();
             let event = events.iter().find(|event| event.position == configuration);
             let event = event.expect("the configuration is published");
-            for (app, state) in &versions[version] {
-                if state.hosts.contains(&host(name)) {
-                    let app = runtime.load(app.clone(), state, event).await;
-                    loaded.push(app.expect("the app is linked"));
-                }
-            }
-            loaded
+            let loaded = runtime.load(app.clone(), &versions[version][app], event).await;
+            loaded.expect("the app is linked")
         };
-        let runs = async |own| {
-            join_all(load(own).await.iter().map(App::run)).await;
+        let runs = async |own: (Position, usize)| {
+            let apps = versions[own.1].iter().filter(|(_, app)| app.hosts.contains(&host(name)));
+            let loaded = join_all(apps.map(|(app, _)| load(app, own))).await;
+            join_all(loaded.iter().map(App::run)).await;
+        };
+        let latest = current.clone();
+        let counter = async || {
+            let latest = *latest.borrow();
+            load(&app("counter"), latest).await
         };
         let mut current = current.clone();
         let restarts = async {
@@ -252,6 +370,9 @@ async fn simulate(seed: u64) -> Ended {
                 // An idle host is not polled, and ends after a second.
                 let life = killed_after(within(&random, 1..400), runs(own));
                 let _ = timeout(Duration::from_secs(1), life).await;
+                if is_local {
+                    locket.log.fail();
+                }
                 locket.publish::<Connected>(name, None).await;
                 sleep(Duration::from_millis(within(&random, 1..200))).await;
                 // A host that has not switched runs the previous versions again.
@@ -271,44 +392,44 @@ async fn simulate(seed: u64) -> Ended {
                 own = *current.borrow_and_update();
             }
         };
-        // The counter is the first app of the hosts that have it.
-        let counter = &load((configuration, 0)).await[0];
         let count = if name == "b" { 0 } else { VISITORS };
-        let visits = (0..count).map(|_| visit(counter, &random, &visitors));
+        let visits = (0..count).map(|_| visit(&counter, &locket.log, is_local, &random, &observed));
         join(restarts, join_all(visits)).await;
     };
-    let orders = async {
-        for number in 0..12 {
-            sleep(Duration::from_millis(within(&random, 0..60))).await;
-            order(&locket, &random, number).await;
-            if within(&random, 0..4) == 0 {
-                let version = 1 - deployments.last().expect("the first").1;
-                deployments.push((locket.deploy(&versions[version]).await.position, version));
-                deployed.send_replace(*deployments.last().expect("the last"));
-            }
-        }
-        // The first version could stop at a sale for ever.
-        if deployments.last().expect("the first").1 == 0 {
-            deployments.push((locket.deploy(&versions[1]).await.position, 1));
-            deployed.send_replace(*deployments.last().expect("the last"));
-        }
-        let mut after = None;
-        let is_gone = |visitors: Visitors| visitors.answered + visitors.left == 2 * VISITORS;
-        while !(is_settled(&locket.log.events(), &deployments)
-            && is_gone(*visitors.lock().expect("no panic")))
-        {
-            after = Some(locket.log("b").read(&[Key::ALL], after).await.position);
+    let people = async {
+        order_and_deploy(&locket, &random, &versions, &deployed, &mut deployments).await;
+        let are_gone = || {
+            let Observed { answered, left, looked, .. } = *observed.lock().expect("no panic");
+            answered + left + looked == 2 * VISITORS
+        };
+        while !(is_settled(&locket.log.durable(), &deployments) && are_gone()) {
+            sleep(Duration::from_millis(50)).await;
         }
     };
-    let hosts = pin!(join_all(HOSTS.map(run)));
-    let settled = timeout(Duration::from_secs(3600), select(pin!(orders), hosts)).await.is_ok();
-    assert!(settled, "an event is not handled, or a request not answered");
-    let performed = performed.lock().expect("no panic").clone();
-    let visitors = *visitors.lock().expect("no panic");
+    let writes = async {
+        loop {
+            sleep(Duration::from_millis(within(&random, 1..30))).await;
+            locket.log.write();
+        }
+    };
+    let hosts = pin!(join(join_all(HOSTS.map(run)), writes));
+    let settled = timeout(Duration::from_secs(3600), select(pin!(people), hosts)).await.is_ok();
+    assert!(settled, "it does not end: {}", describe(&locket.log, &random));
+    locket.log.fail();
+    let observed = observed.lock().expect("no panic").clone();
     let steps = std::mem::take(&mut random.lock().expect("no panic").1);
     let events = locket.log.events();
     repeat(&locket.log).await.expect("each call can run again");
-    Ended { events, deployments, performed, visitors, steps }
+    Ended { events, deployments, observed, steps }
+}
+
+/// Returns the events and the last steps of a simulation.
+fn describe(log: &Memory, random: &Random) -> String {
+    let events = log.events();
+    let events = events.iter().map(|it| format!("{} {} {:?}", it.position, it.key, it.author));
+    let steps = random.lock().expect("no panic").1.clone();
+    let steps = steps.into_iter().rev().take(200).rev();
+    events.chain(steps).collect::<Vec<_>>().join("\n")
 }
 
 /// The event types that a version of an app handles.
@@ -317,24 +438,34 @@ fn types(app: &str, version: usize) -> &'static [&'static str] {
         ("sales", _) => &["answer@1", "order@1"],
         ("supply", 0) => &["sale@1"],
         ("supply", _) => &["order@1", "sale@1"],
+        ("mailer", 0) => &["command@1"],
         _ => &[],
     }
+}
+
+/// Returns the position that `event` gives to an app for a type, or `None` if it removes it.
+fn position(event: &Event) -> Option<Position> {
+    let handled = event.decode::<Handled>().expect("a position")?;
+    Some(handled.position.map_or(event.position, Position::from))
+}
+
+/// Returns whether `app` receives `event` if it handles `ty`.
+fn is_received(app: &str, ty: &str, event: &Event) -> bool {
+    let is_own = ty != Answer::TYPE || event.key.starts_with(&Key::of::<Answer>(app));
+    event.key.type_name() == ty && is_own
 }
 
 /// Returns whether every event has been handled, and every request answered.
 fn is_settled(events: &[Event], deployments: &[(Position, usize)]) -> bool {
     let (_, version) = deployments.last().expect("the first");
-    let handled = ["sales", "supply"].into_iter().all(|app| {
-        ["answer@1", "order@1", "sale@1"].into_iter().all(|ty| {
+    let handled = ["mailer", "sales", "supply"].into_iter().all(|app| {
+        ["answer@1", "command@1", "order@1", "sale@1"].into_iter().all(|ty| {
             let key = Key::of::<Handled>(format_args!("{app}/{ty}"));
-            let handled = events.iter().rfind(|event| event.key == key);
-            let handled = handled.and_then(|event| event.decode::<Handled>().ok()?);
-            let last = events.iter().rfind(|event| event.key.type_name() == ty);
+            let handled = events.iter().rfind(|event| event.key == key).and_then(position);
+            let last = events.iter().rfind(|event| is_received(app, ty, event));
             match handled {
                 Some(_) if !types(app, *version).contains(&ty) => false,
-                Some(handled) => {
-                    last.is_none_or(|last| u64::from(last.position) <= handled.position)
-                }
+                Some(handled) => last.is_none_or(|last| last.position <= handled),
                 None => !types(app, *version).contains(&ty),
             }
         })
@@ -347,15 +478,20 @@ fn is_settled(events: &[Event], deployments: &[(Position, usize)]) -> bool {
 }
 
 /// Checks that each call has handled the next event, and that the guarantees of the apps hold.
-fn check(Ended { events, deployments, performed, visitors, .. }: &Ended) {
+fn check(Ended { events, deployments, observed, .. }: &Ended) {
+    assert_eq!(observed.faults, [""; 0]);
     // The position of each type of each app.
     let mut handled = BTreeMap::<(&str, &str), Position>::new();
     for first in events {
+        let current = deployments.iter().rfind(|(position, _)| *position < first.position);
+        // r[app.configuration]
+        if let Author::App(call, _) = &first.author {
+            let (configuration, _) = current.expect("the first");
+            assert_eq!(call.configuration, *configuration, "{call:?} is of an earlier version");
+        }
         if first.key.type_name() == Handled::TYPE {
             let (app, ty) = first.key.id().split_once('/').expect("an app and a type");
-            let position = first.decode::<Handled>().expect("a position");
-            let position = position.map(|handled| Position::from(handled.position));
-            let current = deployments.iter().rfind(|(position, _)| *position < first.position);
+            let position = position(first);
             let (configuration, version) = current.expect("the first");
             let is_handled = types(app, *version).contains(&ty);
             match (handled.get(&(app, ty)).copied(), position) {
@@ -364,7 +500,11 @@ fn check(Ended { events, deployments, performed, visitors, .. }: &Ended) {
                         is_handled,
                         "a position of `{app}` for `{ty}`, which it does not handle"
                     );
-                    assert_eq!(position, *configuration, "`{app}` begins with `{ty}`");
+                    assert_eq!(first.author, Author::Locket, "`{app}` begins with `{ty}`");
+                    let between =
+                        |it: &&Event| *configuration < it.position && it.position < position;
+                    let mut between = events.iter().filter(between);
+                    assert!(between.all(|it| it.author == Author::Locket), "it begins too late");
                     handled.insert((app, ty), position);
                 }
                 (Some(_), None) => {
@@ -373,7 +513,7 @@ fn check(Ended { events, deployments, performed, visitors, .. }: &Ended) {
                 }
                 (Some(_), Some(position)) => {
                     let is_next = |ty: &str, before: Position| {
-                        let next = |it: &&Event| it.position > before && it.key.type_name() == ty;
+                        let next = |it: &&Event| it.position > before && is_received(app, ty, it);
                         events.iter().find(next).filter(|it| it.position < first.position)
                     };
                     let types = handled.iter().filter(|((other, _), _)| *other == app);
@@ -383,24 +523,14 @@ fn check(Ended { events, deployments, performed, visitors, .. }: &Ended) {
                         event.position, position,
                         "`{app}` has skipped or repeated an event"
                     );
-                    let Author::App(call, _) = &first.author else { panic!("this is a call") };
-                    assert_eq!(call.configuration, *configuration, "a version is superseded");
+                    assert!(matches!(first.author, Author::App(..)), "this is a call");
                     handled.insert((app, ty), position);
                 }
                 (None, None) => panic!("a position is removed twice"),
             }
         }
     }
-    let count = |ty: &str| {
-        let events = events.iter().filter(|it| it.key.type_name() == ty && it.value.is_some());
-        events.map(|event| event.key.id()).collect::<Vec<_>>()
-    };
-    let (requests, mut answers) = (count("request@1"), count("answer@1"));
-    let mut sorted = requests.clone();
-    sorted.sort_unstable();
-    answers.sort_unstable();
-    assert_eq!(sorted, answers, "each request has one answer");
-    assert_eq!(performed.len(), requests.len(), "a request has one idempotency key");
+    check_requests(events, observed);
     // r[app.failure]
     let failures = events.iter().filter(|it| it.key.type_name() == Failed::TYPE);
     let mut failed = BTreeSet::new();
@@ -410,16 +540,49 @@ fn check(Ended { events, deployments, performed, visitors, .. }: &Ended) {
         assert!(failed.insert(call.configuration), "{call:?} is repeated after a failure");
     }
 
-    let counts = events.iter().filter(|event| event.key.type_name() == Count::TYPE);
+    let counts = events.iter().filter(|event| event.key == Key::of::<Count>(""));
     let counts = counts.map(|event| event.decode::<Count>().expect("a count").map(|it| it.visits));
     let counts = counts.collect::<Vec<_>>();
     assert!(counts.iter().copied().eq((1..).map(Some).take(counts.len())), "{counts:?}");
-    let Visitors { answered, left } = *visitors;
+    let Observed { answered, left, .. } = *observed;
     let counted = u32::try_from(counts.len()).expect("it is small");
     assert!(
         (answered..=answered + left).contains(&counted),
         "{counted} visits are counted, {answered} are answered, and {left} visitors have left"
     );
+}
+
+/// Checks that each request is answered, replaced or removed once, and that the service has received
+/// each under one idempotency key.
+fn check_requests(events: &[Event], observed: &Observed) {
+    let mut open = BTreeMap::new();
+    let (mut requests, mut answers) = (0, 0);
+    for event in events {
+        let id = event.key.id();
+        if let Ok(answer) = event.decode::<Answer>() {
+            let answer = answer.expect("an answer remains");
+            let request: Request = open.remove(id).expect("a request is answered once");
+            assert_eq!(answer.body, request.path.as_bytes(), "the answer is of another request");
+            assert!([200, 422].contains(&answer.status), "{} is temporary", answer.status);
+            answers += 1;
+        } else if let Ok(request) = event.decode::<Request>() {
+            let is_open = open.contains_key(id);
+            if let Some(request) = request {
+                assert!(!is_open || id.starts_with("mailer/"), "{id} is replaced");
+                open.insert(id, request);
+                requests += 1;
+            } else if event.author == Author::Locket {
+                assert!(is_open && id.starts_with("mailer/"), "{id} is removed");
+                open.remove(id);
+            } else {
+                assert!(!is_open, "{id} is removed without an answer");
+            }
+        }
+    }
+    assert!(open.is_empty(), "{open:?}");
+    let contents = observed.received.values().collect::<BTreeSet<_>>();
+    assert_eq!(contents.len(), observed.received.len(), "a request has two idempotency keys");
+    assert!((answers..=requests).contains(&contents.len()));
 }
 
 fn run(seed: u64) -> Ended {
@@ -430,11 +593,7 @@ fn run(seed: u64) -> Ended {
 // r[app.atomic] r[app.position] r[app.order] r[app.consistent] r[app.repeatable] r[effect.key] r[log.order]
 #[test]
 fn the_log_is_as_if_the_calls_had_run_one_after_another() {
-    let number = |name: &str| env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
-    let start = number("SEED").unwrap_or_else(rand::random);
-    let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { 12 });
-    for seed in (0..seeds).map(|n| start.wrapping_add(n)) {
-        println!("SEED={seed}");
+    for seed in seeds(12) {
         let first = run(seed);
         check(&first);
         let again = run(seed);

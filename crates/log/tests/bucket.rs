@@ -25,7 +25,7 @@ use std::{
 
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, future::join_all, stream};
 use locket_core::{Author, Batch, Digest, Event, Key, Log, Outcome, Position, Switched, contract};
-use locket_log::{Durable, Store, storage};
+use locket_log::{Local, Store, storage};
 use object_store::{ObjectStore, ObjectStoreExt as _, gcp::GoogleCloudStorageBuilder, path::Path};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
@@ -180,9 +180,9 @@ impl Trial {
         storage(&format!("gs://{}/locket/{name}", self.bucket), Some(&self.key)).unwrap()
     }
 
-    async fn open(&self, name: &str) -> (Store, Durable) {
+    async fn open(&self, name: &str) -> (Store, Local) {
         let store = Store::open(self.storage(name)).await.unwrap();
-        let log = store.durable(Author::Locket);
+        let log = store.log(Author::Locket);
         (store, log)
     }
 }

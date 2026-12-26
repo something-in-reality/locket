@@ -94,7 +94,7 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
             let hosts = ["server", "workstation"].map(|name| Author::Host(name.parse().unwrap()));
             let author = [&hosts[..], &[Author::Locket]].concat().choose(&mut rng).unwrap().clone();
             let reads = random_prefixes(&mut rng);
-            let page = store.durable(author.clone()).read(&reads, None).await;
+            let page = store.log(author.clone()).read(&reads, None).await;
             let mut batch = Batch::after(page.position);
             for id in ["a/x", "a/y", "b"].sample(&mut rng, 2) {
                 batch.publish(id, rng.random_bool(0.7).then_some(&Note(page.position)));
@@ -106,7 +106,7 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
             });
             if rng.random_bool(0.3) {
                 let photo = rng.random::<[u8; 16]>();
-                let digest = store.durable(author.clone()).store(&photo[..]).await.unwrap();
+                let digest = store.log(author.clone()).store(&photo[..]).await.unwrap();
                 batch.publish("beach", Some(&Photo(digest)));
             }
             let mut history = history.lock().unwrap();
@@ -118,7 +118,7 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
             history.pages.push((reads, None, page));
             (author, batch)
         };
-        let log = store.durable(author.clone());
+        let log = store.log(author.clone());
         let mut append = Append { history, batch: Some((author, batch.clone())) };
         select! {
             result = log.append(batch) => {
@@ -132,7 +132,7 @@ async fn write(store: &Store, history: &Shared, mut rng: SmallRng) {
 
 /// Increments a counter, like the visitors of a web app.
 async fn increment(store: &Store, history: &Shared) {
-    let log = store.durable(Author::Host("server".parse().unwrap()));
+    let log = store.log(Author::Host("server".parse().unwrap()));
     let counter = [Key::of::<Counter>("")];
     loop {
         let page = log.read(&counter, None).await;
@@ -149,7 +149,7 @@ async fn increment(store: &Store, history: &Shared) {
 
 /// Sends web requests that only read.
 async fn visit(store: &Store, mut rng: SmallRng) {
-    let log = store.durable(Author::Host("server".parse().unwrap()));
+    let log = store.log(Author::Host("server".parse().unwrap()));
     loop {
         let page = log.read(&[Key::ALL], None).await;
         let mut batch = Batch::after(page.position);
@@ -161,7 +161,7 @@ async fn visit(store: &Store, mut rng: SmallRng) {
 
 /// Follows the log from outside its process.
 async fn observe(store: &Store, history: &Shared, mut rng: SmallRng) {
-    let log = store.durable(Author::Locket);
+    let log = store.log(Author::Locket);
     let prefixes = random_prefixes(&mut rng);
     let mut after = None;
     loop {
@@ -174,7 +174,7 @@ async fn observe(store: &Store, history: &Shared, mut rng: SmallRng) {
 
 /// Handles every event below `a` once, as an app in the process of the log.
 async fn handle(store: &Store) {
-    let log = store.ordered(Author::Host("server".parse().unwrap()));
+    let log = store.log(Author::Host("server".parse().unwrap())).ordered();
     let handled = log.read(&[Key::of::<Note>("handled")], None).await;
     let handled = handled.events.first().map(|event| event.decode::<Note>().unwrap().unwrap().0);
     let mut after = handled.unwrap_or(0.into());
@@ -218,7 +218,7 @@ async fn process(bucket: Bucket, history: Shared, mut rng: SmallRng) -> Result<(
         _ = async { join!(write, observe(&store, &history, fourth), visit(&store, fifth)) } => {}
         _ = store.closed() => {}
     }
-    let log = store.durable(Author::Locket);
+    let log = store.log(Author::Locket);
     let reply = timeout(Duration::from_secs(1), log.read(&[], None)).await;
     assert!(reply.is_err(), "a closed log replies");
     Ok(())
@@ -274,7 +274,7 @@ async fn run(seed: u64) {
         drop(ended.expect("the process ends").unwrap().unwrap());
     }
 
-    let log = store.durable(Author::Locket);
+    let log = store.log(Author::Locket);
     let end = log.read(&[], None).await.position;
     let mut events = Vec::new();
     let mut after = Position::from(0);
@@ -376,7 +376,7 @@ async fn an_append_waits_while_many_events_are_not_durable() {
 
     let bucket = Bucket::new(&Arc::default(), 0..1, 0);
     let store = Store::open(Arc::new(bucket.clone())).await.unwrap();
-    let log = store.ordered(Author::Locket);
+    let log = store.log(Author::Locket).ordered();
     let append = async |size: usize| {
         let mut batch = Batch::after(log.read(&[], None).await.position);
         batch.publish("", Some(&Text("x".repeat(size << 20))));
@@ -399,7 +399,7 @@ async fn an_append_waits_while_many_events_are_not_durable() {
     assert_eq!(log.read(&[], None).await.position, (appended + 200).into());
 
     // A batch above the limit is appended, and the next one waits for it.
-    store.durable(Author::Locket).read(&[], None).await;
+    store.log(Author::Locket).read(&[], None).await;
     bucket.is_down.store(true, Relaxed);
     append(20).await.unwrap().unwrap();
     append(1).await.unwrap_err();
