@@ -79,7 +79,7 @@ fn main() -> ExitCode {
     runtime.shutdown_timeout(Duration::from_secs(5));
     let removed = Runtime::new().unwrap().block_on(trial.remove());
     for error in [&result, &removed].into_iter().filter_map(|result| result.as_ref().err()) {
-        trial.print(&format!("FAILED: {error}"));
+        trial.print(&format!("FAILED: {}", describe(&**error)));
     }
     if removed.is_err() {
         println!("delete it by hand: gcloud storage rm --recursive gs://{}", trial.bucket);
@@ -143,24 +143,39 @@ impl Trial {
 
     /// Deletes the objects and the bucket, and checks that the bucket is gone.
     async fn remove(&self) -> Result<()> {
-        let path = format!("b/{}", self.bucket);
         let mut last = String::new();
         for _ in 0..5 {
-            if self.request(Method::GET, &path, Value::Null).await?.0 == StatusCode::NOT_FOUND {
-                println!("the bucket is deleted");
-                return Ok(());
+            match self.try_remove().await {
+                Ok(None) => {
+                    println!("the bucket is deleted");
+                    return Ok(());
+                }
+                Ok(Some(response)) => last = response,
+                Err(error) => last = describe(&*error),
             }
-            let objects = storage(&format!("gs://{}", self.bucket), Some(&self.key))?;
-            let all: Vec<_> = objects.list(None).try_collect().await?;
-            let deletions = stream::iter(&all).map(|object| objects.delete(&object.location));
-            let deleted =
-                deletions.buffer_unordered(32).filter(|it| std::future::ready(it.is_ok()));
-            println!("{} of {} objects are deleted", deleted.count().await, all.len());
-            let (status, text) = self.request(Method::DELETE, &path, Value::Null).await?;
-            last = format!("{status}: {text}");
+            self.print(&format!("the bucket is not deleted yet: {last}"));
             sleep(Duration::from_secs(2)).await;
         }
         Err(format!("the bucket still exists: {last}").into())
+    }
+
+    /// Requests the deletion of the bucket, and returns the response, or `None` if it is gone.
+    async fn try_remove(&self) -> Result<Option<String>> {
+        let path = format!("b/{}", self.bucket);
+        if self.request(Method::GET, &path, Value::Null).await?.0 == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let objects = storage(&format!("gs://{}", self.bucket), Some(&self.key))?;
+        let all: Vec<_> = objects.list(None).try_collect().await?;
+        let deletions = stream::iter(&all).map(|object| objects.delete(&object.location));
+        let deleted = deletions.buffer_unordered(32).filter(|it| std::future::ready(it.is_ok()));
+        println!("{} of {} objects are deleted", deleted.count().await, all.len());
+        let (status, text) = self.request(Method::DELETE, &path, Value::Null).await?;
+        if status.is_success() {
+            let status = self.request(Method::GET, &path, Value::Null).await?.0;
+            return Ok((status != StatusCode::NOT_FOUND).then(|| status.to_string()));
+        }
+        Ok(Some(format!("{status}: {text}")))
     }
 
     async fn run(&self) -> Result<()> {
@@ -187,12 +202,19 @@ impl Trial {
     }
 }
 
+/// Returns the text of an error and of its sources.
+fn describe(error: &(dyn Error + 'static)) -> String {
+    let source = error.source().map(|source| format!(": {}", describe(source)));
+    format!("{error}{}", source.unwrap_or_default())
+}
+
 /// Runs a test, prints its result, and returns whether it has passed.
 async fn test(name: &str, test: impl Future<Output = String>) -> bool {
     let start = Instant::now();
     let result = AssertUnwindSafe(test).catch_unwind().await;
-    let (word, text) = if let Ok(text) = &result { ("ok", text.as_str()) } else { ("FAILED", "") };
-    println!("{name:<10} {word:<7} {:>5.1} s  {text}", start.elapsed().as_secs_f64());
+    let word = if result.is_ok() { "ok" } else { "FAILED" };
+    let details = result.as_deref().unwrap_or_default();
+    println!("{name:<10} {word:<7} {:>5.1} s  {details}", start.elapsed().as_secs_f64());
     result.is_ok()
 }
 

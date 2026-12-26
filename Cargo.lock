@@ -2489,6 +2489,7 @@ version = "0.6.0"
 dependencies = [
  "async-trait",
  "blake3",
+ "data-encoding",
  "derive_more",
  "futures",
  "jiff",

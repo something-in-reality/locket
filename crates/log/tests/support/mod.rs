@@ -23,7 +23,9 @@ use tokio::{
     time::sleep,
 };
 
-/// The objects, and the time of the storage in months. An object is as old as its months.
+const MONTH: Duration = Duration::from_hours(31 * 24);
+
+/// The objects, and the time of the storage in months.
 #[derive(Debug, Default)]
 pub(crate) struct Objects {
     memory: InMemory,
@@ -39,7 +41,18 @@ impl Objects {
 
     /// Returns the age of an object in months, also if it was deleted.
     pub(crate) fn age(&self, path: &Path) -> u32 {
-        self.month.load(Relaxed) - self.created.lock().unwrap().get(path).unwrap_or(&0)
+        self.month.load(Relaxed) - self.created(path)
+    }
+
+    /// Returns the month in which an object was created.
+    fn created(&self, path: &Path) -> u32 {
+        self.created.lock().unwrap().get(path).copied().unwrap_or(0)
+    }
+
+    /// Changes the time of an object to that of the storage, whose first month is 100 months ago. The
+    /// clock of the log host is later, so no event expires.
+    fn date(&self, object: &mut ObjectMeta) {
+        object.last_modified -= MONTH * (100 - self.created(&object.location));
     }
 }
 
@@ -135,7 +148,9 @@ impl ObjectStore for Bucket {
     }
 
     async fn get_opts(&self, at: &Path, options: GetOptions) -> Result<GetResult> {
-        self.request(self.objects.memory.get_opts(at, options)).await
+        let mut result = self.request(self.objects.memory.get_opts(at, options)).await?;
+        self.objects.date(&mut result.meta);
+        Ok(result)
     }
 
     fn delete_stream(
@@ -148,7 +163,7 @@ impl ObjectStore for Bucket {
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
         let objects = Arc::clone(&self.objects);
         let list = objects.memory.list(prefix).map_ok(move |mut object| {
-            object.last_modified -= Duration::from_hours(31 * 24) * objects.age(&object.location);
+            objects.date(&mut object);
             object
         });
         list.boxed()

@@ -48,23 +48,28 @@ pub(crate) struct Files {
 }
 
 impl Files {
-    /// Creates the next file, and then reads the last snapshot and the files after it.
+    /// Reads the last snapshot and the files after it, creates the next file, and reads those that
+    /// another process has created meanwhile.
+    ///
+    /// An error in a file is returned before the storage is changed.
     pub(crate) async fn open(storage: Storage, events: &mut Events) -> io::Result<Self> {
         let snapshots = list::<u64>(&storage, "snapshot", 0).await?;
         let snapshot = snapshots.iter().map(|(number, _)| *number).max();
-        let first = snapshot.unwrap_or(0);
-        let files = list::<u64>(&storage, "log", first).await?;
-        let number = files.iter().map(|(number, _)| *number).max().unwrap_or(first);
-        let mut files = Self { storage, writer: rand::random(), number };
-        // An empty file. The process that has the log can create files meanwhile.
-        while !files.put(Vec::new()).await? {}
-        let paths = (first + 1..=files.number).map(|number| path("log", number));
-        let paths = snapshot.map(|number| path("snapshot", number)).into_iter().chain(paths);
-        let mut read = stream::iter(paths).map(|path| read(&files.storage, path)).buffered(64);
-        while let Some(file) = read.try_next().await? {
-            events.extend(file);
+        let mut files = Self { storage, writer: rand::random(), number: snapshot.unwrap_or(0) };
+        let mut paths = Vec::from_iter(snapshot.map(|number| path("snapshot", number)));
+        for has_read in [false, true] {
+            let first = files.number;
+            let listed = list::<u64>(&files.storage, "log", first).await?;
+            files.number = listed.iter().map(|(number, _)| *number).max().unwrap_or(first);
+            // An empty file. The process that has the log can create files until it exists.
+            while has_read && !files.put(Vec::new()).await? {}
+            paths.extend((first + 1..=files.number).map(|number| path("log", number)));
+            let mut read =
+                stream::iter(paths.drain(..)).map(|path| read(&files.storage, path)).buffered(64);
+            while let Some(file) = read.try_next().await? {
+                events.extend(file);
+            }
         }
-        drop(read);
         Ok(files)
     }
 

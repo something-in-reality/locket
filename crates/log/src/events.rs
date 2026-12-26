@@ -164,7 +164,11 @@ fn request(call: Option<&Call>) -> Option<&Digest> {
 
 #[cfg(test)]
 mod tests {
+    use data_encoding::HEXLOWER;
+    use object_store::ObjectStoreExt as _;
+
     use super::*;
+    use crate::files::{Files, encode, path};
 
     fn digest(contents: &str) -> Digest {
         blake3::hash(contents.as_bytes()).into()
@@ -269,5 +273,56 @@ mod tests {
         add(&mut events, 8..10);
         assert_eq!(events.expire(day(60), vec![digest("request")]), [digest("request")]);
         assert_eq!(kept(&events), [6, 7, 8, 9, 10]);
+    }
+
+    // r[event.frozen]
+    #[tokio::test]
+    async fn the_files_do_not_change() {
+        let call = |input| {
+            let call = Call { app: "shop".parse().unwrap(), configuration: 1.into(), input };
+            Author::App(call, "server".parse().unwrap())
+        };
+        let photo = Digest::from([7; 32]);
+        let events = [
+            (1, "order@1/17", Some(Encoded::new(&"tea")), 1, 0, Author::Locket),
+            (1, "photo@1", Some(Encoded::new(&photo)), 2, 0, Author::Locket),
+            (1 << 100, "order@1/17", None, 300, 1, Author::Host("server".parse().unwrap())),
+            (3, "stock@1/tea", Some(Encoded::new(&5_u32)), 301, 2, call(Input::Event(1.into()))),
+            (4, "stock@1/tea", Some(Encoded::new(&4_u32)), 302, 3, call(Input::Request(photo))),
+        ];
+        let entries = events.map(|(batch, key, value, position, time, author)| {
+            let time = Timestamp::from_millisecond(1_766_000_000_000 + time).unwrap();
+            Entry {
+                batch,
+                event: Event { key: key.into(), value, position: position.into(), time, author },
+            }
+        });
+        let file =
+            encode(&File { writer: 1 << 127, position: 303.into(), entries: entries.into() });
+        let sample = concat!(
+            "80808080808080808080808080808080808002af0205010a6f7264657240312f3137010403746561",
+            "000180f0ebdce56600010770686f746f403101200707070707070707070707070707070707070707",
+            "07070707070707070707070701070707070707070707070707070707070707070707070707070707",
+            "07070707070280f0ebdce566008080808080808080808080808080040a6f7264657240312f313700",
+            "ac0282f0ebdce5660106736572766572030b73746f636b40312f74656101010500ad0284f0ebdce5",
+            "66020473686f7001000106736572766572040b73746f636b40312f74656101010400ae0286f0ebdc",
+            "e566020473686f700101070707070707070707070707070707070707070707070707070707070707",
+            "070706736572766572",
+        );
+        assert_eq!(HEXLOWER.encode(&file), sample);
+
+        // A snapshot has the form of a file in `log`. A file without events can be empty.
+        let storage = crate::storage("memory:///", None).unwrap();
+        let samples = [("snapshot", 1000, sample), ("log", 1001, "000000"), ("log", 1002, "")];
+        for (directory, number, sample) in samples {
+            let sample = HEXLOWER.decode(sample.as_bytes()).unwrap();
+            storage.put(&path(directory, number), sample.into()).await.unwrap();
+        }
+        let mut events = Events::default();
+        Files::open(storage.clone(), &mut events).await.unwrap();
+        let read = events.file(0.into(), events.position);
+        assert_eq!(HEXLOWER.encode(&encode(&File { writer: 1 << 127, ..read })), sample);
+        // The first file of a process.
+        assert_eq!(storage.head(&path("log", 1003)).await.unwrap().size, 0);
     }
 }
