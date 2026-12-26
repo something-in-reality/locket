@@ -29,6 +29,7 @@ with subtest("a host whose network comes after the daemon finds the log host"):
     workstation.wait_until_succeeds(attempted, timeout=long)
     daemon = workstation.succeed("systemctl show --property=MainPID locket")
     workstation.succeed("networkctl up eth1")
+    workstation.wait_until_succeeds("ip route show default | grep .", timeout=long)
     workstation.wait_until_succeeds("test -e /run/locket/connected", timeout=dt.timedelta(minutes=2))
     assert workstation.succeed("systemctl show --property=MainPID locket") == daemon
 
