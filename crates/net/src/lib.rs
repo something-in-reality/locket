@@ -1,8 +1,8 @@
-//! The network of a locket: the log between hosts, and logins.
+//! The network of a locket: the log between hosts, and streams of other protocols.
 //!
 //! [`Net`] is the connection of a machine to the others. Its [`log`](Net::log) is that of another
-//! host, and [`serve`](Net::serve) serves the log of this one. A [`login`](Net::login) is a stream
-//! to a host that does not depend on the log.
+//! host, and [`serve`](Net::serve) serves the log of this one. A [`stream`](Net::stream) carries
+//! another protocol: a login, which does not depend on the log, or a backup.
 //!
 //! # Examples
 //!
@@ -12,7 +12,7 @@
 //! use locket_core::{Author, Log, PublicKey, SecretKey};
 //! use locket_net::{Net, Public, Stream};
 //!
-//! # async fn start_session(stream: Stream) {}
+//! # async fn start_session(peer: Author, stream: Stream) {}
 //! async fn run<L: Log + 'static, F: Future<Output = L> + Send + 'static>(
 //!     key: SecretKey,
 //!     locket: PublicKey,
@@ -43,6 +43,7 @@
 //! ```
 
 mod client;
+mod mdns;
 mod server;
 mod wire;
 
@@ -57,7 +58,6 @@ use iroh::{
     },
     protocol::{Router, RouterBuilder},
 };
-use iroh_mdns_address_lookup::MdnsAddressLookup;
 use locket_core::{Author, HostName, Log, PublicKey, SecretKey, relay_token};
 use tokio::{io::Join, sync::watch};
 
@@ -71,7 +71,7 @@ pub struct Public;
 
 impl Preset for Public {
     fn apply(self, builder: Builder) -> Builder {
-        presets::N0.apply(builder).address_lookup(MdnsAddressLookup::builder())
+        presets::N0.apply(builder).address_lookup(mdns::Builder)
     }
 }
 
@@ -90,7 +90,7 @@ pub struct Net {
     hosts: watch::Sender<BTreeMap<HostName, usize>>,
 }
 
-/// The bytes of a login, in both directions.
+/// The bytes of another protocol, in both directions.
 pub type Stream = Join<RecvStream, SendStream>;
 
 impl Net {
@@ -132,32 +132,32 @@ impl Net {
         Client::new(self.clone(), host)
     }
 
-    /// Opens a login at `host`.
+    /// Opens a stream to `host`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the host can't be reached. If the host rejects the login, reading from
+    /// Returns an error if the host can't be reached. If the host rejects the stream, reading from
     /// the stream returns an error or nothing.
-    pub async fn login(&self, host: PublicKey) -> io::Result<Stream> {
-        let (to, from) = wire::call(&self.connect(host).await?, &Call::Login).await?;
+    pub async fn stream(&self, host: PublicKey) -> io::Result<Stream> {
+        let (to, from) = wire::call(&self.connect(host).await?, &Call::Stream).await?;
         Ok(tokio::io::join(from, to))
     }
 
     /// Returns a router that accepts connections once it is spawned, until it is shut down or
     /// dropped. Other protocols of iroh can be added to it.
     ///
-    /// The host accepts a login only from a holder of the locket's key, and passes its stream to
-    /// `login`.
+    /// The host passes the streams of the holders of the locket's key to `stream`, with their peer.
+    /// The log host also accepts those of the hosts of the current configuration.
     ///
     /// The log host has a `log`. It returns the log for a peer, given the author of the peer's
     /// batches: [`Author::Locket`] or [`Author::Host`]. The calls of the peers wait for it, and
-    /// logins do not. Its futures are ready when what they return is durable. The log is served to the holders of the locket's key and to the hosts of the
+    /// streams of [`Author::Locket`] do not. Its futures are ready when what they return is durable. The log is served to the holders of the locket's key and to the hosts of the
     /// current configuration, and a host that is removed loses its connection. Only a holder of the
     /// key can append a configuration.
     pub fn serve<L, G, F>(
         &self,
         log: Option<impl Fn(Author) -> G + Send + Sync + 'static>,
-        login: impl Fn(Stream) -> F + Send + Sync + 'static,
+        stream: impl Fn(Author, Stream) -> F + Send + Sync + 'static,
     ) -> RouterBuilder
     where
         L: Log + 'static,
@@ -167,7 +167,7 @@ impl Net {
         let handler = Handler {
             net: self.clone(),
             log: log.map(|log| Box::new(move |peer| log(peer).boxed()) as _),
-            login: Box::new(move |stream| login(stream).boxed()),
+            stream: Box::new(move |peer, bytes| stream(peer, bytes).boxed()),
         };
         Router::builder(self.endpoint.clone()).accept(wire::ALPN, handler)
     }

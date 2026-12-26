@@ -31,7 +31,8 @@ use tokio::{
 };
 
 use stand::{
-    Count, Locket, Memory, Order, Probe, Script, Stock, account, app, host, key, repeat, seeds,
+    Count, Locket, Memory, Order, Probe, Script, Stock, account, app, deploy, host, key, repeat,
+    seeds,
 };
 
 /// One of them has the name of an app.
@@ -255,7 +256,8 @@ async fn visit(
     observed.count = observed.count.max(*count);
 }
 
-/// Orders an item. At times, a person has counted its stock just before, or then sends a notice.
+/// Orders an item. At times, a person has counted its stock just before, or then sends a
+/// command to `mailer`.
 async fn order(locket: &Locket, random: &Random, number: u32) {
     let small = |range| u32::try_from(within(random, range)).expect("it is small");
     let item = if small(0..2) == 0 { "apple" } else { "pear" };
@@ -265,11 +267,14 @@ async fn order(locket: &Locket, random: &Random, number: u32) {
     let order = Order { item: item.to_owned(), quantity: small(0..4) };
     let id = format!("{number:02}");
     locket.publish(&id, Some(&order)).await;
-    if small(0..2) == 0 {
-        // It can replace an earlier one that is not answered.
-        let notice = Probe::Send(format!("/notices/{number}"));
-        locket.publish(&(number % 3).to_string(), Some(&notice)).await;
-    }
+    let command = match small(0..3) {
+        0 => return,
+        // The app publishes its clock and a random number.
+        1 => Probe::Inputs,
+        // The notice can replace an earlier one that is not answered.
+        _ => Probe::Send(format!("/notices/{number}")),
+    };
+    locket.publish(&(number % 3).to_string(), Some(&command)).await;
 }
 
 /// Returns the apps of two configurations, between which `supply` and `mailer` have other versions.
@@ -316,7 +321,8 @@ async fn order_and_deploy(
             version == 0
         };
         if is_deployed {
-            let position = locket.deploy(&versions[1 - version]).await.position;
+            let log = Slow(locket.log.of(Author::Locket), random.clone());
+            let position = deploy(&log, &versions[1 - version]).await.position;
             deployments.push((position, 1 - version));
             deployed.send_replace((position, 1 - version));
         }

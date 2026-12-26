@@ -143,6 +143,8 @@ let
           secrets = { };
           public = false;
         })
+        ../state-options.nix
+        ../state.nix
         "${repositories.example}/example/modules/test"
         (import ./disk.nix paths)
         { nixpkgs.hostPlatform = platform; }
