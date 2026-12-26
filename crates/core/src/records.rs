@@ -1,13 +1,12 @@
-//! The event types of the core. Those that an app can handle are generated from `wit/events.wit`.
+//! The event types of the core. They are generated from `wit/events.wit`.
 
-use serde::{Deserialize, Serialize};
-
-use crate::{Position, Record};
+use crate::Record;
 
 pub use wit::locket::events::{
     answer::Answer,
     connected::Connected,
     failed::Failed,
+    handled::Handled,
     request::Request,
     switched::{Outcome, Switched},
 };
@@ -22,6 +21,7 @@ mod wit {
                 import locket:events/answer@1.0.0;
                 import locket:events/connected@1.0.0;
                 import locket:events/failed@1.0.0;
+                import locket:events/handled@1.0.0;
                 import locket:events/request@1.0.0;
                 import locket:events/switched@1.0.0;
             }
@@ -30,13 +30,6 @@ mod wit {
         generate_unused_types: true,
         additional_derives: [PartialEq, Eq, serde::Serialize, serde::Deserialize],
     });
-}
-
-/// The position up to which an app has handled the log. The id is the name of the app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Handled {
-    /// The position of the last event that the app has handled.
-    pub position: Position,
 }
 
 impl Record for Answer {
