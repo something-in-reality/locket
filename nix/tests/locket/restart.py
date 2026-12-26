@@ -18,6 +18,8 @@ with subtest("a host with another switch inhibitor waits until nobody is logged 
     printed = locket("deploy")
     assert re.search(r"server +reboots when nobody is logged in", printed), printed
     assert re.search(r"workstation +switched", printed), printed
+    # Once in the first boot, and once with the switch in place.
+    workstation.succeed("test $(journalctl -b -u locket-connected | grep -c Starting) = 2")
     server.sleep(duration=dt.timedelta(seconds=20))
     server.succeed(f"test $(readlink -f /run/current-system) = {before}")
     workstation.succeed("systemctl stop session")

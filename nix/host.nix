@@ -5,7 +5,7 @@
 # - `$CREDENTIALS_DIRECTORY/locket`: the credential of the host.
 # - `locket host secrets`: decrypts the secrets of `/run/current-system` into the directory `/run/secrets`.
 # - `locket-connected.service`, which runs `locket host watch <seconds>`: it ends when the host has been connected, and
-#   fails if the host has to reboot. The daemon starts it before a switch.
+#   fails if the host has to reboot. The unit of a switch starts it.
 # - `/run/sshd.socket`: `sshd -i` serves each connection, and accepts the keys in `/run/locket/authorized_keys`, a file that
 #   the daemon writes, for every user.
 {
@@ -167,7 +167,7 @@ in
         };
       };
 
-      # `boot-complete.target` starts it in a boot that systemd-boot counts. The daemon starts it before a switch.
+      # `boot-complete.target` starts it in a boot that systemd-boot counts. The unit of a switch starts it.
       locket-connected = {
         description = "Waits until the host has been connected";
         # Its failure keeps the boot from counting as good.
