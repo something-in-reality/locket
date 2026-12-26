@@ -32,7 +32,7 @@ in
       hosts = pool "log" "The host that serves the log.";
       storage = mkOption {
         type = types.str;
-        description = "The bucket or the directory that stores the log.";
+        description = "The URL of the bucket or the directory that stores the log, such as `file:///var/lib/locket/log`.";
         example = "gs://example-log";
       };
     };
