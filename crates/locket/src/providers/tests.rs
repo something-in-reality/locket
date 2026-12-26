@@ -324,7 +324,7 @@ async fn cloudflare_has_the_desired_records_and_no_other() {
 #[tokio::test]
 async fn records_change_when_every_public_host_has_an_address() {
     let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
-    let (log, vendor) = (store.durable(Author::Locket), Vendor::cloudflare());
+    let (log, vendor) = (store.log(Author::Locket), Vendor::cloudflare());
     let publish = async |host, ipv4: &str| {
         let mut batch = Batch::after(log.read(&[], None).await.position);
         batch.publish(host, Some(&Address { ipv4: Some(ipv4.to_owned()), ipv6: None }));

@@ -8,8 +8,8 @@ use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri};
 use locket_core::{
     self as core, Answer, AppName, AppendError, Argument, Author, Batch, Call, Configuration,
-    DurableLog, Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record,
-    SecretKey, Signed,
+    Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, SecretKey,
+    Signed,
 };
 use tokio::io::AsyncReadExt;
 use wasmtime::{
@@ -27,14 +27,13 @@ use crate::{
 
 /// Runs the apps of a host.
 ///
-/// It uses the log in two ways. The apps read `log`, whose futures can complete before the events
-/// are durable. The effects of the apps, which are requests to accounts and web responses, follow
-/// `durable`. A client of a remote log is both.
-pub struct Runtime<L: 'static, D, O> {
+/// The apps read the [`ordered`](Log::ordered) log. Their effects, which are requests to accounts
+/// and web responses, wait until the events before them are durable.
+pub struct Runtime<L: 'static, O> {
     host: HostName,
     key: SecretKey,
     log: Arc<L>,
-    durable: Arc<D>,
+    durable: Arc<L>,
     outside: Arc<O>,
     engine: Engine,
     /// The apps that have been loaded, by which an app that has not changed is not compiled again.
@@ -51,13 +50,13 @@ struct Loaded<L: 'static> {
     accounts: Arc<BTreeMap<String, Account>>,
 }
 
-impl<L: Log + 'static, D: DurableLog + 'static, O: Outside> Runtime<L, D, O> {
+impl<L: Log + 'static, O: Outside> Runtime<L, O> {
     /// Creates a runtime on the host `host`, which has the key `key`.
     ///
     /// # Errors
     ///
     /// Returns an error if the processor is not supported.
-    pub fn new(host: HostName, key: SecretKey, log: L, durable: D, outside: O) -> Result<Self> {
+    pub fn new(host: HostName, key: SecretKey, log: L, outside: O) -> Result<Self> {
         let mut config = Config::new();
         config
             .wasm_component_model_async(true)
@@ -68,7 +67,7 @@ impl<L: Log + 'static, D: DurableLog + 'static, O: Outside> Runtime<L, D, O> {
             .memory_init_cow(false)
             .consume_fuel(true);
         let engine = Engine::new(&config)?;
-        let (log, durable, outside) = (Arc::new(log), Arc::new(durable), Arc::new(outside));
+        let (log, durable, outside) = (Arc::new(log.ordered()), Arc::new(log), Arc::new(outside));
         Ok(Self { host, key, log, durable, outside, engine, loaded: Mutex::default() })
     }
 
@@ -85,7 +84,7 @@ impl<L: Log + 'static, D: DurableLog + 'static, O: Outside> Runtime<L, D, O> {
         name: AppName,
         app: &core::App,
         configuration: &Event,
-    ) -> Result<App<L, D, O>> {
+    ) -> Result<App<L, O>> {
         let loaded = self.loaded().get(&name).filter(|(it, _)| it == app).map(|it| it.1.clone());
         let loaded = match loaded {
             Some(loaded) => loaded,
@@ -143,7 +142,7 @@ impl<L: Log + 'static, D: DurableLog + 'static, O: Outside> Runtime<L, D, O> {
 ///
 /// Each call has a new instance of the component, and its events are one batch. A call whose reads
 /// have changed before the append is discarded and repeated.
-pub struct App<L: 'static, D, O> {
+pub struct App<L: 'static, O> {
     name: AppName,
     configuration: Position,
     /// The digest of the configuration, which only readers of the log know.
@@ -151,7 +150,7 @@ pub struct App<L: 'static, D, O> {
     host: HostName,
     loaded: Arc<Loaded<L>>,
     log: Arc<L>,
-    durable: Arc<D>,
+    durable: Arc<L>,
     outside: Arc<O>,
 }
 
@@ -162,7 +161,7 @@ struct Progress {
     at: Position,
 }
 
-impl<L: Log + 'static, D: DurableLog + 'static, O: Outside> App<L, D, O> {
+impl<L: Log + 'static, O: Outside> App<L, O> {
     /// Handles the events of the log, and performs the requests of the app. It does not return.
     ///
     /// An event type that is new to the app is handled from its configuration on. If a call fails,
@@ -361,13 +360,13 @@ fn status(status: StatusCode) -> http::Response<Bytes> {
     response
 }
 
-impl<L: 'static, D, O> fmt::Debug for Runtime<L, D, O> {
+impl<L: 'static, O> fmt::Debug for Runtime<L, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Runtime").field("host", &self.host).finish_non_exhaustive()
     }
 }
 
-impl<L: 'static, D, O> fmt::Debug for App<L, D, O> {
+impl<L: 'static, O> fmt::Debug for App<L, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("App").field("name", &self.name).finish_non_exhaustive()
     }

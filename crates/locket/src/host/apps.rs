@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use locket_core::{
-    AppName, Configuration, Credential, Declared, DurableLog, Event, Failed, HostName, Key, Log,
-    Outcome, Signed, Switched,
+    AppName, Configuration, Credential, Declared, Event, Failed, HostName, Key, Log, Outcome,
+    Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
 use tokio::{sync::watch, time::sleep};
@@ -15,20 +15,20 @@ use super::system;
 use super::web::Internet;
 
 /// The apps that run on the host.
-pub(crate) struct Apps<L: 'static, D: 'static> {
+pub(crate) struct Apps<L: 'static> {
     pub(crate) host: HostName,
-    pub(crate) runtime: Runtime<L, D, Internet>,
+    pub(crate) runtime: Runtime<L, Internet>,
     pub(crate) running: Vec<AbortOnDropHandle<()>>,
     /// The same apps, for web requests.
-    pub(crate) served: watch::Sender<Served<L, D>>,
+    pub(crate) served: watch::Sender<Served<L>>,
 }
 
 /// The apps by their names.
-pub(crate) type Served<L, D> = BTreeMap<AppName, Arc<App<L, D, Internet>>>;
+pub(crate) type Served<L> = BTreeMap<AppName, Arc<App<L, Internet>>>;
 
-impl<L: Log + 'static, D: DurableLog + 'static> Apps<L, D> {
+impl<L: Log + 'static> Apps<L> {
     /// Runs the apps of the current configuration, and switches to its system.
-    pub(crate) async fn follow(mut self, credential: Credential, log: D) {
+    pub(crate) async fn follow(mut self, credential: Credential, log: L) {
         let key = [Key::of::<Signed<Configuration>>("")];
         let (mut current, mut after) = (None::<(Event, Configuration)>, None);
         loop {
@@ -76,7 +76,7 @@ impl<L: Log + 'static, D: DurableLog + 'static> Apps<L, D> {
     ///
     /// An app that has not changed is not compiled again. An app that can't be loaded, for example
     /// because it needs a newer release, is published as failed until it can.
-    async fn run(&mut self, log: &D, event: &Event, configuration: &Configuration) {
+    async fn run(&mut self, log: &L, event: &Event, configuration: &Configuration) {
         let apps = match configuration.declared.decode::<Declared>() {
             Ok(declared) => declared.apps,
             Err(error) => return tracing::error!("the apps can't be decoded: {error}"),

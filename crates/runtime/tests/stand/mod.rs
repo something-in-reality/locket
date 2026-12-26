@@ -19,8 +19,8 @@ use bytes::Bytes;
 use jiff::Timestamp;
 use locket_core::{
     App, AppName, AppendError, Argument, Author, Batch, Call, Configuration, Declared, Digest,
-    DurableLog, Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position,
-    Record, SecretKey, Signed,
+    Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position, Record,
+    SecretKey, Signed,
 };
 use locket_runtime::{Outside, Result, Runtime};
 use serde::{Deserialize, Serialize};
@@ -181,9 +181,11 @@ impl Memory {
     }
 }
 
-impl DurableLog for Memory {}
-
 impl Log for Memory {
+    fn ordered(&self) -> Self {
+        self.clone()
+    }
+
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
         let is_read = |event: &&Event| prefixes.iter().any(|it| event.key.starts_with(it));
         loop {
@@ -293,9 +295,11 @@ impl Past {
     }
 }
 
-impl DurableLog for Past {}
-
 impl Log for Past {
+    fn ordered(&self) -> Self {
+        self.clone()
+    }
+
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
         self.log().read(prefixes, after).await
     }
@@ -355,8 +359,7 @@ pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
         *past.log.lock().expect("no panic") = before.of(Author::Host(host.clone()));
         *past.caught.lock().expect("no panic") = None;
         if !runtimes.contains_key(host) {
-            let (log, durable) = (past.clone(), past.clone());
-            let runtime = Runtime::new(host.clone(), key(host), log, durable, past.clone())?;
+            let runtime = Runtime::new(host.clone(), key(host), past.clone(), past.clone())?;
             runtimes.insert(host.clone(), runtime);
         }
         let declared = &declared.apps[&call.app];
@@ -414,8 +417,8 @@ impl Locket {
         self.log.of(Author::Host(host(name)))
     }
 
-    pub(crate) fn runtime<O: Outside>(&self, name: &str, outside: O) -> Runtime<Memory, Memory, O> {
-        Runtime::new(host(name), key(&host(name)), self.log(name), self.log(name), outside)
+    pub(crate) fn runtime<O: Outside>(&self, name: &str, outside: O) -> Runtime<Memory, O> {
+        Runtime::new(host(name), key(&host(name)), self.log(name), outside)
             .expect("the runtime starts")
     }
 

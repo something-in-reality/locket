@@ -376,7 +376,7 @@ mod tests {
     use std::{cell::RefCell, path::Path};
 
     use locket_core::Author;
-    use locket_log::{Durable, Store, storage};
+    use locket_log::{Local, Store, storage};
     use serde_json::json;
 
     use super::*;
@@ -384,11 +384,11 @@ mod tests {
     /// The smallest component.
     const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
 
-    async fn locket() -> Locket<Durable> {
+    async fn locket() -> Locket<Local> {
         let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
         let declared = r#"{ "log": { "hosts": ["server"], "storage": "" }, "hosts": {} }"#;
         let declared = serde_json::from_str(declared).unwrap();
-        Locket { key: SecretKey::generate(), declared, log: store.durable(Author::Locket) }
+        Locket { key: SecretKey::generate(), declared, log: store.log(Author::Locket) }
     }
 
     fn apps(directory: &Path, settings: &str, secrets: &str) -> BTreeMap<AppName, nix::App> {

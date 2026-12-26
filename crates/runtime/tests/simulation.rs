@@ -17,8 +17,8 @@ use bytes::Bytes;
 use futures::future::{join, join_all, poll_fn, select};
 use jiff::Timestamp;
 use locket_core::{
-    self as core, AppName, AppendError, Argument, Author, Batch, Connected, Digest, DurableLog,
-    Event, Failed, FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
+    self as core, AppName, AppendError, Argument, Author, Batch, Connected, Digest, Event, Failed,
+    FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
 };
 use locket_runtime::{App, Outside, Runtime};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -62,9 +62,11 @@ impl<L> Slow<L> {
     }
 }
 
-impl<L: Log> DurableLog for Slow<L> {}
-
 impl<L: Log> Log for Slow<L> {
+    fn ordered(&self) -> Self {
+        Self(self.0.ordered(), self.1.clone())
+    }
+
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
         self.pass(format!("read {prefixes:?} after {after:?}")).await;
         let mut page = self.0.read(prefixes, after).await;
@@ -163,7 +165,7 @@ struct Visitors {
 
 /// Asks the counter for a page, and leaves it at times before there is a response.
 async fn visit(
-    counter: &App<Slow<Memory>, Slow<Memory>, Service>,
+    counter: &App<Slow<Memory>, Service>,
     random: &Random,
     visitors: &Mutex<Visitors>,
 ) {
@@ -224,10 +226,9 @@ async fn simulate(seed: u64) -> Ended {
 
     let run = async |name: &'static str| {
         let log: Slow<Memory> = Slow(locket.log(name), random.clone());
-        let durable: Slow<Memory> = Slow(locket.log(name), random.clone());
         let outside = Service { random: random.clone(), performed: Arc::clone(&performed) };
-        let runtime = Runtime::new(host(name), key(&host(name)), log, durable, outside)
-            .expect("the runtime starts");
+        let runtime =
+            Runtime::new(host(name), key(&host(name)), log, outside).expect("the runtime starts");
         let load = async |(configuration, version): (Position, usize)| {
             let mut loaded = Vec::new();
             let events = locket.log.events();

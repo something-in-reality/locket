@@ -28,7 +28,7 @@ use locket_core::{
     Author, Configuration, Connected, Declared, Encoded, HostName, PublicKey, Record, Route,
     SecretKey, Signed, System, Target, derive_key, relay_token,
 };
-use locket_log::{Durable, Store, storage};
+use locket_log::{Store, storage};
 use locket_net::{Net, Stream};
 use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs::default_provider};
 use rustls_acme::{AcmeConfig, caches::DirCache};
@@ -99,8 +99,8 @@ impl Locket {
         locket
     }
 
-    fn log(&self) -> Durable {
-        self.store.durable(Author::Locket)
+    fn log(&self) -> locket_log::Local {
+        self.store.log(Author::Locket)
     }
 
     async fn publish<T: Record>(&self, id: &str, value: Option<&T>) {
@@ -421,7 +421,7 @@ async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
         stream.write_u8(received).await.unwrap();
     };
     let login = move |stream| echo(stream);
-    let _router = host.serve(None::<fn(Author) -> Ready<Durable>>, login).spawn();
+    let _router = host.serve(None::<fn(Author) -> Ready<locket_log::Local>>, login).spawn();
     host.online().await;
 
     // The command knows only the address of the host.

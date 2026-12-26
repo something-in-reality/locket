@@ -1,13 +1,9 @@
 //! The log of a locket in a bucket, a directory or memory.
 //!
-//! The log host opens the [`Store`]. It has two implementations of [`Log`], which differ in when
-//! their futures complete:
-//!
-//! - [`Ordered`] completes as soon as the events have their positions. It is for the apps that run
-//!   in this process.
-//! - [`Durable`] completes when every event that has been ordered up to then is also in the backing
-//!   store. It is for everything that leaves this process: a reply to another host, an effect, or a
-//!   web response.
+//! The log host opens the [`Store`], and [`Store::log`] returns the [`Log`] of an author. Its futures
+//! complete when every event that has been ordered up to then is also in the backing store. Those of
+//! [`Log::ordered`] complete as soon as the events have their positions, for the apps that run in
+//! this process.
 //!
 //! The events that are not yet durable are lost if the process fails. Only this process has
 //! observed them.
@@ -21,8 +17,8 @@
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let store = Store::open(storage("memory:///", None)?).await?;
-//! let apps = store.ordered(Author::Host("server".parse()?));
-//! let workstation = store.durable(Author::Host("workstation".parse()?));
+//! let apps = store.log(Author::Host("server".parse()?)).ordered();
+//! let workstation = store.log(Author::Host("workstation".parse()?));
 //!
 //! let mut batch = Batch::after(workstation.read(&[], None).await.position);
 //! batch.publish("workstation", Some(&Switched { number: 1, outcome: Outcome::Switched }));
@@ -42,7 +38,7 @@ use std::{future::pending, io, sync::Arc, time::Duration};
 
 use derive_more::Debug;
 use jiff::Timestamp;
-use locket_core::{AppendError, Author, Batch, Digest, DurableLog, Key, Log, Page, Position};
+use locket_core::{AppendError, Author, Batch, Digest, Key, Log, Page, Position};
 use slatedb::object_store::{
     self, ObjectStore, local::LocalFileSystem, parse_url_opts, path::Path, prefix::PrefixStore,
 };
@@ -127,20 +123,12 @@ impl Store {
         Ok(store)
     }
 
-    /// Returns the log for the apps in this process, whose events are of `author`.
+    /// Returns the log for the events of `author`.
     ///
-    /// The events of a batch with an app are of this app on the host `author`.
+    /// The events of a batch with a call are of this call on the host `author`.
     #[must_use]
-    pub fn ordered(&self, author: Author) -> Ordered {
-        Ordered { store: self.clone(), author }
-    }
-
-    /// Returns the log for everything that leaves this process, whose events are of `author`.
-    ///
-    /// The events of a batch with an app are of this app on the host `author`.
-    #[must_use]
-    pub fn durable(&self, author: Author) -> Durable {
-        Durable(self.ordered(author))
+    pub fn log(&self, author: Author) -> Local {
+        Local { store: self.clone(), author, is_durable: true }
     }
 
     /// Waits until this process can't use the log anymore, and returns the reason.
@@ -178,24 +166,41 @@ async fn write(events: Events, mut appended: watch::Receiver<()>) -> Result<(), 
     }
 }
 
-/// The [`Log`] whose futures complete when the events are ordered.
+/// The [`Log`] of one author.
 #[derive(Clone, Debug)]
-pub struct Ordered {
+pub struct Local {
     store: Store,
     author: Author,
+    /// Whether its futures wait until the events are durable.
+    is_durable: bool,
 }
 
-impl Log for Ordered {
+impl Local {
+    /// Returns `reply`, for a durable log when every event that has been ordered up to now is so.
+    async fn release<T>(&self, reply: T) -> T {
+        if self.is_durable {
+            self.store.available(self.store.events.durable().await).await;
+        }
+        reply
+    }
+}
+
+impl Log for Local {
+    fn ordered(&self) -> Self {
+        Self { is_durable: false, ..self.clone() }
+    }
+
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
         let Store { events, appended, .. } = &self.store;
         let Some(mut after) = after else {
-            return self.store.available(events.current(prefixes).await).await;
+            let page = self.store.available(events.current(prefixes).await).await;
+            return self.release(page).await;
         };
         let mut appended = appended.subscribe();
         loop {
             let page = self.store.available(events.following(prefixes, after).await).await;
             if !page.events.is_empty() {
-                return page;
+                return self.release(page).await;
             }
             after = page.position;
             appended.changed().await.expect("the store has the sender");
@@ -214,7 +219,8 @@ impl Log for Ordered {
             appended.send_replace(());
             position
         });
-        self.store.available(append.await.expect("an append does not panic")).await
+        let position = self.store.available(append.await.expect("an append does not panic")).await;
+        self.release(position).await
     }
 
     async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
@@ -223,44 +229,12 @@ impl Log for Ordered {
         let stored = blobs::write(&self.store.storage, digest, contents).await;
         self.store.available(stored).await;
         self.store.blobs.lock().await.insert(digest, true);
-        Ok(digest)
+        self.release(Ok(digest)).await
     }
 
     async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
-        self.store.available(blobs::read(&self.store.storage, digest).await).await
-    }
-}
-
-/// The [`Log`] whose futures complete when every event that has been ordered up to then is durable.
-#[derive(Clone, Debug)]
-pub struct Durable(Ordered);
-
-impl Durable {
-    /// Returns `reply` when every event that has been ordered up to now is durable.
-    async fn release<T>(&self, reply: T) -> T {
-        let store = &self.0.store;
-        store.available(store.events.durable().await).await;
-        reply
-    }
-}
-
-impl DurableLog for Durable {}
-
-impl Log for Durable {
-    async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
-        self.release(self.0.read(prefixes, after).await).await
-    }
-
-    async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
-        self.release(self.0.append(batch).await).await
-    }
-
-    async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
-        self.release(self.0.store(contents).await).await
-    }
-
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
-        self.release(self.0.load(digest).await).await
+        let blob = self.store.available(blobs::read(&self.store.storage, digest).await).await;
+        self.release(blob).await
     }
 }
 
