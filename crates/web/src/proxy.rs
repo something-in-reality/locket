@@ -3,9 +3,14 @@
 use std::{error::Error, io, net::Ipv4Addr, path::Path, sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use http::{Request, Response, StatusCode, Uri, header};
-use http_body_util::{BodyExt, Empty, Full, combinators::UnsyncBoxBody};
-use hyper::{body::Incoming, client, server::conn::http1, service::service_fn};
+use http::{HeaderValue, Request, Response, StatusCode, Uri, header};
+use http_body_util::{BodyExt, Empty, Full, Limited, combinators::UnsyncBoxBody};
+use hyper::{
+    body::{Body, Incoming},
+    client,
+    server::conn::http1,
+    service::service_fn,
+};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use iroh::endpoint::Connection;
 use iroh_util::connection_pool::Options;
@@ -17,7 +22,10 @@ use tokio::{
     time::sleep,
 };
 
-use crate::{Site, state::Target};
+use crate::{
+    Site,
+    state::{Target, is_private},
+};
 
 type Failure = Box<dyn Error + Send + Sync>;
 type Answer = Response<UnsyncBoxBody<Bytes, Failure>>;
@@ -39,6 +47,12 @@ const HEADERS: [header::HeaderName; 11] = [
     header::IF_UNMODIFIED_SINCE,
     header::RANGE,
 ];
+
+/// The size of the body of a request to an app, in bytes. The host has it in memory.
+const LIMIT: u32 = 10 * 1024 * 1024;
+
+/// The size of the bodies of all requests that the host has in memory, in bytes.
+pub(crate) const MEMORY: usize = 64 * 1024 * 1024;
 
 /// The options of the connections to other hosts.
 pub(crate) fn pool() -> Options {
@@ -105,6 +119,10 @@ impl Site {
 
         let host = {
             let state = self.state.borrow();
+            // r[proxy.same-origin]
+            if is_private(request.uri()) && is_cross_site(&request) {
+                return Ok(status(StatusCode::FORBIDDEN));
+            }
             let Some(route) = state.find(request.uri(), !is_outside) else {
                 return Ok(status(StatusCode::NOT_FOUND));
             };
@@ -143,7 +161,14 @@ impl Site {
                 let passed =
                     passed.filter_map(|name| Some((name.clone(), head.headers.remove(name)?)));
                 head.headers = passed.collect();
-                let request = Request::from_parts(head, body.collect().await?.to_bytes());
+                // r[proxy.limit]
+                let size = body.size_hint().upper().and_then(|size| size.try_into().ok());
+                let size = size.unwrap_or(LIMIT).min(LIMIT);
+                let _memory = self.memory.acquire_many(size).await?;
+                let Ok(body) = Limited::new(body, LIMIT as usize).collect().await else {
+                    return Ok(status(StatusCode::PAYLOAD_TOO_LARGE));
+                };
+                let request = Request::from_parts(head, body.to_bytes());
                 (self.respond)(app, request).await
             }
         };
@@ -187,6 +212,14 @@ async fn serve<F: Future<Output = Result<Answer, Failure>>>(
     if let Err(error) = server.serve_connection(TokioIo::new(stream), service_fn(answer)).await {
         tracing::debug!("a connection ended: {error}");
     }
+}
+
+/// Returns whether the page of another site has sent a request with a browser.
+fn is_cross_site(request: &Request<Incoming>) -> bool {
+    let header = |name| request.headers().get(name).map(HeaderValue::as_bytes);
+    let authority = request.uri().authority().map_or("", |authority| authority.as_str());
+    let site = header("sec-fetch-site").is_some_and(|it| it != b"same-origin" && it != b"none");
+    site || header("origin").is_some_and(|it| it != format!("http://{authority}").as_bytes())
 }
 
 /// Sends a request on a new stream, and drops `connection` when the stream has ended.

@@ -10,7 +10,7 @@ use locket_runtime::{App, Runtime};
 use tokio::{sync::watch, time::sleep};
 use tokio_util::task::AbortOnDropHandle;
 
-use super::state::{accept, publish};
+use super::state::publish;
 use super::system;
 use super::web::Internet;
 
@@ -42,8 +42,12 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
             after = Some(page.position);
             for event in &page.events {
                 let last = current.as_ref().map_or(0, |(_, configuration)| configuration.number);
-                let accepted = accept(event, &credential.locket, last);
-                current = accepted.map(|it| (event.position, it)).or(current);
+                match Configuration::accept(event, &credential.locket, last) {
+                    Some(configuration) => current = Some((event.position, configuration)),
+                    None => {
+                        tracing::warn!("the configuration at {} is not valid", event.position);
+                    }
+                }
             }
             let Some((position, configuration)) = &current else { continue };
             self.run(&log, *position, configuration).await;

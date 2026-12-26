@@ -68,12 +68,9 @@ impl State {
         }
     }
 
-    // r[key.authority]
-    /// Replaces the configuration, unless the new one has another signature or a lower number.
+    /// Replaces the configuration, if the new one is valid and this release can read it.
     fn configure(&mut self, locket: &PublicKey, event: &Event) {
-        let signed = event.decode::<Signed<Configuration>>().ok().flatten();
-        if let Some(new) = signed.and_then(|signed| signed.verify(locket).ok())
-            && new.number >= self.number
+        if let Some(new) = Configuration::accept(event, locket, self.number)
             && let Ok(Declared { apps, public, services }) = new.declared.decode()
         {
             self.number = new.number;
@@ -93,18 +90,23 @@ impl State {
     // r[proxy.match]
     /// Returns the route with the longest address that `url` begins with, in whole segments.
     pub(crate) fn find(&self, url: &Uri, with_private: bool) -> Option<&Route> {
-        let host = url.host()?.to_ascii_lowercase();
         // r[proxy.private]
-        if !with_private && host.rsplit('.').next() == Some("localhost") {
+        if is_private(url) && !with_private {
             return None;
         }
-        let url = format!("{host}{}", url.path());
+        let url = format!("{}{}", url.host()?.to_ascii_lowercase(), url.path());
         let matching = self.routes.iter().filter(|(address, _)| {
             let rest = url.strip_prefix(address.trim_end_matches('/'));
             rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         });
         matching.max_by_key(|(address, _)| address.len()).map(|(_, route)| route)
     }
+}
+
+/// Returns whether only the programs of a host can reach `url`.
+pub(crate) fn is_private(url: &Uri) -> bool {
+    let top = url.host().and_then(|host| host.rsplit('.').next());
+    top.is_some_and(|top| top.eq_ignore_ascii_case("localhost"))
 }
 
 fn set<K: FromStr + Ord, T: Record>(values: &mut BTreeMap<K, T>, event: &Event) {

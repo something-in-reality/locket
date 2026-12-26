@@ -42,7 +42,7 @@ use iroh::{
 };
 use iroh_util::connection_pool::ConnectionPool;
 use locket_core::{Address, AppName, Batch, Credential, Log};
-use tokio::sync::{SetOnce, watch};
+use tokio::sync::{Semaphore, SetOnce, watch};
 
 use crate::state::State;
 
@@ -67,6 +67,8 @@ struct Site {
     /// The connections to other hosts.
     pool: ConnectionPool,
     state: watch::Sender<State>,
+    /// The bodies of requests that can still be read, in bytes.
+    memory: Semaphore,
     respond: Respond,
 }
 
@@ -95,6 +97,7 @@ impl Web {
             credential: credential.clone(),
             pool: ConnectionPool::new(endpoint.clone(), ALPN, proxy::pool()),
             state: watch::Sender::new(State::read(credential, &log).await),
+            memory: Semaphore::new(proxy::MEMORY),
             respond: Box::new(move |app, request| respond(app, request).boxed()),
         });
         let _ = self.0.set(site.clone());

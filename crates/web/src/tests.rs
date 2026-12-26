@@ -127,14 +127,16 @@ impl Locket {
         };
         let respond = move |app: AppName, request: Request<Bytes>| {
             let (head, body) = request.into_parts();
+            let start = body.slice(..body.len().min(5));
             let text =
-                format!("{name} {app} {} {} {:?} {body:?}", head.method, head.uri, head.headers);
+                format!("{name} {app} {} {} {:?} {start:?}", head.method, head.uri, head.headers);
             async move { Some(Response::new(text.into())) }.boxed()
         };
         let site = Arc::new(Site {
             state: watch::Sender::new(State::read(&credential, &self.log()).await),
             credential,
             pool: ConnectionPool::new(endpoint.clone(), ALPN, proxy::pool()),
+            memory: Semaphore::new(proxy::MEMORY),
             respond: Box::new(respond),
         });
         let web = Web::default();
@@ -149,8 +151,6 @@ impl Locket {
 impl Host {
     /// Sends a request with headers that identify a visitor, and returns the status and the body.
     async fn post(&self, is_outside: bool, url: &str) -> (u16, String) {
-        let (stream, accepted) = tokio::io::duplex(1024);
-        tokio::spawn(self.site.clone().serve_visitor(accepted, is_outside));
         let url = url.parse::<Uri>().unwrap();
         let request = Request::post(url.path_and_query().unwrap().as_str())
             .header(HOST, url.host().unwrap())
@@ -160,6 +160,12 @@ impl Host {
             .header("x-forwarded-for", "192.0.2.1")
             .body(Full::new(Bytes::from_static(b"hello")))
             .unwrap();
+        self.send(is_outside, request).await
+    }
+
+    async fn send(&self, is_outside: bool, request: Request<Full<Bytes>>) -> (u16, String) {
+        let (stream, accepted) = tokio::io::duplex(1024);
+        tokio::spawn(self.site.clone().serve_visitor(accepted, is_outside));
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         tokio::spawn(connection);
         let (head, body) = sender.send_request(request).await.unwrap().into_parts();
@@ -203,6 +209,47 @@ async fn a_request_reaches_the_app_with_the_longest_address_on_its_host() {
     let is_known = |state: &State| state.connected.len() == 1;
     server.site.state.subscribe().wait_for(is_known).await.unwrap();
     assert_eq!(server.post(true, "http://example.org/").await, status(503));
+}
+
+// r[proxy.limit]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_is_limited_on_each_host() {
+    let apps = [("blog", "workstation", "example.org"), ("charts", "server", "charts.org")];
+    let locket = Locket::new(&apps, &[]).await;
+    let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
+    for host in ["example.org", "charts.org"] {
+        for (size, expected) in [(10 << 20, 200), ((10 << 20) + 1, 413)] {
+            let body = Full::new(vec![0; size].into());
+            let request = Request::post("/").header(HOST, host).body(body).unwrap();
+            assert_eq!(server.send(true, request).await.0, expected, "{host} {size}");
+        }
+    }
+}
+
+// r[proxy.same-origin]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_website_does_not_reach_a_private_address() {
+    let apps = [("notes", "server", "notes.localhost"), ("blog", "server", "example.org")];
+    let locket = Locket::new(&apps, &[]).await;
+    let server = locket.host("server").await;
+    let status = async |host: &str, header, value| {
+        let request = Request::post("/").header(HOST, host).header(header, value);
+        server.send(false, request.body(Full::default()).unwrap()).await.0
+    };
+    for (header, value, expected) in [
+        ("accept", "text/html", 200),
+        ("sec-fetch-site", "none", 200),
+        ("sec-fetch-site", "same-origin", 200),
+        ("sec-fetch-site", "same-site", 403),
+        ("sec-fetch-site", "cross-site", 403),
+        ("origin", "http://notes.localhost", 200),
+        ("origin", "http://other.localhost", 403),
+        ("origin", "https://example.org", 403),
+        ("origin", "null", 403),
+    ] {
+        assert_eq!(status("notes.localhost", header, value).await, expected, "{header}: {value}");
+    }
+    assert_eq!(status("example.org", "origin", "https://example.net").await, 200);
 }
 
 #[tokio::test(flavor = "multi_thread")]

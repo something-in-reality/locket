@@ -7,7 +7,7 @@ use std::{
 use derive_more::Display;
 use serde::{Deserialize, Serialize};
 
-use crate::{Digest, Encoded, Encrypted, PublicKey, Record, Signed};
+use crate::{Digest, Encoded, Encrypted, Event, PublicKey, Record, Signed};
 
 /// The desired state of a locket.
 ///
@@ -27,6 +27,17 @@ pub struct Configuration {
 
 impl Record for Signed<Configuration> {
     const TYPE: &'static str = "configuration@1";
+}
+
+impl Configuration {
+    // r[key.authority]
+    /// Returns the configuration that `event` publishes, if it is valid: it has a signature of the
+    /// key of `locket`, and a greater number than `last`, that of the current configuration.
+    #[must_use]
+    pub fn accept(event: &Event, locket: &PublicKey, last: u64) -> Option<Self> {
+        let signed = event.decode::<Signed<Self>>().ok()??;
+        signed.verify(locket).ok().filter(|configuration| configuration.number > last)
+    }
 }
 
 /// The desired state of a host.

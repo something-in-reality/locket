@@ -60,11 +60,19 @@ A service of a module has an address like an app, and answers at a port of the l
 
 An app receives the method, the URL, the body, and these headers: `Accept`, `Accept-Encoding`, `Accept-Language`, `Content-Encoding`, `Content-Type`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since` and `Range`. None of them identifies the visitor.
 
+The host that runs the app reads the whole body into memory, where it also has the log. A body has at most 10 MiB, and the bodies of all requests that a host reads at the same time have 64 MiB; further requests with a body wait. The host that the visitor reaches does not store the body, and passes it on while it arrives.
+
+A website that a person visits can make the browser send requests to an address below `localhost`. The browser states the origin of such a request in `Sec-Fetch-Site` or `Origin`, and the proxy rejects it with the status 403.
+
 > `r[proxy.match]` A request MUST reach the app with the longest matching address, or be answered with the status 404 if there is none.
 >
 > `r[proxy.headers]` An app MUST NOT receive the address of the visitor, or a header that is not in this list.
 >
+> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413.
+>
 > `r[proxy.private]` A request from outside the locket MUST NOT reach an app whose address is below `localhost`.
+>
+> `r[proxy.same-origin]` A request to an address below `localhost` MUST be rejected if `Sec-Fetch-Site` is present and neither `same-origin` nor `none`, or if `Origin` is present and is not the origin of the URL.
 
 ### Certificates
 
@@ -80,6 +88,7 @@ A module whose service needs a certificate uses [`security.acme`](https://nixos.
 - A name is reachable by IPv4 only if a public host has an IPv4 address.
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.
+- A link on a website to an address below `localhost` does not work, since the browser marks it like any other request of the site.
 - WebSockets do not work, since an app answers with a whole response.
 
 ## Rationale and alternatives
@@ -91,6 +100,8 @@ A module whose service needs a certificate uses [`security.acme`](https://nixos.
 **Why both IPv4 and IPv6?** In 2026, about half of the users of Google connect by IPv6 ([APNIC](https://blog.apnic.net/2026/04/28/google-hits-50-ipv6)). Nobody writes the addresses, so the second costs nothing.
 
 **Why not `security.acme` of NixOS for the addresses of apps?** Its certificates are part of the system, so a new address would need a switch.
+
+**Why does the rule for origins not apply to public addresses?** It prevents that a website uses what a visitor may do and it may not. Every visitor of a public address may do the same, so the rule would only reject requests that are permitted, such as those of a form on another site. It has to apply where a visitor is recognized.
 
 **Why no relay of its own?** iroh provides one as a program, `iroh-relay`, with a list of the endpoints that may use it. A module runs it like any other service.
 
