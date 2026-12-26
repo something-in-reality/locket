@@ -53,6 +53,8 @@ const UNCONFIRMED: &str = "switch not confirmed before the timeout; reverted";
 #[derive(Debug, Clone, Copy)]
 struct Seen<'a> {
     runs: &'a StorePath,
+    /// The system that the host's profile names.
+    boots: &'a StorePath,
     asked: Option<&'a Asked>,
     /// The system in which another host has answered.
     answered: Option<&'a StorePath>,
@@ -103,8 +105,9 @@ fn next(trial: Option<&Trial>, seen: &Seen<'_>, limit: Duration) -> Act {
     let another = seen.asked.filter(|another| !another.is(asked));
     match stage {
         Stage::Ended(why) => {
-            // A kept system that does not run, as after a boot of the entry before, is switched to again.
-            let again = why.is_none() && seen.runs != system;
+            // A kept system that the host does not both run and boot, as where a person put it back, is switched to
+            // again.
+            let again = why.is_none() && [seen.runs, seen.boots] != [system; 2];
             let asked = if again { seen.asked } else { another };
             return asked.map_or(Act::Rest, |asked| begin(asked, seen.runs));
         }
@@ -169,10 +172,11 @@ pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result
     let mut activated: Option<Instant> = None;
     loop {
         let trial: Option<Trial> = read(folder, SWITCH)?;
-        let runs = host.runs().await?;
+        let (runs, boots) = (host.runs().await?, host.named().await?);
         let (asked, answered) = (read::<Asked>(folder, ASKED)?, read(folder, ANSWERED)?);
         let seen = Seen {
             runs: &runs,
+            boots: &boots,
             asked: asked.as_ref(),
             answered: answered.as_ref(),
             since: activated.map(|activated| activated.elapsed()),
@@ -201,7 +205,7 @@ pub async fn run(host: &impl Host, folder: &Path, limit: Duration) -> io::Result
             };
             write(folder, SWITCH, &trial)
         };
-        if matches!(act, Act::Activate | Act::Install) && host.named().await? != *from {
+        if matches!(act, Act::Activate | Act::Install) && boots != *from {
             // As after a boot that went back to the entry before. The host boots `from` if the switch is cut off, and
             // the system then has an entry of its own, whose one try is not used.
             if let Err(why) = within(limit, host.keep(from)).await {

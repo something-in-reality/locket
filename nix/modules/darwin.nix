@@ -46,8 +46,12 @@ let
       echo "error: \`$1\` has no \`locket-trial\`, with which its activation would end half done: activate it by hand" >&2
       exit 1
     fi
-    nix-env --profile ${profile} --set "$1" || exit
+    ${keep} "$1" || exit
     exec "$1/activate"
+  '';
+
+  keep = pkgs.writeShellScript "locket-keep" ''
+    exec nix-env --profile ${profile} --set "$1"
   '';
 
   # The kernel, as the launcher runs it.
@@ -146,7 +150,7 @@ in
           export PATH=${lib.makeBinPath [ config.nix.package ]}:/usr/bin:/bin:/usr/sbin:/sbin
           exec ${lib.getExe' cfg.package "locket-trial"} --folder "${cfg.stateDirectory}/nix-darwin" \
             --log ${output}/trial.log --limit ${config.locket.components.nix-darwin.settings.confirm-timeout} \
-            --idle /usr/bin/true --activate ${activate} --keep /usr/bin/true --restart /usr/bin/false
+            --idle /usr/bin/true --activate ${activate} --keep ${keep} --restart /usr/bin/false
         '';
       };
 

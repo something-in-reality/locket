@@ -72,6 +72,7 @@ fn a_switch_goes_on_from_what_is_found() {
         let (runs, trial) = (path(runs), trial(stage));
         let seen = Seen {
             runs: &runs,
+            boots: &runs,
             asked: Some(&trial.asked),
             answered: answered.then_some(&runs),
             since,
@@ -91,6 +92,7 @@ fn a_newer_declaration_goes_on_with_a_switch_that_has_not_ended_and_begins_anoth
     let next = |asked: &Asked, trial: &Trial| {
         let seen = Seen {
             runs: &new,
+            boots: &new,
             asked: Some(asked),
             answered: None,
             since: Some(Duration::ZERO),
@@ -113,6 +115,7 @@ fn a_newer_declaration_goes_on_with_a_switch_that_has_not_ended_and_begins_anoth
     // The host restarted: that ends it for the declaration before, and the newer one begins afresh.
     let restarted = Seen {
         runs: &path("old"),
+        boots: &path("old"),
         asked: Some(&same),
         answered: None,
         since: None,
@@ -140,7 +143,22 @@ fn a_newer_declaration_goes_on_with_a_switch_that_has_not_ended_and_begins_anoth
         from: path("old"),
         ..ended.clone()
     };
-    assert_eq!(super::next(Some(&ended), &seen, LIMIT), Act::Write(again));
+    assert_eq!(
+        super::next(Some(&ended), &seen, LIMIT),
+        Act::Write(again.clone())
+    );
+    // A person had it boot the system before, and it runs the kept one still.
+    let runs = Seen { runs: &new, ..seen };
+    let goes_on = Trial {
+        from: path("new"),
+        ..again
+    };
+    assert_eq!(super::next(Some(&ended), &runs, LIMIT), Act::Write(goes_on));
+    let kept = Seen {
+        boots: &new,
+        ..runs
+    };
+    assert_eq!(super::next(Some(&ended), &kept, LIMIT), Act::Rest);
     seen.asked = None;
     assert_eq!(super::next(Some(&ended), &seen, LIMIT), Act::Rest);
 }
@@ -170,6 +188,18 @@ struct Life {
     asks: Vec<(After, &'static str, bool)>,
     /// After how many seconds each program is killed, and whether the host is.
     stops: Vec<(u64, bool)>,
+    /// What a person does once the first system is kept.
+    hand: Option<Hand>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hand {
+    /// Switches the host to the system before, as `nixos-rebuild --rollback switch`.
+    Switches,
+    /// Has the host boot the system before, as `nixos-rebuild --rollback boot`.
+    Boots,
+    /// Starts the entry of the system before, once.
+    Starts,
 }
 
 #[derive(Debug)]
@@ -188,6 +218,8 @@ struct Machine {
     looks: u32,
     /// Whether nothing else will be asked for.
     asked: bool,
+    /// The system to which a person put it back.
+    put_back: Option<StorePath>,
     /// Whether the program is killed.
     killed: bool,
 }
@@ -233,6 +265,25 @@ impl Platform {
             machine.since = Instant::now();
         });
         self.restarted.notify_waiters();
+    }
+
+    /// Does what a person does, once the host has ended a switch and kept the system.
+    fn by_hand(&self, trial: Option<&Trial>) {
+        self.with(|machine| {
+            let kept = trial.is_some_and(|trial| trial.stage == Stage::Ended(None));
+            let Some(hand) = machine.life.hand.take_if(|_| kept) else {
+                return;
+            };
+            let old = path("old");
+            if hand != Hand::Starts {
+                (machine.boots, machine.good) = (old.clone(), old.clone());
+            }
+            if hand != Hand::Boots {
+                (machine.runs, machine.whole) = (old.clone(), old.clone());
+                machine.since = Instant::now();
+            }
+            machine.put_back = Some(old);
+        });
     }
 
     /// Runs `process` once no other does.
@@ -297,12 +348,10 @@ impl Host for Platform {
         self.alone(async move {
             sleep(Duration::from_secs(2)).await;
             platform.with(|machine| {
-                if !machine.life.mac {
-                    if std::mem::take(&mut machine.full) {
-                        return Err("no space left on device".to_owned());
-                    }
-                    machine.boots = system;
+                if !machine.life.mac && std::mem::take(&mut machine.full) {
+                    return Err("no space left on device".to_owned());
                 }
+                machine.boots = system;
                 Ok(())
             })
         })
@@ -326,8 +375,10 @@ fn life() -> impl Strategy<Value = Life> {
         (1..20_u32).prop_map(After::Looks),
     ];
     let asks = vec((after, system, any::<bool>()), 0..3);
-    (flags, busy, answers, asks, stops, any::<bool>()).prop_map(
-        |((mac, fails, full), busy, answers, mut asks, stops, restarts)| {
+    let hand = prop_oneof![Just(Hand::Switches), Just(Hand::Boots), Just(Hand::Starts)];
+    let hands = (any::<bool>(), proptest::option::of(hand));
+    (flags, busy, answers, asks, stops, hands).prop_map(
+        |((mac, fails, full), busy, answers, mut asks, stops, (restarts, hand))| {
             asks.insert(0, (After::Seconds(0), "new", restarts));
             let asks = asks.into_iter();
             Life {
@@ -340,6 +391,7 @@ fn life() -> impl Strategy<Value = Life> {
                     .map(|(after, to, it)| (after, to, it && !mac))
                     .collect(),
                 stops,
+                hand,
             }
         },
     )
@@ -363,15 +415,16 @@ async fn controls(platform: &Platform, folder: &Path) {
             (since, looked) = (Instant::now(), looks);
             platform.with(|machine| machine.asked = asks.peek().is_none());
         }
-        let (runs, answers) = platform.with(|machine| {
+        let trial: Option<Trial> = read(folder, SWITCH).expect("a switch");
+        platform.by_hand(trial.as_ref());
+        let (runs, boots, answers) = platform.with(|machine| {
             let answers = machine.life.answers.map(Duration::from_secs);
             let answers = answers.is_some_and(|after| machine.since.elapsed() >= after);
-            (machine.runs.clone(), answers)
+            (machine.runs.clone(), machine.boots.clone(), answers)
         });
-        let trial: Option<Trial> = read(folder, SWITCH).expect("a switch");
         let told = newest
             .as_ref()
-            .map(|asked| asked.told(trial.as_ref(), &runs));
+            .map(|asked| asked.told(trial.as_ref(), &runs, &boots));
         if answers && told == Some(Told::Answer) {
             write(folder, ANSWERED, &runs).expect("it is answered");
         }
@@ -389,15 +442,16 @@ async fn runs(platform: &Platform, folder: &Path) {
         let (after, host) = stop.unwrap_or((10_000, false));
         let program = async {
             loop {
-                let asked = platform.with(|machine| machine.asked);
+                let left = || platform.with(|machine| (machine.asked, machine.life.hand));
+                let before = left();
                 run(platform, folder, LIMIT)
                     .await
                     .expect("it reads its files");
-                if stop.is_none() && asked {
-                    return true;
-                }
                 // The controller starts it again.
                 sleep(Duration::from_secs(30)).await;
+                if stop.is_none() && before.0 && before == left() {
+                    return true;
+                }
             }
         };
         let mut program = Box::pin(program);
@@ -434,6 +488,7 @@ async fn lived(life: Life) -> (Machine, Trial, StorePath) {
         activation: None,
         looks: 0,
         asked: false,
+        put_back: None,
         killed: false,
         life,
     };
@@ -477,6 +532,20 @@ proptest! {
             prop_assert_eq!(life.answers, None);
             return Ok(());
         };
+        if machine.put_back.is_some() && why.as_ref().is_some_and(|why| why.contains("instead")) {
+            // It restarted into what a person had it boot.
+            prop_assert_eq!(&machine.runs, &machine.boots, "{:?}", &trial);
+            return Ok(());
+        }
+        let kept = match why {
+            None => trial.asked.system.clone(),
+            // What it kept last, or what a person put it back to since.
+            Some(_) => {
+                let from = &trial.from;
+                prop_assert!([Some(&kept), machine.put_back.as_ref()].contains(&Some(from)));
+                from.clone()
+            }
+        };
         prop_assert_eq!(&machine.runs, &kept, "{:?}", &trial);
         let refused = why.as_ref().is_some_and(|why| why.contains("revert failed"));
         // The system before may fail as it did, which is said.
@@ -484,7 +553,6 @@ proptest! {
         prop_assert!(refused || machine.boots == kept, "it boots {}: {:?}", &machine.boots, &trial);
         match why {
             None => {
-                prop_assert_eq!(&kept, &trial.asked.system);
                 prop_assert!(life.answers.is_some(), "nobody answered: {:?}", &trial);
             }
             Some(_) => {

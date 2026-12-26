@@ -86,15 +86,16 @@ impl Asked {
         (self.serial, &self.system) == (other.serial, &other.system)
     }
 
-    /// Returns how the switch goes that this asks for, where `trial` is the last one of the host, which runs `runs`.
+    /// Returns how the switch goes that this asks for, where `trial` is the last one of the host, which runs `runs` and
+    /// boots `boots`.
     #[must_use]
-    pub fn told(&self, trial: Option<&Trial>, runs: &StorePath) -> Told {
+    pub fn told(&self, trial: Option<&Trial>, runs: &StorePath, boots: &StorePath) -> Told {
         let Some(trial) = trial.filter(|trial| trial.asked.is(self)) else {
             return Told::Wait;
         };
         match &trial.stage {
             Stage::Waiting | Stage::Restarting if *runs == self.system => Told::Answer,
-            Stage::Ended(None) if *runs == self.system => Told::Kept,
+            Stage::Ended(None) if [runs, boots] == [&self.system; 2] => Told::Kept,
             Stage::Ended(Some(why)) => Told::GaveUp(why.clone()),
             Stage::Keeping(Some(why)) => Told::Unwritten(why.clone()),
             _ => Told::Wait,
@@ -184,23 +185,30 @@ mod tests {
         fields.insert("stage".to_owned(), json!("waiting"));
         let read: Trial = self::read(less);
         assert_ne!(read.asked, whole.asked);
-        assert_eq!(whole.asked.told(Some(&read), &path("new")), Told::Answer);
+        assert_eq!(
+            whole.asked.told(Some(&read), &path("new"), &path("old")),
+            Told::Answer
+        );
     }
 
     #[test]
     fn only_what_was_asked_for_and_runs_is_kept() {
         let asked = trial(Stage::Begun).asked;
-        let told = |stage, runs| asked.told(Some(&trial(stage)), &path(runs));
-        assert_eq!(told(Stage::Ended(None), "new"), Told::Kept);
-        // The host booted the entry before. The program tries again.
-        assert_eq!(told(Stage::Ended(None), "old"), Told::Wait);
-        assert_eq!(told(Stage::Waiting, "new"), Told::Answer);
-        assert_eq!(told(Stage::Restarting, "old"), Told::Wait);
+        let told = |stage, runs, boots| asked.told(Some(&trial(stage)), &path(runs), &path(boots));
+        assert_eq!(told(Stage::Ended(None), "new", "new"), Told::Kept);
+        // A person put the host back, or it booted the entry before. The program tries again.
+        assert_eq!(told(Stage::Ended(None), "old", "new"), Told::Wait);
+        assert_eq!(told(Stage::Ended(None), "new", "old"), Told::Wait);
+        assert_eq!(told(Stage::Waiting, "new", "old"), Told::Answer);
+        assert_eq!(told(Stage::Restarting, "old", "new"), Told::Wait);
         let newer = Asked {
             serial: 8,
             ..asked.clone()
         };
         let ended = trial(Stage::Ended(None));
-        assert_eq!(newer.told(Some(&ended), &path("new")), Told::Wait);
+        assert_eq!(
+            newer.told(Some(&ended), &path("new"), &path("new")),
+            Told::Wait
+        );
     }
 }

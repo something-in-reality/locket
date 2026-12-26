@@ -83,7 +83,8 @@ pub(crate) async fn switch(need: &Need, restarts: bool) -> Result<()> {
     write(ASKED, &asked).await?;
     for poll in 0_u32.. {
         let trial = last().await?;
-        match asked.told(trial.as_ref(), &links().await?[0]) {
+        let [runs, boots] = links().await?;
+        match asked.told(trial.as_ref(), &runs, &boots) {
             Told::Kept => break,
             Told::GaveUp(why) => return Err(Error::GivenUp(told(&why).await)),
             Told::Unwritten(why) => {
@@ -123,7 +124,7 @@ async fn answer(asked: &Asked) -> Result<()> {
         loop {
             sleep(POLL).await;
             let trial = last().await?;
-            if asked.told(trial.as_ref(), system) != Told::Answer {
+            if asked.told(trial.as_ref(), system, system) != Told::Answer {
                 return Ok(());
             }
         }
