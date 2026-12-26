@@ -43,6 +43,7 @@
 //! ```
 
 mod client;
+mod mdns;
 mod server;
 mod wire;
 
@@ -57,7 +58,6 @@ use iroh::{
     },
     protocol::{Router, RouterBuilder},
 };
-use iroh_mdns_address_lookup::MdnsAddressLookup;
 use locket_core::{Author, HostName, Log, PublicKey, SecretKey, relay_token};
 use tokio::{io::Join, sync::watch};
 
@@ -71,7 +71,7 @@ pub struct Public;
 
 impl Preset for Public {
     fn apply(self, builder: Builder) -> Builder {
-        presets::N0.apply(builder).address_lookup(MdnsAddressLookup::builder())
+        presets::N0.apply(builder).address_lookup(mdns::Builder)
     }
 }
 

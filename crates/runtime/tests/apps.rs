@@ -7,10 +7,10 @@ use std::{collections::BTreeMap, time::Duration};
 use bytes::Bytes;
 use futures::future::join_all;
 use locket_core::{
-    Answer, Argument, Author, Connected, Event, Failed, FailedUnit, Input, Outcome, Request,
-    Switched, contract,
+    Answer, AppendError, Argument, Author, Batch, Connected, Event, Failed, FailedUnit, Input, Log,
+    Outcome, Request, Switched, contract,
 };
-use locket_runtime::{Result, World, link};
+use locket_runtime::{Result, World, begin, link};
 use tokio::time::{Instant, sleep, timeout};
 
 use stand::{
@@ -342,6 +342,31 @@ async fn the_next_version_is_not_stopped_by_a_failure_of_the_previous_one() -> R
     assert_eq!(locket.current::<Stock>("apple").await, Some(Stock { quantity: 5 }));
     assert!(locket.current::<FailedUnit>("supply/mail.service").await.is_some());
     Ok(())
+}
+
+// r[app.position]
+/// Otherwise what the call publishes would remain after its app or its account is removed.
+#[tokio::test]
+async fn a_deployment_conflicts_with_a_call_that_it_has_not_observed() {
+    let locket = Locket::new();
+    let log = locket.log.of(Author::Locket);
+    let deployment = async || {
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        begin(&log, &mut batch, &BTreeMap::new()).await;
+        batch
+    };
+    let batch = deployment().await;
+    let (method, path) = ("POST".to_owned(), "/".to_owned());
+    let request = Request { method, path, headers: Vec::new(), body: Vec::new() };
+    locket.publish("probe/service/1", Some(&request)).await;
+    assert!(matches!(log.append(batch).await, Err(AppendError::Conflict(_))));
+
+    let batch = deployment().await;
+    let failed = Failed { reason: "asked to".into() };
+    locket.publish("probe/command@1", Some(&failed)).await;
+    assert!(matches!(log.append(batch).await, Err(AppendError::Conflict(_))));
+    log.append(deployment().await).await.expect("nothing has been published since");
+    assert_eq!(locket.current::<Request>("probe/service/1").await, None);
 }
 
 // r[app.failure]
