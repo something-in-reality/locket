@@ -14,11 +14,14 @@
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
 let
   cfg = config.services.locketd;
+  host = config.networking.hostName;
+  isDefined = option: lib.length option.definitions > 1;
   locketd = lib.getExe' cfg.package "locketd";
 
   esp = config.boot.loader.efi.efiSysMountPoint;
@@ -107,9 +110,37 @@ in
         )
       );
     };
+
+    # Only root reads the EFI partition, which has the credential.
+    fileSystems = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule (
+          { name, ... }:
+          {
+            config.options = lib.mkIf (name == esp) [ "umask=0077" ];
+          }
+        )
+      );
+    };
   };
 
   config = {
+    assertions = [
+      {
+        assertion = config.boot.loader.systemd-boot.enable;
+        message = "host `${host}` does not use systemd-boot: set `boot.loader.systemd-boot.enable`";
+      }
+      {
+        assertion = config.fileSystems ? ${esp};
+        message = "host `${host}` has no EFI partition at `${esp}`: set `fileSystems.\"${esp}\"`";
+      }
+      {
+        # This module is one of the definitions of each option.
+        assertion = isDefined options.services.openssh.enable -> isDefined options.services.openssh.ports;
+        message = "host `${host}` runs `sshd`: set `services.openssh.ports`, or to `[ ]` for `locket run` alone";
+      }
+    ];
+
     systemd.services = {
       locketd = {
         description = "Locket";
@@ -203,14 +234,10 @@ in
     };
     systemd.sockets.sshd.listenStreams = [ "/run/sshd.socket" ];
 
-    fileSystems.${esp}.options = [ "umask=0077" ];
     boot = {
-      loader.systemd-boot = {
+      loader.systemd-boot.bootCounting = {
         enable = true;
-        bootCounting = {
-          enable = true;
-          tries = 1;
-        };
+        tries = 1;
       };
       kernelParams = [
         "panic=10"
