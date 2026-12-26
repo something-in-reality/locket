@@ -1,0 +1,129 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+    io,
+};
+
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncRead;
+
+use crate::{AppName, Digest, Encoded, Event, Key, Position, Record};
+
+/// The log of a locket.
+///
+/// While the log is unavailable, its futures are pending. A caller that waits for a limited time
+/// uses [`tokio::time::timeout`]. Dropping the future of [`append`](Log::append) ends the wait, and
+/// the batch may still be appended.
+///
+/// [`tokio::time::timeout`]: https://docs.rs/tokio/latest/tokio/time/fn.timeout.html
+pub trait Log: Send + Sync {
+    /// Returns the current events, or those after a position, whose keys start with one of
+    /// `prefixes`.
+    ///
+    /// Without `after`, the page contains every current event, and may be empty. With `after`, it
+    /// contains the events that follow this position, whether current or not, and the call waits
+    /// until there is one. If there are many, the page contains the first of them.
+    ///
+    /// Reading after the position of the previous page returns every event once:
+    ///
+    /// ```
+    /// # use locket_core::{Event, Key, Log};
+    /// # async fn follow(log: impl Log, handle: impl Fn(Event)) {
+    /// let mut after = None;
+    /// loop {
+    ///     let page = log.read(&[Key::ALL], after).await;
+    ///     page.events.into_iter().for_each(&handle);
+    ///     after = Some(page.position);
+    /// }
+    /// # }
+    /// ```
+    fn read(&self, prefixes: &[Key], after: Option<Position>) -> impl Future<Output = Page> + Send;
+
+    /// Appends all events of `batch`, or none, and returns the position of the last one.
+    ///
+    /// Appending a batch again returns its position. The batches of one caller are appended in the
+    /// order in which their futures are first polled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the batch conflicts with a later event, or if the log does not have a
+    /// blob that it references.
+    fn append(&self, batch: Batch) -> impl Future<Output = Result<Position, AppendError>> + Send;
+
+    /// Stores a blob and returns its digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `contents` if it can't be read to its end.
+    fn store(
+        &self,
+        contents: impl AsyncRead + Send,
+    ) -> impl Future<Output = io::Result<Digest>> + Send;
+
+    /// Returns the contents of a blob, or `None` if the log does not have it.
+    fn load(&self, digest: Digest) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send;
+}
+
+/// Events in the order of their positions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    /// The events.
+    pub events: Vec<Event>,
+    /// The position up to which the log has been read.
+    pub position: Position,
+}
+
+/// Events that are appended together, computed from the log as it was at a position.
+///
+/// The batch *conflicts* if the log has an event after this position whose key is in `events`, or
+/// starts with a key in `reads`.
+///
+/// # Examples
+///
+/// ```
+/// # use locket_core::{Batch, Failed, Log, Outcome, Page, Switched};
+/// # async fn example(log: impl Log, page: Page) -> Result<(), locket_core::AppendError> {
+/// let mut batch = Batch::after(page.position);
+/// batch.publish("server", Some(&Switched { number: 42, outcome: Outcome::Switched }));
+/// batch.publish::<Failed>("server/stalwart.service", None);
+/// log.append(batch).await?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    /// The position up to which the log had been read.
+    pub after: Position,
+    /// The app that computed the batch.
+    pub app: Option<AppName>,
+    /// The keys and prefixes that the events depend on.
+    pub reads: BTreeSet<Key>,
+    /// The values to set, or to remove if they are `None`.
+    pub events: BTreeMap<Key, Option<Encoded>>,
+}
+
+impl Batch {
+    /// Creates an empty batch, computed from the log as it was at `position`.
+    #[must_use]
+    pub fn after(position: Position) -> Self {
+        Self { after: position, app: None, reads: BTreeSet::new(), events: BTreeMap::new() }
+    }
+
+    /// Sets the value `id` of the type `T`, or removes it.
+    ///
+    /// It replaces what the batch already contains for the same key.
+    pub fn publish<T: Record>(&mut self, id: impl Display, value: Option<&T>) {
+        self.events.insert(Key::of::<T>(id), value.map(Encoded::new));
+    }
+}
+
+/// An error returned when the log rejects a [`Batch`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum AppendError {
+    /// The key has an event after the position from which the batch was computed.
+    #[error("`{0}` has a later event")]
+    Conflict(Key),
+    /// The log does not have a blob that the batch references.
+    #[error("the blob {0} is not stored")]
+    MissingBlob(Digest),
+}

@@ -1,0 +1,24 @@
+package locket:log@0.6.0;
+
+interface types {
+    /// The place of an event in the log.
+    type position = u64;
+
+    /// The publisher of an event.
+    variant author {
+        /// The user, from a machine with the key of the locket.
+        locket,
+        /// A host.
+        host(string),
+        /// An app, and the host that ran it.
+        app(tuple<string, string>),
+    }
+
+    /// An event without its value.
+    record meta {
+        /// The part of the key after the type, such as `server` in `switched@1/server`.
+        id: string,
+        position: position,
+        author: author,
+    }
+}

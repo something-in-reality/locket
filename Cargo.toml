@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["example"]
 
 [workspace.package]
 version = "0.6.0"
@@ -25,44 +26,19 @@ allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 
 [workspace.dependencies]
-
-# Values and their encodings.
+aes-siv = "0.8"
+blake3 = "1"
 bytes = { version = "1", features = ["serde"] }
-derive_more = { version = "2", features = ["debug", "display", "from", "from_str"] }
-hex = "0.4"
+data-encoding = "2"
+derive_more = { version = "2", features = ["debug", "display", "from", "into"] }
+iroh-base = { version = "1.7", features = ["key"] }
 jiff = { version = "1", features = ["serde"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-serde_with = { version = "3", features = ["base64"] }
 thiserror = "2"
-
-# Keys and secrets.
-age = { version = "0.13", default-features = false }
-bech32 = "0.12"
-bip39 = { version = "3", features = ["zeroize"] }
-blake3 = { version = "1", features = ["zeroize"] }
-iroh-base = { version = "1.7", features = ["key"] }
-zeroize = "1"
-
-# The log's storage.
-object_store = { version = "0.14.3", default-features = false, features = ["fs", "gcp"] }
-slatedb = { version = "=0.18.1", default-features = false, features = ["moka"] }
-
-# Processes and networking.
-anyhow = "1"
-fs-err = "3"
-futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
-iroh = { version = "1.7", default-features = false, features = ["fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
-sd-notify = "0.5"
 tokio = { version = "1", default-features = false }
-tokio-util = { version = "0.7", features = ["io", "io-util"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
-
-# Tests.
-proptest = "1"
-tempfile = "3"
+wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros"] }
+zeroize = "1"
 
 [profile.release]
 lto = "thin"

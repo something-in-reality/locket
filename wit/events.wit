@@ -1,0 +1,94 @@
+/// The event types of Locket.
+package locket:events@1.0.0;
+
+interface connected {
+    /// The connection of a host to the log host. The id is the name of the host.
+    ///
+    /// The log host removes it when the host has been absent for 60 s.
+    enum connected {
+        /// The host is connected.
+        connected,
+    }
+}
+
+interface on-connected {
+    use locket:log/types@0.6.0.{meta};
+    use connected.{connected};
+    handle: async func(event: meta, value: option<connected>);
+}
+
+interface switched {
+    /// The outcome of a deployment on a host. The id is the name of the host.
+    record switched {
+        /// The number of the configuration.
+        number: u64,
+        /// What the switch to the system of the configuration has led to.
+        outcome: outcome,
+    }
+
+    /// The outcome of a switch to a system.
+    variant outcome {
+        /// The host runs its new system.
+        switched,
+        /// The switch failed, for this reason. The host may have activated a part of the system.
+        failed(string),
+        /// The new system did not start, for this reason, and the host has returned to the
+        /// previous one.
+        came-back(string),
+    }
+}
+
+interface on-switched {
+    use locket:log/types@0.6.0.{meta};
+    use switched.{switched};
+    handle: async func(event: meta, value: option<switched>);
+}
+
+interface failed {
+    /// The failure of a unit or an app. The id is `<host>/<unit>` or `<app>`.
+    record failed {
+        /// The error message.
+        reason: string,
+    }
+}
+
+interface on-failed {
+    use locket:log/types@0.6.0.{meta};
+    use failed.{failed};
+    handle: async func(event: meta, value: option<failed>);
+}
+
+interface request {
+    /// An HTTP request to an account. The id is `<app>/<account>/<id>`.
+    ///
+    /// An app publishes it with `send` of `locket:host/account`. The host adds the credential and
+    /// the header `Idempotency-Key`.
+    record request {
+        /// The method, such as `POST`.
+        method: string,
+        /// The path and the query, such as `/emails`.
+        path: string,
+        /// The names and values of the headers.
+        headers: list<tuple<string, string>>,
+        /// The body.
+        body: list<u8>,
+    }
+}
+
+interface answer {
+    /// The HTTP response to a request. The id is that of the request.
+    record answer {
+        /// The status code.
+        status: u16,
+        /// The names and values of the headers.
+        headers: list<tuple<string, string>>,
+        /// The body.
+        body: list<u8>,
+    }
+}
+
+interface on-answer {
+    use locket:log/types@0.6.0.{meta};
+    use answer.{answer};
+    handle: async func(event: meta, value: option<answer>);
+}
