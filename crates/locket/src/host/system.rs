@@ -15,8 +15,9 @@ use super::{machine::Machine, state::publish};
 const RUNNING: &str = "/run/current-system";
 const BOOTED: &str = "/run/booted-system";
 const PROFILE: &str = "/nix/var/nix/profiles/system";
-/// The directory with further profiles, which have boot entries too.
-const PROFILES: &str = "/nix/var/nix/profiles/system-profiles";
+/// The profile of the last system that has booted successfully. Each profile in this directory has
+/// boot entries.
+const KEPT: &str = "/nix/var/nix/profiles/system-profiles/booted";
 
 /// The unit that runs `switch-to-configuration`. It continues if the switch restarts the daemon.
 const SWITCH: &str = "locket-switch";
@@ -118,11 +119,9 @@ async fn observe(machine: &impl Machine, wanted: &str) -> Result<State> {
     for part in ["kernel", "initrd", "kernel-modules", "switch-inhibitors"] {
         is_booted &= is_same(machine, part, BOOTED, wanted).await?;
     }
-    let mut is_complete = true;
-    for list in ["start", "restart", "reload"] {
-        let list = format!("/run/nixos/{list}-list");
-        is_complete &= machine.read(Path::new(&list)).await?.is_none();
-    }
+    // `switch-to-configuration` removes a list when the units in it have started.
+    let lists = ["/run/nixos", "-regex", r".*/\(start\|restart\|reload\)-list"];
+    let is_complete = machine.run("find", &lists).await.unwrap_or_default().is_empty();
     let entries = entries(machine, wanted).await?;
     Ok(State {
         running: target(machine, RUNNING).await?,
@@ -156,6 +155,20 @@ async fn entries(machine: &impl Machine, system: &str) -> Result<Vec<Value>> {
     let init = format!("init={system}/");
     let entries = entries.filter(|it| it["options"].as_str().is_some_and(|it| it.contains(&init)));
     Ok(entries.collect())
+}
+
+/// Returns whether `system` has booted successfully: then an entry of it has no limit.
+async fn has_booted(machine: &impl Machine, system: &str) -> bool {
+    // In emergency mode, `/boot` may not be mounted.
+    let entries = entries(machine, system).await.unwrap_or_default();
+    entries.iter().any(|entry| entry["triesLeft"].is_null())
+}
+
+/// Keeps `system` in the store and among the boot entries until another one has booted successfully.
+async fn keep(machine: &impl Machine, system: &str) -> Result<()> {
+    machine.run("mkdir", &["--parents", "/nix/var/nix/profiles/system-profiles"]).await?;
+    machine.run("nix-env", &["--profile", KEPT, "--set", system]).await?;
+    Ok(())
 }
 
 async fn is_switching(machine: &impl Machine) -> Result<bool> {
@@ -195,8 +208,7 @@ pub(crate) async fn switch(
     let mut interval = Duration::from_secs(1);
     loop {
         let step = async {
-            let secrets_file = serde_json::to_vec(&system.secrets)?;
-            machine.write(&secrets(wanted), &secrets_file).await?;
+            machine.write(&secrets(wanted), &serde_json::to_vec(&system.secrets)?).await?;
             let step = next(&observe(machine, wanted).await?, wanted, &last);
             match step {
                 Step::Wait => sleep(Duration::from_secs(1)).await,
@@ -204,11 +216,10 @@ pub(crate) async fn switch(
                     copy(machine, system, log).await.context("the system can't be copied")?;
                 }
                 Step::Boot => {
-                    // The booted system stays in the store and among the boot entries.
                     let booted = target(machine, BOOTED).await?;
-                    let kept = format!("{PROFILES}/booted");
-                    machine.run("mkdir", &["--parents", PROFILES]).await?;
-                    machine.run("nix-env", &["--profile", &kept, "--set", &booted]).await?;
+                    if has_booted(machine, &booted).await {
+                        keep(machine, &booted).await?;
+                    }
                     machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await?;
                     // The installer of the boot loader fails if an interrupted run has left it.
                     let esp = machine.run("bootctl", &["--print-esp-path"]).await?;
@@ -218,12 +229,13 @@ pub(crate) async fn switch(
                 }
                 Step::Switch => {
                     last = Step::Switch;
-                    // The watch starts first, as the switch can end in emergency mode, and with this
-                    // release, as the daemon of the next one may not start.
-                    systemctl(machine, &["start", "--no-block", "locket-connected"]).await?;
+                    // The watch starts with the switch, as the switch can end in emergency mode, and
+                    // is of this release, as the daemon of the next one may not start.
+                    let watch = "--property=Wants=locket-connected.service";
                     let unit = &*format!("--unit={SWITCH}");
                     let name = &*format!("--property=SyslogIdentifier={SWITCH}");
-                    let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", unit, name];
+                    let run =
+                        ["--quiet", "--collect", "--wait", "--setenv=PATH", watch, unit, name];
                     // `test` is `switch` without the boot loader.
                     let run = [&run[..], &[activate, "test"]].concat();
                     // It can fail although the system runs, because one of its units has failed.
@@ -271,7 +283,8 @@ pub(crate) async fn switch(
 }
 
 // r[host.connected]
-/// Waits until the daemon has been connected after a boot or a switch.
+/// Waits until the daemon has been connected after a boot or a switch, and keeps the system if the
+/// machine has booted it.
 ///
 /// # Errors
 ///
@@ -285,25 +298,28 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
         if running != system {
             (system, changed, settled) = (running, Instant::now(), Instant::now());
         }
-        let is_switching = is_switching(machine).await.unwrap_or_default();
         // Some switches never end.
-        if is_switching && changed.elapsed() < limit {
+        if changed.elapsed() < limit && is_switching(machine).await.unwrap_or_default() {
             settled = Instant::now();
         }
         // The daemon notices after up to 20 s that a switch has broken its connection.
         if settled.elapsed() < Duration::from_secs(30) {
             drop(machine.run("rm", &["--force", CONNECTED]).await);
-        } else if let Ok(Some(_)) = machine.read(Path::new(CONNECTED)).await {
-            if !is_switching {
-                return Ok(());
-            }
+            continue;
+        }
+        let is_booted = target(machine, BOOTED).await.is_ok_and(|booted| booted == system);
+        if let Ok(Some(_)) = machine.read(Path::new(CONNECTED)).await {
             settled = Instant::now();
-        } else if settled.elapsed() >= limit && !is_used(machine).await {
-            // In emergency mode, `/boot` may not be mounted.
-            let entries = entries(machine, &system).await.unwrap_or_default();
-            let is_known = entries.iter().any(|entry| entry["triesLeft"].is_null())
-                && target(machine, BOOTED).await? == system;
-            ensure!(is_known, "the host has not been connected for {limit:?}");
+            if is_booted {
+                drop(keep(machine, &system).await);
+            }
+        } else if settled.elapsed() < limit || is_used(machine).await {
+            continue;
+        } else {
+            ensure!(is_booted && has_booted(machine, &system).await, "not connected in {limit:?}");
+        }
+        // This is last, as a switch that begins does not start a watch that is running.
+        if !is_switching(machine).await.unwrap_or(true) {
             return Ok(());
         }
     }
@@ -423,7 +439,8 @@ mod tests {
             assert!(failed(after(Step::Boot, &other)));
         }
 
-        // A switch has been interrupted before it had started all units.
+        // A switch has been interrupted before it had started all units. Only this test covers it,
+        // as the simulation hardly ever comes to this state.
         assert_eq!(next(&State { is_complete: false, ..runs.clone() }), Step::Switch);
 
         // An entry has no attempt left during the last attempt, and after it has failed.
