@@ -64,13 +64,15 @@ pub(crate) fn pool() -> Options {
 
 impl Site {
     // r[address.public]
-    /// Serves HTTP at the loopback address, or at all addresses while the host is public.
-    pub(crate) async fn listen(self: &Arc<Self>, port: u16) -> io::Result<()> {
+    /// Serves HTTP at the loopback address, or at all addresses while the host is public. Then it
+    /// also runs a relay.
+    pub(crate) async fn listen(self: &Arc<Self>, port: u16, relay: u16) -> io::Result<()> {
         let mut state = self.state.subscribe();
         loop {
             let is_public = self.is_public(&state.borrow_and_update());
             let address = if is_public { "::" } else { "127.0.0.1" };
             let listener = TcpListener::bind((address, port)).await?;
+            let _relay = if is_public { Some(self.relay(relay).await?) } else { None };
             tokio::select! {
                 () = self.accept(listener) => {}
                 _ = state.wait_for(|state| self.is_public(state) != is_public) => {}

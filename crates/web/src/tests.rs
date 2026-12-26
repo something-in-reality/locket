@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    future::Ready,
     net::{TcpListener, UdpSocket},
     time::Duration,
 };
@@ -11,20 +12,24 @@ use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use iroh::{
-    EndpointAddr, RelayMode, TransportAddr,
+    EndpointAddr, RelayConfig, RelayMode, RelayUrl, TransportAddr,
     address_lookup::MemoryLookup,
-    endpoint::{PortmapperConfig, presets},
+    endpoint::{
+        Builder, PortmapperConfig,
+        presets::{self, Preset},
+    },
     protocol::Router,
 };
 use locket_core::{
-    App, Argument, Author, Configuration, Connected, Declared, Encoded, HostName, Record,
-    SecretKey, Service, Signed, System, derive_key,
+    App, Argument, Author, Configuration, Connected, Declared, Encoded, HostName, PublicKey,
+    Record, SecretKey, Service, Signed, System, derive_key, relay_token,
 };
 use locket_log::{Durable, Store, storage};
+use locket_net::{Net, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    time::sleep,
+    time::{sleep, timeout},
 };
 use tokio_util::task::AbortOnDropHandle;
 
@@ -174,6 +179,10 @@ impl Host {
     }
 }
 
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
 // r[proxy.match] r[proxy.headers] r[proxy.private]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_reaches_the_app_with_the_longest_address_on_its_host() {
@@ -256,7 +265,7 @@ async fn a_website_does_not_reach_a_private_address() {
 async fn a_request_reaches_the_service_of_a_module_unchanged() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let unused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let unused = free_port();
     let services = [
         ("mail.example.org", "workstation", port),
         ("mail.example.org/admin", "workstation", unused),
@@ -289,8 +298,9 @@ async fn only_a_public_host_listens_at_all_addresses() {
     let locket = Locket::new(&[], &[]).await;
     for (name, is_public) in [("workstation", false), ("server", true)] {
         let site = locket.host(name).await.site;
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let _task = AbortOnDropHandle::new(tokio::spawn(async move { site.listen(port).await }));
+        let (port, relay) = (free_port(), free_port());
+        let _task =
+            AbortOnDropHandle::new(tokio::spawn(async move { site.listen(port, relay).await }));
         while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
             sleep(Duration::from_millis(10)).await;
         }
@@ -307,4 +317,54 @@ async fn a_stranger_has_no_connection_to_the_apps() {
     let (mut to, mut from) = connection.open_bi().await.unwrap();
     to.write_all(b"GET http://notes.localhost/ HTTP/1.1\r\n\r\n").await.unwrap();
     assert!(from.read_to_end(1000).await.is_err());
+}
+
+/// A machine that reaches others by the relay at its first URL only, and finds them there.
+struct Outside(RelayUrl, Option<String>, PublicKey);
+
+impl Preset for Outside {
+    fn apply(self, builder: Builder) -> Builder {
+        let Self(url, token, host) = self;
+        let relay = token.map(|token| RelayConfig::new(url.clone(), None).with_auth_token(token));
+        let addresses = EndpointAddr::from_parts(host, [TransportAddr::Relay(url)]);
+        presets::Minimal
+            .apply(builder)
+            .relay_mode(RelayMode::Custom(relay.into_iter().collect()))
+            .portmapper_config(PortmapperConfig::Disabled)
+            .address_lookup(MemoryLookup::from_endpoint_info([addresses]))
+            .clear_ip_transports()
+    }
+}
+
+// r[relay.members]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
+    let locket = Locket::new(&[], &[]).await;
+    let (server, port) = (locket.host("server").await, free_port());
+    let _relay = server.site.relay(port).await.unwrap();
+    let url = format!("http://127.0.0.1:{port}").parse::<RelayUrl>().unwrap();
+    let key = derive_key(&locket.key, "workstation");
+    let (id, token) = (key.public(), relay_token(&locket.key.public()));
+
+    // The host has the relay as its home relay.
+    let outside = Outside(url.clone(), Some(token), id);
+    let host = Net::host(key, locket.key.public(), outside).await.unwrap();
+    let echo = async |mut stream: Stream| {
+        let received = stream.read_u8().await.unwrap();
+        stream.write_u8(received).await.unwrap();
+    };
+    let login = move |stream| echo(stream);
+    let _router = host.serve(None::<fn(Author) -> Ready<Durable>>, login).spawn();
+    host.online().await;
+
+    // The command knows only the address of the host.
+    let limit = Duration::from_secs(10);
+    let command = Net::locket(locket.key.clone(), Outside(url.clone(), None, id)).await.unwrap();
+    let mut stream = timeout(limit, command.login(id)).await.unwrap().unwrap();
+    stream.write_u8(7).await.unwrap();
+    assert_eq!(stream.read_u8().await.unwrap(), 7);
+
+    // Another locket has another token.
+    let stranger = Net::locket(SecretKey::generate(), Outside(url, None, id)).await.unwrap();
+    assert!(!matches!(timeout(limit, stranger.login(id)).await, Ok(Ok(_))));
 }

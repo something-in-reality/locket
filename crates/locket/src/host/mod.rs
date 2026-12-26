@@ -51,13 +51,13 @@ pub(crate) async fn run() -> Result<()> {
     tracing_subscriber::registry().with(layer().without_time()).with(targets).init();
     let mut terminate = unix::signal(unix::SignalKind::terminate())?;
     let credential = credential()?;
-    let net = Net::host(credential.key.clone(), Public).await?;
+    let net = Net::host(credential.key.clone(), credential.locket, Public).await?;
     let login_key = KeyData::from(Ed25519PublicKey(*credential.locket.as_bytes()));
     let login_key = ssh_key::PublicKey::from(login_key).to_openssh()?;
     fs::write("/run/locket/authorized_keys", login_key)?;
     let log = |peer| async { STORE.wait().await.durable(peer) };
     let web = Web::default();
-    let router = net.serve(credential.locket, credential.storage.as_ref().map(|_| log), login);
+    let router = net.serve(credential.storage.as_ref().map(|_| log), login);
     let router = router.accept(locket_web::ALPN, web.clone()).spawn();
     let result = tokio::select! {
         result = work(&credential, &net, web) => result,

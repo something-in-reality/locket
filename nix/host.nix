@@ -89,7 +89,7 @@ in
           are reached like the addresses of apps.
         '';
       };
-      public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP and HTTPS";
+      public = lib.mkEnableOption "connections from outside the locket to the ports of HTTP, HTTPS and the relay";
     };
 
     # A service that names a secret restarts when the secret changes.
@@ -247,9 +247,11 @@ in
     # A switch starts each active target again, and would wait for `locket-connected`.
     systemd.targets.boot-complete.unitConfig.X-OnlyManualStart = true;
 
+    # HTTP, HTTPS and the relay.
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.public [
       80
       443
+      3340
     ];
 
     services.openssh = {

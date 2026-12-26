@@ -1,7 +1,7 @@
 use std::{fmt, str::FromStr};
 
 use aes_siv::{KeyInit, siv::Aes256Siv};
-use data_encoding::BASE64;
+use data_encoding::{BASE64, HEXLOWER};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -28,6 +28,12 @@ pub use iroh_base::{PublicKey, SecretKey};
 pub fn derive_key(parent: &SecretKey, name: &str) -> SecretKey {
     let material = Zeroizing::new([&parent.to_bytes(), name.as_bytes()].concat());
     SecretKey::from_bytes(&blake3::derive_key("locket 2026-12-26 derived key", &material))
+}
+
+/// Returns the token that a relay of the locket `locket` expects. Every member can derive it.
+#[must_use]
+pub fn relay_token(locket: &PublicKey) -> String {
+    HEXLOWER.encode(&blake3::derive_key("locket 2026-12-27 relay token", locket.as_bytes()))
 }
 
 /// A secret, encrypted with AES-SIV for the holder of a key.

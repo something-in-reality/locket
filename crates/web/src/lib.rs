@@ -2,7 +2,7 @@
 //!
 //! A [`Web`] serves the port of HTTP to the programs of its host, and to everyone if the host is
 //! public. It passes a request to the app with the longest matching address, on this host or, over
-//! iroh, on another host of the locket. What it does follows from the current events of the log.
+//! iroh, on another host of the locket. A public host is also a relay for the locket. What it does follows from the current events of the log.
 //!
 //! # Examples
 //!
@@ -24,6 +24,7 @@
 //! ```
 
 mod proxy;
+mod relay;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -82,7 +83,7 @@ impl Web {
     ///
     /// # Errors
     ///
-    /// Returns an error if the port can't be bound.
+    /// Returns an error if a port can't be bound.
     pub async fn serve<F>(
         self,
         endpoint: &Endpoint,
@@ -102,9 +103,10 @@ impl Web {
         });
         let _ = self.0.set(site.clone());
         tokio::select! {
-            result = site.listen(80) => result,
+            result = site.listen(80, 3340) => result,
             () = site.follow(&log) => Ok(()),
             () = site.publish_address(endpoint, &log) => Ok(()),
+            () = site.use_relays(endpoint, 3340) => Ok(()),
         }
     }
 }

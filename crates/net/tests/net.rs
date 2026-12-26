@@ -76,7 +76,7 @@ impl Machines {
     }
 
     async fn host(&self, key: &SecretKey) -> Net {
-        Net::host(key.clone(), Local(self, key.clone())).await.unwrap()
+        Net::host(key.clone(), self.locket.public(), Local(self, key.clone())).await.unwrap()
     }
 
     /// Returns a machine with the key of the locket.
@@ -89,7 +89,7 @@ impl Machines {
         let store = self.store.clone();
         let log = move |author| ready(store.durable(author));
         let net = self.host(&self.server).await;
-        let router = net.serve(self.locket.public(), Some(log), echo).spawn();
+        let router = net.serve(Some(log), echo).spawn();
         (net, router)
     }
 
@@ -243,8 +243,7 @@ async fn a_login_requires_the_key_and_no_log() {
     let machines = Machines::new().await;
     let server = machines.server.public();
     let net = machines.host(&machines.server).await;
-    let _router =
-        net.serve(machines.locket.public(), None::<fn(Author) -> Ready<Durable>>, echo).spawn();
+    let _router = net.serve(None::<fn(Author) -> Ready<Durable>>, echo).spawn();
 
     let sent = vec![7; 1_000_000];
     let login = async |net: Net| {
