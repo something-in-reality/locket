@@ -13,7 +13,7 @@ with subtest("an app that is no longer declared is removed"):
     printed = locket("diff")
     assert re.fullmatch("- comments\n" + records, printed), printed
     printed = locket("deploy")
-    assert re.fullmatch(r"deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}" + records, printed), printed
+    assert re.fullmatch(records + r"deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}", printed), printed
     assert request() == "404"
     assert "handled@1/comments" not in locket("log")
     for name in hosts:

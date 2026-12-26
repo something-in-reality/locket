@@ -54,7 +54,10 @@ locket-web = { path = "crates/web" }
 object_store = { version = "0.14", default-features = false, features = ["gcp"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.10"
+rcgen = "0.14.10"
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-acme = { version = "0.16", default-features = false, features = ["tls12", "webpki-roots"] }
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -63,6 +66,7 @@ ssh-key = { version = "0.7", default-features = false, features = ["ed25519", "s
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
+tokio-rustls = { version = "0.26", default-features = false }
 tokio-util = { version = "0.7", features = ["io", "io-util", "rt"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }

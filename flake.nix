@@ -86,6 +86,7 @@
             test = craneLib.cargoTest (
               args
               // {
+                nativeBuildInputs = [ pkgs.pebble ];
                 env = {
                   LOG_RUNS = 500;
                   SEEDS = 100;
@@ -116,7 +117,11 @@
       );
       devShells = each (pkgs: {
         default = (craneFor pkgs).devShell {
-          packages = [ pkgs.cargo-nextest ];
+          packages = [
+            pkgs.cargo-nextest
+            # The tests of `locket-web` order certificates from it.
+            pkgs.pebble
+          ];
           # The checks before a push.
           shellHook = "git config core.hooksPath .githooks";
         };

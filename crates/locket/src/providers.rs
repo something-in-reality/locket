@@ -10,10 +10,9 @@ mod tests;
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Result, bail, ensure};
-use http::{Method, Request, StatusCode, Uri, header};
-use locket_core::{Address, Argument, Declared, HostName, Key, Log, SecretKey};
+use http::{Method, Request, StatusCode, header};
+use locket_core::{Address, Declared, HostName, Key, Log, SecretKey, is_private};
 use locket_runtime::Outside;
-use locket_web::is_private;
 use serde_json::{Value, json};
 
 use crate::{host::web::Internet, key, nix::Configuration};
@@ -36,7 +35,7 @@ pub(crate) fn cloudflare(key: &SecretKey, shows: bool) -> Result<Option<Account<
 ///
 /// Without an account, it prints the records.
 pub(crate) async fn names(
-    account: Option<Account<impl Outside>>,
+    account: Option<&Account<impl Outside>>,
     log: &impl Log,
     next: &Declared,
     modules: &[Value],
@@ -56,7 +55,7 @@ pub(crate) async fn names(
     if let Some(host) = next.public.iter().find(|host| address(host).is_none()) {
         bail!("the public host `{host}` has no address yet: run `locket deploy` again");
     }
-    cloudflare::apply(&account, &records).await
+    cloudflare::apply(account, &records).await
 }
 
 fn secret(file: &str, key: &SecretKey) -> Result<String> {
@@ -132,19 +131,15 @@ fn contains(present: &Value, desired: &Value) -> bool {
     }
 }
 
-/// Returns the records of the addresses of apps and services, which are `proxied`, and those of `modules`.
+/// Returns the records of the public addresses, which are `proxied`, and those of `modules`.
 ///
 /// One of a module without a type has the addresses of the public hosts, and its name is not proxied.
 fn records(declared: &Declared, modules: &[Value], hosts: &[Address]) -> Vec<Value> {
-    let apps = declared.apps.values().filter_map(|app| app.arguments.get("address"));
-    let apps = apps.filter_map(|it| if let Argument::Setting(it) = it { Some(it) } else { None });
-    let urls = apps.chain(declared.services.keys()).map(|it| format!("http://{it}").parse::<Uri>());
-    let urls = urls.flatten().filter(|url| !is_private(url));
-    let names = urls.filter_map(|url| Some((url.host()?.to_owned(), true)));
+    let names = declared.routes.keys().filter_map(|address| address.split('/').next());
+    let names = names.filter(|name| !is_private(name)).map(|name| (name, true));
     let (mut records, others): (Vec<_>, Vec<_>) =
         modules.iter().cloned().partition(|record| record["type"].is_string());
-    let others =
-        others.iter().filter_map(|record| Some((record["name"].as_str()?.to_owned(), false)));
+    let others = others.iter().filter_map(|record| Some((record["name"].as_str()?, false)));
     for (name, proxied) in names.chain(others).collect::<BTreeMap<_, _>>() {
         let addresses = hosts.iter().flat_map(|it| [("A", &it.ipv4), ("AAAA", &it.ipv6)]);
         records.extend(addresses.filter(|(_, address)| address.is_some()).map(|(ty, address)| {

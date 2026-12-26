@@ -48,9 +48,12 @@ git push alice@server:/srv/git/blog.git main       # inputs.blog.url = "git+ssh:
 
 ### Order
 
-`locket deploy` makes the machines and the storage before it uses the log. It then waits for the log, as it always does, publishes the configuration, and prints the outcomes of the hosts. At last it makes the records with the addresses that the public hosts have published. The first deployment is therefore an ordinary one.
+`locket deploy` makes the machines and the storage before it uses the log, and then waits for the log, as it always does. It makes the records before it publishes the configuration: a public host orders the certificate of a new name as soon as it has the configuration, and a certificate authority limits the orders that fail because the name does not resolve.
 
-A public host publishes its `address` when it reads the configuration, while it switches. If one of them has none by the end of the deployment, because iroh could not determine it, `locket deploy` changes no record, names the host, and fails. The next deployment makes the records.
+The records contain the addresses of all public hosts, `address/<host>` in the log:
+
+- **The first deployment.** A host publishes its address also while there is no configuration. The log host is connected before `locket deploy` can use the log, so its address is known.
+- **A new public host later.** The log accepts it only when the configuration contains it, so its address is not known. The records remain as they are, the configuration is published, and `locket deploy` makes the records after the hosts have switched. If the address is still missing, for example since the host is offline, `locket deploy` names the host and fails, and the next deployment makes the records. In this case a name that is new in the same deployment has no record yet when its certificate is ordered. To avoid the limit of the authority, the user deploys the host first and the name second.
 
 `locket diff` prints the same changes and makes none. An interrupted deployment is repeated.
 
@@ -131,12 +134,13 @@ The credentials of the vendors are encrypted in the configuration, and on no hos
 
 - An address that changes, such as that of a host at home, reaches the DNS with the next deployment.
 - The image has to be in Google Cloud before the first machine.
+- If the publication fails after the records were made, they are those of a configuration that is not deployed, until the next deployment.
 - The records of a zone remain when nothing is declared in it any longer.
 - A change that is made by hand remains until the next deployment. One that Locket does not compare, such as that of a firewall rule, remains after it.
 
 ## Rationale and alternatives
 
-**Why a part of `locket`, and not a program on the vendor's tool?** Both were written. As scripts on `gcloud` and `curl` they had 120 lines, against 242 in Rust. `gcloud` with its dependencies is 1.0 GiB, a script is not checked by the compiler, and in bash an error in a test looks like a missing resource. In Rust, both providers run against a vendor in memory, which can fail at each request.
+**Why a part of `locket`, and not a program on the vendor's tool?** Both were written. As scripts on `gcloud` and `curl` they had 120 lines, against 237 in Rust. `gcloud` with its dependencies is 1.0 GiB, a script is not checked by the compiler, and in bash an error in a test looks like a missing resource. In Rust, both providers run against a vendor in memory, which can fail at each request.
 
 **Why no interface for other providers?** Without one, a locket at another vendor needs a machine that somebody has started, a URL, and the printed records. An interface is designed when a third provider exists.
 

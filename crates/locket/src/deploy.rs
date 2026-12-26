@@ -13,8 +13,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
     App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared, Digest, Encoded,
-    Encrypted, HostName, Key, Log, Outcome, Position, SecretKey, Service, Signed, Switched, System,
-    derive_key,
+    Encrypted, HostName, Key, Log, Outcome, Position, Route, SecretKey, Signed, Switched, System,
+    Target, derive_key, is_private,
 };
 use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Shape, World, link};
@@ -90,7 +90,7 @@ impl<L: Log> Locket<L> {
         }));
         println!("{}", if changes.is_empty() { "no changes".into() } else { changes.join("\n") });
         let account = providers::cloudflare(&self.key, true)?;
-        providers::names(account, &self.log, &declared, &records).await
+        providers::names(account.as_ref(), &self.log, &declared, &records).await
     }
 
     /// Deploys the configuration, and prints the outcome of each host. Fails if one has not switched.
@@ -103,6 +103,9 @@ impl<L: Log> Locket<L> {
 
         let number = deployed.configuration.number + 1;
         let next = Configuration { number, hosts, declared: Encoded::new(&declared), commit };
+        // A public host orders the certificate of a new name as soon as it has the configuration.
+        let account = providers::cloudflare(&self.key, false)?;
+        let named = providers::names(account.as_ref(), &self.log, &declared, &records).await;
         let mut batch = Batch::after(deployed.position);
         batch.publish("", Some(&Signed::new(&next, &self.key)));
         // r[event.shape]
@@ -114,8 +117,10 @@ impl<L: Log> Locket<L> {
         })?;
         println!("deployment {number}");
         let succeeded = self.follow(position, &next, |line| println!("{line}")).await;
-        let account = providers::cloudflare(&self.key, false)?;
-        providers::names(account, &self.log, &declared, &records).await?;
+        // An address was not known yet.
+        if named.is_err() {
+            providers::names(account.as_ref(), &self.log, &declared, &records).await?;
+        }
         Ok(u8::from(!succeeded).into())
     }
 
@@ -142,6 +147,7 @@ impl<L: Log> Locket<L> {
         // Each host is evaluated by a process of its own.
         let hosts = self.declared.hosts.keys().map(nix::host);
         let (hosts, apps) = future::try_join(future::try_join_all(hosts), nix::apps()).await?;
+        let routes = routes(&hosts, &apps)?;
         // A host whose system is deployed keeps it.
         let old = &deployed.configuration.hosts;
         let kept =
@@ -151,27 +157,16 @@ impl<L: Log> Locket<L> {
         let outputs = outputs.chain(apps.values().map(|app| &app.outputs)).map(String::as_str);
         nix::run(["build", "--no-link"].into_iter().chain(outputs)).await?;
         let mut linked = self.link(deployed, apps)?;
+        linked.declared.routes = routes;
+        let public = hosts.iter().filter(|(_, host)| host.public);
+        linked.declared.public = public.map(|(name, _)| name.clone()).collect();
 
         let archives = old.values().flat_map(|host| &host.archives);
         let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, public, addresses, records, .. }) in hosts {
+        for (name, nix::Host { path, secrets, records, .. }) in hosts {
             linked.records.extend(records);
             let key = self.host(&name);
-            if public {
-                linked.declared.public.insert(name.clone());
-            }
-            for (address, port) in addresses {
-                let of_app = Some(&Argument::Setting(address.clone()));
-                let mut apps = linked.declared.apps.values();
-                let service = Service { host: name.clone(), port };
-                ensure!(
-                    !apps.any(|app| app.arguments.get("address") == of_app)
-                        && linked.declared.services.insert(address.clone(), service).is_none(),
-                    "host `{name}` has a service with the address `{address}`, which is taken: \
-                     change one of them"
-                );
-            }
             let secrets = secrets.iter().map(|(secret, file)| {
                 let contents = key::unseal(file, &format!("modules/{secret}.secret"), &self.key)?;
                 Ok((secret.clone(), Encrypted::new(&contents, &key)))
@@ -303,12 +298,49 @@ impl<L: Log> Locket<L> {
     }
 }
 
+/// Returns what answers at each address: an app, or a service of a module.
+fn routes(
+    hosts: &[(HostName, nix::Host)],
+    apps: &BTreeMap<AppName, nix::App>,
+) -> Result<BTreeMap<String, Route>> {
+    let apps = apps.iter().filter_map(|(name, app)| {
+        let target = Target::App(name.clone());
+        Some((app.settings.get("address")?, Route { hosts: app.hosts.clone(), target }))
+    });
+    let services = hosts.iter().flat_map(|(name, host)| {
+        let route = |port| Route { hosts: [name.clone()].into(), target: Target::Port(port) };
+        host.addresses.iter().map(move |(address, port)| (address, route(*port)))
+    });
+    let owner = |Route { hosts, target }: &Route| match target {
+        Target::App(name) => format!("app `{name}`"),
+        Target::Port(port) => {
+            let host = hosts.first().map_or_default(HostName::to_string);
+            format!("port {port} of host `{host}`")
+        }
+    };
+    let mut routes = BTreeMap::new();
+    for (address, route) in apps.chain(services) {
+        ensure!(
+            hosts.iter().any(|(_, host)| host.public)
+                || address.split('/').next().is_some_and(is_private),
+            "{} has the address `{address}`, and no host is public: set `public = true` on a host",
+            owner(&route)
+        );
+        if let Some(other) = routes.insert(address.clone(), route.clone()) {
+            let (one, other) = (owner(&other), owner(&route));
+            bail!("{one} and {other} have the address `{address}`: change one of them");
+        }
+    }
+    Ok(routes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, path::Path};
 
     use locket_core::Author;
     use locket_log::{Durable, Store, storage};
+    use serde_json::json;
 
     use super::*;
 
@@ -358,6 +390,49 @@ mod tests {
             error(r#"{ "mail": "https://example.org" }"#, &secrets),
             "`apps/blog/mail.secret` is not encrypted for this locket: write it with \
              `locket secret seal`"
+        );
+    }
+
+    #[test]
+    fn an_address_has_one_owner_and_a_public_host_if_it_is_public() {
+        let error = |apps: &[(&str, &str)], service: Option<&str>, public: bool| {
+            let app = |(name, address): &(&str, &str)| {
+                let app = json!({
+                    "hosts": ["server"], "component": "", "outputs": "", "secrets": {},
+                    "settings": { "address": address },
+                });
+                (name.parse().unwrap(), serde_json::from_value(app).unwrap())
+            };
+            let addresses = service.map(|address| (address.to_owned(), 8080));
+            let host = json!({
+                "path": "", "secrets": {}, "outputs": "", "public": public, "records": [],
+                "addresses": addresses.into_iter().collect::<BTreeMap<_, _>>(),
+            });
+            let host = ("server".parse().unwrap(), serde_json::from_value(host).unwrap());
+            let routes = routes(&[host], &apps.iter().map(app).collect());
+            routes.err().map_or_default(|error| error.to_string())
+        };
+        let (blog, shop) = (("blog", "example.org"), ("shop", "example.org"));
+        let service = Some("example.org");
+
+        assert_eq!(error(&[blog, ("shop", "example.org/shop")], None, true), "");
+        assert_eq!(error(&[("notes", "notes.localhost")], Some("localhost/mail"), false), "");
+        assert_eq!(
+            error(&[blog, shop], None, true),
+            "app `blog` and app `shop` have the address `example.org`: change one of them"
+        );
+        assert_eq!(
+            error(&[blog], service, true),
+            "app `blog` and port 8080 of host `server` have the address `example.org`: \
+             change one of them"
+        );
+        assert_eq!(
+            error(&[blog], None, false),
+            "app `blog` has the address `example.org`, and no host is public: \
+             set `public = true` on a host"
+        );
+        assert!(
+            error(&[], service, false).starts_with("port 8080 of host `server` has the address")
         );
     }
 

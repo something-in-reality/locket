@@ -11,7 +11,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode};
 use jiff::Timestamp;
-use locket_core::{Address, App, Argument, Author, Batch, Declared, Log, SecretKey, Service};
+use locket_core::{Address, Author, Batch, Declared, Log, Route, SecretKey, Target};
 use locket_log::{Store, storage};
 use locket_runtime::Outside;
 use serde_json::{Value, json};
@@ -228,26 +228,19 @@ async fn a_bucket_keeps_its_other_members() {
 
 /// The records of apps, services and a mail server, on a public host with this address.
 fn desired(ipv4: &str) -> Vec<Value> {
-    let app = |address: &str| {
-        let arguments = [("address".to_owned(), Argument::Setting(address.to_owned()))].into();
-        App { hosts: ["server".parse().unwrap()].into(), component: [0; 32].into(), arguments }
+    let route = |address: &str| {
+        let hosts = ["server".parse().unwrap()].into();
+        (address.to_owned(), Route { hosts, target: Target::Port(8080) })
     };
-    let apps = [
-        ("blog", "example.org"),
-        ("charts", "example.org/charts"),
-        ("notes", "a.localhost"),
-        ("wiki", "mylocalhost"),
-    ];
-    let apps = apps.map(|(name, address)| (name.parse().unwrap(), app(address))).into();
-    let service = Service { host: "server".parse().unwrap(), port: 8080 };
-    let services = [("mail.example.org".to_owned(), service)].into();
+    let addresses =
+        ["example.org", "example.org/charts", "mail.example.org", "a.localhost", "mylocalhost"];
+    let routes = addresses.map(route).into();
     let modules = [
         json!({ "name": "mail.example.org" }),
         json!({ "name": "example.org", "type": "MX", "content": "mail.example.org", "priority": 10 }),
     ];
     let address = Address { ipv4: Some(ipv4.to_owned()), ipv6: Some("2001:db8::7".to_owned()) };
-    let mut records =
-        records(&Declared { apps, services, ..Declared::default() }, &modules, &[address]);
+    let mut records = records(&Declared { routes, ..Declared::default() }, &modules, &[address]);
     // Only the name `localhost` itself is private.
     assert_eq!(records.extract_if(.., |it| it["name"] == "mylocalhost").count(), 2);
     records
@@ -340,7 +333,7 @@ async fn records_change_when_every_public_host_has_an_address() {
     let names = async |public: &[&str], modules: &[Value]| {
         let public = public.iter().map(|host| host.parse().unwrap()).collect();
         let next = Declared { public, ..Declared::default() };
-        super::names(Some(vendor.account(false)), &log, &next, modules).await?;
+        super::names(Some(&vendor.account(false)), &log, &next, modules).await?;
         anyhow::Ok(vendor.changes().into_iter().filter(|it| !it.contains("phases")).count())
     };
     let mail = [json!({ "name": "mail.example.org" })];
