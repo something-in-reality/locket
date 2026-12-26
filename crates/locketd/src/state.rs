@@ -82,7 +82,7 @@ mod tests {
         let configuration = Configuration {
             number,
             hosts: [("server".parse().unwrap(), system)].into(),
-            apps: Encoded::new(&()),
+            declared: Encoded::new(&()),
             commit: String::new(),
         };
         Event {

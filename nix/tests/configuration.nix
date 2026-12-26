@@ -47,6 +47,8 @@ let
       expected = {
         path = "${hosts.nixosConfigurations.server.config.system.build.toplevel}";
         secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
+        public = true;
+        certificates = [ "mail.example.org" ];
       };
     };
     testWorkstation = {
@@ -87,6 +89,8 @@ let
     };
     testNoInput = fails { apps.blog.hosts = [ "server" ]; } "apps" "blog";
     testNoHost = fails { apps.alerts.hosts = [ "none" ]; } "apps" "alerts";
+    testNotPublic = fails { hosts.server.public = lib.mkForce false; } "apps" "comments";
+    testSameAddress = fails { apps.alerts.address = "example.org"; } "apps" "comments";
     testNoModule = fails { hosts.server.modules = [ "none" ]; } "hosts" "server";
   };
 in

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use locket_core::{
-    App, AppName, Archive, Configuration, DecodeError, Digest, Encoded, HostName, InvalidName,
+    App, Archive, Configuration, Declared, DecodeError, Digest, Encoded, HostName, InvalidName,
     SecretKey, Signed, System,
 };
 
@@ -21,7 +21,10 @@ fn configuration(archive: Digest, component: Digest) -> Result<Configuration, In
     Ok(Configuration {
         number: 1,
         hosts: BTreeMap::from([(server, system)]),
-        apps: Encoded::new(&BTreeMap::from([("alerts".parse::<AppName>()?, app)])),
+        declared: Encoded::new(&Declared {
+            apps: [("alerts".parse()?, app)].into(),
+            ..Default::default()
+        }),
         commit: "3f2a91c".into(),
     })
 }

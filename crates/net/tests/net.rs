@@ -112,7 +112,7 @@ impl Machines {
         let configuration = Configuration {
             number: 1,
             hosts: hosts.iter().map(|(name, key)| (name.parse().unwrap(), system(key))).collect(),
-            apps: Encoded::new(&()),
+            declared: Encoded::new(&()),
             commit: String::new(),
         };
         Signed::new(&configuration, &self.locket)

@@ -49,6 +49,7 @@ in
             };
             users = names "The files or directories in `users/` that the host imports.";
             modules = names "The files or directories in `modules/` that the host imports.";
+            public = lib.mkEnableOption "connections from outside the locket: the host answers for the addresses of all apps";
           };
         }
       );
