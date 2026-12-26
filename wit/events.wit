@@ -30,6 +30,8 @@ interface switched {
     variant outcome {
         /// The host runs its new system.
         switched,
+        /// The host starts its new system as soon as nobody is logged in.
+        pending,
         /// The switch failed, for this reason. The host may have activated a part of the system.
         failed(string),
         /// The new system did not start, for this reason, and the host has returned to the
