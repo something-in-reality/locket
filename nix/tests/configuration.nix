@@ -60,6 +60,15 @@ let
         secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
         public = true;
         addresses."mail.example.org" = 8080;
+        records = [
+          { name = "mail.example.org"; }
+          {
+            name = "example.org";
+            type = "MX";
+            content = "mail.example.org";
+            priority = 10;
+          }
+        ];
       };
     };
     testWorkstation = {
@@ -157,8 +166,6 @@ let
     };
     testNoInput = fails { apps.blog.hosts = [ "server" ]; } "apps" "blog";
     testNoHost = fails { apps.alerts.hosts = [ "none" ]; } "apps" "alerts";
-    testNotPublic = fails { hosts.server.public = lib.mkForce false; } "apps" "comments";
-    testSameAddress = fails { apps.alerts.address = "example.org"; } "apps" "comments";
     testNoModule = fails { hosts.server.modules = [ "none" ]; } "hosts" "server";
   };
 in

@@ -6,6 +6,7 @@
 # - The hosts have the platform of the test, and beside their modules `test`, with the shell of the test's driver.
 # - The storage of the log is a directory in place of a bucket.
 # - The secrets are encrypted with the key of the test.
+# - It has no vendors, whose services the test does not have.
 #
 # In place of an evaluation, `nix` prints what this file has evaluated, as an emulated machine takes minutes for it.
 { self, pkgs }:
@@ -31,6 +32,7 @@ let
       cp -r --no-preserve=mode ${self} $out
       cd $out/example
       sed -i 's|x86_64-linux|${platform}|; s|gs://example-log|file:///var/lib/locket/log|; s|"base"|"base" "test"|' flake.nix
+      sed -i '/google-cloud = {/,/};/d' flake.nix
       mkdir modules/test
       cp ${./locket/test.nix} modules/test/default.nix
       cp ${./machine.nix} modules/test/machine.nix

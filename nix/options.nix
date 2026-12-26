@@ -69,5 +69,11 @@ in
         )
       );
     };
+
+    google-cloud = mkOption {
+      type = types.nullOr types.attrs;
+      default = null;
+      description = "The project of Google Cloud with the storage of the log and the machines of hosts, whose fields `locket` checks. `google-cloud.secret` is the key of a service account with the role Owner.";
+    };
   };
 }

@@ -28,7 +28,8 @@ with subtest("a switch in place removes an app, and a session survives it"):
     changes = locket("diff")
     assert "~ server" in changes and "- comments" in changes, changes
     printed = locket("deploy")
-    assert re.fullmatch(r"deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}", printed), printed
+    # The DNS records of the mail server come first, as the locket has no provider for them.
+    assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
     server.succeed("test -e /etc/changed")
     workstation.wait_until_succeeds("grep survived ~/session", timeout=long)
     assert request() == "404"

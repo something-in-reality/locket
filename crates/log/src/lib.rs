@@ -42,7 +42,7 @@ use std::{future::pending, io, sync::Arc, time::Duration};
 
 use derive_more::Debug;
 use jiff::Timestamp;
-use locket_core::{AppendError, Author, Batch, Digest, Key, Log, Page, Position};
+use locket_core::{AppendError, Author, Batch, Digest, DurableLog, Key, Log, Page, Position};
 use slatedb::object_store::{
     self, ObjectStore, local::LocalFileSystem, parse_url_opts, path::Path, prefix::PrefixStore,
 };
@@ -203,8 +203,8 @@ impl Log for Ordered {
     }
 
     async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
-        let author = match (&self.author, &batch.app) {
-            (Author::Host(host), Some(app)) => Author::App(app.clone(), host.clone()),
+        let author = match (&self.author, &batch.call) {
+            (Author::Host(host), Some(call)) => Author::App(call.clone(), host.clone()),
             (author, _) => author.clone(),
         };
         let Store { events, blobs, appended, .. } = self.store.clone();
@@ -243,6 +243,8 @@ impl Durable {
         reply
     }
 }
+
+impl DurableLog for Durable {}
 
 impl Log for Durable {
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {

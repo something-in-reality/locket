@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use locket_core::{
-    self as core, AppName, Author, Batch, Configuration, Credential, Declared, Failed, HostName,
-    Key, Log, Position, Signed, Switched,
+    AppName, Configuration, Credential, Declared, DurableLog, Event, Failed, HostName, Key, Log,
+    Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
 use tokio::sync::watch;
@@ -17,7 +17,7 @@ use super::{machine::Native, system, web::Internet};
 pub(crate) struct Apps<L: 'static, D: 'static> {
     pub(crate) host: HostName,
     pub(crate) runtime: Runtime<L, D, Internet>,
-    pub(crate) running: BTreeMap<AppName, Running<L, D>>,
+    pub(crate) running: Vec<AbortOnDropHandle<()>>,
     /// The same apps, for web requests.
     pub(crate) served: watch::Sender<Served<L, D>>,
 }
@@ -25,31 +25,25 @@ pub(crate) struct Apps<L: 'static, D: 'static> {
 /// The apps by their names.
 pub(crate) type Served<L, D> = BTreeMap<AppName, Arc<App<L, D, Internet>>>;
 
-pub(crate) struct Running<L: 'static, D: 'static> {
-    declared: core::App,
-    app: Arc<App<L, D, Internet>>,
-    _task: AbortOnDropHandle<()>,
-}
-
-impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
+impl<L: Log + 'static, D: DurableLog + 'static> Apps<L, D> {
     /// Runs the apps of the current configuration, and switches to its system.
     pub(crate) async fn follow(mut self, credential: Credential, log: D) {
         let key = [Key::of::<Signed<Configuration>>("")];
-        let (mut current, mut after) = (None::<(Position, Configuration)>, None);
+        let (mut current, mut after) = (None::<(Event, Configuration)>, None);
         loop {
             let page = log.read(&key, after).await;
             after = Some(page.position);
             for event in &page.events {
                 let last = current.as_ref().map_or(0, |(_, configuration)| configuration.number);
                 match Configuration::accept(event, &credential.locket, last) {
-                    Some(configuration) => current = Some((event.position, configuration)),
+                    Some(configuration) => current = Some((event.clone(), configuration)),
                     None => {
                         tracing::warn!("the configuration at {} is not valid", event.position);
                     }
                 }
             }
-            let Some((position, configuration)) = &current else { continue };
-            self.run(&log, *position, configuration).await;
+            let Some((event, configuration)) = &current else { continue };
+            self.run(&log, event, configuration).await;
 
             let Some(system) = configuration.hosts.get(&self.host) else { continue };
             let report = async |outcome| {
@@ -65,46 +59,31 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
         }
     }
 
-    /// Runs the apps of the configuration at `position`, and no others.
+    /// Runs the apps of the configuration, which `event` contains, and no others.
     ///
-    /// An app that has not changed continues, unless it has failed. An app that can't be loaded,
-    /// for example because it needs a newer release, is published as failed until it can.
-    async fn run(&mut self, log: &D, position: Position, configuration: &Configuration) {
+    /// An app that has not changed is not compiled again. An app that can't be loaded, for example
+    /// because it needs a newer release, is published as failed until it can.
+    async fn run(&mut self, log: &D, event: &Event, configuration: &Configuration) {
         let apps = match configuration.declared.decode::<Declared>() {
             Ok(declared) => declared.apps,
             Err(error) => return tracing::error!("the apps can't be decoded: {error}"),
         };
-        self.runtime.retain(position, &apps.keys().cloned().collect()).await;
-        let failed = log.read(&[Key::of::<Failed>("")], None).await.events;
-        let mut running = BTreeMap::new();
+        self.running.clear();
+        let mut served = Served::new();
         for (name, declared) in apps.into_iter().filter(|(_, app)| app.hosts.contains(&self.host)) {
-            let failure = failed.iter().find(|event| event.key == Key::of::<Failed>(&name));
-            let old = self.running.remove(&name).filter(|old| old.declared == declared);
-            if let (Some(old), None) = (old, failure) {
-                running.insert(name, old);
-                continue;
-            }
-            let app = match self.runtime.load(name.clone(), &declared).await {
+            let app = match self.runtime.load(name.clone(), &declared, event).await {
                 Ok(app) => Arc::new(app),
                 Err(error) => {
-                    let failure = Failed { reason: format!("{error:#}"), event: None };
+                    let failure = Failed { reason: format!("{error:#}") };
                     let id = name.to_string();
                     publish(log, &id, [(id.clone(), failure)].into()).await;
                     continue;
                 }
             };
-            // The apps publish their own failures.
-            if let Some(event) = failure.filter(|it| it.author == Author::Host(self.host.clone())) {
-                let mut batch = Batch::after(event.position);
-                batch.publish::<Failed>(&name, None);
-                drop(log.append(batch).await);
-            }
-            let started = Arc::clone(&app);
-            let task = tokio::spawn(async move { started.run(position).await });
-            running.insert(name, Running { declared, app, _task: AbortOnDropHandle::new(task) });
+            served.insert(name, Arc::clone(&app));
+            let task = tokio::spawn(async move { app.run().await });
+            self.running.push(AbortOnDropHandle::new(task));
         }
-        self.running = running;
-        let served = self.running.iter().map(|(name, it)| (name.clone(), Arc::clone(&it.app)));
-        self.served.send_replace(served.collect());
+        self.served.send_replace(served);
     }
 }

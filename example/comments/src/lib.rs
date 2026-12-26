@@ -29,7 +29,7 @@ impl Guest for Comments {
 
 async fn respond(request: Request) -> Result<Response<String>, ErrorCode> {
     let page = request.uri().path().trim_matches('/').to_owned();
-    let comments = comment::list(page.clone()).await;
+    let comments = comment::list(&page);
     let (status, body) = match *request.method() {
         Method::GET => {
             let lines = comments.iter().map(|(_, it)| format!("{}: {}\n", it.author, it.text));
