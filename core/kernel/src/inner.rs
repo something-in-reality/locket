@@ -399,9 +399,10 @@ mod tests {
     use std::assert_matches;
     use std::time::Duration;
 
-    use schema::Error;
     use schema::declaration::{Envelope, World};
+    use schema::test::names::USER;
     use schema::test::{CLOUD, LOCKET, SITE, root};
+    use schema::{Error, UserName};
 
     use super::*;
     use crate::fixture;
@@ -432,8 +433,9 @@ mod tests {
         let kernel = fixture::host(&network, directory, CLOUD).start().await;
         let kernel = kernel.expect("the kernel starts");
         let mut declaration = Declaration::default();
-        let calls = declaration.components.get_mut(&native::KERNEL);
-        calls.expect("the kernel is declared").world.imports = vec![export.clone()];
+        let user: UserName = USER.parse().expect("a user's name");
+        let cloud = declaration.hosts.get_mut(&CLOUD).expect("the host");
+        cloud.users.insert(user.clone());
         (kernel.inner)
             .declare(vec![Envelope::seal(&declaration, &root(0).child(&LOCKET))])
             .expect("the declaration applies");
@@ -451,9 +453,14 @@ mod tests {
         let site = kernel.inner.status().components[&SITE].clone();
         assert_eq!(site.version, Some(schema::test::path("two")));
         assert_matches!(site.state, State::Replacing { why: Some(_) });
-        let sender = Sender::Component(native::KERNEL);
         let answered = (kernel.inner)
-            .send(sender, (&SITE, &CLOUD), &export, "call", Vec::new().into())
+            .send(
+                Sender::User(user),
+                (&SITE, &CLOUD),
+                &export,
+                "call",
+                Vec::new().into(),
+            )
             .await;
         assert_matches!(answered, Err(Error::Retry(_)));
 

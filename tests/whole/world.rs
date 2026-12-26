@@ -28,7 +28,7 @@ use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Declare, State, Status};
 use schema::nix::StorePath;
 use schema::resource::{Resource, Stage};
-use schema::{Event, Name, TopicName};
+use schema::{Event, Name, TopicName, native};
 use seal::{Recipients, Sealed, recipient};
 use serde_json::{Value, json};
 use simulation::acme::{Directory, First};
@@ -949,6 +949,12 @@ impl World {
         for (host, declared) in &mut later.hosts {
             let system = before.hosts.get(host).and_then(|host| host.system.clone());
             declared.system = system.or(declared.system.take());
+        }
+        // What a host's own components call of its kernel has another major version. The rest is called from other hosts.
+        for native in [native::KERNEL, native::UNSAFE] {
+            let native = later.components.get_mut(&native);
+            let exports = &mut native.expect("a native component").world.exports;
+            *exports = exports.iter().map(schema::test::later_version).collect();
         }
         let body = schema::test::later(&later).to_string().into_bytes();
         let envelope = Envelope {

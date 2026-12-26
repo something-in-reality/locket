@@ -1,5 +1,5 @@
-//! Who answers whom, as the kernel of one host judges it: each component of its own system by its file, and each of
-//! another host, and the native ones, by the declaration.
+//! Who answers whom, as the kernel of one host judges it: each component of its own host by what the host has, which is
+//! its file or this program, and each of another host by the declaration.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -67,13 +67,17 @@ impl Routes {
 
     /// Returns the world of `component` on `host`, or `None` where it does not run.
     fn world(&self, component: &Name, host: &Name) -> Option<&World> {
-        if *host == self.host && !native::is(component) {
-            let installed = self.installed.get(component);
-            let installed = installed.filter(|_| !self.elsewhere(component));
-            return installed.map(|installed| &installed.component.world);
+        let declared = self.declaration.components.get(component);
+        let declared = declared.filter(|declared| declared.runs_on(host));
+        if *host != self.host {
+            return declared.map(|declared| &declared.world);
         }
-        let declared = self.declaration.components.get(component)?;
-        declared.runs_on(host).then_some(&declared.world)
+        if let Some(native) = native::world(component) {
+            return declared.map(|_| native);
+        }
+        let installed = self.installed.get(component);
+        let installed = installed.filter(|_| !self.elsewhere(component));
+        installed.map(|installed| &installed.component.world)
     }
 
     /// Returns the host on which `component` answers the kernel: its own, if it runs there.
@@ -174,7 +178,7 @@ mod tests {
     use schema::interface::{self, programs};
     use schema::native::{DATABASE, KERNEL, UNSAFE};
     use schema::test::names::{OTHER_USER, USER};
-    use schema::test::{CLOUD, LAPTOP, SITE, VM};
+    use schema::test::{CLOUD, LAPTOP, SITE, VM, later_version};
 
     use super::*;
     use crate::fixture;
@@ -251,6 +255,42 @@ mod tests {
         assert_matches!(calls(&routes, &VM), Ok(()));
         assert_matches!(calls(&routes, &LAPTOP), Err(Refused::Elsewhere { .. }));
         assert_eq!(routes.host(&SITE), Some(&VM));
+    }
+
+    #[test]
+    fn a_kernel_judges_its_native_components_by_what_it_is_and_not_by_a_later_release() {
+        let interfaces = [
+            (UNSAFE, programs::UNSAFE),
+            (KERNEL, interface::kernel::HOST),
+            (DATABASE, interface::database::READ),
+        ];
+        let mut declaration = Declaration::default();
+        for (native, _) in &interfaces {
+            let native = declaration.components.get_mut(native);
+            let exports = &mut native.expect("a native component").world.exports;
+            *exports = exports.iter().map(later_version).collect();
+        }
+        let lacking = routes(declaration.clone(), CLOUD);
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        let imports = interfaces.iter().map(|(_, interface)| interface.clone());
+        site.world.imports.extend(imports);
+        let own = routes(declaration.clone(), CLOUD);
+        let another = routes(declaration, VM);
+        let caller = component(SITE, CLOUD);
+        for (native, interface) in &interfaces {
+            let calls =
+                |routes, interface| admit(Some(routes), &caller, (native, &CLOUD), interface);
+            assert_eq!(own.answering(interface), Some((native, &CLOUD)));
+            assert_matches!(calls(&own, interface), Ok(()));
+            for (routes, interface) in [
+                (&lacking, interface),
+                (&own, &later_version(interface)),
+                (&another, interface),
+            ] {
+                assert_matches!(calls(routes, interface), Err(Refused::Denied { .. }));
+            }
+        }
+        assert!(!another.runs(&DATABASE, &VM));
     }
 
     #[test]

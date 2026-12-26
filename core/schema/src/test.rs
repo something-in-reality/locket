@@ -18,7 +18,7 @@ use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{self, State, Status};
 use crate::nix::{BASE32, Boots, PublicKey, SIGNER, StorePath};
 use crate::resource::{At, Key};
-use crate::{Caller, Hostname, Name, Retention, TopicName, interface, native};
+use crate::{Caller, Hostname, Interface, Name, Retention, TopicName, interface, native};
 
 /// The names of the hosts and the users, as text.
 pub mod names {
@@ -421,6 +421,13 @@ pub fn shape<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> String {
     let mut needed: Vec<&str> = needed.map(|field| field.path.as_str()).collect();
     needed.sort_unstable();
     format!("{json}\n  needs {}\n", needed.join(" "))
+}
+
+/// Returns `interface` at a major version that no release has.
+#[must_use]
+pub fn later_version(interface: &Interface) -> Interface {
+    let later = format!("{}@99.0.0", interface.unversioned());
+    later.parse().expect("an interface")
 }
 
 /// Returns the JSON of `declaration` as a later release may write it at most: each type has a field that this one does

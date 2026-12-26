@@ -197,9 +197,9 @@ hosts alone. It carries each call from a caller to the component that answers, o
 switch it reads the system's components again. Its status names the version of each: the store path of its file.
 
 **Who may call.** `Routes::admits` decides that, at both ends of a call, and the call lasts as long as it is admitted.
-For a component of its own host the kernel reads the world from the component's file, and for one of another host from
-the declaration. Topics are the one other permission: a component has those that `locket.components` gives it
-(`Declaration::owns`).
+For a component of its own host the kernel goes by what the host has: the world in the component's file, or its own if
+the component is native. For one of another host it goes by the declaration. Topics are the one other permission: a
+component has those that `locket.components` gives it (`Declaration::owns`).
 
 **Components.** A component is WebAssembly against WASI 0.3: one long-lived instance per host, in bounded memory. A
 new version takes over once it runs. One that traps is started again after a wait. A component keeps nothing in memory
