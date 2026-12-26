@@ -265,7 +265,7 @@ pub(crate) async fn switch(
                     pending::<()>().await;
                 }
                 Step::Fail => {
-                    let messages = journal(machine, "identifier", SWITCH).await;
+                    let messages = journal(machine, SWITCH).await;
                     return Ok(Some(Outcome::Failed(messages)));
                 }
                 Step::End(outcome) => {
@@ -316,8 +316,7 @@ async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
     // is of this release, as the daemon of the next one may not start.
     let watch = "--property=Wants=locket-connected.service";
     let unit = &*format!("--unit={SWITCH}");
-    let name = &*format!("--property=SyslogIdentifier={SWITCH}");
-    let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", watch, unit, name];
+    let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", watch, unit];
     // `test` is `switch` without the boot loader.
     let run = [&run[..], &[activate, "test"]].concat();
     // It can fail although the system runs, because one of its units has failed.
@@ -421,7 +420,7 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
         if units != published {
             let mut failures = BTreeMap::new();
             for unit in units.iter().flatten() {
-                let reason = journal(machine, "unit", unit).await;
+                let reason = journal(machine, unit).await;
                 failures.insert(format!("{host}/{unit}"), FailedUnit { reason });
             }
             publish(log, &host.to_string(), failures).await;
@@ -449,15 +448,20 @@ async fn systemctl(machine: &impl Machine, arguments: &[&str]) -> Result<String>
     machine.run("systemctl", arguments).await
 }
 
-/// Returns the last messages of a unit or a program.
-async fn journal(machine: &impl Machine, field: &str, name: &str) -> String {
-    let (filter, file) = (format!("--{field}={name}"), format!("/var/log/{name}.log"));
+/// Returns the last messages of the last run of a unit.
+async fn journal(machine: &impl Machine, unit: &str) -> String {
+    let (filter, file) = (format!("--unit={unit}"), format!("/var/log/{unit}.log"));
     let lines = if IS_MAC {
         machine.run("tail", &["-n", "20", &file]).await
     } else {
-        machine.run("journalctl", &[&filter, "--lines=20", "--output=cat"]).await
+        let filter = [&filter, "--invocation=0", "--lines=20", "--output=cat"];
+        machine.run("journalctl", &filter).await
     };
-    lines.unwrap_or_else(|error| error.to_string())
+    match lines {
+        Ok(lines) if lines.is_empty() => "no output".into(),
+        Ok(lines) => lines,
+        Err(error) => error.to_string(),
+    }
 }
 
 #[cfg(test)]
