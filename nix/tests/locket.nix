@@ -73,7 +73,7 @@ let
     let
       inherit (legacyPackages.${platform}) hosts apps;
       described =
-        file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { derivation = ""; };
+        file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { outputs = ""; };
       printed = lib.mapAttrs (name: value: pkgs.writeText name (builtins.toJSON value));
     in
     pkgs.linkFarm "evaluated" (
