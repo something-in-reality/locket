@@ -85,7 +85,6 @@ let
       # A host does not depend on the apps.
       specialArgs.inputs = removeAttrs inputs (lib.attrNames config.apps);
       modules = [
-        ./state-options.nix
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = host.platform;

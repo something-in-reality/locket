@@ -1,5 +1,14 @@
 # What the modules of a host state for `locket`, on NixOS and nix-darwin.
 { lib, ... }:
+let
+  list =
+    description:
+    lib.mkOption {
+      inherit description;
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+    };
+in
 {
   options.services.locket = {
     addresses = lib.mkOption {
@@ -16,5 +25,7 @@
       default = [ ];
       description = "The DNS records of the services, with the fields of Cloudflare's API. One without a `type` has the addresses of the public hosts.";
     };
+    state = list "The directories that the configuration and the log can't reproduce. The backup contains them.";
+    exclude = list "The patterns of restic for files in these directories that the backup does not contain.";
   };
 }
