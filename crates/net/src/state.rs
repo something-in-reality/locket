@@ -89,3 +89,72 @@ fn set<T: Record>(values: &mut BTreeMap<HostName, T>, event: &Event) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use locket_core::{Author, Encoded, Position, SecretKey, System};
+
+    use super::*;
+
+    /// Returns the event that publishes a configuration with this number and public host.
+    fn configuration(signer: &SecretKey, number: u64, declared: Encoded, host: &str) -> Event {
+        let system = System {
+            id: signer.public(),
+            path: "/nix/store/system".into(),
+            cached: Vec::new(),
+            archives: Vec::new(),
+            secrets: BTreeMap::new(),
+        };
+        let hosts = [(host.parse().unwrap(), system)].into();
+        let configuration = Configuration { number, hosts, declared, commit: String::new() };
+        event::<Signed<Configuration>>("", Some(&Signed::new(&configuration, signer)))
+    }
+
+    fn event<T: Record>(id: &str, value: Option<&T>) -> Event {
+        Event {
+            key: Key::of::<T>(id),
+            value: value.map(Encoded::new),
+            position: Position::default(),
+            time: "2026-12-27T00:00:00Z".parse().unwrap(),
+            author: Author::Locket,
+        }
+    }
+
+    // r[key.authority]
+    #[test]
+    fn the_state_follows_the_valid_events() {
+        let (locket, other) = (SecretKey::generate(), SecretKey::generate());
+        let mut state = State::default();
+        let mut apply = |event| {
+            state.apply(
+                Page { events: vec![event], position: Position::default() },
+                &locket.public(),
+            );
+            let hosts = state.configuration.iter().flat_map(|(_, it)| it.hosts.keys());
+            let relays = state.relays().iter().map(ToString::to_string).collect::<Vec<_>>();
+            (hosts.map(HostName::to_string).collect::<String>(), relays, state.connected.len())
+        };
+        let public = |host: &str| {
+            Encoded::new(&Declared {
+                public: [host.parse().unwrap()].into(),
+                ..Declared::default()
+            })
+        };
+        let address = Address { ipv4: Some("192.0.2.1".into()), ipv6: None };
+        let relay = || vec!["http://192.0.2.1:3340/".to_owned()];
+
+        let first = configuration(&locket, 2, public("a"), "a");
+        assert_eq!(apply(first), ("a".into(), vec![], 0));
+        assert_eq!(apply(event("a", Some(&address))), ("a".into(), relay(), 0));
+        assert_eq!(apply(event("b", Some(&Connected::Connected))), ("a".into(), relay(), 1));
+        assert_eq!(apply(event::<Connected>("b", None)), ("a".into(), relay(), 0));
+
+        // Neither a number that is not greater nor another key makes a configuration the current one.
+        assert_eq!(apply(configuration(&locket, 2, public("b"), "b")), ("a".into(), relay(), 0));
+        assert_eq!(apply(configuration(&other, 3, public("b"), "b")), ("a".into(), relay(), 0));
+        // A release that can't decode the declared state keeps the last one, and has the new hosts.
+        let unknown = Encoded::new(&u8::MAX);
+        assert_eq!(apply(configuration(&locket, 3, unknown, "b")), ("b".into(), relay(), 0));
+        assert_eq!(apply(configuration(&locket, 4, public("b"), "b")), ("b".into(), vec![], 0));
+    }
+}

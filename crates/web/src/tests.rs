@@ -15,18 +15,19 @@ use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use iroh::{
-    EndpointAddr, RelayConfig, RelayMode, RelayUrl, TransportAddr,
+    EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, TransportAddr,
     address_lookup::MemoryLookup,
     endpoint::{
         Builder, PortmapperConfig,
         presets::{self, Preset},
     },
     protocol::Router,
+    test_utils::run_relay_server,
 };
 use iroh_relay::tls::CaTlsConfig;
 use locket_core::{
-    Author, Batch, Configuration, Connected, Declared, Encoded, HostName, PublicKey, Record, Route,
-    SecretKey, Signed, System, Target, derive_key, relay_token,
+    Author, Batch, Configuration, Connected, Declared, Encoded, HostName, Key, PublicKey, Record,
+    Route, SecretKey, Signed, System, Target, derive_key, relay_token,
 };
 use locket_log::{Store, storage};
 use locket_net::{Net, Protocol, Stream};
@@ -52,6 +53,8 @@ struct Locket {
     key: SecretKey,
     store: Store,
     addresses: MemoryLookup,
+    /// The relays by which hosts learn their addresses.
+    relays: Option<RelayMap>,
 }
 
 /// A host whose web requests are answered.
@@ -63,11 +66,17 @@ struct Host {
 }
 
 impl Locket {
+    /// Returns a locket without a configuration.
+    async fn empty() -> Self {
+        let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
+        let (key, addresses) = (SecretKey::generate(), MemoryLookup::new());
+        Self { key, store, addresses, relays: None }
+    }
+
     /// Publishes a configuration with apps, given by their names, hosts and addresses, and with
     /// services, given by their addresses, hosts and ports.
     async fn new(apps: &[(&str, &str, &str)], services: &[(&str, &str, u16)]) -> Self {
-        let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
-        let locket = Self { key: SecretKey::generate(), store, addresses: MemoryLookup::new() };
+        let locket = Self::empty().await;
         let route = |host: &str, target| Route { hosts: [host.parse().unwrap()].into(), target };
         let apps = apps.iter().map(|(name, host, address)| {
             ((*address).to_owned(), route(host, Target::App(name.parse().unwrap())))
@@ -118,7 +127,7 @@ impl Locket {
         let address = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let addresses = EndpointAddr::from_parts(key.public(), [TransportAddr::Ip(address)]);
         self.addresses.set_endpoint_info(addresses);
-        let preset = Local(self.addresses.clone(), address);
+        let preset = Local(self.addresses.clone(), address, self.relays.clone());
         let net = Net::host(key.clone(), self.key.public(), preset).await.unwrap();
         let credential = Credential {
             name: name.parse().unwrap(),
@@ -368,14 +377,15 @@ async fn a_stranger_has_no_connection_to_the_apps() {
     assert_eq!(received, b"");
 }
 
-/// Connects a host to those at the addresses, which are on this machine.
-struct Local(MemoryLookup, SocketAddr);
+/// Connects a host to those at the addresses, which are on this machine, and to the relays.
+struct Local(MemoryLookup, SocketAddr, Option<RelayMap>);
 
 impl Preset for Local {
     fn apply(self, builder: Builder) -> Builder {
         presets::Minimal
             .apply(builder)
-            .relay_mode(RelayMode::Disabled)
+            .relay_mode(self.2.map_or(RelayMode::Disabled, RelayMode::Custom))
+            .ca_tls_config(CaTlsConfig::insecure_skip_verify())
             .portmapper_config(PortmapperConfig::Disabled)
             .address_lookup(self.0)
             .clear_ip_transports()
@@ -399,6 +409,49 @@ impl Preset for Outside {
             .address_lookup(MemoryLookup::from_endpoint_info([addresses]))
             .clear_ip_transports()
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_host_publishes_its_addresses() {
+    let (relays, _, _relay) = run_relay_server().await.unwrap();
+    let address = Address { ipv4: Some("127.0.0.1".into()), ipv6: None };
+    // Before there is a configuration, every host publishes them.
+    for (is_configured, expected) in [(true, &["server"][..]), (false, &["server", "workstation"])]
+    {
+        let locket =
+            if is_configured { Locket::new(&[], &[]).await } else { Locket::empty().await };
+        let locket = Locket { relays: Some(relays.clone()), ..locket };
+        let mut hosts = Vec::new();
+        for name in ["workstation", "server"] {
+            let (host, log) = (locket.host(name).await, locket.log());
+            let (web, mut reports) = (host.web.clone(), host.net.endpoint().net_report());
+            let task = tokio::spawn(async move { web.publish_address(&log).await });
+            hosts.push((host, AbortOnDropHandle::new(task)));
+            while !reports.get().is_some_and(|report| report.has_udp()) {
+                timeout(Duration::from_secs(20), reports.updated()).await.unwrap().unwrap();
+            }
+        }
+        sleep(Duration::from_millis(500)).await;
+        let events = locket.log().read(&[Key::of::<Address>("")], None).await.events;
+        let mut published = events.iter().map(|event| event.key.id()).collect::<Vec<_>>();
+        published.sort_unstable();
+        assert_eq!(published, expected);
+        assert!(events.iter().all(|event| event.decode().unwrap() == Some(address.clone())));
+    }
+}
+
+#[test]
+fn a_public_name_has_a_certificate() {
+    let target = Target::Port(80);
+    let route = |address: &str| {
+        (
+            address.to_owned(),
+            Route { hosts: ["server".parse().unwrap()].into(), target: target.clone() },
+        )
+    };
+    let addresses = ["Example.org", "example.org/charts", "notes.localhost", "localhost/a"];
+    let declared = Declared { routes: addresses.map(route).into(), ..Declared::default() };
+    assert_eq!(routes::names(&declared), ["example.org".to_owned()].into());
 }
 
 // r[relay.members]

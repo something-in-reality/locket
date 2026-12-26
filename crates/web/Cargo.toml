@@ -27,6 +27,7 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+iroh = { workspace = true, features = ["test-utils"] }
 iroh-relay = { workspace = true, features = ["test-utils"] }
 locket-log.workspace = true
 rcgen.workspace = true
