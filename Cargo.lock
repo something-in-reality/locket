@@ -1424,12 +1424,14 @@ dependencies = [
 name = "locket-log"
 version = "0.6.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "derive_more",
  "futures",
  "jiff",
  "locket-core",
  "postcard",
+ "rand 0.10.4",
  "serde",
  "slatedb",
  "tempfile",
