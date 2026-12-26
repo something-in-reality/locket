@@ -12,9 +12,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
-    App, AppName, Archive, Argument, Batch, Configuration, Connected, Declared, Digest, Encoded,
-    Encrypted, HostName, Key, Log, Outcome, Position, Route, SecretKey, Signed, Switched, System,
-    Target, derive_key, is_private,
+    App, AppName, AppendError, Archive, Argument, Batch, Configuration, Connected, Declared,
+    Digest, Encoded, Encrypted, Failed, Handled, HostName, Key, Log, Outcome, Position, Request,
+    Route, SecretKey, Signed, Switched, System, Target, derive_key, is_private,
 };
 use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Shape, World, link};
@@ -96,18 +96,55 @@ impl<L: Log> Locket<L> {
 
         let (number, declared) = (deployed.configuration.number + 1, Encoded::new(&declared));
         let next = Configuration { number, hosts, declared, commit };
-        let mut batch = Batch::after(deployed.position);
-        batch.publish("", Some(&Signed::new(&next, &self.key)));
-        // r[event.shape]
-        for (ty, shape) in &shapes {
-            batch.publish(ty, Some(shape));
-        }
-        let position = self.log.append(batch).await.map_err(|_| {
-            anyhow!("another deployment was published in the meantime: run `locket deploy` again")
-        })?;
+        let position = self.publish(&next, &shapes).await?;
         println!("deployment {number}");
         let succeeded = self.follow(position, &next, |line| println!("{line}")).await;
         Ok(u8::from(!succeeded).into())
+    }
+
+    /// Publishes the configuration and the shapes, and removes the state of each app that is not in
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the log has another configuration than the previous one.
+    async fn publish(
+        &self,
+        next: &Configuration,
+        shapes: &BTreeMap<String, Shape>,
+    ) -> Result<Position> {
+        let signed = Signed::new(next, &self.key);
+        let apps = next.declared.decode::<Declared>()?.apps;
+        let states = [Key::of::<Handled>(""), Key::of::<Request>(""), Key::of::<Failed>("")];
+        loop {
+            let deployed = self.deployed().await?;
+            ensure!(
+                deployed.configuration.number + 1 == next.number,
+                "another deployment was published in the meantime: run `locket deploy` again"
+            );
+            let page = self.log.read(&states, None).await;
+            let mut batch = Batch::after(deployed.position);
+            batch.publish("", Some(&signed));
+            // r[event.shape]
+            for (ty, shape) in shapes {
+                batch.publish(ty, Some(shape));
+            }
+            for app in deployed.declared.apps.keys().filter(|app| !apps.contains_key(app)) {
+                // A call of the app can be appended until it is removed.
+                let states = states.iter().map(|ty| Key::from(format!("{ty}/{app}")));
+                batch.reads.extend(states);
+            }
+            for event in page.events {
+                let app = event.key.id().split('/').next().and_then(|app| app.parse().ok());
+                if app.is_none_or(|app: AppName| !apps.contains_key(&app)) {
+                    batch.events.insert(event.key, None);
+                }
+            }
+            match self.log.append(batch).await {
+                Err(AppendError::Conflict(_)) => {}
+                appended => return Ok(appended?),
+            }
+        }
     }
 
     async fn deployed(&self) -> Result<Deployed> {
@@ -347,6 +384,34 @@ mod tests {
                 "settings": {settings}, "secrets": {secrets} }} }}"#
         );
         serde_json::from_str(&app).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_deployment_removes_the_state_of_an_app() {
+        let locket = locket().await;
+        let component = locket.log.store(COMPONENT).await.unwrap();
+        let configuration = |number, apps: &[&str]| {
+            let app = App { hosts: BTreeSet::new(), component, arguments: BTreeMap::new() };
+            let apps = apps.iter().map(|name| (name.parse().unwrap(), app.clone())).collect();
+            let declared = Encoded::new(&Declared { apps, ..Declared::default() });
+            Configuration { number, hosts: BTreeMap::new(), declared, commit: String::new() }
+        };
+        let publish = async |next: &Configuration| locket.publish(next, &BTreeMap::new()).await;
+        publish(&configuration(1, &["blog", "shop"])).await.unwrap();
+        let start = locket.deployed().await.unwrap().position;
+        let mut batch = Batch::after(start);
+        for app in ["blog", "shop"] {
+            batch.publish(format_args!("{app}/order@1"), Some(&Handled { position: 1 }));
+            batch.publish(app, Some(&Failed { reason: String::new() }));
+        }
+        locket.log.append(batch).await.unwrap();
+
+        publish(&configuration(2, &["shop"])).await.unwrap();
+        let states = [Key::of::<Handled>(""), Key::of::<Failed>("")];
+        let left = locket.log.read(&states, None).await.events;
+        let left = left.iter().map(|event| event.key.id()).collect::<Vec<_>>();
+        assert_eq!(left, ["shop", "shop/order@1"]);
+        assert!(publish(&configuration(2, &[])).await.is_err(), "the number is taken");
     }
 
     // r[deploy.linked]

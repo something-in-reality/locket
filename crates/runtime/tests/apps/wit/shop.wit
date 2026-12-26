@@ -7,12 +7,12 @@ interface order {
 interface on-order {
     use locket:log/types@0.6.0.{meta};
     use order.{order};
-    handle: async func(event: meta, value: option<order>);
+    handle: func(event: meta, value: option<order>);
 }
 
 interface stock {
     record stock { quantity: u32 }
-    read: async func(id: string) -> option<stock>;
+    read: func(id: string) -> option<stock>;
     publish: func(id: string, value: option<stock>);
 }
 
@@ -24,7 +24,7 @@ interface sale {
 interface on-sale {
     use locket:log/types@0.6.0.{meta};
     use sale.{sale};
-    handle: async func(event: meta, value: option<sale>);
+    handle: func(event: meta, value: option<sale>);
 }
 
 interface receipt {
@@ -48,6 +48,20 @@ world supply {
     import stock;
 }
 
+interface tally {
+    record tally { orders: u32 }
+    read: func(id: string) -> option<tally>;
+    publish: func(id: string, value: option<tally>);
+}
+
+/// The next version of `supply`: it also counts what is ordered.
+world buyer {
+    export on-order;
+    export on-sale;
+    import stock;
+    import tally;
+}
+
 interface command {
     variant command {
         /// Publishes the clock and a random number.
@@ -58,19 +72,23 @@ interface command {
         endless,
         /// Sends a request to a path.
         send(string),
+        /// Waits an hour, and publishes numbers that can differ between processors.
+        numbers,
+        /// Uses as much memory as it can.
+        memory,
     }
 }
 
 interface on-command {
     use locket:log/types@0.6.0.{meta};
     use command.{command};
-    handle: async func(event: meta, value: option<command>);
+    handle: func(event: meta, value: option<command>);
 }
 
 interface note {
     record note { text: string }
-    read: async func(id: string) -> option<note>;
-    %list: async func(prefix: string) -> list<tuple<string, note>>;
+    read: func(id: string) -> option<note>;
+    %list: func(prefix: string) -> list<tuple<string, note>>;
     publish: func(id: string, value: option<note>);
 }
 
@@ -82,7 +100,7 @@ world probe {
 
 interface count {
     record count { visits: u32 }
-    read: async func(id: string) -> option<count>;
+    read: func(id: string) -> option<count>;
     publish: func(id: string, value: option<count>);
 }
 

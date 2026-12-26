@@ -38,6 +38,7 @@ derive_more = { version = "2", features = ["debug", "display", "from", "into"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"
 http-body-util = "0.1"
+http-serde = "2"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 iroh = "1.7"

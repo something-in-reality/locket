@@ -122,7 +122,7 @@ async fn follow<L: Log + 'static, D: Log + Clone + 'static>(
         let app = apps.borrow().get(&name).cloned();
         async move { Some(app?.respond(request).await) }
     };
-    let apps = Apps { host, runtime, running: BTreeMap::new(), served };
+    let apps = Apps { host, runtime, running: Vec::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = Box::leak(Box::new(threads));
     let (net, requests, log) = (net.clone(), credential.clone(), durable.clone());

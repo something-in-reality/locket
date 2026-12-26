@@ -13,11 +13,11 @@ blake3.workspace = true
 bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true
+http-serde.workspace = true
 jiff.workspace = true
 locket-core.workspace = true
 postcard.workspace = true
 rand.workspace = true
-rustix.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
@@ -30,7 +30,7 @@ wit-parser.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
-locket-log.workspace = true
+locket-core = { workspace = true, features = ["contract"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

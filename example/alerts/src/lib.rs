@@ -11,7 +11,7 @@ struct Alerts;
 export!(Alerts);
 
 impl Guest for Alerts {
-    async fn handle(event: Meta, value: Option<Switched>) {
+    fn handle(event: Meta, value: Option<Switched>) {
         if let Some(Switched { outcome: Outcome::CameBack(reason), .. }) = value {
             resend::send(&event.id, &email(&to::get(), &event.id, &reason));
         }

@@ -14,7 +14,7 @@ interface connected {
 interface on-connected {
     use locket:log/types@0.6.0.{meta};
     use connected.{connected};
-    handle: async func(event: meta, value: option<connected>);
+    handle: func(event: meta, value: option<connected>);
 }
 
 interface switched {
@@ -43,33 +43,43 @@ interface switched {
 interface on-switched {
     use locket:log/types@0.6.0.{meta};
     use switched.{switched};
-    handle: async func(event: meta, value: option<switched>);
+    handle: func(event: meta, value: option<switched>);
 }
 
 interface failed {
-    use locket:log/types@0.6.0.{position};
-
-    /// The failure of a unit or an app. The id is `<host>/<unit>` or `<app>`.
+    /// The failure of an app. The id is the name of the app.
     record failed {
         /// The error message.
         reason: string,
-        /// The position of the event at which the app has stopped, if it was handling one.
-        event: option<position>,
     }
 }
 
 interface on-failed {
     use locket:log/types@0.6.0.{meta};
     use failed.{failed};
-    handle: async func(event: meta, value: option<failed>);
+    handle: func(event: meta, value: option<failed>);
+}
+
+interface failed-unit {
+    /// The failure of a unit. The id is `<host>/<unit>`.
+    record failed-unit {
+        /// The last lines of its journal.
+        reason: string,
+    }
+}
+
+interface on-failed-unit {
+    use locket:log/types@0.6.0.{meta};
+    use failed-unit.{failed-unit};
+    handle: func(event: meta, value: option<failed-unit>);
 }
 
 interface handled {
     use locket:log/types@0.6.0.{position};
 
-    /// The progress of an app. The id is the name of the app.
+    /// The progress of an app. The id is `<app>/<type>`.
     record handled {
-        /// The position up to which the app has handled the log.
+        /// The position up to which the app has handled the events of the type.
         position: position,
     }
 }
@@ -106,7 +116,7 @@ interface answer {
 interface on-answer {
     use locket:log/types@0.6.0.{meta};
     use answer.{answer};
-    handle: async func(event: meta, value: option<answer>);
+    handle: func(event: meta, value: option<answer>);
 }
 
 interface address {
