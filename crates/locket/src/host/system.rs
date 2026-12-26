@@ -20,7 +20,8 @@ const BOOTED: &str = if IS_MAC { PROFILE } else { "/run/booted-system" };
 /// The system that starts at the next boot.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// The profile that is set before a switch. On macOS, the activation sets [`PROFILE`] at its end.
+/// The profile that is set before a switch. On macOS, the job that activates the system sets
+/// [`PROFILE`].
 const NEXT: &str = if IS_MAC { "/nix/var/nix/profiles/locket" } else { PROFILE };
 
 /// The unit that runs `switch-to-configuration`. It continues if the switch restarts the daemon.

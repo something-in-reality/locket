@@ -4,7 +4,8 @@ use anyhow::Result;
 
 use super::machine::Machine;
 
-/// The job that activates the system of the profile `locket`, and then sets the profile `system`.
+/// The job that makes the system of the profile `locket` that of the profile `system`, and activates
+/// it.
 const SWITCH: &str = "org.nixos.locket-switch";
 
 /// Starts an activation, which continues if it restarts the daemon.

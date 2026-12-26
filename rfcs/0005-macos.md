@@ -90,11 +90,11 @@ An activation makes the disk of a guest that has none, and writes the credential
 
 The table of RFC 0001 decides what the host does. macOS has no boot entries, boot assessment and switch inhibitors, so the machine has always booted its system, and no row with a boot or a restart applies. The outcomes are `switched` and `failed`. `r[host.connected]` does not apply.
 
-The daemon copies the system, makes it the current one of the profile `/nix/var/nix/profiles/locket`, and starts the launchd job `org.nixos.locket-switch`. The job runs `activate` of this profile, and then makes the system the current one of the profile `system`. `services.locket.launcher` is the program of the job, and by default `/usr/bin/env`. Its definition is the same in every system, so an activation does not end it, while the job of the daemon is replaced if it has changed. A start of the daemon continues with what it finds: it waits for the job if that runs, and otherwise compares `/run/current-system` and the profile with the configuration.
+The daemon copies the system, makes it the current one of the profile `/nix/var/nix/profiles/locket`, and starts the launchd job `org.nixos.locket-switch`. The job makes the system the current one of the profile `system` as well, and runs its `activate`. `services.locket.launcher` is the program of the job, and by default `/usr/bin/env`. Its definition is the same in every system, so an activation does not end it, while the job of the daemon is replaced if it has changed. A start of the daemon continues with what it finds: it waits for the job if that runs, and otherwise compares `/run/current-system` and the profile with the configuration.
 
-> `r[macos.profile]` A host MUST make a system the current one of the profile `system` only after its activation has succeeded.
+> `r[macos.profile]` If an activation fails, a host MUST make the previous system the current one of the profile `system` again.
 
-At a start, nix-darwin sets `/run/current-system` to the system of this profile without activating it. After a failed activation, a restart would otherwise make the failed system the running one.
+At a start, nix-darwin sets `/run/current-system` to the system of this profile, and activates `/etc` alone. After a failed activation, a restart would otherwise make the failed system the running one. The profile is set before the activation and not after it, as an activation starts the same job of nix-darwin again if `/etc` has changed: it would restore `/etc` of the previous system. If the machine loses power during an activation, the next start therefore takes the new system for the running one, although its activation is incomplete, as with `darwin-rebuild`.
 
 > `r[macos.restart]` A host with macOS MUST NOT restart the machine.
 
