@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs, sync::Arc};
 
 use locket_core::{
-    self as core, AppName, Argument, Configuration, Failed, HostName, Key, Log, Outcome, Position,
+    self as core, AppName, Argument, Configuration, Failed, HostName, Key, Log, Position,
     PublicKey, Signed, Switched,
 };
 use locket_runtime::{App, Runtime};
@@ -51,8 +51,12 @@ impl<L: Log + 'static, D: Log + 'static> Apps<L, D> {
             if let Some(Configuration { number, hosts, .. }) = configurations.current()
                 && let Some(system) = hosts.get(&self.host)
             {
-                let outcome = host::switch(system, &log).await;
-                let outcome = outcome.unwrap_or_else(|error| Outcome::Failed(error.to_string()));
+                tokio::select! {
+                    () = host::copy(system, &log) => {}
+                    // A newer configuration takes the place of this one.
+                    _ = log.read(&key, Some(read)) => continue,
+                }
+                let outcome = host::switch(&system.path).await;
                 let (id, switched) = (self.host.to_string(), Switched { number: *number, outcome });
                 publish(&log, &id, [(id.clone(), switched)].into()).await;
             }

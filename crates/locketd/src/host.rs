@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, ffi::OsStr, fs, io, path::Path, pin::pin, time:
 use locket_core::{Encrypted, Failed, HostName, Log, Outcome, SecretKey, System};
 use tokio::io::{AsyncRead, empty};
 use tokio::process::Command;
+use tokio::time::sleep;
 
 use crate::state::publish;
 
@@ -27,12 +28,17 @@ pub(crate) fn decrypt_secrets(key: &SecretKey) -> crate::Result<()> {
     Ok(())
 }
 
-/// Switches to `system`. If this succeeds in place, `locketd` is restarted before it returns.
-///
-/// # Errors
-///
-/// Returns an error if the system can't be copied to this host.
-pub(crate) async fn switch(system: &System, log: &impl Log) -> io::Result<Outcome> {
+/// Copies `system` to this host, and tries again until it succeeds.
+pub(crate) async fn copy(system: &System, log: &impl Log) {
+    let mut interval = Duration::from_secs(1);
+    while let Err(error) = try_copy(system, log).await {
+        tracing::warn!("{} can't be copied: {error}", system.path.display());
+        sleep(interval).await;
+        interval = (2 * interval).min(Duration::from_secs(100));
+    }
+}
+
+async fn try_copy(system: &System, log: &impl Log) -> io::Result<()> {
     fs::create_dir_all(SECRETS)?;
     let secrets = Path::new(SECRETS).join(system.path.file_name().unwrap_or_default());
     fs::write(secrets, serde_json::to_vec(&system.secrets)?)?;
@@ -45,14 +51,20 @@ pub(crate) async fn switch(system: &System, log: &impl Log) -> io::Result<Outcom
             run("nix-store", ["--import"], contents).await?;
         }
     }
-    let status = Command::new("locket-switch").arg(&system.path).status().await?;
-    Ok(match status.code() {
-        Some(0) => Outcome::Switched,
+    Ok(())
+}
+
+/// Switches to the system `path`. If this succeeds in place, `locketd` is restarted before it
+/// returns.
+pub(crate) async fn switch(path: &Path) -> Outcome {
+    match Command::new("locket-switch").arg(path).status().await.map(|status| status.code()) {
+        Ok(Some(0)) => Outcome::Switched,
         // r[host.once]
-        Some(3) => Outcome::CameBack("the system did not start".into()),
-        Some(4) => Outcome::Pending,
-        _ => Outcome::Failed(journal("--identifier=locket-switch").await),
-    })
+        Ok(Some(3)) => Outcome::CameBack("the system did not start".into()),
+        Ok(Some(4)) => Outcome::Pending,
+        Ok(_) => Outcome::Failed(journal("--identifier=locket-switch").await),
+        Err(error) => Outcome::Failed(error.to_string()),
+    }
 }
 
 // r[host.units]
@@ -60,7 +72,7 @@ pub(crate) async fn switch(system: &System, log: &impl Log) -> io::Result<Outcom
 pub(crate) async fn publish_failed(host: &HostName, log: &impl Log) {
     let mut published = None;
     loop {
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        sleep(Duration::from_secs(10)).await;
         let list = ["list-units", "--state=failed", "--plain", "--no-legend", "--full"];
         let Ok(list) = run("systemctl", list, empty()).await else { continue };
         let units = Some(units(&list));
