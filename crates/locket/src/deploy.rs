@@ -134,8 +134,9 @@ impl<L: Log> Locket<L> {
         let kept =
             |name: &HostName, path: &Path| old.get(name).filter(|it| it.path == path).cloned();
         let built = hosts.iter().filter(|(name, host)| kept(name, &host.path).is_none());
-        let derivations = built.map(|(_, host)| &host.derivation);
-        nix::build(derivations.chain(apps.values().map(|app| &app.derivation))).await?;
+        let outputs = built.map(|(_, host)| &host.outputs);
+        let outputs = outputs.chain(apps.values().map(|app| &app.outputs)).map(String::as_str);
+        nix::run(["build", "--no-link"].into_iter().chain(outputs)).await?;
         let apps = self.link(deployed, apps)?;
 
         let archives = old.values().flat_map(|host| &host.archives);
@@ -242,8 +243,9 @@ impl<L: Log> Locket<L> {
         for host in hosts.extract_if(.., |host| !is_online(host)) {
             print(format!("  {host:width$}  offline, switches when it connects"));
         }
-        let mut succeeded = true;
-        while !hosts.is_empty() {
+        let (mut pending, mut succeeded) = (BTreeSet::new(), true);
+        // A host that is pending can stay so for days.
+        while !hosts.is_subset(&pending) {
             let page = self.log.read(&[Key::of::<Switched>("")], Some(after)).await;
             after = page.position;
             for event in page.events {
@@ -261,7 +263,9 @@ impl<L: Log> Locket<L> {
                     }
                 };
                 print(format!("  {host:width$}  {text}"));
-                if outcome != Outcome::Pending {
+                if outcome == Outcome::Pending {
+                    pending.insert(host.to_owned());
+                } else {
                     hosts.remove(host);
                     succeeded &= outcome == Outcome::Switched;
                 }
@@ -294,7 +298,7 @@ mod tests {
         let component = directory.join("app.wasm");
         fs::write(&component, COMPONENT).unwrap();
         let app = format!(
-            r#"{{ "blog": {{ "hosts": ["server"], "component": {component:?}, "derivation": "",
+            r#"{{ "blog": {{ "hosts": ["server"], "component": {component:?}, "outputs": "",
                 "settings": {settings}, "secrets": {secrets} }} }}"#
         );
         serde_json::from_str(&app).unwrap()
@@ -325,7 +329,7 @@ mod tests {
         assert_eq!(
             error(r#"{ "mail": "https://example.org" }"#, &secrets),
             "`apps/blog/mail.secret` is not encrypted for this locket: write it with \
-             `locket seal apps/blog/mail.secret`"
+             `locket secret seal`"
         );
     }
 
@@ -356,12 +360,13 @@ mod tests {
             archives: Vec::new(),
             secrets: BTreeMap::new(),
         };
-        let names = ["laptop", "mail", "server"];
+        let names = ["laptop", "mail", "server", "web"];
         let hosts = names.map(|name| (name.parse().unwrap(), system.clone())).into();
         let next = Configuration { number: 2, hosts, ..start.configuration };
         let mut batch = Batch::after(start.position);
-        batch.publish("mail", Some(&Connected::Connected));
-        batch.publish("server", Some(&Connected::Connected));
+        for host in ["mail", "server", "web"] {
+            batch.publish(host, Some(&Connected::Connected));
+        }
         let after = locket.log.append(batch).await.unwrap();
         let publish = async |host, number, outcome| {
             let mut batch = Batch::after(locket.log.read(&[], None).await.position);
@@ -374,15 +379,17 @@ mod tests {
         let (succeeded, ()) = tokio::join!(locket.follow(after, &next, print), async {
             publish("server", 1, Outcome::Failed("late".into())).await;
             publish("mail", 2, Outcome::Pending).await;
-            publish("server", 2, Outcome::Switched).await;
+            publish("web", 2, Outcome::Pending).await;
             publish("mail", 2, Outcome::CameBack("no boot".into())).await;
+            publish("server", 2, Outcome::Switched).await;
         });
         assert!(!succeeded);
         let expected = [
             "  laptop  offline, switches when it connects",
             "  mail    reboots when nobody is logged in",
-            "  server  switched  0 s",
+            "  web     reboots when nobody is logged in",
             "  mail    came back to its previous system  0 s: no boot",
+            "  server  switched  0 s",
         ];
         assert_eq!(lines.into_inner(), expected);
     }

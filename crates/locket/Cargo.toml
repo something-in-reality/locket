@@ -20,6 +20,7 @@ locket-core.workspace = true
 locket-net.workspace = true
 locket-runtime.workspace = true
 rand.workspace = true
+rustix = { workspace = true, features = ["system"] }
 serde.workspace = true
 serde_json.workspace = true
 ssh-key.workspace = true

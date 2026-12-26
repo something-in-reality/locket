@@ -1,13 +1,13 @@
 //! The blobs, each an object `blobs/<digest>`.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     pin::pin,
     sync::Arc,
 };
 
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::TryStreamExt as _;
 use jiff::{SignedDuration, Timestamp};
 use locket_core::{Digest, Key};
 use slatedb::object_store::{
@@ -16,13 +16,20 @@ use slatedb::object_store::{
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncSeekExt as _, AsyncWriteExt as _, copy},
+    sync::Mutex,
 };
 use tokio_util::io::{InspectReader, StreamReader};
 
 use crate::{Error, events::Events};
 
+type Storage = Arc<dyn ObjectStore>;
+
+/// The blobs in the storage. The value is `false` if the blob can have expired: it was stored more
+/// than 30 days ago, and has not been stored or referenced since the log was opened.
+pub(crate) type Blobs = BTreeMap<Digest, bool>;
+
 /// The time that a blob is retained after the last current event that references it.
-const RETENTION: SignedDuration = SignedDuration::from_hours(30 * 24);
+pub(crate) const RETENTION: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 fn path(digest: Digest) -> Path {
     Path::from_iter(["blobs", &digest.to_string()])
@@ -42,36 +49,40 @@ pub(crate) async fn receive(contents: impl AsyncRead) -> io::Result<(Digest, Fil
 }
 
 /// Writes a blob to the storage.
-pub(crate) async fn write(
-    storage: &Arc<dyn ObjectStore>,
-    digest: Digest,
-    mut contents: File,
-) -> io::Result<()> {
+pub(crate) async fn write(storage: &Storage, digest: Digest, mut contents: File) -> io::Result<()> {
     let mut object = BufWriter::new(Arc::clone(storage), path(digest));
     copy(&mut contents, &mut object).await?;
     object.shutdown().await
 }
 
 /// Returns the contents of a blob, or `None` if the storage does not have it.
-pub(crate) async fn read(
-    storage: &Arc<dyn ObjectStore>,
-    digest: Digest,
-) -> io::Result<Option<impl AsyncRead + Send + use<>>> {
-    match storage.get(&path(digest)).await {
-        Ok(object) => Ok(Some(StreamReader::new(object.into_stream().map_err(io::Error::from)))),
-        Err(NotFound { .. }) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+pub(crate) async fn read(storage: &Storage, digest: Digest) -> io::Result<Option<File>> {
+    let object = match storage.get(&path(digest)).await {
+        Err(NotFound { .. }) => return Ok(None),
+        object => object?.into_stream().map_err(io::Error::from),
+    };
+    let (received, contents) = receive(StreamReader::new(object)).await?;
+    Ok((received == digest).then_some(contents))
 }
 
-/// Deletes the blobs that no current event has referenced for the last 30 days, and returns the
-/// others.
-pub(crate) async fn retain(
-    storage: &Arc<dyn ObjectStore>,
+/// Lists the blobs. Those that were stored after `start` can't have expired.
+pub(crate) async fn list(storage: &Storage, start: Timestamp) -> io::Result<Blobs> {
+    let objects = storage.list(Some(&Path::from("blobs"))).map_err(io::Error::from);
+    let blobs = objects.try_filter_map(async |object| {
+        let digest = object.location.filename().and_then(|name| name.parse().ok());
+        let is_used = object.last_modified.timestamp_millis() > start.as_millisecond();
+        Ok(digest.map(|digest| (blake3::Hash::into(digest), is_used)))
+    });
+    blobs.try_collect().await
+}
+
+/// Deletes the blobs that no current event has referenced since `start`.
+pub(crate) async fn expire(
+    storage: &Storage,
     events: &Events,
-    now: Timestamp,
-) -> Result<BTreeSet<Digest>, Error> {
-    let start = now - RETENTION;
+    blobs: &Mutex<Blobs>,
+    start: Timestamp,
+) -> Result<(), Error> {
     let (mut current, mut referenced) = (HashMap::new(), BTreeSet::new());
     let mut position = 0.into();
     loop {
@@ -90,25 +101,16 @@ pub(crate) async fn retain(
         }
     }
     referenced.extend(current.into_values().flatten());
-
-    let objects = storage.list(Some(&Path::from("blobs"))).map_err(io::Error::from);
-    let (mut stored, mut expired) = (BTreeSet::new(), Vec::new());
-    for object in objects.try_collect::<Vec<_>>().await? {
-        let Some(digest) = object.location.filename().and_then(|name| name.parse().ok()) else {
-            continue;
-        };
-        let digest = blake3::Hash::into(digest);
-        if referenced.contains(&digest)
-            || object.last_modified.timestamp_millis() > start.as_millisecond()
-        {
-            stored.insert(digest);
-        } else {
-            expired.push(Ok(object.location));
+    let stored: Vec<_> = blobs.lock().await.keys().copied().collect();
+    for digest in stored.into_iter().filter(|digest| !referenced.contains(digest)) {
+        // An append or a new copy of the blob waits until the old one is deleted.
+        let mut blobs = blobs.lock().await;
+        if blobs.get(&digest) == Some(&false) {
+            storage.delete(&path(digest)).await.map_err(io::Error::from)?;
+            blobs.remove(&digest);
         }
     }
-    let expired = futures::stream::iter(expired).boxed();
-    storage.delete_stream(expired).try_collect::<Vec<_>>().await.map_err(io::Error::from)?;
-    Ok(stored)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -133,30 +135,50 @@ mod tests {
     async fn a_blob_is_retained_for_30_days_after_its_last_event() {
         let storage = crate::storage("memory:///", None).unwrap();
         let events = Events::open(Arc::clone(&storage)).await.unwrap();
-        let mut blobs = BTreeSet::new();
         for contents in ["unused", "superseded", "current"] {
             let (digest, file) = receive(contents.as_bytes()).await.unwrap();
             write(&storage, digest, file).await.unwrap();
-            blobs.insert(digest);
         }
-        let digest = |contents| Digest::from(blake3::hash(contents));
-        let publish = async |contents| {
+        let digest = |contents: &[u8]| Digest::from(blake3::hash(contents));
+        let publish = async |contents: &[u8], blobs: &mut Blobs| {
+            // The time of an event is in milliseconds.
+            sleep(Duration::from_millis(2)).await;
             let mut batch = Batch::after(events.current(&[]).await.unwrap().position);
             batch.publish("beach", Some(&Photo(digest(contents))));
-            events.append(batch, Author::Locket, &blobs).await.unwrap().unwrap();
+            events.append(batch, Author::Locket, blobs).await.unwrap().unwrap();
         };
-        publish(b"superseded").await;
+        let mut blobs = list(&storage, Timestamp::now()).await.unwrap();
+        publish(b"superseded", &mut blobs).await;
         let stored = Timestamp::now();
-        sleep(Duration::from_millis(10)).await;
-        publish(b"current").await;
+        publish(b"current", &mut blobs).await;
         let superseded = Timestamp::now();
 
-        let retained = async |now| retain(&storage, &events, now).await.unwrap();
+        // The blobs when the log is opened 30 days after `start`.
+        let retained = async |start, used: Option<&[u8]>| {
+            let mut blobs = list(&storage, start).await.unwrap();
+            if let Some(contents) = used {
+                publish(contents, &mut blobs).await;
+            }
+            let blobs = Mutex::new(blobs);
+            expire(&storage, &events, &blobs, start).await.unwrap();
+            blobs.into_inner().into_keys().collect::<BTreeSet<_>>()
+        };
         let [unused, first, last] = [&b"unused"[..], b"superseded", b"current"].map(digest);
-        assert_eq!(retained(superseded).await, [unused, first, last].into());
-        assert_eq!(retained(stored + RETENTION).await, [first, last].into());
-        assert_eq!(retained(superseded + RETENTION).await, [last].into());
-        assert!(read(&storage, first).await.unwrap().is_none());
-        assert!(read(&storage, last).await.unwrap().is_some());
+        assert_eq!(retained(superseded - RETENTION, None).await, [unused, first, last].into());
+        assert_eq!(retained(stored, None).await, [first, last].into());
+        // An event that is appended before the task ends keeps its blob.
+        let now = Timestamp::now();
+        assert_eq!(retained(now, Some(b"superseded")).await, [first, last].into());
+        assert_eq!(retained(Timestamp::now(), None).await, [first].into());
+        assert!(read(&storage, last).await.unwrap().is_none());
+        assert!(read(&storage, first).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_blob_is_missing() {
+        let storage = crate::storage("memory:///", None).unwrap();
+        let (digest, _) = receive(&b"contents"[..]).await.unwrap();
+        storage.put(&path(digest), "contentz".into()).await.unwrap();
+        assert!(read(&storage, digest).await.unwrap().is_none());
     }
 }

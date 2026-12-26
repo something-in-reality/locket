@@ -54,8 +54,10 @@
                 (craneLib.fileset.commonCargoSources ./.)
                 # The WIT packages, and the links of the apps to them.
                 (lib.fileset.fileFilter (file: file.hasExt "wit" || file.type == "symlink") ./.)
-                ./crates/locket/src/help.txt
+                # The texts of `locket`.
+                ./crates/locket/src
                 ./example/comments/flake.nix
+                ./example/users/alice/default.nix
               ];
             };
             # The tests of the runtime build its apps and those of the example.
