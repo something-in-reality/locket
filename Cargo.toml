@@ -25,9 +25,6 @@ allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 
 [workspace.dependencies]
-locket-core = { path = "crates/core" }
-locket-log = { path = "crates/log" }
-locket-net = { path = "crates/net" }
 
 # Values and their encodings.
 bytes = { version = "1", features = ["serde"] }
