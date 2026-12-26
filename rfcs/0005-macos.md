@@ -119,9 +119,9 @@ An activation replaces the secrets before it starts the daemons of the system. T
 
 ### Failed jobs
 
-> `r[macos.failed]` A host MUST publish `failed` for each launchd daemon with the label prefix `org.nixos.` that does not run and whose last exit status is not 0, and remove it when this is no longer so.
+> `r[macos.failed]` A host MUST publish `failed-unit` for each launchd daemon with the label prefix `org.nixos.` that does not run and whose last exit status is not 0, and remove it when this is no longer so.
 
-This replaces `r[host.units]`. `failed/<host>/<name>` has the label without the prefix, and its `reason` is the end of `/var/log/<name>.log`, to which the daemon has to write its messages. launchd starts a job with `KeepAlive` again after 10 s without a limit, so such a job can be published as failed and removed in turn.
+This replaces `r[host.units]`. `failed-unit/<host>/<name>` has the label without the prefix, and its `reason` is the end of `/var/log/<name>.log`, to which the daemon has to write its messages. launchd starts a job with `KeepAlive` again after 10 s without a limit, so such a job can be published as failed and removed in turn.
 
 ### Login
 
