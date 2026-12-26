@@ -1,6 +1,5 @@
-# The host of the test: one disk, one address, and a stand-in for `locketd`.
+# The host of the test, with a stand-in for `locketd`.
 {
-
   lib,
   modulesPath,
   pkgs,
@@ -16,7 +15,8 @@ let
       # The secrets in this test are files that name their system.
       if [ "''${1-}" = secrets ]; then
         mkdir -p /run/secrets/machine
-        cp "/var/lib/locket/secrets/$(basename "$(readlink -f /run/current-system)")" /run/secrets/machine/token
+        # The first system has none.
+        cat "/var/lib/locket/secrets/$(basename "$(readlink -f /run/current-system)")" > /run/secrets/machine/token || true
         exit
       fi
       echo ${sshKeys.snakeOilEd25519PublicKey} > /run/locket/authorized_keys
@@ -27,6 +27,7 @@ let
         path=$(cat /var/lib/locket/configuration || true)
         if [ "$path" != "''${last-}" ]; then
           last=$path
+          mkdir -p /var/lib/locket/secrets
           basename "$path" > "/var/lib/locket/secrets/$(basename "$path")"
           status=0; locket-switch "$path" || status=$?
           echo "$path $status" > /var/lib/locket/status
@@ -37,10 +38,7 @@ let
   };
 in
 {
-  imports = [
-    "${modulesPath}/testing/test-instrumentation.nix"
-    "${modulesPath}/profiles/minimal.nix"
-  ];
+  imports = [ ../../../machine.nix ];
 
   services.locketd.package = locketd;
   systemd.services.locket-connected.environment.LIMIT = lib.mkForce "90";
@@ -60,34 +58,8 @@ in
   };
   system.switch.inhibitors.test = lib.mkDefault "1";
 
-  networking = {
-    useDHCP = false;
-    useNetworkd = true;
-    firewall.enable = false;
-  };
-  services.resolved.enable = false;
-  systemd.network.wait-online.enable = false;
   systemd.network.networks.ethernet = {
     matchConfig.Name = "eth0";
     address = lib.mkDefault [ "10.0.2.15/24" ];
   };
-
-  fileSystems = {
-    "/" = {
-      device = "/dev/disk/by-partlabel/root";
-      fsType = "ext4";
-    };
-    "/boot" = {
-      device = "/dev/disk/by-partlabel/esp";
-      fsType = "vfat";
-    };
-  };
-  boot.initrd.availableKernelModules = [
-    "virtio_pci"
-    "virtio_blk"
-    "virtio_console"
-  ];
-  boot.loader.timeout = 0;
-  boot.loader.efi.canTouchEfiVariables = false;
-  system.stateVersion = "27.05";
 }

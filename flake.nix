@@ -101,9 +101,9 @@
         // {
           configuration = import ./nix/tests/configuration.nix { inherit self pkgs; };
         }
-        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          host = import ./nix/tests/host.nix { inherit self pkgs; };
-        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+          import ./nix/tests/host.nix { inherit self pkgs; }
+        )
       );
       devShells = each (pkgs: {
         default = (craneFor pkgs).devShell { };

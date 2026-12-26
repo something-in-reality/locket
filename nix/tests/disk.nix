@@ -1,5 +1,5 @@
-# The disk of a host with `system.build.toplevel` and `systems` in its store: `system.build.image`.
-systems:
+# The disk of a machine whose store has its system and `paths`: `system.build.image`.
+paths:
 {
   config,
   lib,
@@ -10,7 +10,7 @@ systems:
 let
   inherit (config.system.build) toplevel;
   inherit (pkgs.stdenv.hostPlatform) efiArch;
-  storePaths = [ toplevel ] ++ systems;
+  storePaths = [ toplevel ] ++ paths;
 in
 {
   imports = [ "${modulesPath}/image/repart.nix" ];
@@ -34,7 +34,6 @@ in
           initrd /EFI/nixos/initrd.efi
           options init=${toplevel}/init ${toString config.boot.kernelParams}
         '';
-        "/loader/credentials/locket.cred".source = pkgs.writeText "credential" "credential";
       };
       repartConfig = {
         Type = "esp";
@@ -47,10 +46,13 @@ in
       inherit storePaths;
       contents = {
         "/etc/machine-id".source = pkgs.emptyFile;
+        "/nix/var/nix/profiles".source = pkgs.runCommand "profiles" { } ''
+          mkdir $out
+          ln -s ${toplevel} $out/system-1-link
+          ln -s system-1-link $out/system
+        '';
         # The paths of the store, for `nix-store --load-db`.
         "/registration".source = "${pkgs.closureInfo { rootPaths = storePaths; }}/registration";
-        "/var/lib/locket/secrets/${builtins.unsafeDiscardStringContext (baseNameOf toplevel)}".source =
-          pkgs.writeText "token" "first";
       };
       repartConfig = {
         Type = "root";
