@@ -23,7 +23,7 @@ use locket_core::{
     Author, Batch, Configuration, Encoded, Failed, Key, Log, Position, Record, SecretKey, Signed,
     System, contract,
 };
-use locket_log::{Durable, Store, storage};
+use locket_log::{Store, storage};
 use locket_net::{Net, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -87,7 +87,7 @@ impl Machines {
     /// Serves the log on the log host.
     async fn serve(&self) -> (Net, Router) {
         let store = self.store.clone();
-        let log = move |author| ready(store.durable(author));
+        let log = move |author| ready(store.log(author));
         let net = self.host(&self.server).await;
         let router = net.serve(Some(log), echo).spawn();
         (net, router)
@@ -95,7 +95,7 @@ impl Machines {
 
     /// Publishes a configuration with these hosts.
     async fn deploy(&self, hosts: &[(&str, &SecretKey)]) {
-        let log = self.store.durable(Author::Locket);
+        let log = self.store.log(Author::Locket);
         let mut batch = Batch::after(position(&log).await);
         batch.publish("", Some(&self.configuration(hosts)));
         log.append(batch).await.unwrap();
@@ -207,7 +207,7 @@ async fn only_hosts_and_holders_of_the_key_are_accepted() {
     // A removed host loses its connection, on which a read waits.
     let start = position(&log).await;
     let prefixes = [Key::of::<Failed>("")];
-    let store = machines.store.durable(Author::Locket);
+    let store = machines.store.log(Author::Locket);
     let (page, ()) =
         join!(timeout(Duration::from_secs(3), log.read(&prefixes, Some(start))), async {
             sleep(Duration::from_millis(500)).await;
@@ -234,7 +234,7 @@ async fn a_host_does_not_append_a_configuration() {
     batch.publish("", Some(&machines.configuration(&[("workstation", &key)])));
     assert_eq!(batch.events.keys().next().unwrap().type_name(), Signed::<Configuration>::TYPE);
     assert!(timeout(Duration::from_secs(2), log.append(batch)).await.is_err());
-    assert_eq!(position(&machines.store.durable(Author::Locket)).await, start);
+    assert_eq!(position(&machines.store.log(Author::Locket)).await, start);
 }
 
 // r[host.login] r[key.authority]
@@ -243,7 +243,7 @@ async fn a_login_requires_the_key_and_no_log() {
     let machines = Machines::new().await;
     let server = machines.server.public();
     let net = machines.host(&machines.server).await;
-    let _router = net.serve(None::<fn(Author) -> Ready<Durable>>, echo).spawn();
+    let _router = net.serve(None::<fn(Author) -> Ready<locket_log::Local>>, echo).spawn();
 
     let sent = vec![7; 1_000_000];
     let login = async |net: Net| {

@@ -16,7 +16,14 @@ use crate::{Call, Digest, Encoded, Event, Key, Position, Record};
 /// the batch may still be appended.
 ///
 /// [`tokio::time::timeout`]: https://docs.rs/tokio/latest/tokio/time/fn.timeout.html
-pub trait Log: Send + Sync {
+pub trait Log: Send + Sync + Sized {
+    /// Returns the same log, whose futures complete as soon as events are ordered.
+    ///
+    /// They do not wait until the events are durable, so nothing that depends on them can leave the
+    /// process. A log that is connected to that of another host returns itself.
+    #[must_use]
+    fn ordered(&self) -> Self;
+
     /// Returns the current events, or those after a position, whose keys start with one of
     /// `prefixes`.
     ///
@@ -63,11 +70,6 @@ pub trait Log: Send + Sync {
     /// Returns the contents of a blob, or `None` if the log does not have it.
     fn load(&self, digest: Digest) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send;
 }
-
-/// A [`Log`] whose futures complete when every event that has been ordered up to then is durable.
-///
-/// Replies to other hosts, effects and web responses depend on it.
-pub trait DurableLog: Log {}
 
 /// Events in the order of their positions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

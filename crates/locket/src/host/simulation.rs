@@ -498,10 +498,6 @@ impl Machine for Simulated {
                 world.set_profile(profile.contains("/system-profiles/"), path);
                 Ok(String::new())
             }
-            ("find", ["/run/nixos", ..]) => {
-                let is_half = self.world().memory.contains_key(Path::new(START_LIST));
-                Ok(if is_half { START_LIST } else { "" }.into())
-            }
             ("mkdir", _) => Ok(String::new()),
             ("bootctl", ["--print-esp-path"]) => Ok("/boot".into()),
             ("rm", ["--force", "/boot/loader/loader.tmp"]) => {
@@ -585,10 +581,15 @@ impl Machine for Simulated {
 }
 
 /// A log with an archive for each system, whose contents are its path.
+#[derive(Clone)]
 struct Archives(BTreeMap<Digest, String>);
 
 #[expect(clippy::unused_async_trait_impl, reason = "the trait has asynchronous functions")]
 impl Log for Archives {
+    fn ordered(&self) -> Self {
+        self.clone()
+    }
+
     async fn read(&self, _: &[Key], _: Option<Position>) -> Page {
         pending().await
     }

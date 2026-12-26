@@ -22,13 +22,13 @@ const PROFILE: &str = "/nix/var/nix/profiles/system";
 /// boot entries.
 const KEPT: &str = "/nix/var/nix/profiles/system-profiles/booted";
 
-/// The arguments of `find` for the files that a switch leaves if it ends before it has started all
-/// units, or an activation on macOS before it has succeeded.
+/// The files that a switch leaves if it ends before it has started all units, or an activation on
+/// macOS before it has succeeded.
 const INCOMPLETE: &[&str] = if IS_MAC {
     &["/var/lib/locket/activating"]
 } else {
     // `switch-to-configuration` removes a list when the units in it have started.
-    &["/run/nixos", "-regex", r".*/\(start\|restart\|reload\)-list"]
+    &["/run/nixos/start-list", "/run/nixos/restart-list", "/run/nixos/reload-list"]
 };
 
 /// The unit that runs `switch-to-configuration`. It continues if the switch restarts the daemon.
@@ -133,7 +133,10 @@ async fn observe(machine: &impl Machine, wanted: &str) -> Result<State> {
     for part in ["kernel", "initrd", "kernel-modules", "switch-inhibitors"] {
         is_booted &= is_same(machine, part, BOOTED, wanted).await?;
     }
-    let is_complete = machine.run("find", INCOMPLETE).await.unwrap_or_default().is_empty();
+    let mut is_complete = true;
+    for file in INCOMPLETE {
+        is_complete &= machine.read(Path::new(file)).await?.is_none();
+    }
     let entries = entries(machine, wanted).await?;
     Ok(State {
         running: target(machine, RUNNING).await?,
@@ -178,7 +181,7 @@ async fn entries(machine: &impl Machine, system: &str) -> Result<Vec<Value>> {
 /// Returns whether `system` has booted successfully: then an entry of it has no limit.
 async fn has_booted(machine: &impl Machine, system: &str) -> bool {
     // In emergency mode, `/boot` may not be mounted.
-    let entries = entries(machine, system).await.unwrap_or_default();
+    let entries = logged(entries(machine, system).await).unwrap_or_default();
     entries.iter().any(|entry| entry["triesLeft"].is_null())
 }
 
@@ -199,8 +202,11 @@ async fn is_switching(machine: &impl Machine) -> Result<bool> {
 
 /// Returns whether a user has a session. One that is closing has ended and left processes behind.
 async fn is_used(machine: &impl Machine) -> bool {
+    if IS_MAC {
+        return false;
+    }
     // Without `logind`, nobody can log in.
-    let list = machine.run("loginctl", &["list-sessions", "--json=short"]).await;
+    let list = logged(machine.run("loginctl", &["list-sessions", "--json=short"]).await);
     let list = serde_json::from_str::<Vec<Value>>(&list.unwrap_or_default()).unwrap_or_default();
     for session in list {
         let (id, class) = (session["session"].as_str(), session["class"].as_str());
@@ -263,8 +269,7 @@ pub(crate) async fn switch(
                     return Ok(Some(Outcome::Failed(messages)));
                 }
                 Step::End(outcome) => {
-                    // The unit has failed if the system ran before the host received its secrets.
-                    drop(systemctl(machine, &["start", "locket-secrets"]).await);
+                    start_secrets(machine, system).await;
                     return Ok(Some(outcome));
                 }
             }
@@ -316,8 +321,16 @@ async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
     // `test` is `switch` without the boot loader.
     let run = [&run[..], &[activate, "test"]].concat();
     // It can fail although the system runs, because one of its units has failed.
-    drop(machine.run("systemd-run", &run).await);
+    logged(machine.run("systemd-run", &run).await);
     Ok(())
+}
+
+/// Decrypts the secrets if the system ran before the host received them: then the unit has failed.
+async fn start_secrets(machine: &impl Machine, system: &System) {
+    // On macOS, the activation decrypts them.
+    if !IS_MAC && !system.secrets.is_empty() {
+        logged(systemctl(machine, &["start", "locket-secrets"]).await);
+    }
 }
 
 // r[host.connected]
@@ -332,24 +345,24 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
     let (mut system, mut changed, mut settled) = (String::new(), Instant::now(), Instant::now());
     loop {
         sleep(Duration::from_secs(1)).await;
-        let running = target(machine, RUNNING).await.unwrap_or_default();
+        let running = logged(target(machine, RUNNING).await).unwrap_or_default();
         if running != system {
             (system, changed, settled) = (running, Instant::now(), Instant::now());
         }
         // Some switches never end.
-        if changed.elapsed() < limit && is_switching(machine).await.unwrap_or_default() {
+        if changed.elapsed() < limit && logged(is_switching(machine).await) == Some(true) {
             settled = Instant::now();
         }
         // The daemon notices after up to 20 s that a switch has broken its connection.
         if settled.elapsed() < Duration::from_secs(30) {
-            drop(machine.run("rm", &["--force", CONNECTED]).await);
+            logged(machine.run("rm", &["--force", CONNECTED]).await);
             continue;
         }
-        let is_booted = target(machine, BOOTED).await.is_ok_and(|booted| booted == system);
+        let is_booted = logged(target(machine, BOOTED).await).as_ref() == Some(&system);
         if let Ok(Some(_)) = machine.read(Path::new(CONNECTED)).await {
             settled = Instant::now();
             if is_booted {
-                drop(keep(machine, &system).await);
+                logged(keep(machine, &system).await);
             }
         } else if settled.elapsed() < limit || is_used(machine).await {
             continue;
@@ -357,7 +370,7 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
             ensure!(is_booted && has_booted(machine, &system).await, "not connected in {limit:?}");
         }
         // This is last, as a switch that begins does not start a watch that is running.
-        if !is_switching(machine).await.unwrap_or(true) {
+        if logged(is_switching(machine).await) == Some(false) {
             return Ok(());
         }
     }
@@ -403,7 +416,8 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
     let mut published = None;
     loop {
         sleep(Duration::from_secs(10)).await;
-        let Ok(units) = failed_units(machine).await.map(Some) else { continue };
+        let Some(units) = logged(failed_units(machine).await) else { continue };
+        let units = Some(units);
         if units != published {
             let mut failures = BTreeMap::new();
             for unit in units.iter().flatten() {
@@ -424,6 +438,11 @@ async fn failed_units(machine: &impl Machine) -> Result<Vec<String>> {
     let list = systemctl(machine, &list).await?;
     // The name is the first word of a line.
     Ok(list.lines().filter_map(|line| line.split(' ').next()).map(Into::into).collect())
+}
+
+/// Returns the value, or logs the error.
+fn logged<T>(result: Result<T>) -> Option<T> {
+    result.inspect_err(|error| tracing::warn!("{error:#}")).ok()
 }
 
 async fn systemctl(machine: &impl Machine, arguments: &[&str]) -> Result<String> {

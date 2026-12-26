@@ -1,7 +1,7 @@
 use std::{collections::HashMap, error::Error, io, pin::pin, sync::Arc, time::Duration};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use locket_core::{AppendError, Batch, Digest, DurableLog, Key, Log, Page, Position, PublicKey};
+use locket_core::{AppendError, Batch, Digest, Key, Log, Page, Position, PublicKey};
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncSeekExt},
@@ -46,9 +46,11 @@ impl Client {
     }
 }
 
-impl DurableLog for Client {}
-
 impl Log for Client {
+    fn ordered(&self) -> Self {
+        self.clone()
+    }
+
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
         retry(|| async {
             let open = self.pages.lock().await.remove(prefixes);

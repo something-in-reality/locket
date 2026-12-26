@@ -15,6 +15,11 @@
       fsType = "vfat";
     };
   };
+  # By this directory the driver copies files.
+  fileSystems."/tmp/shared" = {
+    device = "shared";
+    fsType = "virtiofs";
+  };
   boot = {
     initrd.availableKernelModules = [
       "virtio_pci"

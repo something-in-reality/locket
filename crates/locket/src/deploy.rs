@@ -13,11 +13,11 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
     App, AppName, AppendError, Archive, Argument, Batch, Configuration, Connected, Declared,
-    Digest, Encoded, Encrypted, Failed, Handled, HostName, Key, Log, Outcome, Position, Request,
-    Route, SecretKey, Signed, Switched, System, Target, derive_key, is_private,
+    Digest, Encoded, Encrypted, HostName, Key, Log, Outcome, Position, Route, SecretKey, Signed,
+    Switched, System, Target, derive_key, is_private,
 };
 use locket_net::{Net, Public};
-use locket_runtime::{LinkError, Shape, World, link};
+use locket_runtime::{LinkError, Shape, World, begin, link};
 use tokio::time::{Instant, timeout};
 
 use crate::{diff, key, nix, providers};
@@ -97,62 +97,46 @@ impl<L: Log> Locket<L> {
     pub(crate) async fn deploy(&self) -> Result<ExitCode> {
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
-        let (mut hosts, Linked { declared, shapes, components, records, .. }) =
-            self.prepare(&deployed).await?;
-        self.store(&mut hosts, &components).await?;
+        let (mut hosts, linked) = self.prepare(&deployed).await?;
+        self.store(&mut hosts, &linked.components).await?;
+        let Linked { declared, records, .. } = &linked;
 
         let number = deployed.configuration.number + 1;
-        let next = Configuration { number, hosts, declared: Encoded::new(&declared), commit };
+        let next = Configuration { number, hosts, declared: Encoded::new(declared), commit };
         // A public host orders the certificate of a new name as soon as it has the configuration.
         let account = providers::cloudflare(&self.key, false)?;
-        let named = providers::names(account.as_ref(), &self.log, &declared, &records).await;
-        let position = self.publish(&next, &shapes).await?;
+        let named = providers::names(account.as_ref(), &self.log, declared, records).await;
+        let position = self.publish(&next, &linked).await?;
         println!("deployment {number}");
         let succeeded = self.follow(position, &next, |line| println!("{line}")).await;
         // An address was not known yet.
         if named.is_err() {
-            providers::names(account.as_ref(), &self.log, &declared, &records).await?;
+            providers::names(account.as_ref(), &self.log, declared, records).await?;
         }
         Ok(u8::from(!succeeded).into())
     }
 
-    /// Publishes the configuration and the shapes, and removes the state of each app that is not in
-    /// it.
+    /// Publishes the configuration, the shapes, and the state with which the apps begin.
     ///
     /// # Errors
     ///
     /// Returns an error if the log has another configuration than the previous one.
-    async fn publish(
-        &self,
-        next: &Configuration,
-        shapes: &BTreeMap<String, Shape>,
-    ) -> Result<Position> {
+    async fn publish(&self, next: &Configuration, linked: &Linked) -> Result<Position> {
         let signed = Signed::new(next, &self.key);
-        let apps = next.declared.decode::<Declared>()?.apps;
-        let states = [Key::of::<Handled>(""), Key::of::<Request>(""), Key::of::<Failed>("")];
+        let apps = linked.declared.apps.iter();
+        let apps = apps.map(|(name, app)| (name.clone(), &linked.worlds[&app.component])).collect();
         loop {
             let deployed = self.deployed().await?;
             ensure!(
                 deployed.configuration.number + 1 == next.number,
                 "another deployment was published in the meantime: run `locket deploy` again"
             );
-            let page = self.log.read(&states, None).await;
             let mut batch = Batch::after(deployed.position);
+            begin(&self.log, &mut batch, &apps).await;
             batch.publish("", Some(&signed));
             // r[event.shape]
-            for (ty, shape) in shapes {
+            for (ty, shape) in &linked.shapes {
                 batch.publish(ty, Some(shape));
-            }
-            for app in deployed.declared.apps.keys().filter(|app| !apps.contains_key(app)) {
-                // A call of the app can be appended until it is removed.
-                let states = states.iter().map(|ty| Key::from(format!("{ty}/{app}")));
-                batch.reads.extend(states);
-            }
-            for event in page.events {
-                let app = event.key.id().split('/').next().and_then(|app| app.parse().ok());
-                if app.is_none_or(|app: AppName| !apps.contains_key(&app)) {
-                    batch.events.insert(event.key, None);
-                }
             }
             match self.log.append(batch).await {
                 Err(AppendError::Conflict(_)) => {}
@@ -375,8 +359,9 @@ fn routes(
 mod tests {
     use std::{cell::RefCell, path::Path};
 
-    use locket_core::Author;
-    use locket_log::{Durable, Store, storage};
+    use locket_core::{Author, Failed, Handled, Request};
+    use locket_log::{Local, Store, storage};
+    use locket_runtime::Parameter;
     use serde_json::json;
 
     use super::*;
@@ -384,11 +369,11 @@ mod tests {
     /// The smallest component.
     const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
 
-    async fn locket() -> Locket<Durable> {
+    async fn locket() -> Locket<Local> {
         let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
         let declared = r#"{ "log": { "hosts": ["server"], "storage": "" }, "hosts": {} }"#;
         let declared = serde_json::from_str(declared).unwrap();
-        Locket { key: SecretKey::generate(), declared, log: store.durable(Author::Locket) }
+        Locket { key: SecretKey::generate(), declared, log: store.log(Author::Locket) }
     }
 
     fn apps(directory: &Path, settings: &str, secrets: &str) -> BTreeMap<AppName, nix::App> {
@@ -402,7 +387,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_deployment_removes_the_state_of_an_app() {
+    async fn a_deployment_sets_the_state_with_which_the_apps_begin() {
         let locket = locket().await;
         let component = locket.log.store(COMPONENT).await.unwrap();
         let configuration = |number, apps: &[&str]| {
@@ -411,22 +396,42 @@ mod tests {
             let declared = Encoded::new(&Declared { apps, ..Declared::default() });
             Configuration { number, hosts: BTreeMap::new(), declared, commit: String::new() }
         };
-        let publish = async |next: &Configuration| locket.publish(next, &BTreeMap::new()).await;
-        publish(&configuration(1, &["blog", "shop"])).await.unwrap();
-        let start = locket.deployed().await.unwrap().position;
-        let mut batch = Batch::after(start);
+        let publish = async |next: &Configuration, types: &[&str]| {
+            let mut world = World::of(COMPONENT).unwrap();
+            world.parameters.insert("mail".into(), Parameter::Account);
+            let shape = &Shape::core()["switched@1"];
+            world.handles = types.iter().map(|ty| ((*ty).to_owned(), shape.clone())).collect();
+            let (declared, worlds) = (next.declared.decode().unwrap(), [(component, world)].into());
+            let (shapes, components, records) = (BTreeMap::new(), Vec::new(), Vec::new());
+            locket.publish(next, &Linked { declared, worlds, shapes, components, records }).await
+        };
+        let states = async || {
+            let states = [Key::of::<Handled>(""), Key::of::<Request>(""), Key::of::<Failed>("")];
+            let events = locket.log.read(&states, None).await.events;
+            events.iter().map(|event| event.key.to_string()).collect::<BTreeSet<_>>()
+        };
+        publish(&configuration(1, &["blog", "shop"]), &["order@1", "sale@1"]).await.unwrap();
+        let begun = ["blog/order@1", "blog/sale@1", "shop/order@1", "shop/sale@1"];
+        assert_eq!(states().await, begun.map(|id| format!("handled@1/{id}")).into());
+
+        let mut batch = Batch::after(locket.log.read(&[], None).await.position);
+        let (method, path) = ("POST".to_owned(), "/".to_owned());
+        let request = Request { method, path, headers: Vec::new(), body: Vec::new() };
         for app in ["blog", "shop"] {
-            batch.publish(format_args!("{app}/order@1"), Some(&Handled { position: 1 }));
+            batch.publish(format_args!("{app}/order@1"), Some(&Handled { position: Some(1) }));
+            batch.publish(format_args!("{app}/mail/1"), Some(&request));
+            batch.publish(format_args!("{app}/former/1"), Some(&request));
             batch.publish(app, Some(&Failed { reason: String::new() }));
+            batch.publish(format_args!("{app}/server"), Some(&Failed { reason: String::new() }));
         }
         locket.log.append(batch).await.unwrap();
 
-        publish(&configuration(2, &["shop"])).await.unwrap();
-        let states = [Key::of::<Handled>(""), Key::of::<Failed>("")];
-        let left = locket.log.read(&states, None).await.events;
-        let left = left.iter().map(|event| event.key.id()).collect::<Vec<_>>();
-        assert_eq!(left, ["shop", "shop/order@1"]);
-        assert!(publish(&configuration(2, &[])).await.is_err(), "the number is taken");
+        publish(&configuration(2, &["shop"]), &["order@1", "stock@1"]).await.unwrap();
+        let left = ["handled@1/shop/order@1", "handled@1/shop/stock@1", "request@1/shop/mail/1"];
+        assert_eq!(states().await, left.map(str::to_owned).into());
+        let page = locket.log.read(&[Key::of::<Handled>("shop/order@1")], None).await;
+        assert_eq!(page.events[0].decode().unwrap(), Some(Handled { position: Some(1) }));
+        assert!(publish(&configuration(2, &[]), &[]).await.is_err(), "the number is taken");
     }
 
     // r[deploy.linked]

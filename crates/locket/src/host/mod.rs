@@ -20,7 +20,7 @@ use std::{collections::BTreeMap, env, io, path::Path, time::Duration};
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use http::Request;
-use locket_core::{Author, Connected, Credential, DurableLog, HostName, Key, Log, Storage};
+use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage};
 use locket_log::{Store, storage};
 use locket_net::{Net, Public, Stream};
 use locket_runtime::Runtime;
@@ -45,7 +45,14 @@ pub(crate) async fn secrets(link: &str) -> Result<()> {
 
 /// Waits until the daemon has been connected, or fails if the host has to reboot.
 pub(crate) async fn watch(limit: Duration) -> Result<()> {
+    print_messages();
     system::watch(&Native, limit).await
+}
+
+/// Prints the messages of this program, which systemd writes to the journal.
+fn print_messages() {
+    let targets = Targets::new().with_target("locket", tracing::Level::INFO);
+    tracing_subscriber::registry().with(layer().without_time()).with(targets).init();
 }
 
 async fn credential() -> Result<Credential> {
@@ -56,8 +63,7 @@ async fn credential() -> Result<Credential> {
 
 /// Runs the daemon until it is terminated or the log is closed.
 pub(crate) async fn run() -> Result<()> {
-    let targets = Targets::new().with_target("locket", tracing::Level::INFO);
-    tracing_subscriber::registry().with(layer().without_time()).with(targets).init();
+    print_messages();
     let mut terminate = unix::signal(unix::SignalKind::terminate())?;
     let credential = credential().await?;
     let net = Net::host(credential.key.clone(), credential.locket, Public).await?;
@@ -67,7 +73,7 @@ pub(crate) async fn run() -> Result<()> {
     let directory = if cfg!(target_os = "macos") { "/etc/ssh/locket" } else { "/run/locket" };
     let file = Path::new(directory).join("authorized_keys");
     Native.write(&file, login_key.as_bytes()).await?;
-    let log = |peer| async { STORE.wait().await.durable(peer) };
+    let log = |peer| async { STORE.wait().await.log(peer) };
     let web = Web::default();
     let router = net.serve(credential.storage.as_ref().map(|_| log), login);
     let router = router.accept(locket_web::ALPN, web.clone()).spawn();
@@ -98,12 +104,12 @@ async fn mark_connected(credential: &Credential, net: &Net) -> Result<()> {
 async fn work(credential: &Credential, net: &Net, web: Web) -> Result<()> {
     let Some(storage) = &credential.storage else {
         let log = net.log(credential.log_host);
-        return follow(credential, log.clone(), log, net, web).await;
+        return follow(credential, log, net, web).await;
     };
     let store = open(storage).await;
     let host = Author::Host(credential.name.clone());
     tokio::select! {
-        result = follow(credential, store.ordered(host.clone()), store.durable(host), net, web) => result,
+        result = follow(credential, store.log(host), net, web) => result,
         () = publish_connected(&credential.name, &store, net.hosts()) => Ok(()),
         error = store.closed() => Err(anyhow!("the log is closed: {error}")),
     }
@@ -123,15 +129,14 @@ async fn open(Storage { url, key }: &Storage) -> Store {
 }
 
 /// Runs what the log declares for this host, and publishes its state.
-async fn follow<L: Log + 'static, D: DurableLog + Clone + 'static>(
+async fn follow<L: Log + Clone + 'static>(
     credential: &Credential,
     log: L,
-    durable: D,
     net: &Net,
     web: Web,
 ) -> Result<()> {
     let (host, key) = (credential.name.clone(), credential.key.clone());
-    let runtime = Runtime::new(host.clone(), key, log, durable.clone(), web::Internet::new()?)
+    let runtime = Runtime::new(host.clone(), key, log.clone(), web::Internet::new()?)
         .map_err(|error| anyhow!("{error:#}"))?;
     let (served, apps) = watch::channel(Served::new());
     let respond = move |name, request: Request<Bytes>| {
@@ -141,16 +146,16 @@ async fn follow<L: Log + 'static, D: DurableLog + Clone + 'static>(
     let apps = Apps { host, runtime, running: Vec::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = &*Box::leak(Box::new(threads));
-    let (net, requests, log) = (net.clone(), credential.clone(), durable.clone());
+    let (net, requests, durable) = (net.clone(), credential.clone(), log.clone());
     threads.spawn(async move {
-        if let Err(error) = web.serve(&net, &requests, log, respond).await {
+        if let Err(error) = web.serve(&net, &requests, durable, respond).await {
             tracing::error!("web requests are not answered: {error}");
         }
     });
-    let (follower, log) = (credential.clone(), durable.clone());
+    let (follower, durable) = (credential.clone(), log.clone());
     tokio::select! {
-        ended = threads.spawn_blocking(|| threads.block_on(apps.follow(follower, log))) => Ok(ended?),
-        () = system::publish_failed(&Native, &credential.name, &durable) => Ok(()),
+        ended = threads.spawn_blocking(|| threads.block_on(apps.follow(follower, durable))) => Ok(ended?),
+        () = system::publish_failed(&Native, &credential.name, &log) => Ok(()),
     }
 }
 
@@ -167,7 +172,7 @@ async fn publish_connected(
 ) {
     const LIMIT: Duration = Duration::from_secs(60);
     let start = Instant::now();
-    let log = store.durable(Author::Host(host.clone()));
+    let log = store.log(Author::Host(host.clone()));
     let before = log.read(&[Key::of::<Connected>("")], None).await.events;
     loop {
         // The hosts that were connected before this start have the same time to connect again.
@@ -205,7 +210,7 @@ mod tests {
         let storage = storage("memory:///", None).unwrap();
         let store = Store::open(storage).await.unwrap();
         let host = "server".parse::<HostName>().unwrap();
-        let log = store.ordered(Author::Host(host.clone()));
+        let log = store.log(Author::Host(host.clone()));
         let before = ["phone", "workstation"].map(|id| (id.to_owned(), Connected::Connected));
         publish(&log, "", before.into()).await;
 

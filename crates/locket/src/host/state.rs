@@ -40,7 +40,7 @@ mod tests {
     #[tokio::test]
     async fn published_values_replace_those_below_the_prefix() {
         let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
-        let log = store.ordered(Author::Host("server".parse().unwrap()));
+        let log = store.log(Author::Host("server".parse().unwrap())).ordered();
         let failed = |id: &str, reason: &str| (id.to_owned(), FailedUnit { reason: reason.into() });
         let values = async || {
             let events = log.read(&[Key::ALL], None).await.events;
