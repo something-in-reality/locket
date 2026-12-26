@@ -21,6 +21,9 @@
     "api.resend.com"
     "cache.nixos.org"
   ];
+  # 90 s in place of 600 s.
+  systemd.services.locket-connected.serviceConfig.ExecStart =
+    lib.mkForce "${lib.getExe' config.services.locket.package "locket"} host watch 90";
   # Its voices have 700 MB.
   services.speechd.enable = false;
   # What the user of the workstation runs. `nix` evaluates and builds nothing: it prints what the flake check has
@@ -38,6 +41,7 @@
       ''
     ))
   ];
+  system.switch.inhibitors.test = lib.mkDefault "1";
   security.pki.certificateFiles = [ ./ca.pem ];
   # The cache of the test does not sign.
   nix.settings.require-sigs = false;
