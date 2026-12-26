@@ -1,10 +1,11 @@
-# A nix-darwin host: the daemon `locket host`, `sshd` for its logins, and how it switches to another system.
+# A nix-darwin host: the daemon `locket host`, its secrets, `sshd` for its logins, and how it switches to another system.
 #
-# This module and the daemon share:
+# This module and `locket` share:
 #
 # - `/var/lib/locket/credential/locket`: the credential of the host.
-# - `/nix/var/nix/profiles/locket`: the system to switch to. The daemon writes its secrets into the directory `/run/secrets`
-#   and starts `locket-switch`, which activates it and then makes it the system of the next start.
+# - `locket host secrets <system>`: decrypts the secrets of the system into the directory `/run/secrets`.
+# - `/nix/var/nix/profiles/locket`: the system to switch to. The daemon starts `locket-switch`, which activates it and then
+#   makes it the system of the next start.
 # - `/var/log/<name>.log`: what the daemon `<name>` prints. The end of it is the reason of a failure.
 # - `$LOCKET_SSHD`: `sshd` serves each connection to this address, and accepts the key in `/etc/ssh/locket_authorized_keys`, a
 #   file that the daemon writes, for every user. For a Unix socket, the `sshd` of macOS can't begin a session, as its audit
@@ -18,6 +19,7 @@
 let
   cfg = config.services.locket;
   daemon = "${lib.getExe' cfg.package "locket"} host";
+  credential = "/var/lib/locket/credential";
   next = "/nix/var/nix/profiles/locket";
   sshd = {
     SockNodeName = "127.0.0.1";
@@ -30,6 +32,10 @@ in
       type = lib.types.package;
       description = "The package with `locket`.";
     };
+    secrets = lib.mkOption {
+      type = lib.types.attrsOf lib.types.path;
+      description = "The encrypted secrets, by their paths in `/run/secrets`.";
+    };
     launcher = lib.mkOption {
       type = lib.types.path;
       default = "/usr/bin/env";
@@ -37,30 +43,29 @@ in
     };
   };
 
-  config.launchd.daemons = {
-    locket = {
+  config = {
+    launchd.daemons.locket = {
       script = ''
         exec 2>> /var/log/locket.log
         /usr/bin/install -d -m 0700 /run/locket /run/secrets /var/lib/locket
-        until [ -e /run/current-system ]; do sleep 1; done
-        ${daemon} secrets
+        ${daemon} secrets ${config.system.profile}
         exec ${daemon}
       '';
-      environment.CREDENTIALS_DIRECTORY = "/var/lib/locket/credential";
+      environment.CREDENTIALS_DIRECTORY = credential;
       environment.LOCKET_SSHD = "${sshd.SockNodeName}:${sshd.SockServiceName}";
       environment.PATH = "${config.nix.package}/bin:${pkgs.coreutils}/bin:/usr/bin:/bin";
       serviceConfig.KeepAlive = true;
     };
 
     # The same in every system, so that an activation does not end it.
-    locket-switch.serviceConfig.ProgramArguments = [
+    launchd.daemons.locket-switch.serviceConfig.ProgramArguments = [
       cfg.launcher
       "/bin/sh"
       "-c"
       "{ ${next}/activate && ${next}/sw/bin/nix-env -p ${config.system.profile} --set $(cat ${next}/systemConfig); } > /var/log/locket-switch.log 2>&1"
     ];
 
-    locket-sshd.serviceConfig = {
+    launchd.daemons.locket-sshd.serviceConfig = {
       ProgramArguments = [
         "/usr/sbin/sshd"
         "-i"
@@ -71,5 +76,12 @@ in
       inetdCompatibility.Wait = false;
       StandardErrorPath = "/dev/null";
     };
+
+    # Before the daemons of the system start. The first line changes the system with its secrets.
+    system.activationScripts.extraActivation.text = ''
+      # ${toString (lib.attrValues cfg.secrets)}
+      rm -rf /run/secrets && mkdir -m 0700 /run/secrets
+      CREDENTIALS_DIRECTORY=${credential} ${daemon} secrets "$systemConfig" || true
+    '';
   };
 }

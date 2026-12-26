@@ -86,9 +86,9 @@ An activation makes the disk of a guest that has none, and writes the credential
 
 ### Switch
 
-The rules `r[host.once]` and `r[host.connected]` do not apply, since macOS has no boot assessment. The outcomes are `switched` and `failed`.
+The table of RFC 0001 decides what the host does. macOS has no boot entries, boot assessment and switch inhibitors, so the machine has always booted its system, and no row with a boot or a restart applies. The outcomes are `switched` and `failed`. `r[host.connected]` does not apply.
 
-The daemon copies the system, makes it the current one of the profile `/nix/var/nix/profiles/locket`, writes its secrets, and starts the launchd job `org.nixos.locket-switch`. The job runs `activate` of this profile, and then makes the system the current one of the profile `system`. `services.locket.launcher` is the program of the job, and by default `/usr/bin/env`. Its definition is the same in every system, so an activation does not end it, while the job of the daemon is replaced if it has changed. A start of the daemon continues with what it finds: it waits for the job if that runs, and otherwise compares `/run/current-system` and the profile with the configuration.
+The daemon copies the system, makes it the current one of the profile `/nix/var/nix/profiles/locket`, and starts the launchd job `org.nixos.locket-switch`. The job runs `activate` of this profile, and then makes the system the current one of the profile `system`. `services.locket.launcher` is the program of the job, and by default `/usr/bin/env`. Its definition is the same in every system, so an activation does not end it, while the job of the daemon is replaced if it has changed. A start of the daemon continues with what it finds: it waits for the job if that runs, and otherwise compares `/run/current-system` and the profile with the configuration.
 
 > `r[macos.profile]` A host MUST make a system the current one of the profile `system` only after its activation has succeeded.
 
@@ -98,7 +98,7 @@ At a start, nix-darwin sets `/run/current-system` to the system of this profile 
 
 ### Secrets
 
-The daemon writes the secrets of the system before an activation, and again when it starts, as `/run` is emptied when the machine starts. A secret that has changed does not restart the daemons that use it.
+An activation replaces the secrets before it starts the daemons of the system. The daemon writes them again when it starts, as `/run` is emptied when the machine starts. The system depends on its encrypted secrets, so a secret that has changed leads to a switch. The switch does not restart the daemons that use the secret, which differs from NixOS.
 
 ### Failed jobs
 

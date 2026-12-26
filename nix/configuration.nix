@@ -94,14 +94,14 @@ let
       ++ map (imported name "users") host.users
       ++ [
         (if isDarwin host then ./darwin.nix else ./host.nix)
-        { services.locket.package = lib.mkDefault self.packages.${host.platform}.default; }
+        {
+          services.locket = {
+            package = lib.mkDefault self.packages.${host.platform}.default;
+            secrets = secretsOf host;
+          }
+          // lib.optionalAttrs (!isDarwin host) { inherit (host) public; };
+        }
       ]
-      ++ lib.optional (!isDarwin host) {
-        services.locket = {
-          secrets = secretsOf host;
-          inherit (host) public;
-        };
-      }
       ++ lib.optionals (host.users != [ ]) [
         hjem.${if isDarwin host then "darwinModules" else "nixosModules"}.default
         {
