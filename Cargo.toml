@@ -27,22 +27,27 @@ allow_attributes_without_reason = "warn"
 
 [workspace.dependencies]
 aes-siv = "0.8"
+async-trait = "0.1"
 blake3 = "1"
 bytes = { version = "1", features = ["serde"] }
 data-encoding = "2"
 derive_more = { version = "2", features = ["debug", "display", "from", "into"] }
-futures = "0.3"
+futures = { version = "0.3", default-features = false, features = ["std"] }
 iroh = "1.7"
 iroh-base = { version = "1.7", features = ["key"] }
-locket-core = { path = "crates/core" }
 jiff = { version = "1", features = ["serde"] }
+locket-core = { path = "crates/core" }
+locket-log = { path = "crates/log" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
+rand = "0.10"
 serde = { version = "1", features = ["derive"] }
+slatedb = { version = "=0.18.1", default-features = false, features = ["gcp", "moka"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
 tracing = "0.1"
+url = "2"
 wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros"] }
 zeroize = "1"
 

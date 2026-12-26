@@ -49,7 +49,7 @@ async fn first_stream(
 }
 
 fn refuse(connection: &Connection) {
-    connection.close(1u8.into(), b"this machine is not in the configuration");
+    connection.close(1u8.into(), b"this machine is not a member of the locket");
 }
 
 impl<S, F> ProtocolHandler for LoginHandler<S>

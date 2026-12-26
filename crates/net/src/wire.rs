@@ -47,11 +47,12 @@ fn codec() -> LengthDelimitedCodec {
     LengthDelimitedCodec::builder().max_frame_length(u32::MAX as usize).new_codec()
 }
 
-/// Returns what the connecting machine signs with its key. It differs for every connection.
+/// Returns what the connecting machine signs with its key: the channel binding `tls-exporter` of
+/// [RFC 9266](https://www.rfc-editor.org/rfc/rfc9266), which differs for every connection.
 pub(crate) fn proof(connection: &Connection) -> io::Result<Vec<u8>> {
     let mut exported = [0; 32];
     connection
-        .export_keying_material(&mut exported, b"EXPORTER-locket", b"")
+        .export_keying_material(&mut exported, b"EXPORTER-Channel-Binding", b"")
         .map_err(|_| io::Error::other("the connection exports no keying material"))?;
     Ok([b"locket connection\0", &exported[..]].concat())
 }

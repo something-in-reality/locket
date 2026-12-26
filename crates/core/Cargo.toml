@@ -23,5 +23,9 @@ tokio.workspace = true
 wit-bindgen.workspace = true
 zeroize.workspace = true
 
+[features]
+# The tests that every implementation of `Log` passes.
+contract = ["tokio/io-util", "tokio/macros"]
+
 [lints]
 workspace = true

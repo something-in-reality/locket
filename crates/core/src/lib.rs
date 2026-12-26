@@ -39,6 +39,9 @@
 //! ```
 
 mod configuration;
+#[cfg(feature = "contract")]
+#[expect(clippy::unwrap_used, reason = "a test panics if it fails")]
+pub mod contract;
 mod encoding;
 mod event;
 mod key;
