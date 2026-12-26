@@ -439,8 +439,7 @@ mod tests {
             assert!(failed(after(Step::Boot, &other)));
         }
 
-        // A switch has been interrupted before it had started all units. Only this test covers it,
-        // as the simulation hardly ever comes to this state.
+        // A switch has been interrupted before it had started all units.
         assert_eq!(next(&State { is_complete: false, ..runs.clone() }), Step::Switch);
 
         // An entry has no attempt left during the last attempt, and after it has failed.
