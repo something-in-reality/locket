@@ -56,10 +56,7 @@ use iroh::{
 use locket_core::{Author, HostName, Log, PublicKey, SecretKey};
 use tokio::{io::Join, sync::watch};
 
-use crate::{
-    client::Client,
-    server::{LogHandler, LoginHandler},
-};
+use crate::{client::Client, server::Handler, wire::Call};
 
 pub use iroh::endpoint::{BindError, presets};
 
@@ -108,10 +105,6 @@ impl Net {
     /// It connects when it is used, and again after 1 s when the connection is lost. A blob is
     /// transferred through a temporary file, and [`load`](Log::load) returns it after it has
     /// verified the digest.
-    ///
-    /// # Panics
-    ///
-    /// Panics if it is called outside of a Tokio runtime.
     #[must_use]
     pub fn log(&self, host: PublicKey) -> impl Log + use<> {
         Client::new(self.clone(), host)
@@ -122,9 +115,9 @@ impl Net {
     /// # Errors
     ///
     /// Returns an error if the host can't be reached. If the host rejects the login, reading from
-    /// the stream returns an error.
+    /// the stream returns an error or nothing.
     pub async fn login(&self, host: PublicKey) -> io::Result<Stream> {
-        let (_, to, from) = self.connect(host, wire::LOGIN).await?;
+        let (to, from) = wire::call(&self.connect(host).await?, &Call::Login).await?;
         Ok(tokio::io::join(from, to))
     }
 
@@ -138,23 +131,19 @@ impl Net {
     /// is durable. The log is served to the holders of the locket's key and to the hosts of the
     /// current configuration, and a host that is removed loses its connection. Only a holder of the
     /// key can append a configuration.
-    pub fn serve<L, F>(
+    pub fn serve<L: Log + 'static, F: Future<Output = ()> + Send + 'static>(
         &self,
         locket: PublicKey,
         log: Option<impl Fn(Author) -> L + Send + Sync + 'static>,
         login: impl Fn(Stream) -> F + Send + Sync + 'static,
-    ) -> Router
-    where
-        L: Log + 'static,
-        F: Future<Output = ()> + Send + 'static,
-    {
-        let net = self.clone();
-        let mut router = Router::builder(self.endpoint.clone())
-            .accept(wire::LOGIN, LoginHandler { net: net.clone(), locket, login });
-        if let Some(log) = log {
-            router = router.accept(wire::LOG, LogHandler { net, locket, log });
-        }
-        router.spawn()
+    ) -> Router {
+        let handler = Handler {
+            net: self.clone(),
+            locket,
+            log: log.map(|log| Box::new(log) as _),
+            login: Box::new(move |stream| Box::pin(login(stream))),
+        };
+        Router::builder(self.endpoint.clone()).accept(wire::ALPN, handler).spawn()
     }
 
     /// Returns the hosts that are connected to the log of this host, or were in the last 60 s, and
@@ -175,24 +164,15 @@ impl Net {
 
     async fn bind(id: SecretKey, key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
         let endpoint = Endpoint::builder(preset).secret_key(id).bind().await?;
-        Ok(Self {
-            endpoint,
-            key,
-            connected: watch::Sender::default(),
-            hosts: watch::Sender::default(),
-        })
+        let (connected, hosts) = (watch::Sender::default(), watch::Sender::default());
+        Ok(Self { endpoint, key, connected, hosts })
     }
 
-    /// Opens a connection and its first stream, which begins with the proof.
-    async fn connect(
-        &self,
-        host: PublicKey,
-        protocol: &[u8],
-    ) -> io::Result<(Connection, SendStream, RecvStream)> {
-        let connection = self.endpoint.connect(host, protocol).await.map_err(io::Error::other)?;
-        let (mut to, from) = connection.open_bi().await?;
-        to.write_all(&self.key.sign(&wire::proof(&connection)?).to_bytes()).await?;
+    async fn connect(&self, host: PublicKey) -> io::Result<Connection> {
+        let connection = self.endpoint.connect(host, wire::ALPN).await.map_err(io::Error::other)?;
+        let proof = self.key.sign(&wire::proof(&connection)?);
+        connection.open_uni().await?.write_all(&proof.to_bytes()).await?;
         self.connected.send_replace(true);
-        Ok((connection, to, from))
+        Ok(connection)
     }
 }

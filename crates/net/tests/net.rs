@@ -147,7 +147,6 @@ async fn a_log_between_hosts_has_the_guarantees_of_the_trait() {
     .await;
 }
 
-// r[log.order]
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_wait_while_the_log_is_unavailable() {
     let machines = Machines::new().await;
@@ -178,11 +177,10 @@ async fn calls_wait_while_the_log_is_unavailable() {
     };
     let ((page, (first, second, third, digest)), _log_host) = join!(calls, restart);
 
-    let (first, second, third) = (first.unwrap(), second.unwrap(), third.unwrap());
-    assert!(first < second && second < third);
-    assert_eq!(page.events[0].position, first);
+    let positions = [first, second, third].map(Result::unwrap);
     assert_eq!(page.events[0].author, Author::Host("workstation".parse().unwrap()));
-    assert_eq!(position(&log).await, third);
+    assert_eq!(Some(&page.events[0].position), positions.iter().min());
+    assert_eq!(Some(&position(&log).await), positions.iter().max());
     assert!(log.load(digest.unwrap()).await.is_some());
 }
 

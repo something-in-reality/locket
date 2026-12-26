@@ -1893,6 +1893,7 @@ name = "locket-net"
 version = "0.6.0"
 dependencies = [
  "blake3",
+ "bytes",
  "data-encoding",
  "derive_more",
  "futures",
