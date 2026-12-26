@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    io,
+    io::{self, Cursor},
     pin::pin,
     sync::Arc,
 };
@@ -15,10 +15,13 @@ use slatedb::object_store::{
 };
 use tokio::{
     fs::File,
-    io::{AsyncRead, AsyncSeekExt as _, AsyncWriteExt as _, copy},
+    io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _, copy},
     sync::Mutex,
 };
-use tokio_util::io::{InspectReader, StreamReader};
+use tokio_util::{
+    either::Either,
+    io::{InspectReader, StreamReader},
+};
 
 use crate::{Error, events::Events};
 
@@ -35,28 +38,46 @@ fn path(digest: Digest) -> Path {
     Path::from_iter(["blobs", &digest.to_string()])
 }
 
-/// Reads `contents` into a temporary file, and returns their digest and the file.
-pub(crate) async fn receive(contents: impl AsyncRead) -> io::Result<(Digest, File)> {
-    let mut file = File::from_std(tempfile::tempfile()?);
+/// The contents of a blob: in memory if they are shorter than [`IN_MEMORY`], or else in a temporary
+/// file.
+pub(crate) type Contents = Either<Cursor<Vec<u8>>, File>;
+
+const IN_MEMORY: u64 = 1 << 20;
+
+/// Reads `contents` to their end, and returns them with their digest.
+pub(crate) async fn receive(contents: impl AsyncRead) -> io::Result<(Digest, Contents)> {
     let mut hasher = blake3::Hasher::new();
     let contents = pin!(contents);
     let mut contents = InspectReader::new(contents, |bytes| {
         hasher.update(bytes);
     });
-    copy(&mut contents, &mut file).await?;
-    file.rewind().await?;
-    Ok((hasher.finalize().into(), file))
+    let mut start = Vec::new();
+    let length = (&mut contents).take(IN_MEMORY).read_to_end(&mut start).await?;
+    let received = if (length as u64) < IN_MEMORY {
+        Either::Left(Cursor::new(start))
+    } else {
+        let mut file = File::from_std(tempfile::tempfile()?);
+        file.write_all(&start).await?;
+        copy(&mut contents, &mut file).await?;
+        file.rewind().await?;
+        Either::Right(file)
+    };
+    Ok((hasher.finalize().into(), received))
 }
 
 /// Writes a blob to the storage.
-pub(crate) async fn write(storage: &Storage, digest: Digest, mut contents: File) -> io::Result<()> {
+pub(crate) async fn write(
+    storage: &Storage,
+    digest: Digest,
+    mut contents: Contents,
+) -> io::Result<()> {
     let mut object = BufWriter::new(Arc::clone(storage), path(digest));
     copy(&mut contents, &mut object).await?;
     object.shutdown().await
 }
 
 /// Returns the contents of a blob, or `None` if the storage does not have it.
-pub(crate) async fn read(storage: &Storage, digest: Digest) -> io::Result<Option<File>> {
+pub(crate) async fn read(storage: &Storage, digest: Digest) -> io::Result<Option<Contents>> {
     let object = match storage.get(&path(digest)).await {
         Err(NotFound { .. }) => return Ok(None),
         object => object?.into_stream().map_err(io::Error::from),
