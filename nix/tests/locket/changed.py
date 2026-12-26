@@ -49,3 +49,15 @@ with subtest("a host whose disk is missing remains reachable, also in a boot tha
         good = f"grep -ls init={system}/ /boot/loader/entries/*.conf | grep -vF +"
         workstation.wait_until_succeeds(good, timeout=long)
     assert outcomes("workstation", 2) == ["switched"], outcomes("workstation", 2)
+
+with subtest("a switch that ended before it had started all units is done again by the next daemon"):
+    before = server.succeed("readlink -f /run/current-system").strip()
+    activated = f"until test $(readlink -f /run/current-system) != {before}; do :; done"
+    server.succeed(f"systemd-run --unit=interrupt sh -c '{activated}; systemctl kill --signal=KILL locket-switch'")
+    commit("example")
+    workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
+    wait_for("switched@1/server .*number: 3, outcome: failed")
+    server.succeed("find /run/nixos -name '*-list' | grep list")
+    server.succeed("systemctl restart locket")
+    wait_for("switched@1/server .*number: 3, outcome: switched")
+    server.fail("find /run/nixos -name '*-list' | grep list")
