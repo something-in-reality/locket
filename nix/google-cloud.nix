@@ -36,7 +36,7 @@ in
     };
   };
   boot = {
-    growPartition = lib.mkDefault true;
+    growPartition = config.fileSystems."/".autoResize;
     initrd.availableKernelModules = [
       "nvme"
       "virtio_pci"

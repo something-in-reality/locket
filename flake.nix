@@ -105,10 +105,7 @@
           default = (workspace pkgs).package;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          image-google-cloud = import ./nix/image.nix {
-            inherit self;
-            platform = pkgs.stdenv.hostPlatform.system;
-          };
+          image-google-cloud = (import ./nix/image.nix { inherit self pkgs; }).config.system.build.image;
         }
       );
       checks = each (
@@ -119,6 +116,9 @@
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           import ./nix/tests/locket.nix { inherit self pkgs; }
+          // {
+            google-cloud = import ./nix/tests/google-cloud.nix { inherit self pkgs; };
+          }
         )
       );
       devShells = each (pkgs: {

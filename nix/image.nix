@@ -1,9 +1,11 @@
-# The image with which a machine of Google Cloud starts: `disk.raw` in an archive, as Google Cloud imports it.
-{ self, platform }:
+# The system with which a machine of Google Cloud starts. `system.build.image` is an archive of `disk.raw`, as Google Cloud
+# imports it.
+{ self, pkgs }:
 let
   inherit (self.inputs.nixpkgs) lib;
+  platform = pkgs.stdenv.hostPlatform.system;
 in
-(lib.nixosSystem {
+lib.nixosSystem {
   modules = [
     (import ./host.nix {
       package = self.packages.${platform}.default;
@@ -39,4 +41,4 @@ in
       }
     )
   ];
-}).config.system.build.image
+}
