@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io, pin::pin, sync::Arc, time::Duration};
+use std::{collections::HashMap, error::Error, io, pin::pin, sync::Arc, time::Duration};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use locket_core::{AppendError, Batch, Digest, Key, Log, Page, Position, PublicKey};
@@ -103,12 +103,17 @@ impl Log for Client {
     }
 }
 
-/// Repeats `operation` until it succeeds.
+/// Repeats `operation` until it succeeds. The journal gets the first error.
 async fn retry<T, F: Future<Output = io::Result<T>>>(operation: impl Fn() -> F) -> T {
+    let mut has_failed = false;
     loop {
         match operation().await {
             Ok(value) => return value,
-            Err(error) => tracing::warn!("the log is unavailable: {error}"),
+            Err(error) if !has_failed => {
+                has_failed = true;
+                tracing::warn!("the log is unavailable: {}", error.source().unwrap_or(&error));
+            }
+            Err(_) => {}
         }
         sleep(Duration::from_secs(1)).await;
     }
