@@ -42,6 +42,7 @@ mod configuration;
 #[cfg(feature = "contract")]
 #[expect(clippy::unwrap_used, reason = "a test panics if it fails")]
 pub mod contract;
+mod credential;
 mod encoding;
 mod event;
 mod key;
@@ -51,6 +52,7 @@ mod records;
 pub use configuration::{
     App, AppName, Archive, Argument, Configuration, HostName, InvalidName, System,
 };
+pub use credential::{Credential, Storage};
 pub use encoding::{DecodeError, Digest, Encoded, Signed};
 pub use event::{Author, Event, Key, Position, Record};
 pub use key::{DecryptError, Encrypted, PublicKey, SecretKey, derive_key};

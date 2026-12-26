@@ -2154,6 +2154,7 @@ dependencies = [
  "postcard",
  "rand 0.10.4",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "wit-bindgen 0.64.1",
