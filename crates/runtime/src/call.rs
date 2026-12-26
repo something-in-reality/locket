@@ -29,8 +29,9 @@ use wasmtime_wasi_http::{
 
 use crate::{Parameter, Shape, World, requests};
 
-/// The fuel that a call can use, about one unit for each instruction.
-const LIMIT: u64 = 10_000_000_000;
+/// The fuel that a call can use: one unit for most instructions, and about 10 s on a current
+/// processor.
+const LIMIT: u64 = 100_000_000_000;
 
 /// The memory that a call can use.
 const MEMORY: usize = 256 << 20;

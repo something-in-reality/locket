@@ -11,11 +11,11 @@
 //! Running an app of a configuration, which is an event of the log:
 //!
 //! ```
-//! use locket_core::{App, AppName, Event, Log};
+//! use locket_core::{App, AppName, DurableLog, Event, Log};
 //! use locket_runtime::{Outside, Result, Runtime};
 //!
 //! async fn run(
-//!     runtime: &Runtime<impl Log + 'static, impl Log + 'static, impl Outside>,
+//!     runtime: &Runtime<impl Log + 'static, impl DurableLog + 'static, impl Outside>,
 //!     name: AppName,
 //!     app: &App,
 //!     configuration: &Event,

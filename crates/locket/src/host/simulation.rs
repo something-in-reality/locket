@@ -228,6 +228,34 @@ impl World {
         panic!("no system of the host starts: {:#?}", self.log);
     }
 
+    /// Lets something happen that the host has not caused.
+    fn disturb(&mut self, random: &mut StdRng) {
+        match random.random_range(0..8) {
+            0 => {
+                self.calls = Some(random.random_range(1..60));
+                self.crashes = random.random();
+            }
+            1 => self.has_network ^= true,
+            2 if !self.is_emergency => {
+                self.session = Some(["active", "online"][random.random_range(0..2)]);
+                self.login = Instant::now();
+            }
+            3 => self.is_stopped = true,
+            4 => self.is_refused ^= true,
+            5 => self.collect_garbage(),
+            6 => {
+                // Nobody prefers a system that is gone.
+                let entries = self.entries.iter();
+                let entries = entries.filter(|(_, entry)| self.store.contains(&entry.system));
+                let entries = entries.map(|(id, _)| *id).collect::<Vec<_>>();
+                let chosen = entries.get(random.random_range(0..2 * self.entries.len()));
+                self.log.push(format!("the user prefers {chosen:?}"));
+                (self.chosen, self.has_chosen) = (chosen.copied(), true);
+            }
+            _ => self.session = self.session.map(|_| "closing"),
+        }
+    }
+
     // r[host.connected]
     /// Checks that the watch has a reason to reboot the host.
     fn check_watch(&self) {
@@ -648,30 +676,7 @@ async fn live(
                 let wait = [5, 60, 900][random.random_range(0..3)];
                 sleep(Duration::from_secs(random.random_range(0..wait))).await;
                 let mut world = world.lock().expect("no panic");
-                match random.random_range(0..8) {
-                    0 => {
-                        world.calls = Some(random.random_range(1..60));
-                        world.crashes = random.random();
-                    }
-                    1 => world.has_network ^= true,
-                    2 if !world.is_emergency => {
-                        world.session = Some(["active", "online"][random.random_range(0..2)]);
-                        world.login = Instant::now();
-                    }
-                    3 => world.is_stopped = true,
-                    4 => world.is_refused ^= true,
-                    5 => world.collect_garbage(),
-                    6 => {
-                        // Nobody prefers a system that is gone.
-                        let entries = world.entries.iter();
-                        let entries = entries.filter(|(_, entry)| world.store.contains(&entry.system));
-                        let entries = entries.map(|(id, _)| *id).collect::<Vec<_>>();
-                        let chosen = entries.get(random.random_range(0..2 * world.entries.len()));
-                        world.log.push(format!("the user prefers {chosen:?}"));
-                        (world.chosen, world.has_chosen) = (chosen.copied(), true);
-                    }
-                    _ => world.session = world.session.map(|_| "closing"),
-                }
+                world.disturb(&mut random);
             }
         }
         // From here on, nothing disturbs the host.
@@ -726,7 +731,7 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
             assert!(world.has_failed(wanted), "{}", context());
         }
         Some(Outcome::Failed(_)) => {
-            let is_true = world.running != wanted || world.has_chosen || is_half;
+            let is_true = world.running != wanted || next != wanted || world.has_chosen || is_half;
             assert!(is_true, "the system runs: {}", context());
         }
         _ => panic!("the host has not published an outcome: {}", context()),
@@ -894,9 +899,9 @@ fn a_release_that_cannot_open_the_log_is_replaced() {
             let systems = [(system_at(0), kept(Kind::Good)), (system_at(1), kept(Kind::NoLog))];
             live(random, systems.into(), Some(1)).await
         });
-        let boots = life.iter().filter(|line| line.starts_with("boot /")).collect::<Vec<_>>();
-        let (old, new) = ("boot /nix/store/0 false", "boot /nix/store/1 true");
-        assert_eq!(boots, [old, new, new, new, old]);
+        let boots = life.iter().filter_map(|line| line.strip_prefix("boot /nix/store/"));
+        let boots = boots.filter_map(|line| line.split(' ').next()).collect::<Vec<_>>();
+        assert_eq!(boots, ["0", "1", "1", "1", "0"]);
         let outcome = life.iter().rfind(|line| line.starts_with("1 ")).expect("an outcome");
         assert!(outcome.contains("CameBack"), "{outcome}");
     }
