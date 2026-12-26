@@ -19,7 +19,7 @@ with subtest("a unit that has failed is in the log until it is reset"):
     server.succeed("systemd-run --unit=broken false")
     wait_for("failed@1/server/broken.service")
     server.succeed("systemctl reset-failed broken")
-    workstation.wait_until_fails("cd ~/locket/example && locket log | grep failed@1", timeout=long)
+    workstation.wait_until_fails("cd ~/locket/example && locket log | grep broken.service", timeout=long)
 
 with subtest("a switch in place removes an app, and a session survives it"):
     workstation.succeed("cd ~/locket/example && (locket run alice@server 'sleep 60; echo survived' > ~/session 2>&1 &)")
