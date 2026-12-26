@@ -1,0 +1,44 @@
+# The module `test`, which the hosts of `example/` have beside their own in a test.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+{
+  imports = [ ./machine.nix ];
+  # The driver numbers the machines by their names: `internet`, `server`, `workstation`.
+  systemd.network.networks = lib.genAttrs' [ "2" "3" ] (number: {
+    name = "vlan-${number}";
+    value = {
+      matchConfig.MACAddress = "52:54:00:12:01:0${number}";
+      address = [ "192.168.1.${number}/24" ];
+      # mDNS takes the default route.
+      gateway = [ "192.168.1.1" ];
+    };
+  });
+  networking.hosts."192.168.1.1" = [
+    "api.resend.com"
+    "cache.nixos.org"
+  ];
+  # Its voices have 700 MB.
+  services.speechd.enable = false;
+  # What the user of the workstation runs. `nix` evaluates and builds nothing: it prints what the flake check has
+  # evaluated, and everything is built.
+  environment.systemPackages = [
+    config.services.locketd.package
+    pkgs.git
+    (lib.hiPrio (
+      pkgs.writeShellScriptBin "nix" ''
+        case "$1 $2 $3" in
+          "eval --json .#"*) exec cat ~/evaluated/"''${3#.#}" ;;
+          "build --no-link "*) ;;
+          *) echo "error: nix $*" >&2; exit 1 ;;
+        esac
+      ''
+    ))
+  ];
+  security.pki.certificateFiles = [ ./ca.pem ];
+  # The cache of the test does not sign.
+  nix.settings.require-sigs = false;
+}
