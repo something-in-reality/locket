@@ -46,7 +46,7 @@ in
   config = {
     launchd.daemons.locket = {
       script = ''
-        exec 2>> /var/log/locket.log
+        exec >> /var/log/locket.log 2>&1
         /usr/bin/install -d -m 0700 /run/locket /run/secrets /var/lib/locket
         ${daemon} secrets ${config.system.profile}
         exec ${daemon}
