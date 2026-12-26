@@ -52,7 +52,7 @@ impl Cloudflare {
             })?;
             let url = format!("{ZONES}/{id}/dns_records");
             let present = account.get(&format!("{url}?per_page=5000")).await?;
-            let present: Vec<_> = present.as_array().into_iter().flatten().collect();
+            let present = present.as_array().with_context(|| format!("`{zone}` has no records"))?;
             let desired: Vec<_> = records.iter().filter(|it| is_in(zone, it)).collect();
             // A name can't have two records that exclude each other, so the old ones go first.
             for old in present.iter().filter(|now| !desired.iter().any(|it| contains(now, it))) {

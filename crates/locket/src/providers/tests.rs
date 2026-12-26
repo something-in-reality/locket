@@ -78,6 +78,10 @@ impl Vendor {
             self.changes.borrow_mut().push((method.clone(), url.to_owned()));
         }
         let found = match *method {
+            Method::GET if url.ends_with("/dns_records") => {
+                let records = resources.iter().filter(|(it, _)| it.starts_with(&format!("{url}/")));
+                Some(records.map(|(_, record)| record.clone()).collect())
+            }
             Method::GET => resources.get(url).cloned(),
             Method::DELETE => resources.remove(url),
             Method::POST => {

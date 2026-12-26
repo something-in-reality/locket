@@ -114,7 +114,7 @@ The credentials of the vendors are encrypted in the configuration, and on no hos
 
 ## Rationale and alternatives
 
-**Why a part of `locket`, and not a program on the vendor's tool?** Both were written. As scripts on `gcloud` and `curl` they had 120 lines, against 240 in Rust. `gcloud` with its dependencies is 1.0 GiB, a script is not checked by the compiler, and in bash an error in a test looks like a missing resource. In Rust, both providers run against a vendor in memory, which can fail at each request.
+**Why a part of `locket`, and not a program on the vendor's tool?** Both were written. As scripts on `gcloud` and `curl` they had 120 lines, against 239 in Rust. `gcloud` with its dependencies is 1.0 GiB, a script is not checked by the compiler, and in bash an error in a test looks like a missing resource. In Rust, both providers run against a vendor in memory, which can fail at each request.
 
 **Why no interface for other providers?** Without one, a locket at another vendor needs a machine that somebody has started, a URL, and the printed records. An interface is designed when a third provider exists.
 
