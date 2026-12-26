@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use locket_core::{Batch, Configuration, Event, Key, Log, Page, PublicKey, Record, Signed};
 
 // r[key.authority]
-/// Returns the configuration of `event`, if it is signed by the locket's key and does not have a
-/// lower number than `last`.
+/// Returns the configuration of `event`, if it is signed by the locket's key and has a greater
+/// number than `last`.
 pub(crate) fn accept(event: &Event, locket: &PublicKey, last: u64) -> Option<Configuration> {
     let signed = event.decode::<Signed<Configuration>>().ok().flatten();
     let configuration = signed.and_then(|signed| signed.verify(locket).ok());
-    let accepted = configuration.filter(|configuration| configuration.number >= last);
+    let accepted = configuration.filter(|configuration| configuration.number > last);
     if accepted.is_none() {
         tracing::warn!("the configuration at {} is not valid", event.position);
     }
@@ -52,7 +52,7 @@ mod tests {
 
     // r[key.authority]
     #[test]
-    fn a_configuration_is_signed_and_not_older() {
+    fn a_configuration_is_signed_and_newer() {
         let (locket, other) = (SecretKey::generate(), SecretKey::generate());
         let accepted = |signer: &SecretKey, number| {
             let (hosts, declared) = (BTreeMap::new(), Encoded::new(&()));
@@ -66,7 +66,7 @@ mod tests {
             };
             accept(&event, &locket.public(), 3).map(|configuration| configuration.number)
         };
-        assert_eq!([2, 3, 4].map(|number| accepted(&locket, number)), [None, Some(3), Some(4)]);
+        assert_eq!([2, 3, 4].map(|number| accepted(&locket, number)), [None, None, Some(4)]);
         assert_eq!(accepted(&other, 4), None);
     }
 
