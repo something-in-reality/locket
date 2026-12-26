@@ -109,7 +109,7 @@ At a start, nix-darwin sets `/run/current-system` to the system of the profile a
 
 The profile is set before the activation, as `darwin-rebuild` does it: an activation starts nix-darwin's job `activate-system` again if `/etc` has changed, and this job takes `/etc` from the system of the profile.
 
-This job also sets `/run/current-system`, while the activation still compares with it. By nix-darwin's source, an activation that changes `/etc` can therefore leave a launchd job of the previous system in place, and leave the Nix daemon with its previous settings until its next start. This applies to `darwin-rebuild` as well, and has not been observed.
+This job also sets `/run/current-system`, while the activation still compares with it. By nix-darwin's source, an activation that changes `/etc` can therefore leave a launchd job of the previous system in place, and leave the Nix daemon with its previous settings until its next start. This applies to `darwin-rebuild` as well. It has not been observed: on the first Mac, no job of a previous system was left.
 
 > `r[macos.restart]` A host with macOS MUST NOT restart the machine.
 
