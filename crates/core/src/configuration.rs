@@ -72,17 +72,33 @@ pub struct Declared {
     pub apps: BTreeMap<AppName, App>,
     /// The hosts that accept connections from outside the locket.
     pub public: BTreeSet<HostName>,
-    /// The services of modules that answer web requests, by their addresses.
-    pub services: BTreeMap<String, Service>,
+    /// What answers web requests, by the addresses, such as `example.org/blog`.
+    pub routes: BTreeMap<String, Route>,
 }
 
-/// A service of a module that answers web requests.
+/// What answers the web requests to an address.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Service {
-    /// The host that imports the module.
-    pub host: HostName,
-    /// The port at the loopback address of the host.
-    pub port: u16,
+pub struct Route {
+    /// The hosts that can answer.
+    pub hosts: BTreeSet<HostName>,
+    /// What answers on each of them.
+    pub target: Target,
+}
+
+/// What answers web requests on a host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Target {
+    /// An app.
+    App(AppName),
+    /// A service of a module, at this port of the loopback address.
+    Port(u16),
+}
+
+/// Returns whether only the programs of a host can reach the domain `name`: it is `localhost` or
+/// below it.
+#[must_use]
+pub fn is_private(name: &str) -> bool {
+    name.rsplit('.').next().is_some_and(|top| top.eq_ignore_ascii_case("localhost"))
 }
 
 /// The desired state of an app.

@@ -132,6 +132,7 @@ impl Event {
     Clone,
     Copy,
     Debug,
+    Default,
     Display,
     PartialEq,
     Eq,
