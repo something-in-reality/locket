@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# The checks before a push. Git runs them, and so does `git hook run pre-push`.
+#
+# The development shell sets `core.hooksPath` to this directory. `nix flake check` runs the property tests with more
+# seeds, builds the packages, and runs the tests in machines.
+set -euo pipefail
+
+unset $(git rev-parse --local-env-vars)
+cd "$(dirname "$0")/.."
+if [ -z "${IN_NIX_SHELL:-}" ]; then exec nix develop --command "$0"; fi
+
+# Evaluates the tests of the configuration.
+nix eval --raw ".#checks.$(nix config show system).configuration.drvPath" > /dev/null &
+evaluation=$!
+
+cargo fmt --all --check
+nix fmt -- --ci --quiet
+cargo clippy --quiet --workspace --all-targets -- --deny warnings
+RUSTDOCFLAGS="--deny warnings" cargo doc --quiet --workspace --no-deps
+LOG_RUNS=20 SEEDS=3 cargo nextest run --workspace --show-progress none --status-level fail
+cargo test --quiet --workspace --doc
+wait $evaluation
