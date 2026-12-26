@@ -56,15 +56,17 @@ async fn order(log: impl Log) {
     let empty = log.read(&[Key::ALL], None).await;
     assert_eq!(empty.events, []);
 
-    // A read waits for the first event with one of its prefixes. The batches of one caller are in
-    // the order of the calls.
+    // A read waits for the first event with one of its prefixes.
     let mut removal = batch(empty.position, &[("tea", 2)]);
     removal.publish::<Stock>("apple/red", None);
     let prefixes = [stock("apple"), stock("tea")];
-    let (page, other, first, last) = join!(
+    let (page, (other, first), last) = join!(
         log.read(&prefixes, Some(empty.position)),
-        log.append(batch(empty.position, &[("pear", 9)])),
-        log.append(batch(empty.position, &[("apple/red", 1), ("apple/green", 3)])),
+        async {
+            let other = log.append(batch(empty.position, &[("pear", 9)])).await;
+            let apples = batch(empty.position, &[("apple/red", 1), ("apple/green", 3)]);
+            (other, log.append(apples).await)
+        },
         async {
             let first = log.read(&prefixes, Some(empty.position)).await;
             removal.after = first.position;
