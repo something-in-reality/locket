@@ -12,11 +12,16 @@ use locket_core::{AppName, Digest, HostName};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::process::{Child, Command};
 
+use crate::providers::{cloudflare::Cloudflare, google_cloud::GoogleCloud};
+
 /// The configuration, as `flake.nix` declares it.
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
     pub(crate) log: Log,
     pub(crate) hosts: BTreeMap<HostName, serde_json::Value>,
+    pub(crate) google_cloud: Option<GoogleCloud>,
+    pub(crate) cloudflare: Option<Cloudflare>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +38,8 @@ pub(crate) struct Host {
     pub(crate) public: bool,
     /// The names for which its modules use a certificate.
     pub(crate) certificates: BTreeSet<String>,
+    /// The records of its modules.
+    pub(crate) records: Vec<serde_json::Value>,
     pub(crate) outputs: String,
 }
 

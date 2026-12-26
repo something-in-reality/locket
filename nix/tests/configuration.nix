@@ -49,6 +49,19 @@ let
         secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
         public = true;
         certificates = [ "mail.example.org" ];
+        records = [
+          {
+            name = "mail.example.org";
+            ttl = 1;
+          }
+          {
+            name = "example.org";
+            type = "MX";
+            content = "mail.example.org";
+            priority = 10;
+            ttl = 1;
+          }
+        ];
       };
     };
     testWorkstation = {

@@ -48,6 +48,7 @@ locket-core = { path = "crates/core" }
 locket-log = { path = "crates/log" }
 locket-net = { path = "crates/net" }
 locket-runtime = { path = "crates/runtime" }
+object_store = { version = "0.14", default-features = false, features = ["gcp"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }

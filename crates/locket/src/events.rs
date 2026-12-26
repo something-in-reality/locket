@@ -11,7 +11,9 @@ use crate::{deploy, nix::short};
 
 /// Prints the current value of each key, or follows all events whose keys start with `key`.
 pub(crate) async fn print(key: Option<String>) -> Result<()> {
-    let deploy::Locket { key: locket, log, .. } = deploy::open().await?;
+    let locket = deploy::open().await?;
+    locket.connect().await;
+    let deploy::Locket { key: locket, log, .. } = locket;
     let mut shapes = Shape::core().clone();
     for event in log.read(&[Key::of::<Shape>("")], None).await.events {
         shapes.extend(event.decode()?.map(|shape| (event.key.id().to_owned(), shape)));

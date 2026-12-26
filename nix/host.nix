@@ -95,6 +95,25 @@ in
       };
     };
 
+    locket.records = lib.mkOption {
+      type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+      default = [ ];
+      apply = map (record: { ttl = 1; } // record);
+      example = [
+        { name = "mail.example.org"; }
+        {
+          name = "example.org";
+          type = "MX";
+          content = "mail.example.org";
+          priority = 10;
+        }
+      ];
+      description = ''
+        The DNS records of the services, with the fields of Cloudflare's API. One without a type has the addresses of the
+        public hosts.
+      '';
+    };
+
     # A service that names a secret restarts when the secret changes.
     systemd.services = lib.mkOption {
       type = lib.types.attrsOf (

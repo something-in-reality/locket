@@ -120,6 +120,7 @@ let
     secrets = secretsOf host;
     inherit (host) public;
     certificates = systems.${name}.config.services.locketd.certificates or [ ];
+    records = systems.${name}.config.locket.records or [ ];
   };
 
   # The address of an app, which no other app has. It is private, or a host is public.

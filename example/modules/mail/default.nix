@@ -4,6 +4,16 @@ let
 in
 {
   services.locketd.certificates = [ "mail.example.org" ];
+  locket.records = [
+    { name = "mail.example.org"; }
+    {
+      name = "example.org";
+      type = "MX";
+      content = "mail.example.org";
+      priority = 10;
+    }
+  ];
+
   # Starts the server when its certificate has been issued, and again when it has been renewed.
   systemd.services.stalwart.unitConfig.ConditionPathExists = certificate;
   systemd.paths.certificate = {

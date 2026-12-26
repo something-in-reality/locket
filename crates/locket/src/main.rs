@@ -6,6 +6,7 @@ mod events;
 mod key;
 mod new;
 mod nix;
+mod providers;
 mod run;
 
 use std::{fs, io, io::Read, io::Write, process::ExitCode};
