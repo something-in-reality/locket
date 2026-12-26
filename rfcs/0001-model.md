@@ -141,7 +141,7 @@ With `subscribe = [ "shop/order/" ]`, the app `billing` runs on any host, does n
 | Situation | Behavior |
 |---|---|
 | The builder is offline during a deployment | The deployment references the configuration. The builder evaluates and builds it when it returns; other hosts wait for their systems. |
-| The log host is offline | `locket deploy` sends the signed deployment and its blob to each reachable host. Apps cannot append; services continue. |
+| The log host is offline | The user's host accepts the deployment, and the other hosts obtain it from there. Apps cannot append; services continue. |
 | An update disconnects a host | The system is not confirmed. The host reboots into the previous one after 600 s. |
 | A new kernel panics on its first boot | The next boot starts the previous system. |
 | A new cloud server is declared | The user supplies the root key once. The provider creates address, disk and instance. The instance boots, applies the deployment and switches. |
@@ -241,7 +241,7 @@ pub struct Member {
 
 1. Evaluate the configuration to one store path for each host.
 2. Compute the plan from the resource manifests of the new systems and the last reported current state, print it, and request confirmation.
-3. Store the configuration as a blob, and append the signed deployment with the successor of the current version. If the log host is unavailable, send both to every reachable host.
+3. Store the configuration as a blob, and append the signed deployment with the successor of the current version. If the log host is unavailable, the user's own host accepts the deployment, and every other host obtains it from there.
 
 A change to `members` requires the locket's key.
 
@@ -251,7 +251,7 @@ The signature, not the transport, authenticates a deployment. A host obtains it 
 >
 > `r[deployment.monotonic]` A host MUST reject a deployment whose version is not greater than that of the newest one it has accepted, or whose `members` has a lower version.
 >
-> `r[deployment.peers]` A host MUST store the newest accepted deployment and its blob, request both from the other hosts when it starts or connects, and return both to any member.
+> `r[deployment.peers]` A host MUST store the newest accepted deployment and its blob, MUST return both to any member, and MUST wait at every other host for a newer one.
 >
 > `r[deployment.build]` The builder MUST evaluate the configuration and MUST NOT serve a system whose store path differs from the one in `systems`. A nix-darwin host builds its own system by the same rule.
 >
@@ -435,7 +435,7 @@ Each app declares its own world with the subset of these imports and exports tha
 | `connect`: a connection to a declared public hostname, never to a port | the proxy |
 | `shell`: a login session with PAM | members whose `deploy` is true, and the locket's key |
 
-> `r[stream.member]` A host MUST reject every other stream. A host without a deployment MUST reject every stream except a deployment that satisfies `r[deployment.authorized]`.
+> `r[stream.member]` A host MUST reject every other stream. A host without a deployment MUST reject every stream except an `append` of a deployment that satisfies `r[deployment.authorized]`. It obtains the blob from the members that the deployment names.
 
 ### Persistence and backup
 
