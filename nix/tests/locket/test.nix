@@ -41,6 +41,19 @@ in
     };
     script = "test $(cat $CREDENTIALS_DIRECTORY/relay) = password";
   };
+  # If the test asks for it, the boot goes on for 30 s after the daemon has connected.
+  systemd.services.slow-boot = {
+    wantedBy = [ "multi-user.target" ];
+    unitConfig.ConditionPathExists = "/var/lib/slow-boot";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      until test -e /run/locket/connected; do sleep 1; done
+      sleep 30
+    '';
+  };
   # Its voices have 700 MB.
   services.speechd.enable = false;
   # What the user of the workstation runs. `nix` evaluates and builds nothing: it prints what the flake check has

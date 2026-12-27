@@ -48,6 +48,14 @@ with subtest("a service whose secret comes after the start of the system starts 
     server.succeed("systemctl restart locket")
     server.wait_until_succeeds("systemctl is-active relay", timeout=long)
 
+with subtest("a service whose secret comes during the start of the system starts, too"):
+    server.succeed("touch /var/lib/slow-boot && rm -r /var/lib/locket/secrets")
+    server.shutdown()
+    start(server)
+    server.succeed("journalctl -b -u relay | grep 'Failed to set up credentials'")
+    server.wait_until_succeeds("systemctl is-active relay", timeout=long)
+    server.succeed("rm /var/lib/slow-boot")
+
 with subtest("no DNS record changes while the address of a public host is unknown"):
     # A host learns its address from the relays of iroh, which the test does not have.
     workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
