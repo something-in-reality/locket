@@ -50,8 +50,22 @@ with subtest("a service whose secret comes after the start of the system starts 
 
 with subtest("a service whose secret comes during the start of the system starts, too"):
     server.succeed("touch /var/lib/slow-boot && rm -r /var/lib/locket/secrets")
+    # The boot entry gets its attempts back, so the next boot is counted.
+    server.succeed(
+        "cd /boot/loader/entries && entry=$(grep -ls init=$(readlink -f /run/current-system)/ *.conf)"
+        " && mv $entry ${entry%.conf}+3.conf"
+    )
     server.shutdown()
-    start(server)
+    server.start()
+    server.connect()
+    # Whoever stops the watch neither reboots the host nor marks the boot as good.
+    watch = server.succeed("systemctl show --property=ActiveState --value locket-connected").strip()
+    assert watch == "activating", watch
+    server.succeed("systemctl stop locket-connected")
+    server.sleep(duration=dt.timedelta(seconds=5))
+    server.fail("systemctl is-active boot-complete.target")
+    server.succeed("ls /boot/loader/entries | grep -F +2-1")
+    wait_for_boot(server)
     server.succeed("journalctl -b -u relay | grep 'Failed to set up credentials'")
     # The daemon names the targets of the boot in a file of `switch-to-configuration`. If its format changes, this fails.
     server.wait_until_succeeds("systemctl is-active relay", timeout=long)
