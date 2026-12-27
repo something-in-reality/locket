@@ -26,10 +26,13 @@ let
     outputs = "";
   };
   nix = pkgs.writeShellScriptBin "nix" ''
-    case "$3" in
-      ".#locket") echo '${builtins.toJSON description}' ;;
-      ".#hosts."*) echo '${builtins.toJSON host}' ;;
-      ".#apps") echo '{}' ;;
+    case "$*" in
+      "eval --json .#locket"*) echo '${builtins.toJSON description}' ;;
+      "eval --json .#hosts."*) echo '${builtins.toJSON host}' ;;
+      "eval --json .#apps"*) echo '{}' ;;
+      # Without arguments, it would build the default package.
+      "build --no-link "*) ;;
+      *) echo "error: nix $*" >&2; exit 1 ;;
     esac
   '';
   nixStore = pkgs.writeShellScriptBin "nix-store" ''
@@ -201,6 +204,10 @@ pkgs.testers.runNixOSTest {
     workstation.wait_until_succeeds("grep 'deployment 1' ~/output", timeout=long)
     workstation.wait_for_file("/var/lib/counter/c", timeout=long)
     server.wait_for_file("/var/lib/counter/c", timeout=long)
+
+    with subtest("the same configuration has no changes"):
+        diff = workstation.succeed("cd ~/user && XDG_CONFIG_HOME=$PWD locket diff", timeout=long)
+        assert diff == "no changes\n", diff
 
     with subtest("each host has a repository of its own"):
         back_up(server)
