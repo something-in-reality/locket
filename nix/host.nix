@@ -183,6 +183,8 @@ in
         serviceConfig = {
           Type = "oneshot";
           ExecStart = "${daemon} watch 600";
+          # Whoever stops it, such as by `systemctl rescue`, does not cause a reboot.
+          SuccessExitStatus = "SIGTERM";
         };
       };
     };
