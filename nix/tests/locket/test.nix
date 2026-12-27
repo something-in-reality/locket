@@ -29,6 +29,8 @@ in
   # 90 s in place of 600 s.
   systemd.services.locket-connected.serviceConfig.ExecStart =
     lib.mkForce "${locket}/bin/locket host watch 90";
+  # The target that wants the service below is not the default itself, but wanted by it, as on a machine with a desktop.
+  systemd.defaultUnit = lib.mkIf (config.networking.hostName == "server") "graphical.target";
   # It needs a secret, and nothing starts it again after a failure.
   systemd.services.relay = lib.mkIf (config.networking.hostName == "server") {
     wantedBy = [ "multi-user.target" ];
