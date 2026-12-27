@@ -456,7 +456,7 @@ impl Simulated {
         }
     }
 
-    /// Starts the units of `default.target` that are not active.
+    /// Starts the units that are not active, at a boot and in a switch.
     fn start_target(&self) {
         let mut world = self.world();
         world.has_services = world.has_secrets;
@@ -521,20 +521,6 @@ impl Machine for Simulated {
             (program, ["boot"]) => {
                 let system = program.split_once("/bin/").expect("a program").0;
                 Box::pin(self.activate(system, "boot")).await?;
-                Ok(String::new())
-            }
-            ("systemd-run", [.., "/bin/sh", "-c", script]) => {
-                let (boot, script) = (self.clone(), (*script).to_owned());
-                let run = async move {
-                    boot.start_secrets().await;
-                    anyhow::ensure!(boot.world().has_secrets, "the unit has failed");
-                    if script.ends_with(" && systemctl start --no-block default.target") {
-                        boot.start_target();
-                    }
-                    Ok(())
-                };
-                // It continues if its caller ends.
-                spawn_local(run).await??;
                 Ok(String::new())
             }
             ("systemctl", ["is-active", "locket-secrets"]) => {
@@ -785,6 +771,8 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
             // file again, and publishes it if that fails.
             let is_next = next == wanted && is_default;
             let is_true = world.running != wanted || !is_next || world.has_chosen || is_half;
+            // The switch that would start its services has failed.
+            let is_true = is_true || !world.has_services;
             assert!(is_true, "the system runs: {}", context());
         }
         _ => panic!("the host has not published an outcome: {}", context()),

@@ -65,7 +65,7 @@ struct State {
     is_copied: bool,
     /// Whether the switch inhibitors of the running and the wanted system are the same.
     fits: bool,
-    /// Whether no switch has ended before it had started all units.
+    /// Whether no switch has ended before it had started all units, and the secrets are decrypted.
     is_complete: bool,
     /// Whether a switch is running.
     is_switching: bool,
@@ -128,7 +128,7 @@ fn next(state: &State, wanted: &str, last: &Step) -> Step {
 }
 
 /// Returns the state of the machine in relation to the system `wanted`.
-async fn observe(machine: &impl Machine, wanted: &str) -> Result<State> {
+async fn observe(machine: &impl Machine, wanted: &str, has_secrets: bool) -> Result<State> {
     // First, so that the rest is read after the end of a switch that has ended.
     let is_switching = is_switching(machine).await?;
     let mut is_booted = true;
@@ -138,6 +138,10 @@ async fn observe(machine: &impl Machine, wanted: &str) -> Result<State> {
     let mut is_complete = true;
     for file in INCOMPLETE {
         is_complete &= machine.read(Path::new(file)).await?.is_none();
+    }
+    if has_secrets && !IS_MAC {
+        // It has failed if the system has started before the host received its secrets.
+        is_complete &= systemctl(machine, &["is-active", "locket-secrets"]).await.is_ok();
     }
     let entries = entries(machine, wanted).await?;
     Ok(State {
@@ -238,7 +242,8 @@ pub(crate) async fn switch(
     loop {
         let step = async {
             machine.write(&secrets(wanted), &serde_json::to_vec(&system.secrets)?).await?;
-            let step = next(&observe(machine, wanted).await?, wanted, &last);
+            let step =
+                next(&observe(machine, wanted, !system.secrets.is_empty()).await?, wanted, &last);
             match step {
                 Step::Wait => sleep(Duration::from_secs(1)).await,
                 Step::Copy => {
@@ -270,10 +275,7 @@ pub(crate) async fn switch(
                     let messages = journal(machine, SWITCH).await;
                     return Ok(Some(Outcome::Failed(messages)));
                 }
-                Step::End(outcome) => {
-                    start_secrets(machine, system).await;
-                    return Ok(Some(outcome));
-                }
+                Step::End(outcome) => return Ok(Some(outcome)),
             }
             anyhow::Ok(None)
         };
@@ -324,22 +326,6 @@ async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
     // It can fail although the system runs, because one of its units has failed.
     logged(machine.run("systemd-run", &run).await);
     Ok(())
-}
-
-/// Decrypts the secrets if the system ran before the host received them: then the unit has failed,
-/// and the services that need it have not started.
-async fn start_secrets(machine: &impl Machine, system: &System) {
-    // On macOS, the activation decrypts them.
-    if IS_MAC || system.secrets.is_empty() {
-        return;
-    }
-    if systemctl(machine, &["is-active", "locket-secrets"]).await.is_err() {
-        // The target is active, and its start starts each unit of it that is not, as in a switch.
-        let start = "systemctl start locket-secrets && systemctl start --no-block default.target";
-        // It continues if the daemon ends.
-        let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", "/bin/sh", "-c", start];
-        logged(machine.run("systemd-run", &run).await);
-    }
 }
 
 // r[host.connected]
