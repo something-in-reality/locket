@@ -401,13 +401,8 @@ impl Simulated {
         if action == "boot" {
             return self.install(system).await;
         }
-        // The switch starts each target that is active now, and what it finds in its list.
-        let starts_target = {
-            let world = self.world();
-            let list = world.memory.get(Path::new(START_LIST));
-            world.has_booted
-                || list.is_some_and(|it| it.starts_with(b"multi-user.target\ndefault.target\n"))
-        };
+        // The switch starts each target that is active now.
+        let starts_target = self.world().has_booted;
         let seconds = [60, 60, 60, 1500][self.world().random.random_range(0..4)];
         let seconds = self.world().random.random_range(1..seconds);
         self.wait(seconds).await?;
@@ -539,6 +534,10 @@ impl Machine for Simulated {
                 Box::pin(self.activate(system, "boot")).await?;
                 Ok(String::new())
             }
+            ("systemctl", ["is-active", "default.target"]) => {
+                anyhow::ensure!(self.world().has_booted, "inactive");
+                Ok(String::new())
+            }
             ("systemctl", ["is-active", "locket-secrets"]) => {
                 anyhow::ensure!(self.world().has_secrets, "inactive");
                 Ok(String::new())
@@ -547,6 +546,8 @@ impl Machine for Simulated {
                 assert!(!self.world().is_switching, "two switches run at the same time");
                 (self.world().is_switching, self.world().is_stopped) = (true, false);
                 let action = (*action).to_owned();
+                let post = " start --no-block multi-user.target default.target";
+                let starts_targets = arguments.iter().any(|it| it.ends_with(post));
                 assert!(arguments.contains(&"--property=Wants=locket-connected.service"));
                 // It continues if it runs already.
                 if !std::mem::replace(&mut self.world().is_watching, true) {
@@ -559,6 +560,9 @@ impl Machine for Simulated {
                 let switch = async move {
                     let result = boot.activate(&system, &action).await;
                     boot.world().is_switching = false;
+                    if starts_targets {
+                        boot.start_target();
+                    }
                     result
                 };
                 spawn_local(switch).await??;

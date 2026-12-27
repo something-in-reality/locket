@@ -319,15 +319,18 @@ async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
     // The watch starts with the switch, as the switch can end in emergency mode, and
     // is of this release, as the daemon of the next one may not start.
     let watch = "--property=Wants=locket-connected.service";
-    // `switch-to-configuration` starts the units in this list, and each target that is active when
-    // it begins. During a boot, these two are not active yet, and what they want would be missing.
-    let list = Path::new("/run/nixos/start-list");
-    let units = machine.read(list).await?.unwrap_or_default();
-    machine.write(list, &[&units, &b"multi-user.target\ndefault.target\n"[..]].concat()).await?;
     let unit = &*format!("--unit={SWITCH}");
-    let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", watch, unit];
+    let mut run = vec!["--quiet", "--collect", "--wait", "--setenv=PATH", watch, unit];
+    if systemctl(machine, &["is-active", "default.target"]).await.is_err() {
+        // A switch starts what the targets want that are active when it begins. During a boot these
+        // two are not, and it would wait for the end of the boot if it started them.
+        run.push(
+            "--property=ExecStopPost=/run/current-system/sw/bin/systemctl start --no-block \
+             multi-user.target default.target",
+        );
+    }
     // `test` is `switch` without the boot loader.
-    let run = [&run[..], &[activate, "test"]].concat();
+    run.extend([activate, "test"]);
     // It can fail although the system runs, because one of its units has failed.
     logged(machine.run("systemd-run", &run).await);
     Ok(())
