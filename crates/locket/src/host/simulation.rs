@@ -113,6 +113,10 @@ struct World {
     has_secrets: bool,
     /// Whether the services that need `locket-secrets` are active.
     has_services: bool,
+    /// Whether the boot has reached `multi-user.target`.
+    has_booted: bool,
+    /// Whether a switch has ended after the activation and before it had started all units.
+    is_half: bool,
     is_switching: bool,
     /// Whether the unit of the switch is stopped before its end.
     is_stopped: bool,
@@ -223,6 +227,7 @@ impl World {
                 self.memory.clear();
                 (self.is_switching, self.is_watching) = (false, false);
                 (self.has_secrets, self.has_services) = (false, false);
+                (self.has_booted, self.is_half) = (false, false);
                 self.is_emergency = self.kept(&self.running).kind == Kind::Emergency;
                 (self.session, self.connected) = (None, None);
                 return is_counted;
@@ -396,6 +401,13 @@ impl Simulated {
         if action == "boot" {
             return self.install(system).await;
         }
+        // The switch starts each target that is active now, and what it finds in its list.
+        let starts_target = {
+            let world = self.world();
+            let list = world.memory.get(Path::new(START_LIST));
+            world.has_booted
+                || list.is_some_and(|it| it.starts_with(b"multi-user.target\ndefault.target\n"))
+        };
         let seconds = [60, 60, 60, 1500][self.world().random.random_range(0..4)];
         let seconds = self.world().random.random_range(1..seconds);
         self.wait(seconds).await?;
@@ -411,7 +423,8 @@ impl Simulated {
             if world.is_emergency {
                 world.session = None;
             }
-            world.memory.insert(START_LIST.into(), Vec::new());
+            world.memory.entry(START_LIST.into()).or_default();
+            world.is_half = true;
             world.has_secrets = false;
             kind
         };
@@ -422,8 +435,11 @@ impl Simulated {
         }
         result?;
         self.start_secrets().await;
-        self.start_target();
+        if starts_target {
+            self.start_target();
+        }
         self.world().memory.remove(Path::new(START_LIST));
+        self.world().is_half = false;
         if matches!(kind, Kind::Emergency | Kind::Broken | Kind::NoLog)
             || self.world().random.random()
         {
@@ -662,6 +678,8 @@ async fn live(
         memory: BTreeMap::new(),
         has_secrets: false,
         has_services: false,
+        has_booted: false,
+        is_half: false,
         is_stopped: false,
         is_switching: false,
         is_watching: false,
@@ -735,7 +753,7 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
     let context =
         || format!("{number} {wanted} {outcome:?} {:#?}\n{:#?}", world.systems, world.log);
     let runs = world.kept(&world.running);
-    let is_half = world.memory.contains_key(Path::new(START_LIST));
+    let (is_half, has_list) = (world.is_half, world.memory.contains_key(Path::new(START_LIST)));
     // After a switch that is stopped, the daemon of the previous system continues. If the daemon
     // then ends too, only the next boot finds out that the release does not start.
     if is_half && matches!(runs.kind, Kind::Broken | Kind::NoLog) {
@@ -752,7 +770,7 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
             assert_eq!(world.running, wanted, "{}", context());
             let is_next = next == wanted || world.has_chosen;
             assert!(is_next, "the next boot starts another system: {}", context());
-            assert!(!is_half, "the switch has not ended: {}", context());
+            assert!(!is_half && !has_list, "the switch has not ended: {}", context());
             let booted = world.kept(&world.booted);
             let parts = (runs.kernel, runs.inhibitor);
             assert_eq!(parts, (booted.kernel, booted.inhibitor), "{}", context());
@@ -770,7 +788,7 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
             // `bootctl` ignores that the entry in `loader.conf` has failed, so the host writes the
             // file again, and publishes it if that fails.
             let is_next = next == wanted && is_default;
-            let is_true = world.running != wanted || !is_next || world.has_chosen || is_half;
+            let is_true = world.running != wanted || !is_next || world.has_chosen || has_list;
             // The switch that would start its services has failed.
             let is_true = is_true || !world.has_services;
             assert!(is_true, "the system runs: {}", context());
@@ -817,6 +835,9 @@ async fn run(
     units.spawn_local(async move {
         secrets.start_secrets().await;
         secrets.start_target();
+        let seconds = secrets.world().random.random_range(0..60);
+        sleep(Duration::from_secs(seconds)).await;
+        secrets.world().has_booted = true;
     });
     let mut ended = machine.end.subscribe();
     loop {

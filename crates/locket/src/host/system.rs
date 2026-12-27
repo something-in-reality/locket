@@ -319,6 +319,11 @@ async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
     // The watch starts with the switch, as the switch can end in emergency mode, and
     // is of this release, as the daemon of the next one may not start.
     let watch = "--property=Wants=locket-connected.service";
+    // `switch-to-configuration` starts the units in this list, and each target that is active when
+    // it begins. During a boot, these two are not active yet, and what they want would be missing.
+    let list = Path::new("/run/nixos/start-list");
+    let units = machine.read(list).await?.unwrap_or_default();
+    machine.write(list, &[&units, &b"multi-user.target\ndefault.target\n"[..]].concat()).await?;
     let unit = &*format!("--unit={SWITCH}");
     let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", watch, unit];
     // `test` is `switch` without the boot loader.
