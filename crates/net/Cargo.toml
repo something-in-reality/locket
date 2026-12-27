@@ -25,6 +25,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 data-encoding.workspace = true
+iroh = { workspace = true, features = ["test-utils"] }
 locket-core = { workspace = true, features = ["contract"] }
 locket-log.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

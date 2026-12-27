@@ -3,10 +3,11 @@
 use std::{
     collections::BTreeMap,
     fs,
-    future::Ready,
-    net::{SocketAddr, TcpListener, UdpSocket},
+    future::{Ready, ready},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     process::Stdio,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -30,14 +31,15 @@ use locket_core::{
     Route, SecretKey, Signed, System, Target, derive_key, relay_token,
 };
 use locket_log::{Store, storage};
-use locket_net::{Net, Protocol, Stream};
+use locket_net::{Net, Protocol, RELAY, Stream};
 use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs::default_provider};
 use rustls_acme::{AcmeConfig, caches::DirCache};
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpListener, TcpSocket, TcpStream},
     process::{Child, Command},
+    sync::mpsc::{UnboundedReceiver, unbounded_channel},
     time::{sleep, timeout},
 };
 use tokio_rustls::TlsConnector;
@@ -89,9 +91,17 @@ impl Locket {
             public: ["server".parse().unwrap()].into(),
             routes: apps.chain(services).collect(),
         };
+        locket.deploy(1, &declared).await;
+        locket.publish("server", Some(&Connected::Connected)).await;
+        locket.publish("workstation", Some(&Connected::Connected)).await;
+        locket
+    }
+
+    /// Publishes a configuration with both hosts.
+    async fn deploy(&self, number: u64, declared: &Declared) {
         let hosts = ["server", "workstation"].map(|name| {
             let system = System {
-                id: derive_key(&locket.key, name).public(),
+                id: derive_key(&self.key, name).public(),
                 path: "/nix/store/system".into(),
                 cached: Vec::new(),
                 archives: Vec::new(),
@@ -100,15 +110,12 @@ impl Locket {
             (name.parse::<HostName>().unwrap(), system)
         });
         let configuration = Configuration {
-            number: 1,
+            number,
             hosts: hosts.into(),
-            declared: Encoded::new(&declared),
+            declared: Encoded::new(declared),
             commit: String::new(),
         };
-        locket.publish("", Some(&Signed::new(&configuration, &locket.key))).await;
-        locket.publish("server", Some(&Connected::Connected)).await;
-        locket.publish("workstation", Some(&Connected::Connected)).await;
-        locket
+        self.publish("", Some(&Signed::new(&configuration, &self.key))).await;
     }
 
     fn log(&self) -> locket_log::Local {
@@ -124,11 +131,10 @@ impl Locket {
     /// Runs a host, whose apps answer with the name of the host and what they receive.
     async fn host(&self, name: &'static str) -> Host {
         let key = derive_key(&self.key, name);
-        let address = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let addresses = EndpointAddr::from_parts(key.public(), [TransportAddr::Ip(address)]);
-        self.addresses.set_endpoint_info(addresses);
-        let preset = Local(self.addresses.clone(), address, self.relays.clone());
+        let preset = Local(self.addresses.clone(), self.relays.clone());
         let net = Net::host(key.clone(), self.key.public(), preset).await.unwrap();
+        let addresses = net.endpoint().bound_sockets().into_iter().map(TransportAddr::Ip);
+        self.addresses.set_endpoint_info(EndpointAddr::from_parts(key.public(), addresses));
         let credential = Credential {
             name: name.parse().unwrap(),
             locket: self.key.public(),
@@ -192,8 +198,19 @@ impl Host {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+/// Runs `web` at free ports. Returns each port that it asks for, and the address of the listener.
+fn listen(web: Arc<Web>) -> (AbortOnDropHandle<()>, UnboundedReceiver<(u16, SocketAddr)>) {
+    let (sender, listeners) = unbounded_channel();
+    let bind = move |(address, port)| {
+        let sender = sender.clone();
+        async move {
+            let listener = TcpListener::bind((address, 0)).await?;
+            sender.send((port, listener.local_addr()?)).unwrap();
+            Ok(listener)
+        }
+    };
+    let task = async move { web.listen(bind, certificates::lets_encrypt).await.unwrap() };
+    (AbortOnDropHandle::new(tokio::spawn(task)), listeners)
 }
 
 // r[proxy.match] r[proxy.headers] r[proxy.private]
@@ -260,19 +277,11 @@ async fn a_visitor_waits_while_there_are_too_many() {
     // All but one of the visitors are there.
     let others = u32::try_from(proxy::VISITORS).unwrap() - 1;
     let _others = web.visitors.clone().acquire_many_owned(others).await.unwrap();
-    let ports = [free_port(), free_port(), free_port()];
-    let running = web.clone();
-    let _task = AbortOnDropHandle::new(tokio::spawn(async move {
-        running.listen(ports, certificates::lets_encrypt).await
-    }));
+    let (_task, mut listeners) = listen(web);
+    let (_, address) = listeners.recv().await.unwrap();
     let request = b"GET / HTTP/1.1\r\nHost: notes.localhost\r\n\r\n";
     let visit = async || {
-        let mut stream = loop {
-            match TcpStream::connect(("127.0.0.1", ports[0])).await {
-                Ok(stream) => break stream,
-                Err(_) => sleep(Duration::from_millis(10)).await,
-            }
-        };
+        let mut stream = TcpStream::connect(address).await.unwrap();
         stream.write_all(request).await.unwrap();
         stream
     };
@@ -313,12 +322,15 @@ async fn a_website_does_not_reach_a_private_address() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_reaches_the_service_of_a_module_unchanged() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let unused = free_port();
+    // Nothing listens at the port, and no other program can take it.
+    let unused = TcpSocket::new_v4().unwrap();
+    unused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let unused_port = unused.local_addr().unwrap().port();
     let services = [
         ("mail.example.org", "workstation", port),
-        ("mail.example.org/admin", "workstation", unused),
+        ("mail.example.org/admin", "workstation", unused_port),
     ];
     let locket = Locket::new(&[("blog", "server", "example.org")], &services).await;
     let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
@@ -346,20 +358,26 @@ async fn a_request_reaches_the_service_of_a_module_unchanged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_public_host_listens_at_all_addresses() {
     let locket = Locket::new(&[], &[]).await;
-    for (name, is_public) in [("workstation", false), ("server", true)] {
-        let web = locket.host(name).await.web;
-        let ports = [free_port(), free_port(), free_port()];
-        let _task = AbortOnDropHandle::new(tokio::spawn(async move {
-            web.listen(ports, certificates::lets_encrypt).await
-        }));
-        while TcpStream::connect(("127.0.0.1", ports[0])).await.is_err() {
-            sleep(Duration::from_millis(10)).await;
+    let server = locket.host("server").await;
+    let (_task, mut listeners) = listen(server.web.clone());
+    // The host becomes private, and then public again.
+    for (number, is_public) in [(1, true), (2, false), (3, true)] {
+        if number > 1 {
+            let public = is_public.then(|| "server".parse().unwrap()).into_iter().collect();
+            locket.deploy(number, &Declared { public, ..Declared::default() }).await;
         }
-        // The other ports are bound after the first one.
-        sleep(Duration::from_millis(200)).await;
+        let (ports, address, own) = if is_public {
+            (&[80, 443, RELAY][..], IpAddr::from(Ipv6Addr::UNSPECIFIED), "::1")
+        } else {
+            (&[80][..], Ipv4Addr::LOCALHOST.into(), "127.0.0.1")
+        };
         for port in ports {
-            assert_eq!(TcpStream::connect(("::1", port)).await.is_ok(), is_public);
+            let next = timeout(Duration::from_secs(10), listeners.recv()).await;
+            let (asked, listener) = next.unwrap().unwrap();
+            assert_eq!((asked, listener.ip()), (*port, address));
+            TcpStream::connect((own, listener.port())).await.unwrap();
         }
+        assert!(timeout(Duration::from_millis(200), listeners.recv()).await.is_err());
     }
 }
 
@@ -369,27 +387,28 @@ async fn a_stranger_has_no_connection_to_the_apps() {
     let locket = Locket::new(&[("notes", "server", "notes.localhost")], &[]).await;
     let (server, stranger) = (locket.host("server").await, locket.host("stranger").await);
     let id = server.net.endpoint().id();
-    let mut stream = stranger.net.stream(id, Protocol::Web).await.unwrap();
-    // The host can reject the connection before or after this.
-    let _ = stream.write_all(b"GET http://notes.localhost/ HTTP/1.1\r\n\r\n").await;
     let mut received = Vec::new();
-    let _ = stream.read_to_end(&mut received).await;
+    // The host can reject the connection before or after each of these calls.
+    if let Ok(mut stream) = stranger.net.stream(id, Protocol::Web).await {
+        let _ = stream.write_all(b"GET http://notes.localhost/ HTTP/1.1\r\n\r\n").await;
+        let _ = stream.read_to_end(&mut received).await;
+    }
     assert_eq!(received, b"");
 }
 
-/// Connects a host to those at the addresses, which are on this machine, and to the relays.
-struct Local(MemoryLookup, SocketAddr, Option<RelayMap>);
+/// Connects a host at a free port of this machine to those at the addresses, and to the relays.
+struct Local(MemoryLookup, Option<RelayMap>);
 
 impl Preset for Local {
     fn apply(self, builder: Builder) -> Builder {
         presets::Minimal
             .apply(builder)
-            .relay_mode(self.2.map_or(RelayMode::Disabled, RelayMode::Custom))
+            .relay_mode(self.1.map_or(RelayMode::Disabled, RelayMode::Custom))
             .ca_tls_config(CaTlsConfig::insecure_skip_verify())
             .portmapper_config(PortmapperConfig::Disabled)
             .address_lookup(self.0)
             .clear_ip_transports()
-            .bind_addr(self.1)
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
             .unwrap()
     }
 }
@@ -458,9 +477,11 @@ fn a_public_name_has_a_certificate() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
     let locket = Locket::new(&[], &[]).await;
-    let (server, port) = (locket.host("server").await, free_port());
-    let _relay = server.web.relay(port).await.unwrap();
-    let url = format!("http://127.0.0.1:{port}").parse::<RelayUrl>().unwrap();
+    let server = locket.host("server").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let _relay = server.web.relay(listener).await.unwrap();
+    let url = url.parse::<RelayUrl>().unwrap();
     let key = derive_key(&locket.key, "workstation");
     let (id, token) = (key.public(), relay_token(&locket.key.public()));
 
@@ -493,11 +514,14 @@ async fn a_certificate_is_obtained_and_renewed() {
     let directory = tempfile::tempdir().unwrap();
     let locket = Locket::new(&[("blog", "server", "example.org")], &[]).await;
     let web = locket.host("server").await.web;
-    let ports = [free_port(), free_port(), free_port()];
-    let (order, _pebble) = pebble(directory.path(), ports).await;
-    let running = web.clone();
-    let _task =
-        AbortOnDropHandle::new(tokio::spawn(async move { running.listen(ports, order).await }));
+    let bind = async || TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (http, https, relay) = (bind().await, bind().await, bind().await);
+    let [to_http, to_https] = [&http, &https].map(|it| it.local_addr().unwrap());
+    let (order, _pebble) = pebble(directory.path(), to_http.port(), to_https.port()).await;
+    // The host asks for them in this order, from the last to the first.
+    let listeners = Mutex::new(vec![relay, https, http]);
+    let bind = move |_| ready(Ok(listeners.lock().unwrap().pop().unwrap()));
+    let _task = AbortOnDropHandle::new(tokio::spawn(async move { web.listen(bind, order).await }));
 
     // The certificate is new if it differs, so its issuer does not matter.
     let client = CaTlsConfig::insecure_skip_verify().client_config(Arc::new(default_provider()));
@@ -505,7 +529,7 @@ async fn a_certificate_is_obtained_and_renewed() {
     // Returns the certificate that the host presents, once there is one.
     let certificate = async || {
         loop {
-            let stream = TcpStream::connect(("127.0.0.1", ports[1])).await;
+            let stream = TcpStream::connect(to_https).await;
             let name = "example.org".try_into().unwrap();
             if let Ok(stream) = stream
                 && let Ok(stream) = client.connect(name, stream).await
@@ -526,19 +550,22 @@ async fn a_certificate_is_obtained_and_renewed() {
 }
 
 /// Starts Pebble, a small ACME server, which finds every name at the loopback address. Returns how
-/// to order from it, and its processes.
+/// to order from it, and its process and its resolver.
 async fn pebble(
     directory: &Path,
-    [http, https, _]: [u16; 3],
-) -> (impl Fn(&str) -> AcmeConfig<io::Error> + use<>, [Child; 2]) {
-    let [acme, management, dns] = [free_port(), free_port(), free_port()];
+    http: u16,
+    https: u16,
+) -> (impl Fn(&str) -> AcmeConfig<io::Error> + use<>, (Child, AbortOnDropHandle<()>)) {
+    let resolver = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dns = resolver.local_addr().unwrap().to_string();
+    let resolver = AbortOnDropHandle::new(tokio::spawn(resolve(resolver)));
     let root = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
     let file = |name| directory.join(name);
     fs::write(file("root.pem"), root.cert.pem()).unwrap();
     fs::write(file("root.key"), root.signing_key.serialize_pem()).unwrap();
     let config = json!({ "pebble": {
-        "listenAddress": format!("127.0.0.1:{acme}"),
-        "managementListenAddress": format!("127.0.0.1:{management}"),
+        "listenAddress": "127.0.0.1:0",
+        "managementListenAddress": "",
         "certificate": file("root.pem"),
         "privateKey": file("root.key"),
         "httpPort": http,
@@ -546,22 +573,26 @@ async fn pebble(
         "profiles": { "default": { "description": "short", "validityPeriod": 20 } },
     }});
     fs::write(file("pebble.json"), config.to_string()).unwrap();
-    let start = |program, arguments: &[&str]| {
-        let mut command = Command::new(program);
-        command.args(arguments).env("PEBBLE_VA_NOSLEEP", "1").stdout(Stdio::null());
-        command.kill_on_drop(true).spawn().expect("Pebble is in the shell of the flake")
-    };
-    let (dns, config) = (format!("127.0.0.1:{dns}"), file("pebble.json").display().to_string());
-    // It resolves names, and serves nothing else.
-    let resolver = ["-defaultIPv6=", "-doh=", "-http01=", "-https01=", "-tlsalpn01="];
-    let resolver = [&resolver[..], &["-management=127.0.0.1:0", "-dnsserver", &dns]].concat();
-    let processes = [
-        start("pebble-challtestsrv", &resolver),
-        start("pebble", &["-config", &config, "-dnsserver", &dns]),
-    ];
-    while TcpStream::connect(("127.0.0.1", acme)).await.is_err() {
+    let pebble = Command::new("pebble")
+        .args(["-dnsserver", &dns, "-config"])
+        .arg(file("pebble.json"))
+        // By default, it waits at random, and rejects some valid requests.
+        .envs([("PEBBLE_VA_NOSLEEP", "1"), ("PEBBLE_WFE_NONCEREJECT", "0")])
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("Pebble is in the shell of the flake");
+    // Pebble does not print the port that it has received.
+    let process = pebble.id().unwrap().to_string();
+    let acme = loop {
+        let listeners = ["-anP", "-iTCP", "-sTCP:LISTEN", "-Fn", "-p", &process];
+        let listeners = Command::new("lsof").args(listeners).output().await.unwrap().stdout;
+        let listeners = String::from_utf8(listeners).unwrap();
+        if let Some(port) = listeners.lines().find_map(|line| line.strip_prefix("n127.0.0.1:")) {
+            break port.to_owned();
+        }
         sleep(Duration::from_millis(50)).await;
-    }
+    };
     let mut roots = RootCertStore::empty();
     roots.add(root.cert.der().clone()).unwrap();
     let client = ClientConfig::builder_with_provider(Arc::new(default_provider()));
@@ -572,5 +603,23 @@ async fn pebble(
         let order = AcmeConfig::new_with_client_config([name], client.clone());
         order.cache(DirCache::new(cache.clone())).directory(format!("https://localhost:{acme}/dir"))
     };
-    (order, processes)
+    (order, (pebble, resolver))
+}
+
+/// Answers DNS queries, one for each connection: every name has the address 127.0.0.1.
+async fn resolve(listener: TcpListener) {
+    while let Ok((mut stream, _)) = listener.accept().await {
+        // The question follows a header of 12 bytes, and ends with the type and the class.
+        let mut message = vec![0; stream.read_u16().await.unwrap().into()];
+        stream.read_exact(&mut message).await.unwrap();
+        let is_ipv4 = message.ends_with(&[0, 1, 0, 1]);
+        // The flags of an answer without an error, and the number of questions and answers.
+        message[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, is_ipv4.into(), 0, 0, 0, 0]);
+        if is_ipv4 {
+            // The name in the question, the type, the class, 1 s, and the address with its length.
+            message.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 1]);
+        }
+        stream.write_u16(message.len().try_into().unwrap()).await.unwrap();
+        stream.write_all(&message).await.unwrap();
+    }
 }

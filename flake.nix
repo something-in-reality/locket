@@ -86,7 +86,10 @@
             test = craneLib.cargoTest (
               args
               // {
-                nativeBuildInputs = [ pkgs.pebble ];
+                nativeBuildInputs = [
+                  pkgs.lsof
+                  pkgs.pebble
+                ];
                 LOG_RUNS = 500;
                 SEEDS = 100;
               }
@@ -128,6 +131,8 @@
             pkgs.cargo-nextest
             # The tests of `locket-web` order certificates from it.
             pkgs.pebble
+            # They ask it for the port of Pebble.
+            pkgs.lsof
           ];
           # The checks before a push.
           shellHook = "git config core.hooksPath .githooks";
