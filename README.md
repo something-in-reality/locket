@@ -14,7 +14,7 @@ machine. Each host then switches itself, and returns to its previous system if t
 Begin on the machine from which you will deploy. It needs the features `nix-command` and `flakes` of Nix.
 
 ```console
-$ nix run github:something-in-reality/locket/0.6 -- new home
+$ nix run github:something-in-reality/locket -- new home
 $ cd home
 ```
 
