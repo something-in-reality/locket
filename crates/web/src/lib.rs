@@ -40,7 +40,7 @@ use futures::{FutureExt, future::BoxFuture};
 use http::{Request, Response};
 use iroh::{Watcher, unstable_net_report::NetReport};
 use locket_core::{Address, AppName, Credential, Log, publish};
-use locket_net::{Net, RELAY, State};
+use locket_net::{Net, State};
 use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 
@@ -99,7 +99,7 @@ impl Web {
     /// Returns an error if a port can't be bound.
     pub async fn serve(self: Arc<Self>, log: &impl Log) -> io::Result<()> {
         tokio::select! {
-            result = self.listen([80, 443, RELAY], certificates::lets_encrypt) => result,
+            result = self.listen(tokio::net::TcpListener::bind, certificates::lets_encrypt) => result,
             () = self.publish_address(log) => Ok(()),
         }
     }

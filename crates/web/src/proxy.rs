@@ -9,7 +9,7 @@ use http_body_util::{BodyExt, Either, Full, Limited};
 use hyper::{body::Incoming, client, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use locket_core::{Target, is_private};
-use locket_net::{Protocol, Stream};
+use locket_net::{Protocol, RELAY, Stream};
 use rustls_acme::AcmeConfig;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -40,21 +40,21 @@ const LIFETIME: Duration = Duration::from_mins(5);
 impl Web {
     // r[address.public]
     /// Serves HTTP at the loopback address. While the host is public, it serves HTTP and HTTPS at
-    /// all addresses, orders certificates, and runs a relay. The ports are those of HTTP, HTTPS and
-    /// the relay.
-    pub(crate) async fn listen(
+    /// all addresses, orders certificates, and runs a relay. `bind` returns a listener at an
+    /// address and a port.
+    pub(crate) async fn listen<B: Future<Output = io::Result<TcpListener>>>(
         self: &Arc<Self>,
-        [http, https, relay]: [u16; 3],
+        bind: impl Fn((&'static str, u16)) -> B,
         order: impl Fn(&str) -> AcmeConfig<io::Error>,
     ) -> io::Result<()> {
         let mut state = self.state.clone();
         loop {
             let is_public = self.is_public(&state.borrow_and_update());
             let address = if is_public { "::" } else { "127.0.0.1" };
-            let bind = |port| TcpListener::bind((address, port));
-            let plain = bind(http).await?;
-            let secure = if is_public { Some(bind(https).await?) } else { None };
-            let _relay = if is_public { Some(self.relay(relay).await?) } else { None };
+            let bind = |port| bind((address, port));
+            let plain = bind(80).await?;
+            let secure = if is_public { Some(bind(443).await?) } else { None };
+            let _relay = if is_public { Some(self.relay(bind(RELAY).await?).await?) } else { None };
             tokio::select! {
                 () = self.accept(plain, false) => {}
                 Some(()) = OptionFuture::from(secure.map(|it| self.accept(it, true))) => {}

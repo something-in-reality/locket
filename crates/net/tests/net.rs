@@ -6,18 +6,20 @@ use std::{
     collections::BTreeMap,
     future::{Ready, ready},
     mem::forget,
-    net::{Ipv4Addr, UdpSocket},
+    net::Ipv4Addr,
     time::Duration,
 };
 
 use iroh::{
-    EndpointAddr, RelayMode, TransportAddr,
+    EndpointAddr, RelayMap, RelayMode, TransportAddr,
     address_lookup::MemoryLookup,
     endpoint::{
         Builder, PortmapperConfig,
         presets::{self, Preset},
     },
     protocol::Router,
+    test_utils::run_relay_server,
+    tls::CaTlsConfig,
 };
 use locket_core::{
     Author, Batch, Configuration, Encoded, Failed, Key, Log, Position, Record, SecretKey, Signed,
@@ -39,6 +41,8 @@ struct Machines {
     /// The key of the log host.
     server: SecretKey,
     addresses: MemoryLookup,
+    /// The relays by which a host is reached when its address has changed.
+    relays: Option<RelayMap>,
     store: Store,
 }
 
@@ -49,26 +53,19 @@ struct LogHost {
     _follower: AbortOnDropHandle<()>,
 }
 
-/// Configures the endpoint of a key, which always has the same address of this machine.
-struct Local<'a>(&'a Machines, SecretKey);
+/// Configures an endpoint at a free port of this machine, which finds others at the addresses.
+struct Local(MemoryLookup, Option<RelayMap>);
 
-impl Preset for Local<'_> {
+impl Preset for Local {
     fn apply(self, builder: Builder) -> Builder {
-        let Self(machines, key) = self;
-        let known = machines.addresses.get_endpoint_info(key.public());
-        let address =
-            known.and_then(|known| known.ip_addrs().next().copied()).unwrap_or_else(|| {
-                UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap()
-            });
-        let endpoint = EndpointAddr::from_parts(key.public(), [TransportAddr::Ip(address)]);
-        machines.addresses.set_endpoint_info(endpoint);
         presets::Minimal
             .apply(builder)
-            .relay_mode(RelayMode::Disabled)
+            .relay_mode(self.1.map_or(RelayMode::Disabled, RelayMode::Custom))
+            .ca_tls_config(CaTlsConfig::insecure_skip_verify())
             .portmapper_config(PortmapperConfig::Disabled)
-            .address_lookup(machines.addresses.clone())
+            .address_lookup(self.0)
             .clear_ip_transports()
-            .bind_addr(address)
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
             .unwrap()
     }
 }
@@ -79,17 +76,24 @@ impl Machines {
             locket: SecretKey::generate(),
             server: SecretKey::generate(),
             addresses: MemoryLookup::new(),
+            relays: None,
             store: Store::open(storage("memory:///", None).unwrap()).await.unwrap(),
         }
     }
 
     async fn host(&self, key: &SecretKey) -> Net {
-        Net::host(key.clone(), self.locket.public(), Local(self, key.clone())).await.unwrap()
+        let preset = Local(self.addresses.clone(), self.relays.clone());
+        let net = Net::host(key.clone(), self.locket.public(), preset).await.unwrap();
+        let addresses = net.endpoint().bound_sockets().into_iter().map(TransportAddr::Ip);
+        let relays = self.relays.iter().flat_map(RelayMap::urls::<Vec<_>>);
+        let addresses = addresses.chain(relays.map(TransportAddr::Relay));
+        self.addresses.set_endpoint_info(EndpointAddr::from_parts(key.public(), addresses));
+        net
     }
 
     /// Returns a machine with the key of the locket.
     async fn holder(&self) -> Net {
-        Net::locket(self.locket.clone(), Local(self, SecretKey::generate())).await.unwrap()
+        Net::locket(self.locket.clone(), Local(self.addresses.clone(), None)).await.unwrap()
     }
 
     /// Serves the log on the log host.
@@ -167,7 +171,8 @@ async fn a_log_between_hosts_has_the_guarantees_of_the_trait() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_wait_while_the_log_is_unavailable() {
-    let machines = Machines::new().await;
+    let (relays, _, _relay) = run_relay_server().await.unwrap();
+    let machines = Machines { relays: Some(relays), ..Machines::new().await };
     let key = SecretKey::generate();
     machines.deploy(&[("workstation", &key)]).await;
     let log = machines.host(&key).await.log(machines.server.public());
