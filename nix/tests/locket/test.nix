@@ -21,6 +21,7 @@ in
     };
   });
   networking.hosts."192.168.1.1" = [
+    "api.cloudflare.com"
     "api.resend.com"
     "cache.nixos.org"
   ];
@@ -35,8 +36,9 @@ in
     pkgs.git
     (lib.hiPrio (
       pkgs.writeShellScriptBin "nix" ''
-        case "$1 $2 $3" in
+        case "$*" in
           "eval --json .#"*) exec cat ~/evaluated/"''${3#.#}" ;;
+          # Without arguments, it would build the default package.
           "build --no-link "*) ;;
           *) echo "error: nix $*" >&2; exit 1 ;;
         esac

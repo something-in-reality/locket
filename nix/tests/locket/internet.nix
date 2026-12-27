@@ -1,4 +1,5 @@
-# The internet of the test: the public cache, which has `paths`, and the service that sends emails.
+# The internet of the test: the public cache, which has `paths`, the service that sends emails, and the API of
+# Cloudflare.
 { certificates, paths }:
 { lib, pkgs, ... }:
 let
@@ -21,6 +22,9 @@ let
 
     HTTPServer(("127.0.0.1", 8080), Emails).serve_forever()
   '';
+  cloudflare = pkgs.writers.writePython3 "cloudflare" { flakeIgnore = [ "E501" ]; } (
+    builtins.readFile ./cloudflare.py
+  );
   proxy = name: to: {
     onlySSL = true;
     sslCertificate = "${certificates}/${name}/cert.pem";
@@ -35,11 +39,16 @@ in
     wantedBy = [ "multi-user.target" ];
     serviceConfig.ExecStart = emails;
   };
+  systemd.services.cloudflare = {
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig.ExecStart = cloudflare;
+  };
   services.nginx = {
     enable = true;
     recommendedProxySettings = true;
     virtualHosts = lib.mapAttrs proxy {
       "cache.nixos.org" = "http://127.0.0.1:5000";
+      "api.cloudflare.com" = "http://127.0.0.1:8081";
       "api.resend.com" = "http://127.0.0.1:8080";
     };
   };
