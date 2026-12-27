@@ -32,7 +32,6 @@ use tokio::{
     signal::unix,
     sync::{SetOnce, watch},
 };
-use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
 use self::apps::{Apps, Served};
 use self::machine::{Machine, Native};
@@ -50,14 +49,7 @@ pub(crate) async fn secrets(link: &str) -> Result<()> {
 
 /// Waits until the daemon has been connected, or fails if the host has to reboot.
 pub(crate) async fn watch(limit: Duration) -> Result<()> {
-    print_messages();
     system::watch(&Native, limit).await
-}
-
-/// Prints the messages of this program, which systemd writes to the journal.
-fn print_messages() {
-    let targets = Targets::new().with_target("locket", tracing::Level::INFO);
-    tracing_subscriber::registry().with(layer().without_time()).with(targets).init();
 }
 
 async fn credential() -> Result<Credential> {
@@ -68,7 +60,6 @@ async fn credential() -> Result<Credential> {
 
 /// Runs the daemon until it is terminated or the log is closed.
 pub(crate) async fn run() -> Result<()> {
-    print_messages();
     let mut terminate = unix::signal(unix::SignalKind::terminate())?;
     let credential = credential().await?;
     let net = Net::host(credential.key.clone(), credential.locket, Public).await?;
