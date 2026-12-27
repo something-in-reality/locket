@@ -111,6 +111,8 @@ struct World {
     memory: BTreeMap<PathBuf, Vec<u8>>,
     /// Whether the unit `locket-secrets` is active.
     has_secrets: bool,
+    /// Whether the services that need `locket-secrets` are active.
+    has_services: bool,
     is_switching: bool,
     /// Whether the unit of the switch is stopped before its end.
     is_stopped: bool,
@@ -219,7 +221,8 @@ impl World {
             if has_system && self.systems[&self.booted].kind != Kind::Panics {
                 self.running.clone_from(&self.booted);
                 self.memory.clear();
-                (self.is_switching, self.is_watching, self.has_secrets) = (false, false, false);
+                (self.is_switching, self.is_watching) = (false, false);
+                (self.has_secrets, self.has_services) = (false, false);
                 self.is_emergency = self.kept(&self.running).kind == Kind::Emergency;
                 (self.session, self.connected) = (None, None);
                 return is_counted;
@@ -419,6 +422,7 @@ impl Simulated {
         }
         result?;
         self.start_secrets().await;
+        self.start_target();
         self.world().memory.remove(Path::new(START_LIST));
         if matches!(kind, Kind::Emergency | Kind::Broken | Kind::NoLog)
             || self.world().random.random()
@@ -450,6 +454,12 @@ impl Simulated {
                 system::decrypt_secrets(self, &key, "/run/current-system").await.is_ok();
             self.world().has_secrets = has_secrets;
         }
+    }
+
+    /// Starts the units of `default.target` that are not active.
+    fn start_target(&self) {
+        let mut world = self.world();
+        world.has_services = world.has_secrets;
     }
 
     /// Runs the watch as a unit whose failure reboots the machine.
@@ -513,9 +523,22 @@ impl Machine for Simulated {
                 Box::pin(self.activate(system, "boot")).await?;
                 Ok(String::new())
             }
-            ("systemctl", ["start", "locket-secrets"]) => {
-                let boot = self.clone();
-                spawn_local(async move { boot.start_secrets().await }).await?;
+            ("systemd-run", [.., "/bin/sh", "-c", script]) => {
+                let (boot, script) = (self.clone(), (*script).to_owned());
+                let run = async move {
+                    boot.start_secrets().await;
+                    anyhow::ensure!(boot.world().has_secrets, "the unit has failed");
+                    if script.ends_with(" && systemctl start --no-block default.target") {
+                        boot.start_target();
+                    }
+                    Ok(())
+                };
+                // It continues if its caller ends.
+                spawn_local(run).await??;
+                Ok(String::new())
+            }
+            ("systemctl", ["is-active", "locket-secrets"]) => {
+                anyhow::ensure!(self.world().has_secrets, "inactive");
                 Ok(String::new())
             }
             ("systemd-run", [.., program, action]) => {
@@ -652,6 +675,7 @@ async fn live(
         entry: 0,
         memory: BTreeMap::new(),
         has_secrets: false,
+        has_services: false,
         is_stopped: false,
         is_switching: false,
         is_watching: false,
@@ -749,6 +773,7 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
             let secret = world.memory.get(Path::new("/run/secrets/mail/relay"));
             let has_secret = secret.is_some_and(|it| it == wanted.as_bytes());
             assert!(has_secret, "the system has no secrets: {}", context());
+            assert!(world.has_services, "the services have not started: {}", context());
         }
         Some(Outcome::CameBack(_)) => {
             assert_ne!(world.running, wanted, "{}", context());
@@ -801,7 +826,10 @@ async fn run(
         });
     }
     let secrets = machine.clone();
-    units.spawn_local(async move { secrets.start_secrets().await });
+    units.spawn_local(async move {
+        secrets.start_secrets().await;
+        secrets.start_target();
+    });
     let mut ended = machine.end.subscribe();
     loop {
         let runs = {

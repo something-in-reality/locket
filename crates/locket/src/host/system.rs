@@ -326,11 +326,19 @@ async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
     Ok(())
 }
 
-/// Decrypts the secrets if the system ran before the host received them: then the unit has failed.
+/// Decrypts the secrets if the system ran before the host received them: then the unit has failed,
+/// and the services that need it have not started.
 async fn start_secrets(machine: &impl Machine, system: &System) {
     // On macOS, the activation decrypts them.
-    if !IS_MAC && !system.secrets.is_empty() {
-        logged(systemctl(machine, &["start", "locket-secrets"]).await);
+    if IS_MAC || system.secrets.is_empty() {
+        return;
+    }
+    if systemctl(machine, &["is-active", "locket-secrets"]).await.is_err() {
+        // The target is active, and its start starts each unit of it that is not, as in a switch.
+        let start = "systemctl start locket-secrets && systemctl start --no-block default.target";
+        // It continues if the daemon ends.
+        let run = ["--quiet", "--collect", "--wait", "--setenv=PATH", "/bin/sh", "-c", start];
+        logged(machine.run("systemd-run", &run).await);
     }
 }
 
