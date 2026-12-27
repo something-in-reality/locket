@@ -53,7 +53,9 @@ with subtest("a service whose secret comes during the start of the system starts
     server.shutdown()
     start(server)
     server.succeed("journalctl -b -u relay | grep 'Failed to set up credentials'")
+    # The daemon names the targets of the boot in a file of `switch-to-configuration`. If its format changes, this fails.
     server.wait_until_succeeds("systemctl is-active relay", timeout=long)
+    server.wait_until_fails("test -e /run/nixos/start-list", timeout=long)
     server.succeed("rm /var/lib/slow-boot")
 
 with subtest("no DNS record changes while the address of a public host is unknown"):
