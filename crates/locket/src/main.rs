@@ -12,11 +12,12 @@ mod process;
 mod providers;
 mod run;
 
-use std::{fs, io, io::Read, io::Write, process::ExitCode, time::Duration};
+use std::{env, fs, io, io::Read, io::Write, process::ExitCode, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use locket_core::{AppName, Encrypted, HostName};
+use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
 /// Deploys hosts and apps from one Nix configuration
 #[derive(Parser)]
@@ -94,7 +95,13 @@ enum Secret {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    execute(Command::parse()).await.unwrap_or_else(|error| {
+    let command = Command::parse();
+    // `RUST_LOG=locket=info,iroh=debug` shows how machines connect.
+    let default = if matches!(command, Command::Host { .. }) { "locket=info" } else { "off" };
+    let targets = env::var("RUST_LOG").unwrap_or_else(|_| default.into()).parse::<Targets>();
+    let messages = layer().without_time().with_writer(io::stderr);
+    tracing_subscriber::registry().with(messages).with(targets.unwrap_or_default()).init();
+    execute(command).await.unwrap_or_else(|error| {
         eprintln!("error: {error:#}");
         ExitCode::FAILURE
     })
