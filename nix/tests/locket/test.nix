@@ -1,5 +1,6 @@
 # The module `test`, which the hosts of `example/` have beside their own in a test.
 {
+  config,
   inputs,
   lib,
   pkgs,
@@ -28,6 +29,16 @@ in
   # 90 s in place of 600 s.
   systemd.services.locket-connected.serviceConfig.ExecStart =
     lib.mkForce "${locket}/bin/locket host watch 90";
+  # It needs a secret, and nothing starts it again after a failure.
+  systemd.services.relay = lib.mkIf (config.networking.hostName == "server") {
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      LoadCredential = "relay:/run/secrets/mail/relay";
+    };
+    script = "test $(cat $CREDENTIALS_DIRECTORY/relay) = password";
+  };
   # Its voices have 700 MB.
   services.speechd.enable = false;
   # What the user of the workstation runs. `nix` evaluates and builds nothing: it prints what the flake check has

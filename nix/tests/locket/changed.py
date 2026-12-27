@@ -40,6 +40,14 @@ with subtest("a unit that has failed is in the log until it is reset"):
     server.succeed("systemctl reset-failed broken")
     workstation.wait_until_fails("cd ~/locket/example && locket log | grep broken.service", timeout=long)
 
+with subtest("a service whose secret comes after the start of the system starts then"):
+    server.succeed("systemctl is-active relay")
+    server.succeed("systemctl stop relay locket-secrets && rm -r /run/secrets/mail /var/lib/locket/secrets")
+    server.fail("systemctl start locket-secrets")
+    server.fail("systemctl start relay")
+    server.succeed("systemctl restart locket")
+    server.wait_until_succeeds("systemctl is-active relay", timeout=long)
+
 with subtest("no DNS record changes while the address of a public host is unknown"):
     # A host learns its address from the relays of iroh, which the test does not have.
     workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
