@@ -65,12 +65,13 @@ with subtest("a service whose secret comes during the start of the system starts
     server.sleep(duration=dt.timedelta(seconds=5))
     server.fail("systemctl is-active boot-complete.target")
     server.succeed("ls /boot/loader/entries | grep -F +2-1")
-    wait_for_boot(server)
-    server.succeed("journalctl -b -u relay | grep 'Failed to set up credentials'")
-    # The daemon names the targets of the boot in a file of `switch-to-configuration`. If its format changes, this fails.
     server.wait_until_succeeds("systemctl is-active relay", timeout=long)
-    server.wait_until_fails("test -e /run/nixos/start-list", timeout=long)
+    server.succeed("journalctl -b -u relay | grep 'Failed to set up credentials'")
+    # The switch does not wait for the end of the boot, which may never come.
+    server.wait_until_fails("systemctl is-active locket-switch", timeout=long)
+    server.fail("systemctl is-active multi-user.target")
     server.succeed("rm /var/lib/slow-boot")
+    wait_for_boot(server)
 
 with subtest("no DNS record changes while the address of a public host is unknown"):
     # A host learns its address from the relays of iroh, which the test does not have.

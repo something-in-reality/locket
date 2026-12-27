@@ -41,7 +41,7 @@ in
     };
     script = "test $(cat $CREDENTIALS_DIRECTORY/relay) = password";
   };
-  # If the test asks for it, the boot goes on for 30 s after the daemon has connected.
+  # The boot does not end while this file exists.
   systemd.services.slow-boot = {
     wantedBy = [ "multi-user.target" ];
     unitConfig.ConditionPathExists = "/var/lib/slow-boot";
@@ -49,10 +49,7 @@ in
       Type = "oneshot";
       RemainAfterExit = true;
     };
-    script = ''
-      until test -e /run/locket/connected; do sleep 1; done
-      sleep 30
-    '';
+    script = "while test -e /var/lib/slow-boot; do sleep 1; done";
   };
   # Its voices have 700 MB.
   services.speechd.enable = false;
