@@ -197,9 +197,9 @@ impl State {
             let is_read = batch.reads.iter().any(|it| key.starts_with(it));
             *position > batch.after && (is_read || batch.events.contains_key(key))
         });
-        if let Some(event) = conflict {
+        if conflict.is_some() {
             self.conflicts += 1;
-            return Err(AppendError::Conflict(event.key.clone()));
+            return Err(AppendError::Conflict);
         }
         // Up to 100 bytes are the key and the author.
         let mut size = 0;
@@ -556,7 +556,7 @@ pub(crate) async fn deploy(log: &impl Log, apps: &BTreeMap<AppName, App>) -> Eve
         begin(log, &mut batch, &worlds).await;
         batch.publish("", Some(&Signed::new(&next, &key)));
         match log.append(batch).await {
-            Err(AppendError::Conflict(_)) => {}
+            Err(AppendError::Conflict) => {}
             appended => {
                 appended.expect("the components are stored");
                 return configuration().await.1.expect("it is published");
@@ -618,7 +618,7 @@ impl Locket {
             let mut batch = Batch::after(log.read(&[], None).await.position);
             batch.publish(id, value);
             match log.append(batch).await {
-                Err(AppendError::Conflict(_)) => {}
+                Err(AppendError::Conflict) => {}
                 appended => return appended.expect("it has no blobs"),
             }
         }

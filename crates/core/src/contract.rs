@@ -111,11 +111,11 @@ async fn conflict(log: impl Log) {
 
     // Of two batches that are computed from the same position, the second conflicts as a whole if it
     // publishes or has read what the first published.
-    let conflict = |id| Err(AppendError::Conflict(stock(id)));
-    assert_eq!(log.append(batch(start, &[("kiwi", 1), ("pear", 2)])).await, conflict("pear"));
+    let conflict = Err(AppendError::Conflict);
+    assert_eq!(log.append(batch(start, &[("kiwi", 1), ("pear", 2)])).await, conflict);
     let mut read = batch(start, &[("kiwi", 1)]);
     read.reads.insert(stock("apple"));
-    assert_eq!(log.append(read.clone()).await, conflict("apple/red"));
+    assert_eq!(log.append(read.clone()).await, conflict);
     assert_eq!(log.read(&[stock("kiwi")], None).await.events, []);
 
     read.reads = [stock("app"), stock("apple/red/small")].into();
@@ -127,7 +127,7 @@ async fn conflict(log: impl Log) {
     // contents conflicts.
     let equal = Batch { id: Batch::after(start).id, ..sale.clone() };
     assert_eq!(log.append(sale).await, Ok(sold));
-    assert_eq!(log.append(equal).await, conflict("apple/red"));
+    assert_eq!(log.append(equal).await, conflict);
     assert_eq!(log.read(&[Key::ALL], None).await.position, next);
 }
 

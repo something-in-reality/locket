@@ -1,7 +1,7 @@
 //! A bucket as one process sees it.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt,
     ops::Range,
     sync::{
@@ -37,6 +37,8 @@ pub(crate) struct Objects {
     stored: Mutex<HashMap<Path, SystemTime>>,
     /// The requests that arrived after their process had ended or given them up.
     pub(crate) late: [AtomicU32; 4],
+    /// The names of the files of compactions that a process has begun to store.
+    pub(crate) compacted: Mutex<BTreeSet<u64>>,
 }
 
 /// The kind of a request in [`Objects::late`].
@@ -61,6 +63,7 @@ impl Objects {
             clock: Mutex::new((time, Instant::now())),
             stored: Mutex::default(),
             late: Default::default(),
+            compacted: Mutex::default(),
         }
     }
 
@@ -194,6 +197,10 @@ impl ObjectStore for Bucket {
     ) -> Result<PutResult> {
         let is_part =
             at.as_ref().starts_with("log/") && options.mode != object_store::PutMode::Create;
+        if is_part {
+            let name = at.filename().unwrap().parse().unwrap();
+            self.objects.compacted.lock().unwrap().insert(name);
+        }
         let (objects, at) = (Arc::clone(&self.objects), at.clone());
         let put = async move {
             let result = objects.memory.put_opts(&at, body, options).await?;

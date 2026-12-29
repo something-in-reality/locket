@@ -141,7 +141,7 @@ impl<L: Log> Locket<L> {
                 batch.publish(ty, Some(shape));
             }
             match self.log.append(batch).await {
-                Err(AppendError::Conflict(_)) => {}
+                Err(AppendError::Conflict) => {}
                 appended => return Ok(appended?),
             }
         }

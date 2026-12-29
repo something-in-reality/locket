@@ -359,12 +359,12 @@ async fn a_deployment_conflicts_with_a_call_that_it_has_not_observed() {
     let (method, path) = ("POST".to_owned(), "/".to_owned());
     let request = Request { method, path, headers: Vec::new(), body: Vec::new() };
     locket.publish("probe/service/1", Some(&request)).await;
-    assert!(matches!(log.append(batch).await, Err(AppendError::Conflict(_))));
+    assert!(matches!(log.append(batch).await, Err(AppendError::Conflict)));
 
     let batch = deployment().await;
     let failed = Failed { reason: "asked to".into() };
     locket.publish("probe/command@1", Some(&failed)).await;
-    assert!(matches!(log.append(batch).await, Err(AppendError::Conflict(_))));
+    assert!(matches!(log.append(batch).await, Err(AppendError::Conflict)));
     log.append(deployment().await).await.expect("nothing has been published since");
     assert_eq!(locket.current::<Request>("probe/service/1").await, None);
 }

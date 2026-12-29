@@ -31,6 +31,9 @@ pub trait Log: Send + Sync + Sized {
     /// contains the events that follow this position, whether current or not, and the call waits
     /// until there is one. If there are many, the page contains the first of them.
     ///
+    /// The current events are never those of an earlier position than one that this log or a clone has
+    /// returned before the call.
+    ///
     /// Reading after the position of the previous page returns every event once:
     ///
     /// ```
@@ -91,7 +94,8 @@ pub struct Page {
 /// Events that are appended together, computed from the log as it was at a position.
 ///
 /// The batch *conflicts* if the log has an event after this position whose key is in `events`, or
-/// starts with a key in `reads`.
+/// starts with a key in `reads`. It can also conflict if it is appended a long time after the log was
+/// read, since the log deletes events.
 ///
 /// # Examples
 ///
@@ -169,9 +173,10 @@ fn changes<T: Record>(current: &Page, values: &BTreeMap<String, T>) -> Batch {
 /// An error returned when the log rejects a [`Batch`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum AppendError {
-    /// The key has an event after the position from which the batch was computed.
-    #[error("`{0}` has a later event")]
-    Conflict(Key),
+    /// The batch was computed from an earlier state of the log. The caller reads again, and decides
+    /// again what it appends: it does not follow that a key has changed.
+    #[error("the batch was computed from an earlier state of the log")]
+    Conflict,
     /// The log does not have a blob that the batch references.
     #[error("the blob {0} is not stored")]
     MissingBlob(Digest),
