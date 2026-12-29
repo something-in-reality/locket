@@ -1,0 +1,30 @@
+package example:simulation@1.0.0;
+
+/// The state of the simulation. There is one, whose id is empty.
+interface run {
+    record run {
+        /// Whether the next day follows.
+        running: bool,
+        /// The share of the population that is infected, on each day so far.
+        infected: list<f64>,
+        /// The share that has not been infected.
+        susceptible: f64,
+    }
+
+    /// Returns the current value.
+    read: func(id: string) -> option<run>;
+    /// Sets the value, or removes it.
+    publish: func(id: string, value: option<run>);
+}
+
+interface on-run {
+    use locket:log/types@0.6.0.{meta};
+    use run.{run};
+    handle: async func(event: meta, value: option<run>);
+}
+
+/// Also exports `wasi:http/handler` and imports `wasi:clocks`, by the crate `wasip3`.
+world simulation {
+    export on-run;
+    import run;
+}

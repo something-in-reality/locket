@@ -1,0 +1,20 @@
+[package]
+name = "simulation"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+http = "1"
+http-body-util = "0.1"
+wasip3 = { version = "0.12", features = ["http-compat"] }
+wit-bindgen = "0.64.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -69,6 +69,8 @@
                 ./example/clock/Cargo.lock
                 ./example/comments/Cargo.lock
                 ./example/connections/Cargo.lock
+                ./example/forecast/Cargo.lock
+                ./example/simulation/Cargo.lock
               ];
             };
             strictDeps = true;
@@ -134,6 +136,7 @@
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           import ./nix/tests/locket.nix { inherit self pkgs; }
           // {
+            browser = import ./nix/tests/browser.nix { inherit self pkgs; };
             google-cloud = import ./nix/tests/google-cloud.nix { inherit self pkgs; };
             state = import ./nix/tests/state.nix { inherit self pkgs; };
           }

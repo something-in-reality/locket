@@ -1,0 +1,11 @@
+package test:faults@1.0.0;
+
+interface item {
+    record item { size: u32 }
+    %list: func(prefix: string) -> list<tuple<string, item>>;
+    publish: func(id: string, value: option<item>);
+}
+
+world faults {
+    import item;
+}
