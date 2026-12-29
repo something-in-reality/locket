@@ -28,12 +28,12 @@
 
 mod app;
 mod call;
-mod requests;
+mod effects;
 mod shape;
 mod world;
 
 pub use app::{App, Runtime, begin};
-pub use requests::Outside;
+pub use effects::Outside;
 pub use shape::Shape;
 pub use wasmtime::{Error, Result};
 pub use world::{LinkError, Parameter, World, link};

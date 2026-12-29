@@ -1,11 +1,22 @@
 //! What changes between two configurations.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::pending,
+    io,
+};
 
-use locket_core::{App, Digest, System};
-use locket_runtime::World;
+use anyhow::{Result, bail, ensure};
+use bytes::Bytes;
+use http::{Request, Response};
+use jiff::Timestamp;
+use locket_core::{
+    App, Batch, Command, Digest, Entry, Failed, HostName, Key, Log, Machine, Output, Running, Step,
+    StepKind, System,
+};
+use locket_runtime::{Outside, World};
 
-use crate::nix::short;
+use crate::{host::PARTS, nix::short};
 
 /// The parts of a host or an app, which are compared by name. The one without a name is the
 /// component.
@@ -62,6 +73,65 @@ fn changes(old: &Parts, new: &Parts) -> Vec<String> {
     });
     let removed = old.keys().filter(|name| !new.contains_key(*name));
     changed.chain(removed.map(|name| format!("no longer {name}"))).collect()
+}
+
+/// Returns the steps of a host to a system that it does not have, if each one succeeds.
+///
+/// An app that runs on `log` decides them. `is_same` returns whether the system that the host runs
+/// has the same part.
+pub(crate) async fn steps(
+    log: &impl Log,
+    host: &HostName,
+    is_same: impl Fn(&str) -> bool,
+) -> Result<Vec<&'static str>> {
+    let running = |is_ready, ready| if is_ready { ready } else { Running::NeedsReboot };
+    let (mut steps, mut tried, mut entry) = (Vec::new(), None, Entry::Missing);
+    let mut runs = running(is_same(PARTS[3]), Running::Switchable);
+    loop {
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        batch.publish(host, Some(&Machine { number: 1, entry, running: runs, tried, error: None }));
+        let position = log.append(batch).await?;
+        let page = log.read(&[Key::of::<Step>(host), Key::of::<Failed>("")], Some(position)).await;
+        if let Some(Failed { reason }) = page.events.iter().find_map(|it| it.decode().ok()?) {
+            bail!("the app that decides the steps of the hosts has failed: {reason}");
+        }
+        let Some(Step { kind, .. }) = page.events.iter().find_map(|it| it.decode().ok()?) else {
+            return Ok(steps);
+        };
+        let step;
+        (step, entry, runs) = match kind {
+            StepKind::Copy => ("copy", Entry::Stored, runs),
+            StepKind::Boot => ("boot", Entry::Next, runs),
+            StepKind::Switch => {
+                ("switch", entry, running(PARTS.into_iter().all(&is_same), Running::Wanted))
+            }
+            StepKind::Reboot => ("reboot", entry, Running::Wanted),
+        };
+        ensure!(!steps.contains(&step), "the step `{step}` of host `{host}` does not end");
+        steps.push(step);
+        tried = Some(kind);
+    }
+}
+
+/// Has no network and no programs.
+pub(crate) struct Nothing;
+
+impl Outside for Nothing {
+    async fn send(&self, _: Request<Bytes>) -> io::Result<Response<Bytes>> {
+        pending().await
+    }
+
+    async fn run(&self, _: Command) -> Output {
+        pending().await
+    }
+
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn seed(&self) -> [u8; 32] {
+        [0; 32]
+    }
 }
 
 #[cfg(test)]

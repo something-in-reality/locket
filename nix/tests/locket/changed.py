@@ -86,6 +86,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
     commit("changed")
     changes = locket("diff")
     assert "~ server" in changes and "- comments" in changes, changes
+    assert "  server       copy, boot, switch\n" in changes, changes
     # Nobody has declared this DNS record.
     deleted = "- example.org A 203.0.113.9\n"
     assert deleted in changes, changes

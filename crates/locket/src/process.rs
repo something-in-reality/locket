@@ -1,6 +1,10 @@
 //! The programs that `locket` runs.
 
-use std::{pin::pin, process::Stdio};
+use std::{
+    io,
+    pin::pin,
+    process::{Output, Stdio},
+};
 
 use anyhow::{Context, Result, bail};
 use tokio::{io::AsyncRead, process::Command};
@@ -10,14 +14,8 @@ use tokio::{io::AsyncRead, process::Command};
 /// Its error is the last message of Nix or Git without the trace before it, or all that another
 /// program has printed. If a program prints nothing, it is the name and the status.
 pub(crate) async fn output(command: &mut Command, input: impl AsyncRead) -> Result<String> {
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let program = command.as_std().get_program().display().to_string();
-    let mut child = command.kill_on_drop(true).spawn().with_context(|| format!("`{program}`"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A program that fails does not read its input to the end.
-        let _ = tokio::io::copy(&mut pin!(input), &mut stdin).await;
-    }
-    let output = child.wait_with_output().await?;
+    let output = run(command, input).await.with_context(|| format!("`{program}`"))?;
     if !output.status.success() {
         match message(&String::from_utf8_lossy(&output.stderr)) {
             "" => bail!("`{program}`: {}", output.status),
@@ -25,6 +23,20 @@ pub(crate) async fn output(command: &mut Command, input: impl AsyncRead) -> Resu
         }
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Runs a program with an input. Dropping the future ends it.
+pub(crate) async fn run(command: &mut Command, input: impl AsyncRead) -> io::Result<Output> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.kill_on_drop(true).spawn()?;
+    let stdin = child.stdin.take();
+    let write = async {
+        if let Some(mut stdin) = stdin {
+            // A program that fails does not read its input to the end.
+            let _ = tokio::io::copy(&mut pin!(input), &mut stdin).await;
+        }
+    };
+    tokio::join!(child.wait_with_output(), write).0
 }
 
 fn message(stderr: &str) -> &str {

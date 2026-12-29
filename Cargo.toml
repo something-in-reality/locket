@@ -49,7 +49,9 @@ jiff = { version = "1", features = ["serde"] }
 locket-core = { path = "crates/core" }
 locket-log = { path = "crates/log" }
 locket-net = { path = "crates/net" }
+locket-protocol = { path = "crates/protocol" }
 locket-runtime = { path = "crates/runtime" }
+locket-switch = { path = "crates/switch" }
 locket-web = { path = "crates/web" }
 object_store = { version = "0.14", default-features = false, features = ["gcp"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }

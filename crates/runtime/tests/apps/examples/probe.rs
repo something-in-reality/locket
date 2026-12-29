@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use exports::test::shop::on_command::{Command, Guest, Meta};
+use exports::test::shop::on_task::{Task, Guest, Meta};
 use locket::events::request::Request;
 use test::shop::note::{self, Note};
 
@@ -38,14 +38,14 @@ unsafe fn numbers() -> String {
 }
 
 impl Guest for Probe {
-    fn handle(event: Meta, value: Option<Command>) {
+    fn handle(event: Meta, value: Option<Task>) {
         match value {
-            Some(Command::Inputs) => {
+            Some(Task::Inputs) => {
                 let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
                 let random = RandomState::new().hash_one(0);
                 publish(&event.id, format!("{time} {random}"));
             }
-            Some(Command::Notes) => {
+            Some(Task::Notes) => {
                 publish("list/a", "first".into());
                 publish("list/a", "second".into());
                 publish("list/b", "removed".into());
@@ -55,24 +55,24 @@ impl Guest for Probe {
                 let ids = note::list("list").into_iter().map(|(id, _)| id);
                 publish(&event.id, format!("{read}; {}", ids.collect::<Vec<_>>().join(", ")));
             }
-            Some(Command::Panic) => {
+            Some(Task::Panic) => {
                 note::publish(&event.id, None);
                 panic!("asked to");
             }
-            Some(Command::Endless) => loop {
+            Some(Task::Endless) => loop {
                 black_box(());
             },
-            Some(Command::Send(path)) => {
+            Some(Task::Send(path)) => {
                 println!("sending to {path}");
                 let request =
                     Request { method: "GET".into(), path, headers: Vec::new(), body: Vec::new() };
                 service::send(&event.id, &request);
             }
-            Some(Command::Numbers) => {
+            Some(Task::Numbers) => {
                 std::thread::sleep(Duration::from_secs(3600));
                 publish(&event.id, unsafe { numbers() });
             }
-            Some(Command::Memory) => {
+            Some(Task::Memory) => {
                 let mut memory = Vec::new();
                 loop {
                     memory.push(black_box(vec![1_u8; 1 << 20]));

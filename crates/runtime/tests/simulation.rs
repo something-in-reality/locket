@@ -18,8 +18,8 @@ use bytes::Bytes;
 use futures::future::{join, join_all, pending, poll_fn, select};
 use jiff::Timestamp;
 use locket_core::{
-    self as core, Answer, AppName, AppendError, Argument, Author, Batch, Connected, Digest, Event,
-    Failed, FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
+    self as core, Answer, AppName, AppendError, Argument, Author, Batch, Command, Connected,
+    Digest, Event, Failed, FailedUnit, Handled, Key, Log, Output, Page, Position, Record, Request,
 };
 use locket_runtime::{App, Outside, Runtime};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -164,6 +164,11 @@ impl Outside for Service {
         Ok(http::Response::builder().status(status).body(path.into()).expect("a response"))
     }
 
+    async fn run(&self, _: Command) -> Output {
+        // No app has the parameter.
+        pending().await
+    }
+
     fn now(&self) -> Timestamp {
         Timestamp::UNIX_EPOCH
     }
@@ -257,7 +262,7 @@ async fn visit(
 }
 
 /// Orders an item. At times, a person has counted its stock just before, or then sends a
-/// command to `mailer`.
+/// task to `mailer`.
 async fn order(locket: &Locket, random: &Random, number: u32) {
     let small = |range| u32::try_from(within(random, range)).expect("it is small");
     let item = if small(0..2) == 0 { "apple" } else { "pear" };
@@ -267,14 +272,14 @@ async fn order(locket: &Locket, random: &Random, number: u32) {
     let order = Order { item: item.to_owned(), quantity: small(0..4) };
     let id = format!("{number:02}");
     locket.publish(&id, Some(&order)).await;
-    let command = match small(0..3) {
+    let task = match small(0..3) {
         0 => return,
         // The app publishes its clock and a random number.
         1 => Probe::Inputs,
         // The notice can replace an earlier one that is not answered.
         _ => Probe::Send(format!("/notices/{number}")),
     };
-    locket.publish(&(number % 3).to_string(), Some(&command)).await;
+    locket.publish(&(number % 3).to_string(), Some(&task)).await;
 }
 
 /// Returns the apps of two configurations, between which `supply` and `mailer` have other versions.
@@ -455,7 +460,7 @@ fn types(app: &str, version: usize) -> &'static [&'static str] {
         ("sales", _) => &["answer@1", "order@1"],
         ("supply", 0) => &["sale@1"],
         ("supply", _) => &["order@1", "sale@1"],
-        ("mailer", 0) => &["command@1"],
+        ("mailer", 0) => &["task@1"],
         _ => &[],
     }
 }
@@ -476,7 +481,7 @@ fn is_received(app: &str, ty: &str, event: &Event) -> bool {
 fn is_settled(events: &[Event], deployments: &[(Position, usize)]) -> bool {
     let (_, version) = deployments.last().expect("the first");
     let handled = ["mailer", "sales", "supply"].into_iter().all(|app| {
-        ["answer@1", "command@1", "order@1", "sale@1"].into_iter().all(|ty| {
+        ["answer@1", "task@1", "order@1", "sale@1"].into_iter().all(|ty| {
             let key = Key::of::<Handled>(format_args!("{app}/{ty}"));
             let handled = events.iter().rfind(|event| event.key == key).and_then(position);
             let last = events.iter().rfind(|event| is_received(app, ty, event));

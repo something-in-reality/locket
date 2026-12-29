@@ -9,7 +9,6 @@ use std::{
     io::{self, Cursor},
     path::Path,
     pin::pin,
-    process::Command,
     slice,
     sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::Duration,
@@ -18,9 +17,9 @@ use std::{
 use bytes::Bytes;
 use jiff::Timestamp;
 use locket_core::{
-    App, AppName, AppendError, Argument, Author, Batch, Call, Configuration, Declared, Digest,
-    Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position, Record,
-    SecretKey, Signed,
+    App, AppName, AppendError, Argument, Author, Batch, Call, Command, Configuration, Declared,
+    Digest, Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Output, Page, Position,
+    Record, SecretKey, Signed,
 };
 use locket_runtime::{Outside, Result, Runtime, World, begin};
 use serde::{Deserialize, Serialize};
@@ -66,7 +65,7 @@ pub(crate) enum Probe {
 }
 
 impl Record for Probe {
-    const TYPE: &'static str = "command@1";
+    const TYPE: &'static str = "task@1";
 }
 
 /// The components by their names, built once for each test program.
@@ -78,14 +77,15 @@ static COMPONENTS: LazyLock<BTreeMap<&str, Vec<u8>>> = LazyLock::new(|| {
             "tests/apps",
             "--examples",
             "examples",
-            &["sales", "supply", "probe", "counter", "buyer"][..],
+            &["sales", "supply", "probe", "counter", "buyer", "operator"][..],
         ),
+        ("../switch", "--lib", "", &["locket_switch"]),
         ("../../example/alerts", "--lib", "", &["alerts"]),
         ("../../example/comments", "--lib", "", &["comments"]),
     ];
     let mut components = BTreeMap::new();
     for (package, targets, folder, names) in packages {
-        let status = Command::new(env!("CARGO"))
+        let status = std::process::Command::new(env!("CARGO"))
             .args(["build", "--release", "--locked", "--target", "wasm32-wasip3", targets])
             .arg("--manifest-path")
             .arg(root.join(package).join("Cargo.toml"))
@@ -449,6 +449,10 @@ impl Outside for Past {
         pending().await
     }
 
+    async fn run(&self, _: Command) -> Output {
+        pending().await
+    }
+
     fn now(&self) -> Timestamp {
         self.visit().time
     }
@@ -528,8 +532,6 @@ pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
 /// Publishes the next configuration, which has `apps`, and returns its event.
 pub(crate) async fn deploy(log: &impl Log, apps: &BTreeMap<AppName, App>) -> Event {
     let key = SecretKey::from_bytes(&[1; 32]);
-    let worlds = apps.iter().map(|(name, app)| (name.clone(), &WORLDS[&app.component]));
-    let worlds = worlds.collect();
     let configuration = async || {
         let page = log.read(&[Key::of::<Signed<Configuration>>("")], None).await;
         (page.position, page.events.into_iter().next())
@@ -542,7 +544,7 @@ pub(crate) async fn deploy(log: &impl Log, apps: &BTreeMap<AppName, App>) -> Eve
         let next =
             Configuration { number, hosts: BTreeMap::new(), declared, commit: String::new() };
         let mut batch = Batch::after(position);
-        begin(log, &mut batch, &worlds).await;
+        begin(log, &mut batch, apps, &WORLDS).await;
         batch.publish("", Some(&Signed::new(&next, &key)));
         match log.append(batch).await {
             Err(AppendError::Conflict(_)) => {}
@@ -647,12 +649,13 @@ type Sent = (Instant, http::Request<Bytes>);
 pub(crate) struct Script {
     pub(crate) statuses: Arc<Mutex<VecDeque<Option<u16>>>>,
     pub(crate) sent: Arc<Mutex<Vec<Sent>>>,
+    pub(crate) commands: Arc<Mutex<Vec<Command>>>,
 }
 
 impl Script {
     /// `None` is a failed connection.
     pub(crate) fn new(statuses: &[Option<u16>]) -> Self {
-        Self { statuses: Arc::new(Mutex::new(statuses.to_vec().into())), sent: Arc::default() }
+        Self { statuses: Arc::new(Mutex::new(statuses.to_vec().into())), ..Self::default() }
     }
 
     pub(crate) fn sent(&self) -> Vec<Sent> {
@@ -668,6 +671,13 @@ impl Outside for Script {
         let status = status.ok_or(io::ErrorKind::ConnectionRefused)?;
         let response = http::Response::builder().status(status).header("x-id", "7");
         Ok(response.body(Bytes::from_static(b"done")).expect("a response"))
+    }
+
+    async fn run(&self, command: Command) -> Output {
+        yield_now().await;
+        let stdout = command.input.clone();
+        self.commands.lock().expect("no panic").push(command);
+        Output { status: Some(3), stdout, stderr: Vec::new() }
     }
 
     fn now(&self) -> Timestamp {

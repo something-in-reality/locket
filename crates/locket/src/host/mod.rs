@@ -11,7 +11,7 @@ mod backup;
 mod launchd;
 mod machine;
 #[cfg(test)]
-mod simulation;
+pub(crate) mod simulation;
 mod system;
 pub(crate) mod web;
 
@@ -35,6 +35,7 @@ use tokio::{
 
 use self::apps::{Apps, Served};
 use self::machine::{Machine, Native};
+pub(crate) use self::system::PARTS;
 
 /// The log, once the log host has opened it.
 static STORE: SetOnce<Store> = SetOnce::const_new();
@@ -130,13 +131,13 @@ async fn follow<L: Log + Clone + 'static>(
     net: &Net,
 ) -> Result<()> {
     let (host, key) = (credential.name.clone(), credential.key.clone());
-    let runtime = Runtime::new(host.clone(), key, log.clone(), web::Internet::new()?);
+    let runtime = Runtime::new(host.clone(), key.clone(), log.clone(), web::Internet::new()?);
     let (served, apps) = watch::channel(Served::new());
     let respond = move |name, request: Request<Bytes>| {
         let app = apps.borrow().get(&name).cloned();
         async move { Some(app?.respond(request).await) }
     };
-    let apps = Apps { host, runtime, running: Vec::new(), served };
+    let apps = Apps { host, key, runtime, running: Vec::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = &*Box::leak(Box::new(threads));
     let (on_web, requests, durable) = (net.clone(), credential.clone(), log.clone());

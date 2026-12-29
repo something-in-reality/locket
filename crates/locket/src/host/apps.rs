@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use locket_core::{
-    AppName, Configuration, Declared, Event, Failed, HostName, Log, Switched, publish,
+    AppName, Configuration, Declared, Event, Failed, HostName, Log, SecretKey, publish,
 };
 use locket_net::Net;
 use locket_runtime::{App, Runtime};
@@ -15,6 +15,7 @@ use super::{machine::Native, system, web::Internet};
 /// The apps that run on the host.
 pub(crate) struct Apps<L: 'static> {
     pub(crate) host: HostName,
+    pub(crate) key: SecretKey,
     pub(crate) runtime: Runtime<L, Internet>,
     pub(crate) running: Vec<AbortOnDropHandle<()>>,
     /// The same apps, for web requests.
@@ -36,13 +37,8 @@ impl<L: Log + 'static> Apps<L> {
             self.run(&log, &event, &configuration).await;
 
             let Some(system) = configuration.hosts.get(&self.host) else { continue };
-            let report = async |outcome| {
-                let switched = Switched { number: configuration.number, outcome };
-                let id = self.host.to_string();
-                publish(&log, &id, [(id.clone(), switched)].into()).await;
-            };
             tokio::select! {
-                () = system::switch(&Native, system, &log, report) => {}
+                () = system::switch(&Native, &self.key, &self.host, last, system, &log) => {}
                 // A newer configuration takes the place of this one.
                 _ = state.wait_for(|state| state.number() > last) => {}
             }
@@ -60,6 +56,10 @@ impl<L: Log + 'static> Apps<L> {
         };
         self.running.clear();
         let mut served = Served::new();
+        for (name, app) in &apps {
+            let commands = self.runtime.commands(name.clone(), app.clone()).map(tokio::spawn);
+            self.running.extend(commands.map(AbortOnDropHandle::new));
+        }
         for (name, declared) in apps.into_iter().filter(|(_, app)| app.hosts.contains(&self.host)) {
             let id = format!("{name}/{}", self.host);
             let app = self.runtime.load(name.clone(), &declared, event).await;

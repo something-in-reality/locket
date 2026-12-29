@@ -7,15 +7,15 @@ use std::{collections::BTreeMap, time::Duration};
 use bytes::Bytes;
 use futures::future::join_all;
 use locket_core::{
-    Answer, AppendError, Argument, Author, Batch, Connected, Event, Failed, FailedUnit, Input, Log,
-    Outcome, Request, Switched, contract,
+    Answer, AppendError, Argument, Author, Batch, Call, Command, Connected, Event, Failed,
+    FailedUnit, Input, Log, Outcome, Request, Switched, contract,
 };
 use locket_runtime::{Result, World, begin, link};
 use tokio::time::{Instant, sleep, timeout};
 
 use stand::{
-    Comment, Locket, Memory, Note, Order, Probe, Sale, Script, Stock, Tally, account, app,
-    component, repeat,
+    Comment, Locket, Memory, Note, Order, Probe, Receipt, Sale, Script, Stock, Tally, account, app,
+    component, host, repeat,
 };
 
 // r[deploy.linked]
@@ -43,7 +43,7 @@ fn an_import_without_a_source_is_an_error() -> Result<()> {
             "app `probe` needs the account `service`: set `service` to its origin, and add \
              `apps/probe/service.secret`",
             "app `probe` has no parameter `to`",
-            "app `probe` handles `command@1`, which nothing publishes",
+            "app `probe` handles `task@1`, which nothing publishes",
             "app `supply` handles `sale@1`, which nothing publishes",
         ]
     );
@@ -140,6 +140,65 @@ async fn another_host_sends_a_request_whose_publisher_is_gone() -> Result<()> {
     Ok(())
 }
 
+// r[effect.root]
+#[tokio::test(start_paused = true)]
+async fn a_command_runs_on_the_host_that_the_configuration_names() -> Result<()> {
+    let locket = Locket::new();
+    let machine = Argument::Root(host("workstation"));
+    let operator = locket.app("operator", &["server"], [("machine", machine)]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("operator"), operator.clone())])).await;
+    let (own, other) = (Script::default(), Script::default());
+    let server = locket.runtime("server", other.clone());
+    assert!(server.commands(app("operator"), operator.clone()).is_none());
+    let server = server.load(app("operator"), &operator, &configuration).await?;
+    let workstation = locket.runtime("workstation", own.clone());
+    let commands = workstation.commands(app("operator"), operator).expect("it is permitted");
+
+    // A host that does not run the app publishes a command.
+    let forged = Command { program: "sh".into(), arguments: Vec::new(), input: Vec::new() };
+    let mut batch = Batch::after(locket.log.events().last().expect("an event").position);
+    batch.publish("operator/workstation/0", Some(&forged));
+    let call = Call {
+        app: app("operator"),
+        configuration: configuration.position,
+        input: Input::Event(configuration.position),
+    };
+    batch.call = Some(call);
+    locket.log("laptop").append(batch).await.expect("the log accepts it");
+
+    locket.publish("1", Some(&Order { item: "tea".into(), quantity: 1 })).await;
+    tokio::select! {
+        receipt = locket.wait::<Receipt>("operator/workstation/1") => assert_eq!(receipt.status, 3),
+        () = server.run() => unreachable!(),
+        () = commands => unreachable!(),
+    }
+    assert_eq!(locket.current::<Command>("operator/workstation/1").await, None);
+    let command =
+        Command { program: "pack".into(), arguments: vec!["tea".into()], input: b"paper".into() };
+    assert_eq!(*own.commands.lock().expect("no panic"), [command]);
+    assert!(other.commands.lock().expect("no panic").is_empty());
+    Ok(())
+}
+
+// r[step.publisher]
+#[test]
+fn one_app_publishes_the_steps() {
+    let world = World::of(component("locket_switch")).expect("a component");
+    let link = |names: &[&str]| {
+        let app = |name: &&str| (app(name), (world.clone(), BTreeMap::new()));
+        let errors = link(&names.iter().map(app).collect(), &BTreeMap::new()).err();
+        errors.iter().flatten().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(link(&["switch"]), [""; 0]);
+    let expected = [
+        "app `mine` publishes `step@1`, which app `switch` publishes",
+        "app `mine` publishes `switched@1`, which app `switch` publishes",
+        "app `switch` publishes `step@1`, which app `mine` publishes",
+        "app `switch` publishes `switched@1`, which app `mine` publishes",
+    ];
+    assert_eq!(link(&["mine", "switch"]), expected);
+}
+
 // r[effect.credential]
 #[tokio::test(start_paused = true)]
 async fn a_request_has_the_origin_of_its_account() -> Result<()> {
@@ -157,7 +216,7 @@ async fn a_request_has_the_origin_of_its_account() -> Result<()> {
     let failed = tokio::select! {
         failed = async {
             locket.wait::<Answer>("probe/service/1").await;
-            locket.wait::<Failed>("probe/command@1").await
+            locket.wait::<Failed>("probe/task@1").await
         } => failed,
         () = probe.run() => unreachable!(),
     };
@@ -236,7 +295,7 @@ async fn an_app_stops_at_the_event_at_which_it_panics() -> Result<()> {
     let position = locket.publish("1", Some(&Probe::Panic)).await;
     locket.publish("2", Some(&Probe::Inputs)).await;
     let failed = tokio::select! {
-        failed = locket.wait::<Failed>("probe/command@1") => failed,
+        failed = locket.wait::<Failed>("probe/task@1") => failed,
         () = probe.run() => unreachable!(),
     };
     assert!(failed.reason.contains("asked to"), "{}", failed.reason);
@@ -352,7 +411,7 @@ async fn a_deployment_conflicts_with_a_call_that_it_has_not_observed() {
     let log = locket.log.of(Author::Locket);
     let deployment = async || {
         let mut batch = Batch::after(log.read(&[], None).await.position);
-        begin(&log, &mut batch, &BTreeMap::new()).await;
+        begin(&log, &mut batch, &BTreeMap::new(), &BTreeMap::new()).await;
         batch
     };
     let batch = deployment().await;
@@ -363,7 +422,7 @@ async fn a_deployment_conflicts_with_a_call_that_it_has_not_observed() {
 
     let batch = deployment().await;
     let failed = Failed { reason: "asked to".into() };
-    locket.publish("probe/command@1", Some(&failed)).await;
+    locket.publish("probe/task@1", Some(&failed)).await;
     assert!(matches!(log.append(batch).await, Err(AppendError::Conflict(_))));
     log.append(deployment().await).await.expect("nothing has been published since");
     assert_eq!(locket.current::<Request>("probe/service/1").await, None);
@@ -413,7 +472,7 @@ async fn a_host_that_can_not_load_an_app_does_not_affect_the_others() -> Result<
     let is_call = |event: &&Event| matches!(event.author, Author::App(..));
     let keys = events.iter().filter(is_call).map(|event| event.key.to_string());
     let failures = keys.filter(|key| key.starts_with("failed@1/")).collect::<Vec<_>>();
-    assert_eq!(failures, ["failed@1/probe/command@1", "failed@1/counter"]);
+    assert_eq!(failures, ["failed@1/probe/task@1", "failed@1/counter"]);
     assert_eq!(locket.log.conflicts(), 0, "a call is repeated");
     Ok(())
 }
@@ -451,7 +510,7 @@ async fn a_call_has_a_limit_of_fuel() -> Result<()> {
     locket.publish("1", Some(&Probe::Endless)).await;
     let mut turns = 0;
     let failed = tokio::select! {
-        failed = locket.wait::<Failed>("probe/command@1") => failed,
+        failed = locket.wait::<Failed>("probe/task@1") => failed,
         () = probe.run() => unreachable!(),
         () = async { loop { sleep(Duration::from_millis(1)).await; turns += 1; } } => unreachable!(),
     };
@@ -470,7 +529,7 @@ async fn a_call_has_a_limit_of_memory() -> Result<()> {
     let probe = runtime.load(app("probe"), &probe, &configuration).await?;
     locket.publish("1", Some(&Probe::Memory)).await;
     let failed = tokio::select! {
-        failed = locket.wait::<Failed>("probe/command@1") => failed,
+        failed = locket.wait::<Failed>("probe/task@1") => failed,
         () = probe.run() => unreachable!(),
     };
     assert!(failed.reason.contains("memory allocation"), "{}", failed.reason);

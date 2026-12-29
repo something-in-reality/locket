@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use locket_core::{AppName, Argument, Configuration, Record, Signed};
+use locket_core::{AppName, Argument, Configuration, Record, Signed, Step, Switched};
 use wasmtime::{Result, bail, format_err};
 use wit_parser::{
     InterfaceId, Resolve, WorldItem, WorldKey,
@@ -35,6 +35,8 @@ pub struct World {
 pub enum Parameter {
     /// An account at an external service, `locket:host/account`.
     Account,
+    /// The programs of a host, `locket:host/root`.
+    Root,
     /// A text, `locket:host/setting`.
     Setting,
 }
@@ -104,6 +106,7 @@ impl World {
         if matches!(key, WorldKey::Name(_)) {
             let kind = match declared.split('@').next() {
                 Some("locket:host/account") => Parameter::Account,
+                Some("locket:host/root") => Parameter::Root,
                 Some("locket:host/setting") => Parameter::Setting,
                 _ => {
                     self.unknown.push(name);
@@ -163,10 +166,14 @@ pub fn link(
         for (name, parameter) in &world.parameters {
             match (parameter, arguments.get(name)) {
                 (Parameter::Account, Some(Argument::Account { .. }))
+                | (Parameter::Root, Some(Argument::Root(_)))
                 | (Parameter::Setting, Some(Argument::Setting(_))) => {}
                 (Parameter::Account, _) => error(format!(
                     "needs the account `{name}`: set `{name}` to its origin, and add \
                      `apps/{app}/{name}.secret`"
+                )),
+                (Parameter::Root, _) => error(format!(
+                    "runs programs as root on `{name}`: set `{name}` to `{{ root = \"<host>\"; }}`"
                 )),
                 (Parameter::Setting, _) => {
                     error(format!("needs the setting `{name}`: set `{name}` to a text"));
@@ -182,7 +189,13 @@ pub fn link(
             }
         }
         for ty in world.publishes.keys().filter(|ty| of_core(ty)) {
-            error(format!("publishes `{ty}`, which only Locket publishes"));
+            // r[step.publisher]
+            let mut others = apps.iter().filter(|(_, (it, _))| it.publishes.contains_key(ty));
+            if !OF_ONE_APP.contains(&ty.as_str()) {
+                error(format!("publishes `{ty}`, which only Locket publishes"));
+            } else if let Some((other, _)) = others.find(|(other, _)| *other != app) {
+                error(format!("publishes `{ty}`, which app `{other}` publishes"));
+            }
         }
         for (verb, types) in [("handles", &world.handles), ("reads", &world.reads)] {
             for ty in types.keys() {
@@ -204,7 +217,10 @@ pub fn link(
     if errors.is_empty() { Ok(new) } else { Err(errors) }
 }
 
-/// Returns whether only hosts and the user publish the event type.
+/// The event types of the core that one app publishes, `switch`.
+const OF_ONE_APP: [&str; 2] = [Step::TYPE, Switched::TYPE];
+
+/// Returns whether the event type is one of Locket.
 fn of_core(ty: &str) -> bool {
     Shape::core().contains_key(ty) || ty == Shape::TYPE || ty == <Signed<Configuration>>::TYPE
 }

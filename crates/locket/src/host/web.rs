@@ -1,4 +1,4 @@
-//! The network of the host, as its apps use it.
+//! The network and the programs of the host, as its apps use them.
 
 use std::io;
 
@@ -6,9 +6,13 @@ use bytes::Bytes;
 use http::{Request, Response};
 use http_body_util::BodyExt;
 use jiff::Timestamp;
+use locket_core::{Command, Output};
 use locket_runtime::Outside;
+use tokio::process;
 
-/// The network, the clock and the randomness of the host.
+use crate::process::run;
+
+/// The network, the programs, the clock and the randomness of the host.
 pub(crate) struct Internet(reqwest::Client);
 
 impl Internet {
@@ -27,6 +31,15 @@ impl Outside for Internet {
         let (head, body) = Response::from(response).into_parts();
         let body = body.collect().await.map_err(io::Error::other)?;
         Ok(Response::from_parts(head, body.to_bytes()))
+    }
+
+    async fn run(&self, Command { program, arguments, input }: Command) -> Output {
+        match run(process::Command::new(program).args(arguments), &input[..]).await {
+            Ok(it) => Output { status: it.status.code(), stdout: it.stdout, stderr: it.stderr },
+            Err(error) => {
+                Output { status: None, stdout: Vec::new(), stderr: error.to_string().into() }
+            }
+        }
     }
 
     fn now(&self) -> Timestamp {

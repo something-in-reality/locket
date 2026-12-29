@@ -38,12 +38,95 @@ interface switched {
         /// previous one.
         came-back(string),
     }
+
+    read: func(id: string) -> option<switched>;
+    publish: func(id: string, value: option<switched>);
 }
 
 interface on-switched {
     use locket:log/types@0.6.0.{meta};
     use switched.{switched};
     handle: func(event: meta, value: option<switched>);
+}
+
+interface machine {
+    use step.{step-kind};
+
+    /// A host, compared with the system of its configuration, the *wanted* system. The id is the
+    /// name of the host.
+    record machine {
+        /// The number of the configuration.
+        number: u64,
+        /// The wanted system in the store and the boot loader.
+        entry: entry,
+        /// What runs.
+        running: running,
+        /// The last step that has ended without an error since the daemon has the configuration.
+        tried: option<step-kind>,
+        /// Why the next step has failed, or what a switch without an effect has printed.
+        error: option<string>,
+    }
+
+    /// The wanted system in the store and the boot loader.
+    enum entry {
+        /// The host does not have it, or not its secrets.
+        missing,
+        /// The host has it, and the next boot starts another system.
+        stored,
+        /// The next boot starts it.
+        next,
+        /// It did not start: its boot entry has no attempt left.
+        failed,
+    }
+
+    /// What runs, compared with the wanted system.
+    enum running {
+        /// The wanted system, complete, and with the kernel that it was built with.
+        wanted,
+        /// A switch, which has not ended.
+        switching,
+        /// Another system, or a part of the wanted one. The host can switch without a reboot.
+        switchable,
+        /// A system that only a reboot replaces. Nobody is logged in.
+        needs-reboot,
+        /// A system that only a reboot replaces. A user is logged in.
+        in-use,
+    }
+}
+
+interface on-machine {
+    use locket:log/types@0.6.0.{meta};
+    use machine.{machine};
+    handle: func(event: meta, value: option<machine>);
+}
+
+interface step {
+    use locket:log/types@0.6.0.{position};
+
+    /// An effect on a host, which performs it. The id is the name of the host.
+    ///
+    /// The host takes the system from its configuration.
+    record step {
+        /// What the host does.
+        kind: step-kind,
+        /// The position of the `machine` that the step follows from. The host performs the step only
+        /// while this is the current one.
+        machine: position,
+    }
+
+    /// What a host does to come to the wanted system.
+    enum step-kind {
+        /// Copies the wanted system to the store.
+        copy,
+        /// Makes it the system of the next boot.
+        boot,
+        /// Switches to it.
+        switch,
+        /// Reboots.
+        reboot,
+    }
+
+    publish: func(id: string, value: option<step>);
 }
 
 interface failed {
@@ -119,6 +202,38 @@ interface on-answer {
     use locket:log/types@0.6.0.{meta};
     use answer.{answer};
     handle: func(event: meta, value: option<answer>);
+}
+
+interface command {
+    /// A program that a host runs as root. The id is `<app>/<host>/<id>`.
+    ///
+    /// An app publishes it with `run` of `locket:host/root`.
+    record command {
+        /// The path of the program, or its name in the `PATH` of the daemon.
+        program: string,
+        /// The arguments.
+        arguments: list<string>,
+        /// The standard input.
+        input: list<u8>,
+    }
+}
+
+interface output {
+    /// What a command has returned. The id is that of the command.
+    record output {
+        /// The exit code. A program that a signal has ended or that can't be started has none.
+        status: option<s32>,
+        /// The standard output.
+        stdout: list<u8>,
+        /// The standard error, or why the program can't be started.
+        stderr: list<u8>,
+    }
+}
+
+interface on-output {
+    use locket:log/types@0.6.0.{meta};
+    use output.{output};
+    handle: func(event: meta, value: option<output>);
 }
 
 interface address {

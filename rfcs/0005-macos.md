@@ -88,18 +88,18 @@ An activation makes the disk of a guest that has none, and writes the credential
 
 ### Switch
 
-The table of RFC 0001 decides what the host does, with these meanings:
+The app `switch` of RFC 0001 decides the steps of the host, with these meanings:
 
-| In the table | On macOS |
+| In `machine` and `step` | On macOS |
 |---|---|
-| The next boot starts a system | it is the current one of the profile `/nix/var/nix/profiles/system` |
-| Makes it the system of the next boot | sets this profile |
-| Switches to it | starts the launchd job `org.nixos.locket-switch`, which runs its `activate` |
-| A switch is running | the job has a process |
-| It runs | `/run/current-system` leads to it, and no activation has begun without succeeding |
-| A boot of it has failed, a switch inhibitor differs, the machine has booted others | never |
+| `next` | it is the current one of the profile `/nix/var/nix/profiles/system` |
+| `boot` | sets this profile |
+| `switch` | starts the launchd job `org.nixos.locket-switch`, which runs its `activate` |
+| `switching` | the job has a process |
+| `wanted` | `/run/current-system` leads to it, no activation has begun without succeeding, and its secrets are decrypted |
+| `failed`, `needs-reboot`, `in-use` | never |
 
-The outcomes are therefore `switched` and `failed`, and `r[host.connected]` does not apply.
+The outcomes are therefore `switched` and `failed`, and `r[host.connected]` does not apply. A Mac whose system was activated before it received its secrets is switched to it again.
 
 `services.locket.launcher` is the program of the job, and by default `/usr/bin/env`. The definition of the job is the same in every system, so an activation does not end it, while the job of the daemon is replaced if it has changed. A start of the daemon continues with what it finds.
 
