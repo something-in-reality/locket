@@ -9,7 +9,10 @@ use std::{
     time::Duration,
 };
 
-use tokio::{sync::oneshot, task::yield_now};
+use tokio::{
+    sync::oneshot,
+    task::{coop::unconstrained, yield_now},
+};
 use wasmtime::{Result, format_err};
 use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
 
@@ -68,7 +71,8 @@ impl Operations {
     // r[app.repeatable]
     /// Runs a call to its end, or returns `None` if it has to begin again.
     pub(crate) async fn run<T>(&self, call: impl Future<Output = Result<T>>) -> Option<Result<T>> {
-        let mut call = pin!(call);
+        // With a budget, tokio could suspend a call that can continue.
+        let mut call = pin!(unconstrained(call));
         let woken = Arc::new(Woken(AtomicBool::new(false)));
         let waker = Waker::from(Arc::clone(&woken));
         loop {

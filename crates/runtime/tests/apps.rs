@@ -5,10 +5,10 @@ mod stand;
 use std::{collections::BTreeMap, io, pin::pin, time::Duration};
 
 use bytes::Bytes;
-use futures::future::join_all;
+use futures::future::{join_all, try_join_all};
 use locket_core::{
     Answer, AppendError, Argument, Author, Batch, Blob, Connected, Digest, Event, Failed,
-    FailedUnit, Input, Key, Log, Outcome, Page, Position, Request, Switched, contract,
+    FailedUnit, Input, Key, Log, Outcome, Page, Position, Record, Request, Switched, contract,
 };
 use locket_runtime::{App, Result, Runtime, World, begin, link};
 use tokio::{
@@ -672,5 +672,28 @@ async fn a_blob_that_is_not_stored_is_a_failure() -> Result<()> {
         () = probe.run() => unreachable!(),
     };
     assert_eq!(failed.reason, format!("the blob {} is not stored", "0".repeat(64)));
+    Ok(())
+}
+
+/// The apps run in one task, so that they use up the budget that tokio gives to it.
+#[tokio::test(start_paused = true)]
+async fn many_calls_wait_at_the_same_time() -> Result<()> {
+    let locket = Locket::new();
+    let declared = locket.app("clock", &["server"], []).await;
+    let names = (0..150).map(|number| app(&format!("clock-{number}"))).collect::<Vec<_>>();
+    let apps = names.iter().map(|name| (name.clone(), declared.clone())).collect();
+    let configuration = locket.deploy(&apps).await;
+    let runtime = locket.runtime("server", Script::default());
+    let loads = names.iter().map(|name| runtime.load(name.clone(), &declared, &configuration));
+    let apps = try_join_all(loads).await?;
+    locket.publish("1", Some(&Timer { time: 60_000 })).await;
+    tokio::select! {
+        _ = join_all(apps.iter().map(App::run)) => unreachable!("an app runs until it is stopped"),
+        () = sleep(Duration::from_secs(90)) => {}
+    }
+    let events = locket.log.events();
+    let failed = events.iter().filter_map(|event| event.decode::<Failed>().ok()?);
+    assert_eq!(failed.collect::<Vec<_>>(), []);
+    assert_eq!(events.iter().filter(|event| event.key == Due::key("1")).count(), 1);
     Ok(())
 }
