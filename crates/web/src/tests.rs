@@ -494,7 +494,7 @@ async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
     };
     let login = move |_, _, stream| echo(stream);
     let _router = host.serve(NO_LOG, login);
-    host.online().await;
+    host.endpoint().online().await;
 
     // The command knows only the address of the host.
     let limit = Duration::from_secs(10);

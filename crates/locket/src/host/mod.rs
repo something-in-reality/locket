@@ -83,8 +83,8 @@ pub(crate) async fn run() -> Result<()> {
 }
 
 // r[host.connected]
-/// Creates the file `/run/locket/connected` every 10 s while this host is connected to a relay or
-/// to another machine. The log host does so once it has opened the log.
+/// Creates the file `/run/locket/connected` each time that a relay or another machine has answered
+/// this host, and again after 10 s. The log host does so once it has opened the log.
 async fn mark_connected(credential: &Credential, net: &Net) -> Result<()> {
     if credential.storage.is_some() {
         STORE.wait().await;

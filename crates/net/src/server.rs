@@ -36,7 +36,7 @@ impl<L: Log + 'static> ProtocolHandler for Handler<L> {
         first.read_exact(&mut proof).await.map_err(AcceptError::from_err)?;
         let proof = Signature::from_bytes(&proof);
         if self.net.locket.verify(&wire::proof(&connection)?, &proof).is_ok() {
-            self.net.count(&connection);
+            self.net.note(&connection);
             self.serve(&connection, &Author::Locket).await;
             return Ok(());
         }
@@ -47,7 +47,7 @@ impl<L: Log + 'static> ProtocolHandler for Handler<L> {
             return Ok(());
         };
         let peer = Author::Host(name.clone());
-        self.net.count(&connection);
+        self.net.note(&connection);
         self.net.hosts.send_modify(|hosts| *hosts.entry(name.clone()).or_default() += 1);
         tokio::select! {
             () = self.serve(&connection, &peer) => {}

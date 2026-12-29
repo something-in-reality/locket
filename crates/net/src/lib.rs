@@ -51,17 +51,18 @@ mod state;
 mod wire;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     pin::pin,
-    sync::Arc,
+    sync::{Arc, PoisonError},
+    time::Duration,
 };
 
 use futures::{FutureExt, StreamExt, future::join_all};
 use iroh::{
-    Endpoint, RelayConfig, RelayUrl,
+    Endpoint, RelayConfig, RelayUrl, Watcher,
     endpoint::{
-        Builder, Connection, QuicTransportConfig, RecvStream, SendStream,
+        Builder, Connection, QuicTransportConfig, RecvStream, SendStream, WeakConnectionHandle,
         presets::{self, Preset},
     },
     protocol::Router,
@@ -69,7 +70,9 @@ use iroh::{
 use locket_core::{Author, HostName, Log, PublicKey, SecretKey, relay_token};
 use tokio::{
     io::Join,
+    net::TcpStream,
     sync::{Mutex, SetOnce, watch},
+    time::{sleep, timeout},
 };
 
 use crate::{client::Client, server::Handler, wire::Call};
@@ -102,8 +105,8 @@ pub struct Net {
     key: SecretKey,
     /// The public key of the locket.
     locket: PublicKey,
-    /// The number of connections to other machines of the locket.
-    connections: watch::Sender<usize>,
+    /// The connections to other machines of the locket.
+    connections: Arc<std::sync::Mutex<Vec<WeakConnectionHandle>>>,
     /// The connections that this machine has opened, by their hosts.
     opened: Arc<Mutex<Opened>>,
     state: Arc<SetOnce<watch::Sender<State>>>,
@@ -222,14 +225,61 @@ impl Net {
         self.hosts.subscribe()
     }
 
-    /// Waits until this machine is connected to a relay or to another machine of the locket.
+    /// Waits until another machine of the locket or a public relay answers this machine.
     ///
-    /// A connection that is broken counts for up to 20 s.
+    /// The answer arrives after the call: a connection that is broken remains open for up to 35 s.
+    /// The relay of a public host does not count, as the host itself reaches it without a network.
+    /// It takes up to 6 s with a connection to another machine, and longer with a relay only.
     pub async fn online(&self) {
-        let mut connections = self.connections.subscribe();
         tokio::select! {
-            () = self.endpoint.online() => {}
-            _ = connections.wait_for(|connections| *connections > 0) => {}
+            () = self.peer_answers() => {}
+            () = self.relay_answers() => {}
+        }
+    }
+
+    /// Waits until a machine acknowledges a packet, of which iroh sends one every 5 s, or connects.
+    async fn peer_answers(&self) {
+        let before = self.acknowledgements();
+        loop {
+            sleep(Duration::from_secs(1)).await;
+            let now = self.acknowledgements();
+            if now.iter().any(|(id, count)| before.get(id).is_none_or(|before| count > before)) {
+                return;
+            }
+        }
+    }
+
+    /// Returns the number of acknowledgements that each open connection has received.
+    fn acknowledgements(&self) -> BTreeMap<usize, u64> {
+        let mut connections = self.connections.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut received = BTreeMap::new();
+        connections.retain(|connection| {
+            let open = connection.upgrade().filter(|it| it.close_reason().is_none());
+            open.is_some_and(|connection| {
+                let frames = connection.stats().frame_rx;
+                received.insert(connection.stable_id(), frames.acks + frames.path_acks);
+                true
+            })
+        });
+        received
+    }
+
+    /// Waits until a public relay accepts a connection, if no machine has answered before.
+    async fn relay_answers(&self) {
+        let limit = Duration::from_secs(10);
+        loop {
+            sleep(limit).await;
+            let report = self.endpoint.net_report().get();
+            let relays = report.iter().flat_map(|report| report.relay_latency.iter());
+            // The relays of the locket have no TLS.
+            let relays = relays.filter(|(_, url, _)| url.scheme() == "https");
+            for url in relays.map(|(_, url, _)| url.clone()).collect::<BTreeSet<_>>() {
+                let address = url.host_str().zip(url.port_or_known_default());
+                let Some(address) = address else { continue };
+                if let Ok(Ok(_)) = timeout(limit, TcpStream::connect(address)).await {
+                    return;
+                }
+            }
         }
     }
 
@@ -245,7 +295,7 @@ impl Net {
             endpoint: endpoint.bind().await?,
             key,
             locket,
-            connections: watch::Sender::default(),
+            connections: Arc::default(),
             opened: Arc::default(),
             state: Arc::default(),
             hosts: watch::Sender::default(),
@@ -278,7 +328,7 @@ impl Net {
         let connection = self.endpoint.connect(host, wire::ALPN).await.map_err(io::Error::other)?;
         let proof = self.key.sign(&wire::proof(&connection)?);
         connection.open_uni().await?.write_all(&proof.to_bytes()).await?;
-        self.count(&connection);
+        self.note(&connection);
         Ok(connection)
     }
 
@@ -299,13 +349,10 @@ impl Net {
         }
     }
 
-    /// Counts `connection` until it is closed.
-    fn count(&self, connection: &Connection) {
-        let (connections, closed) = (self.connections.clone(), connection.weak_handle().closed());
-        connections.send_modify(|connections| *connections += 1);
-        tokio::spawn(async move {
-            closed.await;
-            connections.send_modify(|connections| *connections -= 1);
-        });
+    /// Notes a connection to another machine of the locket.
+    fn note(&self, connection: &Connection) {
+        let mut connections = self.connections.lock().unwrap_or_else(PoisonError::into_inner);
+        connections.retain(|connection| connection.upgrade().is_some());
+        connections.push(connection.weak_handle());
     }
 }

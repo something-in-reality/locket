@@ -10,6 +10,7 @@ use std::{
     mem::forget,
     net::Ipv4Addr,
     pin::pin,
+    thread,
     time::Duration,
 };
 
@@ -17,7 +18,7 @@ use iroh::{
     EndpointAddr, RelayMap, RelayMode, TransportAddr,
     address_lookup::MemoryLookup,
     endpoint::{
-        Builder, PortmapperConfig,
+        self, PortmapperConfig,
         presets::{self, Preset},
     },
     protocol::Router,
@@ -33,6 +34,8 @@ use locket_net::{Net, Protocol, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     join,
+    runtime::Builder,
+    sync::oneshot,
     time::{sleep, timeout},
 };
 use tokio_util::task::AbortOnDropHandle;
@@ -60,7 +63,7 @@ struct LogHost {
 struct Local(MemoryLookup, Option<RelayMap>);
 
 impl Preset for Local {
-    fn apply(self, builder: Builder) -> Builder {
+    fn apply(self, builder: endpoint::Builder) -> endpoint::Builder {
         presets::Minimal
             .apply(builder)
             .relay_mode(self.1.map_or(RelayMode::Disabled, RelayMode::Custom))
@@ -373,8 +376,52 @@ async fn a_login_requires_no_log() {
     let (first, second) = join!(login(laptop), login(desktop));
     let received = [b"Locket", &sent[..]].concat();
     assert!(first.unwrap() == received && second.unwrap() == received);
-    // r[host.connected]
-    timeout(Duration::from_secs(1), net.online()).await.unwrap();
+}
+
+// r[host.connected]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_answer_shows_that_a_host_is_online() {
+    let limit = Duration::from_secs(10);
+    let machines = Machines::new().await;
+    let server = machines.server.public();
+    let net = machines.host(&machines.server).await;
+    let _router = net.serve(None::<fn(Author) -> Ready<locket_log::Local>>, echo);
+    timeout(limit, net.online()).await.unwrap_err();
+
+    // The tasks of the other machine, which are on this thread, stop without closing its connection.
+    let (connected, is_connected) = oneshot::channel();
+    let (stop, is_stopped) = oneshot::channel::<()>();
+    let (locket, addresses) = (machines.locket.clone(), machines.addresses.clone());
+    thread::spawn(move || {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let _stream = runtime.block_on(async {
+            let laptop = Net::locket(locket, Local(addresses, None)).await.unwrap();
+            let mut stream = laptop.stream(server, Protocol::Login).await.unwrap();
+            stream.write_all(b"1").await.unwrap();
+            connected.send(()).unwrap();
+            is_stopped.await.unwrap();
+            (laptop, stream)
+        });
+        loop {
+            thread::park();
+        }
+    });
+    is_connected.await.unwrap();
+    timeout(limit, net.online()).await.unwrap();
+    stop.send(()).unwrap();
+    sleep(Duration::from_secs(1)).await;
+    timeout(limit, net.online()).await.unwrap_err();
+}
+
+// r[host.connected]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_others_is_online_by_a_relay() {
+    let (relays, _, relay) = run_relay_server().await.unwrap();
+    let machines = Machines { relays: Some(relays), ..Machines::new().await };
+    let net = machines.host(&machines.server).await;
+    timeout(Duration::from_secs(40), net.online()).await.unwrap();
+    drop(relay);
+    timeout(Duration::from_secs(20), net.online()).await.unwrap_err();
 }
 
 // r[key.authority] r[log.members] r[backup.own]

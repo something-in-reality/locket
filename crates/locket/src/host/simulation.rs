@@ -37,6 +37,11 @@ use super::{machine::Machine, system};
 use crate::diff::{self, Nothing};
 
 const LIMIT: Duration = Duration::from_secs(600);
+
+/// The time for which the daemon can note an answer after the network has broken: `Net::online` looks
+/// for one every second.
+const ANSWER: Duration = Duration::from_secs(1);
+
 /// A file of `switch-to-configuration` with the units that it has yet to start.
 const START_LIST: &str = "/run/nixos/start-list";
 
@@ -483,7 +488,8 @@ impl Simulated {
             world.has_secrets = false;
             kind
         };
-        let result = self.wait(30).await;
+        let seconds = [0, 30][self.world().random.random_range(0..2)];
+        let result = self.wait(seconds).await;
         if result.is_err() && self.world().random.random() {
             // What stops the switch can stop the daemon too.
             self.finish(End::Daemon);
@@ -1083,12 +1089,19 @@ async fn run(
 }
 
 async fn mark_connected(machine: &Simulated) {
+    let (mut answered, mut marked) = (None::<Instant>, None::<Instant>);
     loop {
         if machine.world().is_online() {
-            drop(machine.write(Path::new(system::CONNECTED), b"").await);
-            machine.world().connected = Some(Instant::now());
+            answered = Some(Instant::now());
         }
-        sleep(Duration::from_secs(10)).await;
+        if answered.is_some_and(|at| at.elapsed() <= ANSWER)
+            && marked.is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+        {
+            drop(machine.write(Path::new(system::CONNECTED), b"").await);
+            machine.world().connected = answered;
+            marked = Some(Instant::now());
+        }
+        sleep(Duration::from_secs(1)).await;
     }
 }
 

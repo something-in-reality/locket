@@ -329,7 +329,7 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
         if changed.elapsed() < limit && logged(is_switching(machine).await) == Some(true) {
             settled = Instant::now();
         }
-        // The daemon notices after up to 20 s that a switch has broken its connection.
+        // A switch can break the network a while after it has ended.
         if settled.elapsed() < Duration::from_secs(30) {
             logged(machine.run("rm", &["--force", CONNECTED]).await);
             continue;
