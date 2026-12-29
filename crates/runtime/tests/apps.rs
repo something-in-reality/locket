@@ -90,6 +90,11 @@ async fn a_request_is_repeated_until_it_is_answered() -> Result<()> {
         locket.publish("workstation", Some(&Connected::Connected)).await;
         let outcome = Outcome::CameBack("no network".into());
         locket.publish("workstation", Some(&Switched { number: 1, outcome })).await;
+        // r[log.conflict]
+        // A compaction while the request is sent is a conflict of the answer, and does not lose it.
+        locket.wait::<Request>("alerts/resend/workstation").await;
+        locket.publish("laptop", Some(&Connected::Connected)).await;
+        locket.log.compact();
         locket.wait::<Answer>("alerts/resend/workstation").await
     };
     let answer = tokio::select! {

@@ -11,8 +11,8 @@ use bytes::Bytes;
 use http::{Request, Response};
 use jiff::Timestamp;
 use locket_core::{
-    App, Batch, Command, Digest, Entry, Failed, HostName, Key, Log, Machine, Output, Running, Step,
-    StepKind, System,
+    App, AppendError, Batch, Command, Digest, Entry, Failed, HostName, Key, Log, Machine, Output,
+    Running, Step, StepKind, System,
 };
 use locket_runtime::{Outside, World};
 
@@ -90,7 +90,10 @@ pub(crate) async fn steps(
     loop {
         let mut batch = Batch::after(log.read(&[], None).await.position);
         batch.publish(host, Some(&Machine { number: 1, entry, running: runs, tried, error: None }));
-        let position = log.append(batch).await?;
+        let position = match log.append(batch).await {
+            Err(AppendError::Conflict(_)) => continue,
+            appended => appended?,
+        };
         let page = log.read(&[Key::of::<Step>(host), Key::of::<Failed>("")], Some(position)).await;
         if let Some(Failed { reason }) = page.events.iter().find_map(|it| it.decode().ok()?) {
             bail!("the app that decides the steps of the hosts has failed: {reason}");

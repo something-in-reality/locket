@@ -9,7 +9,8 @@ use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri, header, uri::PathAndQuery};
 use jiff::Timestamp;
 use locket_core::{
-    Answer, AppName, Author, Batch, Command, Event, HostName, Key, Log, Output, Record, Request,
+    Answer, AppName, AppendError, Author, Batch, Command, Event, HostName, Key, Log, Output,
+    Record, Request,
 };
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
@@ -80,11 +81,19 @@ async fn perform<L: Log + 'static, E: Record, O: Record + Send, F>(
             let (key, log) = (event.key.clone(), log.clone());
             let task = async move {
                 let outcome = outcome.await;
-                let mut batch = Batch::after(event.position);
-                batch.publish(event.key.id(), Some(&outcome));
-                batch.publish::<E>(event.key.id(), None);
-                // On a conflict, the effect has an outcome, or is replaced or withdrawn.
-                let _ = log.append(batch).await;
+                loop {
+                    let page = log.read(slice::from_ref(&event.key), None).await;
+                    // The effect has an outcome, or is replaced or withdrawn.
+                    if page.events.iter().all(|it| it.position != event.position) {
+                        return;
+                    }
+                    let mut batch = Batch::after(page.position);
+                    batch.publish(event.key.id(), Some(&outcome));
+                    batch.publish::<E>(event.key.id(), None);
+                    if !matches!(log.append(batch).await, Err(AppendError::Conflict(_))) {
+                        return;
+                    }
+                }
             };
             performed.insert(key, AbortOnDropHandle::new(tokio::spawn(task)));
         }

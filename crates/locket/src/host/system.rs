@@ -200,7 +200,7 @@ pub(crate) async fn switch(
         let Some(published) = published else {
             let mut batch = Batch::after(page.position);
             batch.publish(host, Some(&observed));
-            // On a conflict, the log has a later one.
+            // On a conflict, the machine is compared again with what the log has now.
             let _ = log.append(batch).await;
             continue;
         };

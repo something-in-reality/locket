@@ -162,6 +162,8 @@ struct State {
     is_lagging: bool,
     /// How often the log host has failed.
     failures: usize,
+    /// The end of the last compaction. A batch from before it is a conflict.
+    compacted: Option<Position>,
 }
 
 impl State {
@@ -197,9 +199,13 @@ impl State {
             let is_read = batch.reads.iter().any(|it| key.starts_with(it));
             *position > batch.after && (is_read || batch.events.contains_key(key))
         });
-        if let Some(event) = conflict {
+        let mut conflict = conflict.map(|event| &event.key);
+        if Some(batch.after) < self.compacted {
+            conflict = conflict.or(batch.events.keys().next());
+        }
+        if let Some(key) = conflict {
             self.conflicts += 1;
-            return Err(AppendError::Conflict(event.key.clone()));
+            return Err(AppendError::Conflict(key.clone()));
         }
         let input = match &batch.call {
             Some(Call { input: Input::Request(digest), .. }) => Some(digest),
@@ -250,6 +256,12 @@ impl Memory {
     /// From now on, events are durable only after [`write`](Self::write).
     pub(crate) fn lag(&self) {
         self.state().is_lagging = true;
+    }
+
+    /// Compacts the log up to its end.
+    pub(crate) fn compact(&self) {
+        let mut state = self.state();
+        state.compacted = Some(state.end());
     }
 
     /// Makes every event durable.
