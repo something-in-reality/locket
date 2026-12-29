@@ -339,6 +339,7 @@ impl World {
         let entries = self.entries.iter().map(|(id, Entry { system, left, .. })| {
             serde_json::json!({
                 "id": id.to_string(), "type": "type1", "triesLeft": left,
+                "path": format!("/boot/loader/entries/{id}+"),
                 "isDefault": *id == default,
                 "options": format!("init={system}/init loglevel=4"),
             })
@@ -571,6 +572,12 @@ impl Machine for Simulated {
                 let mut world = self.world();
                 anyhow::ensure!(world.store.contains(*path), "it is not valid");
                 world.set_profile(profile.contains("/system-profiles/"), path);
+                Ok(String::new())
+            }
+            ("mv", [from, to]) => {
+                assert_eq!(*from, format!("{to}+"), "an entry loses its limit");
+                let id = to.rsplit('/').next().expect("a name").parse::<usize>()?;
+                self.world().entries.get_mut(&id).expect("an entry").left = None;
                 Ok(String::new())
             }
             ("mkdir", _) => Ok(String::new()),
@@ -1180,6 +1187,27 @@ fn many_lives(default: u64, has_app: bool) {
             println!("{}", life.join("\n"));
         }
     }
+}
+
+/// Boots without a network do not use up the boot entries of a system that has booted.
+#[tokio::test(start_paused = true)]
+async fn a_system_that_has_booted_has_no_limit_of_attempts() {
+    let paths = [0, 1, 2].map(system_at);
+    let good = Kept { kind: Kind::Good, kernel: 0, inhibitor: 0 };
+    let systems = paths.iter().map(|path| (path.clone(), good)).collect();
+    let (key, random) = (SecretKey::from_bytes(&[7; 32]), StdRng::seed_from_u64(0));
+    let world = Arc::new(Mutex::new(World::new(&paths[0], systems, key, true, random)));
+    let machine = Simulated { world, end: watch::Sender::new(None) };
+    for path in &paths[1..] {
+        machine.world().store.insert(path.clone());
+        let activate = format!("{path}/bin/switch-to-configuration");
+        system::set_next_boot(&machine, path, &activate).await.expect("no fault");
+        // This removes the generation with which the host has started.
+        machine.world().collect_garbage();
+    }
+    let world = machine.world();
+    let booted = world.entries.values().filter(|entry| entry.system == paths[0]);
+    assert_eq!(booted.map(|entry| entry.left).collect::<Vec<_>>(), [None]);
 }
 
 // r[host.connected]

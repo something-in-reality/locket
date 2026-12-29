@@ -249,12 +249,17 @@ async fn perform(
 }
 
 /// Makes `wanted` the system of the next boot. `activate` is its program for this.
-async fn set_next_boot(machine: &impl Machine, wanted: &str, activate: &str) -> Result<()> {
+pub(crate) async fn set_next_boot(
+    machine: &impl Machine,
+    wanted: &str,
+    activate: &str,
+) -> Result<()> {
     if IS_MAC {
         return machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await.map(drop);
     }
     let booted = target(machine, BOOTED).await?;
-    if has_booted(machine, &booted).await {
+    let has_booted = has_booted(machine, &booted).await;
+    if has_booted {
         keep(machine, &booted).await?;
     }
     machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await?;
@@ -262,6 +267,17 @@ async fn set_next_boot(machine: &impl Machine, wanted: &str, activate: &str) -> 
     let esp = machine.run("bootctl", &["--print-esp-path"]).await?;
     machine.run("rm", &["--force", &format!("{esp}/loader/loader.tmp")]).await?;
     machine.run(activate, &["boot"]).await?;
+    if has_booted {
+        // The installer limits the attempts of each new entry, also of a system that has booted.
+        for entry in entries(machine, &booted).await? {
+            if let (Some(path), Some(id)) = (entry["path"].as_str(), entry["id"].as_str())
+                && !entry["triesLeft"].is_null()
+            {
+                let unlimited = Path::new(path).with_file_name(id);
+                machine.run("mv", &[path, &unlimited.to_string_lossy()]).await?;
+            }
+        }
+    }
     Ok(())
 }
 

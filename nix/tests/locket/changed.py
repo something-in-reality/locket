@@ -108,6 +108,11 @@ with subtest("a switch in place removes an app, and a session survives it"):
     assert "handled@1/comments" not in locket("log")
     for name in hosts:
         assert outcomes(name, 2) == ["switched"], outcomes(name, 2)
+    # The system that has booted has no limit of attempts, and the new one has.
+    entries = "grep -ls init=$(readlink -f {})/ /boot/loader/entries/*.conf"
+    booted = server.succeed(entries.format("/run/booted-system"))
+    assert "+" not in booted, booted
+    assert "+3" in server.succeed(entries.format("/run/current-system"))
 
 with subtest("a host whose disk is missing remains reachable, also in a boot that is not counted"):
     wait_for("failed-unit@1/workstation/missing-file-systems.service .*data.mount")
