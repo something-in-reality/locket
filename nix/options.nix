@@ -62,8 +62,14 @@ in
         types.submodule (
           { name, ... }:
           {
-            # The arguments of the app's parameters.
-            freeformType = types.attrsOf types.str;
+            # The arguments of the app's parameters: a text, or the host on which the app runs programs as root.
+            freeformType = types.attrsOf (
+              types.either types.str (
+                types.submodule {
+                  options.root = mkOption { type = types.enum (lib.attrNames config.hosts); };
+                }
+              )
+            );
             options.hosts = pool "app `${name}`" "The hosts that run the app.";
           }
         )

@@ -2496,6 +2496,7 @@ dependencies = [
  "locket-log",
  "locket-net",
  "locket-runtime",
+ "locket-switch",
  "locket-web",
  "object_store",
  "rand",
@@ -2529,6 +2530,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "wit-bindgen",
  "zeroize",
 ]
@@ -2615,6 +2617,15 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "wit-parser",
+]
+
+[[package]]
+name = "locket-switch"
+version = "0.6.0"
+dependencies = [
+ "locket-core",
+ "locket-protocol",
+ "wit-bindgen",
 ]
 
 [[package]]

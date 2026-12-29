@@ -9,19 +9,16 @@ pub struct Machine {
     pub entry: Entry,
     /// What runs.
     pub running: Running,
-    /// What a reboot or a switch would interrupt.
-    pub activity: Activity,
-    /// The last of the steps [`Boot`](Step::Boot) and [`Switch`](Step::Switch) that has ended since
-    /// the configuration was published.
+    /// The last step that has ended without an error since the daemon has the configuration.
     pub tried: Option<Step>,
 }
 
 /// The wanted system in the store and the boot loader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// The store does not have it.
+    /// The host does not have it, or not its secrets.
     Missing,
-    /// The store has it, and the next boot starts another system.
+    /// The host has it, and the next boot starts another system.
     Stored,
     /// The next boot starts it.
     Next,
@@ -34,21 +31,14 @@ pub enum Entry {
 pub enum Running {
     /// The wanted system, complete, and with the kernel that it was built with.
     Wanted,
+    /// A switch, which has not ended.
+    Switching,
     /// Another system, or a part of the wanted one. The host can switch without a reboot.
     Switchable,
-    /// A system that only a reboot replaces.
+    /// A system that only a reboot replaces. Nobody is logged in.
     NeedsReboot,
-}
-
-/// What a reboot or a switch would interrupt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Activity {
-    /// Nothing.
-    Idle,
-    /// The session of a user.
+    /// A system that only a reboot replaces. A user is logged in.
     InUse,
-    /// A switch.
-    Switching,
 }
 
 /// An effect on the host. It does not name the system, which is that of the signed configuration.
@@ -91,15 +81,15 @@ pub enum Action {
 /// Returns what follows from `machine`.
 #[must_use]
 pub fn next(machine: Machine) -> Action {
-    match (machine.activity, machine.entry, machine.running) {
-        (Activity::Switching, _, _) => Action::Wait,
-        (_, Entry::Failed, _) => Action::End(Outcome::CameBack),
-        (_, Entry::Missing, _) => Action::Do(Step::Copy),
-        (_, Entry::Stored, _) => once(machine, Step::Boot),
-        (_, Entry::Next, Running::Wanted) => Action::End(Outcome::Switched),
-        (_, Entry::Next, Running::Switchable) => once(machine, Step::Switch),
-        (Activity::InUse, Entry::Next, Running::NeedsReboot) => Action::End(Outcome::Pending),
-        (Activity::Idle, Entry::Next, Running::NeedsReboot) => Action::Do(Step::Reboot),
+    match (machine.entry, machine.running) {
+        (_, Running::Switching) => Action::Wait,
+        (Entry::Failed, _) => Action::End(Outcome::CameBack),
+        (Entry::Missing, _) => Action::Do(Step::Copy),
+        (Entry::Stored, _) => once(machine, Step::Boot),
+        (Entry::Next, Running::Wanted) => Action::End(Outcome::Switched),
+        (Entry::Next, Running::Switchable) => once(machine, Step::Switch),
+        (Entry::Next, Running::NeedsReboot) => Action::Do(Step::Reboot),
+        (Entry::Next, Running::InUse) => Action::End(Outcome::Pending),
     }
 }
 
@@ -114,34 +104,33 @@ mod tests {
 
     /// Returns the machine after a step that succeeds.
     fn after(machine: Machine, step: Step) -> Machine {
-        match step {
-            Step::Copy => Machine { entry: Entry::Stored, ..machine },
-            Step::Boot => Machine { entry: Entry::Next, tried: Some(step), ..machine },
-            Step::Switch | Step::Reboot => {
-                Machine { running: Running::Wanted, tried: Some(step), ..machine }
-            }
-        }
+        let (entry, running) = match step {
+            Step::Copy => (Entry::Stored, machine.running),
+            Step::Boot => (Entry::Next, machine.running),
+            Step::Switch | Step::Reboot => (machine.entry, Running::Wanted),
+        };
+        Machine { entry, running, tried: Some(step) }
     }
 
     #[test]
     fn every_host_comes_to_an_outcome() {
         for entry in [Entry::Missing, Entry::Stored, Entry::Next, Entry::Failed] {
-            for running in [Running::Wanted, Running::Switchable, Running::NeedsReboot] {
-                for activity in [Activity::Idle, Activity::InUse] {
-                    let mut machine = Machine { entry, running, activity, tried: None };
-                    let expected = match (entry, running, activity) {
-                        (Entry::Failed, ..) => Outcome::CameBack,
-                        (_, Running::NeedsReboot, Activity::InUse) => Outcome::Pending,
-                        _ => Outcome::Switched,
-                    };
-                    let mut steps = 0;
-                    while let Action::Do(step) = next(machine) {
-                        machine = after(machine, step);
-                        steps += 1;
-                    }
-                    assert_eq!(next(machine), Action::End(expected), "{machine:?}");
-                    assert!(steps <= 3);
+            for running in
+                [Running::Wanted, Running::Switchable, Running::NeedsReboot, Running::InUse]
+            {
+                let mut machine = Machine { entry, running, tried: None };
+                let expected = match (entry, running) {
+                    (Entry::Failed, _) => Outcome::CameBack,
+                    (_, Running::InUse) => Outcome::Pending,
+                    _ => Outcome::Switched,
+                };
+                let mut steps = 0;
+                while let Action::Do(step) = next(machine) {
+                    machine = after(machine, step);
+                    steps += 1;
                 }
+                assert_eq!(next(machine), Action::End(expected), "{machine:?}");
+                assert!(steps <= 3);
             }
         }
     }

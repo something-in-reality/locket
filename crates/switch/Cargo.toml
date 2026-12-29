@@ -1,0 +1,25 @@
+[package]
+name = "locket-switch"
+description = "The app that decides how each host comes to the system of its configuration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# The component, and the same decision for a simulation.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+locket-protocol.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+locket-core.workspace = true
+
+[lints]
+workspace = true

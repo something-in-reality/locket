@@ -146,9 +146,8 @@ impl Net {
 
     /// Returns the log that `host` serves.
     ///
-    /// It connects when it is used, and again after 1 s when the connection is lost. A blob is
-    /// transferred through a temporary file, and [`load`](Log::load) returns it after
-    /// it has verified the digest.
+    /// It connects when it is used, and again after 1 s when the connection is lost. Then reading the
+    /// contents that [`load`](Log::load) has returned fails.
     #[must_use]
     pub fn log(&self, host: PublicKey) -> impl Log + Clone + use<> {
         Client::new(self.clone(), host)
