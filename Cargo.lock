@@ -2571,6 +2571,9 @@ dependencies = [
 [[package]]
 name = "locket-protocol"
 version = "0.6.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "locket-runtime"
