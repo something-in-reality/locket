@@ -4,7 +4,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    pin::pin,
     process::ExitCode,
     time::Duration,
 };
@@ -12,12 +11,14 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
-    App, AppName, AppendError, Archive, Argument, Batch, Configuration, Connected, Declared,
-    Digest, Encoded, Encrypted, HostName, Log, Outcome, Position, Record, Route, SecretKey, Signed,
-    Switched, System, Target, derive_key, is_private,
+    App, AppName, AppendError, Archive, Argument, Author, Batch, Configuration, Connected,
+    Declared, Digest, Encoded, Encrypted, Failed, HostName, Log, Machine, Outcome, Position,
+    Record, Route, SecretKey, Signed, Step, Switched, System, Target, derive_key, is_private,
+    load_into,
 };
+use locket_log::{Store, storage};
 use locket_net::{Net, Public};
-use locket_runtime::{LinkError, Shape, World, begin, link};
+use locket_runtime::{LinkError, Runtime, Shape, World, begin, link};
 use tokio::time::{Instant, timeout};
 
 use crate::{diff, key, nix, providers};
@@ -50,10 +51,18 @@ struct Linked {
     worlds: BTreeMap<Digest, World>,
     /// The shapes of the event types that are new.
     shapes: BTreeMap<String, Shape>,
-    /// The components that the log does not have.
-    components: Vec<PathBuf>,
+    /// The files of the components.
+    components: BTreeMap<Digest, PathBuf>,
     /// The DNS records of the modules.
     records: Vec<serde_json::Value>,
+}
+
+impl Linked {
+    /// Returns the app that decides the steps of the hosts.
+    fn decider(&self) -> Option<(&AppName, &App)> {
+        let decides = |app: &App| self.worlds[&app.component].publishes.contains_key(Step::TYPE);
+        self.declared.apps.iter().find(|(_, app)| decides(app))
+    }
 }
 
 /// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is set.
@@ -78,11 +87,11 @@ impl<L: Log> Locket<L> {
     /// Prints what a deployment would change.
     pub(crate) async fn diff(&self) -> Result<()> {
         let deployed = self.deployed().await?;
-        let (hosts, Linked { declared, mut worlds, records, .. }) = self.prepare(&deployed).await?;
+        let (hosts, linked) = self.prepare(&deployed).await?;
+        let steps = self.steps(&deployed.configuration.hosts, &hosts, &linked).await?;
+        let Linked { declared, mut worlds, records, .. } = linked;
         for App { component, .. } in deployed.declared.apps.values() {
-            if let Some(contents) = self.log.load(*component, 0).await {
-                let mut bytes = Vec::new();
-                tokio::io::copy(&mut pin!(contents), &mut bytes).await?;
+            if let Some(bytes) = load_into(&self.log, *component, || Ok(Vec::new())).await? {
                 worlds.extend(World::of(&bytes).map(|world| (*component, world)));
             }
         }
@@ -90,9 +99,52 @@ impl<L: Log> Locket<L> {
         changes.extend(diff::lines(&deployed.declared.apps, &declared.apps, |app| {
             diff::app(app, &worlds)
         }));
+        changes.extend(steps);
         println!("{}", if changes.is_empty() { "no changes".into() } else { changes.join("\n") });
         let account = providers::cloudflare(&self.key, true)?;
         providers::names(account.as_ref(), &self.log, &declared, &records).await
+    }
+
+    /// Returns a line with the steps of each host whose system changes. The app that decides them runs
+    /// on a copy of what it reads from the log.
+    async fn steps(&self, old: &Hosts, new: &Hosts, next: &Linked) -> Result<Vec<String>> {
+        let Some((name, app)) = next.decider() else { return Ok(Vec::new()) };
+        let host = app.hosts.first().context("an app has a host")?;
+        let store = Store::open(storage("memory:///", None)?).await?;
+        let log = store.log(Author::Host(host.clone()));
+        log.store(&fs::read(&next.components[&app.component])?[..]).await?;
+
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        let read = next.worlds[&app.component].reads.keys().map(|ty| ty.as_str().into());
+        let current = self.log.read(&read.collect::<Vec<_>>(), None).await.events.into_iter();
+        batch.events.extend(current.map(|event| (event.key, event.value)));
+        let apps = [(name.clone(), app.clone())].into();
+        begin(&log, &mut batch, &apps, &next.worlds).await;
+        let declared = Encoded::new(&Declared { apps, ..Declared::default() });
+        let next =
+            Configuration { number: 1, hosts: Hosts::new(), declared, commit: String::new() };
+        batch.publish("", Some(&Signed::new(&next, &self.key)));
+        store.log(Author::Locket).append(batch).await?;
+        let next = log.read(&[Signed::<Configuration>::key("")], None).await.events;
+
+        let runtime = Runtime::new(host.clone(), self.host(host), log.clone(), diff::Nothing);
+        let app = runtime.load(name.clone(), app, &next[0]).await;
+        let app = app.map_err(|error| anyhow!("app `{name}`: {error:#}"))?;
+        let changed = new.iter().filter_map(|(host, new)| Some((host, old.get(host)?, new)));
+        let changed = changed.filter(|(_, old, new)| old.path != new.path);
+        let lines = changed.map(async |(host, old, new)| {
+            // A part that this machine does not have is unknown, and counts as the same.
+            let is_same = |part: &str| {
+                let [old, new] = [old, new].map(|it| fs::canonicalize(it.path.join(part)));
+                !matches!((old, new), (Ok(old), Ok(new)) if old != new)
+            };
+            let steps = diff::steps(&log, host, is_same).await?;
+            Ok(format!("  {:<12} {}", host.to_string(), steps.join(", ")))
+        });
+        tokio::select! {
+            lines = future::try_join_all(lines) => lines,
+            () = app.run() => bail!("app `{name}` has ended"),
+        }
     }
 
     /// Deploys the configuration, and prints the outcome of each host. Fails if one has not switched.
@@ -100,7 +152,7 @@ impl<L: Log> Locket<L> {
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
         let (mut hosts, linked) = self.prepare(&deployed).await?;
-        self.store(&mut hosts, &linked.components).await?;
+        self.store(&mut hosts, &deployed, &linked.components).await?;
         let Linked { declared, records, .. } = &linked;
 
         let number = deployed.configuration.number + 1;
@@ -110,7 +162,7 @@ impl<L: Log> Locket<L> {
         let named = providers::names(account.as_ref(), &self.log, declared, records).await;
         let position = self.publish(&next, &linked).await?;
         println!("deployment {number}");
-        let succeeded = self.follow(position, &next, |line| println!("{line}")).await;
+        let succeeded = self.follow(position, &next, &linked, |line| println!("{line}")).await;
         // An address was not known yet.
         if named.is_err() {
             providers::names(account.as_ref(), &self.log, declared, records).await?;
@@ -125,8 +177,6 @@ impl<L: Log> Locket<L> {
     /// Returns an error if the log has another configuration than the previous one.
     async fn publish(&self, next: &Configuration, linked: &Linked) -> Result<Position> {
         let signed = Signed::new(next, &self.key);
-        let apps = linked.declared.apps.iter();
-        let apps = apps.map(|(name, app)| (name.clone(), &linked.worlds[&app.component])).collect();
         loop {
             let deployed = self.deployed().await?;
             ensure!(
@@ -134,7 +184,7 @@ impl<L: Log> Locket<L> {
                 "another deployment was published in the meantime: run `locket deploy` again"
             );
             let mut batch = Batch::after(deployed.position);
-            begin(&self.log, &mut batch, &apps).await;
+            begin(&self.log, &mut batch, &linked.declared.apps, &linked.worlds).await;
             batch.publish("", Some(&signed));
             // r[event.shape]
             for (ty, shape) in &linked.shapes {
@@ -228,9 +278,7 @@ impl<L: Log> Locket<L> {
                 .map_err(|error| anyhow!("app `{name}`: its package is not an app: {error}"))?;
             let arguments = self.arguments(&name, &app)?;
             let component = Digest::from(blake3::hash(&component));
-            if !deployed.declared.apps.values().any(|app| app.component == component) {
-                next.components.push(app.component);
-            }
+            next.components.insert(component, app.component);
             next.worlds.insert(component, world.clone());
             linked.insert(name.clone(), (world, arguments.clone()));
             next.declared.apps.insert(name, App { hosts: app.hosts, component, arguments });
@@ -246,7 +294,13 @@ impl<L: Log> Locket<L> {
         if let Some(it) = app.secrets.keys().find(|it| !app.settings.contains_key(*it)) {
             bail!("app `{name}` has `apps/{name}/{it}.secret`: set `{it}` to its origin");
         }
-        let arguments = app.settings.iter().map(|(setting, text)| {
+        let arguments = app.settings.iter().map(|(setting, value)| {
+            let text = match value {
+                nix::Setting::Text(text) => text,
+                nix::Setting::Root { root } => {
+                    return Ok((setting.clone(), Argument::Root(root.clone())));
+                }
+            };
             let Some(file) = app.secrets.get(setting) else {
                 return Ok((setting.clone(), Argument::Setting(text.clone())));
             };
@@ -259,9 +313,16 @@ impl<L: Log> Locket<L> {
     }
 
     /// Stores the archives and the components that the log does not have.
-    async fn store(&self, hosts: &mut Hosts, components: &[PathBuf]) -> Result<()> {
-        for path in components {
-            self.log.store(&fs::read(path)?[..]).await?;
+    async fn store(
+        &self,
+        hosts: &mut Hosts,
+        deployed: &Deployed,
+        components: &BTreeMap<Digest, PathBuf>,
+    ) -> Result<()> {
+        for (digest, path) in components {
+            if !deployed.declared.apps.values().any(|app| app.component == *digest) {
+                self.log.store(&fs::read(path)?[..]).await?;
+            }
         }
         let archives = hosts.values_mut().flat_map(|host| &mut host.archives);
         let archives: Vec<_> = archives.filter(|it| it.contents == ABSENT.into()).collect();
@@ -284,7 +345,13 @@ impl<L: Log> Locket<L> {
     /// Prints the outcome of each host, and returns whether all have switched.
     ///
     /// It does not wait for the hosts that are offline.
-    async fn follow(&self, start: Position, next: &Configuration, print: impl Fn(String)) -> bool {
+    async fn follow(
+        &self,
+        start: Position,
+        next: &Configuration,
+        linked: &Linked,
+        print: impl Fn(String),
+    ) -> bool {
         let (mut after, time) = (start, Instant::now());
         let mut hosts: BTreeSet<_> = next.hosts.keys().map(HostName::to_string).collect();
         let width = hosts.iter().map(String::len).max().unwrap_or(0);
@@ -293,12 +360,19 @@ impl<L: Log> Locket<L> {
         for host in hosts.extract_if(.., |host| !is_online(host)) {
             print(format!("  {host:width$}  offline, switches when it connects"));
         }
+        let decider = linked.decider().map(|(app, _)| app);
+        let failed = decider.map(|app| Failed::key(format_args!("{app}/{}", Machine::TYPE)));
+        let keys = failed.into_iter().chain([Switched::key("")]).collect::<Vec<_>>();
         let (mut pending, mut succeeded) = (BTreeSet::new(), true);
         // A host that is pending can stay so for days.
         while !hosts.is_subset(&pending) {
-            let page = self.log.read(&[Switched::key("")], Some(after)).await;
+            let page = self.log.read(&keys, Some(after)).await;
             after = page.position;
             for event in page.events {
+                if let (Some(app), Ok(Some(Failed { reason }))) = (decider, event.decode()) {
+                    print(format!("app `{app}` has failed, so no host switches: {reason}"));
+                    return false;
+                }
                 let (host, seconds) = (event.key.id(), time.elapsed().as_secs());
                 let Ok(Some(Switched { number, outcome })) = event.decode() else { continue };
                 if number < next.number || !hosts.contains(&host) {
@@ -332,7 +406,8 @@ fn routes(
 ) -> Result<BTreeMap<String, Route>> {
     let apps = apps.iter().filter_map(|(name, app)| {
         let target = Target::App(name.clone());
-        Some((app.settings.get("address")?, Route { hosts: app.hosts.clone(), target }))
+        let nix::Setting::Text(address) = app.settings.get("address")? else { return None };
+        Some((address, Route { hosts: app.hosts.clone(), target }))
     });
     let services = hosts.iter().flat_map(|(name, host)| {
         let route = |port| Route { hosts: [name.clone()].into(), target: Target::Port(port) };
@@ -363,14 +438,14 @@ fn routes(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, path::Path};
+    use std::{cell::RefCell, os::unix::fs::symlink, path::Path};
 
-    use locket_core::{Author, Blob, Failed, Handled, Request};
-    use locket_log::{Local, Store, storage};
-    use locket_runtime::Parameter;
+    use locket_core::{Blob, Command, Handled, Key, Request};
+    use locket_log::Local;
     use serde_json::json;
 
     use super::*;
+    use crate::host::simulation::COMPONENTS;
 
     /// The smallest component.
     const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
@@ -397,22 +472,25 @@ mod tests {
         let locket = locket().await;
         let component = locket.log.store(COMPONENT).await.unwrap();
         let configuration = |number, apps: &[&str]| {
-            let app = App { hosts: BTreeSet::new(), component, arguments: BTreeMap::new() };
+            let mail = Argument::Account { origin: String::new(), token: BTreeMap::new() };
+            let machine = Argument::Root("server".parse().unwrap());
+            let arguments = [("mail".into(), mail), ("machine".into(), machine)].into();
+            let app = App { hosts: BTreeSet::new(), component, arguments };
             let apps = apps.iter().map(|name| (name.parse().unwrap(), app.clone())).collect();
             let declared = Encoded::new(&Declared { apps, ..Declared::default() });
             Configuration { number, hosts: BTreeMap::new(), declared, commit: String::new() }
         };
         let publish = async |next: &Configuration, types: &[&str]| {
             let mut world = World::of(COMPONENT).unwrap();
-            world.parameters.insert("mail".into(), Parameter::Account);
             let shape = &Shape::core()["switched@1"];
             world.handles = types.iter().map(|ty| ((*ty).to_owned(), shape.clone())).collect();
             let (declared, worlds) = (next.declared.decode().unwrap(), [(component, world)].into());
-            let (shapes, components, records) = (BTreeMap::new(), Vec::new(), Vec::new());
+            let (shapes, components, records) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
             locket.publish(next, &Linked { declared, worlds, shapes, components, records }).await
         };
         let states = async || {
-            let states = [Handled::key(""), Request::key(""), Failed::key("")];
+            let effects = [Request::key(""), Command::key("")];
+            let states = [effects, [Handled::key(""), Failed::key("")]].concat();
             let events = locket.log.read(&states, None).await.events;
             events.iter().map(|event| event.key.to_string()).collect::<BTreeSet<_>>()
         };
@@ -424,21 +502,68 @@ mod tests {
         let (method, path) = ("POST".to_owned(), "/".to_owned());
         let body = Blob { digest: locket.log.store(&[][..]).await.unwrap(), size: 0 };
         let request = Request { method, path, headers: Vec::new(), body };
+        let command = Command { program: "true".into(), arguments: Vec::new(), input: Vec::new() };
         for app in ["blog", "shop"] {
             batch.publish(format_args!("{app}/order@1"), Some(&Handled { position: Some(1) }));
             batch.publish(format_args!("{app}/mail/1"), Some(&request));
             batch.publish(format_args!("{app}/former/1"), Some(&request));
+            batch.publish(format_args!("{app}/server/1"), Some(&command));
+            batch.publish(format_args!("{app}/former/1"), Some(&command));
             batch.publish(app, Some(&Failed { reason: String::new() }));
             batch.publish(format_args!("{app}/server"), Some(&Failed { reason: String::new() }));
         }
         locket.log.append(batch).await.unwrap();
 
         publish(&configuration(2, &["shop"]), &["order@1", "stock@1"]).await.unwrap();
-        let left = ["handled@1/shop/order@1", "handled@1/shop/stock@1", "request@1/shop/mail/1"];
+        let left = [
+            "command@1/shop/server/1",
+            "handled@1/shop/order@1",
+            "handled@1/shop/stock@1",
+            "request@1/shop/mail/1",
+        ];
         assert_eq!(states().await, left.map(str::to_owned).into());
         let page = locket.log.read(&[Handled::key("shop/order@1")], None).await;
         assert_eq!(page.events[0].decode().unwrap(), Some(Handled { position: Some(1) }));
         assert!(publish(&configuration(2, &[]), &[]).await.is_err(), "the number is taken");
+    }
+
+    /// Links the app `switch`, whose component is in `directory`.
+    async fn with_switch(locket: &Locket<Local>, directory: &Path) -> Linked {
+        let component = directory.join("switch.wasm");
+        fs::write(&component, &COMPONENTS[0]).unwrap();
+        let app = json!({
+            "hosts": ["server"], "component": component, "outputs": "", "settings": {},
+            "secrets": {},
+        });
+        let apps = [("switch".parse().unwrap(), serde_json::from_value(app).unwrap())].into();
+        locket.link(&locket.deployed().await.unwrap(), apps).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_steps_of_the_hosts_are_printed() {
+        let (locket, directory) = (locket().await, tempfile::tempdir().unwrap());
+        let next = with_switch(&locket, directory.path()).await;
+        // The kernel of each system and its name.
+        let system = |name: &str, kernel: &str| {
+            let path = directory.path().join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(directory.path().join(kernel), "").unwrap();
+            symlink(directory.path().join(kernel), path.join("kernel")).unwrap();
+            let (cached, archives, secrets) = (Vec::new(), Vec::new(), BTreeMap::new());
+            System { id: locket.key.public(), path, cached, archives, secrets }
+        };
+        let hosts = |systems: [&System; 3]| {
+            let names = ["laptop", "server", "web"].map(|name| name.parse().unwrap());
+            names.into_iter().zip(systems.into_iter().cloned()).collect::<Hosts>()
+        };
+        let (old, new, other) = (system("1", "a"), system("2", "a"), system("3", "b"));
+        let steps =
+            locket.steps(&hosts([&old; 3]), &hosts([&new, &other, &old]), &next).await.unwrap();
+        assert_eq!(
+            steps,
+            ["  laptop       copy, boot, switch", "  server       copy, boot, switch, reboot"]
+        );
+        assert_eq!(locket.log.read(&[Key::ALL], None).await.events.len(), 0);
     }
 
     // r[deploy.linked]
@@ -531,7 +656,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_outcome_of_each_host_that_is_online_is_printed() {
-        let locket = locket().await;
+        let (locket, directory) = (locket().await, tempfile::tempdir().unwrap());
+        let linked = with_switch(&locket, directory.path()).await;
         let start = locket.deployed().await.unwrap();
         let system = System {
             id: locket.key.public(),
@@ -557,7 +683,7 @@ mod tests {
 
         let lines = RefCell::new(Vec::new());
         let print = |line| lines.borrow_mut().push(line);
-        let (succeeded, ()) = tokio::join!(locket.follow(after, &next, print), async {
+        let (succeeded, ()) = tokio::join!(locket.follow(after, &next, &linked, print), async {
             publish("server", 1, Outcome::Failed("late".into())).await;
             publish("mail", 2, Outcome::Pending).await;
             publish("web", 2, Outcome::Pending).await;
@@ -572,6 +698,16 @@ mod tests {
             "  mail    came back to its previous system  0 s: no boot",
             "  server  switched  0 s",
         ];
-        assert_eq!(lines.into_inner(), expected);
+        assert_eq!(lines.take(), expected);
+
+        let failed = Failed { reason: "a defect".into() };
+        let after = locket.log.read(&[], None).await.position;
+        let mut batch = Batch::after(after);
+        batch.publish(format_args!("switch/{}", Machine::TYPE), Some(&failed));
+        let failed = locket.log.append(batch);
+        let (succeeded, _) = tokio::join!(locket.follow(after, &next, &linked, print), failed);
+        assert!(!succeeded);
+        let expected = "app `switch` has failed, so no host switches: a defect";
+        assert_eq!(lines.into_inner().last().unwrap(), expected);
     }
 }

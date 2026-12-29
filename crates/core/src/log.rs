@@ -2,10 +2,15 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
     io,
+    pin::pin,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncRead;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    time::sleep,
+};
 
 use crate::{Call, Digest, Encoded, Event, Key, Position, Record};
 
@@ -74,7 +79,7 @@ pub trait Log: Send + Sync + Sized {
     ///
     /// Reading fails if the log becomes unavailable. A caller that has read a part continues after it
     /// with another `load`. If `offset` is 0, reading also fails at the end if the contents do not have
-    /// the digest.
+    /// the digest. Before the end, they are not verified. Dropping them ends the transfer.
     fn load(
         &self,
         digest: Digest,
@@ -168,6 +173,39 @@ fn changes<T: Record>(current: &Page, values: &BTreeMap<String, T>) -> Batch {
         }
     }
     batch
+}
+
+/// Writes all contents of a blob to what `create` returns, or returns `None` if the log does not have
+/// the blob.
+///
+/// If reading fails, the blob is loaded again, into what another call of `create` returns. So the
+/// contents that are returned are complete and have the digest.
+///
+/// # Errors
+///
+/// Returns the error of `create`, or that of writing.
+pub async fn load_into<W: AsyncWrite + Unpin>(
+    log: &impl Log,
+    digest: Digest,
+    create: impl Fn() -> io::Result<W>,
+) -> io::Result<Option<W>> {
+    let mut part = vec![0; 1 << 16];
+    loop {
+        let Some(contents) = log.load(digest, 0).await else { return Ok(None) };
+        let (mut contents, mut to) = (pin!(contents), create()?);
+        let error = loop {
+            match contents.read(&mut part).await {
+                Ok(0) => {
+                    to.flush().await?;
+                    return Ok(Some(to));
+                }
+                Ok(size) => to.write_all(&part[..size]).await?,
+                Err(error) => break error,
+            }
+        };
+        tracing::warn!("the blob {digest} is loaded again: {error}");
+        sleep(Duration::from_secs(1)).await;
+    }
 }
 
 /// An error returned when the log rejects a [`Batch`].

@@ -103,6 +103,26 @@ let
         secrets.resend = "${../../example/apps/alerts/resend.secret}";
       };
     };
+    testSwitch = {
+      expr = value apps "apps" "switch";
+      expected = {
+        hosts = [
+          "server"
+          "workstation"
+        ];
+        component = "${self.packages.${platform}.switch}";
+        settings = { };
+        secrets = { };
+      };
+    };
+    testRoot = {
+      expr =
+        (value (example components { apps.alerts.machine.root = "workstation"; }) "apps" "alerts")
+        .settings.machine;
+      expected.root = "workstation";
+    };
+    testNoRoot = fails { apps.alerts.machine.root = "none"; } "apps" "alerts";
+    testOtherSwitch = fails { apps.switch.hosts = [ "server" ]; } "apps" "switch";
     testMac = {
       expr = mac.darwinConfigurations.laptop.config.networking.hostName;
       expected = "laptop";

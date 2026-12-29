@@ -38,6 +38,8 @@ impl on_order::Guest for Sales {
 impl on_answer::Guest for Sales {
     async fn handle(event: Meta, value: Option<on_answer::Answer>) {
         if let Some(answer) = value {
+            let body = blob::load(&answer.body, 0).collect().await;
+            assert_eq!(body.len() as u64, answer.body.size);
             let sale = event.id.rsplit('/').next().unwrap_or_default();
             receipt::publish(sale, Some(receipt::Receipt { status: answer.status }));
         }

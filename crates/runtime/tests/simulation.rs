@@ -15,20 +15,24 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::future::{join, join_all, pending, poll_fn, select};
+use futures::{
+    future::{join, join_all, pending, poll_fn, select},
+    stream,
+};
 use jiff::Timestamp;
 use locket_core::{
-    self as core, Answer, AppName, AppendError, Argument, Author, Batch, Connected, Digest, Event,
-    Failed, FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
+    self as core, Answer, AppName, AppendError, Argument, Author, Batch, Command, Connected,
+    Digest, Event, Failed, FailedUnit, Handled, Key, Log, Output, Page, Position, Record, Request,
 };
 use locket_runtime::{App, Body, Outside, Runtime};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{
-    io::AsyncRead,
+    io::{AsyncRead, AsyncReadExt},
     runtime::Builder,
     sync::watch,
     time::{sleep, timeout},
 };
+use tokio_util::io::StreamReader;
 
 use stand::{
     Count, Due, Job, Locket, Memory, Order, Probe, Script, Stock, Timer, account, app, deploy,
@@ -55,8 +59,8 @@ fn step(random: &Random, step: String) {
     random.lock().expect("no panic").1.push(step);
 }
 
-/// A log whose operations take a random time before and after they happen, and whose pages are
-/// short at times.
+/// A log whose operations take a random time before and after they happen, whose pages are short at
+/// times, and whose blobs break off at times.
 struct Slow<L>(L, Random);
 
 impl<L> Slow<L> {
@@ -102,7 +106,18 @@ impl<L: Log> Log for Slow<L> {
 
     async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
         self.pass(format!("load {digest}")).await;
-        self.0.load(digest, offset).await
+        let mut contents = Vec::new();
+        let read = pin!(self.0.load(digest, offset).await?).read_to_end(&mut contents).await;
+        read.expect("memory can be read");
+        let is_broken = within(&self.1, 0..4) == 0;
+        if is_broken {
+            step(&self.1, "the connection is lost".to_owned());
+            let length = within(&self.1, 0..contents.len() as u64 + 1);
+            contents.truncate(usize::try_from(length).expect("it is small"));
+        }
+        let end = is_broken.then(|| Err(io::Error::from(io::ErrorKind::ConnectionReset)));
+        let parts = [Ok(Bytes::from(contents))].into_iter().chain(end);
+        Some(StreamReader::new(stream::iter(parts)))
     }
 }
 
@@ -166,6 +181,11 @@ impl Outside for Service {
             _ => 200,
         };
         Ok(http::Response::builder().status(status).body(full(path)).expect("a response"))
+    }
+
+    async fn run(&self, _: Command) -> Output {
+        // No app has the parameter.
+        pending().await
     }
 
     fn now(&self) -> Timestamp {
@@ -276,7 +296,7 @@ async fn schedule(locket: &Locket, random: &Random, number: u32) {
 }
 
 /// Orders an item. At times, a person has counted its stock just before, or then sends a
-/// command to `mailer`.
+/// task to `mailer`.
 async fn order(locket: &Locket, random: &Random, number: u32) {
     let small = |range| u32::try_from(within(random, range)).expect("it is small");
     let item = if small(0..2) == 0 { "apple" } else { "pear" };
@@ -286,14 +306,14 @@ async fn order(locket: &Locket, random: &Random, number: u32) {
     let order = Order { item: item.to_owned(), quantity: small(0..4) };
     let id = format!("{number:02}");
     locket.publish(&id, Some(&order)).await;
-    let command = match small(0..3) {
+    let task = match small(0..3) {
         0 => return,
         // The app publishes its clock and a random number.
         1 => Probe::Inputs,
         // The notice can replace an earlier one that is not answered.
         _ => Probe::Send(format!("/notices/{number}")),
     };
-    locket.publish(&(number % 3).to_string(), Some(&command)).await;
+    locket.publish(&(number % 3).to_string(), Some(&task)).await;
 }
 
 /// Returns the apps of two configurations, between which `supply` and `mailer` have other versions.
@@ -455,6 +475,9 @@ async fn simulate(seed: u64) -> Ended {
         loop {
             sleep(Duration::from_millis(within(&random, 1..30))).await;
             locket.log.write();
+            if within(&random, 0..20) == 0 {
+                locket.log.compact();
+            }
         }
     };
     let hosts = pin!(join(join_all(HOSTS.map(run)), writes));
@@ -483,7 +506,7 @@ fn types(app: &str, version: usize) -> &'static [&'static str] {
         ("sales", _) => &["answer@1", "order@1"],
         ("supply", 0) => &["sale@1"],
         ("supply", _) => &["order@1", "sale@1"],
-        ("mailer", 0) => &["command@1"],
+        ("mailer", 0) => &["task@1"],
         ("clock", _) => &["timer@1"],
         ("worker", _) => &["job@1"],
         _ => &[],
@@ -506,7 +529,7 @@ fn is_received(app: &str, ty: &str, event: &Event) -> bool {
 fn is_settled(events: &[Event], deployments: &[(Position, usize)]) -> bool {
     let (_, version) = deployments.last().expect("the first");
     let handled = ["clock", "mailer", "sales", "supply", "worker"].into_iter().all(|app| {
-        let types_of_all = ["answer@1", "command@1", "job@1", "order@1", "sale@1", "timer@1"];
+        let types_of_all = ["answer@1", "job@1", "order@1", "sale@1", "task@1", "timer@1"];
         types_of_all.into_iter().all(|ty| {
             let key = Handled::key(format_args!("{app}/{ty}"));
             let handled = events.iter().rfind(|event| event.key == key).and_then(position);

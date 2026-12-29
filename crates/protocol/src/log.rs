@@ -34,7 +34,8 @@
 //! A request can arrive after another process has opened the log, or has compacted it:
 //!
 //! - A file of a write has the name of the opening, and is not created. If it had already been stored
-//!   and was deleted by a compaction, it is stored again, without effect.
+//!   and was deleted by a compaction, it is stored again, without effect. A process never uses the
+//!   name for other contents, which would be lost.
 //! - A file of a compaction has no effect if a later compaction is complete. Otherwise, it can complete
 //!   its own. The log then has the same current events as before, but an event that had expired is
 //!   deleted, also if the call of a later one names it.
@@ -153,10 +154,6 @@ pub struct Ordered<V> {
     pub position: Position,
     /// The time at which it was ordered.
     pub time: u64,
-    /// The time from which it is not current, because it was superseded or is a removal. It follows
-    /// from the events, and a file does not contain it: the later event can be lost.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub end: Option<u64>,
     /// The batch that it was appended with.
     pub batch: u128,
     /// The event.
@@ -236,7 +233,8 @@ impl<V> File<V> {
 pub enum Action<V> {
     /// Wait until `now` has this value, or a batch is appended.
     Wait(u64),
-    /// Create a file, and call [`Log::created`], or [`Log::exists`] if the name exists.
+    /// Create a file, and call [`Log::created`], or [`Log::exists`] if the name exists. If there is
+    /// no file with this name anymore, another process has opened the log and deleted it: end.
     Create(Position, File<V>),
     /// Read the file with this name, and call [`Log::exists`] if there is one.
     Look(Position),
@@ -317,8 +315,9 @@ pub struct Log<V> {
     written: usize,
     /// The size of the files of the last compaction.
     compacted: usize,
-    /// The names of the compaction that is due or runs: the first and the last one.
-    compaction: Option<(Position, Position)>,
+    /// The names of the compaction that is due or runs, the first and the last one, and the value of
+    /// `now` at which they were reserved.
+    compaction: Option<(Position, Position, u64)>,
     is_replaced: bool,
 }
 
@@ -387,15 +386,10 @@ impl<V> Log<V> {
     }
 
     /// Adds an event, which supersedes that of its key.
-    fn push(&mut self, mut event: Ordered<V>) {
-        if let Some(superseded) = self.current.remove(&event.event.key) {
-            let index = self.following_index(superseded) - 1;
-            self.events[index].end = Some(event.time);
-        }
+    fn push(&mut self, event: Ordered<V>) {
         if event.event.is_removal {
-            event.end = Some(event.time);
+            self.current.remove(&event.event.key);
         } else {
-            event.end = None;
             self.current.insert(event.event.key.clone(), event.position);
         }
         self.events.push(event);
@@ -502,7 +496,7 @@ impl<V: Clone> Log<V> {
         for event in batch.events {
             self.position = self.position.next();
             let position = self.position;
-            self.push(Ordered { position, time, end: None, batch: batch.id, event });
+            self.push(Ordered { position, time, batch: batch.id, event });
         }
         Ok(self.position)
     }
@@ -588,13 +582,14 @@ impl<V: Clone> Log<V> {
         }
         let events = self.events[start..end].to_vec();
         if is_due && end == self.events.len() {
-            // Every file of a compaction but the last has the size `PART` or more.
+            // An estimate, since `written` does not contain what was stored between the reservation and
+            // the start of the last compaction. `compact` uses no other names than these.
             let count = (self.written + self.compacted + size) / PART + 1;
             let start = self.position.next();
             for _ in 0..count {
                 self.position = self.position.next();
             }
-            self.compaction = Some((start, self.position));
+            self.compaction = Some((start, self.position, now));
         }
         let last =
             if end < self.events.len() { self.events[end - 1].position } else { self.position };
@@ -637,66 +632,79 @@ impl<V: Clone> Log<V> {
 
 /// Compaction and retention.
 impl<V: Clone> Log<V> {
-    /// Returns whether something has expired more than a day before `time`.
-    fn has_expired(&self, time: u64) -> bool {
-        let (events, blobs) = self.expired(time.saturating_sub(DAY));
-        !events.is_empty() || !blobs.is_empty()
+    /// Returns whether something has expired more than a day before `now`.
+    fn has_expired(&self, now: u64) -> bool {
+        let time = now.saturating_sub(DAY);
+        !self.expired(time, self.durable).is_empty() || !self.unused_blobs(time).is_empty()
     }
 
     // r[log.retention]
-    /// Returns the events and the blobs that are not kept at `time`.
+    /// Returns the events that are not kept at `time`, as if the log ended at `last`.
     ///
     /// An event is kept while it is current or is named by the call of a current event, and for 30 days
     /// after that. A removal is also kept while an older event of its key is, which would be current
-    /// without it. A blob is kept while an event that is kept references it, and for 30 days after it
-    /// was stored.
-    fn expired(&self, time: u64) -> (BTreeSet<Position>, BTreeSet<Digest>) {
+    /// without it.
+    fn expired(&self, time: u64, last: Position) -> BTreeSet<Position> {
         let start = time.saturating_sub(RETENTION);
-        let (mut events, mut blobs, mut named) =
-            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-        for event in &self.events {
-            if event.end.unwrap_or(u64::MAX) > start {
-                for position in &event.event.events {
-                    named.insert(*position);
+        let count = self.following_index(last);
+        // The events that are kept for themselves, and those that their calls name.
+        let mut needed = BTreeSet::new();
+        // The time of the next event of each key.
+        let mut next = BTreeMap::new();
+        let mut index = count;
+        while index > 0 {
+            index -= 1;
+            let Ordered { position, time, event, .. } = &self.events[index];
+            let end = next.insert(event.key.clone(), *time).unwrap_or(u64::MAX);
+            // A removal is never current.
+            if end > start && (!event.is_removal || *time > start) {
+                needed.insert(*position);
+                for position in &event.events {
+                    needed.insert(*position);
                 }
             }
         }
-        for (blob, time) in &self.blobs {
-            if *time <= start {
+        let (mut expired, mut keys) = (BTreeSet::new(), BTreeSet::new());
+        for Ordered { position, event, .. } in &self.events[..count] {
+            if needed.contains(position) || event.is_removal && keys.contains(&event.key) {
+                keys.insert(&event.key);
+            } else {
+                expired.insert(*position);
+            }
+        }
+        expired
+    }
+
+    // r[log.retention]
+    /// Returns the blobs that were stored 30 days before `time`, and that no event references.
+    fn unused_blobs(&self, time: u64) -> BTreeSet<Digest> {
+        let mut blobs = BTreeSet::new();
+        for (blob, stored) in &self.blobs {
+            if *stored <= time.saturating_sub(RETENTION) {
                 blobs.insert(*blob);
             }
         }
-        let mut keys = BTreeSet::new();
         for event in &self.events {
-            let key = &event.event.key;
-            let is_referenced = named.contains(&event.position)
-                || event.event.is_removal && keys.contains(key)
-                || event.position > self.durable;
-            if event.end.unwrap_or(u64::MAX) > start || is_referenced {
-                keys.insert(key);
-                for blob in &event.event.blobs {
-                    blobs.remove(blob);
-                }
-            } else {
-                events.insert(event.position);
+            for blob in &event.event.blobs {
+                blobs.remove(blob);
             }
         }
-        (events, blobs)
+        blobs
     }
 
-    /// Forgets the events that have expired, and returns the files of the compaction by their names, or
-    /// `None` if no compaction is due.
+    /// Forgets the events that had expired when the names of the compaction were reserved, and returns
+    /// its files by their names, or `None` if no compaction is due.
     ///
     /// The caller stores one after another, and then calls [`compacted`](Self::compacted). No other
     /// process creates a file with these names, so it can write them in any way.
-    pub fn compact(&mut self, now: u64) -> Option<Vec<(Position, File<V>)>> {
-        let (mut name, end) = self.compaction?;
+    pub fn compact(&mut self) -> Option<Vec<(Position, File<V>)>> {
+        let (mut name, end, time) = self.compaction?;
         // The names are reserved by a durable write.
         if !self.is_durable(end) {
             return None;
         }
         self.compacted_to = end;
-        let (expired, _) = self.expired(now);
+        let expired = self.expired(time, end);
         for event in mem::take(&mut self.events) {
             if !expired.contains(&event.position) {
                 self.events.push(event);
@@ -707,7 +715,8 @@ impl<V: Clone> Log<V> {
         let mut first = last.next();
         for event in &self.events {
             if event.position <= end {
-                if size >= PART {
+                // The last file contains the rest.
+                if size >= PART && name < end {
                     files.push((name, File { first, last, events }));
                     (name, first, size, events) = (name.next(), last.next(), 0, Vec::new());
                 }
@@ -731,7 +740,7 @@ impl<V: Clone> Log<V> {
     /// The caller stores no blob until these are deleted, since one of them can be stored again.
     pub fn compacted(&mut self, now: u64) -> (BTreeSet<Position>, BTreeSet<Digest>) {
         let mut files = BTreeSet::new();
-        if let Some((start, _)) = self.compaction.take() {
+        if let Some((start, _, _)) = self.compaction.take() {
             for name in mem::take(&mut self.files) {
                 if name < start {
                     files.insert(name);
@@ -740,7 +749,7 @@ impl<V: Clone> Log<V> {
                 }
             }
         }
-        let (_, blobs) = self.expired(now);
+        let blobs = self.unused_blobs(now);
         for blob in &blobs {
             self.blobs.remove(blob);
         }
@@ -829,7 +838,7 @@ mod tests {
 
     /// Runs a compaction that has begun.
     fn finish(log: &mut Log<u64>, files: &mut Files, now: u64) {
-        for (name, file) in log.compact(now).unwrap() {
+        for (name, file) in log.compact().unwrap() {
             assert!(files.insert(name, file).is_none());
         }
         for name in log.compacted(now).0 {
@@ -921,7 +930,8 @@ mod tests {
         files.insert(name, file);
         log.created();
         append(&mut log, event("a", Some(2)), 60 * DAY);
-        finish(&mut log, &mut files, 60 * DAY);
+        // Even if the process continues after 30 days.
+        finish(&mut log, &mut files, 100 * DAY);
         assert_eq!(values(&reopen(&files).current(&[Key::ALL])), [("a".into(), 1)]);
     }
 
@@ -1001,7 +1011,7 @@ mod tests {
             }
         }
         let (expected, position, mut opened) = (log.events.clone(), log.position, files);
-        let compacted = log.compact(now).unwrap();
+        let compacted = log.compact().unwrap();
         let count = compacted.len();
         for (name, file) in compacted {
             opened.insert(name, file);
@@ -1036,7 +1046,7 @@ mod tests {
         first.created();
         // They arrive after another process has opened the log and has begun a compaction, which
         // keeps the event and its removal.
-        let late = first.compact(60 * DAY).unwrap();
+        let late = first.compact().unwrap();
         let (mut second, mut files) = open(files);
         append(&mut second, Event { events: vec![order], ..event("sale", Some(1)) }, 60 * DAY);
         let mut now = write(&mut second, &mut files, 60 * DAY);
@@ -1048,7 +1058,7 @@ mod tests {
                 second.created();
             }
         }
-        let compacted = second.compact(now).unwrap();
+        let compacted = second.compact().unwrap();
         assert_eq!((late.len(), compacted.len()), (2, 2));
         let current = |files: &Files| reopen(files).current(&[Key::ALL]).events;
         for (name, file) in [&compacted[..1], &late, &compacted[1..]].concat() {
@@ -1084,6 +1094,45 @@ mod tests {
         let repeated = Batch { id: 1, after: 1.into(), ..batch.clone() };
         assert_eq!(log.append(repeated, now, now), conflict);
         assert!(log.append(Batch { after: log.position(), ..batch }, now, now).unwrap() > sold);
+    }
+
+    // r[log.durable]
+    #[test]
+    fn a_compaction_uses_only_the_reserved_names() {
+        let (mut log, mut files) = open(BTreeMap::new());
+        let fill = |log: &mut Log<u64>, files: &mut Files, count| {
+            for _ in 0..count {
+                let key = log.position().next().to_string();
+                append(log, Event { size: 1 << 20, ..event(&key, Some(0)) }, 0);
+                write(log, files, 0);
+            }
+        };
+        fill(&mut log, &mut files, 64);
+        // These are written after the names were reserved, and before the compaction runs.
+        fill(&mut log, &mut files, 192);
+        finish(&mut log, &mut files, 0);
+        fill(&mut log, &mut files, 128);
+        finish(&mut log, &mut files, 0);
+        assert_eq!(reopen(&files).events, log.events);
+    }
+
+    // r[log.retention]
+    #[test]
+    fn a_blob_is_kept_while_the_files_contain_its_event() {
+        let (mut log, mut files) = open(BTreeMap::new());
+        log.stored([1; 32], 0);
+        append(&mut log, event("old", None), DAY);
+        append(&mut log, Event { blobs: vec![[1; 32]], ..event("a", Some(1)) }, DAY);
+        append(&mut log, event("a", Some(2)), 30 * DAY);
+        write(&mut log, &mut files, 0);
+        let Action::Create(name, file) = log.poll(60 * DAY - 1) else { panic!("none is due") };
+        files.insert(name, file);
+        log.created();
+        files.extend(log.compact().unwrap());
+        // The event expires while the files are stored.
+        assert_eq!(log.compacted(60 * DAY).1, BTreeSet::new());
+        let kept = [("a".to_owned(), 1), ("a".to_owned(), 2)];
+        assert_eq!(values(&reopen(&files).following(&[Key::ALL], 0.into())), kept);
     }
 
     #[test]

@@ -1,2 +1,4 @@
 /.lake
-/Locket/Code/Translated.lean
+/Locket/Code/Types.lean
+/Locket/Code/Funs.lean
+/Locket/Code/*_Template.lean

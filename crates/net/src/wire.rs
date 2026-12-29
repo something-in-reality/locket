@@ -80,11 +80,19 @@ pub(crate) async fn send_blob(to: &mut SendStream, contents: impl AsyncRead) -> 
     send(to, &Bytes::new()).await
 }
 
-/// Returns the contents that [`send_blob`] sends. Reading fails if they end early.
-pub(crate) fn receive_blob(from: RecvStream) -> impl AsyncRead {
-    StreamReader::new(stream::try_unfold(from, async |mut from| {
+/// Returns the contents that [`send_blob`] sends. Reading fails if they end early, or at the end if
+/// they do not have the digest.
+pub(crate) fn receive_blob(from: RecvStream, digest: Option<Digest>) -> impl AsyncRead {
+    let expected = digest.map(|digest| (digest, blake3::Hasher::new()));
+    StreamReader::new(stream::try_unfold((from, expected), async |(mut from, mut expected)| {
         let part: Bytes = receive(&mut from).await?;
-        io::Result::Ok((!part.is_empty()).then_some((part, from)))
+        if let Some((digest, hasher)) = &mut expected {
+            hasher.update(&part);
+            if part.is_empty() && *digest != hasher.finalize().into() {
+                return Err(io::Error::other("the contents do not have the digest"));
+            }
+        }
+        Ok((!part.is_empty()).then_some((part, (from, expected))))
     }))
 }
 

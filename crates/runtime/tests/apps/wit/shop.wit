@@ -81,10 +81,10 @@ world worker {
     import job;
 }
 
-interface command {
+interface task {
     use locket:log/blob@0.6.0.{blob};
 
-    variant command {
+    variant task {
         /// Publishes the clock and a random number.
         inputs,
         /// Publishes notes, and lists them.
@@ -107,10 +107,10 @@ interface command {
     }
 }
 
-interface on-command {
+interface on-task {
     use locket:log/types@0.6.0.{meta};
-    use command.{command};
-    handle: async func(event: meta, value: option<command>);
+    use task.{task};
+    handle: async func(event: meta, value: option<task>);
 }
 
 interface note {
@@ -127,7 +127,7 @@ interface file {
 }
 
 world probe {
-    export on-command;
+    export on-task;
     import service: locket:host/account@0.6.0;
     import locket:log/blob@0.6.0;
     import note;
@@ -143,4 +143,17 @@ interface count {
 /// Counts its visitors. Also exports `wasi:http/handler`, by the crate `wasip3`.
 world counter {
     import count;
+}
+
+/// Runs a program on a host for each order.
+world operator {
+    export on-order;
+    export locket:events/on-output@1.0.0;
+    import machine: locket:host/root@0.6.0;
+    import receipt;
+}
+
+/// An app `switch` that panics.
+world broken {
+    export locket:events/on-machine@1.0.0;
 }

@@ -58,7 +58,8 @@ pub use encoding::{Blob, DecodeError, Digest, Encoded, Signed};
 pub use event::{Author, Call, Event, Input, Record};
 pub use key::{DecryptError, Encrypted, PublicKey, SecretKey, derive_key, relay_token};
 pub use locket_protocol::{Key, Position};
-pub use log::{AppendError, Batch, Log, Page, publish};
+pub use log::{AppendError, Batch, Log, Page, load_into, publish};
 pub use records::{
-    Address, Answer, Connected, Failed, FailedUnit, Handled, Outcome, Request, Switched,
+    Address, Answer, Command, Connected, Entry, Failed, FailedUnit, Handled, Machine, Outcome,
+    Output, Request, Running, Step, StepKind, Switched,
 };

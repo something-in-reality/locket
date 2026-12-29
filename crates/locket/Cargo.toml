@@ -39,6 +39,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 http-body.workspace = true
+locket-switch.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

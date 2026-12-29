@@ -10,7 +10,9 @@ use bytes::Bytes;
 use http::{HeaderMap, Method, Uri};
 use http_body_util::{BodyExt, Full};
 use jiff::{Timestamp, fmt::serde::timestamp::millisecond};
-use locket_core::{AppName, Argument, Author, Batch, Encoded, Event, Key, Log, Record, Request};
+use locket_core::{
+    AppName, Argument, Author, Batch, Command, Encoded, Event, Key, Log, Record, Request,
+};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use tokio::{select, time::sleep};
@@ -35,9 +37,8 @@ use wasmtime_wasi_http::{
 };
 
 use crate::{
-    Parameter, Shape, World, blob,
+    Parameter, Shape, World, blob, effects,
     operations::{NOW, Operations},
-    requests,
 };
 
 /// The fuel that a call can use: one unit for most instructions, and about 10 s on a current
@@ -275,6 +276,12 @@ pub(crate) fn linker<L: Log + 'static>(
                 publish(&mut instance, "send", &account, shape)?;
                 publish(&mut instance, "withdraw", &account, shape)?;
             }
+            (Parameter::Root, Some(Argument::Root(host))) => {
+                let (prefix, shape) =
+                    (Command::key(format_args!("{app}/{host}")), &Shape::core()[Command::TYPE]);
+                publish(&mut instance, "run", &prefix, shape)?;
+                publish(&mut instance, "withdraw", &prefix, shape)?;
+            }
             _ => bail!("the parameter `{name}` has no argument of its kind"),
         }
     }
@@ -337,7 +344,7 @@ fn publish<L: Log + 'static>(
         };
         let value = value.map(|value| shape.encode(value)).transpose()?;
         if let (Some(value), "send") = (&value, name) {
-            requests::check(&value.decode()?)?;
+            effects::check(&value.decode()?)?;
         }
         store.data_mut().transaction.batch().events.insert(below(&prefix, id), value);
         Ok(())

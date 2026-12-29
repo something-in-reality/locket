@@ -21,7 +21,7 @@ use object_store::{
 };
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng};
 use tokio::{
-    sync::{SetOnce, watch},
+    sync::{Notify, SetOnce, watch},
     time::{Instant, sleep},
 };
 
@@ -105,6 +105,8 @@ pub(crate) struct Bucket {
     pub(crate) killed: Arc<SetOnce<()>>,
     /// Whether the process is suspended. No request is sent meanwhile.
     pub(crate) suspended: watch::Sender<bool>,
+    /// Notified when the process learns that a file that it creates exists.
+    pub(crate) exists: Arc<Notify>,
 }
 
 impl Bucket {
@@ -117,6 +119,7 @@ impl Bucket {
             rng: Arc::new(Mutex::new(SmallRng::seed_from_u64(seed))),
             killed: Arc::default(),
             suspended: watch::Sender::new(false),
+            exists: Arc::default(),
         }
     }
 
@@ -139,7 +142,8 @@ impl Bucket {
 
     /// Performs a request that writes. It also arrives if the process is killed. Of a hundred
     /// requests, five fail, the answers of five are lost, and five arrive after they were given up, and
-    /// of the files of compactions, which are few, forty.
+    /// of the files of compactions, which are few, forty. Of the deletions of files, which are repeated
+    /// together, a quarter as many, and one takes up to 20 s, in which the log is written.
     async fn write<T: Send + 'static>(
         &self,
         kind: Late,
@@ -148,7 +152,8 @@ impl Bucket {
         let error = Error::Generic { store: "bucket", source: "503".into() };
         let (chance, late) = {
             let mut rng = self.rng.lock().unwrap();
-            (rng.random_range(0..100), rng.random_range(0..20_000))
+            let requests = if kind == Late::DeleteFile { 400 } else { 100 };
+            (rng.random_range(0..requests), rng.random_range(0..20_000))
         };
         let chance = if self.has_faults { chance } else { 100 };
         if chance < 5 || self.is_down.load(Relaxed) {
@@ -156,9 +161,10 @@ impl Bucket {
         }
         let bucket = Self { killed: Arc::default(), ..self.clone() };
         let is_late = (10..if kind == Late::Part { 50 } else { 15 }).contains(&chance);
+        let is_slow = kind == Late::DeleteFile && (15..19).contains(&chance);
         let killed = self.killed.clone();
         let arrival = tokio::spawn(async move {
-            if is_late {
+            if is_late || is_slow {
                 sleep(Duration::from_millis(late)).await;
             }
             let count = async {
@@ -208,7 +214,11 @@ impl ObjectStore for Bucket {
             objects.stored.lock().unwrap().insert(at, now);
             Ok(result)
         };
-        self.write(if is_part { Late::Part } else { Late::Write }, put.boxed()).await
+        let result = self.write(if is_part { Late::Part } else { Late::Write }, put.boxed()).await;
+        if matches!(result, Err(Error::AlreadyExists { .. })) {
+            self.exists.notify_waiters();
+        }
+        result
     }
 
     async fn put_multipart_opts(
