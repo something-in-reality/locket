@@ -36,6 +36,9 @@ def after (process : Protocol.Process) : Nat × List Ordered := match process.wr
 def IsIndex (entries : List (key_rs.Key × key_rs.Position)) (events : Log) : Prop := Ascending (fun a b => a.val < b.val) entries ∧
   ∀ key position, (key, position) ∈ entries ↔ ∃ v, events.current key.val = some (v, position.val)
 
+/-- The size of events in bytes. -/
+def bytes (events : List (log_rs.Ordered V)) : Nat := (events.map (·.event.size.val)).sum
+
 /-- A log of the code is one of the protocol. `known` are the batches of the chain. -/
 structure Represents (known : List Ordered) (log : log_rs.Log V) (process : Protocol.Process) : Prop where
   events : viewLog value log.events.val = process.events
@@ -50,6 +53,28 @@ structure Represents (known : List Ordered) (log : log_rs.Log V) (process : Prot
   names : ∀ n ∈ log.files.elements, n.val ∈ process.names
   write : log.write.map (·.1.val) = process.write.map (·.last)
   reserved : log.compaction.map (fun (start, last, _) => (start.val, last.val)) = process.reserved.map fun (start, last) => (start + 1, last)
+  /-- `pending` is the size of the events that are not durable, and that of the write is the size of its events. -/
+  unwritten : log.pending.val = bytes (log.events.val.filter (process.durable < ·.position.val))
+  written : ∀ last size, log.write = some (last, size) →
+    size.val = bytes (log.events.val.filter fun event => process.durable < event.position.val ∧ event.position.val ≤ last.val)
+
+omit value in
+theorem bytes_append (a b : List (log_rs.Ordered V)) : bytes (a ++ b) = bytes a + bytes b := by simp [bytes]
+
+/-- What is after `durable` is up to `last` or after it. -/
+theorem bytes_split (events : List (log_rs.Ordered V)) {durable last : Nat} (less : durable ≤ last) :
+    bytes (events.filter (durable < ·.position.val)) = bytes (events.filter fun event => durable < event.position.val ∧ event.position.val ≤ last) +
+      bytes (events.filter (last < ·.position.val)) := by
+  induction events with
+  | nil => rfl
+  | cons event events ih =>
+    simp only [bytes, List.filter_cons] at ih ⊢
+    by_cases after : last < event.position.val
+    · have : durable < event.position.val := by omega
+      simp only [after, this, decide_true, ite_true, List.map_cons, List.sum_cons, Nat.not_le.2 after, and_false, decide_false, Bool.false_eq_true, ite_false, ih]; omega
+    · by_cases after' : durable < event.position.val
+      · simp only [after, after', decide_true, ite_true, List.map_cons, List.sum_cons, Nat.not_lt.1 after, and_true, decide_false, Bool.false_eq_true, ite_false, ih]; omega
+      · simpa only [after, after', false_and, decide_false, Bool.false_eq_true, ite_false] using ih
 
 theorem tags_append (a b : List Ordered) : tags (a ++ b) = tags a ++ tags b := by simp [tags]
 

@@ -1,4 +1,5 @@
 import Locket.Code.App
+import Locket.Code.LogReturns
 import Locket.Run
 
 /-!
@@ -240,5 +241,44 @@ example : ¬ Protocol.Batch.FromApp code host { mailed with events := [] } := fu
   obtain ⟨_, _, _, computed⟩ := h (.inl rfl)
   obtain ⟨_, _, _, h⟩ := computed.isEmpty rfl
   cases h
+
+/-! ## Limits
+
+A log whose numbers are too large, or one that no process has, is an example of a call that does not return. -/
+
+def empty : log_rs.Log Value :=
+  { events := .new _, current := ⟨[]⟩, blobs := ⟨[]⟩, position := 1#u64, durable := 1#u64, compacted_to := 0#u64, pending := 0#usize, ready_at := 0#u64
+    write_at := 0#u64, look_at := 0#u64, write := none, files := ⟨[]⟩, written := 0#usize, compacted := 0#usize, compaction := none, is_replaced := false }
+
+example : IsOk (ok 1) := ⟨1, rfl⟩
+theorem panics {T : Type} : ¬ IsOk (fail .panic : Result T) := fun ⟨_, h⟩ => by simp at h
+
+example : ClonesOk clone := fun a => ⟨a, rfl⟩
+example : ¬ ClonesOk (T := Value) { clone := fun _ => fail .panic } := fun h => panics (h (.data ""))
+
+theorem empty_fits : Fits empty [] := by
+  have := usize_max
+  exact ⟨by decide, show 0 < Usize.max by omega, show 0 + 0 + 0 + 0 + 2 ^ 27 ≤ Usize.max by omega⟩
+/-- The next position is the last `u64`. -/
+example : ¬ Fits { empty with position := 18446744073709551614#u64 } [] := fun h => absurd h.positions (by decide)
+/-- The size of an event is the largest `usize`. -/
+example (event : log_rs.Event Value) (large : event.size.val = Usize.max) : ¬ Fits empty [event] := fun h => by
+  have := h.bytes; simp only [batchBytes, List.map_cons, List.sum_cons, large] at this; omega
+
+example : FilesFit (V := Value) [(1#u64, { first := 1#u64, last := 1#u64, events := .new _ })] := by
+  have := usize_max
+  refine ⟨fun file member => ?_, show 0 + 0 < Usize.max by omega, show 0 + 2 ^ 16 + 0 ≤ Usize.max by omega⟩
+  cases List.mem_singleton.1 member; exact ⟨by decide, by decide⟩
+example : ¬ FilesFit (V := Value) [(1#u64, { first := 1#u64, last := 18446744073709551615#u64, events := .new _ })] := fun h =>
+  absurd (h.positions _ (.head _)).2 (by decide)
+
+example : LogReturns clone empty := logReturns (value := id) (fun _ _ h => (Result.ok_injective h).symm) (fun a => ⟨a, rfl⟩) .nil
+  (by simp [IsIndex, Ascending, viewLog, Log.current, empty]) (by decide) (by simp [empty]) (Nat.zero_le _) nofun nofun
+/-- The size of the write is larger than that of the events that are not durable. No process has such a log. -/
+example : ¬ LogReturns clone { empty with write := some (1#u64, 1#usize) } := fun h => by
+  obtain ⟨log, h⟩ := h.created ⟨by decide, empty_fits.events, empty_fits.bytes⟩
+  simp only [log_rs.Log.created, core.option.Option.take, uncurry_apply_pair, bind_ok_iff, Prod.exists] at h
+  obtain ⟨_, _, _, _, _, _, less, _⟩ := h
+  exact absurd (sub_ok less).1 (by decide)
 
 end Locket.Code.Example

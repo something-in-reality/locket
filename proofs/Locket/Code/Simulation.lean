@@ -546,7 +546,7 @@ theorem opened_step {id : Nat} {map} {n n' : key_rs.Position} {file : log_rs.Fil
   have stores := sim.stores.read read
   obtain ⟨c, complete, most, facts⟩ := open_ok stores separate rfl read.1 h
   obtain ⟨before, writes, chain, last', _, isRead⟩ := inv.split complete most
-  obtain ⟨events, inFiles, index, position, durable, compacted, names, write, compaction, replaced⟩ := (facts writes isRead).1 log rfl
+  obtain ⟨events, inFiles, index, position, durable, compacted, names, write, compaction, replaced, pending⟩ := (facts writes isRead).1 log rfl
   have ends : lastOf s.chain = n.val := by omega
   have some' : writes ≠ [] := fun none => by
     rw [none, List.append_nil] at chain
@@ -593,6 +593,8 @@ theorem opened_step {id : Nat} {map} {n n' : key_rs.Position} {file : log_rs.Fil
         exact ((separate.isLayout part held).get found).2.1.symm
     · rw [write]; rfl
     · rw [compaction]; rfl
+    · rw [List.filter_eq_nil_iff.2 fun event inside => by have := less event inside; simp; omega, pending]; rfl
+    · rw [write]; exact nofun
   · exact .inr rfl
   · rfl
   · simp
@@ -756,7 +758,7 @@ theorem append_step {id : Nat} {p : Process V} {batch : log_rs.Batch V} {batch' 
   obtain ⟨known, inv'⟩ := inv.processes id process held'
   rcases append_ok runs.log bounds.sorted (fun file write => by
       obtain ⟨_, _, _, _, _, rest, pending, _⟩ := inv'.write file write
-      rw [pending]; simp) bounds.durable bounds.follows isBatch (fun o member => ids o.batch (sim.received o (by
+      rw [pending]; simp) bounds.durable (fun file write => (inv'.write file write).2.2.2.2.1) bounds.follows isBatch (fun o member => ids o.batch (sim.received o (by
       rcases List.mem_append.1 member with member | member
       · exact .inl member
       · exact .inr (.inr ⟨id, process, held', member⟩)))) h with

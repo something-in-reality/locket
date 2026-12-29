@@ -37,6 +37,34 @@ theorem tags_takeWhile {batches : List Ordered} (nonempty : ∀ o ∈ batches, o
         have := ids event (by simp [equal])
         rw [List.cons_append, List.takeWhile_cons_of_neg (by simpa [this] using same)]; rfl
 
+theorem bytes_drop {events : List (log_rs.Ordered V)} {i j k : Nat} (first : i ≤ j) (second : j ≤ k) :
+    bytes ((events.drop i).take (k - i)) = bytes ((events.drop i).take (j - i)) + bytes ((events.drop j).take (k - j)) := by
+  rw [← bytes_append, show k - i = (j - i) + (k - j) by omega, List.take_add, List.drop_drop, show i + (j - i) = j by omega]
+
+theorem batch_size_ok {start «end» size : Std.Usize} (h : log_rs.Log.batch clone log start = ok («end», size)) :
+    start.val ≤ «end».val ∧ size.val = bytes ((log.events.val.drop start.val).take («end».val - start.val)) := by
+  refine loop_rule h (fun (i, size) => start.val ≤ i.val ∧ size.val = bytes ((log.events.val.drop start.val).take (i.val - start.val)))
+    (fun (i, size) => start.val ≤ i.val ∧ size.val = bytes ((log.events.val.drop start.val).take (i.val - start.val)))
+    (fun s => log.events.val.length - s.1.val) ⟨Nat.le_refl _, by simp [bytes]⟩ fun (i, size) x ⟨order, same⟩ step => ?_
+  simp only [log_rs.Log.batch_loop.body] at step
+  split at step
+  · rename_i less
+    have less : i.val < log.events.val.length := by simpa [UScalar.lt_equiv] using less
+    simp only [bind_ok_iff] at step
+    obtain ⟨o, index, _, _, step⟩ := step
+    have index := index_ok index
+    split at step
+    · simp only [bind_ok_iff, ok.injEq] at step
+      obtain ⟨size', more, next, added, rfl⟩ := step
+      have more := add_ok more
+      have added : next.val = i.val + 1 := add_ok added
+      refine ⟨⟨show start.val ≤ next.val by omega, ?_⟩, show log.events.val.length - next.val < log.events.val.length - i.val by omega⟩
+      rw [bytes_drop order (by omega : i.val ≤ next.val), ← same, more, added, List.drop_eq_getElem_cons less, Nat.add_sub_cancel_left]
+      rw [List.getElem?_eq_getElem less] at index; cases index
+      rfl
+    · simp only [ok.injEq] at step; subst step; exact ⟨order, same⟩
+  · simp only [ok.injEq] at step; subst step; exact ⟨order, same⟩
+
 theorem batch_ok {start «end» size : Std.Usize} (h : log_rs.Log.batch clone log start = ok («end», size)) {first : log_rs.Ordered V}
     (there : log.events.val[start.val]? = some first) :
     «end».val = start.val + ((log.events.val.drop start.val).takeWhile (·.batch.val = first.batch.val)).length := by
@@ -73,6 +101,37 @@ theorem batch_ok {start «end» size : Std.Usize} (h : log_rs.Log.batch clone lo
     have : count i.val = 0 := by
       simp only [count]; rw [List.drop_eq_nil_iff.2 (by simpa [UScalar.lt_equiv] using less)]; rfl
     change i.val = _; omega
+
+theorem poll_loop_size_ok {start i size : Std.Usize}
+    (h : log_rs.Log.poll_loop0 clone log.events log.current log.blobs log.position log.durable log.compacted_to log.pending log.ready_at
+      log.write_at log.look_at log.write log.files log.written log.compacted log.compaction log.is_replaced start start 0#usize = ok (i, size)) :
+    size.val = bytes ((log.events.val.drop start.val).take (i.val - start.val)) := by
+  refine (loop_rule h (fun (i, size) => start.val ≤ i.val ∧ size.val = bytes ((log.events.val.drop start.val).take (i.val - start.val)))
+    (fun (i, size) => start.val ≤ i.val ∧ size.val = bytes ((log.events.val.drop start.val).take (i.val - start.val)))
+    (fun s => log.events.val.length - s.1.val) ⟨Nat.le_refl _, by simp [bytes]⟩ fun (i, size) x ⟨order, same⟩ step => ?_).2
+  simp only [log_rs.Log.poll_loop0.body] at step
+  split at step
+  · rename_i less
+    have less : i.val < log.events.val.length := by simpa [UScalar.lt_equiv] using less
+    simp only [bind_ok_iff, Prod.exists, uncurry_apply_pair] at step
+    obtain ⟨next, batch, found, step⟩ := step
+    have ⟨order', size'⟩ := batch_size_ok (log := log) found
+    have found := batch_ok (log := log) found (List.getElem?_eq_getElem less)
+    have progress : i.val < next.val := by
+      rw [found, List.drop_eq_getElem_cons less, List.takeWhile_cons_of_pos (by simp)]; simp
+    have further : ∀ total : Std.Usize, size + batch = ok total → start.val ≤ next.val ∧
+        total.val = bytes ((log.events.val.drop start.val).take (next.val - start.val)) := fun total added => by
+      rw [bytes_drop order order', ← same, ← size', add_ok added]; exact ⟨by omega, rfl⟩
+    split at step
+    · simp only [bind_ok_iff] at step
+      obtain ⟨_, added, _, _, step⟩ := step
+      split at step <;> simp only [ok.injEq] at step <;> subst step
+      · exact ⟨order, same⟩
+      · exact ⟨further _ added, by simp only; omega⟩
+    · simp only [bind_ok_iff, ok.injEq] at step
+      obtain ⟨_, added, rfl⟩ := step
+      exact ⟨further _ added, by simp only; omega⟩
+  · simp only [ok.injEq] at step; subst step; exact ⟨order, same⟩
 
 theorem tags_length_append (a b : List Ordered) : (tags (a ++ b)).length = (tags a).length + (tags b).length := by
   rw [tags_append, List.length_append]
@@ -200,7 +259,7 @@ theorem tags_last {batches : List Ordered} (nonempty : ∀ o ∈ batches, o.batc
       simp [tags, events, List.zipIdx_append, Ordered.last]
 
 /-- What a write has read from the list of events. -/
-structure Cut (log : log_rs.Log V) (process : Protocol.Process) (start «end» : Std.Usize) (events : alloc.vec.Vec (log_rs.Ordered V)) (count : Nat) : Prop where
+structure Cut (log : log_rs.Log V) (process : Protocol.Process) (start «end» size : Std.Usize) (events : alloc.vec.Vec (log_rs.Ordered V)) (count : Nat) : Prop where
   bound : count ≤ process.pending.length
   events : events.val.map (tag value) = tags (process.pending.take count)
   some : start.val < log.events.val.length → 0 < count
@@ -209,16 +268,19 @@ structure Cut (log : log_rs.Log V) (process : Protocol.Process) (start «end» :
   whole : «end».val = log.events.val.length → process.pending.take count = process.pending
   last : ∀ i event, 0 < count → i + 1 = «end».val → log.events.val[i]? = Option.some event →
     event.position.val = endOf process.durable (process.pending.take count)
+  size : ∀ last : Nat, last = endOf process.durable (process.pending.take count) ∨
+      process.pending.take count = process.pending ∧ endOf process.durable process.pending ≤ last →
+    size.val = bytes (log.events.val.filter fun event => process.durable < event.position.val ∧ event.position.val ≤ last)
 
 theorem cut_ok (clones : Clones clone) (rep : Represents value known log process) (sorted : process.events.Sorted)
     (follows : Follows process.durable process.pending) {log₁ log₂ : log_rs.Log V} (same₁ : log₁.events = log.events) (same₂ : log₂.events = log.events)
-    {start «end» size size₀ s} {events : alloc.vec.Vec (log_rs.Ordered V)}
+    {start «end» size s} {events : alloc.vec.Vec (log_rs.Ordered V)}
     (index : log_rs.Log.following_index log₁ log.durable = ok start)
     (h : log_rs.Log.poll_loop0 clone log₂.events log₂.current log₂.blobs log₂.position log₂.durable log₂.compacted_to log₂.pending log₂.ready_at
-      log₂.write_at log₂.look_at log₂.write log₂.files log₂.written log₂.compacted log₂.compaction log₂.is_replaced start start size₀ = ok («end», size))
+      log₂.write_at log₂.look_at log₂.write log₂.files log₂.written log₂.compacted log₂.compaction log₂.is_replaced start start 0#usize = ok («end», size))
     (range : alloc.vec.Vec.index (core.slice.index.SliceIndexRangeUsizeSlice (log_rs.Ordered V)) log.events { start, «end» } = ok s)
     (copied : alloc.slice.Slice.to_vec (log_rs.Ordered.Insts.CoreCloneClone clone) s = ok events) :
-    ∃ count, Cut (value := value) log process start «end» events count := by
+    ∃ count, Cut (value := value) log process start «end» size events count := by
   have sorted' := rep.sorted sorted
   have nonempty := Protocol.follows_nonempty follows
   have later := (following_index_ok index (same₁ ▸ sorted')).2
@@ -234,7 +296,7 @@ theorem cut_ok (clones : Clones clone) (rep : Represents value known log process
   have taken : ((log.events.val.drop start.val).take («end».val - start.val)).map (tag value) = tags (process.pending.take count) := by
     rw [List.map_take, same, parts, List.take_left' (by omega)]
   have nonempty' : ∀ o ∈ process.pending.take count, o.batch.events ≠ [] := fun o member => nonempty o (List.mem_of_mem_take member)
-  refine ⟨count, bound, by rw [to_vec_ok (ordered_clones clones) copied, part, taken], fun some => ?_, ?_, ⟨less, most⟩, fun whole => ?_, fun i event some place' there => ?_⟩
+  refine ⟨count, bound, by rw [to_vec_ok (ordered_clones clones) copied, part, taken], fun some => ?_, ?_, ⟨less, most⟩, fun whole => ?_, fun i event some place' there => ?_, fun last' upto => ?_⟩
   · have := progress some
     rcases Nat.eq_zero_or_pos count with rfl | positive
     · simp [tags] at place; omega
@@ -254,9 +316,41 @@ theorem cut_ok (clones : Clones clone) (rep : Represents value known log process
       List.getElem?_drop, show start.val + (min («end».val - start.val) (log.events.val.length - start.val) - 1) = i by omega, there] at last
     simp only [Option.map_some, tag, view] at last
     simp [endOf, ← last]
+  · have rest : ((log.events.val.drop start.val).drop («end».val - start.val)).map (tag value) = tags (process.pending.drop count) := by
+      rw [List.map_drop, same, parts, List.drop_left' (by omega)]
+    have bounds := Protocol.follows_append.1 ((List.take_append_drop count process.pending).symm ▸ follows)
+    have all : log.events.val.filter (fun event => process.durable < event.position.val ∧ event.position.val ≤ last') =
+        (log.events.val.drop start.val).take («end».val - start.val) := by
+      have : log.events.val.filter (fun event => process.durable < event.position.val ∧ event.position.val ≤ last') =
+          (log.events.val.drop start.val).filter (·.position.val ≤ last') := by
+        rw [later, List.filter_filter]; refine List.filter_congr fun event _ => ?_; simp [and_comm]
+      rw [this]
+      conv => lhs; rw [← List.take_append_drop («end».val - start.val) (log.events.val.drop start.val), List.filter_append]
+      rw [List.filter_eq_self.2 fun event member => ?_, List.filter_eq_nil_iff.2 fun event member => ?_, List.append_nil]
+      · have := List.mem_map_of_mem (f := tag value) member
+        rw [rest] at this
+        obtain ⟨o, held, there, _⟩ := mem_tags.1 this
+        have := (Protocol.mem_ordered there).1; have := ((Protocol.follows_bounds bounds.2).2 o held).1
+        rcases upto with rfl | ⟨whole, _⟩
+        · simp only [tag, view] at *; simp only [decide_eq_true_eq]; omega
+        · have : process.pending.drop count = [] := by
+            have := congrArg List.length whole; rw [List.length_take] at this; exact List.drop_eq_nil_iff.2 (by omega)
+          rw [this] at held; cases held
+      · have := List.mem_map_of_mem (f := tag value) member
+        rw [taken] at this
+        obtain ⟨o, held, there, _⟩ := mem_tags.1 this
+        have := (Protocol.mem_ordered there).2; have := ((Protocol.follows_bounds bounds.1).2 o held).2.2
+        have : endOf process.durable (process.pending.take count) ≤ last' := by
+          rcases upto with rfl | ⟨whole, less⟩
+          · exact Nat.le_refl _
+          · rwa [whole]
+        simp only [tag, view] at *; simp only [decide_eq_true_eq]; omega
+    rw [all]
+    have := poll_loop_size_ok (log := log₂) h
+    rwa [same₂] at this
 
 theorem write_ok (id : Nat) (rep : Represents value known log process) (idle : process.write = none)
-    {n last : key_rs.Position} {start «end» size : Std.Usize} {events count} (cut : Cut (value := value) log process start «end» events count)
+    {n last : key_rs.Position} {start «end» size : Std.Usize} {events count} (cut : Cut (value := value) log process start «end» size events count)
     (some : 0 < count) (next : n.val = log.durable.val + 1) (is_last : last.val = endOf process.durable (process.pending.take count)) {write_at look_at} :
     Polled value known id process log (.Create n { first := n, last, events },
       { log with write_at, look_at, write := Option.some (last, size) }) := by
@@ -278,12 +372,14 @@ theorem write_ok (id : Nat) (rep : Represents value known log process) (idle : p
       last := by
         change process.position = endOf last.val (process.pending.drop (process.pending.take count).length)
         rw [List.length_take, Nat.min_eq_left cut.bound, order]
-      write := rfl }
+      write := rfl
+      written := by rintro _ _ ⟨rfl⟩; exact cut.size _ (.inl is_last) }
 
 theorem reserve_ok (id : Nat) (rep : Represents value known log process) (free : process.reserved = none)
-    {n p start last : key_rs.Position} {start' «end» size : Std.Usize} {events count} (cut : Cut (value := value) log process start' «end» events count)
+    {n p start last : key_rs.Position} {start' «end» size : Std.Usize} {events count} (cut : Cut (value := value) log process start' «end» size events count)
     (whole : «end».val = log.events.val.length) (next : n.val = log.durable.val + 1)
-    (after : log.durable.val < p.val) (taken : log.position.val ≤ p.val) (first : start.val = p.val + 1) (less : p.val < last.val) {write_at look_at now} :
+    (after : log.durable.val < p.val) (taken : log.position.val ≤ p.val) (first : start.val = p.val + 1) (less : p.val < last.val)
+    (position : process.position = endOf process.durable process.pending) {write_at look_at now} :
     Polled value known id process log (.Create n { first := n, last, events },
       { log with position := last, write_at, look_at, write := Option.some (last, size), compaction := Option.some (start, last, now) }) := by
   have whole := cut.whole whole
@@ -299,7 +395,11 @@ theorem reserve_ok (id : Nat) (rep : Represents value known log process) (free :
         change last.val = endOf last.val (process.pending.drop (process.pending.take process.pending.length).length)
         simp [endOf]
       write := rfl
-      reserved := by simp [first] }
+      reserved := by simp [first]
+      written := by
+        rintro _ _ ⟨rfl⟩
+        refine cut.size _ (.inr ⟨whole, ?_⟩)
+        have := rep.position; omega }
 
 theorem poll_ok (clones : Clones clone) (id : Nat) (rep : Represents value known log process) (sorted : process.events.Sorted)
     (follows : Follows process.durable process.pending) (idle : log.is_replaced = true ∨ process.write = none) {now : Std.U64} {action}
@@ -355,7 +455,7 @@ theorem poll_ok (clones : Clones clone) (id : Nat) (rep : Represents value known
       simp only [bind_ok_iff, ite_eq_right least, ok.injEq, Prod.mk.injEq] at h
       obtain ⟨_, _, _, _, _, _, _, _, parts, added, first, next', last', taken, rfl, rfl⟩ := h
       have next' := next_position_ok next'; have taken := take_positions_ok taken; have added := add_ok added
-      exact reserve_ok id rep free cut whole next (by omega) (by omega) next' (by rw [taken, added]; simp)
+      exact reserve_ok id rep free cut whole next (by omega) (by omega) next' (by rw [taken, added]; simp) last
     · split at h <;> simp only [ok.injEq, Prod.mk.injEq] at h <;> obtain ⟨rfl, rfl⟩ := h
       · exact ⟨polled_same rep, idle⟩
       · exact ⟨polled_same rep, rfl⟩
@@ -382,7 +482,7 @@ theorem poll_ok (clones : Clones clone) (id : Nat) (rep : Represents value known
         simp only [bind_ok_iff, ite_eq_right least, ok.injEq, Prod.mk.injEq] at h
         obtain ⟨_, _, _, _, _, _, _, _, parts, added, first, next', last', taken, rfl, rfl⟩ := h
         have next' := next_position_ok next'; have taken := take_positions_ok taken; have added := add_ok added
-        refine reserve_ok id rep free cut (by rw [whole]; simp) next ?_ (Nat.le_refl _) next' (by rw [taken, added]; simp)
+        refine reserve_ok id rep free cut (by rw [whole]; simp) next ?_ (Nat.le_refl _) next' (by rw [taken, added]; simp) last
         rw [rep.position, rep.durable] at other ⊢; omega
       · split at h
         · simp only [bind_ok_iff, ok.injEq, Prod.mk.injEq] at h
@@ -415,7 +515,7 @@ theorem created_ok (rep : Represents value known log process) {file : File} (wri
     obtain ⟨last', size⟩ := w
     rw [written] at last h
     simp only [bind_ok_iff, Prod.exists, uncurry_apply_pair, ok.injEq] at h
-    obtain ⟨n, next, _, names, inserted, _, _, _, _, _, _, _, _, rfl⟩ := h
+    obtain ⟨n, next, _, names, inserted, _, fewer, _, _, _, _, _, _, rfl⟩ := h
     have next := next_position_ok next
     have last : last'.val = file.last := by simpa using last
     have events : (process.created file).events = process.events := by
@@ -460,6 +560,12 @@ theorem created_ok (rep : Represents value known log process) {file : File} (wri
       · exact List.mem_cons_of_mem _ (rep.names m member)
     · rfl
     · exact rep.reserved
+    · have ⟨_, fewer⟩ := sub_ok fewer
+      have size := rep.written _ _ written
+      have all := rep.unwritten
+      rw [bytes_split log.events.val less, ← last, ← size, last] at all
+      exact fewer.trans (by rw [all, Nat.add_sub_cancel_left]; rfl)
+    · exact nofun
 
 theorem is_opening_ok {file : log_rs.File V} {result : Bool} (h : log_rs.File.is_opening file = ok result) :
     result = true ↔ file.first = file.last ∧ file.events.val = [] := by

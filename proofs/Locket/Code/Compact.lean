@@ -338,6 +338,14 @@ theorem compact_ok (clones : Clones clone) {files : alloc.vec.Vec (key_rs.Positi
             exact ⟨file.1.val - start.val, by omega, by omega⟩
         · exact rep.write
         · exact rep.reserved
+        · change log.pending.val = bytes (kept.val.filter (process.durable < ·.position.val))
+          rw [later _ isDurable]; exact rep.unwritten
+        · intro last size write
+          change size.val = bytes (kept.val.filter fun event => process.durable < event.position.val ∧ event.position.val ≤ last.val)
+          have narrow : ∀ events : List (log_rs.Ordered V), events.filter (fun event => decide (process.durable < event.position.val ∧ event.position.val ≤ last.val)) =
+              (events.filter (process.durable < ·.position.val)).filter (·.position.val ≤ last.val) := fun events => by
+            rw [List.filter_filter]; refine List.filter_congr fun event _ => ?_; simp [and_comm]
+          rw [narrow, later _ isDurable, ← narrow]; exact rep.written _ _ write
     · simp at h
 
 theorem compact_none (h : log_rs.Log.compact clone log = ok (none, log')) : log' = log := by
