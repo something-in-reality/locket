@@ -21,7 +21,7 @@ use object_store::{
 };
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng};
 use tokio::{
-    sync::{SetOnce, watch},
+    sync::{Notify, SetOnce, watch},
     time::{Instant, sleep},
 };
 
@@ -105,6 +105,8 @@ pub(crate) struct Bucket {
     pub(crate) killed: Arc<SetOnce<()>>,
     /// Whether the process is suspended. No request is sent meanwhile.
     pub(crate) suspended: watch::Sender<bool>,
+    /// Notified when the process learns that a file that it creates exists.
+    pub(crate) exists: Arc<Notify>,
 }
 
 impl Bucket {
@@ -117,6 +119,7 @@ impl Bucket {
             rng: Arc::new(Mutex::new(SmallRng::seed_from_u64(seed))),
             killed: Arc::default(),
             suspended: watch::Sender::new(false),
+            exists: Arc::default(),
         }
     }
 
@@ -208,7 +211,11 @@ impl ObjectStore for Bucket {
             objects.stored.lock().unwrap().insert(at, now);
             Ok(result)
         };
-        self.write(if is_part { Late::Part } else { Late::Write }, put.boxed()).await
+        let result = self.write(if is_part { Late::Part } else { Late::Write }, put.boxed()).await;
+        if matches!(result, Err(Error::AlreadyExists { .. })) {
+            self.exists.notify_waiters();
+        }
+        result
     }
 
     async fn put_multipart_opts(
