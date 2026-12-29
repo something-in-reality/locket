@@ -11,14 +11,14 @@ namespace Locket.Switch
 open Aeneas.Std Result
 open locket.switch
 
-deriving instance DecidableEq for Step, Activity, Running, Entry, Machine, Outcome, Action
+deriving instance DecidableEq for Step, Running, Entry, Machine, Outcome, Action
 
 /-- The machine after a step that succeeds. -/
 def after (machine : Machine) : Step → Machine
-  | .Copy => { machine with entry := .Stored }
+  | .Copy => { machine with entry := .Stored, tried := some .Copy }
   | .Boot => { machine with entry := .Next, tried := some .Boot }
   | .Switch => { machine with running := .Wanted, tried := some .Switch }
-  | .Reboot => { machine with running := .Wanted }
+  | .Reboot => { machine with running := .Wanted, tried := some .Reboot }
 
 /-- The machine after a step that has ended, and has succeeded only if `works`. A copy and a reboot are repeated until then. -/
 def ended (machine : Machine) (step : Step) (works : Bool) : Machine :=
@@ -37,21 +37,21 @@ def follow (machine : Machine) : List Bool → Machine
 
 /-- What a machine comes to if every step succeeds. -/
 def goal (machine : Machine) : Outcome :=
-  match machine.entry, machine.running, machine.activity with
-  | .Failed, _, _ => .CameBack
-  | _, .NeedsReboot, .InUse => .Pending
-  | _, _, _ => .Switched
+  match machine.entry, machine.running with
+  | .Failed, _ => .CameBack
+  | _, .InUse => .Pending
+  | _, _ => .Switched
 
 theorem once_eq (machine : Machine) (step : Step) :
     once machine step = ok (if machine.tried = some step then .End .Failed else .Do step) := by
-  obtain ⟨_, _, _, tried⟩ := machine
+  obtain ⟨_, _, tried⟩ := machine
   rcases tried with _ | tried <;> try cases tried
   all_goals cases step <;> simp [once, locket.core.option.Option.Insts.CoreCmpPartialEqOption.eq, Step.Insts.CoreCmpPartialEqStep.eq, Step.read_discriminant]
 
 /-- Proves a statement about each machine by its evaluation. -/
 macro "each " machine:ident : tactic => `(tactic| (
-  obtain ⟨entry, running, activity, tried⟩ := $machine
-  cases entry <;> cases running <;> cases activity <;> rcases tried with _ | tried <;> try cases tried
+  obtain ⟨entry, running, tried⟩ := $machine
+  cases entry <;> cases running <;> rcases tried with _ | tried <;> try cases tried
   all_goals simp_all [action, next, once_eq, follow, ended, after, goal]))
 
 /-- `next` returns an action: it neither panics nor runs forever. -/
@@ -59,19 +59,19 @@ theorem next_eq (machine : Machine) : next machine = ok (action machine) := by
   each machine
 
 /-- If every step succeeds, a host comes to its outcome in at most three steps. -/
-theorem next_ends (machine : Machine) (idle : machine.activity ≠ .Switching) (new : machine.tried = none) :
+theorem next_ends (machine : Machine) (idle : machine.running ≠ .Switching) (new : machine.tried = none) :
     action (follow machine [true, true, true]) = .End (goal machine) := by
   each machine
 
 /-- Whatever was tried, and whether or not `Boot` and `Switch` have an effect, a host comes to an outcome in at most three
 steps. -/
-theorem next_ends_always (machine : Machine) (idle : machine.activity ≠ .Switching) (a b c : Bool) :
+theorem next_ends_always (machine : Machine) (idle : machine.running ≠ .Switching) (a b c : Bool) :
     ∃ outcome, action (follow machine [a, b, c]) = .End outcome := by
   cases a <;> cases b <;> cases c <;> each machine
 
 /-- The outcome is `Switched` exactly if the wanted system runs and the next boot starts it. -/
 theorem next_switched (machine : Machine) : action machine = .End .Switched ↔
-    machine.entry = .Next ∧ machine.running = .Wanted ∧ machine.activity ≠ .Switching := by
+    machine.entry = .Next ∧ machine.running = .Wanted := by
   each machine
 
 /-- `Boot` and `Switch` are not repeated. -/
@@ -81,26 +81,26 @@ theorem next_once (machine : Machine) (step : Step) (repeated : step = .Boot ∨
 
 /-- A host reboots only into the wanted system, and only while nobody is logged in and no switch is running. -/
 theorem next_reboot (machine : Machine) (reboot : action machine = .Do .Reboot) :
-    machine.activity = .Idle ∧ machine.entry = .Next := by
+    machine.running = .NeedsReboot ∧ machine.entry = .Next := by
   each machine
 
 /-- While a switch is running, a host does nothing. -/
-theorem next_waits (machine : Machine) (switching : machine.activity = .Switching) : action machine = .Wait := by
+theorem next_waits (machine : Machine) (switching : machine.running = .Switching) : action machine = .Wait := by
   each machine
 
 /-! ## Examples -/
 
 /-- A host without the system copies it, makes it the next one, and reboots into it. -/
-example : follow ⟨.Missing, .NeedsReboot, .Idle, none⟩ [true, true, true] = ⟨.Next, .Wanted, .Idle, some .Boot⟩ ∧
-    action (follow ⟨.Missing, .NeedsReboot, .Idle, none⟩ [true, true, true]) = .End .Switched := by
+example : follow ⟨.Missing, .NeedsReboot, none⟩ [true, true, true] = ⟨.Next, .Wanted, some .Reboot⟩ ∧
+    action (follow ⟨.Missing, .NeedsReboot, none⟩ [true, true, true]) = .End .Switched := by
   simp [action, next, once_eq, follow, ended, after]
 
 /-- If `Boot` has no effect, the host has failed. -/
-example : action (follow ⟨.Missing, .NeedsReboot, .Idle, none⟩ [true, false, true]) = .End .Failed := by
+example : action (follow ⟨.Missing, .NeedsReboot, none⟩ [true, false, true]) = .End .Failed := by
   simp [action, next, once_eq, follow, ended, after]
 
 /-- A reboot is repeated, whatever was tried. -/
-example (tried : Option Step) : action ⟨.Next, .NeedsReboot, .Idle, tried⟩ = .Do .Reboot := by
+example (tried : Option Step) : action ⟨.Next, .NeedsReboot, tried⟩ = .Do .Reboot := by
   simp [action, next]
 
 end Locket.Switch
