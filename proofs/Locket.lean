@@ -9,7 +9,7 @@ import Locket.Run
 open Lean Locket in
 run_cmd
   for theorem_ in [
-      ``numbered, ``handled_increases, ``answered_once, ``Protocol.refines, ``Protocol.durable, ``runs_signed,
+      ``numbered, ``handled_increases, ``answered_once, ``Protocol.refines, ``Protocol.readable, ``Protocol.durable, ``runs_signed,
       ``installs_increase, ``Switch.next_eq, ``Switch.next_ends, ``Switch.next_ends_always, ``Switch.next_switched,
       ``Switch.next_once, ``Switch.next_reboot, ``Switch.next_waits] do
     let axioms ← collectAxioms theorem_

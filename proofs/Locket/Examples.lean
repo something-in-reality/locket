@@ -3,9 +3,9 @@ import Locket.Spec
 /-!
 # Example histories
 
-`shop` sells apples, and `mail` requests an email for each order. A history is a log: the position of each transaction, the
-transaction and the events that it publishes. An `Allowed` history is valid. In a `Refused` one, the last transaction is wrong: it publishes other
-events than those after `instead`.
+`shop` sells apples, and `mail` requests an email for each order. A history contains the position of each
+transaction, the transaction and the events that it publishes. An `Allowed` history is valid. In a `Refused` one, the last
+transaction is wrong: it publishes other events than those after `instead`.
 -/
 
 namespace Locket.Examples
@@ -43,12 +43,12 @@ def shopOnly : Configuration := { one with apps := [shop] }
 def restricted : Configuration := { one with apps := [("shop", ⟨"shop", [], [["order"]]⟩)] }
 
 /-- The apps are deployed, and an apple is delivered. Every history below begins with this, unless it names another. -/
-def opened : Log := [
+def opened : History := [
   ⟨1, .deploy one, [deployed one, start "mail" "order"]⟩,
   ⟨3, .call "shop" (some "deliver"), [set ["stock", "apple"] "1"]⟩]
 
-abbrev Allowed (log : Log) : Prop := Valid code log
-abbrev Refused (before : Log) (last : Entry) (instead : List Event) : Prop :=
+abbrev Allowed (history : History) : Prop := Valid code history
+abbrev Refused (before : History) (last : Entry) (instead : List Event) : Prop :=
   ¬ Valid code (before ++ [last]) ∧ Valid code (before ++ [{ last with events := instead }])
 
 /-! ## Allowed -/
@@ -99,7 +99,27 @@ theorem removed : let without (number : Nat) := { shopOnly with number := number
     ⟨12, .deploy (without 3), [deployed (without 3)]⟩]) := by
   decide
 
+/-- The stock is 1 at position 3, 0 at 5, and 1 again at 6. `audit` handles changes of the stock, and begins after its deployment. -/
+def audited : History :=
+  let audit := ("audit", ⟨"audit", [["stock"]], []⟩)
+  [⟨1, .deploy { one with apps := [shop, audit] }, [deployed { one with apps := [shop, audit] }, start "audit" "stock"]⟩,
+    ⟨3, .call "shop" (some "deliver"), [set ["stock", "apple"] "1"]⟩,
+    ⟨4, .call "shop" (some "17"), [set ["order", "17"] "apple", set ["stock", "apple"] "0"]⟩,
+    ⟨6, .call "shop" (some "deliver"), [set ["stock", "apple"] "1"]⟩]
+
+/-- `audit` was off for more than 30 days. The events at 3 and 5 are not current anymore and were deleted, so it continues with
+the one at 6. -/
+theorem expired : Allowed (audited ++ [⟨7, .call "audit" none (expired := [3, 5]), [handled "audit" "stock" 6]⟩]) := by
+  decide
+
 /-! ## Refused -/
+
+/-- The event at 6 has the current stock, so `audit` receives it, whatever is deleted. -/
+theorem expired_current : Refused audited
+    ⟨7, .call "audit" none (expired := [3, 5, 6]), []⟩
+    (instead := [handled "audit" "stock" 6]) := by
+  decide
+
 
 /-- Orders 17 and 18 both get the last apple: the call for 18 has read the stock before 17 was accepted. -/
 theorem oversold : Refused (opened ++ [
