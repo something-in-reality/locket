@@ -147,7 +147,8 @@ theorem called {name : String} {request : Option String} :
     (∃ app type input position events, log.next name app = some (type, input, position) ∧ (∀ event ∈ events, app.may event.key) ∧
       Transaction.run code log (.call name request) = ⟨["handled", name] ++ type, some (.position position)⟩ :: events) ∨
     (∃ app : App, ∀ event ∈ Transaction.run code log (.call name request), app.may event.key) ∨
-    (∀ event ∈ Transaction.run code log (.call name request), ∃ type, event.key = ["failed", name] ++ type) := by
+    (∀ event ∈ Transaction.run code log (.call name request), ∃ type reason,
+      event = ⟨["failed", name] ++ type, some (.data reason)⟩) := by
   cases h : Transaction.run code log (.call name request) with
   | nil => exact .inr (.inr (by simp))
   | cons first rest =>
@@ -166,7 +167,7 @@ theorem called {name : String} {request : Option String} :
         obtain ⟨allowed, rfl⟩ := result
         exact .inr (.inl ⟨app, by simpa using allowed⟩)
       · cases result
-        exact .inr (.inr fun event member => ⟨[], by split at member <;> simp_all⟩)
+        exact .inr (.inr fun event member => by split at member <;> simp_all)
     | none =>
       simp [Option.bind_eq_some_iff] at result
       obtain ⟨_, type, input, position, next, result⟩ := result
@@ -185,7 +186,7 @@ theorem published {transaction : Transaction} {event : Event} (member : event �
     | .answer position _ => ∃ request, (request, position) ∈ log.events ∧
         (log.current request.key).map (·.2) = some position ∧ request.key.head? ∈ [some "request", some "command"] ∧
         (event.key.head? ∈ [some "answer", some "command-answer"] ∨ event = ⟨request.key, none⟩)
-    | .call name _ => (∃ app : App, app.may event.key) ∨ (∃ type, event.key = ["failed", name] ++ type) ∨
+    | .call name _ => (∃ app : App, app.may event.key) ∨ (∃ type reason, event = ⟨["failed", name] ++ type, some (.data reason)⟩) ∨
         ∃ app type input position, log.next name app = some (type, input, position) ∧
           event = ⟨["handled", name] ++ type, some (.position position)⟩ := by
   cases transaction with
@@ -233,7 +234,7 @@ theorem only_deploy {transaction : Transaction} {event : Event} (member : event 
   | deploy c => exact ⟨c, rfl⟩
   | observe => obtain ⟨_, _, _, h⟩ := h; simp [key] at h
   | answer => obtain ⟨_, _, _, head, h | rfl⟩ := h <;> simp_all
-  | call => rcases h with ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, _, _, _, _, rfl⟩ <;> simp_all [App.may, reserved]
+  | call => rcases h with ⟨_, h⟩ | ⟨_, _, rfl⟩ | ⟨_, _, _, _, _, rfl⟩ <;> simp_all [App.may, reserved]
 
 theorem numbers_other {entry : Entry} (other : ∀ event ∈ entry.events, event.key ≠ ["configuration"]) :
     Log.numbers (log ++ [entry]) = log.numbers := by
@@ -388,7 +389,7 @@ theorem handled_distinct (transaction : Transaction) : (transaction.run code log
         intro event member; have := allowed event member; simp [App.may, reserved] at this; exact this.2.2.1
       exact List.pairwise_cons.2 ⟨fun b hb id _ key => absurd (by simp [key]) (other b hb), none_handled other⟩
     · exact none_handled fun event member => by have := allowed event member; simp [App.may, reserved] at this; exact this.2.2.1
-    · exact none_handled fun event member => by obtain ⟨_, h⟩ := failed event member; simp [h]
+    · exact none_handled fun event member => by obtain ⟨_, _, rfl⟩ := failed event member; simp
 
 theorem handled_eq_some {name : String} {type : Key} {handled : Nat} (h : log.handled name type = some handled) :
     (∃ place, log.current (["handled", name] ++ type) = some (.position handled, place)) ∨
@@ -433,7 +434,7 @@ theorem handled_increases (valid : Valid code log) {id : Key} {p₁ p₂ q₁ q�
     | observe => obtain ⟨type, h, _, same⟩ := h; cases (List.cons.inj same).1; simp [observed] at h
     | answer => obtain ⟨_, _, _, _, h | h⟩ := h <;> simp at h
     | call name request =>
-      rcases h with ⟨_, h⟩ | ⟨_, h⟩ | ⟨app, type, input, place, next, h⟩
+      rcases h with ⟨_, h⟩ | ⟨_, _, h⟩ | ⟨app, type, input, place, next, h⟩
       · simp [App.may, reserved] at h
       · simp at h
       · cases h
