@@ -44,6 +44,7 @@ Of `App::next` in `crates/protocol/src/app.rs`, for a host that follows its docu
 - `next_read`: if `next` returns `Read`, the app has handled every event up to the position that the host has read, except those that have expired. The next read begins at this position or later.
 - `next_end`: `next` returns `End` only if the app has no handler, another configuration is current, or a call has failed.
 - `state_keys` and `prefixes_keys`: `state` returns the keys of the configuration, of the positions and of the failures. `prefixes` returns these and the prefixes of the events.
+- `isOk_app_next`: `next` returns for all arguments, without a panic or an overflow. `isOk_state` and `isOk_prefixes`: the other two do so for an app with fewer than 6·10¹⁸ types (`HandlersFit`), more than a memory can contain.
 - `pages_consistent`: the pages that hosts have received show one valid history. The pages of a process do so unless another process has taken over the log. Then the batches of its apps do not become durable.
 
 Of every host, whatever it receives (`Locket/Host.lean`):
@@ -73,7 +74,6 @@ Of `switch::next` in `crates/protocol/src/switch.rs`, for every `Machine` (`Lock
 - That a `Machine` describes the host correctly, and that the caller of `next` performs the step that it returns.
 - That a host acts as `Host.act` does.
 - Anything about the storage, BLAKE3 or NixOS.
-- That `App::next`, `state` and `prefixes` return: like for `log.rs`, a statement about them is one about the calls that return.
 - That `crates/runtime` does what `Locket/App.lean` states. Tests check this.
 - Progress: an event that is never handled does not make a history invalid, and a run of the protocol can stop at any step.
 
