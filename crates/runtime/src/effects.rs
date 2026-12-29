@@ -191,7 +191,11 @@ async fn send<L: Log + 'static>(
     request: http::Request<Blob>,
 ) -> io::Result<Answer> {
     let limit = LIMIT + Duration::from_secs(request.body().size >> 20);
-    let contents = |blob: Blob| blob::load(log.clone(), blob.digest, 0).map_ok(Frame::data);
+    let contents = |blob: Blob| {
+        blob::load(log.clone(), blob.digest, 0)
+            .inspect_err(|error| tracing::error!("the body of a request can't be read: {error}"))
+            .map_ok(Frame::data)
+    };
     let request = request.map(|blob| Body::new(StreamBody::new(contents(blob))));
     let (head, body) = timeout(limit, outside.send(request)).await??.into_parts();
     if is_temporary(head.status) {
