@@ -4,15 +4,15 @@ Statements about Locket in [Lean](https://lean-lang.org), checked by its kernel.
 
 ## Layers
 
-The design is a refinement in three layers: whatever a layer does, the one above it permits. The steps between the layers are not proved yet, so the statements below concern each layer by itself.
+The design is a refinement in three layers: whatever a layer does, the one above it permits. It is proved between the protocol and the specification, and not yet between the code and the protocol.
 
 | Layer | Files | Contents |
 |---|---|---|
 | Specification | `Locket/Spec.lean` | the logs that are valid |
-| Protocol | not written yet | processes, storage, crashes, takeover, compaction, hosts |
+| Protocol | `Locket/Protocol.lean` | processes that open the log, the storage, batches, lost messages, crashes, takeover |
 | Code | `Locket/Code/` | the functions of `crates/protocol`, translated by [Charon](https://github.com/AeneasVerif/charon) and [Aeneas](https://github.com/AeneasVerif/aeneas) |
 
-`Locket/Host.lean` specifies a host, which does not trust the log. `Locket/Examples.lean` contains short histories, each with the verdict of the specification. Read these first.
+`Locket/Host.lean` specifies a host, which does not trust the log. `Locket/Examples.lean` contains short histories, each with the verdict of the specification. Read these first. `Locket/Run.lean` contains a run of the protocol.
 
 ## What is proved
 
@@ -21,6 +21,11 @@ Of every valid log (`Locket/Consequences.lean`):
 - `numbered`: the configurations have the numbers 1, 2, 3 and so on.
 - `handled_increases`: an app handles each event of a type at most once, in the order of the log.
 - `answered_once`: a request has at most one answer.
+
+Of every run of the protocol, with any number of processes (`Locket/Refinement.lean`):
+
+- `refines`: the log of the storage is valid at any time, and a step leaves it as it is or adds entries at its end. So the statements above hold of it.
+- `durable`: an acknowledged batch with events stays in the log at the position that was acknowledged. For one without events, the transaction publishes nothing after the log up to that position. Each page that a host has received contains the events of the log up to its position.
 
 Of every host, whatever it receives (`Locket/Host.lean`):
 
@@ -39,18 +44,23 @@ Of `switch::next` in `crates/protocol/src/switch.rs`, for every `Machine` (`Lock
 
 ## What is not proved
 
-- That the implementation of the log, the apps and the hosts refines the specification. Tests check this.
+- That `log.rs` and the rest of the implementation refine the protocol. Tests check this.
+- Compaction and expiry, which the protocol does not contain yet.
 - That `Copy` and `Reboot` are not repeated without an effect: `next` requests them whatever was tried.
 - That a `Machine` describes the host correctly, and that the caller of `next` performs the step that it returns.
 - That a host acts as `Host.act` does.
-- Anything about `log.rs`, the storage, BLAKE3 or NixOS.
-- Progress: an event that is never handled does not make a log invalid.
+- Anything about the storage, BLAKE3 or NixOS.
+- Progress: an event that is never handled does not make a log invalid, and a run of the protocol can stop at any step.
 
-The specification has no time, author, blob, secret, shape of a type or successor of a commit, and does not contain the response to a web request. A web request that publishes nothing is a transaction without events.
+The protocol has no time and no limits on sizes. The specification has no time, author, blob, secret, shape of a type or successor of a commit, and does not contain the response to a web request. A web request that publishes nothing is a transaction without events.
 
 ## Assumptions
 
 - A component is a function of its input and the current values that it reads (wasmtime).
+- The storage creates a file only if its name does not exist, keeps it, and lists every file that it has created.
+- Two batches have different ids, which are random numbers of 128 bits.
+- A batch names every value that its transaction has read (`Batch.Computed`).
+- A caller ignores a reply with an earlier position than one that it has received. The implementation does not do this yet; `stale_read` in `Locket/Run.lean` shows a log that becomes invalid without it.
 - `signed` holds only of what the holder of the key has signed (Ed25519).
 - The translation by Charon and Aeneas preserves the meaning of the code, and `rustc` compiles it correctly.
 - The axioms of Lean: `propext`, `Classical.choice`, `Quot.sound`. The check prints those of each main theorem, and fails if there is another or a `sorry`.
