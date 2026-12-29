@@ -6,7 +6,7 @@
 
 ## Summary
 
-A module declares the directories that contain state. Each NixOS host saves them every hour with [restic](https://restic.net) to an encrypted repository in the storage of the log. A host without a credential for the storage reaches its repository through the log host.
+A module declares the directories that contain state. Each host saves them every hour with [restic](https://restic.net) to an encrypted repository in the storage of the log. A host without a credential for the storage reaches its repository through the log host.
 
 ## Motivation
 
@@ -39,7 +39,7 @@ restic-state tag --add keep latest
 
 The tag gives the backup another id. It is kept until `restic-state forget <id>` removes it.
 
-A host that is lost starts again from the image with its credential, and switches to its system. Its state is then restored while the services that use it are stopped:
+A host that is lost is installed again, receives its credential, and switches to its system. Its state is then restored while the services that use it are stopped:
 
 ```sh
 systemctl stop stalwart
@@ -110,7 +110,7 @@ A host can delete its own repository. The bucket retains deleted objects for the
 - A service is unavailable while its host is saved.
 - The state since the last backup is lost with the disk, and no host is saved while the log host is absent.
 - A host that is new does not restore its state by itself.
-- A host that has been off for longer than a limit is not reported.
+- A host that has been off for longer than a limit is not reported, unless an app waits for this time.
 
 ## Rationale and alternatives
 
@@ -120,6 +120,4 @@ A host can delete its own repository. The bucket retains deleted objects for the
 
 ## Unresolved questions
 
-1. nix-darwin has no module for restic. A host with macOS needs a launchd daemon with the same command (RFC 0005).
-2. An event at a time when a host has been off for longer than a limit, which needs a timer.
-3. In which order a mirror copies the objects of the log itself, which depends on their layout.
+None.

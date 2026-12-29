@@ -24,7 +24,7 @@
       google-cloud = {
         project = "example";
         zone = "us-central1-a";
-        image = "projects/example/global/images/locket-0-6-0";
+        image = "projects/example/global/images/locket-0-7-0";
         machines.server = "c4a-standard-1";
       };
 

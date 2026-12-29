@@ -18,7 +18,7 @@ interface run {
 }
 
 interface on-run {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use run.{run};
     handle: async func(event: meta, value: option<run>);
 }

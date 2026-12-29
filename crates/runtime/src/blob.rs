@@ -47,7 +47,7 @@ struct Named {
 
 /// Defines the functions `store` and `load`.
 pub(crate) fn add_to_linker<L: Log + 'static>(linker: &mut Linker<State<L>>) -> Result<()> {
-    let mut instance = linker.instance("locket:log/blob@0.6.0")?;
+    let mut instance = linker.instance("locket:log/blob@0.7.0")?;
     instance.func_wrap_concurrent("store", |store, (contents,): (StreamReader<u8>,)| {
         Box::pin(async move {
             let (parts, mut stored) = mpsc::channel(1);

@@ -42,7 +42,7 @@ mod wit {
                 import locket:events/switched@1.0.0;
             }
         ",
-        with: { "locket:log/blob@0.6.0": crate::encoding },
+        with: { "locket:log/blob@0.7.0": crate::encoding },
         generate_all,
         generate_unused_types: true,
         additional_derives: [PartialEq, Eq, serde::Serialize, serde::Deserialize],

@@ -18,7 +18,7 @@ A locket needs a machine that is always online, a storage, and DNS records. The 
 google-cloud = {
   project = "example";
   zone = "australia-southeast1-b";
-  image = "projects/example/global/images/locket-0-6-0";
+  image = "projects/example/global/images/locket-0-7-0";
   machines.server = "c4a-standard-1";
 };
 ```

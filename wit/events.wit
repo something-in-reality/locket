@@ -12,7 +12,7 @@ interface connected {
 }
 
 interface on-connected {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use connected.{connected};
     handle: async func(event: meta, value: option<connected>);
 }
@@ -44,7 +44,7 @@ interface switched {
 }
 
 interface on-switched {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use switched.{switched};
     handle: async func(event: meta, value: option<switched>);
 }
@@ -95,13 +95,13 @@ interface machine {
 }
 
 interface on-machine {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use machine.{machine};
     handle: async func(event: meta, value: option<machine>);
 }
 
 interface step {
-    use locket:log/types@0.6.0.{position};
+    use locket:log/types@0.7.0.{position};
 
     /// An effect on a host, which performs it. The id is the name of the host.
     ///
@@ -139,7 +139,7 @@ interface failed {
 }
 
 interface on-failed {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use failed.{failed};
     handle: async func(event: meta, value: option<failed>);
 }
@@ -153,13 +153,13 @@ interface failed-unit {
 }
 
 interface on-failed-unit {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use failed-unit.{failed-unit};
     handle: async func(event: meta, value: option<failed-unit>);
 }
 
 interface handled {
-    use locket:log/types@0.6.0.{position};
+    use locket:log/types@0.7.0.{position};
 
     /// The progress of an app. The id is `<app>/<type>`.
     record handled {
@@ -170,7 +170,7 @@ interface handled {
 }
 
 interface request {
-    use locket:log/blob@0.6.0.{blob};
+    use locket:log/blob@0.7.0.{blob};
 
     /// An HTTP request to an account. The id is `<app>/<account>/<id>`.
     ///
@@ -189,7 +189,7 @@ interface request {
 }
 
 interface answer {
-    use locket:log/blob@0.6.0.{blob};
+    use locket:log/blob@0.7.0.{blob};
 
     /// The HTTP response to a request. The id is that of the request.
     ///
@@ -205,7 +205,7 @@ interface answer {
 }
 
 interface on-answer {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use answer.{answer};
     handle: async func(event: meta, value: option<answer>);
 }
@@ -237,7 +237,7 @@ interface output {
 }
 
 interface on-output {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use output.{output};
     handle: async func(event: meta, value: option<output>);
 }
@@ -253,7 +253,7 @@ interface address {
 }
 
 interface on-address {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use address.{address};
     handle: async func(event: meta, value: option<address>);
 }

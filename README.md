@@ -1,12 +1,13 @@
 # Locket
 
-Locket manages a few NixOS machines, and small web apps on them, from one flake. `locket deploy` builds everything on your
-machine. Each host then switches itself, and returns to its previous system if the new one does not start.
+Locket manages a few machines with NixOS or nix-darwin, and small web apps on them, from one flake. `locket deploy` builds
+everything on your machine. Each host then switches itself, and one with NixOS returns to its previous system if the new one
+does not start.
 
-**Status: 0.6, not released yet.** Backup of the log, disk images and servers without UEFI are missing.
+**Status: 0.7.** Backup of the log, disk images other than that for Google Cloud, and servers without UEFI are missing.
 
 ## You need
-- NixOS on each host, started by UEFI
+- NixOS on each host, started by UEFI, or [nix-darwin](rfcs/0005-macos.md)
 - one host that is always on: it stores the *log*, which is the state of all hosts and apps
 - for public websites: a domain, and a host that others reach at the ports 80 and 443
 
@@ -51,12 +52,14 @@ have it at `/run/secrets/mail/relay`. Only root can read it. Give it to a servic
 
 ## Apps
 `locket app new visits` makes an app that handles one type of event, and prints the lines for `flake.nix`. An app is a
-WebAssembly component. It keeps its state in the log, and has no files. `example/` has four:
+WebAssembly component. It keeps its state in the log, and has no files. `example/` has six:
 
 - `connections` counts how often each host has connected.
 - `alerts` sends an email when a host has returned to its previous system.
 - `clock` publishes an event when a time has come.
 - `comments` answers web requests.
+- `forecast` shows a chart whose assumption the reader changes, on a host or [in the browser](rfcs/0006-browser.md).
+- `simulation` publishes a step of a model after each wait, and shows it in the same way.
 
 ## Keep, and what to do when something is lost
 Keep the 24 words, this repository, and a copy of the storage of the log.

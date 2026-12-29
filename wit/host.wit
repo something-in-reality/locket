@@ -1,5 +1,5 @@
 /// The parameters of an app. The configuration supplies an argument for each.
-package locket:host@0.6.0;
+package locket:host@0.7.0;
 
 /// An account at an external service.
 ///

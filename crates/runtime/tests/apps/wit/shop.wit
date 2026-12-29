@@ -5,7 +5,7 @@ interface order {
 }
 
 interface on-order {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use order.{order};
     handle: async func(event: meta, value: option<order>);
 }
@@ -22,7 +22,7 @@ interface sale {
 }
 
 interface on-sale {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use sale.{sale};
     handle: func(event: meta, value: option<sale>);
 }
@@ -39,8 +39,8 @@ world sales {
     import stock;
     import sale;
     import receipt;
-    import payments: locket:host/account@0.6.0;
-    import locket:log/blob@0.6.0;
+    import payments: locket:host/account@0.7.0;
+    import locket:log/blob@0.7.0;
 }
 
 /// Orders new stock when an item is nearly sold out.
@@ -70,7 +70,7 @@ interface job {
 }
 
 interface on-job {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use job.{job};
     handle: func(event: meta, value: option<job>);
 }
@@ -82,7 +82,7 @@ world worker {
 }
 
 interface task {
-    use locket:log/blob@0.6.0.{blob};
+    use locket:log/blob@0.7.0.{blob};
 
     variant task {
         /// Publishes the clock and a random number.
@@ -108,7 +108,7 @@ interface task {
 }
 
 interface on-task {
-    use locket:log/types@0.6.0.{meta};
+    use locket:log/types@0.7.0.{meta};
     use task.{task};
     handle: async func(event: meta, value: option<task>);
 }
@@ -121,15 +121,15 @@ interface note {
 }
 
 interface file {
-    use locket:log/blob@0.6.0.{blob};
+    use locket:log/blob@0.7.0.{blob};
     record file { contents: blob }
     publish: func(id: string, value: option<file>);
 }
 
 world probe {
     export on-task;
-    import service: locket:host/account@0.6.0;
-    import locket:log/blob@0.6.0;
+    import service: locket:host/account@0.7.0;
+    import locket:log/blob@0.7.0;
     import note;
     import file;
 }
@@ -149,7 +149,7 @@ world counter {
 world operator {
     export on-order;
     export locket:events/on-output@1.0.0;
-    import machine: locket:host/root@0.6.0;
+    import machine: locket:host/root@0.7.0;
     import receipt;
 }
 
