@@ -90,7 +90,7 @@ It differs from a host:
 |---|---|---|
 | Log | of the locket, durable | in memory, of one element |
 | Event types | those of all apps | those of the app, whose names need no version |
-| `locket:host/setting`, `locket:host/account`, `locket:log/blob` | provided | missing: the app does not start |
+| `locket:host/setting`, `locket:host/account`, `locket:host/root`, `locket:log/blob` | provided | missing: the app does not start |
 | Limit of a call | fuel, 256 MiB of memory | 10 s without a pause, and no limit of memory of its own |
 | Failure | `failed` is published, and a web call that fails does not end the app | the app ends |
 | Random numbers | derived, so that a call can be repeated | of the browser |

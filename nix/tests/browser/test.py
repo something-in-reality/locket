@@ -116,6 +116,12 @@ def simulation(page: Page):
     expect(page.locator("output")).to_have_text("Day 0: 0.1% infected")
 
 
+def lists(page: Page):
+    """The keys are in the order of their segments, also those that one call publishes."""
+    page.get_by_role("button", name="Publish").click()
+    expect(page.locator("p")).to_have_text("a a/b a-b ab, a a/b")
+
+
 # r[browser.failure]
 def endless(page: Page):
     """A loop without an end does not stop the page, and ends the app after 10 s."""
@@ -154,6 +160,7 @@ TESTS = [
     (forecast, "forecast.js"),
     (newest, "faults.js"),
     (simulation, "simulation.js"),
+    (lists, "faults.js"),
     (endless, "faults.js"),
     (panics, "faults.js"),
     (missing, "without-jspi/forecast.js"),
