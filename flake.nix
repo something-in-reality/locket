@@ -69,6 +69,8 @@
                 ./example/clock/Cargo.lock
                 ./example/comments/Cargo.lock
                 ./example/connections/Cargo.lock
+                ./example/forecast/Cargo.lock
+                ./example/simulation/Cargo.lock
               ];
             };
             strictDeps = true;

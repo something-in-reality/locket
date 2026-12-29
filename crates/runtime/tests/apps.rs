@@ -569,6 +569,52 @@ async fn a_call_that_waits_begins_again_when_something_that_it_has_read_changes(
     Ok(())
 }
 
+/// `nix/tests/browser` tests the same components in browsers.
+#[tokio::test(start_paused = true)]
+async fn the_widgets_run_on_a_host() -> Result<()> {
+    let locket = Locket::new();
+    let mut apps = BTreeMap::new();
+    for name in ["forecast", "simulation"] {
+        let address = Argument::Setting(format!("example.org/{name}"));
+        apps.insert(app(name), locket.app(name, &["server"], [("address", address)]).await);
+    }
+    let configuration = locket.deploy(&apps).await;
+    let runtime = locket.runtime("server", Script::default());
+    let load = async |name| runtime.load(app(name), &apps[&app(name)], &configuration).await;
+    let (forecast, simulation) = (load("forecast").await?, load("simulation").await?);
+    let respond = async |app: &App<_, _>, method: &str, path: &str, fields: &str| {
+        let request = http::Request::builder().method(method);
+        let request = request.uri(format!("https://example.org/{path}"));
+        let request = request.body(Bytes::from(fields.to_owned())).expect("a request");
+        let (head, body) = app.respond(request).await.into_parts();
+        (head.status.as_u16(), String::from_utf8(body.to_vec()).expect("text"))
+    };
+
+    let (status, document) = respond(&forecast, "GET", "forecast?growth=2.5", "").await;
+    assert!(status == 200 && document.contains("<output>2.5×</output>"), "{document}");
+
+    let visitor = async {
+        let day = async || {
+            let (_, document) = respond(&simulation, "GET", "simulation", "").await;
+            let day = document.split("Day ").nth(1).and_then(|text| text.split(':').next());
+            day.and_then(|day| day.parse::<u32>().ok()).expect("a day")
+        };
+        assert_eq!(day().await, 0);
+        assert_eq!(respond(&simulation, "POST", "simulation", "do=start").await.0, 303);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(respond(&simulation, "POST", "simulation", "do=stop").await.0, 303);
+        let stopped = day().await;
+        assert!((10..=20).contains(&stopped), "{stopped}");
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(day().await, stopped);
+    };
+    tokio::select! {
+        () = visitor => {}
+        () = simulation.run() => unreachable!(),
+    }
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_long_computation_is_a_sequence_of_events() -> Result<()> {
     let locket = Locket::new();
