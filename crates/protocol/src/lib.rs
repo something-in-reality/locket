@@ -4,6 +4,7 @@
 //! The daemon, the simulation and the proofs in `proofs` use the same functions. The feature `serde`
 //! adds the encoding of keys, positions and the files of the log.
 
+pub mod app;
 mod key;
 pub mod log;
 pub mod switch;
