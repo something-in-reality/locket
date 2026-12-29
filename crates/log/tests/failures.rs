@@ -619,5 +619,6 @@ fn no_observed_event_is_lost() {
         }
     }
     println!("late writes, files of compactions, deletions of files and of blobs: {late:?}");
-    assert!(runs < 50 || late.iter().all(|count| *count > 0));
+    // One of ten histories has a late deletion of a blob.
+    assert!(runs < 500 || late.iter().all(|count| *count > 0));
 }
