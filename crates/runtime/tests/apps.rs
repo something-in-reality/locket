@@ -2,21 +2,33 @@
 
 mod stand;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, io, pin::pin, time::Duration};
 
 use bytes::Bytes;
 use futures::future::join_all;
 use locket_core::{
-    Answer, AppendError, Argument, Author, Batch, Connected, Event, Failed, FailedUnit, Input, Log,
-    Outcome, Request, Switched, contract,
+    Answer, AppendError, Argument, Author, Batch, Blob, Connected, Digest, Event, Failed,
+    FailedUnit, Input, Key, Log, Outcome, Page, Position, Request, Switched, contract,
 };
-use locket_runtime::{Result, World, begin, link};
-use tokio::time::{Instant, sleep, timeout};
+use locket_runtime::{App, Result, Runtime, World, begin, link};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, duplex},
+    time::{Instant, sleep, timeout},
+};
 
 use stand::{
-    Comment, Locket, Memory, Note, Order, Probe, Sale, Script, Stock, Tally, account, app,
-    component, repeat,
+    Comment, Due, File, Job, Locket, Memory, Note, Order, Probe, Sale, Script, Stock, Tally, Timer,
+    account, app, component, host, key, repeat,
 };
+
+/// Returns the contents of a blob.
+async fn contents(locket: &Locket, blob: Blob) -> Vec<u8> {
+    let mut contents = Vec::new();
+    let mut reader = pin!(locket.log.load(blob.digest, 0).await.expect("it is stored"));
+    reader.read_to_end(&mut contents).await.expect("memory can be read");
+    assert_eq!(contents.len() as u64, blob.size);
+    contents
+}
 
 // r[deploy.linked]
 #[test]
@@ -25,6 +37,7 @@ fn an_import_without_a_source_is_an_error() -> Result<()> {
     let apps = BTreeMap::from([
         (app("alerts"), (world("alerts")?, BTreeMap::new())),
         (app("blog"), (world("comments")?, BTreeMap::new())),
+        (app("clock"), (world("clock")?, BTreeMap::new())),
         (
             app("probe"),
             (world("probe")?, BTreeMap::from([("to".into(), Argument::Setting(String::new()))])),
@@ -98,7 +111,7 @@ async fn a_request_is_repeated_until_it_is_answered() -> Result<()> {
         () = workstation.run() => unreachable!(),
     };
 
-    assert_eq!((answer.status, answer.body), (422, b"done".to_vec()));
+    assert_eq!((answer.status, contents(&locket, answer.body).await), (422, b"done".to_vec()));
     assert_eq!(answer.headers, [("x-id".to_owned(), "7".to_owned())]);
     assert_eq!(locket.current::<Request>("alerts/resend/workstation").await, None);
     let sent = service.sent();
@@ -357,7 +370,8 @@ async fn a_deployment_conflicts_with_a_call_that_it_has_not_observed() {
     };
     let batch = deployment().await;
     let (method, path) = ("POST".to_owned(), "/".to_owned());
-    let request = Request { method, path, headers: Vec::new(), body: Vec::new() };
+    let body = Blob { digest: log.store(&[][..]).await.expect("a blob"), size: 0 };
+    let request = Request { method, path, headers: Vec::new(), body };
     locket.publish("probe/service/1", Some(&request)).await;
     assert!(matches!(log.append(batch).await, Err(AppendError::Conflict(_))));
 
@@ -477,7 +491,7 @@ async fn a_call_has_a_limit_of_memory() -> Result<()> {
     Ok(())
 }
 
-// r[app.repeatable]
+// r[app.repeatable] r[app.wait]
 /// The expected numbers are constants, so the test fails on a processor that has others.
 #[tokio::test(start_paused = true)]
 async fn numbers_and_waiting_are_the_same_on_every_host() -> Result<()> {
@@ -492,7 +506,170 @@ async fn numbers_and_waiting_are_the_same_on_every_host() -> Result<()> {
         numbers = locket.wait::<Note>("1") => numbers,
         () = probe.run() => unreachable!(),
     };
-    assert!(start.elapsed() < Duration::from_secs(1), "a call does not wait");
+    assert_eq!(start.elapsed().as_secs(), 600, "a call waits");
+    assert_eq!(repeat(&locket.log).await?, 1);
     assert_eq!(numbers.text, "7fc00000 [7fc00000, 7fc00000, 7fc00000, 7fc00000] 7fffffff 33800000");
+    Ok(())
+}
+
+/// Deploys an app without arguments, and loads it on the host `server`.
+async fn load(locket: &Locket, name: &str) -> Result<App<Memory, Script>> {
+    let declared = locket.app(name, &["server"], []).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app(name), declared.clone())])).await;
+    let runtime = locket.runtime("server", Script::default());
+    runtime.load(app(name), &declared, &configuration).await
+}
+
+// r[app.wait]
+#[tokio::test(start_paused = true)]
+async fn a_call_that_waits_begins_again_when_something_that_it_has_read_changes() -> Result<()> {
+    let locket = Locket::new();
+    let clock = load(&locket, "clock").await?;
+    let timer = |seconds: u64| Timer { time: seconds * 1000 };
+    let due_at = async |id: &str| {
+        let events = locket.log.events();
+        let due = events.iter().filter(|event| event.key == format!("due@1/{id}").into());
+        due.map(|event| event.time.as_second()).collect::<Vec<_>>()
+    };
+    let people = async {
+        locket.publish("late", Some(&timer(1000))).await;
+        locket.publish("cancelled", Some(&timer(500))).await;
+        sleep(Duration::from_secs(100)).await;
+        locket.log.compact();
+        locket.publish("early", Some(&timer(300))).await;
+        locket.publish("past", Some(&timer(1))).await;
+        locket.publish("moved", Some(&timer(400))).await;
+        sleep(Duration::from_secs(250)).await;
+        locket.publish::<Timer>("cancelled", None).await;
+        locket.publish("moved", Some(&timer(600))).await;
+    };
+    tokio::select! {
+        ((), ()) = async { tokio::join!(people, sleep(Duration::from_secs(700))) } => {}
+        () = clock.run() => unreachable!(),
+    }
+    // The app begins again after a restart. Its batch is older than the last compaction.
+    let compact = async {
+        sleep(Duration::from_secs(100)).await;
+        locket.log.compact();
+        sleep(Duration::from_mins(15)).await;
+    };
+    tokio::select! {
+        () = compact => {}
+        () = clock.run() => unreachable!(),
+    }
+    assert_eq!(due_at("past").await, [100]);
+    assert_eq!(due_at("early").await, [300]);
+    assert_eq!(due_at("moved").await, [600]);
+    assert_eq!(due_at("late").await, [1000]);
+    assert_eq!(due_at("cancelled").await, [0; 0]);
+    assert_eq!(locket.current::<Due>("late").await, Some(Due { time: 1_000_000 }));
+    // An app handles its own events, which are the removals of the timers.
+    assert_eq!(repeat(&locket.log).await?, 11);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_computation_is_a_sequence_of_events() -> Result<()> {
+    let locket = Locket::new();
+    let worker = load(&locket, "worker").await?;
+    locket.publish("1", Some(&Job { parts: 100, sum: 0 })).await;
+    // Each run ends within a call.
+    while locket.current::<Job>("1").await.is_some_and(|job| job.parts > 0) {
+        let _ = timeout(Duration::from_nanos(1), worker.run()).await;
+    }
+    assert_eq!(locket.current("1").await, Some(Job { parts: 0, sum: 5050 }));
+    Ok(())
+}
+
+/// A log whose blobs arrive in parts of a size, each of which takes a time.
+#[derive(Clone)]
+struct Slow(Memory, usize, BTreeMap<Digest, Duration>);
+
+impl Log for Slow {
+    fn ordered(&self) -> Self {
+        self.clone()
+    }
+
+    async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
+        self.0.read(prefixes, after).await
+    }
+
+    async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
+        self.0.append(batch).await
+    }
+
+    async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
+        self.0.store(contents).await
+    }
+
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
+        let mut contents = Vec::new();
+        pin!(self.0.load(digest, offset).await?).read_to_end(&mut contents).await.ok()?;
+        let (reader, mut writer) = duplex(1 << 20);
+        let (size, time) = (self.1, self.2.get(&digest).copied().unwrap_or_default());
+        tokio::spawn(async move {
+            for part in contents.chunks(size) {
+                sleep(time).await;
+                let _ = writer.write_all(part).await;
+            }
+        });
+        Some(reader)
+    }
+}
+
+// r[app.repeatable]
+#[tokio::test(start_paused = true)]
+async fn a_blob_has_the_same_parts_and_order_on_every_host() -> Result<()> {
+    let blob = async |log: &Memory, byte: u8, size: usize| {
+        let digest = log.store(&vec![byte; size][..]).await.expect("a blob");
+        Blob { digest, size: size as u64 }
+    };
+    let mut results = Vec::new();
+    for (size, one, other) in [(1 << 20, 0, 1), (777, 1, 0), (100_000, 0, 2000)] {
+        let locket = Locket::new();
+        let declared = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
+        let apps = BTreeMap::from([(app("probe"), declared.clone())]);
+        let configuration = locket.deploy(&apps).await;
+        let blobs = [blob(&locket.log, 1, 200_000).await, blob(&locket.log, 2, 100_000).await];
+        let times = [(blobs[0].digest, one), (blobs[1].digest, other)];
+        let times = times.map(|(digest, time)| (digest, Duration::from_millis(time))).into();
+        let log = Slow(locket.log("server"), size, times);
+        let runtime = Runtime::new(host("server"), key(&host("server")), log, Script::default());
+        let probe = runtime.load(app("probe"), &declared, &configuration).await?;
+        locket.publish("copy", Some(&Probe::Copy(blobs[0]))).await;
+        locket.publish("race", Some(&Probe::Race(blobs[0], blobs[1]))).await;
+        tokio::select! {
+            _ = locket.wait::<Note>("race") => {}
+            () = probe.run() => unreachable!(),
+        }
+        let copy = locket.current::<File>("copy").await.expect("it is published");
+        assert_eq!(copy.contents, blobs[0]);
+        assert_eq!(contents(&locket, copy.contents).await, vec![1; 200_000]);
+        assert_eq!(repeat(&locket.log).await?, 2);
+        let notes = [locket.current::<Note>("copy").await, locket.current::<Note>("race").await];
+        results.push(notes.map(|note| note.expect("it is published").text));
+    }
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[0], results[2]);
+    let [copy, race] = &results[0];
+    assert_eq!(copy, "100000 [1, 1000, 64535, 1, 1000, 64535, 1, 1000, 64535, 1, 1000, 2391, 0]");
+    assert!(race.ends_with(" wait"), "{race}");
+    Ok(())
+}
+
+// r[log.blobs] r[app.failure]
+#[tokio::test(start_paused = true)]
+async fn a_blob_that_is_not_stored_is_a_failure() -> Result<()> {
+    let locket = Locket::new();
+    let declared = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("probe"), declared.clone())])).await;
+    let runtime = locket.runtime("server", Script::default());
+    let probe = runtime.load(app("probe"), &declared, &configuration).await?;
+    locket.publish("1", Some(&Probe::Forge)).await;
+    let failed = tokio::select! {
+        failed = locket.wait::<Failed>("probe/command@1") => failed,
+        () = probe.run() => unreachable!(),
+    };
+    assert_eq!(failed.reason, format!("the blob {} is not stored", "0".repeat(64)));
     Ok(())
 }

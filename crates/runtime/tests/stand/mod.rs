@@ -16,13 +16,14 @@ use std::{
 };
 
 use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
 use jiff::Timestamp;
 use locket_core::{
-    App, AppName, AppendError, Argument, Author, Batch, Call, Configuration, Declared, Digest,
-    Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position, Record,
+    App, AppName, AppendError, Argument, Author, Batch, Blob, Call, Configuration, Declared,
+    Digest, Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position, Record,
     SecretKey, Signed,
 };
-use locket_runtime::{Outside, Result, Runtime, World, begin};
+use locket_runtime::{Body, Outside, Result, Runtime, World, begin};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -52,6 +53,10 @@ records! {
     Note = "note@1" { text: String }
     Count = "count@1" { visits: u32 }
     Tally = "tally@1" { orders: u32 }
+    Job = "job@1" { parts: u32, sum: u64 }
+    File = "file@1" { contents: Blob }
+    Timer = "timer@1" { time: u64 }
+    Due = "due@1" { time: u64 }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +68,9 @@ pub(crate) enum Probe {
     Send(String),
     Numbers,
     Memory,
+    Copy(Blob),
+    Forge,
+    Race(Blob, Blob),
 }
 
 impl Record for Probe {
@@ -78,9 +86,10 @@ static COMPONENTS: LazyLock<BTreeMap<&str, Vec<u8>>> = LazyLock::new(|| {
             "tests/apps",
             "--examples",
             "examples",
-            &["sales", "supply", "probe", "counter", "buyer"][..],
+            &["sales", "supply", "probe", "counter", "buyer", "worker"][..],
         ),
         ("../../example/alerts", "--lib", "", &["alerts"]),
+        ("../../example/clock", "--lib", "", &["clock"]),
         ("../../example/comments", "--lib", "", &["comments"]),
     ];
     let mut components = BTreeMap::new();
@@ -158,6 +167,8 @@ struct State {
     conflicts: usize,
     /// The number of events that are durable. They remain when the log host fails.
     durable: usize,
+    /// A batch that is computed from an earlier position conflicts, as after a compaction.
+    compacted: Position,
     /// Whether an event becomes durable only by [`Memory::write`].
     is_lagging: bool,
     /// How often the log host has failed.
@@ -197,9 +208,11 @@ impl State {
             let is_read = batch.reads.iter().any(|it| key.starts_with(it));
             *position > batch.after && (is_read || batch.events.contains_key(key))
         });
-        if let Some(event) = conflict {
+        let conflict = conflict.map(|event| event.key.clone());
+        let is_old = batch.after < self.compacted;
+        if let Some(key) = conflict.or_else(|| is_old.then(|| Key::from("compacted"))) {
             self.conflicts += 1;
-            return Err(AppendError::Conflict(event.key.clone()));
+            return Err(AppendError::Conflict(key));
         }
         // Up to 100 bytes are the key and the author.
         let mut size = 0;
@@ -270,6 +283,12 @@ impl Memory {
         }
     }
 
+    /// Forgets which keys have changed before the present position.
+    pub(crate) fn compact(&self) {
+        let mut state = self.state();
+        state.compacted = (state.durable as u64).into();
+    }
+
     /// Loses the events that are not durable, as if the log host failed and started again.
     pub(crate) fn fail(&self) {
         let mut state = self.state();
@@ -290,6 +309,11 @@ impl Memory {
             }
             changed.await;
         }
+    }
+
+    /// Returns the time of the log host.
+    pub(crate) fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH + self.start.elapsed()
     }
 
     /// Returns the events that are durable.
@@ -367,7 +391,7 @@ impl Log for Memory {
     async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
         loop {
             yield_now().await;
-            let time = Timestamp::UNIX_EPOCH + self.start.elapsed();
+            let time = self.now();
             let (position, length, failures) = {
                 let mut state = self.state();
                 let position = state.append(&batch, &self.author, time);
@@ -422,10 +446,6 @@ impl Past {
     fn log(&self) -> Memory {
         self.log.lock().expect("no panic").clone()
     }
-
-    fn visit(&self) -> Visit {
-        self.visit.lock().expect("no panic").clone().expect("a web request")
-    }
 }
 
 impl Log for Past {
@@ -456,16 +476,17 @@ impl Log for Past {
 }
 
 impl Outside for Past {
-    async fn send(&self, _: http::Request<Bytes>) -> io::Result<http::Response<Bytes>> {
+    async fn send(&self, _: http::Request<Body>) -> io::Result<http::Response<Body>> {
         pending().await
     }
 
+    /// Returns the time of the web request, and then one before which no call waits.
     fn now(&self) -> Timestamp {
-        self.visit().time
+        self.visit.lock().expect("no panic").take().map_or(Timestamp::MAX, |visit| visit.time)
     }
 
     fn seed(&self) -> [u8; 32] {
-        self.visit().seed
+        self.visit.lock().expect("no panic").as_ref().expect("a web request").seed
     }
 }
 
@@ -526,6 +547,7 @@ pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
             *past.visit.lock().expect("no panic") = Some(visit);
             tokio::select! { again = caught => again, _ = app.respond(request) => unreachable!() }
         } else {
+            *past.visit.lock().expect("no panic") = None;
             tokio::select! { again = caught => again, () = app.run() => unreachable!() }
         };
         assert_eq!(again.call.as_ref(), Some(call));
@@ -653,9 +675,20 @@ impl Locket {
 /// A request, and when it was sent.
 type Sent = (Instant, http::Request<Bytes>);
 
+pub(crate) fn full(contents: impl Into<Bytes>) -> Body {
+    Body::new(Full::new(contents.into()).map_err(|never| match never {}))
+}
+
+/// Receives the body of a request.
+pub(crate) async fn receive(request: http::Request<Body>) -> io::Result<http::Request<Bytes>> {
+    let (head, body) = request.into_parts();
+    Ok(http::Request::from_parts(head, body.collect().await?.to_bytes()))
+}
+
 /// An outside whose service returns the statuses of a script, and then 200.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Script {
+    start: Instant,
     pub(crate) statuses: Arc<Mutex<VecDeque<Option<u16>>>>,
     pub(crate) sent: Arc<Mutex<Vec<Sent>>>,
 }
@@ -663,7 +696,8 @@ pub(crate) struct Script {
 impl Script {
     /// `None` is a failed connection.
     pub(crate) fn new(statuses: &[Option<u16>]) -> Self {
-        Self { statuses: Arc::new(Mutex::new(statuses.to_vec().into())), sent: Arc::default() }
+        let statuses = Arc::new(Mutex::new(statuses.to_vec().into()));
+        Self { start: Instant::now(), statuses, sent: Arc::default() }
     }
 
     pub(crate) fn sent(&self) -> Vec<Sent> {
@@ -671,18 +705,24 @@ impl Script {
     }
 }
 
+impl Default for Script {
+    fn default() -> Self {
+        Self::new(&[])
+    }
+}
+
 impl Outside for Script {
-    async fn send(&self, request: http::Request<Bytes>) -> io::Result<http::Response<Bytes>> {
-        yield_now().await;
+    async fn send(&self, request: http::Request<Body>) -> io::Result<http::Response<Body>> {
+        let request = receive(request).await?;
         self.sent.lock().expect("no panic").push((Instant::now(), request));
         let status = self.statuses.lock().expect("no panic").pop_front().unwrap_or(Some(200));
         let status = status.ok_or(io::ErrorKind::ConnectionRefused)?;
         let response = http::Response::builder().status(status).header("x-id", "7");
-        Ok(response.body(Bytes::from_static(b"done")).expect("a response"))
+        Ok(response.body(full("done")).expect("a response"))
     }
 
     fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
+        Timestamp::UNIX_EPOCH + self.start.elapsed()
     }
 
     fn seed(&self) -> [u8; 32] {

@@ -92,8 +92,8 @@ impl World {
         key: &WorldKey,
         id: InterfaceId,
     ) -> Result<()> {
-        const PROVIDED: [&str; 4] =
-            ["wasi:cli/", "wasi:clocks/", "wasi:random/", "wasi:http/types@"];
+        const PROVIDED: [&str; 5] =
+            ["locket:log/blob@", "wasi:cli/", "wasi:clocks/", "wasi:random/", "wasi:http/types@"];
 
         let interface = &resolve.interfaces[id];
         let functions = &interface.functions;

@@ -66,6 +66,7 @@
                 ./Cargo.lock
                 ./crates/runtime/tests/apps/Cargo.lock
                 ./example/alerts/Cargo.lock
+                ./example/clock/Cargo.lock
                 ./example/comments/Cargo.lock
               ];
             };

@@ -7,7 +7,7 @@ interface order {
 interface on-order {
     use locket:log/types@0.6.0.{meta};
     use order.{order};
-    handle: func(event: meta, value: option<order>);
+    handle: async func(event: meta, value: option<order>);
 }
 
 interface stock {
@@ -40,6 +40,7 @@ world sales {
     import sale;
     import receipt;
     import payments: locket:host/account@0.6.0;
+    import locket:log/blob@0.6.0;
 }
 
 /// Orders new stock when an item is nearly sold out.
@@ -62,7 +63,27 @@ world buyer {
     import tally;
 }
 
+interface job {
+    /// A sum of which `parts` parts are left.
+    record job { parts: u32, sum: u64 }
+    publish: func(id: string, value: option<job>);
+}
+
+interface on-job {
+    use locket:log/types@0.6.0.{meta};
+    use job.{job};
+    handle: func(event: meta, value: option<job>);
+}
+
+/// Computes one part of a job, and publishes the rest as the next value of the same job.
+world worker {
+    export on-job;
+    import job;
+}
+
 interface command {
+    use locket:log/blob@0.6.0.{blob};
+
     variant command {
         /// Publishes the clock and a random number.
         inputs,
@@ -72,17 +93,24 @@ interface command {
         endless,
         /// Sends a request to a path.
         send(string),
-        /// Waits an hour, and publishes numbers that can differ between processors.
+        /// Waits ten minutes, and publishes numbers that can differ between processors.
         numbers,
         /// Uses as much memory as it can.
         memory,
+        /// Copies a blob, and publishes the copy and the sizes of the parts that it has received.
+        copy(blob),
+        /// Publishes a blob that is not stored.
+        forge,
+        /// Loads two blobs and waits a second at the same time, and publishes the order in which these
+        /// have ended.
+        race(tuple<blob, blob>),
     }
 }
 
 interface on-command {
     use locket:log/types@0.6.0.{meta};
     use command.{command};
-    handle: func(event: meta, value: option<command>);
+    handle: async func(event: meta, value: option<command>);
 }
 
 interface note {
@@ -92,10 +120,18 @@ interface note {
     publish: func(id: string, value: option<note>);
 }
 
+interface file {
+    use locket:log/blob@0.6.0.{blob};
+    record file { contents: blob }
+    publish: func(id: string, value: option<file>);
+}
+
 world probe {
     export on-command;
     import service: locket:host/account@0.6.0;
+    import locket:log/blob@0.6.0;
     import note;
+    import file;
 }
 
 interface count {

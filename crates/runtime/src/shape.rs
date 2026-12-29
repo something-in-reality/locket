@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
-use locket_core::{Encoded, Record};
+use locket_core::{Blob, Encoded, Record};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned, ser::SerializeTuple};
 use wasmtime::{Result, bail, component::Val, format_err};
-use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind};
+use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, TypeId, TypeOwner};
 
 /// The shape of the values of an event type, as declared in WIT.
 ///
@@ -48,6 +48,7 @@ scalars! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Kind {
     Scalar(Scalar),
+    Blob,
     List(Box<Kind>),
     Option(Box<Kind>),
     Tuple(Vec<Kind>),
@@ -108,8 +109,9 @@ impl Shape {
         Kind::new(resolve, &Type::Id(*ty)).ok().map(Self)
     }
 
-    pub(crate) fn encode(&self, value: &Val) -> Encoded {
-        Encoded::new(&Typed(&self.0, value))
+    /// Encodes a value, unless a digest in it is invalid.
+    pub(crate) fn encode(&self, value: &Val) -> Result<Encoded> {
+        Ok(Encoded::try_new(&Typed(&self.0, value))?)
     }
 
     pub(crate) fn decode(&self, value: &Encoded) -> Result<Val> {
@@ -125,6 +127,7 @@ impl Kind {
         }
         Ok(match ty {
             Type::Id(id) => match &resolve.types[*id].kind {
+                TypeDefKind::Record(_) if is_blob(resolve, *id) => Self::Blob,
                 TypeDefKind::Type(ty) => Self::new(resolve, ty)?,
                 TypeDefKind::List(ty) => Self::List(boxed(ty)?),
                 TypeDefKind::Option(ty) => Self::Option(boxed(ty)?),
@@ -159,6 +162,11 @@ impl Kind {
     fn decode(&self, from: &mut &[u8]) -> Result<Val> {
         Ok(match self {
             Self::Scalar(scalar) => scalar.decode(from)?,
+            Self::Blob => {
+                let Blob { digest, size } = take(from)?;
+                let digest = Val::String(digest.to_string());
+                Val::Record(vec![("digest".into(), digest), ("size".into(), Val::U64(size))])
+            }
             Self::List(item) => {
                 let length = take::<usize>(from)?;
                 Val::List((0..length).map(|_| item.decode(from)).collect::<Result<_>>()?)
@@ -189,6 +197,14 @@ impl Kind {
     }
 }
 
+/// Returns whether a type is the `blob` of `locket:log/blob`.
+fn is_blob(resolve: &Resolve, id: TypeId) -> bool {
+    let ty = &resolve.types[id];
+    let TypeOwner::Interface(owner) = ty.owner else { return false };
+    let owner = resolve.id_of(owner).unwrap_or_default();
+    owner.starts_with("locket:log/blob@") && ty.name.as_deref() == Some("blob")
+}
+
 /// Decodes a value, and removes its encoding from the front of `from`.
 fn take<T: DeserializeOwned>(from: &mut &[u8]) -> Result<T> {
     let (value, rest) = postcard::take_from_bytes(from)?;
@@ -216,6 +232,13 @@ impl Serialize for Typed<'_> {
         };
         match (self.0, self.1) {
             (Kind::Scalar(scalar), value) => scalar.encode(value, to),
+            (Kind::Blob, Val::Record(fields)) => {
+                let [(_, Val::String(digest)), (_, Val::U64(size))] = &fields[..] else {
+                    return Err(serde::ser::Error::custom("the value has another shape"));
+                };
+                let digest = digest.parse().map_err(serde::ser::Error::custom)?;
+                Blob { digest, size: *size }.serialize(to)
+            }
             (Kind::List(item), Val::List(items)) => {
                 to.collect_seq(items.iter().map(|it| Typed(item, it)))
             }

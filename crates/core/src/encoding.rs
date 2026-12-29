@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeSet, marker::PhantomData};
+use std::{cell::RefCell, collections::BTreeSet, marker::PhantomData, str::FromStr};
 
 use bytes::Bytes;
 use derive_more::{Debug, Display, From, Into};
@@ -31,6 +31,14 @@ use crate::{Key, Record};
 #[into([u8; 32])]
 pub struct Digest([u8; 32]);
 
+impl FromStr for Digest {
+    type Err = blake3::HexError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse::<blake3::Hash>().map(Self::from)
+    }
+}
+
 thread_local! {
     /// The digests in the value that [`Encoded::new`] is encoding.
     static REFERENCED: RefCell<Option<BTreeSet<Digest>>> = const { RefCell::new(None) };
@@ -41,6 +49,15 @@ impl Serialize for Digest {
         REFERENCED.with_borrow_mut(|referenced| referenced.as_mut().map(|it| it.insert(*self)));
         self.0.serialize(serializer)
     }
+}
+
+/// The name of contents that the log stores, as `blob` of `locket:log/blob`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blob {
+    /// The digest of the contents.
+    pub digest: Digest,
+    /// The number of bytes.
+    pub size: u64,
 }
 
 /// A value encoded with [postcard], and the blobs that it references.
@@ -60,9 +77,19 @@ impl Encoded {
     /// Panics if the implementation of [`Serialize`] fails.
     #[must_use]
     pub fn new(value: &impl Serialize) -> Self {
+        Self::try_new(value).expect("the value can be encoded")
+    }
+
+    /// Encodes `value`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the implementation of [`Serialize`].
+    pub fn try_new(value: &impl Serialize) -> Result<Self, postcard::Error> {
         REFERENCED.set(Some(BTreeSet::new()));
-        let bytes = postcard::to_stdvec(value).expect("the value can be encoded").into();
-        Self { bytes, blobs: REFERENCED.take().unwrap_or_default() }
+        let bytes = postcard::to_stdvec(value);
+        let blobs = REFERENCED.take().unwrap_or_default();
+        Ok(Self { bytes: bytes?.into(), blobs })
     }
 
     /// Decodes the value.

@@ -28,6 +28,7 @@ allow_attributes_without_reason = "warn"
 [workspace.dependencies]
 aes-siv = "0.8"
 anyhow = "1"
+async-stream = "0.3"
 async-trait = "0.1"
 bip39 = "3"
 blake3 = "1"
@@ -38,6 +39,7 @@ data-encoding = "2"
 derive_more = { version = "2", features = ["debug", "display", "from", "into"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"
+http-body = "1"
 http-body-util = "0.1"
 http-serde = "2"
 hyper = { version = "1", features = ["http1", "server"] }
@@ -57,7 +59,7 @@ object_store = { version = "0.14", default-features = false, features = ["gcp"] 
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.10"
 rcgen = "0.14.10"
-reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-acme = { version = "0.16", default-features = false, features = ["tls12", "webpki-roots"] }
 rustix = { version = "1", default-features = false, features = ["std", "time"] }

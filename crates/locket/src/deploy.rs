@@ -365,7 +365,7 @@ fn routes(
 mod tests {
     use std::{cell::RefCell, path::Path};
 
-    use locket_core::{Author, Failed, Handled, Request};
+    use locket_core::{Author, Blob, Failed, Handled, Request};
     use locket_log::{Local, Store, storage};
     use locket_runtime::Parameter;
     use serde_json::json;
@@ -422,7 +422,8 @@ mod tests {
 
         let mut batch = Batch::after(locket.log.read(&[], None).await.position);
         let (method, path) = ("POST".to_owned(), "/".to_owned());
-        let request = Request { method, path, headers: Vec::new(), body: Vec::new() };
+        let body = Blob { digest: locket.log.store(&[][..]).await.unwrap(), size: 0 };
+        let request = Request { method, path, headers: Vec::new(), body };
         for app in ["blog", "shop"] {
             batch.publish(format_args!("{app}/order@1"), Some(&Handled { position: Some(1) }));
             batch.publish(format_args!("{app}/mail/1"), Some(&request));

@@ -1,16 +1,18 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     fmt,
     sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri};
+use jiff::Timestamp;
 use locket_core::{
     self as core, Answer, AppName, AppendError, Argument, Batch, Call, Configuration, Digest,
     Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, Request,
     SecretKey, Signed,
 };
+use locket_protocol::app::{self as rules, Handler, Next};
 use tokio::io::AsyncReadExt;
 use wasmtime::{
     Config, Engine, Result,
@@ -21,7 +23,7 @@ use wasmtime_wasi_http::p3::bindings::ServicePre;
 
 use crate::{
     Outside, Parameter, Shape, World,
-    call::{Ended, State, Visit, linker},
+    call::{State, Transaction, Visit, linker},
     requests::{Account, perform},
 };
 
@@ -84,7 +86,9 @@ struct Loaded<L: 'static> {
     _compiled: Arc<Compiled>,
     component: InstancePre<State<L>>,
     service: Option<ServicePre<State<L>>>,
-    handlers: BTreeMap<String, (Shape, ComponentExportIndex)>,
+    rules: rules::App,
+    /// The shape of the values and the function of each handler.
+    handlers: Vec<(Shape, ComponentExportIndex)>,
     accounts: Arc<BTreeMap<String, Account>>,
 }
 
@@ -110,7 +114,7 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
         configuration: &Event,
     ) -> Result<App<L, O>> {
         Ok(App {
-            loaded: self.link(&name, app).await?,
+            loaded: self.link(&name, app, configuration.position).await?,
             name,
             configuration: configuration.position,
             secret: blake3::hash(&postcard::to_stdvec(&configuration.value)?),
@@ -121,7 +125,12 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
         })
     }
 
-    async fn link(&self, name: &AppName, app: &core::App) -> Result<Loaded<L>> {
+    async fn link(
+        &self,
+        name: &AppName,
+        app: &core::App,
+        configuration: Position,
+    ) -> Result<Loaded<L>> {
         let compiled = Compiled::load(&*self.log, app.component).await?;
         let Compiled { world, component } = &*compiled;
         let linker = linker(&ENGINE, name, world, &app.arguments)?;
@@ -135,17 +144,26 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
             let origin = origin.parse::<Uri>()?;
             accounts.insert(account.clone(), Account { origin, authorization });
         }
-        let mut handlers = BTreeMap::new();
+        let key = Signed::<Configuration>::key("");
+        let mut rules = rules::App { key, configuration, handlers: Vec::new() };
+        let mut handlers = Vec::new();
         for (ty, shape) in &world.handles {
             let interface = component.get_export_index(None, &world.exports[ty]);
             let handle = interface.and_then(|it| component.get_export_index(Some(&it), "handle"));
             let handle = handle.with_context(|| format!("no function handles `{ty}`"))?;
-            handlers.insert(ty.clone(), (shape.clone(), handle));
+            let id = format!("{name}/{ty}");
+            rules.handlers.push(Handler {
+                // An app receives the answers to its own requests.
+                events: if ty == Answer::TYPE { Answer::key(name) } else { ty.as_str().into() },
+                handled: Handled::key(&id),
+                failed: Failed::key(&id),
+            });
+            handlers.push((shape.clone(), handle));
         }
         let component = linker.instantiate_pre(component)?;
         let service = world.web.then(|| ServicePre::new(component.clone())).transpose()?;
         let accounts = Arc::new(accounts);
-        Ok(Loaded { _compiled: compiled, component, service, handlers, accounts })
+        Ok(Loaded { _compiled: compiled, component, service, rules, handlers, accounts })
     }
 }
 
@@ -163,13 +181,6 @@ pub struct App<L: 'static, O> {
     log: Arc<L>,
     durable: Arc<L>,
     outside: Arc<O>,
-}
-
-/// The progress of an app as of the position `at`.
-struct Progress {
-    /// The position up to which each event type has been handled.
-    handled: BTreeMap<String, Position>,
-    at: Position,
 }
 
 impl<L: Log + 'static, O: Outside> App<L, O> {
@@ -202,23 +213,23 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         // The call receives what the blob contains.
         let Ok(decoded) = visit.decode::<Visit>() else { return status(StatusCode::BAD_REQUEST) };
         let digest = blake3::hash(visit.bytes()).into();
-        let mut is_stored = false;
         loop {
-            let configuration = Signed::<Configuration>::key("");
-            let states = [configuration.clone(), Failed::key(&self.name)];
+            let states = [Signed::<Configuration>::key(""), Failed::key(&self.name)];
             let page = self.log.read(&states, None).await;
             // r[app.configuration]
             if !page.events.iter().any(|event| event.position == self.configuration) {
                 return status(StatusCode::SERVICE_UNAVAILABLE);
             }
-            let mut batch = self.batch(page.position, Input::Request(digest));
-            batch.reads.insert(configuration);
-            let Ended { result, mut batch } =
-                State::respond(service, &decoded, self.log.clone(), batch).await;
+            let [configuration, failed] = states;
+            let input = Input::Request(digest);
+            let transaction =
+                self.transaction(page.position, [configuration], input, decoded.time, decoded.seed);
+            let ended = State::respond(service, &decoded, transaction).await;
+            let Some((result, mut batch)) = ended else { continue };
             let response = result.unwrap_or_else(|reason| {
                 batch.events.clear();
                 // One failure is published until the next configuration, whatever visitors send.
-                if page.events.iter().all(|event| event.key != states[1]) {
+                if page.events.iter().all(|event| event.key != failed) {
                     batch.publish(&self.name, Some(&Failed { reason }));
                 }
                 status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -226,9 +237,9 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
             if batch.events.is_empty() {
                 // A call that only reads leaves nothing in the log.
                 batch.call = None;
-            } else if !is_stored {
-                let stored = self.durable.store(&visit.bytes()[..]).await;
-                is_stored = stored.is_ok();
+            } else if let Err(error) = self.durable.store(&visit.bytes()[..]).await {
+                tracing::error!("a web request can't be stored: {error}");
+                return status(StatusCode::INTERNAL_SERVER_ERROR);
             }
             match self.durable.append(batch).await {
                 Ok(_) => return response,
@@ -244,108 +255,73 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     /// Handles the events after the positions of the app, one after another, until a call fails or
     /// there is a later configuration.
     async fn handle(&self) {
-        let types = self.loaded.handlers.keys().map(|ty| {
-            // An app receives the answers to its own requests.
-            if ty == Answer::TYPE { Answer::key(&self.name) } else { ty.as_str().into() }
-        });
-        let prefixes = types.chain(self.states()).collect::<Vec<_>>();
-        let Some(mut progress) = self.progress().await else { return };
-        let Some(mut read) = progress.handled.values().min().copied() else { return };
-        let mut events = VecDeque::new();
+        let Loaded { rules, handlers, component, .. } = &self.loaded;
+        let (states, prefixes) = (rules.state(), rules.prefixes());
+        let (mut events, mut known, mut read) = (Vec::new(), Vec::new(), Position::default());
         loop {
-            events.retain(|event: &Event| {
-                let handled = progress.handled.get(event.key.type_name());
-                handled.is_some_and(|handled| event.position > *handled)
-            });
-            let Some(event) = events.front() else {
-                let page = self.log.read(&prefixes, Some(read)).await;
-                read = page.position;
-                let is_state = |event: &Event| {
-                    event.position > progress.at
-                        && self.states().any(|state| event.key.starts_with(&state))
-                };
-                if page.events.iter().any(is_state) {
-                    let Some(now) = self.progress().await else { return };
-                    progress = now;
+            let state = self.log.read(&states, None).await;
+            let next = rules.next(&view(&state.events), &known, read);
+            let (event, handler): (&Event, _) = match next {
+                Next::End => return,
+                Next::Read(after) => {
+                    let page = self.log.read(&prefixes, Some(after)).await;
+                    (known, events, read) = (view(&page.events), page.events, page.position);
+                    continue;
                 }
-                progress.at = progress.at.max(read);
-                events.extend(page.events);
-                continue;
+                Next::Call { event, handler } => (&events[event], handler),
             };
-            let ty = event.key.type_name();
-            let mut batch = self.batch(progress.at, Input::Event(event.position));
-            batch.reads.extend(self.states());
-            let (handle, log) = (&self.loaded.handlers[ty], self.log.clone());
-            let Ended { result, mut batch } =
-                State::handle(&self.loaded.component, handle, event, self.seed(event), log, batch)
-                    .await;
-            let mut has_failed = result.is_err();
-            let id = format!("{}/{ty}", self.name);
+            let input = Input::Event(event.position);
+            let id = format!("{}@{}", self.name, event.position);
+            let seed = *blake3::keyed_hash(self.secret.as_bytes(), id.as_bytes()).as_bytes();
+            let transaction =
+                self.transaction(state.position, states.clone(), input, event.time, seed);
+            let (shape, handle) = &handlers[handler];
+            let ended = State::handle(component, shape, handle, event, transaction).await;
+            let Some((mut result, mut batch)) = ended else { continue };
+            let Handler { handled, failed, .. } = &rules.handlers[handler];
+            if result.is_ok() {
+                let position = Handled { position: Some(event.position.into()) };
+                batch.events.insert(handled.clone(), Some(Encoded::new(&position)));
+                result = match self.log.append(batch.clone()).await {
+                    Ok(_) | Err(AppendError::Conflict(_)) => Ok(()),
+                    Err(error) => Err(error.to_string()),
+                };
+            }
             if let Err(reason) = result {
-                batch.events.clear();
-                batch.publish(&id, Some(&Failed { reason }));
-            } else {
-                let position = Some(event.position.into());
-                batch.publish(&id, Some(&Handled { position }));
-            }
-            let mut failure = Batch { events: BTreeMap::new(), ..batch.clone() };
-            let mut appended = self.log.append(batch).await;
-            if let Err(error @ AppendError::TooLarge(_)) = &appended {
-                has_failed = true;
-                failure.publish(id, Some(&Failed { reason: error.to_string() }));
-                appended = self.log.append(failure).await;
-            }
-            match appended {
-                Ok(_) if has_failed => return,
-                Ok(at) => {
-                    progress.handled.insert(ty.to_owned(), event.position);
-                    progress.at = at;
-                }
-                // A state of the app, or a value that the call has read, is a later one.
-                Err(_) => {
-                    let Some(now) = self.progress().await else { return };
-                    progress = now;
-                }
+                batch.events = [(failed.clone(), Some(Encoded::new(&Failed { reason })))].into();
+                // On a conflict, the event is handled again.
+                let _ = self.log.append(batch).await;
             }
         }
     }
 
-    /// Returns the keys and prefixes on which it depends whether the app handles an event.
-    fn states(&self) -> impl Iterator<Item = Key> {
-        let types = self.loaded.handlers.keys();
-        let failed = types.map(|ty| Failed::key(format_args!("{}/{ty}", self.name)));
-        let handled = Handled::key(&self.name);
-        failed.chain([Signed::<Configuration>::key(""), handled])
-    }
-
-    /// Returns the progress of the app, or `None` if a call that handles an event has failed or there
-    /// is a later configuration.
-    async fn progress(&self) -> Option<Progress> {
-        let page = self.log.read(&self.states().collect::<Vec<_>>(), None).await;
-        let mut handled = BTreeMap::new();
-        for event in page.events {
-            if let Ok(Some(Handled { position })) = event.decode() {
-                let id = event.key.id();
-                let ty = id.rsplit('/').next().unwrap_or_default();
-                handled.insert(ty.to_owned(), position.map_or(event.position, Position::from));
-            } else if event.position != self.configuration {
-                return None;
-            }
-        }
-        Some(Progress { handled, at: page.position })
-    }
-
-    /// Returns the seed of the random numbers with which the app handles an event.
-    fn seed(&self, event: &Event) -> [u8; 32] {
-        let id = format!("{}@{}", self.name, event.position);
-        *blake3::keyed_hash(self.secret.as_bytes(), id.as_bytes()).as_bytes()
-    }
-
-    fn batch(&self, position: Position, input: Input) -> Batch {
+    /// Returns a transaction that is computed from the state of the log at `after`.
+    fn transaction(
+        &self,
+        after: Position,
+        reads: impl IntoIterator<Item = Key>,
+        input: Input,
+        time: Timestamp,
+        seed: [u8; 32],
+    ) -> Transaction<L> {
         let (app, configuration) = (self.name.clone(), self.configuration);
-        let call = Some(Call { app, configuration, input });
-        Batch { call, ..Batch::after(position) }
+        let mut batch = Batch::after(after);
+        batch.call = Some(Call { app, configuration, input });
+        batch.reads.extend(reads);
+        let outside = Arc::clone(&self.outside);
+        let now = Box::new(move || outside.now());
+        Transaction { log: Arc::clone(&self.log), now, time, seed, batch: Mutex::new(batch) }
     }
+}
+
+/// Returns the events as the [`rules`] receive them.
+fn view(events: &[Event]) -> Vec<rules::Event> {
+    let view = |event: &Event| {
+        let handled = event.decode::<Handled>().ok().flatten();
+        let handled = handled.map(|it| it.position.map_or(event.position, Position::from));
+        rules::Event { key: event.key.clone(), position: event.position, handled }
+    };
+    events.iter().map(view).collect()
 }
 
 /// Adds to the batch of a deployment the state with which its apps begin.

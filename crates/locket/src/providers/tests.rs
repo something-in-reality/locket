@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    future::{pending, ready},
+    future::pending,
     io,
     sync::{Arc, Mutex},
 };
@@ -10,13 +10,14 @@ use std::{
 use anyhow::Result;
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt as _, Full};
 use jiff::Timestamp;
 use locket_core::{
     Address, AppendError, Author, Batch, Connected, Declared, Digest, Key, Log, Outcome, Page,
     Position, Route, SecretKey, Switched, Target,
 };
 use locket_log::{Store, storage};
-use locket_runtime::Outside;
+use locket_runtime::{Body, Outside};
 use serde_json::{Value, json};
 use tokio::io::AsyncRead;
 
@@ -42,10 +43,9 @@ struct State {
 }
 
 impl Outside for Vendor {
-    fn send(
-        &self,
-        request: Request<Bytes>,
-    ) -> impl Future<Output = io::Result<Response<Bytes>>> + Send {
+    async fn send(&self, request: Request<Body>) -> io::Result<Response<Body>> {
+        let (head, body) = request.into_parts();
+        let request = Request::from_parts(head, body.collect().await?.to_bytes());
         assert_eq!(request.headers()["authorization"], "Bearer token");
         assert!(request.method() != Method::GET || request.body().is_empty());
         let body = serde_json::from_slice(request.body()).unwrap_or(Value::Null);
@@ -58,9 +58,10 @@ impl Outside for Vendor {
                 state.answer(request.method(), &url, &body)
             }
         };
-        let mut response = Response::new(answer.to_string().into());
+        let answer = Full::new(Bytes::from(answer.to_string())).map_err(|never| match never {});
+        let mut response = Response::new(Body::new(answer));
         *response.status_mut() = status;
-        ready(Ok(response))
+        Ok(response)
     }
 
     fn now(&self) -> Timestamp {

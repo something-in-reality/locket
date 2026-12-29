@@ -14,7 +14,7 @@ struct Buyer;
 export!(Buyer);
 
 impl on_order::Guest for Buyer {
-    fn handle(_: Meta, value: Option<on_order::Order>) {
+    async fn handle(_: Meta, value: Option<on_order::Order>) {
         let Some(on_order::Order { item, .. }) = value else { return };
         let orders = tally::read(&item).map_or(0, |tally| tally.orders);
         tally::publish(&item, Some(Tally { orders: orders + 1 }));

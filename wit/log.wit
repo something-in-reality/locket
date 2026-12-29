@@ -22,3 +22,25 @@ interface types {
         author: author,
     }
 }
+
+/// Contents of any size, such as a file.
+interface blob {
+    /// The name of contents that are stored. A value of any event type can contain it.
+    ///
+    /// The contents are kept while an event contains the blob that is current or was so in the last
+    /// 30 days. Those that a call stores and does not publish are kept for 30 days.
+    record blob {
+        /// The BLAKE3 digest of the contents, in hexadecimal.
+        digest: string,
+        /// The number of bytes.
+        size: u64,
+    }
+
+    /// Stores contents, and returns their name when the stream has ended.
+    store: async func(contents: stream<u8>) -> blob;
+
+    /// Returns the contents from the byte `offset` on.
+    ///
+    /// The stream has parts of 64 KiB, and a read returns bytes of one part.
+    load: func(blob: blob, offset: u64) -> stream<u8>;
+}

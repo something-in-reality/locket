@@ -1,0 +1,31 @@
+package example:clock@1.0.0;
+
+/// A time at which `due` is published. An app publishes it, and removes it to cancel it.
+interface timer {
+    /// The time, in milliseconds since 1970.
+    record timer { time: u64 }
+
+    /// Returns the timers.
+    %list: func(prefix: string) -> list<tuple<string, timer>>;
+    /// Sets the timer `id`, or removes it.
+    publish: func(id: string, value: option<timer>);
+}
+
+interface on-timer {
+    use locket:log/types@0.6.0.{meta};
+    use timer.{timer};
+    handle: async func(event: meta, value: option<timer>);
+}
+
+/// The time of a timer has come. The id is that of the timer.
+interface due {
+    record due { time: u64 }
+    publish: func(id: string, value: option<due>);
+}
+
+/// Also imports `wasi:clocks`, by the crate `wasip3`.
+world clock {
+    export on-timer;
+    import timer;
+    import due;
+}

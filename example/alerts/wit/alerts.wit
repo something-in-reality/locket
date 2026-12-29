@@ -3,6 +3,8 @@ package example:alerts@1.0.0;
 world alerts {
     /// Handles the events of the type `switched`.
     export locket:events/on-switched@1.0.0;
+    /// Stores the body of a request.
+    import locket:log/blob@0.6.0;
     /// The account that sends the emails.
     import resend: locket:host/account@0.6.0;
     /// The address that receives them.

@@ -1,4 +1,4 @@
-//! Runs a locket of three hosts and four apps under faults that a seed determines. One of the hosts
+//! Runs a locket of three hosts and six apps under faults that a seed determines. One of the hosts
 //! serves the log, and the service and the visitors outside remember what they have observed.
 //!
 //! `SEED=7` runs one seed, and `SEEDS=1000` runs that many.
@@ -21,7 +21,7 @@ use locket_core::{
     self as core, Answer, AppName, AppendError, Argument, Author, Batch, Connected, Digest, Event,
     Failed, FailedUnit, Handled, Key, Log, Page, Position, Record, Request,
 };
-use locket_runtime::{App, Outside, Runtime};
+use locket_runtime::{App, Body, Outside, Runtime};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{
     io::AsyncRead,
@@ -31,8 +31,8 @@ use tokio::{
 };
 
 use stand::{
-    Count, Locket, Memory, Order, Probe, Script, Stock, account, app, deploy, host, key, repeat,
-    seeds,
+    Count, Due, Job, Locket, Memory, Order, Probe, Script, Stock, Timer, account, app, deploy,
+    full, host, key, receive, repeat, seeds,
 };
 
 /// One of them has the name of an app.
@@ -95,10 +95,13 @@ impl<L: Log> Log for Slow<L> {
     }
 
     async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
-        self.0.store(contents).await
+        let digest = self.0.store(contents).await?;
+        self.pass(format!("stored {digest}")).await;
+        Ok(digest)
     }
 
     async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
+        self.pass(format!("load {digest}")).await;
         self.0.load(digest, offset).await
     }
 }
@@ -134,7 +137,8 @@ impl Service {
         let (path, body) = (request.uri().path().to_owned(), request.into_body());
         let requests =
             self.log.durable().into_iter().filter_map(|it| it.decode::<Request>().ok()?);
-        let is_durable = requests.into_iter().any(|it| it.path == path && it.body == body);
+        let digest = blake3::hash(&body).into();
+        let is_durable = requests.into_iter().any(|it| it.path == path && it.body.digest == digest);
         let mut observed = self.observed.lock().expect("no panic");
         let content = (path.clone(), body);
         if !is_durable {
@@ -149,8 +153,8 @@ impl Service {
 }
 
 impl Outside for Service {
-    async fn send(&self, request: http::Request<Bytes>) -> io::Result<http::Response<Bytes>> {
-        let path = self.receive(request);
+    async fn send(&self, request: http::Request<Body>) -> io::Result<http::Response<Body>> {
+        let path = self.receive(receive(request).await?);
         sleep(Duration::from_millis(within(&self.random, 1..50))).await;
         let fault = within(&self.random, 0..6);
         step(&self.random, format!("perform {path} {fault}"));
@@ -161,11 +165,11 @@ impl Outside for Service {
             3 => 422,
             _ => 200,
         };
-        Ok(http::Response::builder().status(status).body(path.into()).expect("a response"))
+        Ok(http::Response::builder().status(status).body(full(path)).expect("a response"))
     }
 
     fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
+        self.log.now()
     }
 
     fn seed(&self) -> [u8; 32] {
@@ -256,6 +260,21 @@ async fn visit(
     observed.count = observed.count.max(*count);
 }
 
+/// The parts of each job.
+const PARTS: u32 = 4;
+
+/// Sets, replaces or cancels a timer, and at times starts a job.
+async fn schedule(locket: &Locket, random: &Random, number: u32) {
+    let id = (number % 4).to_string();
+    let time = locket.log.now() + Duration::from_millis(within(random, 0..400));
+    let time = time.as_millisecond().try_into().expect("it is after 1970");
+    let timer = (within(random, 0..5) > 0).then_some(Timer { time });
+    locket.publish(&id, timer.as_ref()).await;
+    if within(random, 0..4) == 0 {
+        locket.publish(&number.to_string(), Some(&Job { parts: PARTS, sum: 0 })).await;
+    }
+}
+
 /// Orders an item. At times, a person has counted its stock just before, or then sends a
 /// command to `mailer`.
 async fn order(locket: &Locket, random: &Random, number: u32) {
@@ -287,6 +306,8 @@ async fn apps(locket: &Locket) -> [BTreeMap<AppName, core::App>; 2] {
     let address = || ("address", Argument::Setting("example.org".into()));
     let sales = locket.app("sales", &["b", "sales"], [payments]).await;
     let counter = locket.app("counter", &["c", "sales"], [address()]).await;
+    let clock = locket.app("clock", &["b", "c"], []).await;
+    let worker = locket.app("worker", &["b", "sales"], []).await;
     let first = [
         locket.app("supply", &["b", "c"], []).await,
         locket.app("probe", &["b", "c"], [service]).await,
@@ -296,8 +317,14 @@ async fn apps(locket: &Locket) -> [BTreeMap<AppName, core::App>; 2] {
         locket.app("counter", &["b", "c"], [address()]).await,
     ];
     [first, second].map(|[supply, mailer]| {
-        let (sales, counter) = (sales.clone(), counter.clone());
-        let apps = [("sales", sales), ("counter", counter), ("supply", supply), ("mailer", mailer)];
+        let apps = [
+            ("sales", sales.clone()),
+            ("counter", counter.clone()),
+            ("clock", clock.clone()),
+            ("worker", worker.clone()),
+            ("supply", supply),
+            ("mailer", mailer),
+        ];
         apps.map(|(name, state)| (app(name), state)).into()
     })
 }
@@ -315,6 +342,7 @@ async fn order_and_deploy(
         let is_deployed = if number < 12 {
             sleep(Duration::from_millis(within(random, 0..60))).await;
             order(locket, random, number).await;
+            schedule(locket, random, number).await;
             within(random, 0..4) == 0
         } else {
             // The first version could stop at a sale for ever.
@@ -456,6 +484,8 @@ fn types(app: &str, version: usize) -> &'static [&'static str] {
         ("supply", 0) => &["sale@1"],
         ("supply", _) => &["order@1", "sale@1"],
         ("mailer", 0) => &["command@1"],
+        ("clock", _) => &["timer@1"],
+        ("worker", _) => &["job@1"],
         _ => &[],
     }
 }
@@ -475,8 +505,9 @@ fn is_received(app: &str, ty: &str, event: &Event) -> bool {
 /// Returns whether every event has been handled, and every request answered.
 fn is_settled(events: &[Event], deployments: &[(Position, usize)]) -> bool {
     let (_, version) = deployments.last().expect("the first");
-    let handled = ["mailer", "sales", "supply"].into_iter().all(|app| {
-        ["answer@1", "command@1", "order@1", "sale@1"].into_iter().all(|ty| {
+    let handled = ["clock", "mailer", "sales", "supply", "worker"].into_iter().all(|app| {
+        let types_of_all = ["answer@1", "command@1", "job@1", "order@1", "sale@1", "timer@1"];
+        types_of_all.into_iter().all(|ty| {
             let key = Handled::key(format_args!("{app}/{ty}"));
             let handled = events.iter().rfind(|event| event.key == key).and_then(position);
             let last = events.iter().rfind(|event| is_received(app, ty, event));
@@ -549,6 +580,7 @@ fn check(Ended { events, deployments, observed, .. }: &Ended) {
         }
     }
     check_requests(events, observed);
+    check_timers_and_jobs(events);
     // r[app.failure]
     let failures = events.iter().filter(|it| it.key.type_name() == Failed::TYPE);
     let mut failed = BTreeSet::new();
@@ -570,6 +602,30 @@ fn check(Ended { events, deployments, observed, .. }: &Ended) {
     );
 }
 
+// r[app.wait]
+/// Checks that each timer that remains until its time is due once, and not before, and that each job
+/// is computed to its end.
+fn check_timers_and_jobs(events: &[Event]) {
+    let (mut timers, mut jobs) = (BTreeMap::new(), BTreeMap::new());
+    for event in events {
+        let id = event.key.id();
+        if let Ok(timer) = event.decode::<Timer>() {
+            timers.insert(id, timer);
+        } else if let Ok(Some(Due { time })) = event.decode::<Due>() {
+            assert_eq!(timers.remove(&id), Some(Some(Timer { time })), "`{id}` has another time");
+            let now = event.time.as_millisecond();
+            assert!(i64::try_from(time).is_ok_and(|time| time <= now), "`{id}` is due too early");
+        } else if let Ok(Some(job)) = event.decode::<Job>() {
+            let before = jobs.insert(id, job.clone());
+            let next = before
+                .map(|it: Job| Job { parts: it.parts - 1, sum: it.sum + u64::from(it.parts) });
+            assert_eq!(job, next.unwrap_or(Job { parts: PARTS, sum: 0 }));
+        }
+    }
+    assert!(timers.values().all(Option::is_none), "{timers:?}");
+    assert!(jobs.values().all(|job| job.parts == 0), "{jobs:?}");
+}
+
 /// Checks that each request is answered, replaced or removed once, and that the service has received
 /// each under one idempotency key.
 fn check_requests(events: &[Event], observed: &Observed) {
@@ -580,7 +636,8 @@ fn check_requests(events: &[Event], observed: &Observed) {
         if let Ok(answer) = event.decode::<Answer>() {
             let answer = answer.expect("an answer remains");
             let request: Request = open.remove(&id).expect("a request is answered once");
-            assert_eq!(answer.body, request.path.as_bytes(), "the answer is of another request");
+            let digest = blake3::hash(request.path.as_bytes()).into();
+            assert_eq!(answer.body.digest, digest, "the answer is of another request");
             assert!([200, 422].contains(&answer.status), "{} is temporary", answer.status);
             answers += 1;
         } else if let Ok(request) = event.decode::<Request>() {

@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, fmt::Display, future::ready, slice, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt::Display,
+    slice,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, Uri};
@@ -7,6 +13,7 @@ use jiff::{Timestamp, fmt::serde::timestamp::millisecond};
 use locket_core::{AppName, Argument, Author, Batch, Encoded, Event, Key, Log, Record, Request};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
+use tokio::{select, time::sleep};
 use wasmtime::{
     Engine, Result, Store, StoreLimits, StoreLimitsBuilder, bail,
     component::{
@@ -16,7 +23,7 @@ use wasmtime::{
     format_err,
 };
 use wasmtime_wasi::{
-    HostMonotonicClock, HostWallClock, WasiCtx, WasiCtxView, WasiView,
+    WasiCtx, WasiCtxView, WasiView,
     clocks::{WasiClocks, WasiClocksCtxView, WasiClocksView},
     p2::pipe::MemoryOutputPipe,
     p3::bindings::clocks::{monotonic_clock, system_clock, types},
@@ -27,7 +34,11 @@ use wasmtime_wasi_http::{
     p3::{self, bindings::ServicePre},
 };
 
-use crate::{Parameter, Shape, World, requests};
+use crate::{
+    Parameter, Shape, World, blob,
+    operations::{NOW, Operations},
+    requests,
+};
 
 /// The fuel that a call can use: one unit for most instructions, and about 10 s on a current
 /// processor.
@@ -36,16 +47,31 @@ const LIMIT: u64 = 100_000_000_000;
 /// The memory that a call can use.
 const MEMORY: usize = 256 << 20;
 
-/// The bytes that a call can print.
-const OUTPUT: usize = 1 << 20;
+/// The bytes that a call can print. The reason of a failure contains them.
+const OUTPUT: usize = 256 << 10;
 
 /// The fuel after which a call lets other tasks of its thread run.
 const TURN: u64 = 10_000_000;
 
-/// The state of a call of an app: what it has read, and what it has published.
+/// The time after which a call that waits compares the clocks again, one of which can be set.
+const CLOCK: Duration = Duration::from_secs(60);
+
+/// A transaction of an app, which the component computes.
+pub(crate) struct Transaction<L> {
+    pub(crate) log: Arc<L>,
+    /// The clock of the host.
+    pub(crate) now: Box<dyn Fn() -> Timestamp + Send + Sync>,
+    /// The time and the seed of the call.
+    pub(crate) time: Timestamp,
+    pub(crate) seed: [u8; 32],
+    /// What the call has read and published.
+    pub(crate) batch: Mutex<Batch>,
+}
+
+/// The state of a call of an app.
 pub(crate) struct State<L> {
-    log: Arc<L>,
-    batch: Batch,
+    pub(crate) transaction: Arc<Transaction<L>>,
+    pub(crate) operations: Operations,
     wasi: WasiCtx,
     http: WasiHttpCtx,
     hooks: Hooks,
@@ -68,23 +94,19 @@ pub(crate) struct Visit {
     pub(crate) body: Bytes,
 }
 
-/// The end of a call: its result, or why it failed, and its batch.
-pub(crate) struct Ended<T> {
-    pub(crate) result: Result<T, String>,
-    pub(crate) batch: Batch,
-}
+/// The result of a call, or why it failed, and its batch. It is `None` if the call has to begin again.
+type Ended<T> = Option<(Result<T, String>, Batch)>;
 
 impl<L: Log + 'static> State<L> {
     /// Calls `handle` for an event in a new instance.
     pub(crate) async fn handle(
         pre: &InstancePre<Self>,
-        (shape, handle): &(Shape, ComponentExportIndex),
+        shape: &Shape,
+        handle: &ComponentExportIndex,
         event: &Event,
-        seed: [u8; 32],
-        log: Arc<L>,
-        batch: Batch,
+        transaction: Transaction<L>,
     ) -> Ended<()> {
-        Self::run(pre.engine(), log, batch, event.time, seed, async |store| {
+        Self::run(pre.engine(), transaction, async |store| {
             let value = event.value.as_ref().map(|value| shape.decode(value).map(Box::new));
             let arguments = [meta(event), Val::Option(value.transpose()?)];
             let instance = pre.instantiate_async(&mut *store).await?;
@@ -99,10 +121,9 @@ impl<L: Log + 'static> State<L> {
     pub(crate) async fn respond(
         pre: &ServicePre<Self>,
         visit: &Visit,
-        log: Arc<L>,
-        batch: Batch,
+        transaction: Transaction<L>,
     ) -> Ended<http::Response<Bytes>> {
-        Self::run(pre.engine(), log, batch, visit.time, visit.seed, async |store| {
+        Self::run(pre.engine(), transaction, async |store| {
             let service = pre.instantiate_async(&mut *store).await?;
             let mut request = http::Request::new(Full::new(visit.body.clone()));
             *request.method_mut() = visit.method.clone();
@@ -129,19 +150,17 @@ impl<L: Log + 'static> State<L> {
     /// Runs `call` in a new store, and ends it when it has used [`LIMIT`].
     async fn run<T>(
         engine: &Engine,
-        log: Arc<L>,
-        batch: Batch,
-        time: Timestamp,
-        seed: [u8; 32],
+        transaction: Transaction<L>,
         call: impl AsyncFnOnce(&mut Store<Self>) -> Result<T>,
     ) -> Ended<T> {
         let output = MemoryOutputPipe::new(OUTPUT);
-        let mut random = StdRng::from_seed(seed);
+        let mut random = StdRng::from_seed(transaction.seed);
+        let operations = Operations::new(nanoseconds(transaction.time));
         let wasi = WasiCtx::builder()
             .stdout(output.clone())
             .stderr(output.clone())
-            .wall_clock(Fixed(time))
-            .monotonic_clock(Fixed(time))
+            .wall_clock(operations.clone())
+            .monotonic_clock(operations.clone())
             .insecure_random_seed(u128::from(random.next_u64()))
             .insecure_random(StdRng::from_rng(&mut random))
             .secure_random(random)
@@ -149,7 +168,16 @@ impl<L: Log + 'static> State<L> {
         let http = WasiHttpCtx::new();
         let table = ResourceTable::new();
         let limits = StoreLimitsBuilder::new().memory_size(MEMORY).build();
-        let state = Self { log, batch, wasi, http, hooks: Hooks, table, limits };
+        let transaction = Arc::new(transaction);
+        let state = Self {
+            transaction: Arc::clone(&transaction),
+            operations: operations.clone(),
+            wasi,
+            http,
+            hooks: Hooks,
+            table,
+            limits,
+        };
         let mut store = Store::new(engine, state);
         store.limiter(|state| &mut state.limits);
         let result = async {
@@ -157,28 +185,66 @@ impl<L: Log + 'static> State<L> {
             store.fuel_async_yield_interval(Some(TURN))?;
             call(&mut store).await
         };
-        let result = result.await;
+        let result = operations.run(result).await?;
+        let batch = transaction.batch().clone();
         let output = String::from_utf8_lossy(&output.contents()).trim().to_owned();
         if !output.is_empty() {
-            let app = store.data().batch.call.as_ref().map(|call| call.app.to_string());
+            let app = batch.call.as_ref().map(|call| call.app.to_string());
             tracing::info!(app, "{output}");
         }
         // A panic prints its message, and then traps.
         let reason = |error: wasmtime::Error| format!("{output}\n{}", error.root_cause());
         let result = result.map_err(|error| reason(error).trim_start().to_owned());
-        Ended { result, batch: store.into_data().batch }
+        Some((result, batch))
     }
 
     /// Returns the current values of `prefix` and of the keys below it, as the call sees them.
-    async fn read(&mut self, prefix: Key) -> BTreeMap<Key, Encoded> {
-        let page = self.log.read(slice::from_ref(&prefix), None).await;
-        let read = page.events.into_iter().map(|event| (event.key, event.value));
-        let mut values = read.collect::<BTreeMap<_, _>>();
-        let published = self.batch.events.iter().filter(|(key, _)| key.starts_with(&prefix));
-        values.extend(published.map(|(key, value)| (key.clone(), value.clone())));
-        self.batch.reads.insert(prefix);
-        values.into_iter().filter_map(|(key, value)| Some((key, value?))).collect()
+    fn read(&self, prefix: Key) -> impl Future<Output = BTreeMap<Key, Encoded>> + Send + use<L> {
+        let transaction = Arc::clone(&self.transaction);
+        self.operations.start(NOW, async move {
+            let page = transaction.log.read(slice::from_ref(&prefix), None).await;
+            let read = page.events.into_iter().map(|event| (event.key, event.value));
+            let mut values = read.collect::<BTreeMap<_, _>>();
+            let mut batch = transaction.batch();
+            let published = batch.events.iter().filter(|(key, _)| key.starts_with(&prefix));
+            values.extend(published.map(|(key, value)| (key.clone(), value.clone())));
+            batch.reads.insert(prefix);
+            Some(values.into_iter().filter_map(|(key, value)| Some((key, value?))).collect())
+        })
     }
+
+    // r[app.wait]
+    /// Waits until the clock of the host has the time `until`. If something that the call has read
+    /// changes before, the call begins again.
+    fn wait(&self, until: u64) -> impl Future<Output = ()> + Send + use<L> {
+        let transaction = Arc::clone(&self.transaction);
+        self.operations.start(until, async move {
+            let Transaction { log, now, .. } = &*transaction;
+            let time = async {
+                while let left @ 1.. = until.saturating_sub(nanoseconds(now())) {
+                    sleep(Duration::from_nanos(left).min(CLOCK)).await;
+                }
+            };
+            let Batch { reads, after, .. } = transaction.batch().clone();
+            let reads = reads.into_iter().collect::<Vec<_>>();
+            select! {
+                biased;
+                () = time => Some(()),
+                _ = log.read(&reads, Some(after)) => None,
+            }
+        })
+    }
+}
+
+impl<L> Transaction<L> {
+    fn batch(&self) -> MutexGuard<'_, Batch> {
+        self.batch.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Returns the nanoseconds since 1970.
+fn nanoseconds(time: Timestamp) -> u64 {
+    time.as_nanosecond().clamp(0, u64::MAX.into()).try_into().unwrap_or_default()
 }
 
 /// Returns a linker with the imports of `world`, and no other.
@@ -192,9 +258,10 @@ pub(crate) fn linker<L: Log + 'static>(
     wasmtime_wasi::p3::cli::add_to_linker(&mut linker)?;
     types::add_to_linker::<_, WasiClocks>(&mut linker, WasiClocksView::clocks)?;
     system_clock::add_to_linker::<_, WasiClocks>(&mut linker, WasiClocksView::clocks)?;
-    monotonic_clock::add_to_linker::<_, Fixed>(&mut linker, WasiClocksView::clocks)?;
+    monotonic_clock::add_to_linker::<_, Waits>(&mut linker, WasiClocksView::clocks)?;
     wasmtime_wasi::p3::random::add_to_linker(&mut linker)?;
     p3::bindings::http::types::add_to_linker::<_, WasiHttp>(&mut linker, WasiHttpView::http)?;
+    blob::add_to_linker(&mut linker)?;
     for (name, parameter) in &world.parameters {
         let mut instance = linker.instance(name)?;
         match (parameter, arguments.get(name)) {
@@ -235,7 +302,8 @@ fn read<L: Log + 'static>(
         Box::new(async move {
             let [Val::String(id)] = params else { bail!("the parameter is not an id") };
             let key = below(&ty, id);
-            let mut values = store.data_mut().read(key.clone()).await;
+            let values = store.data_mut().read(key.clone());
+            let mut values = values.await;
             results[0] = if name == "list" {
                 let item = |(key, value): (Key, Encoded)| {
                     let id = Val::String(key.id());
@@ -267,11 +335,11 @@ fn publish<L: Log + 'static>(
             [Val::String(id), value] => (id, Some(value)),
             _ => bail!("the parameters are not an id and a value"),
         };
-        let value = value.map(|value| shape.encode(value));
+        let value = value.map(|value| shape.encode(value)).transpose()?;
         if let (Some(value), "send") = (&value, name) {
             requests::check(&value.decode()?)?;
         }
-        store.data_mut().batch.events.insert(below(&prefix, id), value);
+        store.data_mut().transaction.batch().events.insert(below(&prefix, id), value);
         Ok(())
     })
 }
@@ -325,39 +393,25 @@ impl WasiHttpHooks for Hooks {
 
 type Transmission = Box<dyn Future<Output = Result<(), Error>> + Send>;
 
-/// A clock that stands still. Waiting for a time ends at once.
-struct Fixed(Timestamp);
+/// The functions of `wasi:clocks/monotonic-clock` that wait. The clock begins in 1970.
+struct Waits;
 
-impl HasData for Fixed {
+impl HasData for Waits {
     type Data<'a> = WasiClocksCtxView<'a>;
 }
 
-impl<T> monotonic_clock::HostWithStore<T> for Fixed {
-    fn wait_until(_: &Accessor<T, Self>, _: u64) -> impl Future<Output = Result<()>> + Send {
-        ready(Ok(()))
+impl<L: Log + 'static> monotonic_clock::HostWithStore<State<L>> for Waits {
+    async fn wait_until(store: &Accessor<State<L>, Self>, until: u64) -> Result<()> {
+        store.with(|mut store| store.data_mut().wait(until)).await;
+        Ok(())
     }
 
-    fn wait_for(_: &Accessor<T, Self>, _: u64) -> impl Future<Output = Result<()>> + Send {
-        ready(Ok(()))
-    }
-}
-
-impl HostWallClock for Fixed {
-    fn resolution(&self) -> Duration {
-        Duration::from_millis(1)
-    }
-
-    fn now(&self) -> Duration {
-        self.0.duration_since(Timestamp::UNIX_EPOCH).try_into().unwrap_or_default()
-    }
-}
-
-impl HostMonotonicClock for Fixed {
-    fn resolution(&self) -> u64 {
-        1_000_000
-    }
-
-    fn now(&self) -> u64 {
-        HostWallClock::now(self).as_nanos().try_into().unwrap_or_default()
+    async fn wait_for(store: &Accessor<State<L>, Self>, time: u64) -> Result<()> {
+        let wait = store.with(|mut store| {
+            let state = store.data_mut();
+            state.wait(state.operations.time().saturating_add(time))
+        });
+        wait.await;
+        Ok(())
     }
 }

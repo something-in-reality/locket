@@ -10,9 +10,11 @@ mod tests;
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Result, bail, ensure};
+use bytes::Bytes;
 use http::{Method, Request, StatusCode, header};
+use http_body_util::{BodyExt as _, Full};
 use locket_core::{Address, Declared, HostName, Log, Record, SecretKey, is_private};
-use locket_runtime::Outside;
+use locket_runtime::{Body, Outside};
 use serde_json::{Value, json};
 
 use crate::{deploy::Locket, host::web::Internet, key};
@@ -87,12 +89,14 @@ impl<O: Outside> Account<O> {
         let request = request.header(header::AUTHORIZATION, &self.authorization);
         let request = request.header(header::CONTENT_TYPE, "application/json");
         let body = if body.is_null() { String::new() } else { body.to_string() };
-        let response = self.outside.send(request.body(body.into())?).await?;
-        if response.status() == StatusCode::NOT_FOUND && method == Method::GET {
+        let body = Full::new(Bytes::from(body)).map_err(|never| match never {});
+        let response = self.outside.send(request.body(Body::new(body))?).await?;
+        let (head, body) = response.into_parts();
+        let (status, body) = (head.status, body.collect().await?.to_bytes());
+        if status == StatusCode::NOT_FOUND && method == Method::GET {
             return Ok(Value::Null);
         }
-        let mut answer = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-        let status = response.status();
+        let mut answer = serde_json::from_slice(&body).unwrap_or(Value::Null);
         ensure!(status.is_success() && answer["error"].is_null(), "{url}: {status}: {answer}");
         if answer["kind"] == "compute#operation" && answer["status"] != "DONE" {
             let url = format!("{}/wait", answer["selfLink"].as_str().unwrap_or_default());

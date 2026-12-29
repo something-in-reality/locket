@@ -10,8 +10,17 @@ use std::{
 };
 
 use exports::test::shop::on_command::{Command, Guest, Meta};
-use locket::events::request::Request;
-use test::shop::note::{self, Note};
+use futures::{FutureExt, StreamExt, join, stream::FuturesUnordered};
+use locket::{
+    events::request::Request,
+    log::blob::{self, Blob},
+};
+use test::shop::{
+    file::{self, File},
+    note::{self, Note},
+};
+use wasip3::clocks::monotonic_clock::wait_for;
+use wit_bindgen::StreamResult;
 
 struct Probe;
 
@@ -37,8 +46,28 @@ unsafe fn numbers() -> String {
     format!("{:08x} {quotients:08x?} {integer:08x} {sum:08x}", (zero / zero).to_bits())
 }
 
+/// Copies a blob in parts of different sizes, and returns the sizes of those that it has received.
+async fn copy(original: &Blob) -> (Blob, Vec<usize>) {
+    let mut reader = blob::load(original, 0);
+    let (mut writer, contents) = wit_stream::new();
+    let mut sizes = Vec::new();
+    let copy = async {
+        for size in [1, 1000, 1 << 20].into_iter().cycle() {
+            let (result, part) = reader.read(Vec::with_capacity(size)).await;
+            sizes.push(part.len());
+            assert!(writer.write_all(part).await.is_empty());
+            if result == StreamResult::Dropped {
+                break;
+            }
+        }
+        drop(writer);
+    };
+    let (blob, ()) = join!(blob::store(contents), copy);
+    (blob, sizes)
+}
+
 impl Guest for Probe {
-    fn handle(event: Meta, value: Option<Command>) {
+    async fn handle(event: Meta, value: Option<Command>) {
         match value {
             Some(Command::Inputs) => {
                 let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
@@ -64,12 +93,13 @@ impl Guest for Probe {
             },
             Some(Command::Send(path)) => {
                 println!("sending to {path}");
-                let request =
-                    Request { method: "GET".into(), path, headers: Vec::new(), body: Vec::new() };
+                let (_, contents) = wit_stream::new();
+                let body = blob::store(contents).await;
+                let request = Request { method: "GET".into(), path, headers: Vec::new(), body };
                 service::send(&event.id, &request);
             }
             Some(Command::Numbers) => {
-                std::thread::sleep(Duration::from_secs(3600));
+                std::thread::sleep(Duration::from_secs(600));
                 publish(&event.id, unsafe { numbers() });
             }
             Some(Command::Memory) => {
@@ -77,6 +107,34 @@ impl Guest for Probe {
                 loop {
                     memory.push(black_box(vec![1_u8; 1 << 20]));
                 }
+            }
+            Some(Command::Copy(original)) => {
+                let (contents, sizes) = copy(&original).await;
+                let middle = blob::load(&original, original.size / 2).collect().await.len();
+                file::publish(&event.id, Some(&File { contents }));
+                publish(&event.id, format!("{middle} {sizes:?}"));
+            }
+            Some(Command::Forge) => {
+                let contents = Blob { digest: "0".repeat(64), size: 1 };
+                file::publish(&event.id, Some(&File { contents }));
+            }
+            Some(Command::Race((one, other))) => {
+                let load = async |name, blob| {
+                    blob::load(&blob, 0).collect().await;
+                    name
+                };
+                let wait = async {
+                    wait_for(1_000_000_000).await;
+                    "wait"
+                };
+                let running = [
+                    load("one", one).boxed_local(),
+                    load("other", other).boxed_local(),
+                    wait.boxed_local(),
+                ];
+                let order = running.into_iter().collect::<FuturesUnordered<_>>();
+                let order = order.collect::<Vec<_>>().await;
+                publish(&event.id, order.join(" "));
             }
             None => {}
         }

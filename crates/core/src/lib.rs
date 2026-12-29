@@ -54,7 +54,7 @@ pub use configuration::{
     Target, is_private,
 };
 pub use credential::{Credential, Storage};
-pub use encoding::{DecodeError, Digest, Encoded, Signed};
+pub use encoding::{Blob, DecodeError, Digest, Encoded, Signed};
 pub use event::{Author, Call, Event, Input, Record};
 pub use key::{DecryptError, Encrypted, PublicKey, SecretKey, derive_key, relay_token};
 pub use locket_protocol::{Key, Position};

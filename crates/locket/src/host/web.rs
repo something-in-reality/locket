@@ -2,11 +2,10 @@
 
 use std::io;
 
-use bytes::Bytes;
 use http::{Request, Response};
 use http_body_util::BodyExt;
 use jiff::Timestamp;
-use locket_runtime::Outside;
+use locket_runtime::{Body, Outside};
 
 /// The network, the clock and the randomness of the host.
 pub(crate) struct Internet(reqwest::Client);
@@ -21,12 +20,13 @@ impl Internet {
 }
 
 impl Outside for Internet {
-    async fn send(&self, request: Request<Bytes>) -> io::Result<Response<Bytes>> {
-        let request = request.try_into().map_err(io::Error::other)?;
+    async fn send(&self, request: Request<Body>) -> io::Result<Response<Body>> {
+        let request = request
+            .map(|body| reqwest::Body::wrap_stream(body.into_data_stream()))
+            .try_into()
+            .map_err(io::Error::other)?;
         let response = self.0.execute(request).await.map_err(io::Error::other)?;
-        let (head, body) = Response::from(response).into_parts();
-        let body = body.collect().await.map_err(io::Error::other)?;
-        Ok(Response::from_parts(head, body.to_bytes()))
+        Ok(Response::from(response).map(|body| Body::new(body.map_err(io::Error::other))))
     }
 
     fn now(&self) -> Timestamp {
@@ -35,5 +35,41 @@ impl Outside for Internet {
 
     fn seed(&self) -> [u8; 32] {
         rand::random()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::StreamBody;
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_length_of_a_streamed_body_is_that_of_the_header() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let service = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut received = Vec::new();
+            while !received.ends_with(b"onetwo") {
+                assert!(stream.read_buf(&mut received).await.unwrap() > 0);
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone").await.unwrap();
+            String::from_utf8(received).unwrap()
+        };
+        let parts = ["one", "two"].map(|part| Ok(http_body::Frame::data(part.into())));
+        let request = Request::post(format!("http://{address}/")).header("content-length", 6);
+        let body = Body::new(StreamBody::new(futures::stream::iter(parts)));
+        let internet = Internet::new().unwrap();
+        let (received, response) =
+            tokio::join!(service, internet.send(request.body(body).unwrap()));
+        assert!(received.contains("content-length: 6\r\n"), "{received}");
+        assert!(!received.contains("chunked"), "{received}");
+        let body = response.unwrap().into_body().collect().await.unwrap();
+        assert_eq!(body.to_bytes(), "done");
     }
 }
