@@ -582,7 +582,8 @@ impl<V: Clone> Log<V> {
         }
         let events = self.events[start..end].to_vec();
         if is_due && end == self.events.len() {
-            // Every file of a compaction but the last has the size `PART` or more.
+            // An estimate, since `written` does not contain what was stored between the reservation and
+            // the start of the last compaction. `compact` uses no other names than these.
             let count = (self.written + self.compacted + size) / PART + 1;
             let start = self.position.next();
             for _ in 0..count {
@@ -714,7 +715,8 @@ impl<V: Clone> Log<V> {
         let mut first = last.next();
         for event in &self.events {
             if event.position <= end {
-                if size >= PART {
+                // The last file contains the rest.
+                if size >= PART && name < end {
                     files.push((name, File { first, last, events }));
                     (name, first, size, events) = (name.next(), last.next(), 0, Vec::new());
                 }
@@ -1092,6 +1094,26 @@ mod tests {
         let repeated = Batch { id: 1, after: 1.into(), ..batch.clone() };
         assert_eq!(log.append(repeated, now, now), conflict);
         assert!(log.append(Batch { after: log.position(), ..batch }, now, now).unwrap() > sold);
+    }
+
+    // r[log.durable]
+    #[test]
+    fn a_compaction_uses_only_the_reserved_names() {
+        let (mut log, mut files) = open(BTreeMap::new());
+        let fill = |log: &mut Log<u64>, files: &mut Files, count| {
+            for _ in 0..count {
+                let key = log.position().next().to_string();
+                append(log, Event { size: 1 << 20, ..event(&key, Some(0)) }, 0);
+                write(log, files, 0);
+            }
+        };
+        fill(&mut log, &mut files, 64);
+        // These are written after the names were reserved, and before the compaction runs.
+        fill(&mut log, &mut files, 192);
+        finish(&mut log, &mut files, 0);
+        fill(&mut log, &mut files, 128);
+        finish(&mut log, &mut files, 0);
+        assert_eq!(reopen(&files).events, log.events);
     }
 
     // r[log.retention]
