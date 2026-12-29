@@ -243,7 +243,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
             }
             match self.durable.append(batch).await {
                 Ok(_) => return response,
-                Err(AppendError::Conflict(_)) => {}
+                Err(AppendError::Conflict) => {}
                 Err(error) => {
                     tracing::error!("a web call can't be appended: {error}");
                     return status(StatusCode::INTERNAL_SERVER_ERROR);
@@ -283,7 +283,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
                 let position = Handled { position: Some(event.position.into()) };
                 batch.events.insert(handled.clone(), Some(Encoded::new(&position)));
                 result = match self.log.append(batch.clone()).await {
-                    Ok(_) | Err(AppendError::Conflict(_)) => Ok(()),
+                    Ok(_) | Err(AppendError::Conflict) => Ok(()),
                     Err(error) => Err(error.to_string()),
                 };
             }

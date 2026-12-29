@@ -160,11 +160,7 @@ mod tests {
         ).await;
 
         sample(&Ok::<_, AppendError>(position), "0000000300ac02").await;
-        sample(
-            &Err::<Position, _>(AppendError::Conflict(key.clone())),
-            "0000001001000d73746f636b40312f6170706c65",
-        )
-        .await;
+        sample(&Err::<Position, _>(AppendError::Conflict), "000000020100").await;
         sample(
             &Err::<Position, _>(AppendError::MissingBlob(Digest::from([7; 32]))),
             "0000002201010707070707070707070707070707070707070707070707070707070707070707",

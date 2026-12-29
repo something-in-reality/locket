@@ -18,7 +18,11 @@ structure Configuration where
   (number : Nat) (systems : List (String × String)) (apps : List (String × App))
 
 inductive Value
-  | configuration (configuration : Configuration) | position (position : Nat) | data (data : String)
+  | configuration (configuration : Configuration) | data (data : String)
+  /-- An app has handled the events up to a position. -/
+  | position (position : Nat)
+  /-- An app begins with the events after this one. -/
+  | start
 
 /-- An event sets the value of a key, or removes it. -/
 structure Event where
@@ -35,9 +39,9 @@ inductive Transaction
   /-- An app answers a web request or, if there is none, handles its next event. -/
   | call (app : String) (request : Option String)
 
-/-- A transaction and what it has published. -/
+/-- A transaction and what it has published. The first event has the position `position`, and each other one the next. -/
 structure Entry where
-  (transaction : Transaction) (events : List Event)
+  (position : Nat) (transaction : Transaction) (events : List Event)
 
 deriving instance DecidableEq for App, Configuration, Value, Event, Transaction, Entry
 
@@ -49,8 +53,8 @@ inductive Input
 /-- A component is a function of its input and of the current values. It returns the events that it publishes, or why it fails. -/
 abbrev Component := Input → (Key → Option Value) → Except String (List Event)
 
-/-- The events with their positions, which begin at 1. -/
-def Log.events (log : Log) : List (Event × Nat) := (log.flatMap (·.events)).zipIdx 1
+/-- The events with their positions. -/
+def Log.events (log : Log) : List (Event × Nat) := log.flatMap fun entry => entry.events.zipIdx entry.position
 
 /-- The value and the position of the last event of a key, unless that event removes the key. -/
 def Log.current (log : Log) (key : Key) : Option (Value × Nat) :=
@@ -75,14 +79,16 @@ def Configuration.begin (c : Configuration) (log : Log) : List Event :=
   let states := (log.events.map (·.1.key)).eraseDups.filter fun key =>
     (log.value key).isSome ∧ key.head? ∈ ["handled", "failed", "request", "command"].map some
   let removed := states.filter fun key => key ∉ handled ∧ ¬ c.apps.any (·.2.may key)
-  (handled.filter (log.value · = none)).map (⟨·, some (.position (log.events.length + 1))⟩) ++ removed.map (⟨·, none⟩)
+  (handled.filter (log.value · = none)).map (⟨·, some .start⟩) ++ removed.map (⟨·, none⟩)
+
+/-- The position up to which an app has handled the events of a type. -/
+def Log.handled (log : Log) (name : String) (type : Key) : Option Nat := match log.current (["handled", name] ++ type) with
+  | some (.position handled, _) => some handled | some (.start, start) => some start | _ => none
 
 /-- The first event that an app has not handled, and the prefix by which the app handles it. -/
 def Log.next (log : Log) (name : String) (app : App) : Option (Key × Event × Nat) :=
   log.events.findSome? fun (event, position) => app.handles.findSome? fun type =>
-    match log.value (["handled", name] ++ type) with
-    | some (.position handled) => if type.isPrefixOf event.key ∧ handled < position then some (type, event, position) else none
-    | _ => none
+    if type.isPrefixOf event.key ∧ (log.handled name type).any (· < position) then some (type, event, position) else none
 
 /-- What a transaction publishes that runs after `log`: nothing, if it can't run. -/
 def Transaction.run (code : String → Component) (log : Log) : Transaction → List Event
@@ -111,13 +117,11 @@ def Transaction.run (code : String → Component) (log : Log) : Transaction → 
       let key := ["failed", name] ++ type
       return if log.value key = none then [⟨key, some (.data reason)⟩] else []
 
-/-- The log of transactions that run one after another. -/
-def run (code : String → Component) (transactions : List Transaction) : Log :=
-  transactions.foldl (fun log it => log ++ [⟨it, it.run code log⟩]) []
+/-- A log is valid if each transaction has published what it publishes after the entries before it, at positions after theirs.
+There can be positions without an event. -/
+def Valid (code : String → Component) (log : Log) : Prop := ∀ i, (_ : i < log.length) →
+  log[i].events = log[i].transaction.run code (log.take i) ∧ ∀ event ∈ Log.events (log.take i), event.2 < log[i].position
 
-/-- A log is valid if its transactions, run one after another, produce it. -/
-def Valid (code : String → Component) (log : Log) : Prop := log = run code (log.map (·.transaction))
-
-instance : Decidable (Valid code log) := inferInstanceAs (Decidable (_ = _))
+instance : Decidable (Valid code log) := inferInstanceAs (Decidable (∀ i, (_ : i < _) → _ ∧ ∀ event ∈ _, _))
 
 end Locket
