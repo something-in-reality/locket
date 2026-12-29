@@ -185,7 +185,7 @@ theorem published {transaction : Transaction} {event : Event} (member : event �
     | .observe host _ => ∃ type ∈ observed, [type, host] <+: event.key
     | .answer position _ => ∃ request, (request, position) ∈ log ∧
         (log.current request.key).map (·.2) = some position ∧ request.key.head? ∈ [some "request", some "command"] ∧
-        (event.key.head? ∈ [some "answer", some "command-answer"] ∨ event = ⟨request.key, none⟩)
+        (event.key.head? ∈ [some "answer", some "output"] ∨ event = ⟨request.key, none⟩)
     | .call name _ expired => (∃ app : App, app.may event.key) ∨ (∃ type reason, event = ⟨["failed", name] ++ type, some (.data reason)⟩) ∨
         ∃ app type input position, log.next log name app expired = some (type, input, position) ∧
           event = ⟨["handled", name] ++ type, some (.position position)⟩ := by

@@ -72,7 +72,7 @@ def Log.configuration (log : Log) : Configuration :=
 
 /-- The types that a host publishes about itself, and all types that no app publishes. -/
 def observed := ["connected", "machine", "failed-unit"]
-def reserved := ["configuration", "handled", "failed", "answer", "command-answer"] ++ observed
+def reserved := ["configuration", "handled", "failed", "answer", "output"] ++ observed
 
 /-- Whether an app may publish an event of a key. -/
 def App.may (app : App) (key : Key) : Bool :=
@@ -99,7 +99,8 @@ def Log.next (log events : Log) (name : String) (app : App) (expired : List Nat)
 def Transaction.run (code : String → Component) (log : Log) (transaction : Transaction) (events := log) : List Event :=
   match transaction with
   | deploy c =>
-    if c.number = log.configuration.number + 1 ∧ c.apps.countP (·.2.publishes.any (·.head? = some "step")) ≤ 1 then
+    if c.number = log.configuration.number + 1 ∧
+        ["step", "switched"].all fun type => c.apps.countP (·.2.publishes.any (·.head? = some type)) ≤ 1 then
       ⟨["configuration"], some (.configuration c)⟩ :: c.begin log
     else []
   | observe host states =>
@@ -107,7 +108,7 @@ def Transaction.run (code : String → Component) (log : Log) (transaction : Tra
   | answer position response => Option.getD (dflt := []) do
     let (request, _) ← log.find? (·.2 = position)
     guard (log.isCurrent request position)
-    let type ← [("request", "answer"), ("command", "command-answer")].lookup (← request.key.head?)
+    let type ← [("request", "answer"), ("command", "output")].lookup (← request.key.head?)
     return [⟨type :: request.key.tail, some (.data response)⟩, ⟨request.key, none⟩]
   | call name request expired => Option.getD (dflt := []) do
     let app ← log.configuration.apps.lookup name
