@@ -2,8 +2,8 @@
 //!
 //! [`Log`] orders the events of batches, and decides what is written to the storage and when, which
 //! events are durable, and what is deleted. Its caller performs each decision and reports the
-//! outcome. Time is an argument: `now` is a monotonic clock, and `time` is the time of day. Both are in
-//! milliseconds.
+//! outcome. Time is an argument, in milliseconds since 1970. `now` is the time of the storage when the
+//! log was opened, continued by a monotonic clock, so a clock that is set does not change it.
 //!
 //! # Storage
 //!
@@ -21,20 +21,39 @@
 //! the file of an opening, which is never deleted. It has the only name that the process before it can
 //! still create, so that process does not write anymore, whenever it continues.
 //!
+//! A compaction replaces every file by files with the events that are kept. It deletes the others after
+//! its last file is stored, and then the blobs that no event references.
+//!
+//! # Requests of a replaced process
+//!
+//! A request can arrive after another process has opened the log, or has compacted it:
+//!
+//! - A file of a write has the name of the opening, and is not created. If it had already been stored
+//!   and was deleted by a compaction, it is stored again, with the same events, and the files of the
+//!   compaction have larger names.
+//! - A file of a compaction has the events of the files that it takes the place of, except those that
+//!   are not kept. The files of a later compaction have larger names and take the place of all.
+//! - The deletion of a file follows the files that take its place. No process creates a file with its
+//!   name again, except the same file as above.
+//! - The deletion of a blob is harmless unless the blob is stored again before the deletion arrives. It
+//!   has not been stored or referenced for 30 days, and a replaced process ends within a minute. This is
+//!   an assumption: a machine that was suspended is not resumed after another process has opened the
+//!   log.
+//!
 //! # Examples
 //!
 //! ```
 //! use std::collections::BTreeMap;
-//! use locket_protocol::log::{Action, Batch, Event, File, Log};
+//! use locket_protocol::log::{self, Action, Batch, Event, File, Log};
 //!
 //! let mut files = BTreeMap::new();
 //!
 //! // Open the log: read every file, and create the next one.
-//! let mut log = Log::replay(files.clone()).expect("no file is missing");
-//! files.insert(log.next(), File::opening(log.next()));
-//! log.opened(BTreeMap::new(), 1_766_000_000_000, 0);
+//! let name = log::next(&files);
+//! files.insert(name, File::opening(name));
+//! let mut log = Log::open(files.clone(), BTreeMap::new()).expect("no file is missing");
 //!
-//! // Order an event at 1,000 ms.
+//! // Order an event.
 //! let stock = Event {
 //!     key: "stock@1/tea".into(),
 //!     is_removal: false,
@@ -44,7 +63,7 @@
 //!     value: 5,
 //! };
 //! let batch = Batch { id: 7, after: log.position(), reads: Vec::new(), events: vec![stock] };
-//! let position = log.append(batch, 1_766_000_001_000, 1_000).expect("there is no conflict");
+//! let position = log.append(batch, 1_000, 1_000).expect("there is no conflict");
 //! assert!(!log.is_durable(position));
 //!
 //! // Write it 3 ms later.
@@ -68,11 +87,11 @@ const WRITE_DELAY: u64 = 3;
 /// The time between the starts of two writes.
 const WRITE_INTERVAL: u64 = 250;
 
-/// The time without a write after which the log looks whether it was replaced.
-const IDLE: u64 = 60 * 1000;
+/// The time after which the log looks whether it was replaced, and whether something has expired.
+const LOOK: u64 = 60 * 1000;
 
-/// The size of the largest value.
-const VALUE: usize = 1 << 20;
+/// The size of the largest event: a value of 1 MiB, its key and its author.
+const EVENT: usize = (1 << 20) + (4 << 10);
 
 /// The size of the largest write, and of the largest batch.
 const WRITE: usize = 8 << 20;
@@ -83,14 +102,17 @@ const PENDING: usize = 16 << 20;
 /// The size at which a file of a compaction ends.
 const PART: usize = 64 << 20;
 
-/// The size that the files of writes have at least when they are compacted.
+/// The size by which the files of writes exceed those of the last compaction when they are compacted.
 const COMPACTION: usize = 64 << 20;
 
 /// What a file adds to its size, since reading it takes a request.
 const REQUEST: usize = 64 << 10;
 
 /// The time that an event and a blob are kept after nothing current refers to them.
-const RETENTION: u64 = 30 * 24 * 60 * 60 * 1000;
+const RETENTION: u64 = 30 * DAY;
+
+/// The time for which what has expired can remain. Two compactions that delete it are a day apart.
+const DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// The number of events after which a page ends.
 const PAGE: usize = 1000;
@@ -100,6 +122,7 @@ pub type Digest = [u8; 32];
 
 /// An event that a caller appends, with a value that the log does not interpret.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Event<V> {
     /// The name of the value.
     pub key: Key,
@@ -117,12 +140,15 @@ pub struct Event<V> {
 
 /// An event with its place in the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ordered<V> {
     /// The place of the event.
     pub position: Position,
     /// The time at which it was ordered.
     pub time: u64,
-    /// The time from which it is not current, because it was superseded or is a removal.
+    /// The time from which it is not current, because it was superseded or is a removal. It follows
+    /// from the events, and a file does not contain it: the later event can be lost.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub end: Option<u64>,
     /// The batch that it was appended with.
     pub batch: u128,
@@ -150,7 +176,7 @@ pub enum Rejection {
     Conflict(Key),
     /// The storage does not have a blob that the batch references.
     MissingBlob(Digest),
-    /// The value of the key is larger than 1 MiB, or the batch up to it is larger than 8 MiB.
+    /// The value of the key is larger than 1 MiB, or the batch is larger than 8 MiB.
     TooLarge(Key),
 }
 
@@ -165,6 +191,7 @@ pub struct Page<V> {
 
 /// All events that the log has in a range of positions.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct File<V> {
     /// The first position of the range.
     pub first: Position,
@@ -179,6 +206,11 @@ impl<V> File<V> {
     #[must_use]
     pub fn opening(name: Position) -> Self {
         Self { first: name, last: name, events: Vec::new() }
+    }
+
+    /// Returns whether this is the first file of a process.
+    fn is_opening(&self) -> bool {
+        self.first == self.last && self.events.is_empty()
     }
 
     /// Returns the size of the events.
@@ -204,33 +236,14 @@ pub enum Action<V> {
     Close,
 }
 
-/// A file in the storage that can be deleted once it is compacted.
-#[derive(Clone, Debug)]
-struct Stored {
-    name: Position,
-    size: usize,
-    is_compacted: bool,
-}
-
-/// A write that has started.
-#[derive(Clone, Debug)]
-struct Write {
-    name: Position,
-    last: Position,
-    size: usize,
-}
-
-/// The files that a compaction has not written yet.
-#[derive(Clone, Debug)]
-struct Compaction {
-    /// The name of the first file.
-    start: Position,
-    /// The name of the next file.
-    name: Position,
-    /// The last position of the previous file.
-    after: Position,
-    /// The last position of the last file.
-    last: Position,
+/// Returns the name of the file that follows `files`.
+#[must_use]
+pub fn next<V>(files: &BTreeMap<Position, File<V>>) -> Position {
+    let mut last = Position::default();
+    for file in files.values() {
+        last = last.max(file.last);
+    }
+    last.next()
 }
 
 /// The log, for the one process that has opened it.
@@ -248,31 +261,42 @@ pub struct Log<V> {
     durable: Position,
     /// The size of the events that are not durable.
     pending: usize,
-    /// The time by the storage when it was last known. No later event has an earlier time.
-    time: u64,
     /// The value of `now` before which no write starts.
     write_at: u64,
-    write: Option<Write>,
-    files: Vec<Stored>,
-    compaction: Option<Compaction>,
+    /// The value of `now` at which the log looks whether it was replaced.
+    look_at: u64,
+    /// The last position and the size of the write that has started.
+    write: Option<(Position, usize)>,
+    /// The names of the files that the next compaction replaces.
+    files: BTreeSet<Position>,
+    /// The size of the files of writes since the last compaction, each with `REQUEST` more.
+    written: usize,
+    /// The size of the files of the last compaction.
+    compacted: usize,
+    /// The names of the compaction that is due or runs: the first and the last one.
+    compaction: Option<(Position, Position)>,
     is_replaced: bool,
 }
 
 /// Opening the log.
 impl<V> Log<V> {
-    /// Returns the log that `files` contain, by their names.
+    /// Returns the log that `files` contain by their names, the last of which is the file of this
+    /// opening. `blobs` are those in the storage, with the times at which they were stored.
     ///
-    /// The caller then creates the file [`opening`](File::opening) with the name [`next`](Self::next),
-    /// lists the files again, and calls [`opened`](Self::opened). The process that had opened the log
-    /// before can write and compact it until then. So the caller begins again if a file does not exist
-    /// anymore when it is read, if the name exists, or if the second list differs from the first by
-    /// more than the opening.
+    /// Before that, the caller lists and reads the files, creates the file [`opening`](File::opening)
+    /// with the name [`next`], and lists the files again. The process that had opened the log before
+    /// can write and compact it until then. So the caller begins again if a file does not exist anymore
+    /// when it is read, if the name exists, or if the second list differs from the first by more than
+    /// the opening. It does not have to read a file again: if the name was deleted and created again,
+    /// the files of a compaction take its place.
     ///
     /// # Errors
     ///
-    /// Returns a position that no file contains. If the storage still has the same files when the
-    /// caller begins again, one of them is lost.
-    pub fn replay(files: BTreeMap<Position, File<V>>) -> Result<Self, Position> {
+    /// Returns a position that no file contains, so one is lost.
+    pub fn open(
+        files: BTreeMap<Position, File<V>>,
+        blobs: BTreeMap<Digest, u64>,
+    ) -> Result<Self, Position> {
         let mut ranges = BTreeMap::new();
         for file in files.values() {
             let last = ranges.entry(file.first).or_insert(file.last);
@@ -288,28 +312,38 @@ impl<V> Log<V> {
         let mut log = Self {
             events: Vec::new(),
             current: BTreeMap::new(),
-            blobs: BTreeMap::new(),
+            blobs,
             position,
             durable: position,
             pending: 0,
-            time: 0,
             write_at: 0,
+            look_at: 0,
             write: None,
-            files: Vec::new(),
+            files: BTreeSet::new(),
+            written: 0,
+            compacted: 0,
             compaction: None,
             is_replaced: false,
         };
         let mut events = BTreeMap::new();
         for (name, file) in files {
-            let is_compacted = file.first < name;
-            if is_compacted {
-                events.retain(|position, _| *position < file.first || *position > file.last);
-            }
-            if is_compacted || !file.events.is_empty() {
-                log.files.push(Stored { name, size: file.size(), is_compacted });
-            }
-            for event in file.events {
-                events.insert(event.position, event);
+            if !file.is_opening() {
+                log.files.insert(name);
+                if file.first < name {
+                    log.compacted += file.size();
+                    let mut kept = BTreeMap::new();
+                    for (position, event) in events {
+                        if position < file.first || position > file.last {
+                            kept.insert(position, event);
+                        }
+                    }
+                    events = kept;
+                } else {
+                    log.written += file.size() + REQUEST;
+                }
+                for event in file.events {
+                    events.insert(event.position, event);
+                }
             }
         }
         for event in events.into_values() {
@@ -318,30 +352,16 @@ impl<V> Log<V> {
         Ok(log)
     }
 
-    /// Starts the log, after the file of the opening was created at `time` by the storage.
-    ///
-    /// `blobs` are those in the storage, with the times at which they were stored.
-    pub fn opened(&mut self, blobs: BTreeMap<Digest, u64>, time: u64, now: u64) {
-        self.position = self.next();
-        self.durable = self.position;
-        self.blobs = blobs;
-        self.time = time;
-        self.write_at = now;
-    }
-
-    /// Returns the name of the next file.
-    #[must_use]
-    pub fn next(&self) -> Position {
-        self.durable.next()
-    }
-
     /// Adds an event, which supersedes that of its key.
-    fn push(&mut self, event: Ordered<V>) {
+    fn push(&mut self, mut event: Ordered<V>) {
         if let Some(superseded) = self.current.remove(&event.event.key) {
             let index = self.following_index(superseded) - 1;
             self.events[index].end = Some(event.time);
         }
-        if event.end.is_none() {
+        if event.event.is_removal {
+            event.end = Some(event.time);
+        } else {
+            event.end = None;
             self.current.insert(event.event.key.clone(), event.position);
         }
         self.events.push(event);
@@ -373,18 +393,23 @@ impl<V: Clone> Log<V> {
     pub fn current(&self, prefixes: &[Key]) -> Page<V> {
         let mut positions = BTreeSet::new();
         for prefix in prefixes {
-            for (key, position) in self.current.range(prefix.clone()..) {
-                if !key.starts_with(prefix) {
-                    break;
-                }
-                positions.insert(*position);
-            }
+            self.add_current(prefix, &mut positions);
         }
         let mut events = Vec::new();
         for position in positions {
             events.push(self.events[self.following_index(position) - 1].clone());
         }
         Page { events, position: self.position }
+    }
+
+    /// Adds the positions of the current events whose keys start with `prefix`.
+    fn add_current(&self, prefix: &Key, positions: &mut BTreeSet<Position>) {
+        for (key, position) in self.current.range(prefix.clone()..) {
+            if !key.starts_with(prefix) {
+                return;
+            }
+            positions.insert(*position);
+        }
     }
 
     // r[log.order]
@@ -429,41 +454,63 @@ impl<V: Clone> Log<V> {
         if let Some(position) = appended {
             return Ok(position);
         }
-        for event in later {
-            let key = &event.event.key;
-            if starts_with_any(key, &batch.reads) || publishes(&batch, key) {
-                return Err(Rejection::Conflict(key.clone()));
-            }
+        if let Some(key) = self.conflict(&batch) {
+            return Err(Rejection::Conflict(key));
         }
-        let mut size = 0;
-        for event in &batch.events {
-            size += event.size;
-            if event.size > VALUE || size > WRITE {
-                return Err(Rejection::TooLarge(event.key.clone()));
-            }
-            // r[log.blobs]
-            for blob in &event.blobs {
-                if !self.blobs.contains_key(blob) {
-                    return Err(Rejection::MissingBlob(*blob));
-                }
-            }
-        }
+        let size = self.size(&batch)?;
         if self.position == self.durable {
             self.write_at = self.write_at.max(now + WRITE_DELAY);
         }
         self.pending += size;
-        let time = time.max(self.time);
+        // A clock that is behind does not make an event older than it is.
+        let time = time.max(now);
         for event in batch.events {
             self.position = self.position.next();
-            let end = if event.is_removal { Some(time) } else { None };
-            self.push(Ordered { position: self.position, time, end, batch: batch.id, event });
+            let position = self.position;
+            self.push(Ordered { position, time, end: None, batch: batch.id, event });
         }
         Ok(self.position)
     }
 
-    /// Adds a blob that is in the storage since `time`.
-    pub fn stored(&mut self, blob: Digest, time: u64) {
-        self.blobs.insert(blob, time.max(self.time));
+    /// Returns a key of a later event with which `batch` conflicts.
+    fn conflict(&self, batch: &Batch<V>) -> Option<Key> {
+        for event in &self.events[self.following_index(batch.after)..] {
+            let key = &event.event.key;
+            if starts_with_any(key, &batch.reads) || publishes(batch, key) {
+                return Some(key.clone());
+            }
+        }
+        None
+    }
+
+    /// Returns the size of `batch`, or the reason why it can't be appended.
+    fn size(&self, batch: &Batch<V>) -> Result<usize, Rejection> {
+        let mut size = 0;
+        for event in &batch.events {
+            size += event.size;
+            if event.size > EVENT || size > WRITE {
+                return Err(Rejection::TooLarge(event.key.clone()));
+            }
+            if let Some(blob) = self.missing_blob(&event.blobs) {
+                return Err(Rejection::MissingBlob(blob));
+            }
+        }
+        Ok(size)
+    }
+
+    // r[log.blobs]
+    fn missing_blob(&self, blobs: &[Digest]) -> Option<Digest> {
+        for blob in blobs {
+            if !self.blobs.contains_key(blob) {
+                return Some(*blob);
+            }
+        }
+        None
+    }
+
+    /// Adds a blob that is in the storage.
+    pub fn stored(&mut self, blob: Digest, now: u64) {
+        self.blobs.insert(blob, now);
     }
 }
 
@@ -471,23 +518,27 @@ impl<V: Clone> Log<V> {
 impl<V: Clone> Log<V> {
     /// Returns what the caller does next, after it has reported the outcome of the previous action.
     ///
-    /// A write contains whole batches. If it contains every event and the files of writes are as large
-    /// as those of the last compaction, it also reserves the names for the next one.
+    /// A write contains whole batches. If a compaction is due, a write that contains every event, or no
+    /// event if there is none, reserves the names of its files.
     pub fn poll(&mut self, now: u64) -> Action<V> {
         if self.is_replaced {
             return Action::Close;
         }
-        let name = self.next();
-        if self.position == self.durable {
-            let look_at = self.write_at + IDLE;
-            if now < look_at {
-                return Action::Wait(look_at);
-            }
-            self.write_at = now;
-            return Action::Look(name);
-        }
         if now < self.write_at {
             return Action::Wait(self.write_at);
+        }
+        let looks = now >= self.look_at;
+        if looks {
+            self.look_at = now + LOOK;
+        }
+        let is_large = self.written >= self.compacted + COMPACTION;
+        let is_due = self.compaction.is_none() && (is_large || looks && self.has_expired(now));
+        let name = self.durable.next();
+        if self.position == self.durable && !is_due {
+            return if looks { Action::Look(name) } else { Action::Wait(self.look_at) };
+        }
+        if self.position == self.durable {
+            self.position = name;
         }
         self.write_at = now + WRITE_INTERVAL;
         let start = self.following_index(self.durable);
@@ -500,12 +551,18 @@ impl<V: Clone> Log<V> {
             (end, size) = (next, size + batch);
         }
         let events = self.events[start..end].to_vec();
-        if end == self.events.len() && self.is_large(size) {
-            self.reserve();
+        if is_due && end == self.events.len() {
+            // Every file of a compaction but the last has the size `PART` or more.
+            let count = (self.written + self.compacted + size) / PART + 1;
+            let start = self.position.next();
+            for _ in 0..count {
+                self.position = self.position.next();
+            }
+            self.compaction = Some((start, self.position));
         }
         let last =
-            if end == self.events.len() { self.position } else { self.events[end - 1].position };
-        self.write = Some(Write { name, last, size });
+            if end < self.events.len() { self.events[end - 1].position } else { self.position };
+        self.write = Some((last, size));
         Action::Create(name, File { first: name, last, events })
     }
 
@@ -521,10 +578,11 @@ impl<V: Clone> Log<V> {
 
     /// Makes the events of the file durable that the caller has created.
     pub fn created(&mut self) {
-        if let Some(Write { name, last, size }) = self.write.take() {
-            self.files.push(Stored { name, size, is_compacted: false });
+        if let Some((last, size)) = self.write.take() {
+            self.files.insert(self.durable.next());
             self.durable = last;
             self.pending -= size;
+            self.written += size + REQUEST;
         }
     }
 
@@ -533,7 +591,7 @@ impl<V: Clone> Log<V> {
     /// Only this process and an opening can create it. The answer to an earlier request can be lost,
     /// so the file is that of this process unless it is an opening.
     pub fn exists(&mut self, file: &File<V>) {
-        if self.write.is_some() && !file.events.is_empty() {
+        if self.write.is_some() && !file.is_opening() {
             self.created();
         } else {
             self.is_replaced = true;
@@ -543,132 +601,113 @@ impl<V: Clone> Log<V> {
 
 /// Compaction and retention.
 impl<V: Clone> Log<V> {
-    /// Returns whether the files of writes, with one of `size`, are as large as those of the last
-    /// compaction, and no compaction is running.
-    fn is_large(&self, size: usize) -> bool {
-        let (mut written, mut compacted) = (size + REQUEST, COMPACTION);
-        for file in &self.files {
-            if file.is_compacted {
-                compacted += file.size;
-            } else {
-                written += file.size + REQUEST;
-            }
-        }
-        self.compaction.is_none() && written >= compacted
-    }
-
-    /// Reserves the names of a compaction of all events.
-    fn reserve(&mut self) {
-        let mut size = 0;
-        for event in &self.events {
-            size += event.event.size;
-        }
-        let start = self.position.next();
-        // Every file but the last has the size `PART` or more.
-        for _ in 0..=size / PART {
-            self.position = self.position.next();
-        }
-        self.compaction = Some(Compaction {
-            start,
-            name: start,
-            after: Position::default(),
-            last: self.position,
-        });
-    }
-
-    /// Returns whether a compaction can run: its names are reserved by a durable write.
-    #[must_use]
-    pub fn can_compact(&self) -> bool {
-        self.compaction.as_ref().is_some_and(|it| self.is_durable(it.last))
+    /// Returns whether something has expired more than a day before `time`.
+    fn has_expired(&self, time: u64) -> bool {
+        let (events, blobs) = self.expired(time.saturating_sub(DAY));
+        !events.is_empty() || !blobs.is_empty()
     }
 
     // r[log.retention]
-    /// Drops the events that are not kept, at `time` by the storage.
+    /// Returns the events and the blobs that are not kept at `time`.
     ///
     /// An event is kept while it is current or is named by the call of a current event, and for 30 days
-    /// after that.
-    pub fn expire(&mut self, time: u64) {
-        self.time = self.time.max(time);
-        let start = self.time.saturating_sub(RETENTION);
-        let mut named = BTreeSet::new();
+    /// after that. A removal is also kept while an older event of its key is, which would be current
+    /// without it. A blob is kept while an event that is kept references it, and for 30 days after it
+    /// was stored.
+    fn expired(&self, time: u64) -> (BTreeSet<Position>, BTreeSet<Digest>) {
+        let start = time.saturating_sub(RETENTION);
+        let (mut events, mut blobs, mut named) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for event in &self.events {
-            if is_recent(event, start) {
-                named.extend(event.event.events.iter().copied());
-            }
-        }
-        for event in mem::take(&mut self.events) {
-            let is_kept = is_recent(&event, start) || named.contains(&event.position);
-            if is_kept || event.position > self.durable {
-                self.events.push(event);
-            }
-        }
-    }
-
-    /// Returns the next file of the compaction and its name, after the previous one is stored, or
-    /// `None` after the last one.
-    ///
-    /// No other process creates a file with this name, so the caller can write it in any way.
-    pub fn part(&mut self) -> Option<(Position, File<V>)> {
-        let Compaction { name, after, last, .. } = self.compaction.clone()?;
-        if after == last {
-            return None;
-        }
-        let (mut events, mut size, mut end) = (Vec::new(), 0, after);
-        for event in &self.events[self.following_index(after)..] {
-            if event.position > last || size >= PART {
-                break;
-            }
-            size += event.event.size;
-            end = event.position;
-            events.push(event.clone());
-        }
-        if size < PART {
-            end = last;
-        }
-        if let Some(compaction) = &mut self.compaction {
-            compaction.name = name.next();
-            compaction.after = end;
-        }
-        self.files.push(Stored { name, size, is_compacted: true });
-        Some((name, File { first: after.next(), last: end, events }))
-    }
-
-    /// Ends the compaction after its last file is stored, and returns the files that can be deleted.
-    pub fn compacted(&mut self) -> Vec<Position> {
-        let mut replaced = Vec::new();
-        if let Some(Compaction { start, .. }) = self.compaction.take() {
-            for file in mem::take(&mut self.files) {
-                if file.name < start {
-                    replaced.push(file.name);
-                } else {
-                    self.files.push(file);
+            if event.end.unwrap_or(u64::MAX) > start {
+                for position in &event.event.events {
+                    named.insert(*position);
                 }
             }
         }
-        replaced
-    }
-
-    // r[log.retention]
-    /// Forgets the blobs that can be deleted, and returns them.
-    ///
-    /// A blob is kept while an event that is kept references it, and for 30 days after it was stored.
-    /// No blob is being stored until the caller has deleted these.
-    pub fn expire_blobs(&mut self) -> Vec<Digest> {
-        let start = self.time.saturating_sub(RETENTION);
-        let mut referenced = BTreeSet::new();
-        for event in &self.events {
-            referenced.extend(event.event.blobs.iter().copied());
-        }
-        let mut expired = Vec::new();
         for (blob, time) in &self.blobs {
-            if *time < start && !referenced.contains(blob) {
-                expired.push(*blob);
+            if *time <= start {
+                blobs.insert(*blob);
             }
         }
-        for blob in &expired {
+        let mut keys = BTreeSet::new();
+        for event in &self.events {
+            let key = &event.event.key;
+            let is_referenced = named.contains(&event.position)
+                || event.event.is_removal && keys.contains(key)
+                || event.position > self.durable;
+            if event.end.unwrap_or(u64::MAX) > start || is_referenced {
+                keys.insert(key);
+                for blob in &event.event.blobs {
+                    blobs.remove(blob);
+                }
+            } else {
+                events.insert(event.position);
+            }
+        }
+        (events, blobs)
+    }
+
+    /// Forgets the events that have expired, and returns the files of the compaction by their names, or
+    /// `None` if no compaction is due.
+    ///
+    /// The caller stores one after another, and then calls [`compacted`](Self::compacted). No other
+    /// process creates a file with these names, so it can write them in any way.
+    pub fn compact(&mut self, now: u64) -> Option<Vec<(Position, File<V>)>> {
+        let (mut name, end) = self.compaction?;
+        // The names are reserved by a durable write.
+        if !self.is_durable(end) {
+            return None;
+        }
+        let (expired, _) = self.expired(now);
+        for event in mem::take(&mut self.events) {
+            if !expired.contains(&event.position) {
+                self.events.push(event);
+            }
+        }
+        let mut files = Vec::new();
+        let (mut last, mut size, mut events) = (Position::default(), 0, Vec::new());
+        let mut first = last.next();
+        for event in &self.events {
+            if event.position <= end {
+                if size >= PART {
+                    files.push((name, File { first, last, events }));
+                    (name, first, size, events) = (name.next(), last.next(), 0, Vec::new());
+                }
+                size += event.event.size;
+                last = event.position;
+                events.push(event.clone());
+            }
+        }
+        files.push((name, File { first, last: end, events }));
+        (self.written, self.compacted) = (0, 0);
+        for (name, file) in &files {
+            self.files.insert(*name);
+            self.compacted += file.size();
+        }
+        Some(files)
+    }
+
+    /// Ends the compaction after its files are stored, and returns the files and the blobs that can be
+    /// deleted.
+    ///
+    /// The caller stores no blob until these are deleted, since one of them can be stored again.
+    pub fn compacted(&mut self, now: u64) -> (BTreeSet<Position>, BTreeSet<Digest>) {
+        let mut files = BTreeSet::new();
+        if let Some((start, _)) = self.compaction.take() {
+            for name in mem::take(&mut self.files) {
+                if name < start {
+                    files.insert(name);
+                } else {
+                    self.files.insert(name);
+                }
+            }
+        }
+        let (_, blobs) = self.expired(now);
+        for blob in &blobs {
             self.blobs.remove(blob);
         }
-        expired
+        (files, blobs)
     }
 }
 
@@ -692,26 +731,19 @@ fn publishes<V>(batch: &Batch<V>, key: &Key) -> bool {
     false
 }
 
-/// Returns whether the event was current after `start`.
-fn is_recent<V>(event: &Ordered<V>, start: u64) -> bool {
-    match event.end {
-        None => true,
-        Some(end) => end > start,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const DAY: u64 = 24 * 60 * 60 * 1000;
-
     /// Returns a log that has been opened, and what the storage contains.
-    fn open(mut files: BTreeMap<Position, File<u64>>, time: u64) -> (Log<u64>, Files) {
-        let mut log = Log::replay(files.clone()).unwrap();
-        files.insert(log.next(), File::opening(log.next()));
-        log.opened(BTreeMap::new(), time, 0);
-        (log, files)
+    fn open(mut files: Files) -> (Log<u64>, Files) {
+        let name = next(&files);
+        files.insert(name, File::opening(name));
+        (reopen(&files), files)
+    }
+
+    fn reopen(files: &Files) -> Log<u64> {
+        Log::open(files.clone(), BTreeMap::new()).unwrap()
     }
 
     type Files = BTreeMap<Position, File<u64>>;
@@ -750,17 +782,20 @@ mod tests {
         now
     }
 
-    /// Compacts the log at once.
-    fn compact(log: &mut Log<u64>, files: &mut Files, time: u64) {
-        log.reserve();
-        log.durable = log.position;
-        // The names are reserved by the last file.
-        files.last_entry().unwrap().get_mut().last = log.position;
-        log.expire(time);
-        while let Some((name, file)) = log.part() {
+    /// Writes the file with which a compaction begins, and runs it.
+    fn compact(log: &mut Log<u64>, files: &mut Files, now: u64) {
+        let Action::Create(name, file) = log.poll(now) else { panic!("no compaction is due") };
+        assert!(files.insert(name, file).is_none());
+        log.created();
+        finish(log, files, now);
+    }
+
+    /// Runs a compaction that has begun.
+    fn finish(log: &mut Log<u64>, files: &mut Files, now: u64) {
+        for (name, file) in log.compact(now).unwrap() {
             assert!(files.insert(name, file).is_none());
         }
-        for name in log.compacted() {
+        for name in log.compacted(now).0 {
             files.remove(&name);
         }
     }
@@ -772,7 +807,7 @@ mod tests {
     // r[log.retention]
     #[test]
     fn an_event_is_kept_after_it_was_current() {
-        let (mut log, mut files) = open(BTreeMap::new(), 0);
+        let (mut log, mut files) = open(BTreeMap::new());
         // The day, the key, and the value or a removal.
         let history = [
             (1, "a", Some(1)),
@@ -782,7 +817,7 @@ mod tests {
             (5, "a", Some(5)),
             (6, "c", None),
             (50, "b", Some(7)),
-            (51, "d", None),
+            (52, "d", None),
         ];
         let mut blobs = BTreeMap::new();
         for (index, (day, key, value)) in (1..).zip(history) {
@@ -798,16 +833,21 @@ mod tests {
 
         compact(&mut log, &mut files, 60 * DAY);
         assert_eq!(indices(&log), [2, 4, 5, 7, 8]);
-        assert_eq!(log.expire_blobs(), [[1; 32], [3; 32], [6; 32]]);
-        compact(&mut log, &mut files, 90 * DAY);
+        assert_eq!(log.blobs.keys().map(|blob| blob[0]).collect::<Vec<_>>(), [2, 4, 5, 7, 8]);
+        // What has expired on the day 80 is deleted on the day 81, and on the day 82 on the day 83.
+        assert_eq!(log.poll(81 * DAY - 1), Action::Look(log.durable.next()));
+        compact(&mut log, &mut files, 81 * DAY + LOOK);
+        assert_eq!(indices(&log), [4, 5, 7, 8]);
+        compact(&mut log, &mut files, 83 * DAY);
         assert_eq!(indices(&log), [5, 7]);
-        assert_eq!(indices(&Log::replay(files).unwrap()), [5, 7]);
+        assert_eq!(indices(&reopen(&files)), [5, 7]);
     }
 
     // r[log.retention]
     #[test]
     fn what_a_call_names_is_kept_and_does_not_become_current() {
-        let (mut log, mut files) = open(BTreeMap::new(), 0);
+        let (mut log, mut files) = open(BTreeMap::new());
+        append(&mut log, event("old", None), DAY);
         let order = append(&mut log, event("order", Some(1)), DAY);
         let stock = Event { events: vec![order], ..event("stock", Some(2)) };
         let stock = append(&mut log, stock, DAY);
@@ -817,25 +857,40 @@ mod tests {
 
         compact(&mut log, &mut files, 60 * DAY);
         let start = Position::default();
-        let kept = [("order".into(), 1), ("stock".into(), 2), ("sale".into(), 3)];
+        let kept = [("order", 1), ("stock", 2), ("sale", 3), ("order", 0)];
+        let kept = kept.map(|(key, value)| (key.to_owned(), value));
         assert_eq!(values(&log.following(&[Key::ALL], start)), kept);
-        let (mut log, mut files) = open(files, 60 * DAY);
+        let (mut log, mut files) = open(files);
         assert_eq!(values(&log.following(&[Key::ALL], start)), kept);
-        assert_eq!(values(&log.current(&[Key::ALL])), kept[1..]);
+        assert_eq!(values(&log.current(&[Key::ALL])), kept[1..3]);
 
         append(&mut log, event("stock", Some(4)), 61 * DAY);
         write(&mut log, &mut files, 0);
-        compact(&mut log, &mut files, 80 * DAY);
-        assert_eq!(log.events.len(), 4);
-        // The event `order` is only named by an event that is not current.
-        compact(&mut log, &mut files, 100 * DAY);
+        // The event `order` is named by an event that is current until the day 61.
+        assert_eq!(log.poll(92 * DAY - 1), Action::Look(log.durable.next()));
+        compact(&mut log, &mut files, 93 * DAY);
         let kept = [("stock".into(), 2), ("sale".into(), 3), ("stock".into(), 4)];
         assert_eq!(values(&log.following(&[Key::ALL], start)), kept);
     }
 
+    // r[log.durable]
+    #[test]
+    fn an_event_that_is_lost_supersedes_nothing() {
+        let (mut log, mut files) = open(BTreeMap::new());
+        append(&mut log, event("old", None), DAY);
+        append(&mut log, event("a", Some(1)), DAY);
+        write(&mut log, &mut files, 0);
+        let Action::Create(name, file) = log.poll(60 * DAY) else { panic!("no compaction is due") };
+        files.insert(name, file);
+        log.created();
+        append(&mut log, event("a", Some(2)), 60 * DAY);
+        finish(&mut log, &mut files, 60 * DAY);
+        assert_eq!(values(&reopen(&files).current(&[Key::ALL])), [("a".into(), 1)]);
+    }
+
     #[test]
     fn a_write_starts_after_3_ms_and_every_250_ms() {
-        let (mut log, _) = open(BTreeMap::new(), 0);
+        let (mut log, _) = open(BTreeMap::new());
         let mut starts = Vec::new();
         // One event every 10 ms for a second, then a pause.
         for now in 0..3000 {
@@ -854,19 +909,19 @@ mod tests {
             }
         }
         assert_eq!(starts, [3, 253, 503, 753, 1003, 2503]);
-        assert_eq!(log.poll(3000), Action::Wait(2753 + IDLE));
-        assert_eq!(log.poll(2753 + IDLE), Action::Look(log.next()));
+        assert_eq!(log.poll(3000), Action::Wait(3 + LOOK));
+        assert_eq!(log.poll(3 + LOOK), Action::Look(log.durable.next()));
     }
 
     #[test]
     fn a_write_contains_whole_batches_up_to_8_mib() {
-        let (mut log, _) = open(BTreeMap::new(), 0);
+        let (mut log, _) = open(BTreeMap::new());
         let batch = |id: u128, count: u64| Batch {
             id,
             after: Position::default(),
             reads: Vec::new(),
             events: (0..count)
-                .map(|index| Event { size: VALUE, ..event(&format!("{id}/{index}"), Some(0)) })
+                .map(|index| Event { size: 1 << 20, ..event(&format!("{id}/{index}"), Some(0)) })
                 .collect(),
         };
         let mut ends = Vec::new();
@@ -884,8 +939,43 @@ mod tests {
     }
 
     #[test]
+    fn a_compaction_that_has_ended_early_changes_nothing() {
+        let (mut log, mut files) = open(BTreeMap::new());
+        let (mut now, mut value) = (100 * DAY, 0);
+        // The third compaction is the first with several files.
+        for index in 0..3 {
+            while log.compaction.is_none() {
+                let key = format!("a/{}", value % 250);
+                append(&mut log, Event { size: 1 << 20, ..event(&key, Some(value)) }, now);
+                now = write(&mut log, &mut files, now);
+                value += 1;
+            }
+            if index < 2 {
+                finish(&mut log, &mut files, now);
+            }
+        }
+        let (expected, position, mut opened) = (log.events.clone(), log.position, files);
+        let compacted = log.compact(now).unwrap();
+        let count = compacted.len();
+        for (name, file) in compacted {
+            opened.insert(name, file);
+            // Another process opens the log, and can compact it.
+            let log = reopen(&opened);
+            assert_eq!(log.events, expected);
+            assert_eq!(log.position, position);
+        }
+        assert!(count > 3, "{count} files");
+        for name in log.compacted(now).0 {
+            opened.remove(&name);
+            assert_eq!(reopen(&opened).events, expected);
+        }
+        // The files of the openings and of the compaction.
+        assert_eq!(opened.len(), 1 + count);
+    }
+
+    #[test]
     fn a_missing_file_is_found() {
-        let (mut log, mut files) = open(BTreeMap::new(), 0);
+        let (mut log, mut files) = open(BTreeMap::new());
         let mut now = 0;
         for value in 0..5 {
             append(&mut log, event("a", Some(value)), 0);
@@ -894,7 +984,7 @@ mod tests {
         for name in files.keys().rev().skip(1) {
             let mut rest = files.clone();
             rest.remove(name);
-            assert_eq!(Log::replay(rest).unwrap_err(), *name);
+            assert_eq!(Log::open(rest, BTreeMap::new()).unwrap_err(), *name);
         }
     }
 }

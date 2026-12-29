@@ -631,7 +631,7 @@ impl Log for Archives {
         pending().await
     }
 
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
+    async fn load(&self, digest: Digest, _: u64) -> Option<impl AsyncRead + Send> {
         Some(io::Cursor::new(self.0.get(&digest)?.clone().into_bytes()))
     }
 }

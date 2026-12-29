@@ -26,8 +26,8 @@ pub(crate) enum Call {
     Append(Batch),
     /// Is followed by a blob, and answered with its `Digest`.
     Store,
-    /// Is answered with `true` and the blob, or with `false`.
-    Load(Digest),
+    /// Is answered with `true` and the blob from a byte on, or with `false`.
+    Load(Digest, u64),
     /// Is followed by bytes of another protocol, in both directions.
     Stream(Protocol),
 }
@@ -116,7 +116,7 @@ mod tests {
     #[tokio::test]
     async fn the_messages_do_not_change() {
         let position = Position::from(300);
-        let key = Key::of::<Stock>("apple");
+        let key = Stock::key("apple");
         sample(
             &Call::Read(vec![key.clone()], Some(position)),
             "0000001300010d73746f636b40312f6170706c6501ac02",
@@ -129,8 +129,8 @@ mod tests {
         sample(&Bytes::from_static(b"part"), "000000050470617274").await;
         sample(&Call::Store, "0000000102").await;
         sample(
-            &Call::Load(Digest::from([7; 32])),
-            "00000021030707070707070707070707070707070707070707070707070707070707070707",
+            &Call::Load(Digest::from([7; 32]), 300),
+            "00000023030707070707070707070707070707070707070707070707070707070707070707ac02",
         )
         .await;
 

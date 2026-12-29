@@ -10,24 +10,28 @@ publish.workspace = true
 
 [dependencies]
 blake3.workspace = true
+bytes.workspace = true
+crc32c.workspace = true
 derive_more.workspace = true
 futures.workspace = true
 jiff.workspace = true
 locket-core.workspace = true
+locket-protocol.workspace = true
 object_store = { workspace = true, features = ["fs"] }
 postcard.workspace = true
-rand.workspace = true
 serde.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tokio-util.workspace = true
 url.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
 data-encoding.workspace = true
 locket-core = { workspace = true, features = ["contract"] }
+rand.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "test-util"] }

@@ -20,7 +20,7 @@ use std::{collections::BTreeMap, env, io, path::Path, sync::Arc, time::Duration}
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use http::Request;
-use locket_core::{Author, Connected, Credential, HostName, Key, Log, Storage, publish};
+use locket_core::{Author, Connected, Credential, HostName, Log, Record, Storage, publish};
 use locket_log::{Store, storage};
 use locket_net::{Net, Protocol, Public, Stream};
 use locket_runtime::Runtime;
@@ -169,11 +169,11 @@ async fn publish_connected(
     const LIMIT: Duration = Duration::from_secs(60);
     let start = Instant::now();
     let log = store.log(Author::Host(host.clone()));
-    let before = log.read(&[Key::of::<Connected>("")], None).await.events;
+    let before = log.read(&[Connected::key("")], None).await.events;
     loop {
         // The hosts that were connected before this start have the same time to connect again.
         let expected = before.iter().filter(|_| start.elapsed() < LIMIT);
-        let expected = expected.map(|event| event.key.id().to_owned());
+        let expected = expected.map(|event| event.key.id());
         let connected = hosts.borrow_and_update().clone().into_keys().chain([host.clone()]);
         let connected = connected.map(|host| host.to_string()).chain(expected);
         publish(&log, "", connected.map(|id| (id, Connected::Connected)).collect()).await;
@@ -230,8 +230,8 @@ mod tests {
         let (hosts, connections) = watch::channel(BTreeMap::new());
         let published = async |limit| {
             let _ = timeout(limit, publish_connected(&host, &store, connections.clone())).await;
-            let events = log.read(&[Key::of::<Connected>("")], None).await.events;
-            events.iter().map(|event| event.key.id().to_owned()).collect::<BTreeSet<_>>()
+            let events = log.read(&[Connected::key("")], None).await.events;
+            events.iter().map(|event| event.key.id()).collect::<BTreeSet<_>>()
         };
         let names = |names: &[&str]| names.iter().map(ToString::to_string).collect();
         hosts.send_replace([("workstation".parse().unwrap(), 1)].into());

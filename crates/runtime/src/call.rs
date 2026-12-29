@@ -203,10 +203,8 @@ pub(crate) fn linker<L: Log + 'static>(
                 instance.func_wrap("get", move |_, ()| Ok((text.clone(),)))?;
             }
             (Parameter::Account, Some(Argument::Account { .. })) => {
-                let (account, shape) = (
-                    Key::of::<Request>(format_args!("{app}/{name}")),
-                    &Shape::core()[Request::TYPE],
-                );
+                let (account, shape) =
+                    (Request::key(format_args!("{app}/{name}")), &Shape::core()[Request::TYPE]);
                 publish(&mut instance, "send", &account, shape)?;
                 publish(&mut instance, "withdraw", &account, shape)?;
             }
@@ -240,7 +238,7 @@ fn read<L: Log + 'static>(
             let mut values = store.data_mut().read(key.clone()).await;
             results[0] = if name == "list" {
                 let item = |(key, value): (Key, Encoded)| {
-                    let id = Val::String(key.id().to_owned());
+                    let id = Val::String(key.id());
                     Ok(Val::Tuple(vec![id, shape.decode(&value)?]))
                 };
                 Val::List(values.into_iter().map(item).collect::<Result<_>>()?)
@@ -291,7 +289,7 @@ fn meta(event: &Event) -> Val {
         Author::App(call, host) => ("app", Some(Val::Tuple(vec![text(&call.app), text(host)]))),
     };
     let fields = [
-        ("id", Val::String(event.key.id().to_owned())),
+        ("id", Val::String(event.key.id())),
         ("position", Val::U64(event.position.into())),
         ("author", Val::Variant(case.to_owned(), value.map(Box::new))),
     ];

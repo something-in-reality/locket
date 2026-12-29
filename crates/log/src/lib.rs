@@ -11,7 +11,7 @@
 //! # Examples
 //!
 //! ```
-//! use locket_core::{Author, Batch, Key, Log, Outcome, Switched};
+//! use locket_core::{Author, Batch, Log, Outcome, Record, Switched};
 //! use locket_log::{Store, storage};
 //!
 //! # #[tokio::main(flavor = "current_thread")]
@@ -24,60 +24,46 @@
 //! batch.publish("workstation", Some(&Switched { number: 1, outcome: Outcome::Switched }));
 //! let position = workstation.append(batch).await?;
 //!
-//! let page = apps.read(&[Key::of::<Switched>("")], None).await;
+//! let page = apps.read(&[Switched::key("")], None).await;
 //! assert_eq!(page.events[0].position, position);
 //! assert_eq!(page.events[0].author, Author::Host("workstation".parse()?));
 //! # Ok(())
 //! # }
 //! ```
 
-mod events;
 mod files;
 
 use std::{
-    future::pending,
-    io::{self, Cursor},
+    collections::BTreeMap,
+    convert::Infallible,
+    io,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use derive_more::Debug;
+use futures::{StreamExt as _, stream};
 use jiff::Timestamp;
-use locket_core::{AppendError, Author, Batch, Digest, Key, Log, Page, Position};
+use locket_core::{
+    AppendError, Author, Batch, Call, Digest, Encoded, Event, Input, Key, Log, Page, Position,
+};
+use locket_protocol::log::{self as protocol, Action, File, Rejection};
 use object_store::{
-    ObjectStore, ObjectStoreExt as _, local::LocalFileSystem, parse_url_opts, path::Path,
-    prefix::PrefixStore,
+    ObjectMeta, ObjectStore, ObjectStoreExt as _, local::LocalFileSystem, parse_url_opts,
+    path::Path, prefix::PrefixStore,
 };
 use tokio::{
     io::AsyncRead,
+    select,
     sync::{RwLock, SetOnce, watch},
-    time::{sleep, timeout},
+    time::{Instant, timeout},
 };
 use url::Url;
 
-use crate::{
-    events::Events,
-    files::{Files, Storage},
-};
+use crate::files::{Storage, Value};
 
-/// The time between the first event that is not durable and the write that contains it.
-const WRITE_DELAY: Duration = Duration::from_millis(3);
-
-/// The size in bytes of the events that are not durable, above which an append waits.
-///
-/// One request writes all of them, and `object_store` cancels a request after 30 s. So the log needs
-/// an uplink of 4.5 Mbit/s after an outage. A batch of any size is appended once the events before it
-/// are within the limit.
-const PENDING: usize = 16 << 20;
-
-/// The time after which a process that has written nothing looks whether it was replaced.
-const IDLE: Duration = Duration::from_mins(1);
-
-/// The time that an event is kept after it was live, and a blob after it was stored or referenced.
-const RETENTION: Duration = Duration::from_hours(30 * 24);
-
-/// The number of files after which a snapshot is written.
-const SNAPSHOT: u64 = 1000;
+/// The number of files that are read at the same time.
+const READS: usize = 64;
 
 /// Returns the storage at `url`: a bucket, `gs://<name>`, a directory, `file:///<path>`, or memory,
 /// `memory:///`.
@@ -109,14 +95,14 @@ pub struct Store(Arc<Shared>);
 #[derive(Debug)]
 struct Shared {
     #[debug(skip)]
-    events: Mutex<Events>,
+    log: Mutex<protocol::Log<Value>>,
+    /// Notified when events are appended or durable.
+    changed: watch::Sender<()>,
     storage: Storage,
-    /// Shared while a blob is stored, and exclusive while blobs are deleted.
+    /// Exclusive while blobs are deleted.
     blobs: RwLock<()>,
-    /// The position of the last event.
-    appended: watch::Sender<Position>,
-    /// The position of the last durable event.
-    durable: watch::Sender<Position>,
+    /// The time of the opening by the storage, and by the monotonic clock.
+    opened: (u64, Instant),
     failure: SetOnce<Error>,
 }
 
@@ -127,22 +113,50 @@ impl Store {
     ///
     /// Returns an error if the storage can't be read or written.
     pub async fn open(storage: Arc<dyn ObjectStore>) -> Result<Self, Error> {
-        let mut events = Events::default();
-        let files = Files::open(Arc::clone(&storage), &mut events).await?;
-        let blobs = files::list::<blake3::Hash>(&storage, "blobs", 0).await?.into_iter();
-        events.blobs = blobs.map(|(digest, _)| digest.into()).collect();
+        let mut files = BTreeMap::new();
+        let opened = loop {
+            let names = async || files::list::<u64, BTreeMap<_, _>>(&storage, "log").await;
+            let before = names().await?;
+            // Another process can write until this one has created a file. So only what is new is read,
+            // which takes less time than there is between two writes.
+            files.retain(|name: &Position, _| before.contains_key(&(*name).into()));
+            let new = before.keys().map(|name| Position::from(*name));
+            let new: Vec<_> = new.filter(|name| !files.contains_key(name)).collect();
+            let mut read = stream::iter(new)
+                .map(async |name| (name, files::read(&storage, name).await))
+                .buffer_unordered(READS);
+            while let Some((name, file)) = read.next().await {
+                files.extend(file?.map(|file| (name, file)));
+            }
+            let name = protocol::next(&files);
+            // The other process can also delete a file.
+            if files.len() < before.len()
+                || !files::create(&storage, name, &File::opening(name)).await?
+            {
+                continue;
+            }
+            let mut after = names().await?;
+            if let Some(opening) = after.remove(&name.into())
+                && after == before
+            {
+                files.insert(name, File::opening(name));
+                break (millis(&opening), Instant::now());
+            }
+        };
+        let blobs = files::list::<blake3::Hash, Vec<_>>(&storage, "blob").await?.into_iter();
+        let blobs = blobs.map(|(digest, file)| (digest.into(), millis(&file))).collect();
         let shared = Arc::new(Shared {
-            appended: watch::Sender::new(events.position),
-            durable: watch::Sender::new(events.position),
-            events: Mutex::new(events),
+            log: Mutex::new(protocol::Log::open(files, blobs).map_err(Error::Missing)?),
+            changed: watch::Sender::default(),
             storage,
             blobs: RwLock::default(),
+            opened,
             failure: SetOnce::new(),
         });
-        let writer = Arc::clone(&shared);
+        let task = Arc::clone(&shared);
         tokio::spawn(async move {
-            let Err(error) = writer.write(files).await;
-            drop(writer.failure.set(error));
+            let Err(error) = select! { it = task.write() => it, it = task.compact() => it };
+            drop(task.failure.set(error));
         });
         Ok(Self(shared))
     }
@@ -152,7 +166,7 @@ impl Store {
     /// The events of a batch with a call are of this call on the host `author`.
     #[must_use]
     pub fn log(&self, author: Author) -> Local {
-        Local { log: Arc::clone(&self.0), author, is_durable: true }
+        Local { shared: Arc::clone(&self.0), author, is_durable: true }
     }
 
     /// Waits until this process can't use the log anymore, and returns the reason.
@@ -164,87 +178,85 @@ impl Store {
     }
 }
 
+/// Returns the time at which a file was stored, in milliseconds since 1970.
+fn millis(file: &ObjectMeta) -> u64 {
+    file.last_modified.timestamp_millis().try_into().unwrap_or_default()
+}
+
 impl Shared {
-    fn events(&self) -> MutexGuard<'_, Events> {
-        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Returns the time by the storage in milliseconds.
+    fn now(&self) -> u64 {
+        let (time, instant) = self.opened;
+        time + u64::try_from(instant.elapsed().as_millis()).unwrap_or(u64::MAX - time)
     }
 
-    /// Returns the value of `result`. An error closes the log, and the future remains pending.
-    async fn available<T>(&self, result: io::Result<T>) -> T {
-        match result {
-            Ok(value) => value,
-            Err(error) => {
-                drop(self.failure.set(error.into()));
-                pending().await
-            }
-        }
+    fn log(&self) -> MutexGuard<'_, protocol::Log<Value>> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits until a write has made `condition` true of the position of the last durable event.
-    async fn written(&self, condition: impl FnMut(&Position) -> bool) {
-        self.durable.subscribe().wait_for(condition).await.expect("the log has the sender");
-    }
-
-    /// Writes the events to the storage, [`WRITE_DELAY`] after the first that is not durable, until
-    /// another process has opened the log.
-    async fn write(self: &Arc<Self>, mut files: Files) -> Result<std::convert::Infallible, Error> {
-        let mut appended = self.appended.subscribe();
+    /// Waits until `value` returns a value of the log.
+    async fn wait<T>(&self, mut value: impl FnMut(&mut protocol::Log<Value>) -> Option<T>) -> T {
+        let mut changed = self.changed.subscribe();
         loop {
-            let durable = *self.durable.borrow();
-            while timeout(IDLE, appended.wait_for(|last| *last > durable)).await.is_err() {
-                if files.is_replaced().await {
-                    return Err(Error::Replaced);
-                }
+            if let Some(value) = value(&mut self.log()) {
+                return value;
             }
-            sleep(WRITE_DELAY).await;
-            let next = |it: MutexGuard<'_, Events>| (it.file(durable, it.position), it.pending);
-            let (mut file, size) = next(self.events());
-            if !files.create(&mut file).await? {
-                return Err(Error::Replaced);
-            }
-            self.events().pending -= size;
-            self.durable.send_replace(file.position);
-            if files.number.is_multiple_of(SNAPSHOT) {
-                let (shared, number, last) = (Arc::clone(self), files.number, file.position);
-                // What an error leaves behind is deleted after the next snapshot.
-                tokio::spawn(async move { drop(shared.write_snapshot(number, last).await) });
-            }
+            changed.changed().await.expect("the log has the sender");
         }
     }
 
-    /// Writes a snapshot of the events up to `last`, which the file `number` contains, and deletes what
-    /// is not kept.
-    async fn write_snapshot(&self, number: u64, last: Position) -> io::Result<()> {
-        let snapshot = files::encode(&self.events().file(Position::default(), last));
-        let snapshot = files::Contents::Left(Cursor::new(snapshot));
-        files::write(&self.storage, files::path("snapshot", number), snapshot).await?;
-        let snapshots = files::list::<u64>(&self.storage, "snapshot", 0).await?;
-        // The last time, by the storage, at which no other process had opened the log. A later one can
-        // have stored blobs since, which these events do not reference.
-        let now = self.storage.head(&files::path("log", number)).await?.last_modified;
-        let start = now - RETENTION;
-        let old = files::list::<u64>(&self.storage, "log", 0).await?.into_iter();
-        let old = old.filter(|(_, file)| file.last_modified < start && file.size > 0);
-        for (_, file) in snapshots.into_iter().chain(old).filter(|(old, _)| *old < number) {
-            self.storage.delete(&file.location).await?;
+    /// Performs what the log decides until another process has opened it.
+    async fn write(&self) -> Result<Infallible, Error> {
+        let mut changed = self.changed.subscribe();
+        loop {
+            changed.mark_unchanged();
+            let action = self.log().poll(self.now());
+            match action {
+                Action::Wait(until) => {
+                    let time = Duration::from_millis(until.saturating_sub(self.now()));
+                    drop(timeout(time, changed.changed()).await);
+                    continue;
+                }
+                Action::Create(name, file) => {
+                    if files::create(&self.storage, name, &file).await? {
+                        self.log().created();
+                    } else if let Some(file) = files::read(&self.storage, name).await? {
+                        self.log().exists(&file);
+                    }
+                }
+                // The storage can be unavailable.
+                Action::Look(name) => {
+                    if let Ok(Some(file)) = files::read(&self.storage, name).await {
+                        self.log().exists(&file);
+                    }
+                }
+                Action::Close => return Err(Error::Replaced),
+            }
+            self.changed.send_replace(());
         }
-        let _deleting = self.blobs.write().await;
-        let mut blobs = files::list::<blake3::Hash>(&self.storage, "blobs", 0).await?;
-        blobs.retain(|(_, file)| file.last_modified < start);
-        let old = blobs.into_iter().map(|(digest, _)| digest.into()).collect();
-        let start = Timestamp::from_millisecond(start.timestamp_millis()).unwrap_or(Timestamp::MIN);
-        let expired = self.events().expire(start, old);
-        for digest in expired {
-            self.storage.delete(&files::blob(digest)).await?;
+    }
+
+    /// Runs each compaction, and deletes what it replaces.
+    async fn compact(&self) -> Result<Infallible, Error> {
+        loop {
+            for (name, file) in self.wait(|log| log.compact(self.now())).await {
+                let file = files::encode(&file);
+                let write = || files::write(&self.storage, files::log(name), &file[..]);
+                files::retry(write).await?;
+            }
+            let _deleting = self.blobs.write().await;
+            let (files, blobs) = self.log().compacted(self.now());
+            files::delete(&self.storage, files.into_iter().map(files::log)).await?;
+            let blobs = blobs.into_iter().map(|digest| files::blob(digest.into()));
+            files::delete(&self.storage, blobs).await?;
         }
-        Ok(())
     }
 }
 
 /// The [`Log`] of one author.
 #[derive(Clone, Debug)]
 pub struct Local {
-    log: Arc<Shared>,
+    shared: Arc<Shared>,
     author: Author,
     /// Whether its futures wait until the events are durable.
     is_durable: bool,
@@ -254,12 +266,51 @@ impl Local {
     /// Returns `reply`, for a durable log when every event that has been ordered up to now is so.
     async fn release<T>(&self, reply: T) -> T {
         if self.is_durable {
-            let last = self.log.events().position;
-            // A log that is closed does not reply.
-            self.log.written(|it| *it >= last && !self.log.failure.initialized()).await;
+            let last = self.shared.log().position();
+            self.shared.wait(|log| log.is_durable(last).then_some(())).await;
         }
         reply
     }
+
+    /// Returns a batch as the log orders it.
+    fn batch(&self, Batch { id, after, call, reads, events }: Batch) -> protocol::Batch<Value> {
+        let author = match (&self.author, call) {
+            (Author::Host(host), Some(call)) => Author::App(call, host.clone()),
+            (author, _) => author.clone(),
+        };
+        let (mut named, mut request) = (Vec::new(), None);
+        if let Author::App(Call { configuration, input, .. }, _) = &author {
+            named.push(*configuration);
+            match input {
+                Input::Event(position) => named.push(*position),
+                Input::Request(digest) => request = Some(digest),
+            }
+        }
+        let event = |(key, value): (Key, Option<Encoded>)| {
+            let blobs = value.iter().flat_map(Encoded::blobs).chain(request);
+            protocol::Event {
+                is_removal: value.is_none(),
+                events: named.clone(),
+                blobs: blobs.map(|digest| (*digest).into()).collect(),
+                // The rest of an event takes about 200 bytes.
+                size: 200 + key.to_string().len() + value.as_ref().map_or(0, |it| it.bytes().len()),
+                key,
+                value: Value { value, author: author.clone() },
+            }
+        };
+        let events = events.into_iter().map(event).collect();
+        protocol::Batch { id, after, reads: reads.into_iter().collect(), events }
+    }
+}
+
+/// Returns a page as a reader receives it.
+fn page(protocol::Page { events, position }: protocol::Page<Value>) -> Page {
+    let event = |protocol::Ordered { position, time, event, .. }: protocol::Ordered<Value>| {
+        let time = i64::try_from(time).ok().and_then(|it| Timestamp::from_millisecond(it).ok());
+        let (time, Value { value, author }) = (time.unwrap_or(Timestamp::MAX), event.value);
+        Event { key: event.key, value, position, time, author }
+    };
+    Page { events: events.into_iter().map(event).collect(), position }
 }
 
 impl Log for Local {
@@ -268,53 +319,56 @@ impl Log for Local {
     }
 
     async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
-        let Some(mut after) = after else {
-            let page = self.log.events().current(prefixes);
-            return self.release(page).await;
+        let page = if let Some(mut after) = after {
+            let following = |log: &mut protocol::Log<Value>| {
+                let page = log.following(prefixes, after);
+                after = page.position;
+                (!page.events.is_empty()).then_some(page)
+            };
+            self.shared.wait(following).await
+        } else {
+            self.shared.log().current(prefixes)
         };
-        let mut appended = self.log.appended.subscribe();
-        loop {
-            let page = self.log.events().following(prefixes, after);
-            if !page.events.is_empty() {
-                return self.release(page).await;
-            }
-            after = page.position;
-            appended.changed().await.expect("the log has the sender");
-        }
+        self.release(self::page(page)).await
     }
 
     async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
-        let author = match (&self.author, &batch.call) {
-            (Author::Host(host), Some(call)) => Author::App(call.clone(), host.clone()),
-            (author, _) => author.clone(),
-        };
+        let (batch, shared) = (self.batch(batch), &self.shared);
         let result = loop {
-            self.log.written(|_| self.log.events().pending <= PENDING).await;
-            let result = self.log.events().append(&batch, &author);
-            self.log.appended.send_replace(self.log.events().position);
-            let Err(AppendError::MissingBlob(digest)) = result else { break result };
+            let append = |log: &mut protocol::Log<Value>| {
+                let time = Timestamp::now().as_millisecond().try_into().unwrap_or_default();
+                log.has_room().then(|| log.append(batch.clone(), time, shared.now()))
+            };
+            let result = shared.wait(append).await;
+            shared.changed.send_replace(());
+            let Err(Rejection::MissingBlob(digest)) = result else { break result };
             // The process that had opened the log before can have stored the blob.
-            let _storing = self.log.blobs.read().await;
-            if self.log.storage.head(&files::blob(digest)).await.is_err() {
+            let _storing = shared.blobs.read().await;
+            if shared.storage.head(&files::blob(digest.into())).await.is_err() {
                 break result;
             }
-            self.log.events().blobs.insert(digest);
+            shared.log().stored(digest, shared.now());
         };
+        let result = result.map_err(|rejection| match rejection {
+            Rejection::Conflict(key) => AppendError::Conflict(key),
+            Rejection::MissingBlob(digest) => AppendError::MissingBlob(digest.into()),
+            Rejection::TooLarge(key) => AppendError::TooLarge(key),
+        });
         self.release(result).await
     }
 
     async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
         let (digest, contents) = files::receive(contents).await?;
-        let _storing = self.log.blobs.read().await;
-        let path = files::blob(digest);
-        self.log.available(files::write(&self.log.storage, path, contents).await).await;
-        self.log.events().blobs.insert(digest);
+        let shared = &self.shared;
+        let storing = shared.blobs.read().await;
+        files::store(&shared.storage, digest, contents).await?;
+        shared.log().stored(digest.into(), shared.now());
+        drop(storing);
         self.release(Ok(digest)).await
     }
 
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
-        let blob = self.log.available(files::read_blob(&self.log.storage, digest).await).await;
-        self.release(blob).await
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
+        self.release(files::load(&self.shared.storage, digest, offset).await).await
     }
 }
 
@@ -324,6 +378,9 @@ pub enum Error {
     /// Another process has opened the log.
     #[error("another process has opened the log")]
     Replaced,
+    /// The storage does not have the file with an event.
+    #[error("the storage has no file with the position {0}")]
+    Missing(Position),
     /// The storage can't be read or written, or a file in it can't be decoded.
     #[error("the storage is not accessible: {0}")]
     Storage(#[from] io::Error),

@@ -75,9 +75,9 @@ impl Log for Client {
         .await)
     }
 
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
         retry(|| async {
-            let (_to, mut from) = self.net.call(self.host, &Call::Load(digest)).await?;
+            let (_to, mut from) = self.net.call(self.host, &Call::Load(digest, offset)).await?;
             if !wire::receive(&mut from).await? {
                 return Ok(None);
             }
@@ -87,7 +87,7 @@ impl Log for Client {
                 hasher.update(part);
             });
             tokio::io::copy(&mut pin!(contents), &mut file).await?;
-            if Digest::from(hasher.finalize()) != digest {
+            if offset == 0 && Digest::from(hasher.finalize()) != digest {
                 return Err(io::Error::other("the contents do not have the digest"));
             }
             file.rewind().await?;

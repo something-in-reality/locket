@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Result, bail, ensure};
 use http::{Method, Request, StatusCode, header};
-use locket_core::{Address, Declared, HostName, Key, Log, SecretKey, is_private};
+use locket_core::{Address, Declared, HostName, Log, Record, SecretKey, is_private};
 use locket_runtime::Outside;
 use serde_json::{Value, json};
 
@@ -40,7 +40,7 @@ pub(crate) async fn names(
     next: &Declared,
     modules: &[Value],
 ) -> Result<()> {
-    let keys = next.public.iter().map(|host| Key::of::<Address>(&host.to_string()));
+    let keys = next.public.iter().map(|host| Address::key(host.to_string()));
     let events = log.read(&keys.collect::<Vec<_>>(), None).await.events;
     let address = |host: &HostName| {
         events.iter().find(|event| event.key.id() == host.to_string())?.decode::<Address>().ok()?

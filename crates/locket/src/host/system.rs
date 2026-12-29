@@ -7,7 +7,8 @@ use std::{collections::BTreeMap, future::pending, path::Path, path::PathBuf, tim
 
 use anyhow::{Context, Result, ensure};
 use locket_core::{
-    Archive, Encrypted, Event, FailedUnit, HostName, Key, Log, Outcome, SecretKey, System, publish,
+    Archive, Encrypted, Event, FailedUnit, HostName, Log, Outcome, Record, SecretKey, System,
+    publish,
 };
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
@@ -387,7 +388,7 @@ async fn copy(machine: &impl Machine, system: &System, log: &impl Log) -> Result
     machine.run("nix-store", &realise).await?;
     for Archive { path, contents } in &system.archives {
         let missing = || format!("the log has no archive of `{}`", path.display());
-        let contents = log.load(*contents).await.with_context(missing)?;
+        let contents = log.load(*contents, 0).await.with_context(missing)?;
         machine.pipe("nix-store", &["--import"], contents).await?;
     }
     Ok(())
@@ -422,7 +423,7 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
         let Some(units) = logged(failed_units(machine).await) else { continue };
         let units = Some(units);
         if units != published {
-            let current = log.read(&[Key::of::<FailedUnit>(host)], None).await.events;
+            let current = log.read(&[FailedUnit::key(host)], None).await.events;
             let mut failures = BTreeMap::new();
             for unit in units.iter().flatten() {
                 let id = format!("{host}/{unit}");
@@ -532,10 +533,10 @@ mod tests {
             assert!(timeout(Duration::from_secs(35), daemon).await.is_err());
         };
         let events = async || {
-            let events = log.read(&[Key::of::<FailedUnit>("")], None).await.events;
+            let events = log.read(&[FailedUnit::key("")], None).await.events;
             let value = |event: &Event| {
                 let failure = event.decode::<FailedUnit>().unwrap().unwrap();
-                (event.key.id().to_owned(), (event.position, failure.reason))
+                (event.key.id(), (event.position, failure.reason))
             };
             events.iter().map(value).collect::<BTreeMap<String, (Position, String)>>()
         };

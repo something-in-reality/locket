@@ -66,7 +66,7 @@ impl Compiled {
             return Ok(compiled);
         }
         let mut bytes = Vec::new();
-        let blob = log.load(digest).await;
+        let blob = log.load(digest, 0).await;
         let blob = blob.with_context(|| format!("the log has no blob {digest}"))?;
         Box::pin(blob).read_to_end(&mut bytes).await?;
         let (world, component) = (World::of(&bytes)?, Component::new(&ENGINE, &bytes)?);
@@ -204,8 +204,8 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         let digest = blake3::hash(visit.bytes()).into();
         let mut is_stored = false;
         loop {
-            let configuration = Key::of::<Signed<Configuration>>("");
-            let states = [configuration.clone(), Key::of::<Failed>(&self.name)];
+            let configuration = Signed::<Configuration>::key("");
+            let states = [configuration.clone(), Failed::key(&self.name)];
             let page = self.log.read(&states, None).await;
             // r[app.configuration]
             if !page.events.iter().any(|event| event.position == self.configuration) {
@@ -246,7 +246,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     async fn handle(&self) {
         let types = self.loaded.handlers.keys().map(|ty| {
             // An app receives the answers to its own requests.
-            if ty == Answer::TYPE { Key::of::<Answer>(&self.name) } else { ty.as_str().into() }
+            if ty == Answer::TYPE { Answer::key(&self.name) } else { ty.as_str().into() }
         });
         let prefixes = types.chain(self.states()).collect::<Vec<_>>();
         let Some(mut progress) = self.progress().await else { return };
@@ -279,16 +279,23 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
             let Ended { result, mut batch } =
                 State::handle(&self.loaded.component, handle, event, self.seed(event), log, batch)
                     .await;
-            let has_failed = result.is_err();
+            let mut has_failed = result.is_err();
             let id = format!("{}/{ty}", self.name);
             if let Err(reason) = result {
                 batch.events.clear();
-                batch.publish(id, Some(&Failed { reason }));
+                batch.publish(&id, Some(&Failed { reason }));
             } else {
                 let position = Some(event.position.into());
-                batch.publish(id, Some(&Handled { position }));
+                batch.publish(&id, Some(&Handled { position }));
             }
-            match self.log.append(batch).await {
+            let mut failure = Batch { events: BTreeMap::new(), ..batch.clone() };
+            let mut appended = self.log.append(batch).await;
+            if let Err(error @ AppendError::TooLarge(_)) = &appended {
+                has_failed = true;
+                failure.publish(id, Some(&Failed { reason: error.to_string() }));
+                appended = self.log.append(failure).await;
+            }
+            match appended {
                 Ok(_) if has_failed => return,
                 Ok(at) => {
                     progress.handled.insert(ty.to_owned(), event.position);
@@ -306,9 +313,9 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     /// Returns the keys and prefixes on which it depends whether the app handles an event.
     fn states(&self) -> impl Iterator<Item = Key> {
         let types = self.loaded.handlers.keys();
-        let failed = types.map(|ty| Key::of::<Failed>(format_args!("{}/{ty}", self.name)));
-        let handled = Key::of::<Handled>(&self.name);
-        failed.chain([Key::of::<Signed<Configuration>>(""), handled])
+        let failed = types.map(|ty| Failed::key(format_args!("{}/{ty}", self.name)));
+        let handled = Handled::key(&self.name);
+        failed.chain([Signed::<Configuration>::key(""), handled])
     }
 
     /// Returns the progress of the app, or `None` if a call that handles an event has failed or there
@@ -318,7 +325,8 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         let mut handled = BTreeMap::new();
         for event in page.events {
             if let Ok(Some(Handled { position })) = event.decode() {
-                let ty = event.key.id().rsplit('/').next().unwrap_or_default();
+                let id = event.key.id();
+                let ty = id.rsplit('/').next().unwrap_or_default();
                 handled.insert(ty.to_owned(), position.map_or(event.position, Position::from));
             } else if event.position != self.configuration {
                 return None;
@@ -352,10 +360,10 @@ pub async fn begin(log: &impl Log, batch: &mut Batch, apps: &BTreeMap<AppName, &
             batch.publish(format_args!("{app}/{ty}"), Some(&Handled { position: None }));
         }
         let accounts = world.parameters.iter().filter(|(_, it)| **it == Parameter::Account);
-        kept.extend(accounts.map(|(name, _)| Key::of::<Request>(format_args!("{app}/{name}"))));
+        kept.extend(accounts.map(|(name, _)| Request::key(format_args!("{app}/{name}"))));
     }
     kept.extend(batch.events.keys().filter(|key| key.type_name() == Handled::TYPE).cloned());
-    let states = [Key::of::<Handled>(""), Key::of::<Request>(""), Key::of::<Failed>("")];
+    let states = [Handled::key(""), Request::key(""), Failed::key("")];
     for Event { key, .. } in log.read(&states, None).await.events {
         if kept.iter().any(|kept| key.starts_with(kept)) {
             batch.events.remove(&key);

@@ -3,7 +3,9 @@ use std::{collections::BTreeMap, io, slice, sync::Arc, time::Duration};
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri, header, uri::PathAndQuery};
 use jiff::Timestamp;
-use locket_core::{Answer, AppName, Author, Batch, Event, HostName, Key, Log, Request};
+use locket_core::{
+    Answer, AppName, AppendError, Author, Batch, Event, HostName, Key, Log, Record, Request,
+};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::{Result, ensure};
@@ -54,7 +56,7 @@ pub(crate) async fn perform<L: Log + 'static, O: Outside>(
     host: &HostName,
     accounts: &Arc<BTreeMap<String, Account>>,
 ) {
-    let prefix = Key::of::<Request>(app);
+    let prefix = Request::key(app);
     let mut performed = BTreeMap::<Key, AbortOnDropHandle<()>>::new();
     let mut after = None;
     loop {
@@ -102,10 +104,12 @@ async fn attempt<L: Log, O: Outside>(
     let answer =
         Answer { status: head.status.as_u16(), headers: headers.collect(), body: body.into() };
     let mut batch = Batch::after(event.position);
-    batch.publish(id, Some(&answer));
-    batch.publish::<Request>(id, None);
+    batch.publish(&id, Some(&answer));
+    batch.publish::<Request>(&id, None);
     // On a conflict, the request has been answered, replaced or withdrawn.
-    let _ = log.append(batch).await;
+    if let Err(error @ AppendError::TooLarge(_)) = log.append(batch).await {
+        tracing::error!("the answer to `{id}` can't be appended: {error}");
+    }
 }
 
 fn is_temporary(status: StatusCode) -> bool {

@@ -22,7 +22,7 @@ use iroh::{
     tls::CaTlsConfig,
 };
 use locket_core::{
-    Author, Batch, Configuration, Encoded, Failed, Key, Log, Position, Record, SecretKey, Signed,
+    Author, Batch, Configuration, Encoded, Failed, Log, Position, Record, SecretKey, Signed,
     System, contract,
 };
 use locket_log::{Store, storage};
@@ -179,7 +179,7 @@ async fn calls_wait_while_the_log_is_unavailable() {
 
     let log_host = machines.serve().await;
     let start = position(&log).await;
-    let prefixes = [Key::of::<Failed>("")];
+    let prefixes = [Failed::key("")];
     let calls = async {
         // This read begins before the log becomes unavailable, and the others after it.
         join!(log.read(&prefixes, Some(start)), async {
@@ -204,7 +204,7 @@ async fn calls_wait_while_the_log_is_unavailable() {
     assert_eq!(page.events[0].author, Author::Host("workstation".parse().unwrap()));
     assert_eq!(Some(&page.events[0].position), positions.iter().min());
     assert_eq!(Some(&position(&log).await), positions.iter().max());
-    assert!(log.load(digest.unwrap()).await.is_some());
+    assert!(log.load(digest.unwrap(), 0).await.is_some());
 }
 
 // r[log.members]
@@ -224,7 +224,7 @@ async fn only_hosts_and_holders_of_the_key_are_accepted() {
 
     // A removed host loses its connection, on which a read waits.
     let start = position(&log).await;
-    let prefixes = [Key::of::<Failed>("")];
+    let prefixes = [Failed::key("")];
     let store = machines.store.log(Author::Locket);
     let (page, ()) =
         join!(timeout(Duration::from_secs(3), log.read(&prefixes, Some(start))), async {

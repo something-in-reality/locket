@@ -1,10 +1,9 @@
 use std::fmt::Display;
 
-use derive_more::{Display, From, Into};
 use jiff::{Timestamp, fmt::serde::timestamp::millisecond};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{AppName, DecodeError, Digest, Encoded, HostName};
+use crate::{AppName, DecodeError, Digest, Encoded, HostName, Key, Position};
 
 /// A type whose values are published as events.
 ///
@@ -26,67 +25,21 @@ use crate::{AppName, DecodeError, Digest, Encoded, HostName};
 /// impl Record for Order {
 ///     const TYPE: &'static str = "order@1";
 /// }
+///
+/// assert_eq!(Order::key("17").to_string(), "order@1/17");
 /// ```
 pub trait Record: Serialize + DeserializeOwned {
     /// The name and the major version of the type, such as `switched@1`.
     const TYPE: &'static str;
-}
 
-/// The name of a value: `<type>/<id>`, or `<type>` if the type has one value.
-///
-/// Like a path, a key consists of segments, and is a prefix of the keys below it.
-///
-/// # Examples
-///
-/// ```
-/// use locket_core::{FailedUnit, Key};
-///
-/// let key = Key::of::<FailedUnit>("server/stalwart.service");
-/// assert_eq!(key.to_string(), "failed-unit@1/server/stalwart.service");
-/// assert_eq!(key.id(), "server/stalwart.service");
-///
-/// assert!(key.starts_with(&Key::of::<FailedUnit>("server")));
-/// assert!(!key.starts_with(&Key::of::<FailedUnit>("serv")));
-/// assert!(key.starts_with(&Key::of::<FailedUnit>("")));
-/// assert!(key.starts_with(&Key::ALL));
-/// ```
-#[derive(
-    Clone, Debug, Display, PartialEq, Eq, PartialOrd, Ord, Hash, From, Serialize, Deserialize,
-)]
-#[from(String, &str)]
-pub struct Key(String);
-
-impl Key {
-    /// The prefix of every key.
-    pub const ALL: Self = Self(String::new());
-
-    /// Returns the key of the value `id` of the type `T`.
+    /// Returns the key of the value `id`.
     ///
     /// If `id` is empty, this is the key of the only value of the type, and the prefix of all its
     /// keys.
     #[must_use]
-    pub fn of<T: Record>(id: impl Display) -> Self {
+    fn key(id: impl Display) -> Key {
         let id = id.to_string();
-        Self(if id.is_empty() { T::TYPE.to_owned() } else { format!("{}/{id}", T::TYPE) })
-    }
-
-    /// Returns the name and the major version of the type, such as `switched@1`.
-    #[must_use]
-    pub fn type_name(&self) -> &str {
-        self.0.split_once('/').map_or(&self.0, |(name, _)| name)
-    }
-
-    /// Returns the part after the type, or an empty string if the type has one value.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        self.0.split_once('/').map_or("", |(_, id)| id)
-    }
-
-    /// Returns whether `prefix` is this key or a key above it.
-    #[must_use]
-    pub fn starts_with(&self, prefix: &Self) -> bool {
-        let rest = self.0.strip_prefix(&prefix.0);
-        rest.is_some_and(|rest| rest.is_empty() || prefix.0.is_empty() || rest.starts_with('/'))
+        if id.is_empty() { Self::TYPE.into() } else { format!("{}/{id}", Self::TYPE).into() }
     }
 }
 
@@ -123,28 +76,6 @@ impl Event {
         self.value.as_ref().map(Encoded::decode).transpose()
     }
 }
-
-/// The place of an event in the log.
-///
-/// A later event has a greater position. Positions are not consecutive for a reader, and the number
-/// has no other meaning.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Display,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    From,
-    Into,
-    Serialize,
-    Deserialize,
-)]
-pub struct Position(u64);
 
 /// The publisher of an event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -109,8 +109,8 @@ impl<L: Log> Handler<L> {
                 wire::send(&mut to, &log.append(batch).await).await
             }
             Call::Store => wire::send(&mut to, &log.store(wire::receive_blob(from)).await?).await,
-            Call::Load(digest) => {
-                let Some(contents) = log.load(digest).await else {
+            Call::Load(digest, offset) => {
+                let Some(contents) = log.load(digest, offset).await else {
                     return wire::send(&mut to, &false).await;
                 };
                 wire::send(&mut to, &true).await?;

@@ -5,7 +5,7 @@ use std::pin::pin;
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt as _, join};
 
-use crate::{AppendError, Batch, Digest, Event, Key, Log, Position, Record};
+use crate::{AppendError, Batch, Digest, Encoded, Event, Key, Log, Position, Record};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Stock(u32);
@@ -30,6 +30,7 @@ pub async fn test<L: Log>(open: impl AsyncFn() -> L) {
     order(open().await).await;
     conflict(open().await).await;
     blobs(open().await).await;
+    sizes(open().await).await;
 }
 
 /// Creates a batch that sets the stock of each id.
@@ -42,11 +43,11 @@ fn batch(after: Position, stock: &[(&str, u32)]) -> Batch {
 }
 
 fn stock(id: &str) -> Key {
-    Key::of::<Stock>(id)
+    Stock::key(id)
 }
 
 /// Returns the id and the stock of each event.
-fn values(events: &[Event]) -> Vec<(&str, Option<u32>)> {
+fn values(events: &[Event]) -> Vec<(String, Option<u32>)> {
     let value = |event: &Event| event.decode::<Stock>().unwrap().map(|Stock(quantity)| quantity);
     events.iter().map(|event| (event.key.id(), value(event))).collect()
 }
@@ -75,8 +76,9 @@ async fn order(log: impl Log) {
     );
     let (other, first, last) = (other.unwrap(), first.unwrap(), last.unwrap());
     assert!(empty.position < other && other < first && first < last);
-    let values_of_page = values(&page.events);
-    assert!(values_of_page.starts_with(&[("apple/green", Some(3)), ("apple/red", Some(1))]));
+    let owned = |(id, value): (&str, _)| (id.to_owned(), value);
+    let first_values = [("apple/green", Some(3)), ("apple/red", Some(1))].map(owned);
+    assert!(values(&page.events).starts_with(&first_values));
 
     // Every event remains, and each reader sees the same ones.
     let all = log.read(&[Key::ALL], Some(empty.position)).await;
@@ -86,7 +88,8 @@ async fn order(log: impl Log) {
         ("apple/red", Some(1)),
         ("apple/red", None),
         ("tea", Some(2)),
-    ];
+    ]
+    .map(owned);
     assert_eq!((values(&all.events), all.position), (expected.to_vec(), last));
     assert!(all.events.is_sorted_by(|a, b| a.position < b.position));
     assert_eq!(all.events.last().unwrap().position, last);
@@ -135,12 +138,33 @@ async fn blobs(log: impl Log) {
     let mut batch = Batch::after(log.read(&[], None).await.position);
     batch.publish("beach", Some(&Photo(digest)));
 
-    assert!(log.load(digest).await.is_none());
+    assert!(log.load(digest, 0).await.is_none());
     assert_eq!(log.append(batch.clone()).await, Err(AppendError::MissingBlob(digest)));
 
     assert_eq!(log.store(&contents[..]).await.unwrap(), digest);
-    let mut stored = Vec::new();
-    pin!(log.load(digest).await.unwrap()).read_to_end(&mut stored).await.unwrap();
-    assert!(stored == contents);
+    for offset in [0, 1, 300_000, 400_000, 500_000] {
+        let mut stored = Vec::new();
+        let blob = log.load(digest, offset).await.unwrap();
+        pin!(blob).read_to_end(&mut stored).await.unwrap();
+        assert!(stored == contents[contents.len().min(offset.try_into().unwrap())..]);
+    }
     log.append(batch).await.unwrap();
+}
+
+async fn sizes(log: impl Log) {
+    let start = log.read(&[], None).await.position;
+    let text = |id: &str, size: usize, batch: &mut Batch| {
+        batch.events.insert(stock(id), Some(Encoded::new(&"x".repeat(size))));
+    };
+    let mut batch = Batch::after(start);
+    text("a", 1 << 20, &mut batch);
+    log.append(batch).await.unwrap();
+    let mut batch = Batch::after(start);
+    text("b", (1 << 20) + (4 << 10), &mut batch);
+    assert_eq!(log.append(batch).await, Err(AppendError::TooLarge(stock("b"))));
+    let mut many = Batch::after(start);
+    for id in 0..9 {
+        text(&format!("c/{id}"), 1_000_000, &mut many);
+    }
+    assert_eq!(log.append(many).await, Err(AppendError::TooLarge(stock("c/8"))));
 }

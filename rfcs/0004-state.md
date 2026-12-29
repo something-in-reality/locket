@@ -99,7 +99,7 @@ The daemon tries again every minute, so a host with a full disk remains accessib
 
 ### Mirrors
 
-A mirror is a copy of the storage, made by the provider of the bucket or by `rclone copy`. Locket has no part in it. The order of the copy makes it consistent: the log before `blobs/`, as an event is stored after the blobs that it references and a blob outlives its last reference by 30 days, and in `backup/` first `snapshots/`, then `index/`, then `data/`.
+A mirror is a copy of the storage, made by the provider of the bucket or by `rclone copy`. Locket has no part in it. The order of the copy makes it consistent: `log/` before `blob/`, as an event is stored after the blobs that it references and a blob outlives its last reference by 30 days, and in `backup/` first `snapshots/`, then `index/`, then `data/`. A compaction that runs during the copy can delete a file before it is copied. A log that is opened from such a copy names the missing position, and the next copy completes it.
 
 ## Security considerations
 

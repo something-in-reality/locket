@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use locket_core::{
     App, Archive, Author, Configuration, Declared, DecodeError, Digest, Encoded, Event, HostName,
-    InvalidName, Key, SecretKey, Signed, System,
+    InvalidName, Record, SecretKey, Signed, System,
 };
 
 fn configuration(archive: Digest, component: Digest) -> Result<Configuration, InvalidName> {
@@ -59,7 +59,7 @@ fn a_valid_configuration_is_signed_and_newer() {
         let configuration = configuration([1; 32].into(), [2; 32].into()).unwrap();
         let signed = Signed::new(&Configuration { number, ..configuration }, signer);
         let event = Event {
-            key: Key::of::<Signed<Configuration>>(""),
+            key: Signed::<Configuration>::key(""),
             value: Some(Encoded::new(&signed)),
             position: 1.into(),
             time: "2026-12-26T00:00:00Z".parse().unwrap(),

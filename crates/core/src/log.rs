@@ -53,22 +53,30 @@ pub trait Log: Send + Sync + Sized {
     ///
     /// # Errors
     ///
-    /// Returns an error if the batch conflicts with a later event, or if the log does not have a
-    /// blob that it references.
+    /// Returns an error if the batch conflicts with a later event, if the log does not have a blob that
+    /// it references, or if it is too large.
     fn append(&self, batch: Batch) -> impl Future<Output = Result<Position, AppendError>> + Send;
 
     /// Stores a blob and returns its digest.
     ///
     /// # Errors
     ///
-    /// Returns the error of `contents` if it can't be read to its end.
+    /// Returns the error of `contents` if it can't be read to its end, or that of the storage.
     fn store(
         &self,
         contents: impl AsyncRead + Send,
     ) -> impl Future<Output = io::Result<Digest>> + Send;
 
-    /// Returns the contents of a blob, or `None` if the log does not have it.
-    fn load(&self, digest: Digest) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send;
+    /// Returns the contents of a blob from a byte on, or `None` if the log does not have it.
+    ///
+    /// Reading fails if the log becomes unavailable. A caller that has read a part continues after it
+    /// with another `load`. If `offset` is 0, reading also fails at the end if the contents do not have
+    /// the digest.
+    fn load(
+        &self,
+        digest: Digest,
+        offset: u64,
+    ) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send;
 }
 
 /// Events in the order of their positions.
@@ -128,14 +136,14 @@ impl Batch {
     ///
     /// It replaces what the batch already contains for the same key.
     pub fn publish<T: Record>(&mut self, id: impl Display, value: Option<&T>) {
-        self.events.insert(Key::of::<T>(id), value.map(Encoded::new));
+        self.events.insert(T::key(id), value.map(Encoded::new));
     }
 }
 
 /// Makes the values of the type `T` below `prefix` equal to `values`, which are given by their ids.
 pub async fn publish<T: Record>(log: &impl Log, prefix: &str, values: BTreeMap<String, T>) {
     loop {
-        let page = log.read(&[Key::of::<T>(prefix)], None).await;
+        let page = log.read(&[T::key(prefix)], None).await;
         let batch = changes(&page, &values);
         if batch.events.is_empty() || log.append(batch).await.is_ok() {
             return;
@@ -167,4 +175,9 @@ pub enum AppendError {
     /// The log does not have a blob that the batch references.
     #[error("the blob {0} is not stored")]
     MissingBlob(Digest),
+    /// The value of the key is larger than 1 MiB, or the batch is larger than 8 MiB.
+    ///
+    /// Larger contents are stored as blobs.
+    #[error("the value of `{0}` is larger than 1 MiB, or the batch is larger than 8 MiB")]
+    TooLarge(Key),
 }
