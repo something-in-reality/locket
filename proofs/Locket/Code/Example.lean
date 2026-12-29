@@ -95,6 +95,26 @@ def compaction := get do
 example : Clones clone := by simp [Clones, clone]
 example : ¬ Clones { clone := fun _ => ok (.data "") : core.clone.Clone Value } := fun h => nomatch h .start _ rfl
 
+theorem vec_val {T : Type} {l : List T} (h : l.length ≤ 1000) : (vec l).val = l := by
+  have : l.length ≤ Usize.max := by scalar_tac
+  simp [vec, this]
+
+example : IsBatch id (batch deployment 1 1#usize) deployment := by
+  constructor
+  · decide
+  · decide
+  · rw [batch, vec_val (by decide)]; simp [deployment, vec_val]
+  · rw [batch, vec_val (by decide)]; simp [deployment, viewEvent, vec_val, deployed, start]
+
+/-- The batch lacks an event of the transaction. -/
+example : ¬ IsBatch id { batch deployment 1 1#usize with events := vec [] } deployment := fun h => by
+  have := h.events; simp [vec_val, deployment] at this
+
+def file : key_rs.Position × log_rs.File Value := (⟨1#64⟩, ⟨⟨1#64⟩, ⟨1#64⟩, vec []⟩)
+
+example : ({ files := [file] } : State Value).IsRead ⟨[file]⟩ := by simp [State.IsRead]
+example : ¬ ({ files := [file] } : State Value).IsRead ⟨[]⟩ := by simp [State.IsRead]
+
 example : Correct id code ({} : State Value) [] := Simulates.correct .start (layout := fun _ => []) simulates_start
 
 /-- The storage has lost the write of an acknowledged batch. -/
