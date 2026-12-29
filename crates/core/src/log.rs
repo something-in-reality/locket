@@ -74,7 +74,7 @@ pub trait Log: Send + Sync + Sized {
     ///
     /// Reading fails if the log becomes unavailable. A caller that has read a part continues after it
     /// with another `load`. If `offset` is 0, reading also fails at the end if the contents do not have
-    /// the digest.
+    /// the digest. Before the end, they are not verified. Dropping them ends the transfer.
     fn load(
         &self,
         digest: Digest,
