@@ -10,7 +10,7 @@
 
 ## Motivation
 
-A locket needs a machine that is always online, a storage, and DNS records. The present implementation makes them with 3,339 lines of program for two vendors, as components with a state of their own. A machine and a bucket are made once in years, and the records follow from the configuration.
+A locket needs a machine that is always online, a storage, and DNS records. Locket 5 made them with 3,339 lines of program for two vendors, as components with a state of their own. A machine and a bucket are made once in years, and the records follow from the configuration.
 
 ## Guide-level explanation
 
@@ -33,13 +33,14 @@ $ locket diff
 
 `google-cloud.secret` beside `flake.nix` contains the key of a service account with the role Owner of the project, in which the APIs of Compute Engine and IAM are enabled. `cloudflare.secret` contains a token that can read zones and edit their DNS, configuration rules and cache rules. `locket secret seal` writes both.
 
-Without `google-cloud`, a host is any machine that was started from the image and has received its credential, and `log.storage` is any URL. Without `cloudflare.secret`, `locket deploy` and `locket diff` print the records with the addresses that are known, and the user enters them where the domain is managed.
+Without `google-cloud`, a host is any installed NixOS that has received its credential, and `log.storage` is any URL. Without `cloudflare.secret`, `locket deploy` and `locket diff` print the records with the addresses that are known, and the user enters them where the domain is managed.
 
 ### Sources without GitHub
 
-The source of an app is any flake, and a host can serve it. `locket run` has the form of the program that Git calls to reach a server, so a directory of repositories on a host is a Git server without an open port. `locket` sets `GIT_SSH_COMMAND` for the Nix commands that it starts.
+The source of an app is any flake, and a host can serve it. `locket run` has the form of the program that Git calls to reach a server, so a directory of repositories on a host is a Git server without an open port. The user sets `GIT_SSH_COMMAND`, which also applies to the Nix commands that `locket` starts.
 
 ```sh
+export GIT_SSH_COMMAND="locket run"
 locket run alice@server git init --bare /srv/git/blog.git
 git push alice@server:/srv/git/blog.git main       # inputs.blog.url = "git+ssh://alice@server/srv/git/blog.git"
 ```
@@ -171,4 +172,4 @@ The credentials of the vendors are encrypted in the configuration, and on no hos
 ## Unresolved questions
 
 1. Whether the vendors behave as the stand-in does. Nothing has run against an account.
-2. How the image of a release gets into Google Cloud. It does not exist yet, and with it the unit that stores the credential and the rule for the metadata server.
+2. How the image of a release gets into Google Cloud. `nix build .#image-google-cloud` builds it.

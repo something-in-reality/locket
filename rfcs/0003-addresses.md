@@ -10,7 +10,7 @@ An app states the name at which it can be reached, and a host states that strang
 
 ## Motivation
 
-Hosts find each other by their keys, so a locket needs no IP addresses, names or ports inside. A visitor with a browser has no key. The visitor asks DNS for a name, connects to an IP address, and expects a certificate for the name. The present configuration states the host of the proxy, and records. Both follow from which host is public.
+Hosts find each other by their keys, so a locket needs no IP addresses, names or ports inside. A visitor with a browser has no key. The visitor asks DNS for a name, connects to an IP address, and expects a certificate for the name. In Locket 5, the configuration stated the host of the proxy, and records. Both follow from which host is public.
 
 ## Guide-level explanation
 
@@ -100,7 +100,7 @@ A machine reaches a host by the relay that the host prefers, so `locket` needs t
 - After a restart, a host answers no request until it has read the log, and no challenge for the certificate of a module either, since only the log says that the host is public.
 - A name is reachable by IPv4 only if a public host has an IPv4 address.
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
-- A host that disappears without closing its connections, for example because it sleeps, seems connected for up to 30 s. A request to one of its apps waits for this time, and is then answered with the status 502.
+- A host that disappears without closing its connections, for example because it sleeps, seems connected for up to 90 s. A request to one of its apps waits for up to 30 s, and is then answered with the status 502.
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
 - A transfer that takes more than 5 min is cut, also one of a module.
 - One visitor can occupy all 128 connections. The host then answers nobody else, and its log continues.

@@ -79,8 +79,8 @@ An activation makes the disk of a guest that has none, and writes the credential
 | | NixOS | macOS |
 |---|---|---|
 | Credential | `locket-host.cred` on the boot partition | `/var/lib/locket/credential/locket` |
-| Switch | `switch-to-configuration switch` | `activate` |
-| Next start | a boot entry with one attempt | the system of the profile |
+| Switch | `switch-to-configuration boot`, then `test` | `activate` |
+| Next start | a boot entry with three attempts | the system of the profile |
 | Secrets | `/run/secrets`, in memory | `/run/secrets`, on the disk until the next start |
 | Login | a socket unit with `sshd -i` at a Unix socket | a launchd job with `sshd -i` at `127.0.0.1:23522` |
 | Failure of a service | the state `failed` | the last exit status |
