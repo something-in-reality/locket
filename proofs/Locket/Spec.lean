@@ -117,6 +117,7 @@ def run (code : String → Component) (transactions : List Transaction) : Log :=
 
 /-- A log is valid if its transactions, run one after another, produce it. -/
 def Valid (code : String → Component) (log : Log) : Prop := log = run code (log.map (·.transaction))
-deriving Decidable
+
+instance : Decidable (Valid code log) := inferInstanceAs (Decidable (_ = _))
 
 end Locket
