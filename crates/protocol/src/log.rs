@@ -34,7 +34,8 @@
 //! A request can arrive after another process has opened the log, or has compacted it:
 //!
 //! - A file of a write has the name of the opening, and is not created. If it had already been stored
-//!   and was deleted by a compaction, it is stored again, without effect.
+//!   and was deleted by a compaction, it is stored again, without effect. A process never uses the
+//!   name for other contents, which would be lost.
 //! - A file of a compaction has no effect if a later compaction is complete. Otherwise, it can complete
 //!   its own. The log then has the same current events as before, but an event that had expired is
 //!   deleted, also if the call of a later one names it.
@@ -232,7 +233,8 @@ impl<V> File<V> {
 pub enum Action<V> {
     /// Wait until `now` has this value, or a batch is appended.
     Wait(u64),
-    /// Create a file, and call [`Log::created`], or [`Log::exists`] if the name exists.
+    /// Create a file, and call [`Log::created`], or [`Log::exists`] if the name exists. If there is
+    /// no file with this name anymore, another process has opened the log and deleted it: end.
     Create(Position, File<V>),
     /// Read the file with this name, and call [`Log::exists`] if there is one.
     Look(Position),

@@ -220,8 +220,10 @@ impl Shared {
                 Action::Create(name, file) => {
                     if files::create(&self.storage, name, &file).await? {
                         self.log().created();
-                    } else if let Some(file) = files::read(&self.storage, name).await? {
-                        self.log().exists(&file);
+                    } else {
+                        // Only a later process deletes the file.
+                        let file = files::read(&self.storage, name).await?;
+                        self.log().exists(&file.ok_or(Error::Replaced)?);
                     }
                 }
                 // The storage can be unavailable.
