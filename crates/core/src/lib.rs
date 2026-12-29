@@ -11,7 +11,7 @@
 //!
 //! ```
 //! use locket_core::{
-//!     Batch, Configuration, HostName, Key, Log, Outcome, PublicKey, Signed, Switched, System,
+//!     Batch, Configuration, HostName, Log, Outcome, PublicKey, Record, Signed, Switched, System,
 //! };
 //!
 //! # async fn switch(system: &System) -> Outcome { Outcome::Switched }
@@ -22,7 +22,7 @@
 //! ) -> Result<(), Box<dyn std::error::Error>> {
 //!     let mut after = None;
 //!     loop {
-//!         let page = log.read(&[Key::of::<Signed<Configuration>>("")], after).await;
+//!         let page = log.read(&[Signed::<Configuration>::key("")], after).await;
 //!         if let Some(event) = page.events.last()
 //!             && let Some(signed) = event.decode::<Signed<Configuration>>()?
 //!             && let Configuration { number, hosts, .. } = signed.verify(locket)?
@@ -55,8 +55,9 @@ pub use configuration::{
 };
 pub use credential::{Credential, Storage};
 pub use encoding::{DecodeError, Digest, Encoded, Signed};
-pub use event::{Author, Call, Event, Input, Key, Position, Record};
+pub use event::{Author, Call, Event, Input, Record};
 pub use key::{DecryptError, Encrypted, PublicKey, SecretKey, derive_key, relay_token};
+pub use locket_protocol::{Key, Position};
 pub use log::{AppendError, Batch, Log, Page, publish};
 pub use records::{
     Address, Answer, Command, Connected, Entry, Failed, FailedUnit, Handled, Machine, Outcome,

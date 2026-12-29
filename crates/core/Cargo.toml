@@ -16,6 +16,7 @@ data-encoding.workspace = true
 derive_more.workspace = true
 iroh-base.workspace = true
 jiff.workspace = true
+locket-protocol = { workspace = true, features = ["serde"] }
 postcard.workspace = true
 rand.workspace = true
 serde.workspace = true

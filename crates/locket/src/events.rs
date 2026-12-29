@@ -13,8 +13,8 @@ use crate::{deploy, nix::short};
 pub(crate) async fn print(key: Option<String>) -> Result<()> {
     let deploy::Locket { key: locket, log, .. } = deploy::open(None).await?;
     let mut shapes = Shape::core().clone();
-    for event in log.read(&[Key::of::<Shape>("")], None).await.events {
-        shapes.extend(event.decode()?.map(|shape| (event.key.id().to_owned(), shape)));
+    for event in log.read(&[Shape::key("")], None).await.events {
+        shapes.extend(event.decode()?.map(|shape| (event.key.id(), shape)));
     }
     let keys = key.as_ref().map_or(Ok(vec![Key::ALL]), |key| keys(key, &shapes))?;
     let mut after = key.map(|_| Position::from(0));
@@ -101,10 +101,10 @@ mod tests {
         let server = || Author::Host("server".parse().unwrap());
         let switched = Switched { number: 3, outcome: Outcome::CameBack("no boot".into()) };
         assert_eq!(
-            line(server(), Key::of::<Switched>("server"), Some(Encoded::new(&switched))),
+            line(server(), Switched::key("server"), Some(Encoded::new(&switched))),
             "  server        switched@1/server             {number: 3, outcome: came-back(\"no boot\")}"
         );
-        let key = Key::of::<Signed<Configuration>>("");
+        let key = Signed::<Configuration>::key("");
         let signed = Encoded::new(&Signed::new(&configuration, &locket));
         assert_eq!(
             line(Author::Locket, key, Some(signed)),

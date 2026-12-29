@@ -27,7 +27,7 @@ pub struct State {
 
 impl State {
     pub(crate) fn keys() -> [Key; 3] {
-        [Key::of::<Signed<Configuration>>(""), Key::of::<Connected>(""), Key::of::<Address>("")]
+        [Signed::<Configuration>::key(""), Connected::key(""), Address::key("")]
     }
 
     /// Applies the events of a page. A configuration that `locket` has not signed is not one.
@@ -112,7 +112,7 @@ mod tests {
 
     fn event<T: Record>(id: &str, value: Option<&T>) -> Event {
         Event {
-            key: Key::of::<T>(id),
+            key: T::key(id),
             value: value.map(Encoded::new),
             position: Position::default(),
             time: "2026-12-27T00:00:00Z".parse().unwrap(),

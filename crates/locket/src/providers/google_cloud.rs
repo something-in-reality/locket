@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use http::Method;
-use locket_core::{Connected, HostName, Key, Log, Switched};
+use locket_core::{Connected, HostName, Log, Record, Switched};
 use locket_runtime::Outside;
 use object_store::gcp::GoogleCloudStorageBuilder;
 use serde::Deserialize;
@@ -89,7 +89,7 @@ pub(super) async fn apply(
         ensure!(now.ends_with(&machine_type), "`{host}` is `{now}`: declare it so, or change it");
         if present.is_null() && !is_first && find("addresses", host).await?["status"] != "RESERVED"
         {
-            let keys = [Key::of::<Connected>(host), Key::of::<Switched>(host)];
+            let keys = [Connected::key(host), Switched::key(host)];
             let is_known =
                 of.log.hosts.contains(name) || !log.read(&keys, None).await.events.is_empty();
             ensure!(!is_known, "`{host}` has a machine elsewhere: declare none in this project");

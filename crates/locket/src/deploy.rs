@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
     App, AppName, AppendError, Archive, Argument, Author, Batch, Configuration, Connected,
-    Declared, Digest, Encoded, Encrypted, HostName, Key, Log, Outcome, Position, Record, Route,
+    Declared, Digest, Encoded, Encrypted, HostName, Log, Outcome, Position, Record, Route,
     SecretKey, Signed, Step, Switched, System, Target, derive_key, is_private,
 };
 use locket_log::{Store, storage};
@@ -83,7 +83,7 @@ impl<L: Log> Locket<L> {
         let steps = self.steps(&deployed.configuration.hosts, &hosts, &linked).await?;
         let Linked { declared, mut worlds, records, .. } = linked;
         for App { component, .. } in deployed.declared.apps.values() {
-            if let Some(contents) = self.log.load(*component).await {
+            if let Some(contents) = self.log.load(*component, 0).await {
                 let mut bytes = Vec::new();
                 tokio::io::copy(&mut pin!(contents), &mut bytes).await?;
                 worlds.extend(World::of(&bytes).map(|world| (*component, world)));
@@ -121,7 +121,7 @@ impl<L: Log> Locket<L> {
             Configuration { number: 1, hosts: Hosts::new(), declared, commit: String::new() };
         batch.publish("", Some(&Signed::new(&next, &self.key)));
         store.log(Author::Locket).append(batch).await?;
-        let next = log.read(&[Key::of::<Signed<Configuration>>("")], None).await.events;
+        let next = log.read(&[Signed::<Configuration>::key("")], None).await.events;
 
         let runtime = Runtime::new(host.clone(), self.host(host), log.clone(), diff::Nothing);
         let app = runtime.load(name.clone(), app, &next[0]).await;
@@ -187,14 +187,14 @@ impl<L: Log> Locket<L> {
                 batch.publish(ty, Some(shape));
             }
             match self.log.append(batch).await {
-                Err(AppendError::Conflict(_)) => {}
+                Err(AppendError::Conflict) => {}
                 appended => return Ok(appended?),
             }
         }
     }
 
     async fn deployed(&self) -> Result<Deployed> {
-        let types = [Key::of::<Signed<Configuration>>(""), Key::of::<Shape>("")];
+        let types = [Signed::<Configuration>::key(""), Shape::key("")];
         let page = self.log.read(&types, None).await;
         let (hosts, declared) = (BTreeMap::new(), Encoded::new(&Declared::default()));
         let mut configuration = Configuration { number: 0, hosts, declared, commit: String::new() };
@@ -203,7 +203,7 @@ impl<L: Log> Locket<L> {
             if let Ok(Some(signed)) = event.decode::<Signed<Configuration>>() {
                 configuration = signed.verify(&self.key.public())?;
             } else if let Some(shape) = event.decode::<Shape>()? {
-                shapes.insert(event.key.id().to_owned(), shape);
+                shapes.insert(event.key.id(), shape);
             }
         }
         // Another release can encode this part in another way.
@@ -345,20 +345,20 @@ impl<L: Log> Locket<L> {
         let (mut after, time) = (start, Instant::now());
         let mut hosts: BTreeSet<_> = next.hosts.keys().map(HostName::to_string).collect();
         let width = hosts.iter().map(String::len).max().unwrap_or(0);
-        let connected = self.log.read(&[Key::of::<Connected>("")], None).await.events;
-        let is_online = |host: &String| connected.iter().any(|event| event.key.id() == host);
+        let connected = self.log.read(&[Connected::key("")], None).await.events;
+        let is_online = |host: &String| connected.iter().any(|event| event.key.id() == *host);
         for host in hosts.extract_if(.., |host| !is_online(host)) {
             print(format!("  {host:width$}  offline, switches when it connects"));
         }
         let (mut pending, mut succeeded) = (BTreeSet::new(), true);
         // A host that is pending can stay so for days.
         while !hosts.is_subset(&pending) {
-            let page = self.log.read(&[Key::of::<Switched>("")], Some(after)).await;
+            let page = self.log.read(&[Switched::key("")], Some(after)).await;
             after = page.position;
             for event in page.events {
                 let (host, seconds) = (event.key.id(), time.elapsed().as_secs());
                 let Ok(Some(Switched { number, outcome })) = event.decode() else { continue };
-                if number < next.number || !hosts.contains(host) {
+                if number < next.number || !hosts.contains(&host) {
                     continue;
                 }
                 let text = match &outcome {
@@ -371,9 +371,9 @@ impl<L: Log> Locket<L> {
                 };
                 print(format!("  {host:width$}  {text}"));
                 if outcome == Outcome::Pending {
-                    pending.insert(host.to_owned());
+                    pending.insert(host);
                 } else {
-                    hosts.remove(host);
+                    hosts.remove(&host);
                     succeeded &= outcome == Outcome::Switched;
                 }
             }
@@ -423,7 +423,7 @@ fn routes(
 mod tests {
     use std::{cell::RefCell, os::unix::fs::symlink, path::Path};
 
-    use locket_core::{Command, Failed, Handled, Request};
+    use locket_core::{Command, Failed, Handled, Key, Request};
     use locket_log::Local;
     use serde_json::json;
 
@@ -472,8 +472,8 @@ mod tests {
             locket.publish(next, &Linked { declared, worlds, shapes, components, records }).await
         };
         let states = async || {
-            let effects = [Key::of::<Request>(""), Key::of::<Command>("")];
-            let states = [effects, [Key::of::<Handled>(""), Key::of::<Failed>("")]].concat();
+            let effects = [Request::key(""), Command::key("")];
+            let states = [effects, [Handled::key(""), Failed::key("")]].concat();
             let events = locket.log.read(&states, None).await.events;
             events.iter().map(|event| event.key.to_string()).collect::<BTreeSet<_>>()
         };
@@ -504,7 +504,7 @@ mod tests {
             "request@1/shop/mail/1",
         ];
         assert_eq!(states().await, left.map(str::to_owned).into());
-        let page = locket.log.read(&[Key::of::<Handled>("shop/order@1")], None).await;
+        let page = locket.log.read(&[Handled::key("shop/order@1")], None).await;
         assert_eq!(page.events[0].decode().unwrap(), Some(Handled { position: Some(1) }));
         assert!(publish(&configuration(2, &[]), &[]).await.is_err(), "the number is taken");
     }
@@ -651,9 +651,10 @@ mod tests {
         }
         let after = locket.log.append(batch).await.unwrap();
         let publish = async |host, number, outcome| {
-            let mut batch = Batch::after(locket.log.read(&[], None).await.position);
+            let log = locket.log.ordered();
+            let mut batch = Batch::after(log.read(&[], None).await.position);
             batch.publish(host, Some(&Switched { number, outcome }));
-            locket.log.append(batch).await.unwrap();
+            log.append(batch).await.unwrap();
         };
 
         let lines = RefCell::new(Vec::new());

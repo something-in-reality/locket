@@ -17,7 +17,7 @@ use std::{
 };
 
 use futures::future::join_all;
-use locket_core::{App, AppName, Argument, Author, Configuration, Event, Key, Log, Signed};
+use locket_core::{App, AppName, Argument, Author, Configuration, Event, Log, Record, Signed};
 use locket_log::{Local, Store};
 use locket_runtime::Runtime;
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng};
@@ -94,7 +94,7 @@ async fn process(bucket: &Bucket, declared: &App, history: &Mutex<History>, mut 
 async fn load(store: &Store, declared: &App) -> locket_runtime::App<Local, Script> {
     let log = store.log(Author::Host(host("server")));
     let configuration: Event =
-        log.read(&[Key::of::<Signed<Configuration>>("")], None).await.events.remove(0);
+        log.read(&[Signed::<Configuration>::key("")], None).await.events.remove(0);
     let runtime = Runtime::new(host("server"), key(&host("server")), log, Script::default());
     runtime.load(app("counter"), declared, &configuration).await.unwrap()
 }

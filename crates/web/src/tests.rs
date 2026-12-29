@@ -27,8 +27,8 @@ use iroh::{
 };
 use iroh_relay::tls::CaTlsConfig;
 use locket_core::{
-    Author, Batch, Configuration, Connected, Declared, Encoded, HostName, Key, PublicKey, Record,
-    Route, SecretKey, Signed, System, Target, derive_key, relay_token,
+    Author, Batch, Configuration, Connected, Declared, Encoded, HostName, PublicKey, Record, Route,
+    SecretKey, Signed, System, Target, derive_key, relay_token,
 };
 use locket_log::{Store, storage};
 use locket_net::{Net, Protocol, RELAY, Stream};
@@ -451,7 +451,7 @@ async fn a_public_host_publishes_its_addresses() {
             }
         }
         sleep(Duration::from_millis(500)).await;
-        let events = locket.log().read(&[Key::of::<Address>("")], None).await.events;
+        let events = locket.log().read(&[Address::key("")], None).await.events;
         let mut published = events.iter().map(|event| event.key.id()).collect::<Vec<_>>();
         published.sort_unstable();
         assert_eq!(published, expected);

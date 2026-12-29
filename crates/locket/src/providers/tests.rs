@@ -250,7 +250,11 @@ impl Log for Silent {
         pending()
     }
 
-    fn load(&self, _: Digest) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send {
+    fn load(
+        &self,
+        _: Digest,
+        _: u64,
+    ) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send {
         pending::<Option<tokio::io::Empty>>()
     }
 }

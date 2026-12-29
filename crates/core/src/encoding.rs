@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::BTreeSet, marker::PhantomData};
 
 use bytes::Bytes;
-use derive_more::{Debug, Display, From};
+use derive_more::{Debug, Display, From, Into};
 use iroh_base::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 
@@ -22,10 +22,13 @@ use crate::{Key, Record};
 ///
 /// assert!(archive.blobs().contains(&contents));
 /// ```
-#[derive(Clone, Copy, Debug, Display, PartialEq, Eq, PartialOrd, Ord, Hash, From, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Display, PartialEq, Eq, PartialOrd, Ord, Hash, From, Into, Deserialize,
+)]
 #[debug("{self}")]
 #[display("{}", blake3::Hash::from(*_0))]
 #[from([u8; 32], blake3::Hash)]
+#[into([u8; 32])]
 pub struct Digest([u8; 32]);
 
 thread_local! {

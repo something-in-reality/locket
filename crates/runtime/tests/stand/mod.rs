@@ -199,13 +199,18 @@ impl State {
             let is_read = batch.reads.iter().any(|it| key.starts_with(it));
             *position > batch.after && (is_read || batch.events.contains_key(key))
         });
-        let mut conflict = conflict.map(|event| &event.key);
-        if Some(batch.after) < self.compacted {
-            conflict = conflict.or(batch.events.keys().next());
-        }
-        if let Some(key) = conflict {
+        if conflict.is_some() || Some(batch.after) < self.compacted {
             self.conflicts += 1;
-            return Err(AppendError::Conflict(key.clone()));
+            return Err(AppendError::Conflict);
+        }
+        // Up to 100 bytes are the key and the author.
+        let mut size = 0;
+        for (key, value) in &batch.events {
+            let event = value.as_ref().map_or(0, |value| value.bytes().len());
+            size += event + 100;
+            if event > (1 << 20) + 1000 || size > 8 << 20 {
+                return Err(AppendError::TooLarge(key.clone()));
+            }
         }
         let input = match &batch.call {
             Some(Call { input: Input::Request(digest), .. }) => Some(digest),
@@ -331,8 +336,10 @@ impl Memory {
         self.state().conflicts
     }
 
-    fn blob(&self, digest: Digest) -> Option<Cursor<Bytes>> {
-        self.state().blobs.get(&digest).cloned().map(Cursor::new)
+    fn blob(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + use<>> {
+        let mut blob = Cursor::new(self.state().blobs.get(&digest)?.clone());
+        blob.set_position(offset);
+        Some(blob)
     }
 
     /// Returns a log of its own with the first `length` events of this one.
@@ -389,9 +396,9 @@ impl Log for Memory {
         Ok(digest)
     }
 
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
         yield_now().await;
-        self.blob(digest)
+        self.blob(digest, offset)
     }
 }
 
@@ -450,9 +457,9 @@ impl Log for Past {
         self.log().store(contents).await
     }
 
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
         yield_now().await;
-        self.log().blob(digest)
+        self.log().blob(digest, offset)
     }
 }
 
@@ -521,7 +528,7 @@ pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
         };
         let again = if let Input::Request(digest) = call.input {
             let mut blob = Vec::new();
-            let contents = log.load(digest).await.expect("the request is stored");
+            let contents = log.load(digest, 0).await.expect("the request is stored");
             pin!(contents).read_to_end(&mut blob).await?;
             let visit = postcard::from_bytes::<Visit>(&blob)?;
             let mut request = http::Request::new(visit.body.clone());
@@ -545,7 +552,7 @@ pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
 pub(crate) async fn deploy(log: &impl Log, apps: &BTreeMap<AppName, App>) -> Event {
     let key = SecretKey::from_bytes(&[1; 32]);
     let configuration = async || {
-        let page = log.read(&[Key::of::<Signed<Configuration>>("")], None).await;
+        let page = log.read(&[Signed::<Configuration>::key("")], None).await;
         (page.position, page.events.into_iter().next())
     };
     loop {
@@ -559,7 +566,7 @@ pub(crate) async fn deploy(log: &impl Log, apps: &BTreeMap<AppName, App>) -> Eve
         begin(log, &mut batch, apps, &WORLDS).await;
         batch.publish("", Some(&Signed::new(&next, &key)));
         match log.append(batch).await {
-            Err(AppendError::Conflict(_)) => {}
+            Err(AppendError::Conflict) => {}
             appended => {
                 appended.expect("the components are stored");
                 return configuration().await.1.expect("it is published");
@@ -621,14 +628,14 @@ impl Locket {
             let mut batch = Batch::after(log.read(&[], None).await.position);
             batch.publish(id, value);
             match log.append(batch).await {
-                Err(AppendError::Conflict(_)) => {}
+                Err(AppendError::Conflict) => {}
                 appended => return appended.expect("it has no blobs"),
             }
         }
     }
 
     pub(crate) async fn current<T: Record>(&self, id: &str) -> Option<T> {
-        let key = Key::of::<T>(id);
+        let key = T::key(id);
         let page = self.log("server").read(slice::from_ref(&key), None).await;
         let event = page.events.into_iter().find(|event| event.key == key)?;
         event.decode().expect("the value has its shape")
@@ -647,7 +654,7 @@ impl Locket {
             }
         };
         let found = timeout(Duration::from_secs(3600), found).await;
-        let failures = self.log("server").read(&[Key::of::<Failed>("")], None).await.events;
+        let failures = self.log("server").read(&[Failed::key("")], None).await.events;
         let failures = failures.iter().map(Event::decode::<Failed>).collect::<Vec<_>>();
         found.unwrap_or_else(|_| panic!("nothing has published {}/{id}: {failures:?}", T::TYPE))
     }

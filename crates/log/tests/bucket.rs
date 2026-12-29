@@ -12,6 +12,7 @@
 #![expect(clippy::unwrap_used, reason = "a test panics if it fails")]
 
 use std::{
+    collections::BTreeSet,
     error::Error,
     io::Read as _,
     panic::AssertUnwindSafe,
@@ -24,10 +25,13 @@ use std::{
 };
 
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, future::join_all, stream};
-use locket_core::{Author, Batch, Digest, Event, Key, Log, Outcome, Position, Switched, contract};
+use locket_core::{
+    Author, Batch, Digest, Event, Key, Log, Outcome, Position, Record, Switched, contract,
+};
 use locket_log::{Local, Store, storage};
-use object_store::{ObjectStore, ObjectStoreExt as _, gcp::GoogleCloudStorageBuilder, path::Path};
+use object_store::{ObjectStore, ObjectStoreExt as _, gcp::GoogleCloudStorageBuilder};
 use reqwest::{Client, Method, StatusCode};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     io::AsyncReadExt as _,
@@ -187,7 +191,7 @@ impl Trial {
         let results = [
             test("contract", contract(self)).await,
             test("takeover", takeover(self)).await,
-            test("snapshot", snapshot(self)).await,
+            test("compaction", compaction(self)).await,
             test("blob", blob(self)).await,
             test("latency", latency(self)).await,
         ];
@@ -220,6 +224,14 @@ async fn test(name: &str, test: impl Future<Output = String>) -> bool {
     let details = result.as_deref().unwrap_or_default();
     println!("{name:<10} {word:<7} {:>5.1} s  {details}", start.elapsed().as_secs_f64());
     result.is_ok()
+}
+
+/// A value of any size.
+#[derive(Serialize, Deserialize)]
+struct Text(Vec<u8>);
+
+impl Record for Text {
+    const TYPE: &'static str = "text@1";
 }
 
 fn batch(after: Position, id: &str, number: u64) -> Batch {
@@ -258,32 +270,37 @@ async fn takeover(trial: &Trial) -> String {
     let late = timeout(Duration::from_secs(20), old.append(batch(position, "c", 3))).await;
     assert!(late.is_err(), "the replaced process confirms an event");
     let reason = timeout(Duration::from_secs(1), first.closed()).await.unwrap().to_string();
-    let keys: Vec<_> = events(&new).await.iter().map(|event| event.key.id().to_owned()).collect();
+    let keys: Vec<_> = events(&new).await.iter().map(|event| event.key.id()).collect();
     assert_eq!(keys, ["a", "b"]);
     format!("opened in {opened:.0?}; the first process: {reason}")
 }
 
-async fn snapshot(trial: &Trial) -> String {
-    let files = trial.storage("snapshot");
-    // An empty snapshot shortly before file 1,000, after which the next one is written.
-    let path = |number: u64| Path::from(format!("snapshot/{number:020}"));
-    files.put(&path(990), vec![0; 3].into()).await.unwrap();
-    let (_store, log) = trial.open("snapshot").await;
-    let mut position = Position::default();
-    for number in 0..20 {
-        position =
-            log.append(batch(position, &format!("host-{}", number % 3), number)).await.unwrap();
-    }
+async fn compaction(trial: &Trial) -> String {
+    let files = trial.storage("compaction");
+    let names = async || {
+        let files: Vec<_> = files.list(Some(&"log".into())).try_collect().await.unwrap();
+        files.into_iter().map(|file| file.location).collect::<BTreeSet<_>>()
+    };
+    let (_store, log) = trial.open("compaction").await;
+    let appends = (0..80).map(async |number| {
+        let mut batch = Batch::after(Position::default());
+        let mut contents = vec![0; 1_000_000];
+        blake3::Hasher::new().update(&[number]).finalize_xof().fill(&mut contents);
+        batch.publish(number, Some(&Text(contents)));
+        log.append(batch).await.unwrap();
+    });
+    join_all(appends).await;
+    // The files of the opening and of the compaction, and those of writes that followed it.
     let start = Instant::now();
-    while files.head(&path(1000)).await.is_err() || files.head(&path(990)).await.is_ok() {
-        assert!(start.elapsed() < Duration::from_secs(30), "there is no snapshot");
+    while names().await.len() > 5 {
+        assert!(start.elapsed() < Duration::from_secs(60), "there is no compaction");
         sleep(Duration::from_millis(500)).await;
     }
     let expected = events(&log).await;
-    assert_eq!(expected.len(), 20);
-    let (_store, log) = trial.open("snapshot").await;
-    assert!(events(&log).await == expected, "the events differ after the snapshot was read");
-    "20 events before and after a start from the snapshot".to_owned()
+    assert_eq!(expected.len(), 80);
+    let (_store, log) = trial.open("compaction").await;
+    assert!(events(&log).await == expected, "the events differ after the compaction");
+    format!("80 events of 1 MB in {} files", names().await.len())
 }
 
 async fn blob(trial: &Trial) -> String {
@@ -295,7 +312,7 @@ async fn blob(trial: &Trial) -> String {
     let stored = start.elapsed();
     assert_eq!(digest, Digest::from(blake3::hash(&contents)));
     let (start, mut loaded) = (Instant::now(), Vec::new());
-    let file = log.load(digest).await.unwrap();
+    let file = log.load(digest, 0).await.unwrap();
     std::pin::pin!(file).read_to_end(&mut loaded).await.unwrap();
     assert!(loaded == contents, "the contents differ");
     format!("100 MB stored in {stored:.1?}, loaded in {:.1?}", start.elapsed())

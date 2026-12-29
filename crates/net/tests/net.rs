@@ -22,7 +22,7 @@ use iroh::{
     tls::CaTlsConfig,
 };
 use locket_core::{
-    Author, Batch, Configuration, Encoded, Failed, Key, Log, Position, Record, SecretKey, Signed,
+    Author, Batch, Configuration, Encoded, Failed, Log, Position, Record, SecretKey, Signed,
     System, contract,
 };
 use locket_log::{Store, storage};
@@ -84,11 +84,16 @@ impl Machines {
     async fn host(&self, key: &SecretKey) -> Net {
         let preset = Local(self.addresses.clone(), self.relays.clone());
         let net = Net::host(key.clone(), self.locket.public(), preset).await.unwrap();
+        self.find(&net);
+        net
+    }
+
+    /// Lets others find this endpoint, and no other one with its key.
+    fn find(&self, net: &Net) {
         let addresses = net.endpoint().bound_sockets().into_iter().map(TransportAddr::Ip);
         let relays = self.relays.iter().flat_map(RelayMap::urls::<Vec<_>>);
         let addresses = addresses.chain(relays.map(TransportAddr::Relay));
-        self.addresses.set_endpoint_info(EndpointAddr::from_parts(key.public(), addresses));
-        net
+        self.addresses.set_endpoint_info(EndpointAddr::from_parts(net.endpoint().id(), addresses));
     }
 
     /// Returns a machine with the key of the locket.
@@ -179,7 +184,7 @@ async fn calls_wait_while_the_log_is_unavailable() {
 
     let log_host = machines.serve().await;
     let start = position(&log).await;
-    let prefixes = [Key::of::<Failed>("")];
+    let prefixes = [Failed::key("")];
     let calls = async {
         // This read begins before the log becomes unavailable, and the others after it.
         join!(log.read(&prefixes, Some(start)), async {
@@ -204,7 +209,47 @@ async fn calls_wait_while_the_log_is_unavailable() {
     assert_eq!(page.events[0].author, Author::Host("workstation".parse().unwrap()));
     assert_eq!(Some(&page.events[0].position), positions.iter().min());
     assert_eq!(Some(&position(&log).await), positions.iter().max());
-    assert!(log.load(digest.unwrap()).await.is_some());
+    assert!(log.load(digest.unwrap(), 0).await.is_some());
+}
+
+// r[log.order]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_does_not_observe_an_earlier_state() {
+    let (storage, key) = (storage("memory:///", None).unwrap(), SecretKey::generate());
+    let store = Store::open(storage.clone()).await.unwrap();
+    let first = Machines { store, ..Machines::new().await };
+    first.deploy(&[("workstation", &key)]).await;
+    let replaced = first.serve().await;
+    // Both processes run and have the key of the log host.
+    let second = Machines {
+        store: Store::open(storage).await.unwrap(),
+        locket: first.locket.clone(),
+        server: first.server.clone(),
+        addresses: first.addresses.clone(),
+        relays: None,
+    };
+    let log_host = second.serve().await;
+    let (server, prefixes) = (first.server.public(), [Failed::key("")]);
+    let log = second.host(&key).await.log(server);
+    log.append(failed(position(&log).await, "1")).await.unwrap();
+    let page = log.read(&prefixes, None).await;
+    assert_eq!(page.events.len(), 1);
+
+    log_host.router.shutdown().await.unwrap();
+    first.find(&replaced.net);
+    let other = first.holder().await.log(server).read(&prefixes, None).await;
+    assert_eq!(other.events, [], "the replaced process answers");
+    let mut visit = Batch::after(page.position);
+    visit.reads.extend(prefixes.clone());
+    let calls = async { join!(log.read(&prefixes, None), log.append(visit)) };
+    let restart = async {
+        sleep(Duration::from_secs(3)).await;
+        replaced.router.shutdown().await.unwrap();
+        second.serve().await
+    };
+    let ((again, unchanged), _log_host) = join!(calls, restart);
+    assert_eq!(again, page);
+    assert_eq!(unchanged, Ok(page.position));
 }
 
 // r[log.members]
@@ -224,7 +269,7 @@ async fn only_hosts_and_holders_of_the_key_are_accepted() {
 
     // A removed host loses its connection, on which a read waits.
     let start = position(&log).await;
-    let prefixes = [Key::of::<Failed>("")];
+    let prefixes = [Failed::key("")];
     let store = machines.store.log(Author::Locket);
     let (page, ()) =
         join!(timeout(Duration::from_secs(3), log.read(&prefixes, Some(start))), async {

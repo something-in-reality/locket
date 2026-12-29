@@ -2,14 +2,15 @@
 
 #![expect(clippy::unwrap_used, reason = "a test panics if it fails")]
 
-use std::{collections::BTreeMap, io, sync::Mutex};
+use std::{collections::BTreeMap, io, pin::pin, sync::Mutex};
 
 use locket_core::{
     AppendError, Author, Batch, Connected, Digest, Event, FailedUnit, Key, Log, Page, Position,
     contract, publish,
 };
 use locket_log::{Local, Store, storage};
-use tokio::io::AsyncRead;
+use object_store::{ObjectStoreExt as _, path::Path};
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 async fn open(url: &str) -> Store {
     Store::open(storage(url, None).unwrap()).await.unwrap()
@@ -37,7 +38,7 @@ async fn published_values_replace_those_below_the_prefix() {
     let failed = |id: &str, reason: &str| (id.to_owned(), FailedUnit { reason: reason.into() });
     let values = async || {
         let events = log.read(&[Key::ALL], None).await.events;
-        let value = |event: &Event| (event.key.id().to_owned(), event.position);
+        let value = |event: &Event| (event.key.id(), event.position);
         events.iter().map(value).collect::<BTreeMap<_, _>>()
     };
     publish(&log, "other", [failed("other/a", "1")].into()).await;
@@ -79,8 +80,8 @@ impl Log for Interrupted {
         self.0.store(contents).await
     }
 
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
-        self.0.load(digest).await
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
+        self.0.load(digest, offset).await
     }
 }
 
@@ -95,4 +96,17 @@ async fn values_are_published_after_a_conflict() {
     publish(&interrupted, "server", [("server/a".into(), failed("this"))].into()).await;
     let events = log.read(&[Key::ALL], None).await.events;
     assert_eq!(events[0].decode().unwrap(), Some(failed("this")));
+}
+
+#[tokio::test]
+async fn a_damaged_blob_is_an_error() {
+    let storage = storage("memory:///", None).unwrap();
+    let log = Store::open(storage.clone()).await.unwrap().log(Author::Locket);
+    let digest = log.store(&b"photo"[..]).await.unwrap();
+    let path = Path::from(format!("blob/{}", blake3::hash(b"photo")));
+    assert_eq!(storage.head(&path).await.unwrap().size, 5);
+    storage.put(&path, "other".into()).await.unwrap();
+    let blob = log.load(digest, 0).await.unwrap();
+    let error = pin!(blob).read_to_end(&mut Vec::new()).await.unwrap_err();
+    assert_eq!(error.to_string(), format!("`{path}` is damaged"));
 }

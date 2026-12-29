@@ -702,9 +702,9 @@ impl Log for Remote {
         self.log.store(contents).await
     }
 
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
         self.available().await;
-        self.log.load(digest).await
+        self.log.load(digest, offset).await
     }
 }
 
@@ -768,7 +768,7 @@ async fn deploy(log: &Local, key: &SecretKey, number: u64, component: &[u8]) -> 
         declared: Encoded::new(&declared),
         commit: String::new(),
     };
-    let types = [Key::of::<Signed<Configuration>>("")];
+    let types = [Signed::<Configuration>::key("")];
     loop {
         let mut batch = Batch::after(log.read(&[], None).await.position);
         begin(log, &mut batch, &declared.apps, &worlds).await;
@@ -797,7 +797,7 @@ async fn decide_steps(event: Option<&Event>, key: &SecretKey, log: Remote) {
 async fn decide_natively(log: &impl Log) {
     let mut after = None;
     loop {
-        let page = log.read(&[Key::of::<core::Machine>("")], after).await;
+        let page = log.read(&[core::Machine::key("")], after).await;
         for event in &page.events {
             let machine = event.decode::<core::Machine>().expect("a machine").expect("a value");
             let number = machine.number;
@@ -816,12 +816,7 @@ async fn decide_natively(log: &impl Log) {
 
 /// Adds the events of the host to what has happened.
 async fn record(log: &Local, world: &Mutex<World>) {
-    let types = [
-        Key::of::<core::Machine>(""),
-        Key::of::<Step>(""),
-        Key::of::<Switched>(""),
-        Key::of::<Failed>(""),
-    ];
+    let types = [core::Machine::key(""), Step::key(""), Switched::key(""), Failed::key("")];
     let mut after = Position::default();
     loop {
         let page = log.read(&types, Some(after)).await;
@@ -891,7 +886,7 @@ async fn live(
             loop {
                 let machine = Simulated { world: world.clone(), end: watch::Sender::new(None) };
                 let is_counted = machine.world().boot();
-                run(&machine, is_counted, &configurations, &log, &key).await;
+                Box::pin(run(&machine, is_counted, &configurations, &log, &key)).await;
             }
         }
     };
@@ -932,7 +927,7 @@ async fn live(
         () = surroundings => {}
     }
 
-    let events = log.read(&[Key::of::<Switched>("")], None).await.events;
+    let events = log.read(&[Switched::key("")], None).await.events;
     let outcome = events.first().and_then(|event| event.decode::<Switched>().expect("it is one"));
     let world = world.lock().expect("no panic");
     let Deployment { number, system, .. } = &*configuration.borrow();

@@ -1,0 +1,5 @@
+name = "locket-proofs"
+defaultTargets = ["Locket"]
+
+[[lean_lib]]
+name = "Locket"

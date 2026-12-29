@@ -98,8 +98,8 @@ impl<L: Log> Log for Slow<L> {
         self.0.store(contents).await
     }
 
-    async fn load(&self, digest: Digest) -> Option<impl AsyncRead + Send> {
-        self.0.load(digest).await
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
+        self.0.load(digest, offset).await
     }
 }
 
@@ -473,7 +473,7 @@ fn position(event: &Event) -> Option<Position> {
 
 /// Returns whether `app` receives `event` if it handles `ty`.
 fn is_received(app: &str, ty: &str, event: &Event) -> bool {
-    let is_own = ty != Answer::TYPE || event.key.starts_with(&Key::of::<Answer>(app));
+    let is_own = ty != Answer::TYPE || event.key.starts_with(&Answer::key(app));
     event.key.type_name() == ty && is_own
 }
 
@@ -482,7 +482,7 @@ fn is_settled(events: &[Event], deployments: &[(Position, usize)]) -> bool {
     let (_, version) = deployments.last().expect("the first");
     let handled = ["mailer", "sales", "supply"].into_iter().all(|app| {
         ["answer@1", "task@1", "order@1", "sale@1"].into_iter().all(|ty| {
-            let key = Key::of::<Handled>(format_args!("{app}/{ty}"));
+            let key = Handled::key(format_args!("{app}/{ty}"));
             let handled = events.iter().rfind(|event| event.key == key).and_then(position);
             let last = events.iter().rfind(|event| is_received(app, ty, event));
             match handled {
@@ -504,7 +504,8 @@ fn check(Ended { events, deployments, observed, .. }: &Ended) {
     assert_eq!(observed.faults, [""; 0]);
     // The position of each type of each app.
     let mut handled = BTreeMap::<(&str, &str), Position>::new();
-    for first in events {
+    let ids: Vec<_> = events.iter().map(|event| event.key.id()).collect();
+    for (first, id) in events.iter().zip(&ids) {
         let current = deployments.iter().rfind(|(position, _)| *position < first.position);
         // r[app.configuration]
         if let Author::App(call, _) = &first.author {
@@ -512,7 +513,7 @@ fn check(Ended { events, deployments, observed, .. }: &Ended) {
             assert_eq!(call.configuration, *configuration, "{call:?} is of an earlier version");
         }
         if first.key.type_name() == Handled::TYPE {
-            let (app, ty) = first.key.id().split_once('/').expect("an app and a type");
+            let (app, ty) = id.split_once('/').expect("an app and a type");
             let position = position(first);
             let (configuration, version) = current.expect("the first");
             let is_handled = types(app, *version).contains(&ty);
@@ -562,7 +563,7 @@ fn check(Ended { events, deployments, observed, .. }: &Ended) {
         assert!(failed.insert(call.configuration), "{call:?} is repeated after a failure");
     }
 
-    let counts = events.iter().filter(|event| event.key == Key::of::<Count>(""));
+    let counts = events.iter().filter(|event| event.key == Count::key(""));
     let counts = counts.map(|event| event.decode::<Count>().expect("a count").map(|it| it.visits));
     let counts = counts.collect::<Vec<_>>();
     assert!(counts.iter().copied().eq((1..).map(Some).take(counts.len())), "{counts:?}");
@@ -583,19 +584,19 @@ fn check_requests(events: &[Event], observed: &Observed) {
         let id = event.key.id();
         if let Ok(answer) = event.decode::<Answer>() {
             let answer = answer.expect("an answer remains");
-            let request: Request = open.remove(id).expect("a request is answered once");
+            let request: Request = open.remove(&id).expect("a request is answered once");
             assert_eq!(answer.body, request.path.as_bytes(), "the answer is of another request");
             assert!([200, 422].contains(&answer.status), "{} is temporary", answer.status);
             answers += 1;
         } else if let Ok(request) = event.decode::<Request>() {
-            let is_open = open.contains_key(id);
+            let is_open = open.contains_key(&id);
             if let Some(request) = request {
                 assert!(!is_open || id.starts_with("mailer/"), "{id} is replaced");
                 open.insert(id, request);
                 requests += 1;
             } else if event.author == Author::Locket {
                 assert!(is_open && id.starts_with("mailer/"), "{id} is removed");
-                open.remove(id);
+                open.remove(&id);
             } else {
                 assert!(!is_open, "{id} is removed without an answer");
             }

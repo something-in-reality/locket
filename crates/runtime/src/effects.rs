@@ -90,7 +90,7 @@ async fn perform<L: Log + 'static, E: Record, O: Record + Send, F>(
                     let mut batch = Batch::after(page.position);
                     batch.publish(event.key.id(), Some(&outcome));
                     batch.publish::<E>(event.key.id(), None);
-                    if !matches!(log.append(batch).await, Err(AppendError::Conflict(_))) {
+                    if !matches!(log.append(batch).await, Err(AppendError::Conflict)) {
                         return;
                     }
                 }
@@ -112,7 +112,7 @@ pub(crate) async fn requests<L: Log + 'static, O: Outside>(
     host: &HostName,
     accounts: &BTreeMap<String, Account>,
 ) {
-    perform(log, Key::of::<Request>(app), |event, request| {
+    perform(log, Request::key(app), |event, request| {
         let account = accounts.get(event.key.id().split('/').nth(1)?)?;
         let request = to_http(request, account, event).ok()?;
         let is_own = matches!(&event.author, Author::App(_, publisher) if publisher == host);
@@ -131,7 +131,7 @@ pub(crate) async fn commands<L: Log + 'static, O: Outside>(
     host: &HostName,
     hosts: &BTreeSet<HostName>,
 ) {
-    let prefix = Key::of::<Command>(format_args!("{app}/{host}"));
+    let prefix = Command::key(format_args!("{app}/{host}"));
     perform(log, prefix, |event, command: &Command| {
         let Author::App(call, publisher) = &event.author else { return None };
         let is_permitted = call.app == *app && hosts.contains(publisher);

@@ -1,0 +1,469 @@
+import Locket.Spec
+
+/-!
+# Consequences of the specification
+
+Properties of every valid log that a reader expects, and that `Spec` does not state.
+-/
+
+namespace Locket
+
+variable {code : String → Component} {log before after : Log} {entry : Entry}
+
+/-! ## The last transaction -/
+
+@[elab_as_elim]
+theorem append_induction {α} {motive : List α → Prop} (nil : motive [])
+    (append : ∀ list last, motive list → motive (list ++ [last])) (list : List α) : motive list := by
+  rw [← list.reverse_reverse]
+  induction list.reverse with
+  | nil => exact nil
+  | cons last list ih => rw [List.reverse_cons]; exact append _ _ ih
+
+theorem valid_append : Valid code (log ++ [entry]) ↔ Valid code log ∧
+    entry.events = entry.transaction.run code log ∧ ∀ event ∈ log.events, event.2 < entry.position := by
+  constructor
+  · intro h
+    refine ⟨fun i less => ?_, by simpa using h log.length (by simp)⟩
+    have := h i (by simp; omega)
+    rwa [List.getElem_append_left less, List.take_append_of_le_length (by omega)] at this
+  · rintro ⟨h, last⟩ i less
+    simp at less
+    rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ less) with less | rfl
+    · rw [List.getElem_append_left less, List.take_append_of_le_length (by omega)]; exact h i less
+    · simpa using last
+
+/-- Every beginning of a valid log is valid. -/
+theorem valid_prefix : Valid code (before ++ after) → Valid code before := by
+  induction after using append_induction with
+  | nil => simp
+  | append after last ih => rw [← List.append_assoc, valid_append]; exact fun h => ih h.1
+
+/-- A property holds of every valid log if it holds of the empty one and every transaction preserves it. -/
+@[elab_as_elim]
+theorem valid_induction {motive : Log → Prop} (nil : motive [])
+    (append : ∀ log position transaction, Valid code log → (∀ event ∈ log.events, event.2 < position) → motive log →
+      motive (log ++ [⟨position, transaction, transaction.run code log⟩]))
+    {log : Log} (valid : Valid code log) : motive log := by
+  revert valid
+  induction log using append_induction with
+  | nil => exact fun _ => nil
+  | append log entry ih =>
+    obtain ⟨position, transaction, events⟩ := entry
+    rw [valid_append]
+    rintro ⟨valid, equal, last⟩
+    cases (show events = transaction.run code log from equal)
+    exact append log position transaction valid last (ih valid)
+
+/-! ## Events and current values after a transaction -/
+
+theorem events_append : Log.events (log ++ [entry]) = log.events ++ entry.events.zipIdx entry.position := by
+  simp [Log.events]
+
+/-- The positions of the events increase. -/
+def Log.Sorted (log : Log) : Prop := log.events.Pairwise (·.2 < ·.2)
+
+theorem sorted_zipIdx (events : List Event) (position : Nat) : (events.zipIdx position).Pairwise (·.2 < ·.2) := by
+  have := List.pairwise_lt_range' (s := position) (n := events.length) (step := 1)
+  rwa [← List.zipIdx_map_snd position events, List.pairwise_map] at this
+
+theorem sorted (valid : Valid code log) : log.Sorted := by
+  refine valid_induction .nil (fun log position transaction _ last ih => ?_) valid
+  rw [Log.Sorted, events_append, List.pairwise_append]
+  exact ⟨ih, sorted_zipIdx .., fun a ha b hb => Nat.lt_of_lt_of_le (last a ha) (List.mem_zipIdx hb).1⟩
+
+/-- A position names one event. -/
+theorem position_unique (sorted : log.Sorted) {a b : Event} {position : Nat} (ha : (a, position) ∈ log.events)
+    (hb : (b, position) ∈ log.events) : a = b := by
+  obtain ⟨earlier, later, split⟩ := List.append_of_mem ha
+  rw [Log.Sorted, split] at sorted
+  rw [split] at hb
+  simp [List.pairwise_append] at sorted hb
+  grind
+
+/-- The current value of a key is that of its last event. -/
+theorem current_eq_some (sorted : log.Sorted) {key : Key} {value : Value} {position : Nat} : log.current key = some (value, position) ↔
+    (⟨key, some value⟩, position) ∈ log.events ∧
+      ∀ event later, (event, later) ∈ log.events → event.key = key → later ≤ position := by
+  unfold Log.Sorted at sorted
+  unfold Log.current
+  rw [List.findRev?_eq_find?_reverse]
+  constructor
+  · intro h
+    obtain ⟨⟨event, _⟩, found, h⟩ := Option.bind_eq_some_iff.1 h
+    obtain ⟨_, held, e⟩ := Option.map_eq_some_iff.1 h
+    cases e
+    obtain ⟨same, later, earlier, split, none⟩ := List.find?_eq_some_iff_append.1 found
+    have split := congrArg List.reverse split
+    simp at split same none
+    subst same
+    obtain ⟨_, _⟩ := event
+    cases (show _ = some value from held)
+    rw [split] at sorted ⊢
+    simp [List.pairwise_append] at sorted ⊢
+    grind
+  · rintro ⟨member, last⟩
+    obtain ⟨earlier, later, split⟩ := List.append_of_mem member
+    rw [split] at sorted last ⊢
+    have : (earlier ++ (⟨key, some value⟩, position) :: later).reverse.find? (·.1.key = key) =
+        some (⟨key, some value⟩, position) := by
+      rw [List.find?_eq_some_iff_append]
+      refine ⟨by simp, later.reverse, earlier.reverse, by simp, ?_⟩
+      simp [List.pairwise_append] at sorted last ⊢
+      grind
+    rw [this]; rfl
+
+/-- A transaction changes only the keys that it publishes. -/
+theorem current_append {key : Key} (other : ∀ event ∈ entry.events, event.key ≠ key) :
+    Log.current (log ++ [entry]) key = log.current key := by
+  have : (entry.events.zipIdx entry.position).findRev? (·.1.key = key) = none := by
+    rw [List.findRev?_eq_find?_reverse, List.find?_eq_none]
+    rintro ⟨event, position⟩ member
+    simpa using other event (List.fst_mem_of_mem_zipIdx (List.mem_reverse.1 member))
+  unfold Log.current
+  rw [events_append, List.findRev?_eq_find?_reverse, List.reverse_append, List.find?_append,
+    ← List.findRev?_eq_find?_reverse, this, List.findRev?_eq_find?_reverse]
+  rfl
+
+/-! ## What a transaction publishes -/
+
+theorem guard_eq_some {p : Prop} [Decidable p] {u : Unit} : (guard p : Option Unit) = some u ↔ p := by
+  by_cases p <;> simp_all [guard, failure]
+
+theorem mem_getD {α} {x : α} {list : Option (List α)} : x ∈ list.getD [] ↔ ∃ l, list = some l ∧ x ∈ l := by
+  cases list <;> simp
+
+theorem begin_published {c : Configuration} {event : Event} (member : event ∈ c.begin log) :
+    (∃ rest, event = ⟨"handled" :: rest, some .start⟩ ∧ log.value event.key = none) ∨
+      (event.value = none ∧ event.key.head? ∈ ["handled", "failed", "request", "command"].map some) := by
+  simp only [Configuration.begin, List.mem_append, List.mem_map, List.mem_filter, List.mem_eraseDups,
+    List.mem_flatMap] at member
+  rcases member with ⟨key, ⟨⟨app, _, type, _, rfl⟩, h⟩, rfl⟩ | ⟨key, h, rfl⟩
+  · exact .inl ⟨_, rfl, by simpa using h⟩
+  · exact .inr ⟨rfl, by simp at h ⊢; grind⟩
+
+/-- A call publishes what its app may publish, after its progress if it handles an event, or it fails. -/
+theorem called {name : String} {request : Option String} :
+    (∃ app type input position events, log.next name app = some (type, input, position) ∧ (∀ event ∈ events, app.may event.key) ∧
+      Transaction.run code log (.call name request) = ⟨["handled", name] ++ type, some (.position position)⟩ :: events) ∨
+    (∃ app : App, ∀ event ∈ Transaction.run code log (.call name request), app.may event.key) ∨
+    (∀ event ∈ Transaction.run code log (.call name request), ∃ type reason,
+      event = ⟨["failed", name] ++ type, some (.data reason)⟩) := by
+  cases h : Transaction.run code log (.call name request) with
+  | nil => exact .inr (.inr (by simp))
+  | cons first rest =>
+    have member : first ∈ Transaction.run code log (.call name request) := by simp [h]
+    rw [← h]
+    simp only [Transaction.run, mem_getD] at member ⊢
+    obtain ⟨events, result, member⟩ := member
+    rw [result, Option.getD_some]
+    simp [Option.bind_eq_some_iff] at result
+    obtain ⟨app, _, result⟩ := result
+    cases request with
+    | some request =>
+      simp at result
+      split at result
+      · simp [Option.bind_eq_some_iff, guard_eq_some] at result
+        obtain ⟨allowed, rfl⟩ := result
+        exact .inr (.inl ⟨app, by simpa using allowed⟩)
+      · cases result
+        exact .inr (.inr fun event member => by split at member <;> simp_all)
+    | none =>
+      simp [Option.bind_eq_some_iff] at result
+      obtain ⟨_, type, input, position, next, result⟩ := result
+      split at result
+      · simp [Option.bind_eq_some_iff, guard_eq_some] at result
+        obtain ⟨allowed, rfl⟩ := result
+        exact .inl ⟨app, type, input, position, _, next, allowed, rfl⟩
+      · cases result
+        exact .inr (.inr fun event member => ⟨type, by split at member <;> simp_all⟩)
+
+theorem published {transaction : Transaction} {event : Event} (member : event ∈ transaction.run code log) :
+    match transaction with
+    | .deploy c => c.number = log.configuration.number + 1 ∧
+        (event = ⟨["configuration"], some (.configuration c)⟩ ∨ event ∈ c.begin log)
+    | .observe host _ => ∃ type ∈ observed, [type, host] <+: event.key
+    | .answer position _ => ∃ request, (request, position) ∈ log.events ∧
+        (log.current request.key).map (·.2) = some position ∧ request.key.head? ∈ [some "request", some "command"] ∧
+        (event.key.head? ∈ [some "answer", some "command-answer"] ∨ event = ⟨request.key, none⟩)
+    | .call name _ => (∃ app : App, app.may event.key) ∨ (∃ type reason, event = ⟨["failed", name] ++ type, some (.data reason)⟩) ∨
+        ∃ app type input position, log.next name app = some (type, input, position) ∧
+          event = ⟨["handled", name] ++ type, some (.position position)⟩ := by
+  cases transaction with
+  | deploy c => simp only [Transaction.run] at member; split at member <;> simp_all
+  | observe host events =>
+    simp only [Transaction.run] at member
+    split at member
+    · rename_i h; simp at h; exact h event member
+    · simp at member
+  | answer position response =>
+    simp only [Transaction.run, mem_getD] at member
+    simp [Option.bind_eq_some_iff] at member
+    obtain ⟨_, ⟨request, _, found, ⟨_, current⟩, type, head, _, lookup, rfl⟩, member⟩ := member
+    have := List.mem_of_find?_eq_some found
+    have same := List.find?_some found
+    simp at same
+    subst same
+    refine ⟨request, this, by simpa [guard_eq_some] using current, ?_⟩
+    simp [List.lookup] at lookup member ⊢
+    grind
+  | call name request =>
+    rcases called (code := code) (log := log) (name := name) (request := request) with
+      ⟨app, type, input, position, events, next, allowed, run⟩ | ⟨app, allowed⟩ | failed
+    · rw [run, List.mem_cons] at member
+      rcases member with rfl | member
+      · exact .inr (.inr ⟨app, type, input, position, next, rfl⟩)
+      · exact .inl ⟨app, allowed event member⟩
+    · exact .inl ⟨app, allowed event member⟩
+    · exact .inr (.inl (failed event member))
+
+/-! ## Configurations -/
+
+/-- The numbers of the configurations in the order of the log. -/
+def Log.numbers (log : Log) : List Nat := log.events.filterMap fun (event, _) =>
+  match event with | ⟨["configuration"], some (.configuration c)⟩ => some c.number | _ => none
+
+theorem begin_other {c : Configuration} {event : Event} (member : event ∈ c.begin log) : event.key ≠ ["configuration"] := by
+  rcases begin_published member with ⟨_, rfl, _⟩ | ⟨_, h⟩ <;> intro same <;> simp_all
+
+/-- Only a deployment publishes `configuration`. -/
+theorem only_deploy {transaction : Transaction} {event : Event} (member : event ∈ transaction.run code log)
+    (key : event.key = ["configuration"]) : ∃ c, transaction = .deploy c := by
+  have h := published member
+  cases transaction with
+  | deploy c => exact ⟨c, rfl⟩
+  | observe => obtain ⟨_, _, _, h⟩ := h; simp [key] at h
+  | answer => obtain ⟨_, _, _, head, h | rfl⟩ := h <;> simp_all
+  | call => rcases h with ⟨_, h⟩ | ⟨_, _, rfl⟩ | ⟨_, _, _, _, _, rfl⟩ <;> simp_all [App.may, reserved]
+
+theorem numbers_other {entry : Entry} (other : ∀ event ∈ entry.events, event.key ≠ ["configuration"]) :
+    Log.numbers (log ++ [entry]) = log.numbers := by
+  rw [Log.numbers, events_append, List.filterMap_append]
+  suffices h : (entry.events.zipIdx entry.position).filterMap _ = [] by rw [h, List.append_nil]; rfl
+  rw [List.filterMap_eq_nil_iff]
+  rintro ⟨event, position⟩ member
+  have := other event (List.fst_mem_of_mem_zipIdx member)
+  grind
+
+theorem configuration_other {entry : Entry} (other : ∀ event ∈ entry.events, event.key ≠ ["configuration"]) :
+    Log.configuration (log ++ [entry]) = log.configuration := by
+  simp [Log.configuration, Log.value, current_append other]
+
+/-- The configurations have the numbers 1, 2, 3 and so on, and the current one has the last number. -/
+theorem numbered (valid : Valid code log) : log.numbers = List.range' 1 log.configuration.number := by
+  refine valid_induction rfl ?_ valid
+  intro log position transaction valid last ih
+  by_cases deploys : ∃ event ∈ transaction.run code log, event.key = ["configuration"]
+  · obtain ⟨event, member, key⟩ := deploys
+    obtain ⟨c, rfl⟩ := only_deploy member key
+    have number := (published member).1
+    have run : Transaction.run code log (.deploy c) = ⟨["configuration"], some (.configuration c)⟩ :: c.begin log := by
+      simp only [Transaction.run] at member ⊢
+      split at member <;> simp_all
+    rw [run]
+    have configuration : Log.configuration (log ++ [⟨position, .deploy c, ⟨["configuration"], some (.configuration c)⟩ :: c.begin log⟩]) = c := by
+      have : Log.current (log ++ [⟨position, .deploy c, ⟨["configuration"], some (.configuration c)⟩ :: c.begin log⟩]) ["configuration"] =
+          some (.configuration c, position) := by
+        rw [current_eq_some (run ▸ sorted (valid_append.2 ⟨valid, rfl, last⟩)), events_append]
+        refine ⟨by simp, ?_⟩
+        intro event later member key
+        rcases List.mem_append.1 member with member | member
+        · exact Nat.le_of_lt (last _ member)
+        · rw [List.zipIdx_cons, List.mem_cons] at member
+          rcases member with h | member
+          · cases h; exact Nat.le_refl _
+          · exact absurd key (begin_other (List.fst_mem_of_mem_zipIdx member))
+      simp [Log.configuration, Log.value, this]
+    rw [configuration, number, List.range'_1_concat, ← ih, Log.numbers, events_append, List.filterMap_append,
+      List.zipIdx_cons, List.filterMap_cons]
+    have : ((c.begin log).zipIdx (position + 1)).filterMap (fun (event, _) =>
+        match event with | ⟨["configuration"], some (.configuration c)⟩ => some c.number | _ => none) = [] := by
+      rw [List.filterMap_eq_nil_iff]
+      rintro ⟨event, position⟩ member
+      have := begin_other (List.fst_mem_of_mem_zipIdx member)
+      grind
+    rw [this]
+    simp [number, Log.numbers, Nat.add_comm]
+  · have other : ∀ event ∈ transaction.run code log, event.key ≠ ["configuration"] := by
+      intro event member key; exact deploys ⟨event, member, key⟩
+    rw [numbers_other other, configuration_other other]; exact ih
+
+/-! ## Answers -/
+
+/-- Whether a later event has the key of the event at a position. -/
+def Log.ended (log : Log) (position : Nat) : Prop :=
+  ∃ event other later, (event, position) ∈ log.events ∧ (other, later) ∈ log.events ∧ other.key = event.key ∧ position < later
+
+theorem ended_append {position : Nat} : log.ended position → Log.ended (log ++ [entry]) position := by
+  rintro ⟨event, other, later, member, member', rest⟩
+  rw [Log.ended, events_append]
+  exact ⟨event, other, later, List.mem_append_left _ member, List.mem_append_left _ member', rest⟩
+
+theorem answered_ends {position next : Nat} {response : String} (valid : Valid code log) (last : ∀ event ∈ log.events, event.2 < next)
+    (answered : Transaction.run code log (.answer position response) ≠ []) : ¬ log.ended position ∧
+      Log.ended (log ++ [⟨next, .answer position response, Transaction.run code log (.answer position response)⟩]) position := by
+  have sorted := sorted valid
+  obtain ⟨event, member⟩ := List.exists_mem_of_ne_nil _ answered
+  obtain ⟨request, found, current, _, _⟩ := published member
+  obtain ⟨⟨value, place⟩, held, same⟩ := Option.map_eq_some_iff.1 current
+  rw [show place = position from same] at held
+  constructor
+  · rintro ⟨event, other, later, member, member', same, less⟩
+    cases position_unique sorted member found
+    exact absurd (((current_eq_some sorted).1 held).2 other later member' same) (Nat.not_le.2 less)
+  · have removed : ⟨request.key, none⟩ ∈ Transaction.run code log (.answer position response) := by
+      simp only [Transaction.run, mem_getD] at member ⊢
+      simp [Option.bind_eq_some_iff] at member ⊢
+      obtain ⟨_, ⟨request', _, found', guarded, type, head, _, lookup, rfl⟩, _⟩ := member
+      have same := List.find?_some found'
+      simp at same
+      subst same
+      cases position_unique sorted found (List.mem_of_find?_eq_some found')
+      exact ⟨_, ⟨request, _, found', guarded, type, head, _, lookup, rfl⟩, by simp⟩
+    obtain ⟨index, less, equal⟩ := List.mem_iff_getElem.1 removed
+    refine ⟨request, ⟨request.key, none⟩, next + index, ?_, ?_, rfl, Nat.lt_add_right _ (last _ found)⟩ <;>
+      rw [events_append, List.mem_append]
+    · exact .inl found
+    · exact .inr (List.mem_iff_getElem.2 ⟨index, by simpa using less, by simp [equal]⟩)
+
+/-- A request is answered at most once, whoever has performed it and however often. -/
+theorem answered_once {position place : Nat} {first second : String} {answer : List Event} (answered : answer ≠ [])
+    (valid : Valid code (before ++ [⟨place, .answer position first, answer⟩] ++ after ++ [entry]))
+    (again : entry.transaction = .answer position second) : entry.events = [] := by
+  have ⟨earlier, equal, last⟩ := valid_append.1 valid
+  have ⟨valid', start, last'⟩ := valid_append.1 (valid_prefix earlier)
+  simp only at start last'
+  subst start
+  have : Log.ended (before ++ [⟨place, .answer position first, Transaction.run code before (.answer position first)⟩] ++ after)
+      position := by
+    clear valid earlier equal last
+    induction after using append_induction with
+    | nil => rw [List.append_nil]; exact (answered_ends valid' last' answered).2
+    | append after last ih => rw [← List.append_assoc]; exact ended_append ih
+  rw [equal, again]
+  apply Classical.byContradiction
+  intro nonempty
+  exact (answered_ends earlier last nonempty).1 this
+
+/-! ## Handled events -/
+
+theorem nodup_eraseDups {α} [BEq α] [LawfulBEq α] : ∀ list : List α, list.eraseDups.Nodup
+  | [] => by simp
+  | a :: list => by
+    rw [List.eraseDups_cons, List.nodup_cons]
+    exact ⟨by simp, nodup_eraseDups _⟩
+termination_by list => list.length
+decreasing_by simp; exact Nat.lt_succ_of_le (List.length_filter_le ..)
+
+/-- No transaction publishes the progress of an app twice. -/
+theorem handled_distinct (transaction : Transaction) : (transaction.run code log).Pairwise fun a b =>
+    ∀ id, a.key = "handled" :: id → b.key = "handled" :: id → a.value = none ∨ b.value = none := by
+  have none_handled {events : List Event} (h : ∀ event ∈ events, event.key.head? ≠ some "handled") : events.Pairwise fun a b =>
+      ∀ id, a.key = "handled" :: id → b.key = "handled" :: id → a.value = none ∨ b.value = none := by
+    refine List.Pairwise.imp_of_mem (R := fun _ _ => True) ?_ (List.pairwise_of_forall fun _ _ => trivial)
+    intro a b ha _ _ id key; exact absurd (by simp [key]) (h a ha)
+  cases transaction with
+  | deploy c =>
+    simp only [Transaction.run]
+    split
+    · refine List.pairwise_cons.2 ⟨by simp, ?_⟩
+      simp only [Configuration.begin, List.pairwise_append, List.pairwise_map]
+      refine ⟨?_, List.pairwise_of_forall fun _ _ => by simp, ?_⟩
+      · refine List.Pairwise.imp ?_ (List.Pairwise.filter _ (List.nodup_iff_pairwise_ne.1 (nodup_eraseDups _)))
+        intro a b different id ha hb; exact absurd (ha.trans hb.symm) different
+      · intro _ _ b hb _ _ _
+        obtain ⟨_, _, rfl⟩ := List.mem_map.1 hb; exact .inr rfl
+    · exact .nil
+  | observe | answer =>
+    refine none_handled fun event member head => ?_
+    have h := published member
+    simp only at h
+    first
+    | obtain ⟨_, member, _, h⟩ := h; simp [← h, observed] at head member; simp_all
+    | obtain ⟨_, _, _, h, h' | rfl⟩ := h <;> simp_all
+  | call name request =>
+    rcases called (code := code) (log := log) (name := name) (request := request) with
+      ⟨app, type, input, position, events, _, allowed, run⟩ | ⟨app, allowed⟩ | failed
+    · rw [run]
+      have other : ∀ event ∈ events, event.key.head? ≠ some "handled" := by
+        intro event member; have := allowed event member; simp [App.may, reserved] at this; exact this.2.2.1
+      exact List.pairwise_cons.2 ⟨fun b hb id _ key => absurd (by simp [key]) (other b hb), none_handled other⟩
+    · exact none_handled fun event member => by have := allowed event member; simp [App.may, reserved] at this; exact this.2.2.1
+    · exact none_handled fun event member => by obtain ⟨_, _, rfl⟩ := failed event member; simp
+
+theorem handled_eq_some {name : String} {type : Key} {handled : Nat} (h : log.handled name type = some handled) :
+    (∃ place, log.current (["handled", name] ++ type) = some (.position handled, place)) ∨
+      log.current (["handled", name] ++ type) = some (.start, handled) := by
+  unfold Log.handled at h
+  split at h <;> simp_all
+
+theorem next_eq_some {name : String} {app : App} {type : Key} {event : Event} {position : Nat}
+    (h : log.next name app = some (type, event, position)) : (event, position) ∈ log.events ∧ type ∈ app.handles ∧
+      ∃ handled, log.handled name type = some handled ∧ handled < position := by
+  obtain ⟨⟨event, place⟩, found, h⟩ := List.exists_of_findSome?_eq_some h
+  obtain ⟨type', handles, h⟩ := List.exists_of_findSome?_eq_some h
+  split at h
+  · rename_i less
+    cases h
+    obtain ⟨handled, h, less⟩ := Option.any_eq_true _ _ |>.1 less.2
+    exact ⟨found, handles, handled, h, by simpa using less⟩
+  · cases h
+
+/-- An app handles each event at most once, in the order of the log: the positions that it publishes increase. -/
+theorem handled_increases (valid : Valid code log) {id : Key} {p₁ p₂ q₁ q₂ : Nat}
+    (first : (⟨"handled" :: id, some (.position p₁)⟩, q₁) ∈ log.events)
+    (second : (⟨"handled" :: id, some (.position p₂)⟩, q₂) ∈ log.events) (order : q₁ < q₂) : p₁ < p₂ := by
+  suffices h : (∀ p q, (⟨"handled" :: id, some (.position p)⟩, q) ∈ log.events → p ≤ q) ∧
+      ∀ p₁ p₂ q₁ q₂, (⟨"handled" :: id, some (.position p₁)⟩, q₁) ∈ log.events →
+        (⟨"handled" :: id, some (.position p₂)⟩, q₂) ∈ log.events → q₁ < q₂ → p₁ < p₂ from h.2 _ _ _ _ first second order
+  clear first second order
+  refine valid_induction ?_ ?_ valid
+  · exact ⟨fun _ _ h => absurd h List.not_mem_nil, fun _ _ _ _ h => absurd h List.not_mem_nil⟩
+  intro log position transaction valid last ⟨bounded, increases⟩
+  have sorted := sorted valid
+  -- What a new event says about the old ones.
+  have new : ∀ p, ⟨"handled" :: id, some (.position p)⟩ ∈ transaction.run code log → p < position ∧
+      ∀ p₁ q₁, (⟨"handled" :: id, some (.position p₁)⟩, q₁) ∈ log.events → p₁ < p := by
+    intro p member
+    have h := published member
+    cases transaction with
+    | deploy c =>
+      rcases h.2 with h | h
+      · cases h
+      · rcases begin_published h with ⟨_, h, _⟩ | ⟨h, _⟩ <;> cases h
+    | observe => obtain ⟨type, h, _, same⟩ := h; cases (List.cons.inj same).1; simp [observed] at h
+    | answer => obtain ⟨_, _, _, _, h | h⟩ := h <;> simp at h
+    | call name request =>
+      rcases h with ⟨_, h⟩ | ⟨_, _, h⟩ | ⟨app, type, input, place, next, h⟩
+      · simp [App.may, reserved] at h
+      · simp at h
+      · cases h
+        obtain ⟨found, _, handled, h, less⟩ := next_eq_some next
+        refine ⟨last _ found, fun p₁ q₁ old => Nat.lt_of_le_of_lt ?_ less⟩
+        rcases handled_eq_some h with ⟨place, current⟩ | current <;>
+          have ⟨current, latest⟩ := (current_eq_some sorted).1 current
+        · rcases Nat.lt_or_eq_of_le (latest _ _ old rfl) with less | rfl
+          · exact Nat.le_of_lt (increases _ _ _ _ old current less)
+          · cases position_unique sorted old current; exact Nat.le_refl _
+        · exact Nat.le_trans (bounded _ _ old) (latest _ _ old rfl)
+  constructor
+  · intro p q member
+    rw [events_append, List.mem_append] at member
+    rcases member with member | member
+    · exact bounded _ _ member
+    · have := new p (List.fst_mem_of_mem_zipIdx member); have := (List.mem_zipIdx member).1; simp only at this; omega
+  · intro p₁ p₂ q₁ q₂ first second order
+    rw [events_append, List.mem_append] at first second
+    rcases first with first | first <;> rcases second with second | second
+    · exact increases _ _ _ _ first second order
+    · exact (new p₂ (List.fst_mem_of_mem_zipIdx second)).2 _ _ first
+    · have := last _ second; have := (List.mem_zipIdx first).1; simp only at this; omega
+    · have distinct := handled_distinct (code := code) (log := log) transaction
+      rw [List.pairwise_iff_getElem] at distinct
+      simp only at first second
+      obtain ⟨_, _, a⟩ := List.mem_zipIdx first
+      obtain ⟨_, _, b⟩ := List.mem_zipIdx second
+      have := distinct (q₁ - position) (q₂ - position) (by omega) (by omega) (by omega) id (by simp [← a]) (by simp [← b])
+      simp [← a, ← b] at this
+
+end Locket

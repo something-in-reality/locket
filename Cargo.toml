@@ -33,6 +33,7 @@ bip39 = "3"
 blake3 = "1"
 bytes = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
+crc32c = "0.6"
 data-encoding = "2"
 derive_more = { version = "2", features = ["debug", "display", "from", "into"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
@@ -78,6 +79,7 @@ wasmtime-wasi-http = { version = "52.0.1", default-features = false, features = 
 wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros"] }
 wit-parser = { version = "0.264", default-features = false, features = ["decoding"] }
 zeroize = "1"
+zstd = { version = "0.14", default-features = false }
 
 # The tests of the runtime compile apps, which takes ten times as long without optimization.
 [profile.dev.package]

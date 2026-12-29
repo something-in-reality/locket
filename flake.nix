@@ -136,20 +136,29 @@
             state = import ./nix/tests/state.nix { inherit self pkgs; };
           }
         )
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
+          proofs = (import ./proofs { inherit pkgs rust-overlay; }).check;
+        }
       );
-      devShells = each (pkgs: {
-        default = (craneFor pkgs).devShell {
-          packages = [
-            pkgs.cargo-nextest
-            # The tests of `locket-web` order certificates from it.
-            pkgs.pebble
-            # They ask it for the port of Pebble.
-            pkgs.lsof
-          ];
-          # The checks before a push.
-          shellHook = "git config core.hooksPath .githooks";
-        };
-      });
+      devShells = each (
+        pkgs:
+        {
+          default = (craneFor pkgs).devShell {
+            packages = [
+              pkgs.cargo-nextest
+              # The tests of `locket-web` order certificates from it.
+              pkgs.pebble
+              # They ask it for the port of Pebble.
+              pkgs.lsof
+            ];
+            # The checks before a push.
+            shellHook = "git config core.hooksPath .githooks";
+          };
+        }
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
+          proofs = (import ./proofs { inherit pkgs rust-overlay; }).shell;
+        }
+      );
       formatter = each (pkgs: pkgs.nixfmt-tree);
     };
 }
