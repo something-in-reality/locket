@@ -101,11 +101,17 @@
             test = craneLib.cargoTest (
               args
               // {
+                # iroh determines the addresses of a host only if it has an interface other than the loopback, which a
+                # build does not. `.githooks/pre-push` runs this test.
+                cargoTestExtraArgs = "--no-fail-fast -- --skip a_public_host_publishes_its_addresses";
                 nativeBuildInputs = [
+                  pkgs.git
                   pkgs.lsof
                   pkgs.pebble
                 ];
                 LOG_RUNS = 500;
+                # An HTTP client loads the certificates of the system, which a build does not have.
+                SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
                 SEEDS = 100;
               }
             );
