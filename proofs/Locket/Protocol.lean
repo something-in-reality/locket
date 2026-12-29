@@ -67,6 +67,8 @@ def Ordered.last (ordered : Ordered) : Nat := ordered.position + ordered.batch.e
 structure File where
   (first last : Nat) (batches : List Ordered) (process : Nat)
 
+deriving instance DecidableEq for Batch, Ordered, File
+
 def File.isOpening (file : File) : Prop := file.first = file.last ∧ file.batches = []
 
 /-- The log of a process: the files that it has read or created, and the batches that are not durable yet. -/
