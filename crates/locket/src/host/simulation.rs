@@ -246,7 +246,10 @@ impl World {
         let kept = kept.chain(self.chosen).collect::<BTreeSet<_>>();
         self.generations.retain(|id, _| kept.contains(id));
         let used = self.generations.values().map(|generation| &generation.system);
-        let used = used.chain([&self.running, &self.booted]).collect::<BTreeSet<_>>();
+        // The entry that they prefer can be older than each generation of its system.
+        let chosen = self.chosen.and_then(|id| self.entries.get(&id)).map(|entry| &entry.system);
+        let used = used.chain([&self.running, &self.booted]).chain(chosen);
+        let used = used.collect::<BTreeSet<_>>();
         self.store.retain(|system| used.contains(system));
         self.log.push("collect garbage".into());
     }
