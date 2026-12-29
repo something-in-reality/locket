@@ -1,0 +1,11 @@
+{
+  "name": "locket-app",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@bytecodealliance/jco-transpile": "0.26.0",
+    "@bytecodealliance/preview3-shim": "0.15.1",
+    "idiomorph": "0.8.0"
+  }
+}
