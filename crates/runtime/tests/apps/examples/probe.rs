@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use exports::test::shop::on_command::{Command, Guest, Meta};
+use exports::test::shop::on_task::{Guest, Meta, Task};
 use futures::{FutureExt, StreamExt, join, stream::FuturesUnordered};
 use locket::{
     events::request::Request,
@@ -67,14 +67,14 @@ async fn copy(original: &Blob) -> (Blob, Vec<usize>) {
 }
 
 impl Guest for Probe {
-    async fn handle(event: Meta, value: Option<Command>) {
+    async fn handle(event: Meta, value: Option<Task>) {
         match value {
-            Some(Command::Inputs) => {
+            Some(Task::Inputs) => {
                 let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
                 let random = RandomState::new().hash_one(0);
                 publish(&event.id, format!("{time} {random}"));
             }
-            Some(Command::Notes) => {
+            Some(Task::Notes) => {
                 publish("list/a", "first".into());
                 publish("list/a", "second".into());
                 publish("list/b", "removed".into());
@@ -84,41 +84,41 @@ impl Guest for Probe {
                 let ids = note::list("list").into_iter().map(|(id, _)| id);
                 publish(&event.id, format!("{read}; {}", ids.collect::<Vec<_>>().join(", ")));
             }
-            Some(Command::Panic) => {
+            Some(Task::Panic) => {
                 note::publish(&event.id, None);
                 panic!("asked to");
             }
-            Some(Command::Endless) => loop {
+            Some(Task::Endless) => loop {
                 black_box(());
             },
-            Some(Command::Send(path)) => {
+            Some(Task::Send(path)) => {
                 println!("sending to {path}");
                 let (_, contents) = wit_stream::new();
                 let body = blob::store(contents).await;
                 let request = Request { method: "GET".into(), path, headers: Vec::new(), body };
                 service::send(&event.id, &request);
             }
-            Some(Command::Numbers) => {
+            Some(Task::Numbers) => {
                 std::thread::sleep(Duration::from_secs(600));
                 publish(&event.id, unsafe { numbers() });
             }
-            Some(Command::Memory) => {
+            Some(Task::Memory) => {
                 let mut memory = Vec::new();
                 loop {
                     memory.push(black_box(vec![1_u8; 1 << 20]));
                 }
             }
-            Some(Command::Copy(original)) => {
+            Some(Task::Copy(original)) => {
                 let (contents, sizes) = copy(&original).await;
                 let middle = blob::load(&original, original.size / 2).collect().await.len();
                 file::publish(&event.id, Some(&File { contents }));
                 publish(&event.id, format!("{middle} {sizes:?}"));
             }
-            Some(Command::Forge) => {
+            Some(Task::Forge) => {
                 let contents = Blob { digest: "0".repeat(64), size: 1 };
                 file::publish(&event.id, Some(&File { contents }));
             }
-            Some(Command::Race((one, other))) => {
+            Some(Task::Race((one, other))) => {
                 let load = async |name, blob| {
                     blob::load(&blob, 0).collect().await;
                     name

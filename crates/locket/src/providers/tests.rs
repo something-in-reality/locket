@@ -13,8 +13,8 @@ use http::{Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use jiff::Timestamp;
 use locket_core::{
-    Address, AppendError, Author, Batch, Connected, Declared, Digest, Key, Log, Outcome, Page,
-    Position, Route, SecretKey, Switched, Target,
+    Address, AppendError, Author, Batch, Command, Connected, Declared, Digest, Key, Log, Outcome,
+    Output, Page, Position, Route, SecretKey, Switched, Target,
 };
 use locket_log::{Store, storage};
 use locket_runtime::{Body, Outside};
@@ -62,6 +62,10 @@ impl Outside for Vendor {
         let mut response = Response::new(Body::new(answer));
         *response.status_mut() = status;
         Ok(response)
+    }
+
+    fn run(&self, _: Command) -> impl Future<Output = Output> + Send {
+        pending()
     }
 
     fn now(&self) -> Timestamp {

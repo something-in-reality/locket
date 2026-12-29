@@ -166,7 +166,7 @@ impl Store {
     /// The events of a batch with a call are of this call on the host `author`.
     #[must_use]
     pub fn log(&self, author: Author) -> Local {
-        Local { shared: Arc::clone(&self.0), author, is_durable: true }
+        Local { shared: Arc::clone(&self.0), author, is_durable: true, size_factor: 1 }
     }
 
     /// Waits until this process can't use the log anymore, and returns the reason.
@@ -220,8 +220,10 @@ impl Shared {
                 Action::Create(name, file) => {
                     if files::create(&self.storage, name, &file).await? {
                         self.log().created();
-                    } else if let Some(file) = files::read(&self.storage, name).await? {
-                        self.log().exists(&file);
+                    } else {
+                        // Only a later process deletes the file.
+                        let file = files::read(&self.storage, name).await?;
+                        self.log().exists(&file.ok_or(Error::Replaced)?);
                     }
                 }
                 // The storage can be unavailable.
@@ -239,7 +241,7 @@ impl Shared {
     /// Runs each compaction, and deletes what it replaces.
     async fn compact(&self) -> Result<Infallible, Error> {
         loop {
-            for (name, file) in self.wait(|log| log.compact(self.now())).await {
+            for (name, file) in self.wait(protocol::Log::compact).await {
                 let file = files::encode(&file);
                 let write = || files::write(&self.storage, files::log(name), &file[..]);
                 files::retry(write).await?;
@@ -260,9 +262,18 @@ pub struct Local {
     author: Author,
     /// Whether its futures wait until the events are durable.
     is_durable: bool,
+    size_factor: usize,
 }
 
 impl Local {
+    /// Returns the same log, for which an event has `factor` times its size. A simulation reaches the
+    /// limits of the log by it with little data.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_size_factor(self, factor: usize) -> Self {
+        Self { size_factor: factor, ..self }
+    }
+
     /// Returns `reply`, for a durable log when every event that has been ordered up to now is so.
     async fn release<T>(&self, reply: T) -> T {
         if self.is_durable {
@@ -288,12 +299,14 @@ impl Local {
         }
         let event = |(key, value): (Key, Option<Encoded>)| {
             let blobs = value.iter().flat_map(Encoded::blobs).chain(request);
+            // The rest of an event takes about 200 bytes.
+            let size =
+                200 + key.to_string().len() + value.as_ref().map_or(0, |it| it.bytes().len());
             protocol::Event {
                 is_removal: value.is_none(),
                 events: named.clone(),
                 blobs: blobs.map(|digest| (*digest).into()).collect(),
-                // The rest of an event takes about 200 bytes.
-                size: 200 + key.to_string().len() + value.as_ref().map_or(0, |it| it.bytes().len()),
+                size: size * self.size_factor,
                 key,
                 value: Value { value, author: author.clone() },
             }

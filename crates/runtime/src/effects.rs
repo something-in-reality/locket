@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, io, slice, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io, slice,
+    sync::Arc,
+    time::Duration,
+};
 
 use bytes::Bytes;
 use futures::{TryStreamExt as _, stream::try_unfold};
@@ -7,7 +12,8 @@ use http_body::Frame;
 use http_body_util::{BodyExt as _, StreamBody, combinators::UnsyncBoxBody};
 use jiff::Timestamp;
 use locket_core::{
-    Answer, AppName, AppendError, Author, Batch, Blob, Event, HostName, Key, Log, Record, Request,
+    Answer, AppName, AppendError, Author, Batch, Blob, Command, Event, HostName, Key, Log, Output,
+    Record, Request,
 };
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
@@ -18,7 +24,7 @@ use crate::blob;
 /// The contents of a request or a response, which are read while they are transferred.
 pub type Body = UnsyncBoxBody<Bytes, io::Error>;
 
-/// The network, the clock and the randomness that apps use.
+/// The network, the programs, the clock and the randomness that apps use.
 ///
 /// `locket host` implements it with the network. A simulation generates answers, faults and times from
 /// a seed, and runs under [tokio's paused clock](https://docs.rs/tokio/latest/tokio/time/fn.pause.html), which measures the intervals
@@ -33,6 +39,12 @@ pub trait Outside: Send + Sync + 'static {
         &self,
         request: http::Request<Body>,
     ) -> impl Future<Output = io::Result<http::Response<Body>>> + Send;
+
+    /// Runs a program of this host as root, and returns at least the first [`KEPT`] bytes of each of
+    /// its outputs, if it prints as much.
+    ///
+    /// Dropping the future ends the program.
+    fn run(&self, command: Command) -> impl Future<Output = Output> + Send;
 
     /// Returns the time.
     fn now(&self) -> Timestamp;
@@ -54,65 +66,121 @@ pub(crate) struct Account {
 /// The time after which another host than the publisher of a request performs it.
 const DELAY: Duration = Duration::from_secs(100);
 
-/// Performs the requests of an app.
+/// The number of bytes that an outcome keeps of the headers of a response, and of each output of a
+/// program. Twice as much is less than the largest value of the log.
+pub const KEPT: usize = 500_000;
+
+/// Performs each effect, which is a current event of the type `E` below `prefix`, and publishes the
+/// outcome in place of it.
 ///
-/// The host that has published a request sends it at once. Every other host that runs the app
-/// sends it if there is no answer after [`DELAY`], so a request can be sent twice.
-pub(crate) async fn perform<L: Log + 'static, O: Outside>(
+/// `act` returns the future of the outcome, or `None` if this host does not perform the effect. The
+/// future is dropped when a later event replaces or removes the effect. An effect without an outcome
+/// is performed again after a restart.
+async fn perform<L: Log + 'static, E: Record, O: Record + Send, F>(
     log: &Arc<L>,
-    outside: &Arc<O>,
-    app: &AppName,
-    host: &HostName,
-    accounts: &Arc<BTreeMap<String, Account>>,
-) {
-    let prefix = Request::key(app);
+    prefix: Key,
+    act: impl Fn(&Event, &E) -> Option<F>,
+) where
+    F: Future<Output = O> + Send + 'static,
+{
     let mut performed = BTreeMap::<Key, AbortOnDropHandle<()>>::new();
     let mut after = None;
     loop {
         let page = log.read(slice::from_ref(&prefix), after).await;
         after = Some(page.position);
         for event in page.events {
-            // A later event replaces the request, or removes it.
             performed.remove(&event.key);
-            if event.value.is_some() {
-                let is_own =
-                    matches!(&event.author, Author::App(_, publisher) if publisher == host);
-                let delay = if is_own { Duration::ZERO } else { DELAY };
-                let (key, log, outside) = (event.key.clone(), log.clone(), outside.clone());
-                let task = attempt(log, outside, accounts.clone(), event, delay);
-                performed.insert(key, AbortOnDropHandle::new(tokio::spawn(task)));
-            }
+            let effect = event.decode::<E>().ok().flatten();
+            let Some(outcome) = effect.and_then(|effect| act(&event, &effect)) else { continue };
+            let (key, log) = (event.key.clone(), log.clone());
+            let task = async move {
+                let outcome = outcome.await;
+                loop {
+                    let page = log.read(slice::from_ref(&event.key), None).await;
+                    // The effect has an outcome, or is replaced or withdrawn.
+                    if page.events.iter().all(|it| it.position != event.position) {
+                        return;
+                    }
+                    let mut batch = Batch::after(page.position);
+                    batch.publish(event.key.id(), Some(&outcome));
+                    batch.publish::<E>(event.key.id(), None);
+                    match log.append(batch).await {
+                        Ok(_) => return,
+                        Err(AppendError::Conflict) => {}
+                        Err(error) => {
+                            return tracing::error!("no outcome of `{}`: {error}", event.key);
+                        }
+                    }
+                }
+            };
+            performed.insert(key, AbortOnDropHandle::new(tokio::spawn(task)));
         }
     }
 }
 
-/// Sends a request until it is answered, and publishes the answer.
-async fn attempt<L: Log + 'static, O: Outside>(
-    log: Arc<L>,
-    outside: Arc<O>,
-    accounts: Arc<BTreeMap<String, Account>>,
-    event: Event,
-    delay: Duration,
+// r[effect.sender]
+/// Performs the requests of an app.
+///
+/// The host that has published a request sends it at once. Every other host that runs the app
+/// sends it if there is no answer after [`DELAY`], so a request can be sent twice.
+pub(crate) async fn requests<L: Log + 'static, O: Outside>(
+    log: &Arc<L>,
+    outside: &Arc<O>,
+    app: &AppName,
+    host: &HostName,
+    accounts: &BTreeMap<String, Account>,
 ) {
-    let id = event.key.id();
-    let account = id.split('/').nth(1).and_then(|name| accounts.get(name));
-    let (Ok(Some(request)), Some(account)) = (event.decode::<Request>(), account) else { return };
-    let Ok(request) = to_http(&request, account, &event) else { return };
+    perform(log, Request::key(app), |event, request| {
+        let account = accounts.get(event.key.id().split('/').nth(1)?)?;
+        let request = to_http(request, account, event).ok()?;
+        let is_own = matches!(&event.author, Author::App(_, publisher) if publisher == host);
+        let delay = if is_own { Duration::ZERO } else { DELAY };
+        Some(answer(log.clone(), outside.clone(), request, delay))
+    })
+    .await;
+}
+
+// r[effect.root]
+/// Runs the commands of an app for this host, which the configuration permits to the app on `hosts`.
+pub(crate) async fn commands<L: Log + 'static, O: Outside>(
+    log: &Arc<L>,
+    outside: &Arc<O>,
+    app: &AppName,
+    host: &HostName,
+    hosts: &BTreeSet<HostName>,
+) {
+    let prefix = Command::key(format_args!("{app}/{host}"));
+    perform(log, prefix, |event, command: &Command| {
+        let Author::App(call, publisher) = &event.author else { return None };
+        let is_permitted = call.app == *app && hosts.contains(publisher);
+        let (outside, command) = (outside.clone(), command.clone());
+        is_permitted.then_some(async move {
+            let mut output = outside.run(command).await;
+            // r[effect.size]
+            output.stdout.truncate(KEPT);
+            output.stderr.truncate(KEPT);
+            output
+        })
+    })
+    .await;
+}
+
+// r[effect.retry]
+/// Sends a request until it is answered.
+async fn answer<L: Log + 'static>(
+    log: Arc<L>,
+    outside: Arc<impl Outside>,
+    request: http::Request<Blob>,
+    delay: Duration,
+) -> Answer {
     sleep(delay).await;
     let mut interval = Duration::from_secs(1);
-    let answer = loop {
+    loop {
         match send(&log, &*outside, request.clone()).await {
-            Ok(answer) => break answer,
+            Ok(answer) => return answer,
             Err(_) => sleep(interval).await,
         }
         interval = (2 * interval).min(Duration::from_secs(100));
-    };
-    let mut batch = Batch::after(event.position);
-    batch.publish(&id, Some(&answer));
-    batch.publish::<Request>(&id, None);
-    // On a conflict, the request has been answered, replaced or withdrawn.
-    if let Err(error @ AppendError::TooLarge(_)) = log.append(batch).await {
-        tracing::error!("the answer to `{id}` can't be appended: {error}");
     }
 }
 
@@ -136,7 +204,14 @@ async fn send<L: Log + 'static>(
     let body = blob::store(&**log, parts).await?;
     let text = |value: &HeaderValue| String::from_utf8_lossy(value.as_bytes()).into_owned();
     let headers = head.headers.iter().map(|(name, value)| (name.to_string(), text(value)));
-    Ok(Answer { status: head.status.as_u16(), headers: headers.collect(), body })
+    // r[effect.size]
+    let mut size = 0;
+    let headers = headers.take_while(|(name, value)| {
+        size += name.len() + value.len() + 10;
+        size <= KEPT
+    });
+    let headers = headers.collect();
+    Ok(Answer { status: head.status.as_u16(), headers, body })
 }
 
 fn is_temporary(status: StatusCode) -> bool {

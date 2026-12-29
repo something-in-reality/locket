@@ -3,7 +3,7 @@
 use std::{fs::Permissions, io, os::unix::fs::PermissionsExt, path::Path};
 
 use anyhow::Result;
-use tokio::io::{AsyncRead, AsyncWrite, empty};
+use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, empty};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::{fs, process::Command};
 use tokio_util::either::Either;
@@ -32,6 +32,11 @@ pub(crate) trait Machine {
     /// Creates or replaces a file. Every user who can enter its directory can read it: `sshd`
     /// opens `authorized_keys` as the user who logs in.
     async fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()>;
+
+    /// Creates a file that has no name, and is removed when it is closed.
+    fn temporary(&self) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Unpin> {
+        tempfile::tempfile().map(fs::File::from_std)
+    }
 
     /// Connects to `address`, the path of a Unix socket or an IP address with a port.
     async fn connect(&self, address: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin>;
