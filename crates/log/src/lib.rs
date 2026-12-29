@@ -239,7 +239,7 @@ impl Shared {
     /// Runs each compaction, and deletes what it replaces.
     async fn compact(&self) -> Result<Infallible, Error> {
         loop {
-            for (name, file) in self.wait(|log| log.compact(self.now())).await {
+            for (name, file) in self.wait(protocol::Log::compact).await {
                 let file = files::encode(&file);
                 let write = || files::write(&self.storage, files::log(name), &file[..]);
                 files::retry(write).await?;
