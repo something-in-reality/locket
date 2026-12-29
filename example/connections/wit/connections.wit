@@ -1,0 +1,19 @@
+package example:hosts@1.0.0;
+
+/// How often a host has connected. The id is the name of the host.
+interface count {
+    record count { count: u64 }
+
+    /// Returns the count `id`.
+    read: func(id: string) -> option<count>;
+    /// Sets the count `id`, or removes it.
+    publish: func(id: string, value: option<count>);
+}
+
+/// An app that answers web requests also exports `wasi:http/handler`, as `example/comments` in the
+/// repository of Locket does.
+world connections {
+    /// Handles the events of the type `connected`.
+    export locket:events/on-connected@1.0.0;
+    import count;
+}

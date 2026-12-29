@@ -56,7 +56,7 @@
                 (lib.fileset.fileFilter (file: file.hasExt "wit" || file.type == "symlink") ./.)
                 # The texts of `locket`.
                 ./crates/locket/src
-                ./example/comments/flake.nix
+                ./example/connections/flake.nix
                 ./example/users/alice/default.nix
               ];
             };
@@ -68,6 +68,7 @@
                 ./example/alerts/Cargo.lock
                 ./example/clock/Cargo.lock
                 ./example/comments/Cargo.lock
+                ./example/connections/Cargo.lock
               ];
             };
             strictDeps = true;

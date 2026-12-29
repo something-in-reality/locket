@@ -91,6 +91,7 @@ static COMPONENTS: LazyLock<BTreeMap<&str, Vec<u8>>> = LazyLock::new(|| {
         ("../../example/alerts", "--lib", "", &["alerts"]),
         ("../../example/clock", "--lib", "", &["clock"]),
         ("../../example/comments", "--lib", "", &["comments"]),
+        ("../../example/connections", "--lib", "", &["connections"]),
     ];
     let mut components = BTreeMap::new();
     for (package, targets, folder, names) in packages {

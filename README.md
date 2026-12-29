@@ -50,9 +50,13 @@ have it at `/run/secrets/mail/relay`. Only root can read it. Give it to a servic
 `serviceConfig.LoadCredential = "relay:/run/secrets/mail/relay";`.
 
 ## Apps
-`locket app new guests` copies an app that answers web requests, and prints the lines for `flake.nix`. An app is a WebAssembly
-component in Rust. It keeps its state in the log, and has no files. `example/` has a second one, which sends an email when a
-host has returned to its previous system.
+`locket app new visits` makes an app that handles one type of event, and prints the lines for `flake.nix`. An app is a
+WebAssembly component. It keeps its state in the log, and has no files. `example/` has four:
+
+- `connections` counts how often each host has connected.
+- `alerts` sends an email when a host has returned to its previous system.
+- `clock` publishes an event when a time has come.
+- `comments` answers web requests.
 
 ## Keep, and what to do when something is lost
 Keep the 24 words, this repository, and a copy of the storage of the log.

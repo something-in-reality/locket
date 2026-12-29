@@ -15,13 +15,16 @@ const LOCKET: [(&str, &str); 4] = [
     ("users/alice.nix", include_str!("../../../example/users/alice/default.nix")),
 ];
 
-const APP: [(&str, &str); 6] = [
+const APP: [(&str, &str); 9] = [
     (".gitignore", "/target\n/result\n"),
-    ("Cargo.lock", include_str!("../../../example/comments/Cargo.lock")),
-    ("Cargo.toml", include_str!("../../../example/comments/Cargo.toml")),
-    ("flake.nix", include_str!("../../../example/comments/flake.nix")),
-    ("src/lib.rs", include_str!("../../../example/comments/src/lib.rs")),
-    ("wit/comments.wit", include_str!("../../../example/comments/wit/comments.wit")),
+    ("Cargo.lock", include_str!("../../../example/connections/Cargo.lock")),
+    ("Cargo.toml", include_str!("../../../example/connections/Cargo.toml")),
+    ("flake.nix", include_str!("../../../example/connections/flake.nix")),
+    ("src/lib.rs", include_str!("../../../example/connections/src/lib.rs")),
+    ("wit/connections.wit", include_str!("../../../example/connections/wit/connections.wit")),
+    ("wit/deps/events.wit", include_str!("../../../wit/events.wit")),
+    ("wit/deps/host.wit", include_str!("../../../wit/host.wit")),
+    ("wit/deps/log.wit", include_str!("../../../wit/log.wit")),
 ];
 
 /// Creates a locket in the new directory `name`. Its host is this machine, which stores the log.
@@ -52,16 +55,16 @@ pub(crate) async fn locket(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Creates an app that answers web requests in the new directory `name`.
+/// Creates an app that handles an event type in the new directory `name`.
 pub(crate) async fn app(name: &str) -> Result<()> {
-    create(name, &APP, &[("comments", name)])?;
+    create(name, &APP, &[("connections", name)])?;
     // Nix ignores what Git does not track in a repository.
     drop(nix::git(&["add", "--intent-to-add", name]).await);
     println!(
-        "`{name}` is a copy of the example `comments`. Add it to the `flake.nix` of your locket:\n
+        "`{name}` is a copy of the example `connections`. Add it to the `flake.nix` of your locket:\n
   inputs.{name}.url = \"path:./{name}\";
   inputs.{name}.inputs.locket.follows = \"locket\";\n
-  apps.{name} = {{ hosts = [ \"<host>\" ]; address = \"{name}.localhost\"; }};"
+  apps.{name} = {{ hosts = [ \"<host>\" ]; }};"
     );
     Ok(())
 }

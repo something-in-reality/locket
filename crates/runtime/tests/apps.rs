@@ -38,6 +38,7 @@ fn an_import_without_a_source_is_an_error() -> Result<()> {
         (app("alerts"), (world("alerts")?, BTreeMap::new())),
         (app("blog"), (world("comments")?, BTreeMap::new())),
         (app("clock"), (world("clock")?, BTreeMap::new())),
+        (app("connections"), (world("connections")?, BTreeMap::new())),
         (
             app("probe"),
             (world("probe")?, BTreeMap::from([("to".into(), Argument::Setting(String::new()))])),

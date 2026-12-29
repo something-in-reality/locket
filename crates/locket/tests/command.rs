@@ -83,7 +83,7 @@ fn a_new_app_has_its_name() {
     assert!(locket(directory.path(), &["app", "new", "blog"], "").status.success());
     for file in ["Cargo.toml", "Cargo.lock"] {
         let text = fs::read_to_string(directory.path().join("blog").join(file)).unwrap();
-        assert!(text.contains("name = \"blog\"") && !text.contains("comments"), "{file}");
+        assert!(text.contains("name = \"blog\"") && !text.contains("connections"), "{file}");
     }
     let wit = fs::read_to_string(directory.path().join("blog/wit/blog.wit")).unwrap();
     assert!(wit.contains("world blog {"));
