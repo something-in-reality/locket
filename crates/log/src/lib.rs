@@ -350,7 +350,7 @@ impl Log for Local {
             shared.log().stored(digest, shared.now());
         };
         let result = result.map_err(|rejection| match rejection {
-            Rejection::Conflict(key) => AppendError::Conflict(key),
+            Rejection::Conflict => AppendError::Conflict,
             Rejection::MissingBlob(digest) => AppendError::MissingBlob(digest.into()),
             Rejection::TooLarge(key) => AppendError::TooLarge(key),
         });

@@ -8,33 +8,37 @@
 //! # Storage
 //!
 //! The storage contains [`File`]s, each under a position as its *name*. A file states which events the
-//! log has in a range of positions, and takes the place of the files with a smaller name in this
-//! range. There are three forms:
+//! log has in a range of positions. There are three forms:
 //!
 //! | File | Name | Range |
 //! |---|---|---|
 //! | of a write | the first position after the durable ones | from the name on |
 //! | of an opening | the first position after the durable ones | the name, without an event |
-//! | of a compaction | a position that an earlier write has reserved | up to and including the name |
+//! | of a compaction | a position that an earlier write has reserved | from an earlier position on |
 //!
 //! The files of writes and openings are created only if the name does not exist. A process begins with
 //! the file of an opening, which is never deleted. It has the only name that the process before it can
 //! still create, so that process does not write anymore, whenever it continues.
 //!
-//! A compaction replaces every file by files with the events that are kept. It deletes the others after
-//! its last file is stored, and then the blobs that no event references.
+//! The files of a compaction contain the events that are kept. Their names are consecutive, and so are
+//! their ranges, from the first position to the last one that was reserved for the compaction. It is
+//! *complete* when all of them are stored. The log consists of the last complete compaction, and of the
+//! files with greater names of writes and openings. Every other file is without effect: the compaction
+//! has deleted what it does not contain, and an incomplete one has replaced nothing.
+//!
+//! A process deletes the files with smaller names after the compaction is complete, and then the blobs
+//! that no event references.
 //!
 //! # Requests of a replaced process
 //!
 //! A request can arrive after another process has opened the log, or has compacted it:
 //!
 //! - A file of a write has the name of the opening, and is not created. If it had already been stored
-//!   and was deleted by a compaction, it is stored again, with the same events, and the files of the
-//!   compaction have larger names.
-//! - A file of a compaction has the events of the files that it takes the place of, except those that
-//!   are not kept. The files of a later compaction have larger names and take the place of all.
-//! - The deletion of a file follows the files that take its place. No process creates a file with its
-//!   name again, except the same file as above.
+//!   and was deleted by a compaction, it is stored again, without effect.
+//! - A file of a compaction has no effect if a later compaction is complete. Otherwise, it can complete
+//!   its own. The log then has the same current events as before, but an event that had expired is
+//!   deleted, also if the call of a later one names it.
+//! - The deletion of a file follows the compaction that replaces it.
 //! - The deletion of a blob is harmless unless the blob is stored again before the deletion arrives. It
 //!   has not been stored or referenced for 30 days, and a replaced process ends within a minute. This is
 //!   an assumption: a machine that was suspended is not resumed after another process has opened the
@@ -175,8 +179,9 @@ pub struct Batch<V> {
 /// The reason why a batch is not appended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rejection {
-    /// The key has an event after the position from which the batch was computed.
-    Conflict(Key),
+    /// The batch was computed from an earlier state: a key that it publishes or has read has a later
+    /// event, or could have had one that was deleted.
+    Conflict,
     /// The storage does not have a blob that the batch references.
     MissingBlob(Digest),
     /// The value of the key is larger than 1 MiB, or the batch is larger than 8 MiB.
@@ -249,6 +254,37 @@ pub fn next<V>(files: &BTreeMap<Position, File<V>>) -> Position {
     last.next()
 }
 
+/// Returns the first and the last name of the last compaction that is complete. Without one, no
+/// position is between them.
+fn last_compaction<V>(files: &BTreeMap<Position, File<V>>) -> (Position, Position) {
+    let mut last = (Position::default().next(), Position::default());
+    for (name, file) in files {
+        if file.first < *name
+            && let Some(end) = compaction_end(files, *name)
+        {
+            last = (*name, end);
+        }
+    }
+    last
+}
+
+/// Returns the last name of the compaction whose first file has the name `name`, if it is complete.
+fn compaction_end<V>(files: &BTreeMap<Position, File<V>>, mut name: Position) -> Option<Position> {
+    let mut first = Position::default().next();
+    while let Some(file) = files.get(&name) {
+        if file.first != first {
+            return None;
+        }
+        // Only the last range contains the names, which were reserved for the compaction.
+        if file.last >= name {
+            return Some(name);
+        }
+        first = file.last.next();
+        name = name.next();
+    }
+    None
+}
+
 /// The log, for the one process that has opened it.
 #[derive(Clone, Debug)]
 pub struct Log<V> {
@@ -262,6 +298,8 @@ pub struct Log<V> {
     position: Position,
     /// The last position of the last file that is stored.
     durable: Position,
+    /// The last position of the last compaction. Events up to it can have been deleted.
+    compacted_to: Position,
     /// The size of the events that are not durable.
     pending: usize,
     /// The value of `now` before which the first event that is not durable waits for others.
@@ -294,7 +332,7 @@ impl<V> Log<V> {
     /// can write and compact it until then. So the caller begins again if a file does not exist anymore
     /// when it is read, if the name exists, or if the second list differs from the first by more than
     /// the opening. It does not have to read a file again: if the name was deleted and created again,
-    /// the files of a compaction take its place.
+    /// a complete compaction has replaced the file.
     ///
     /// # Errors
     ///
@@ -303,24 +341,14 @@ impl<V> Log<V> {
         files: BTreeMap<Position, File<V>>,
         blobs: BTreeMap<Digest, u64>,
     ) -> Result<Self, Position> {
-        let mut ranges = BTreeMap::new();
-        for file in files.values() {
-            let last = ranges.entry(file.first).or_insert(file.last);
-            *last = file.last.max(*last);
-        }
-        let mut position = Position::default();
-        for (first, last) in ranges {
-            if first > position.next() {
-                return Err(position.next());
-            }
-            position = position.max(last);
-        }
+        let (start, end) = last_compaction(&files);
         let mut log = Self {
             events: Vec::new(),
             current: BTreeMap::new(),
             blobs,
-            position,
-            durable: position,
+            position: Position::default(),
+            durable: Position::default(),
+            compacted_to: Position::default(),
             pending: 0,
             ready_at: 0,
             write_at: 0,
@@ -332,30 +360,29 @@ impl<V> Log<V> {
             compaction: None,
             is_replaced: false,
         };
-        let mut events = BTreeMap::new();
         for (name, file) in files {
+            let is_compacted = start <= name && name <= end;
+            if is_compacted {
+                log.compacted += file.size();
+                log.compacted_to = file.last;
+            }
             if !file.is_opening() {
                 log.files.insert(name);
-                if file.first < name {
-                    log.compacted += file.size();
-                    let mut kept = BTreeMap::new();
-                    for (position, event) in events {
-                        if position < file.first || position > file.last {
-                            kept.insert(position, event);
-                        }
-                    }
-                    events = kept;
-                } else {
+                if !is_compacted {
                     log.written += file.size() + REQUEST;
                 }
+            }
+            if is_compacted || name > end && file.first == name {
+                if file.first > log.position.next() {
+                    return Err(log.position.next());
+                }
+                log.position = file.last;
                 for event in file.events {
-                    events.insert(event.position, event);
+                    log.push(event);
                 }
             }
         }
-        for event in events.into_values() {
-            log.push(event);
-        }
+        log.durable = log.position;
         Ok(log)
     }
 
@@ -445,7 +472,8 @@ impl<V: Clone> Log<V> {
     /// Orders all events of `batch`, or none, and returns the position of the last one.
     ///
     /// A batch that the log contains is not appended again. A batch without events returns the
-    /// position up to which what it has read is unchanged.
+    /// position up to which what it has read is unchanged. A batch that was computed before the last
+    /// compaction conflicts, since the log can have deleted the events that decide this.
     ///
     /// # Errors
     ///
@@ -461,8 +489,8 @@ impl<V: Clone> Log<V> {
         if let Some(position) = appended {
             return Ok(position);
         }
-        if let Some(key) = self.conflict(&batch) {
-            return Err(Rejection::Conflict(key));
+        if batch.after < self.compacted_to || self.conflicts(&batch) {
+            return Err(Rejection::Conflict);
         }
         let size = self.size(&batch)?;
         if self.position == self.durable {
@@ -479,15 +507,15 @@ impl<V: Clone> Log<V> {
         Ok(self.position)
     }
 
-    /// Returns a key of a later event with which `batch` conflicts.
-    fn conflict(&self, batch: &Batch<V>) -> Option<Key> {
+    /// Returns whether a later event has a key that `batch` publishes or has read.
+    fn conflicts(&self, batch: &Batch<V>) -> bool {
         for event in &self.events[self.following_index(batch.after)..] {
             let key = &event.event.key;
             if starts_with_any(key, &batch.reads) || publishes(batch, key) {
-                return Some(key.clone());
+                return true;
             }
         }
-        None
+        false
     }
 
     /// Returns the size of `batch`, or the reason why it can't be appended.
@@ -667,6 +695,7 @@ impl<V: Clone> Log<V> {
         if !self.is_durable(end) {
             return None;
         }
+        self.compacted_to = end;
         let (expired, _) = self.expired(now);
         for event in mem::take(&mut self.events) {
             if !expired.contains(&event.position) {
@@ -988,6 +1017,73 @@ mod tests {
         }
         // The files of the openings and of the compaction.
         assert_eq!(opened.len(), 1 + count);
+    }
+
+    // r[log.durable]
+    #[test]
+    fn the_files_of_two_compactions_are_not_combined() {
+        let (mut first, mut files) = open(BTreeMap::new());
+        let order = append(&mut first, event("order", Some(1)), DAY);
+        // The files of a compaction are two.
+        for number in 0..70 {
+            let event = Event { size: 1 << 20, ..event(&format!("file/{number}"), Some(1)) };
+            append(&mut first, event, DAY);
+        }
+        append(&mut first, event("order", None), 2 * DAY);
+        write(&mut first, &mut files, 0);
+        let Action::Create(name, file) = first.poll(60 * DAY) else { panic!("none is due") };
+        files.insert(name, file);
+        first.created();
+        // They arrive after another process has opened the log and has begun a compaction, which
+        // keeps the event and its removal.
+        let late = first.compact(60 * DAY).unwrap();
+        let (mut second, mut files) = open(files);
+        append(&mut second, Event { events: vec![order], ..event("sale", Some(1)) }, 60 * DAY);
+        let mut now = write(&mut second, &mut files, 60 * DAY);
+        let expected = second.current(&[Key::ALL]).events;
+        while second.compaction.is_none() {
+            now += LOOK;
+            if let Action::Create(name, file) = second.poll(now) {
+                files.insert(name, file);
+                second.created();
+            }
+        }
+        let compacted = second.compact(now).unwrap();
+        assert_eq!((late.len(), compacted.len()), (2, 2));
+        let current = |files: &Files| reopen(files).current(&[Key::ALL]).events;
+        for (name, file) in [&compacted[..1], &late, &compacted[1..]].concat() {
+            assert!(files.insert(name, file).is_none());
+            assert_eq!(current(&files), expected);
+        }
+        for name in second.compacted(now).0 {
+            files.remove(&name);
+            assert_eq!(current(&files), expected);
+        }
+    }
+
+    // r[log.conflict]
+    #[test]
+    fn a_batch_from_before_a_compaction_conflicts() {
+        let (mut log, mut files) = open(BTreeMap::new());
+        append(&mut log, event("stock", Some(1)), DAY);
+        let batch = Batch {
+            id: 99,
+            after: log.position(),
+            reads: vec!["stock".into()],
+            events: vec![event("order", Some(1))],
+        };
+        let sold = append(&mut log, event("stock", None), 2 * DAY);
+        write(&mut log, &mut files, 0);
+        compact(&mut log, &mut files, 60 * DAY);
+        // The removal has been deleted.
+        assert_eq!(log.following(&[Key::ALL], batch.after).events, []);
+        let (conflict, now) = (Err(Rejection::Conflict), 60 * DAY);
+        assert_eq!(log.append(batch.clone(), now, now), conflict);
+        assert_eq!(reopen(&files).append(batch.clone(), now, now), conflict);
+        // Also a batch that the log had contained.
+        let repeated = Batch { id: 1, after: 1.into(), ..batch.clone() };
+        assert_eq!(log.append(repeated, now, now), conflict);
+        assert!(log.append(Batch { after: log.position(), ..batch }, now, now).unwrap() > sold);
     }
 
     #[test]

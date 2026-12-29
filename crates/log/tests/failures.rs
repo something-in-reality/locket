@@ -62,9 +62,8 @@ impl Record for Counter {
 struct History {
     /// The number of batches.
     batches: u32,
-    /// The batches whose append was dropped without an answer, with the times by the storage at which
-    /// they were computed.
-    unanswered: Vec<(Author, Batch, SystemTime)>,
+    /// The batches whose append was dropped without an answer.
+    unanswered: Vec<(Author, Batch)>,
     answers: Vec<(Author, Batch, Result<Position, AppendError>)>,
     /// Every event that was durable.
     events: BTreeMap<Position, Event>,
@@ -84,7 +83,7 @@ fn random_prefixes(rng: &mut SmallRng) -> Vec<Key> {
 /// An append, which the history contains if it is dropped without an answer.
 struct Append<'a> {
     history: &'a Shared,
-    batch: Option<(Author, Batch, SystemTime)>,
+    batch: Option<(Author, Batch)>,
 }
 
 impl Drop for Append<'_> {
@@ -93,16 +92,11 @@ impl Drop for Append<'_> {
     }
 }
 
-/// Appends batches with durable answers, and repeats those without an answer.
-///
-/// The log recognizes what has happened after a batch for 30 days, so no caller repeats it later.
+/// Appends batches with durable answers, and repeats those without an answer at any later time.
 async fn write(store: &Store, history: &Shared, objects: &Objects, mut rng: SmallRng) {
     loop {
-        let now = objects.now();
-        let unanswered = history.lock().unwrap().unanswered.pop_if(|(_, _, time)| {
-            now.duration_since(*time).is_ok_and(|age| age + Duration::from_secs(1) < 30 * DAY)
-        });
-        let (author, batch, time) = if let Some(unanswered) = unanswered {
+        let unanswered = history.lock().unwrap().unanswered.pop();
+        let (author, batch) = if let Some(unanswered) = unanswered {
             unanswered
         } else {
             let hosts = ["server", "workstation"].map(|name| Author::Host(name.parse().unwrap()));
@@ -130,13 +124,13 @@ async fn write(store: &Store, history: &Shared, objects: &Objects, mut rng: Smal
                 batch.reads.extend(reads.clone());
             }
             history.pages.push((reads, None, page, objects.now()));
-            (author, batch, now)
+            (author, batch)
         };
         let log = store.log(author.clone());
-        let mut append = Append { history, batch: Some((author, batch.clone(), time)) };
+        let mut append = Append { history, batch: Some((author, batch.clone())) };
         select! {
             result = log.append(batch) => {
-                let (author, batch, _) = append.batch.take().unwrap();
+                let (author, batch) = append.batch.take().unwrap();
                 history.lock().unwrap().answers.push((author, batch, result));
             }
             () = sleep(Duration::from_millis(rng.random_range(0..300))) => {}
@@ -445,6 +439,8 @@ fn check(kept: &[Event], history: &History, objects: &Objects) {
             && (batch.events.contains_key(&event.key)
                 || batch.reads.iter().any(|prefix| event.key.starts_with(prefix)))
     };
+    let compacted = objects.compacted.lock().unwrap();
+    let is_id = |(_, (key, _)): &(u64, (&Key, _))| key.starts_with(&Note::key("batch"));
     for (author, batch, result) in &history.answers {
         let author = match (author, &batch.call) {
             (Author::Host(host), Some(call)) => Author::App(call.clone(), host.clone()),
@@ -452,17 +448,22 @@ fn check(kept: &[Event], history: &History, objects: &Objects) {
         };
         match result {
             Ok(last) => {
-                let first = u64::from(*last) + 1 - batch.events.len() as u64;
-                let appended = history.events.range(Position::from(first)..=*last);
+                // The answer to a repeated batch is the position of its last event that is kept.
+                let (index, (id, _)) = (0..).zip(&batch.events).find(is_id).unwrap();
+                let id = history.events.values().find(|event| event.key == *id).unwrap();
+                let first = u64::from(id.position) - index;
+                let end = Position::from(first + batch.events.len() as u64);
+                assert!((Position::from(first)..end).contains(last));
+                let appended = history.events.range(Position::from(first)..end);
                 let appended: Vec<_> = appended.map(|(_, event)| event).collect();
                 assert!(appended.iter().map(|it| (&it.key, &it.value)).eq(&batch.events));
                 assert!(appended.iter().all(|event| event.author == author));
                 let mut before = history.events.range(..Position::from(first));
                 assert!(!before.any(|(_, event)| conflicts(batch, event)));
             }
-            Err(AppendError::Conflict(key)) => {
-                let is_conflict = |event: &Event| event.key == *key && conflicts(batch, event);
-                assert!(history.events.values().any(is_conflict));
+            Err(AppendError::Conflict) => {
+                let is_conflict = history.events.values().any(|event| conflicts(batch, event));
+                assert!(is_conflict || compacted.range(u64::from(batch.after) + 1..).count() > 0);
             }
             Err(error) => panic!("{error}"),
         }
@@ -599,7 +600,8 @@ async fn an_append_waits_while_many_events_are_not_durable() {
 
     bucket.is_down.store(false, Relaxed);
     for _ in 0..200 {
-        append().await.unwrap().unwrap();
+        // A compaction can run while an append waits.
+        while append().await.unwrap() == Err(AppendError::Conflict) {}
     }
 }
 
