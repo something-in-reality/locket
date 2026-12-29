@@ -864,7 +864,7 @@ fn system_at(number: usize) -> String {
 async fn live(
     mut random: StdRng,
     systems: BTreeMap<String, Kept>,
-    deployed: &[usize],
+    deployed: &[(usize, usize)],
     has_app: bool,
 ) -> Vec<String> {
     let paths = systems.keys().cloned().collect::<Vec<_>>();
@@ -898,8 +898,8 @@ async fn live(
         }
     };
     let surroundings = async {
-        for (number, system) in (1..).zip(deployed) {
-            deploy(number, *system, 0).await;
+        for (number, (system, component)) in (1..).zip(deployed) {
+            deploy(number, *system, *component).await;
             sleep(Duration::from_hours(1)).await;
         }
         let deployments = if deployed.is_empty() { random.random_range(1..6) } else { 0 };
@@ -1131,7 +1131,7 @@ fn a_host_takes_the_steps_of_the_diff() {
                 () = decide_natively(&log) => unreachable!(),
             };
             let systems = [(system_at(0), old), (system_at(1), new)];
-            live(random, systems.into(), &[1], false).await
+            live(random, systems.into(), &[(1, 0)], false).await
         });
         let steps = life.iter().filter_map(|line| line.strip_prefix("Step { kind: StepKind::"));
         let steps = steps.filter_map(|line| line.split(',').next()).map(str::to_lowercase);
@@ -1156,6 +1156,15 @@ fn a_host_ends_on_a_system_that_works() {
 // r[switch.newest]
 #[test]
 fn a_component_that_panics_is_replaced_by_the_next_deployment() {
+    let life = simulate(0, async |random| {
+        let good = Kept { kind: Kind::Good, kernel: 0, inhibitor: 0 };
+        let systems = [(system_at(0), good), (system_at(1), good)];
+        live(random, systems.into(), &[(1, 1), (1, 0)], true).await
+    });
+    let at = |text| life.iter().position(|line| line.starts_with(text));
+    assert!(at("Failed {").is_some() && at("1 Outcome").is_none(), "{life:#?}");
+    assert!(at("Failed {") < at("2 Outcome::Switched"), "{life:#?}");
+
     many_lives(50, true);
 }
 
@@ -1217,7 +1226,7 @@ fn a_release_that_cannot_open_the_log_is_replaced() {
         let life = simulate(seed, async |random| {
             let kept = |kind| Kept { kind, kernel: 0, inhibitor: 0 };
             let systems = [(system_at(0), kept(Kind::Good)), (system_at(1), kept(Kind::NoLog))];
-            live(random, systems.into(), &[1], false).await
+            live(random, systems.into(), &[(1, 0)], false).await
         });
         let boots = life.iter().filter_map(|line| line.strip_prefix("boot /nix/store/"));
         let boots = boots.filter_map(|line| line.split(' ').next()).collect::<Vec<_>>();
@@ -1240,7 +1249,7 @@ fn a_switch_that_breaks_the_network_ends_with_a_reboot() {
             ];
             // The system 1 has booted successfully when the host switches to it again, and the
             // system 2 makes the host boot the system 0 before that.
-            live(random, systems.into(), &[1, 2, 0, 1], false).await
+            live(random, systems.into(), &[(1, 0), (2, 0), (0, 0), (1, 0)], false).await
         });
         let outcome = life.iter().rfind(|line| line.starts_with("4 ")).expect("an outcome");
         assert!(outcome.contains("Switched"), "{outcome}");

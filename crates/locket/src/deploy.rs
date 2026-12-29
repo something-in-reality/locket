@@ -13,8 +13,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use locket_core::{
     App, AppName, AppendError, Archive, Argument, Author, Batch, Configuration, Connected,
-    Declared, Digest, Encoded, Encrypted, HostName, Log, Outcome, Position, Record, Route,
-    SecretKey, Signed, Step, Switched, System, Target, derive_key, is_private,
+    Declared, Digest, Encoded, Encrypted, Failed, HostName, Log, Machine, Outcome, Position,
+    Record, Route, SecretKey, Signed, Step, Switched, System, Target, derive_key, is_private,
 };
 use locket_log::{Store, storage};
 use locket_net::{Net, Public};
@@ -55,6 +55,14 @@ struct Linked {
     components: BTreeMap<Digest, PathBuf>,
     /// The DNS records of the modules.
     records: Vec<serde_json::Value>,
+}
+
+impl Linked {
+    /// Returns the app that decides the steps of the hosts.
+    fn decider(&self) -> Option<(&AppName, &App)> {
+        let decides = |app: &App| self.worlds[&app.component].publishes.contains_key(Step::TYPE);
+        self.declared.apps.iter().find(|(_, app)| decides(app))
+    }
 }
 
 /// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is set.
@@ -102,9 +110,7 @@ impl<L: Log> Locket<L> {
     /// Returns a line with the steps of each host whose system changes. The app that decides them runs
     /// on a copy of what it reads from the log.
     async fn steps(&self, old: &Hosts, new: &Hosts, next: &Linked) -> Result<Vec<String>> {
-        let publishes = |app: &App| next.worlds[&app.component].publishes.contains_key(Step::TYPE);
-        let app = next.declared.apps.iter().find(|(_, app)| publishes(app));
-        let Some((name, app)) = app else { return Ok(Vec::new()) };
+        let Some((name, app)) = next.decider() else { return Ok(Vec::new()) };
         let host = app.hosts.first().context("an app has a host")?;
         let store = Store::open(storage("memory:///", None)?).await?;
         let log = store.log(Author::Host(host.clone()));
@@ -158,7 +164,7 @@ impl<L: Log> Locket<L> {
         let named = providers::names(account.as_ref(), &self.log, declared, records).await;
         let position = self.publish(&next, &linked).await?;
         println!("deployment {number}");
-        let succeeded = self.follow(position, &next, |line| println!("{line}")).await;
+        let succeeded = self.follow(position, &next, &linked, |line| println!("{line}")).await;
         // An address was not known yet.
         if named.is_err() {
             providers::names(account.as_ref(), &self.log, declared, records).await?;
@@ -341,7 +347,13 @@ impl<L: Log> Locket<L> {
     /// Prints the outcome of each host, and returns whether all have switched.
     ///
     /// It does not wait for the hosts that are offline.
-    async fn follow(&self, start: Position, next: &Configuration, print: impl Fn(String)) -> bool {
+    async fn follow(
+        &self,
+        start: Position,
+        next: &Configuration,
+        linked: &Linked,
+        print: impl Fn(String),
+    ) -> bool {
         let (mut after, time) = (start, Instant::now());
         let mut hosts: BTreeSet<_> = next.hosts.keys().map(HostName::to_string).collect();
         let width = hosts.iter().map(String::len).max().unwrap_or(0);
@@ -350,12 +362,19 @@ impl<L: Log> Locket<L> {
         for host in hosts.extract_if(.., |host| !is_online(host)) {
             print(format!("  {host:width$}  offline, switches when it connects"));
         }
+        let decider = linked.decider().map(|(app, _)| app);
+        let failed = decider.map(|app| Failed::key(format_args!("{app}/{}", Machine::TYPE)));
+        let keys = failed.into_iter().chain([Switched::key("")]).collect::<Vec<_>>();
         let (mut pending, mut succeeded) = (BTreeSet::new(), true);
         // A host that is pending can stay so for days.
         while !hosts.is_subset(&pending) {
-            let page = self.log.read(&[Switched::key("")], Some(after)).await;
+            let page = self.log.read(&keys, Some(after)).await;
             after = page.position;
             for event in page.events {
+                if let (Some(app), Ok(Some(Failed { reason }))) = (decider, event.decode()) {
+                    print(format!("app `{app}` has failed, so no host switches: {reason}"));
+                    return false;
+                }
                 let (host, seconds) = (event.key.id(), time.elapsed().as_secs());
                 let Ok(Some(Switched { number, outcome })) = event.decode() else { continue };
                 if number < next.number || !hosts.contains(&host) {
@@ -423,7 +442,7 @@ fn routes(
 mod tests {
     use std::{cell::RefCell, os::unix::fs::symlink, path::Path};
 
-    use locket_core::{Command, Failed, Handled, Key, Request};
+    use locket_core::{Command, Handled, Key, Request};
     use locket_log::Local;
     use serde_json::json;
 
@@ -509,17 +528,22 @@ mod tests {
         assert!(publish(&configuration(2, &[]), &[]).await.is_err(), "the number is taken");
     }
 
-    #[tokio::test]
-    async fn the_steps_of_the_hosts_are_printed() {
-        let (locket, directory) = (locket().await, tempfile::tempdir().unwrap());
-        let component = directory.path().join("switch.wasm");
+    /// Links the app `switch`, whose component is in `directory`.
+    async fn with_switch(locket: &Locket<Local>, directory: &Path) -> Linked {
+        let component = directory.join("switch.wasm");
         fs::write(&component, &COMPONENTS[0]).unwrap();
         let app = json!({
             "hosts": ["server"], "component": component, "outputs": "", "settings": {},
             "secrets": {},
         });
         let apps = [("switch".parse().unwrap(), serde_json::from_value(app).unwrap())].into();
-        let next = locket.link(&locket.deployed().await.unwrap(), apps).unwrap();
+        locket.link(&locket.deployed().await.unwrap(), apps).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_steps_of_the_hosts_are_printed() {
+        let (locket, directory) = (locket().await, tempfile::tempdir().unwrap());
+        let next = with_switch(&locket, directory.path()).await;
         // The kernel of each system and its name.
         let system = |name: &str, kernel: &str| {
             let path = directory.path().join(name);
@@ -633,7 +657,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_outcome_of_each_host_that_is_online_is_printed() {
-        let locket = locket().await;
+        let (locket, directory) = (locket().await, tempfile::tempdir().unwrap());
+        let linked = with_switch(&locket, directory.path()).await;
         let start = locket.deployed().await.unwrap();
         let system = System {
             id: locket.key.public(),
@@ -659,7 +684,7 @@ mod tests {
 
         let lines = RefCell::new(Vec::new());
         let print = |line| lines.borrow_mut().push(line);
-        let (succeeded, ()) = tokio::join!(locket.follow(after, &next, print), async {
+        let (succeeded, ()) = tokio::join!(locket.follow(after, &next, &linked, print), async {
             publish("server", 1, Outcome::Failed("late".into())).await;
             publish("mail", 2, Outcome::Pending).await;
             publish("web", 2, Outcome::Pending).await;
@@ -674,6 +699,16 @@ mod tests {
             "  mail    came back to its previous system  0 s: no boot",
             "  server  switched  0 s",
         ];
-        assert_eq!(lines.into_inner(), expected);
+        assert_eq!(lines.take(), expected);
+
+        let failed = Failed { reason: "a defect".into() };
+        let after = locket.log.read(&[], None).await.position;
+        let mut batch = Batch::after(after);
+        batch.publish(format_args!("switch/{}", Machine::TYPE), Some(&failed));
+        let failed = locket.log.append(batch);
+        let (succeeded, _) = tokio::join!(locket.follow(after, &next, &linked, print), failed);
+        assert!(!succeeded);
+        let expected = "app `switch` has failed, so no host switches: a defect";
+        assert_eq!(lines.into_inner().last().unwrap(), expected);
     }
 }
