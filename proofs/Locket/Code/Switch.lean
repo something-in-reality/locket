@@ -88,4 +88,19 @@ theorem next_reboot (machine : Machine) (reboot : action machine = .Do .Reboot) 
 theorem next_waits (machine : Machine) (switching : machine.activity = .Switching) : action machine = .Wait := by
   each machine
 
+/-! ## Examples -/
+
+/-- A host without the system copies it, makes it the next one, and reboots into it. -/
+example : follow ⟨.Missing, .NeedsReboot, .Idle, none⟩ [true, true, true] = ⟨.Next, .Wanted, .Idle, some .Boot⟩ ∧
+    action (follow ⟨.Missing, .NeedsReboot, .Idle, none⟩ [true, true, true]) = .End .Switched := by
+  simp [action, next, once_eq, follow, ended, after]
+
+/-- If `Boot` has no effect, the host has failed. -/
+example : action (follow ⟨.Missing, .NeedsReboot, .Idle, none⟩ [true, false, true]) = .End .Failed := by
+  simp [action, next, once_eq, follow, ended, after]
+
+/-- A reboot is repeated, whatever was tried. -/
+example (tried : Option Step) : action ⟨.Next, .NeedsReboot, .Idle, tried⟩ = .Do .Reboot := by
+  simp [action, next]
+
 end Locket.Switch
