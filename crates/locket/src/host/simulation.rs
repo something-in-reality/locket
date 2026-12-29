@@ -927,7 +927,9 @@ async fn live(
         sleep(Duration::from_hours(4)).await;
         let world = world.lock().expect("no panic");
         let boots = boots(&world) - before;
-        assert!(boots < 12, "the host reboots without end: {boots} {:#?}", world.log);
+        // Each entry has three attempts.
+        let limit = 3 * world.entries.len() + 6;
+        assert!(boots <= limit, "the host reboots without end: {boots} {:#?}", world.log);
     };
     // The order is always the same, so that a seed has one result.
     select! {
