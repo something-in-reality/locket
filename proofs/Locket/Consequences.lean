@@ -326,6 +326,49 @@ theorem answered_ends {position next : Nat} {response : String} (valid : Valid c
     · exact .inl found
     · exact .inr (List.mem_iff_getElem.2 ⟨index, by simpa using less, by simp [equal]⟩)
 
+/-- A request stays current until it is answered, an app publishes its key again, or no app of a new configuration may publish it. -/
+theorem request_kept {request : Event} {position : Nat} (valid : Valid code (history ++ [entry]))
+    (current : (history.log.current request.key).map (·.2) = some position) (head : request.key.head? ∈ [some "request", some "command"]) :
+    ((History.log (history ++ [entry])).current request.key).map (·.2) = some position ∨ (∃ response, entry.transaction = .answer position response) ∨
+      (∃ c, entry.transaction = .deploy c ∧ ¬ c.apps.any (·.2.may request.key)) ∨
+      (∃ name input expired, entry.transaction = .call name input expired) ∧ ∃ event ∈ entry.events, event.key = request.key := by
+  by_cases other : ∀ event ∈ entry.events, event.key ≠ request.key
+  · exact .inl (by rw [current_append other]; exact current)
+  · obtain ⟨event, member, same⟩ : ∃ event ∈ entry.events, event.key = request.key := by simpa using other
+    have run := member
+    rw [(valid_append.1 valid).2.1] at run
+    rw [← same] at head current ⊢
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at head
+    refine .inr ?_
+    cases transaction : entry.transaction with
+    | deploy c =>
+      rw [transaction] at run
+      have facts := published run
+      refine .inr (.inl ⟨c, rfl, ?_⟩)
+      rcases facts.2 with rfl | begun
+      · simp at head
+      · simp only [Configuration.begin, List.mem_append, List.mem_map, List.mem_filter, List.mem_eraseDups, List.mem_flatMap] at begun
+        rcases begun with ⟨key, ⟨⟨app, _, type, _, rfl⟩, _⟩, rfl⟩ | ⟨old, ⟨_, h⟩, rfl⟩
+        · simp at head
+        · simp at h ⊢; exact h.2.2.2
+    | observe host states =>
+      rw [transaction] at run
+      have facts := published run
+      obtain ⟨type, observed, isPrefix⟩ := facts
+      obtain ⟨rest, equal⟩ := isPrefix
+      rw [← equal] at head
+      simp [Locket.observed] at observed head
+      rcases observed with rfl | rfl | rfl <;> simp at head
+    | answer place response =>
+      rw [transaction] at run
+      have facts := published run
+      obtain ⟨request', _, current', _, isAnswer | rfl⟩ := facts
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at isAnswer
+        rcases head with head | head <;> rw [head] at isAnswer <;> simp at isAnswer
+      · rw [show (history.log.current request'.key).map (·.2) = some place from current'] at current
+        cases current; exact .inl ⟨response, rfl⟩
+    | call name input expired => exact .inr (.inr ⟨⟨name, input, expired, rfl⟩, event, member, rfl⟩)
+
 /-- A request is answered at most once, whoever has performed it and however often. -/
 theorem answered_once {position place : Nat} {first second : String} {answer : List Event} (answered : answer ≠ [])
     (valid : Valid code (before ++ [⟨place, .answer position first, answer⟩] ++ after ++ [entry]))

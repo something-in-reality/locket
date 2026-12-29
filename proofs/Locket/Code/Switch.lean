@@ -1,4 +1,4 @@
-import Locket.Code.Translated
+import Locket.Code.Funs
 
 /-!
 # `switch::next`
