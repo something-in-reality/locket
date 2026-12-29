@@ -12,7 +12,7 @@ The design is a refinement in three layers: whatever a layer does, the one above
 | Protocol | `Locket/Protocol.lean` | processes that open the log, the storage, batches, lost messages, crashes, takeover, compaction, expiry |
 | Code | `Locket/Code/` | processes that call the functions of `crates/protocol`, translated by [Charon](https://github.com/AeneasVerif/charon) and [Aeneas](https://github.com/AeneasVerif/aeneas) |
 
-`Locket/Host.lean` specifies a host, which does not trust the log. `Locket/Examples.lean` contains short histories, each with the verdict of the specification. Read these first. `Locket/Run.lean` contains a run of the protocol with a takeover and a compaction, and shows for several of its rules a history that is invalid without them. `Locket/Code/System.lean` states what the callers of the code and the storage do, and `Locket/Code/Example.lean` evaluates the translated functions in a takeover and a compaction.
+`Locket/Host.lean` specifies a host, which does not trust the log. `Locket/Examples.lean` contains short histories, each with the verdict of the specification. Read these first. `Locket/Run.lean` contains a run of the protocol with a takeover and a compaction, and shows for several of its rules a history that is invalid without them. `Locket/Code/System.lean` states what the callers of the code and the storage do. `Locket/App.lean` states what a host does that runs an app, and `Locket/Code/App.lean` connects it with `app.rs`. `Locket/Code/Example.lean` evaluates the translated functions in a takeover, a compaction and a call.
 
 ## What is proved
 
@@ -37,6 +37,14 @@ Of every run of the functions of `log.rs`, with any number of processes (`Locket
 The proof covers `next`, `opening`, `open`, `append`, `poll`, `created`, `exists`, `compact`, `compacted`, `is_durable`, `current` and `following`, with all functions that they call.
 
 An app that has not handled an event within 30 days after another one has replaced it does not receive it. The transaction `call` names these events, and the specification permits this only for events that are not current.
+
+Of `App::next` in `crates/protocol/src/app.rs`, for a host that follows its documentation (`Locket/Code/App.lean`). Its pages can be from several processes:
+
+- `next_call`: if `next` returns `Call`, the batch that the documentation describes is one of the transaction `call`, with the first event that the app has not handled. So everything above holds of a history with such batches. By `handled_increases`, several hosts that run the same app handle an event at most once.
+- `next_read`: if `next` returns `Read`, the app has handled every event up to the position that the host has read, except those that have expired. The next read begins at this position or later.
+- `next_end`: `next` returns `End` only if the app has no handler, another configuration is current, or a call has failed.
+- `state_keys` and `prefixes_keys`: `state` returns the keys of the configuration, of the positions and of the failures. `prefixes` returns these and the prefixes of the events.
+- `pages_consistent`: the pages that hosts have received show one valid history. The pages of a process do so unless another process has taken over the log. Then the batches of its apps do not become durable.
 
 Of every host, whatever it receives (`Locket/Host.lean`):
 
@@ -65,9 +73,11 @@ Of `switch::next` in `crates/protocol/src/switch.rs`, for every `Machine` (`Lock
 - That a `Machine` describes the host correctly, and that the caller of `next` performs the step that it returns.
 - That a host acts as `Host.act` does.
 - Anything about the storage, BLAKE3 or NixOS.
+- That `App::next`, `state` and `prefixes` return: like for `log.rs`, a statement about them is one about the calls that return.
+- That `crates/runtime` does what `Locket/App.lean` states. Tests check this.
 - Progress: an event that is never handled does not make a history invalid, and a run of the protocol can stop at any step.
 
-The protocol has no limits on sizes. The specification has no time, author, blob, secret, shape of a type or successor of a commit, and does not contain the response to a web request. A web request that publishes nothing is a transaction without events.
+The protocol has no limits on sizes. The specification has no time, author, blob, secret, shape or version of a type or successor of a commit, and does not contain the response to a web request. A web request that publishes nothing is a transaction without events.
 
 ## Assumptions
 
@@ -76,6 +86,12 @@ The protocol has no limits on sizes. The specification has no time, author, blob
 - Two batches have different ids, which are random numbers of 128 bits.
 - A batch names every value that its transaction has read (`Batch.Computed`).
 - A caller uses the current state, and the reply to a batch without events, only if its position is not before one that the caller has received.
+- A host that runs an app (`Reads` and `Loaded.Calls` in `Locket/App.lean`):
+  - It has loaded the app from a configuration that it has received, with a handler for each type. The prefix of `answer` and `output` ends with the name of the app.
+  - `state` contains the current events of one page with the keys that `App::state` returns. The position of a page is not before that of an earlier one.
+  - `events` are those of the page that answers the last `Read`, with the prefixes that `App::prefixes` returns. `read` is the position of this page. Before the first one, there are no events, and `read` is 0.
+  - The batch of a call is computed from the position of `state`. It names the keys of the state and everything that the component has read.
+  - If the component returns, the batch contains the position of the event and what the component has published, which its arguments permit. Otherwise it contains the failure alone. The specification does not know why a call fails: a panic, an event that is not permitted, a blob that is missing and a batch that is too large are failures of the component.
 - `signed` holds only of what the holder of the key has signed (Ed25519).
 - The types of the standard library that Aeneas does not define do what `Locket/Code/TypesExternal.lean` and `Locket/Code/FunsExternal.lean` state: a `BTreeMap` is a sorted list of entries, a `BTreeSet` one of elements, and strings have the order of their code points. These are definitions, not axioms.
 - `Clone` of a value returns the same value.

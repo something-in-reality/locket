@@ -58,13 +58,13 @@ def empty : Page := ⟨1, [], true⟩
 def page : Page := ⟨5, [(deployed one, 3), (start "mail" "order", 4), (machine "not stored", 5)], true⟩
 
 theorem deployment_computed : deployment.Computed code (· ∈ [empty]) empty empty (fun _ => none) :=
-  ⟨⟨.head _, by decide⟩, ⟨.head _, by nofun⟩, fun _ _ => ⟨empty, .head _, by decide, rfl⟩, by decide, fun _ _ => rfl, by decide, by nofun⟩
+  ⟨⟨.head _, by decide⟩, ⟨.page _ (.head _), by nofun⟩, fun _ _ => ⟨empty, .head _, by decide, rfl⟩, by decide, fun _ _ => rfl, by decide, by nofun⟩
 
 theorem before_computed : before.Computed code (· ∈ [empty]) empty empty (fun _ => none) :=
-  ⟨⟨.head _, by decide⟩, ⟨.head _, by nofun⟩, fun _ _ => ⟨empty, .head _, by decide, rfl⟩, by decide, fun _ _ => rfl, by decide, by nofun⟩
+  ⟨⟨.head _, by decide⟩, ⟨.page _ (.head _), by nofun⟩, fun _ _ => ⟨empty, .head _, by decide, rfl⟩, by decide, fun _ _ => rfl, by decide, by nofun⟩
 
 theorem after_computed : after.Computed code (· ∈ [page]) page page page.log.value :=
-  ⟨⟨.head _, by decide⟩, ⟨.head _, by nofun⟩, fun _ _ => ⟨page, .head _, by decide, rfl⟩, by decide, fun _ _ => rfl, by decide, by nofun⟩
+  ⟨⟨.head _, by decide⟩, ⟨.page _ (.head _), by nofun⟩, fun _ _ => ⟨page, .head _, by decide, rfl⟩, by decide, fun _ _ => rfl, by decide, by nofun⟩
 
 theorem read_last : Files.Read ⟨[opening 1 1, opening 2 2, opening 3 9], [(compaction, 0)]⟩ compaction [opening 3 9] := by
   refine ⟨.inr ⟨by decide, fun index less => ?_⟩, ?_, fun file => ?_, by decide⟩
@@ -103,7 +103,7 @@ theorem run : ∃ s, Reachable code s ∧ Valid code s.history ∧
   have h := Reachable.step _ _ h (.append 2 _ deployment rfl (.inl (.tail _ (.head _))) (by decide))
   have h := Reachable.step _ _ h (.append 2 _ before rfl (.inl (.head _)) (by decide))
   have h := Reachable.step _ _ h (.read 2 _ page rfl (by decide) (by decide) (by decide))
-  have h := Reachable.step _ _ h (.append 2 _ after rfl (.inr ⟨page, page, _, after_computed⟩) (by decide))
+  have h := Reachable.step _ _ h (.append 2 _ after rfl (.inr fun _ => ⟨page, page, _, after_computed⟩) (by decide))
   have h := Reachable.step _ _ h (.write 2 _ 3 written rfl rfl (by decide) (by nofun) rfl)
   have h := Reachable.step _ _ h (.create written (.head _) (by decide))
   have h := Reachable.step _ _ h (.created 2 _ written rfl rfl (.head _))

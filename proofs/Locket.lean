@@ -11,7 +11,8 @@ open Lean Locket in
 run_cmd
   for theorem_ in [
       ``numbered, ``handled_increases, ``answered_once, ``request_kept, ``Protocol.refines, ``Protocol.readable, ``Protocol.durable,
-      ``Code.implements, ``Code.current_ok, ``Code.following_ok, ``runs_signed, ``installs_increase, ``Switch.next_eq, ``Switch.next_ends, ``Switch.next_ends_always, ``Switch.next_switched,
+      ``Code.implements, ``Code.current_ok, ``Code.following_ok, ``Code.state_keys, ``Code.prefixes_keys, ``Code.next_read, ``Code.next_call, ``Code.next_end,
+      ``Code.pages_consistent, ``runs_signed, ``installs_increase, ``Switch.next_eq, ``Switch.next_ends, ``Switch.next_ends_always, ``Switch.next_switched,
       ``Switch.next_once, ``Switch.next_reboot, ``Switch.next_waits] do
     let axioms ← collectAxioms theorem_
     logInfo m!"{theorem_}: {axioms}"

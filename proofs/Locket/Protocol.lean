@@ -41,19 +41,25 @@ def states (c : Configuration) : Transaction → List Key
   | .deploy _ => [["failed"], ["request"], ["command"]]
   | .observe .. | .answer .. => []
   | .call _ (some _) _ => [["configuration"]]
-  | .call name none _ => ["configuration"] :: ["handled", name] ::
-      ((c.apps.lookup name).elim [] (·.handles)).map (["failed", name] ++ ·)
+  | .call name none _ => ["configuration"] :: ((c.apps.lookup name).elim [] (·.handles)).flatMap fun type =>
+      [["handled", name] ++ type, ["failed", name] ++ type]
 
 /-- Whether the caller of a batch can use a page of current events. -/
 def Batch.Uses (batch : Batch) (page : Page) : Prop :=
   page.isCurrent ∧ batch.after ≤ page.position ∧ page.position ≤ batch.last
+
+/-- What a host has read by one page or several, each after the position of the one before. They can be from different processes. -/
+inductive Received (pages : Page → Prop) : Page → Prop
+  | page (page) : pages page → Received pages page
+  | «then» (page next) : Received pages page → pages next → page.position ≤ next.position →
+      Received pages ⟨next.position, page.log ++ next.log.filter (page.position < ·.2), false⟩
 
 /-- A batch is computed from `page`, and an app takes its next event from `next`. A component reads each value when it needs it,
 so `value` can be from other pages. -/
 structure Batch.Computed (code : String → Component) (pages : Page → Prop) (batch : Batch) (page next : Page)
     (value : Key → Option Value) : Prop where
   fromPage : pages page ∧ batch.Uses page
-  fromNext : pages next ∧ ∀ name expired, batch.transaction = .call name none expired → expired = next.expired
+  fromNext : Received pages next ∧ ∀ name expired, batch.transaction = .call name none expired → expired = next.expired
   fromPages : ∀ key, batch.hasRead key → ∃ other, pages other ∧ batch.Uses other ∧ value key = other.log.value key
   events : batch.events = batch.transaction.run (fun name input _ => code name input value) page.log next.log
   /-- `reads` names everything that the component has read: with the same values, the events are the same. -/
@@ -62,6 +68,31 @@ structure Batch.Computed (code : String → Component) (pages : Page → Prop) (
   states : states page.log.configuration batch.transaction ⊆ batch.reads
   /-- A batch without events is sent only for a web request, whose response depends on what the call has read. -/
   isEmpty : batch.events = [] → ∃ name request expired, batch.transaction = .call name (some request) expired
+
+/-! ## Pages of one history -/
+
+/-- Whether a compaction keeps enough: the last event of a key is kept, unless it is a removal and no event of the key is. -/
+def Keeps (log kept : Log) : Prop := kept.Sublist log ∧ ∀ key, kept.findRev? (·.1.key = key) = log.findRev? (·.1.key = key) ∨
+  log.current key = none ∧ kept.findRev? (·.1.key = key) = none
+
+/-- Whether a position is not within an entry. -/
+def Between (position : Nat) (history : History) : Prop :=
+  ∀ entry ∈ history, entry.position ≤ position → entry.position + entry.events.length - 1 ≤ position
+
+/-- What a page has of `history`. The events that it does not have were superseded in `durable`. -/
+def Page.Shows (page : Page) (history durable : History) : Prop :=
+  page.log = (upto page.position history.log).filter (·.2 ∉ page.expired) ∧
+  (∀ event ∈ history.log, event.2 ∈ page.expired → event ∈ durable.log ∧ ¬ durable.log.isCurrent event.1 event.2) ∧
+  (page.isCurrent → Keeps (upto page.position history.log) page.log ∧ Between page.position history)
+
+/-- The pages show one valid history. `durable` is a beginning of it. -/
+def Consistent (code : String → Component) (pages : Page → Prop) : Prop :=
+  ∃ history durable, Valid code history ∧ durable <+: history ∧ ∀ page, pages page → page.Shows history durable
+
+/-- An app of a process computes its batches from what this process has. While another process has the log, this can be of no
+valid history. Then a batch with events can be any, and it does not become durable. -/
+def Batch.FromApp (code : String → Component) (pages : Page → Prop) (batch : Batch) : Prop :=
+  batch.events = [] ∨ Consistent code pages → ∃ page next value, batch.Computed code pages page next value
 
 /-! ## Files -/
 
@@ -84,10 +115,6 @@ structure Compaction where
   (start last count : Nat) (log : Log)
 
 deriving instance DecidableEq for Batch, Ordered, File, Compaction
-
-/-- Whether a compaction keeps enough: the last event of a key is kept, unless it is a removal and no event of the key is. -/
-def Keeps (log kept : Log) : Prop := kept.Sublist log ∧ ∀ key, kept.findRev? (·.1.key = key) = log.findRev? (·.1.key = key) ∨
-  log.current key = none ∧ kept.findRev? (·.1.key = key) = none
 
 /-- The files in the storage: those of writes and openings, and those of compactions with their numbers. -/
 structure Files where
@@ -186,7 +213,7 @@ def State.history (s : State) : History := historyOf (batchesOf s.chain)
 
 /-- Whether a process can receive a batch: from another host, or from an app of its own. -/
 def State.has (s : State) (code : String → Component) (process : Process) (batch : Batch) : Prop :=
-  batch ∈ s.batches ∨ ∃ page next value, batch.Computed code (· ∈ process.pages) page next value
+  batch ∈ s.batches ∨ batch.FromApp code (· ∈ process.pages)
 
 inductive Step (code : String → Component) (s : State) : State → Prop
   /-- A process reads the files, and requests to create one with the next name. -/

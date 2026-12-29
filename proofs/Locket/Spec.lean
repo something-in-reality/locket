@@ -89,10 +89,13 @@ def Configuration.begin (c : Configuration) (log : Log) : List Event :=
 def Log.handled (log : Log) (name : String) (type : Key) : Option Nat := match log.current (["handled", name] ++ type) with
   | some (.position handled, _) => some handled | some (.start, start) => some start | _ => none
 
+/-- The prefix of the events of a type that an app receives. It receives the outcomes only of its own requests and commands. -/
+def received (name : String) (type : Key) : Key := if type = ["answer"] ∨ type = ["output"] then type ++ [name] else type
+
 /-- The first of `events` that an app has not handled, and the prefix by which the app handles it. A current event does not expire. -/
 def Log.next (log events : Log) (name : String) (app : App) (expired : List Nat) : Option (Key × Event × Nat) :=
   events.findSome? fun (event, position) => app.handles.findSome? fun type =>
-    if type.isPrefixOf event.key ∧ (log.handled name type).any (· < position) ∧ (position ∈ expired → log.isCurrent event position)
+    if (received name type).isPrefixOf event.key ∧ (log.handled name type).any (· < position) ∧ (position ∈ expired → log.isCurrent event position)
     then some (type, event, position) else none
 
 /-- What a transaction publishes that runs after `log`: nothing, if it can't run. An app takes its next event from `events`. -/
