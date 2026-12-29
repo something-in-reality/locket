@@ -128,23 +128,20 @@ impl App {
     }
 
     // r[app.position] r[app.order] r[app.failure] r[app.configuration]
-    /// Returns what is next, given the current events of the state and the last events that were read,
-    /// which end at the position `read`.
+    /// Returns what is next.
+    ///
+    /// `state` contains the current events of the [`state`](App::state). `events` are those that the
+    /// host has read for the last [`Next::Read`], up to the position `read`. Before that, there are
+    /// none, and `read` is 0. An app whose position is missing for a type has ended.
     #[must_use]
     pub fn next(&self, state: &[Event], events: &[Event], read: Position) -> Next {
         if self.handlers.is_empty() || !self.is_current(state) {
             return Next::End;
         }
-        let mut handled = Vec::new();
-        let mut first = None;
-        for handler in &self.handlers {
-            let position = position(state, &handler.handled);
-            handled.push(position);
-            first = match (first, position) {
-                (Some(first), Some(position)) => Some(position.min(first)),
-                (first, None) => first,
-                (None, position) => position,
-            };
+        let Some(handled) = self.handled(state) else { return Next::End };
+        let mut first = handled[0];
+        for position in &handled {
+            first = first.min(*position);
         }
         let mut index = 0;
         while index < events.len() {
@@ -153,10 +150,7 @@ impl App {
             }
             index += 1;
         }
-        match first {
-            Some(first) => Next::Read(read.max(first)),
-            None => Next::Read(read),
-        }
+        Next::Read(read.max(first))
     }
 
     /// Returns whether the app was loaded under the current configuration and no call has failed.
@@ -172,13 +166,20 @@ impl App {
         is_current && !has_failed
     }
 
+    /// Returns the position up to which each handler has handled its events, unless one is missing.
+    fn handled(&self, state: &[Event]) -> Option<Vec<Position>> {
+        let mut handled = Vec::new();
+        for handler in &self.handlers {
+            handled.push(position(state, &handler.handled)?);
+        }
+        Some(handled)
+    }
+
     /// Returns the index of the handler of an event, unless the app has handled the event.
-    fn handler(&self, event: &Event, handled: &[Option<Position>]) -> Option<usize> {
+    fn handler(&self, event: &Event, handled: &[Position]) -> Option<usize> {
         let mut index = 0;
         while index < self.handlers.len() {
-            let handled = handled[index];
-            if let Some(handled) = handled
-                && handled < event.position
+            if handled[index] < event.position
                 && event.key.starts_with(&self.handlers[index].events)
             {
                 return Some(index);
