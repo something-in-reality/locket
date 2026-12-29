@@ -773,6 +773,30 @@ async fn a_blob_that_is_not_stored_is_a_failure() -> Result<()> {
     Ok(())
 }
 
+// r[app.failure]
+#[tokio::test(start_paused = true)]
+async fn a_damaged_blob_is_a_failure() -> Result<()> {
+    let locket = Locket::new();
+    let mut declared = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
+    let configuration = locket.deploy(&BTreeMap::from([(app("probe"), declared.clone())])).await;
+    let runtime = locket.runtime("server", Script::default());
+    let probe = runtime.load(app("probe"), &declared, &configuration).await?;
+    let digest = locket.log.store(&b"photo"[..]).await?;
+    locket.publish("1", Some(&Probe::Copy(Blob { digest, size: 5 }))).await;
+    locket.log.damage(digest);
+    let failed = tokio::select! {
+        failed = locket.wait::<Failed>("probe/task@1") => failed,
+        () = probe.run() => unreachable!(),
+    };
+    let reason = format!("the blob {digest} is damaged");
+    assert_eq!(failed.reason, reason);
+
+    declared.component = digest;
+    let error = runtime.load(app("probe"), &declared, &configuration).await.err();
+    assert_eq!(error.map(|error| error.to_string()), Some(reason));
+    Ok(())
+}
+
 /// The apps run in one task, so that they use up the budget that tokio gives to it.
 #[tokio::test(start_paused = true)]
 async fn many_calls_wait_at_the_same_time() -> Result<()> {

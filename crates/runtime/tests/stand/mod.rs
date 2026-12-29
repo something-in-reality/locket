@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     env, fs,
     future::pending,
-    io::{self, Cursor},
+    io::{self, Cursor, ErrorKind::InvalidData},
     path::Path,
     pin::pin,
     slice,
@@ -15,6 +15,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures::stream;
 use http_body_util::{BodyExt, Full};
 use jiff::Timestamp;
 use locket_core::{
@@ -30,6 +31,7 @@ use tokio::{
     task::yield_now,
     time::{Instant, sleep, timeout},
 };
+use tokio_util::io::StreamReader;
 
 /// Declares the Rust types of the events of the test apps.
 macro_rules! records {
@@ -352,9 +354,18 @@ impl Memory {
     }
 
     fn blob(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + use<>> {
-        let mut blob = Cursor::new(self.state().blobs.get(&digest)?.clone());
+        let contents = self.state().blobs.get(&digest)?.clone();
+        let is_damaged = offset == 0 && Digest::from(blake3::hash(&contents)) != digest;
+        let error = || io::Error::new(InvalidData, format!("the blob {digest} is damaged"));
+        let mut blob = Cursor::new(contents);
         blob.set_position(offset);
-        Some(blob)
+        let error = is_damaged.then(|| Err::<Bytes, _>(error()));
+        Some(blob.chain(StreamReader::new(stream::iter(error))))
+    }
+
+    /// Replaces the contents of a blob.
+    pub(crate) fn damage(&self, digest: Digest) {
+        self.state().blobs.insert(digest, "damaged".into());
     }
 
     /// Returns a log of its own with the first `length` events of this one.

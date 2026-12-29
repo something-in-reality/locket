@@ -78,8 +78,9 @@ pub trait Log: Send + Sync + Sized {
     /// Returns the contents of a blob from a byte on, or `None` if the log does not have it.
     ///
     /// Reading fails if the log becomes unavailable. A caller that has read a part continues after it
-    /// with another `load`. If `offset` is 0, reading also fails at the end if the contents do not have
-    /// the digest. Before the end, they are not verified. Dropping them ends the transfer.
+    /// with another `load`. If `offset` is 0, reading also fails at the end, with `InvalidData`, if the
+    /// contents do not have the digest. Before the end, they are not verified. Dropping them ends the
+    /// transfer.
     fn load(
         &self,
         digest: Digest,
@@ -183,7 +184,8 @@ fn changes<T: Record>(current: &Page, values: &BTreeMap<String, T>) -> Batch {
 ///
 /// # Errors
 ///
-/// Returns the error of `create`, or that of writing.
+/// Returns the error of `create`, that of writing, or `InvalidData` if the contents do not have the
+/// digest.
 pub async fn load_into<W: AsyncWrite + Unpin>(
     log: &impl Log,
     digest: Digest,
@@ -200,6 +202,7 @@ pub async fn load_into<W: AsyncWrite + Unpin>(
                     return Ok(Some(to));
                 }
                 Ok(size) => to.write_all(&part[..size]).await?,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
                 Err(error) => break error,
             }
         };

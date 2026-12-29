@@ -1,7 +1,10 @@
 //! The interface `locket:log/blob`, and the contents of blobs as streams.
 
 use std::{
-    io,
+    io::{
+        self,
+        ErrorKind::{InvalidData, NotFound},
+    },
     pin::{Pin, pin},
     sync::Arc,
     task::{Context, Poll, ready},
@@ -82,11 +85,12 @@ pub(crate) fn add_to_linker<L: Log + 'static>(linker: &mut Linker<State<L>>) -> 
     })
 }
 
-/// Returns the result of an access to a blob. If the storage has failed, the call begins again.
+/// Returns the result of an access to a blob, also if the blob is missing or damaged. If the storage
+/// has failed, the call begins again.
 async fn repeat<T>(result: impl Future<Output = io::Result<T>>) -> Option<Result<T>> {
     match result.await {
         Ok(value) => Some(Ok(value)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Err(error.into())),
+        Err(error) if matches!(error.kind(), NotFound | InvalidData) => Some(Err(error.into())),
         Err(error) => {
             tracing::error!("a blob can't be transferred: {error}");
             sleep(Duration::from_secs(1)).await;
@@ -116,7 +120,7 @@ pub(crate) fn load(
     try_stream! {
         let missing = || {
             let message = format!("the log has no blob {digest}");
-            io::Error::new(io::ErrorKind::NotFound, message)
+            io::Error::new(NotFound, message)
         };
         let contents = log.load(digest, offset).await.ok_or_else(missing)?;
         let mut contents = pin!(contents);

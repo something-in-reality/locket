@@ -71,17 +71,21 @@ pub(crate) async fn receive<T: DeserializeOwned>(
     postcard::from_bytes(&message).map_err(io::Error::other)
 }
 
-/// Sends a blob in parts, and an empty one after the last.
+/// Sends a blob in parts, and an empty one after the last. The receiver verifies the digest, so that
+/// it also finds that a blob is damaged.
 pub(crate) async fn send_blob(to: &mut SendStream, contents: impl AsyncRead) -> io::Result<()> {
     let mut parts = pin!(ReaderStream::with_capacity(contents, 64 * 1024));
     while let Some(part) = parts.next().await {
-        send(to, &part?).await?;
+        match part {
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => break,
+            part => send(to, &part?).await?,
+        }
     }
     send(to, &Bytes::new()).await
 }
 
-/// Returns the contents that [`send_blob`] sends. Reading fails if they end early, or at the end if
-/// they do not have the digest.
+/// Returns the contents that [`send_blob`] sends. Reading fails if they end early, or at the end with
+/// `InvalidData` if they do not have the digest.
 pub(crate) fn receive_blob(from: RecvStream, digest: Option<Digest>) -> impl AsyncRead {
     let expected = digest.map(|digest| (digest, blake3::Hasher::new()));
     StreamReader::new(stream::try_unfold((from, expected), async |(mut from, mut expected)| {
@@ -89,7 +93,8 @@ pub(crate) fn receive_blob(from: RecvStream, digest: Option<Digest>) -> impl Asy
         if let Some((digest, hasher)) = &mut expected {
             hasher.update(&part);
             if part.is_empty() && *digest != hasher.finalize().into() {
-                return Err(io::Error::other("the contents do not have the digest"));
+                let message = format!("the blob {digest} is damaged");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, message));
             }
         }
         Ok((!part.is_empty()).then_some((part, (from, expected))))

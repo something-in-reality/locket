@@ -4,7 +4,9 @@
 
 use std::{
     collections::BTreeMap,
+    fs,
     future::{Ready, ready},
+    io,
     mem::forget,
     net::Ipv4Addr,
     pin::pin,
@@ -236,13 +238,30 @@ async fn a_blob_is_transferred_while_it_is_read() {
     log_host.router.shutdown().await.unwrap();
     let mut rest = Vec::new();
     let read = timeout(Duration::from_secs(10), blob.read_to_end(&mut rest)).await.unwrap();
-    assert!(read.is_err(), "the contents end without an error");
+    assert_ne!(read.unwrap_err().kind(), io::ErrorKind::InvalidData);
 
     let _log_host = machines.serve().await;
     let blob = log.load(digest, start.len() as u64).await.unwrap();
     rest.clear();
     pin!(blob).read_to_end(&mut rest).await.unwrap();
     assert!([start, rest].concat() == contents);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_blob_differs_from_a_lost_connection() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = storage(&format!("file://{}", directory.path().display()), None).unwrap();
+    let mut machines = Machines::new().await;
+    machines.store = Store::open(storage).await.unwrap();
+    let digest = machines.store.log(Author::Locket).store(&b"photo"[..]).await.unwrap();
+    let _log_host = machines.serve().await;
+    let log = machines.holder().await.log(machines.server.public());
+    fs::write(directory.path().join(format!("blob/{digest}")), "other").unwrap();
+
+    let blob = log.load(digest, 0).await.unwrap();
+    let error = pin!(blob).read_to_end(&mut Vec::new()).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), format!("the blob {digest} is damaged"));
 }
 
 // r[log.order]

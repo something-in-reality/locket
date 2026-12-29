@@ -6,7 +6,10 @@ mod support;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, mem,
+    env,
+    io::ErrorKind,
+    mem,
+    pin::pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -24,6 +27,7 @@ use object_store::{ObjectStore as _, ObjectStoreExt as _, memory::InMemory, path
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng, seq::IndexedRandom as _};
 use serde::{Deserialize, Serialize};
 use tokio::{
+    io::AsyncReadExt as _,
     join,
     runtime::Builder,
     select,
@@ -588,6 +592,19 @@ async fn a_log_that_cannot_be_read_is_not_changed() {
     }
     storage.delete(&format!("log/{:020}", 2).into()).await.unwrap();
     assert_eq!(reason().await, "the storage has no file with the position 2");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_blob_that_ends_early_is_not_damaged() {
+    let bucket = Bucket::new(&Arc::default(), 0..1, 0);
+    let log = Store::open(Arc::new(bucket.clone())).await.unwrap().log(Author::Locket);
+    let digest = log.store(&b"photo"[..]).await.unwrap();
+    bucket.is_cut.store(true, Relaxed);
+    for offset in [0, 2] {
+        let blob = log.load(digest, offset).await.unwrap();
+        let error = pin!(blob).read_to_end(&mut Vec::new()).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+    }
 }
 
 /// An app that appends without end waits while the storage fails.

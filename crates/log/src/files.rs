@@ -183,6 +183,8 @@ pub(crate) async fn store(storage: &Storage, digest: Digest, file: fs::File) -> 
 }
 
 /// Returns the contents of a blob from a byte on, or `None` if the storage does not have it.
+///
+/// Contents that end early are `UnexpectedEof`, and complete ones without the digest `InvalidData`.
 pub(crate) async fn load(
     storage: &Storage,
     digest: Digest,
@@ -195,24 +197,31 @@ pub(crate) async fn load(
             file => file?.size,
         };
         if offset >= size {
-            return Ok(Some(stream::empty().boxed()));
+            return Ok(Some((stream::empty().boxed(), 0)));
         }
         let options = GetOptions { range: Some((offset..size).into()), ..GetOptions::default() };
         let parts = storage.get_opts(&path, options).await?.into_stream();
-        Ok(Some(parts.map_err(io::Error::from).boxed()))
+        Ok(Some((parts.map_err(io::Error::from).boxed(), size - offset)))
     });
-    let parts = parts.await.unwrap_or_else(|it| Some(stream::once(ready(Err(it))).boxed()))?;
+    let failed = |error| Some((stream::once(ready(Err(error))).boxed(), 0));
+    let (parts, length) = parts.await.unwrap_or_else(failed)?;
     let hasher = (offset == 0).then(blake3::Hasher::new);
-    let parts = try_unfold((parts, hasher), move |(mut parts, mut hasher)| async move {
+    let state = (parts, length, hasher);
+    let parts = try_unfold(state, move |(mut parts, mut length, mut hasher)| async move {
         let part = parts.try_next().await?;
         match (&part, &mut hasher) {
-            (Some(part), Some(hasher)) => drop(hasher.update(part)),
+            (Some(part), hasher) => {
+                length = length.saturating_sub(part.len() as u64);
+                hasher.as_mut().map(|hasher| hasher.update(part));
+            }
+            (None, _) if length > 0 => return Err(io::ErrorKind::UnexpectedEof.into()),
             (None, Some(hasher)) if Digest::from(hasher.finalize()) != digest => {
-                return Err(io::Error::other(format!("`{}` is damaged", blob(digest))));
+                let message = format!("the blob {digest} is damaged");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, message));
             }
             _ => {}
         }
-        Ok(part.map(|part| (part, (parts, hasher))))
+        Ok(part.map(|part| (part, (parts, length, hasher))))
     });
     Some(StreamReader::new(parts))
 }

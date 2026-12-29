@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, io, pin::pin, sync::Mutex};
 
 use locket_core::{
     AppendError, Author, Batch, Connected, Digest, Event, FailedUnit, Key, Log, Page, Position,
-    contract, publish,
+    contract, load_into, publish,
 };
 use locket_log::{Local, Store, storage};
 use object_store::{ObjectStoreExt as _, path::Path};
@@ -108,5 +108,8 @@ async fn a_damaged_blob_is_an_error() {
     storage.put(&path, "other".into()).await.unwrap();
     let blob = log.load(digest, 0).await.unwrap();
     let error = pin!(blob).read_to_end(&mut Vec::new()).await.unwrap_err();
-    assert_eq!(error.to_string(), format!("`{path}` is damaged"));
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), format!("the blob {digest} is damaged"));
+    let error = load_into(&log, digest, || Ok(Vec::new())).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }

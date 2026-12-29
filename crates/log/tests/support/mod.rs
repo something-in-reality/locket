@@ -12,12 +12,14 @@ use std::{
 };
 
 use futures::{
-    FutureExt as _, StreamExt as _, TryStreamExt as _, future::BoxFuture, stream::BoxStream,
+    FutureExt as _, StreamExt as _, TryStreamExt as _,
+    future::BoxFuture,
+    stream::{self, BoxStream},
 };
 use object_store::{
-    CopyOptions, Error, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
-    ObjectStore, ObjectStoreExt as _, PutMultipartOptions, PutOptions, PutPayload, PutResult,
-    Result, memory::InMemory, path::Path,
+    CopyOptions, Error, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload,
+    ObjectMeta, ObjectStore, ObjectStoreExt as _, PutMultipartOptions, PutOptions, PutPayload,
+    PutResult, Result, memory::InMemory, path::Path,
 };
 use rand::{RngExt as _, SeedableRng as _, rngs::SmallRng};
 use tokio::{
@@ -101,6 +103,8 @@ pub(crate) struct Bucket {
     pub(crate) has_faults: bool,
     /// Whether every write fails.
     pub(crate) is_down: Arc<AtomicBool>,
+    /// Whether the contents of blobs end early, without an error.
+    pub(crate) is_cut: Arc<AtomicBool>,
     /// Set when the process is killed. It receives no answer after that.
     pub(crate) killed: Arc<SetOnce<()>>,
     /// Whether the process is suspended. No request is sent meanwhile.
@@ -115,6 +119,7 @@ impl Bucket {
             objects: Arc::clone(objects),
             has_faults: delay.start > 0,
             is_down: Arc::default(),
+            is_cut: Arc::default(),
             delay,
             rng: Arc::new(Mutex::new(SmallRng::seed_from_u64(seed))),
             killed: Arc::default(),
@@ -232,6 +237,9 @@ impl ObjectStore for Bucket {
     async fn get_opts(&self, at: &Path, options: GetOptions) -> Result<GetResult> {
         let mut result = self.request(self.objects.memory.get_opts(at, options)).await?;
         self.objects.date(&mut result.meta);
+        if self.is_cut.load(Relaxed) && at.as_ref().starts_with("blob/") {
+            result.payload = GetResultPayload::Stream(stream::empty().boxed());
+        }
         Ok(result)
     }
 
