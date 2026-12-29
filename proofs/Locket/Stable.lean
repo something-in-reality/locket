@@ -254,9 +254,13 @@ theorem findSome_filter {α β} {list : List α} {p : α → Bool} {f g : α →
     · rw [List.filter_cons_of_pos h, List.findSome?_cons, List.findSome?_cons, same x (by simp) h, ih]
     · rw [List.filter_cons_of_neg h, List.findSome?_cons, none x (by simp) h, ih]
 
+theorem findSome_congr {α β} {list : List α} {f g : α → Option β} (same : ∀ x ∈ list, f x = g x) : list.findSome? f = list.findSome? g := by
+  have := findSome_filter (p := fun _ => true) (fun x member _ => same x member) (by simp)
+  rwa [List.filter_eq_self.2 (by simp)] at this
+
 /-- An app takes the same event from a page, if the events that the page does not have are not current. -/
 theorem next_page {page events : Log} {name : String} {app : App} {expired : List Nat} {position : Nat}
-    {found : Key × Event × Nat} (sorted : log.Sorted) (handled : ∀ type, log.handled name type = page.handled name type)
+    {found : Key × Event × Nat} (sorted : log.Sorted) (handled : ∀ type ∈ app.handles, log.handled name type = page.handled name type)
     (same : events = (upto position log).filter (·.2 ∉ expired))
     (old : ∀ event ∈ log, event.2 ∈ expired → ¬ log.isCurrent event.1 event.2)
     (next : page.next events name app expired = some found) : log.next log name app expired = some found := by
@@ -269,7 +273,8 @@ theorem next_page {page events : Log} {name : String} {app : App} {expired : Lis
     · simpa using fun event place member => kept (event, place) member
     · simpa using fun event place member => none (event, place) member
   refine first next (fun event _ h => ?_) fun event member h => ?_
-  · simp [handled, h]
+  · refine findSome_congr fun type member => ?_
+    simp [handled type member, h]
   · have := old event (mem_upto.1 member).1 h
     simp [h, this]
 
@@ -295,7 +300,8 @@ theorem answer_stable (split : log = view ++ rest) {position : Nat} {response : 
 abbrev reading (code : String → Component) (log : Log) : String → Component := fun name input _ => code name input log.value
 
 theorem handle_stable {events : Log} {expired : List Nat} {position : Nat} (sorted : log.Sorted) {name : String}
-    (c : log.configuration = view.configuration) (handled : ∀ type, log.handled name type = view.handled name type)
+    (c : log.configuration = view.configuration) 
+    (handled : ∀ app, view.configuration.apps.lookup name = some app → ∀ type ∈ app.handles, log.handled name type = view.handled name type)
     (failed : ∀ app, view.configuration.apps.lookup name = some app → ∀ type ∈ app.handles,
       log.value (["failed", name] ++ type) = view.value (["failed", name] ++ type))
     (same : events = (upto position log).filter (·.2 ∉ expired))
@@ -315,7 +321,7 @@ theorem handle_stable {events : Log} {expired : List Nat} {position : Nat} (sort
         simp only [List.all_eq_true, decide_eq_true_eq]
         exact ⟨fun h type member => equal type member ▸ h type member, fun h type member => (equal type member).trans (h type member)⟩
       have type := (next_eq_some next).2.1
-      simp only [Transaction.run, c, found, next, next_page sorted handled same old next, Option.bind_eq_bind, Option.bind_some]
+      simp only [Transaction.run, c, found, next, next_page sorted (handled app found) same old next, Option.bind_eq_bind, Option.bind_some]
       rw [this, equal _ type]
 
 theorem respond_stable {events : Log} {expired : List Nat} (split : log = view ++ rest) {name request : String} (c : log.configuration = view.configuration)
@@ -462,11 +468,12 @@ theorem stable {pages : Page → Prop} {batch : Batch} {page next : Page} {value
     cases request with
     | none =>
       have ⟨same, old⟩ := following name expired transaction
-      refine handle_stable (sorted valid) configuration (fun type => ?_) (fun app found type member => ?_) same old
+      refine handle_stable (sorted valid) configuration (fun app found type member => ?_) (fun app found type member => ?_) same old
         (events ▸ nonempty (by simp [transaction]))
       · unfold Log.handled
-        rw [current_split split fun event member same => unread event member ["handled", name]
-          (states (by simp [Protocol.states])) (same ▸ ⟨type, rfl⟩)]
+        rw [current_split split fun event member' same => unread event member' (["handled", name] ++ type)
+          (states ?_) (same ▸ List.prefix_refl _)]
+        simp [Protocol.states, found, member]
       · refine value_split split fun event member' same => unread event member' (["failed", name] ++ type)
           (states ?_) (same ▸ List.prefix_refl _)
         simp [Protocol.states, found, member]

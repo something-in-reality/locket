@@ -112,7 +112,23 @@ the one at 6. -/
 theorem expired : Allowed (audited ++ [⟨7, .call "audit" none (expired := [3, 5]), [handled "audit" "stock" 6]⟩]) := by
   decide
 
+/-- `mail` and `audit` both handle answers. `mail` requests an email for order 17, and handles the answer to it. -/
+def answering : Configuration := { one with
+  apps := [shop, ("mail", ⟨"mail 1", [["order"], ["answer"]], [["request", "mail", "resend"]]⟩), ("audit", ⟨"audit", [["answer"]], []⟩)] }
+def answered : History := [
+    ⟨1, .deploy answering, [deployed answering, start "mail" "order", start "mail" "answer", start "audit" "answer"]⟩,
+    ⟨5, .call "shop" (some "deliver"), [set ["stock", "apple"] "1"]⟩,
+    ⟨6, .call "shop" (some "17"), [set ["order", "17"] "apple", set ["stock", "apple"] "0"]⟩,
+    ⟨8, .call "mail" none, [handled "mail" "order" 6, set ["request", "mail", "resend", "17"] "thank you"]⟩,
+    ⟨10, .answer 9 "200", [set ["answer", "mail", "resend", "17"] "200", remove ["request", "mail", "resend", "17"]]⟩]
+theorem own_answer : Allowed (answered ++ [⟨12, .call "mail" none, [handled "mail" "answer" 10]⟩]) := by
+  decide
+
 /-! ## Refused -/
+
+/-- `audit` handles the answer to the request of `mail`. -/
+theorem other_answer : Refused answered ⟨12, .call "audit" none, [handled "audit" "answer" 10]⟩ (instead := []) := by
+  decide
 
 /-- The event at 6 has the current stock, so `audit` receives it, whatever is deleted. -/
 theorem expired_current : Refused audited

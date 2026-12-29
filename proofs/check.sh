@@ -14,6 +14,9 @@ functions=(--start-from crate::switch::next --start-from crate::log_rs::next)
 for name in opening open position is_durable current following has_room append stored poll created exists compact compacted; do
   functions+=(--start-from "crate::log_rs::_::$name")
 done
+for name in state prefixes next; do
+  functions+=(--start-from "crate::app::_::$name")
+done
 charon rustc --preset=aeneas --dest-file .lake/translated.llbc "${functions[@]}" \
   --include 'core::option::{impl core::cmp::PartialEq<_> for core::option::Option<_>}::eq' \
   -- --crate-type lib --crate-name locket_protocol --edition 2024 .lake/src/lib.rs

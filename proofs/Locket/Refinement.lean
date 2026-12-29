@@ -14,16 +14,6 @@ variable {code : String → Component} {s : State} {id : Nat} {process : Process
 
 /-! ## Invariants -/
 
-/-- Whether a position is not within an entry. -/
-def Between (position : Nat) (history : History) : Prop :=
-  ∀ entry ∈ history, entry.position ≤ position → entry.position + entry.events.length - 1 ≤ position
-
-/-- What a page has of `history`. The events that it does not have were superseded in `durable`. -/
-def Page.Shows (page : Page) (history durable : History) : Prop :=
-  page.log = (upto page.position history.log).filter (·.2 ∉ page.expired) ∧
-  (∀ event ∈ history.log, event.2 ∈ page.expired → event ∈ durable.log ∧ ¬ durable.log.isCurrent event.1 event.2) ∧
-  (page.isCurrent → Keeps (upto page.position history.log) page.log ∧ Between page.position history)
-
 /-- The batches have events, and their positions follow `last` and one another. -/
 def Follows : Nat → List Ordered → Prop
   | _, [] => True
@@ -457,13 +447,70 @@ theorem computed_run {history durable : History} {pages : Page → Prop} {batch 
     rw [← equal, log_append] at current
     exact ended (isCurrent_append (by rw [← log_append, equal]; exact sorted valid) held current)
 
+theorem Received.mono {pages pages' : Page → Prop} (more : ∀ page, pages page → pages' page) {page : Page} (read : Received pages page) :
+    Received pages' page := by
+  induction read with
+  | page page known => exact .page page (more _ known)
+  | «then» page next _ known less ih => exact .then page next ih (more _ known) less
+
+/-- Pages that a host has read one after another show the same history as each of them. -/
+theorem Received.shows {pages : Page → Prop} {history durable : History} (valid : Valid code history)
+    (shows : ∀ page, pages page → page.Shows history durable) {page : Page} (read : Received pages page) : page.Shows history durable := by
+  induction read with
+  | page page known => exact shows page known
+  | «then» page next _ known less ih =>
+    have ⟨same, old, _⟩ := ih
+    have ⟨same', old', _⟩ := shows next known
+    have early : ∀ event ∈ page.log, event.2 ≤ page.position := fun event member => by
+      rw [same] at member; exact (mem_upto.1 (List.mem_filter.1 member).1).2
+    have expired : ∀ position, position ∈ (⟨next.position, page.log ++ next.log.filter (page.position < ·.2), false⟩ : Page).expired ↔
+        if position ≤ page.position then position ∈ page.expired else position ∈ next.expired := by
+      intro position
+      simp only [Page.mem_expired, List.map_append, List.mem_append, List.mem_map, List.mem_filter, decide_eq_true_eq]
+      split
+      · rename_i before
+        constructor
+        · rintro ⟨_, none⟩; exact ⟨before, fun there => none (.inl there)⟩
+        · rintro ⟨_, none⟩; exact ⟨by omega, fun there => there.elim none fun ⟨_, ⟨_, less⟩, same⟩ => by omega⟩
+      · rename_i after
+        constructor
+        · rintro ⟨inside, none⟩; exact ⟨inside, fun ⟨event, member, same⟩ => none (.inr ⟨event, ⟨member, by omega⟩, same⟩)⟩
+        · rintro ⟨inside, none⟩
+          exact ⟨inside, fun there => there.elim (fun ⟨event, member, same⟩ => by have := early event member; omega) fun ⟨event, member, same⟩ => none ⟨event, member.1, same⟩⟩
+    refine ⟨?_, fun event member h => ?_, nofun⟩
+    · dsimp only
+      have split := split_at (sorted_sublist List.filter_sublist (sorted valid) : (upto next.position history.log).Sorted) page.position
+      generalize (⟨next.position, page.log ++ next.log.filter (page.position < ·.2), false⟩ : Page).expired = lacking at expired
+      rw [split, List.filter_append]
+      congr 1
+      · rw [same, show upto page.position (upto next.position history.log) = upto page.position history.log by
+          simp only [upto, List.filter_filter]; exact List.filter_congr fun event _ => by simp; omega]
+        refine List.filter_congr fun event member => ?_
+        exact decide_eq_decide.2 (not_congr ((expired event.2).trans (by rw [ite_eq_left (mem_upto.1 member).2])).symm)
+      · rw [same', List.filter_filter, List.filter_filter]
+        refine List.filter_congr fun event _ => ?_
+        by_cases after : page.position < event.2
+        · simp only [after, decide_true, Bool.true_and, Bool.and_true]
+          exact decide_eq_decide.2 (not_congr ((expired event.2).trans (by rw [ite_eq_right (by omega)])).symm)
+        · simp [after]
+    · rw [expired] at h
+      split at h
+      · exact old event member h
+      · exact old' event member h
+
 theorem Batch.Computed.mono {pages pages' : Page → Prop} {batch : Batch} {page next : Page} {value : Key → Option Value}
     (computed : batch.Computed code pages page next value) (more : ∀ page, pages page → pages' page) :
     batch.Computed code pages' page next value :=
   { computed with
     fromPage := ⟨more _ computed.fromPage.1, computed.fromPage.2⟩
-    fromNext := ⟨more _ computed.fromNext.1, computed.fromNext.2⟩
+    fromNext := ⟨computed.fromNext.1.mono more, computed.fromNext.2⟩
     fromPages := fun key read => have ⟨other, known, rest⟩ := computed.fromPages key read; ⟨other, more _ known, rest⟩ }
+
+theorem Batch.FromApp.mono {pages pages' : Page → Prop} {batch : Batch} (sent : batch.FromApp code pages) (more : ∀ page, pages page → pages' page) :
+    batch.FromApp code pages' := fun h =>
+  have ⟨page, next, value, computed⟩ := sent (h.imp_right fun ⟨history, durable, valid, isPrefix, shows⟩ =>
+    ⟨history, durable, valid, isPrefix, fun page known => shows page (more page known)⟩)
+  ⟨page, next, value, computed.mono more⟩
 
 /-! ## The files of the storage -/
 
@@ -1262,7 +1309,7 @@ theorem Ordered.Invariant.mono {ordered : Ordered} {known known' : List File} (i
   · rename_i empty
     rw [ite_eq_left empty, equal, log_append]
     obtain ⟨has, less, between, quiet⟩ := inv
-    refine ⟨has.imp (batches _) fun ⟨page, next, value, computed⟩ => ⟨page, next, value, computed.mono pages⟩, by omega, ?_, ?_⟩
+    refine ⟨has.imp (batches _) (·.mono pages), by omega, ?_, ?_⟩
     · intro entry member
       rcases List.mem_append.1 member with member | member
       · exact between entry member
@@ -1533,16 +1580,17 @@ theorem Invariant.append (inv : Invariant code s) {known : List File} (inv' : pr
     · have : rest = [⟨process.position + 1, batch⟩] := by simpa [Process.append, empty, eq_comm] using batches
       rw [history, this, historyOf_single, valid_append]
       refine ⟨valid, ?_, fun event member => Nat.lt_succ_of_le (inv'.event_bounds inv.chain member)⟩
-      rcases known_ with sent | ⟨page, next, value, computed⟩
+      rcases known_ with sent | sent
       · obtain ⟨page, next, value, computed⟩ := inv.batches batch sent
         have isPrefix : s.history <+: process.history known := by
           obtain ⟨rest, batches, _⟩ := inv'.current current
           exact ⟨historyOf rest, by rw [Process.history, batches, historyOf_append]; rfl⟩
         exact (computed_run valid computed (fun page received _ => inv.shows inv' current received)
-          (fun _ _ _ => inv.shows inv' current computed.fromNext.1) isPrefix quiet).symm
+          (fun _ _ _ => computed.fromNext.1.shows valid fun _ => inv.shows inv' current) isPrefix quiet).symm
       · have isPrefix : historyOf (batchesOf known) <+: process.history known := ⟨historyOf process.pending, by rw [Process.history, historyOf_append]⟩
+        obtain ⟨page, next, value, computed⟩ := sent (.inr ⟨_, _, valid, isPrefix, fun page read => (inv'.pages page read).2⟩)
         exact (computed_run valid computed (fun page read _ => (inv'.pages page read).2)
-          (fun _ _ _ => (inv'.pages next computed.fromNext.1).2) isPrefix quiet).symm
+          (fun _ _ _ => computed.fromNext.1.shows valid fun page read => (inv'.pages page read).2) isPrefix quiet).symm
   · exact inv'.names
   · intro start last reserved
     have ⟨after, less, rest⟩ := inv'.reserved start last reserved
@@ -1619,13 +1667,14 @@ theorem Invariant.reply (inv : Invariant code s) {known : List File} (inv' : pro
     obtain ⟨o, held, first, _⟩ := mem_events member
     have := later o.entry (List.mem_map.2 ⟨o, held, rfl⟩); simp only [Ordered.entry] at this; omega
   rw [← log, ← empty]
-  rcases has with sent | ⟨page, next, value, computed⟩
+  rcases has with sent | sent
   · obtain ⟨page, next, value, computed⟩ := inv.batches _ sent
     obtain ⟨name, request, expired, transaction⟩ := computed.isEmpty empty
     refine computed_run valid computed (fun page received uses => shorter page uses (inv.pages page received).2) (fun _ _ other => ?_)
       (List.prefix_refl _) quiet
     rw [transaction] at other; cases other
-  · obtain ⟨name, request, expired, transaction⟩ := computed.isEmpty empty
+  · obtain ⟨page, next, value, computed⟩ := sent (.inl empty)
+    obtain ⟨name, request, expired, transaction⟩ := computed.isEmpty empty
     refine computed_run valid computed (fun page read uses => shorter page uses ?_) (fun _ _ other => ?_) (List.prefix_refl _) quiet
     · have shows := (Process.history_append ▸ (inv'.pages page read).2).earlier (page := page) (rest := historyOf process.pending) (by
         intro entry member

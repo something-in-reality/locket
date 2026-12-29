@@ -102,7 +102,7 @@ inductive Step (clone : core.clone.Clone V) (t : State V) : State V → Prop
       Step clone t { t with batches := batch :: t.batches }
   /-- A batch arrives from a host, or from an app of the process. Two batches have different ids. -/
   | append (id process batch batch' time now result log) : t.processes id = some process → IsBatch value batch batch' →
-      (batch' ∈ t.batches ∨ ∃ page next values, batch'.Computed code (· ∈ process.pages) page next values) →
+      (batch' ∈ t.batches ∨ batch'.FromApp code (· ∈ process.pages)) →
       (∀ other ∈ t.received, other.id = batch'.id → other = batch') →
       log_rs.Log.append clone process.log batch time now = ok (result, log) →
       Step clone t { t.set id { process with log, replies := match result with

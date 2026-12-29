@@ -1,4 +1,4 @@
-import Locket.Code.Refines
+import Locket.Code.App
 import Locket.Run
 
 /-!
@@ -125,5 +125,120 @@ example (position : key_rs.Position) : ¬ Correct id code { replies := [(deploym
 /-- A page contains an event that the history does not. -/
 example : ¬ Correct id code ({ pages := [⟨5, page.log, false⟩] } : State Value) [] := fun h =>
   absurd (h.pages _ (.head _)).1 (by decide)
+
+/-! ## `App::next` -/
+
+deriving instance DecidableEq for app.Next
+
+/-- `mail`, loaded under the configuration at position 1. -/
+def loaded : Protocol.Loaded := ⟨"mail", (mail "mail 1").2, 1⟩
+def mail1 : app.App := {
+  key := vec ["configuration"], configuration := 1#u64
+  handlers := vec [⟨vec ["order"], vec ["handled", "mail", "order"], vec ["failed", "mail", "order"]⟩] }
+
+/-- The events as `next` receives them. -/
+def slice (events : Log) : Slice app.Event :=
+  (vec (events.map fun event => ⟨vec event.1.key, ⟨BitVec.ofNat _ event.2⟩, (positionOf event).map (⟨BitVec.ofNat _ ·⟩)⟩)).deref
+
+/-- Order 17 is at position 4. -/
+def ordered : History := opened ++ [⟨4, .call "shop" (some "17"), [set ["order", "17"] "apple", set ["stock", "apple"] "0"]⟩]
+def order : Log := [(set ["order", "17"] "apple", 4)]
+def next (history : History) (events : Log) (read : U64) := get (app.App.next mail1 (slice (stateOf loaded history.log)) (slice events) read)
+
+#guard next ordered [] 0#u64 = some (.Read 2#u64)
+#guard next ordered order 5#u64 = some (.Call 0#usize 0#usize)
+#guard next (ordered ++ [⟨6, .call "mail" none, [handled "mail" "order" 4]⟩]) order 5#u64 = some (.Read 5#u64)
+#guard next (ordered ++ [⟨6, .call "mail" none, [set ["failed", "mail", "order"] "no stock"]⟩]) order 5#u64 = some .End
+#guard next (ordered ++ [⟨6, .deploy two, [deployed two]⟩]) order 5#u64 = some .End
+#guard (get (app.App.prefixes mail1)).map (·.val.map (·.val)) = some [["configuration"], ["handled", "mail", "order"], ["failed", "mail", "order"], ["order"]]
+
+/-! ## The definitions of the theorems about apps -/
+
+example : IsApp mail1 loaded := by
+  constructor
+  · simp [mail1, vec_val]
+  · rfl
+  · simp [mail1, loaded, mail, vec_val, received]
+example : ¬ IsApp mail1 { loaded with configuration := 2 } := fun h => nomatch h.configuration
+
+/-- What a host has read: every event up to position 5. -/
+def orders : Protocol.Page := ⟨5, ordered.log, true⟩
+def host (page : Protocol.Page) : Prop := page ∈ [orders]
+
+theorem host_shows (page : Protocol.Page) (member : host page) : page.Shows ordered ordered := by
+  cases List.mem_singleton.1 member
+  exact ⟨by decide, by decide, fun _ => ⟨by rw [show Protocol.upto orders.position ordered.log = orders.log by decide]; exact Protocol.keeps_refl _,
+    by unfold Protocol.Between; decide⟩⟩
+
+theorem host_consistent : Protocol.Consistent code host := ⟨ordered, ordered, by decide, List.prefix_refl _, host_shows⟩
+
+/-- Two pages have different events at position 1. -/
+example : ¬ Protocol.Consistent code (· ∈ [⟨1, [(deployed one, 1)], false⟩, ⟨1, [(deployed two, 1)], false⟩]) := by
+  rintro ⟨history, _, valid, _, shows⟩
+  have a : (deployed one, 1) ∈ history.log := by
+    have member := List.mem_singleton_self (deployed one, 1)
+    rw [show [(deployed one, 1)] = _ from (shows _ (.head _)).1] at member; exact (Protocol.mem_upto.1 (List.mem_filter.1 member).1).1
+  have b : (deployed two, 1) ∈ history.log := by
+    have member := List.mem_singleton_self (deployed two, 1)
+    rw [show [(deployed two, 1)] = _ from (shows _ (.tail _ (.head _))).1] at member; exact (Protocol.mem_upto.1 (List.mem_filter.1 member).1).1
+  exact absurd (position_unique (sorted valid) a b) (by decide)
+
+theorem host_loaded : loaded.From host := ⟨orders, one, .head _, by decide, by decide⟩
+example : ¬ Protocol.Loaded.From { loaded with configuration := 2 } host := by
+  rintro ⟨_, c, member, inside, _⟩
+  cases List.mem_singleton.1 member
+  have : ∀ event ∈ orders.log, event.2 = 2 → event.1.key ≠ ["configuration"] := by decide
+  exact this _ inside rfl rfl
+
+example : loaded.IsCurrent ordered.log := ⟨by decide, by decide⟩
+/-- The app has failed. -/
+example : ¬ loaded.IsCurrent (History.log (ordered ++ [⟨6, .call "mail" none, [set ["failed", "mail", "order"] "no stock"]⟩])) :=
+  fun h => absurd (h.2 ["order"] (.head _)) (by decide)
+
+theorem waits : loaded.Waits ordered.log [] 0 2 := ⟨⟨by decide, by decide⟩, by decide, fun type handles => by
+  cases List.mem_singleton.1 handles; exact ⟨2, by decide, by decide⟩, by decide⟩
+/-- The app has not handled the order that the host has read. -/
+theorem waits_not (after : Nat) : ¬ loaded.Waits ordered.log order 5 after := fun h => absurd h.ended (by decide)
+
+/-- The host reads the state, and then the events after position 2. -/
+theorem host_reads : Protocol.Reads host (reads loaded) (loaded.Waits · · · ·) orders order 5 := by
+  have := Protocol.Reads.events (pages := host) (keeps := reads loaded) (waits := (loaded.Waits · · · ·)) orders orders [] 0 2 (.start orders (List.mem_singleton_self _) rfl) waits (List.mem_singleton_self _) (by decide)
+  rwa [show (orders.log.filter fun event => 2 < event.2 ∧ reads loaded event.1.key) = order by decide] at this
+
+/-- The host has read up to position 5, but does not have the order. -/
+example : ¬ Protocol.Reads host (reads loaded) (loaded.Waits · · · ·) orders [] 5 := by
+  intro h
+  rcases h.next host_consistent (fun _ _ _ _ _ h => h) (fun _ => reads_received) ⟨by decide, by decide⟩ with ⟨_, h⟩ | ⟨page, received, same, h⟩
+  · cases h
+  have ⟨equal, old, _⟩ := received.shows (code := code) (by decide) host_shows
+  have none : 4 ∉ page.expired := fun expired => (old (set ["order", "17"] "apple", 4) (by decide) expired).2 (by decide)
+  have there : (set ["order", "17"] "apple", 4) ∈ page.log := by
+    rw [equal, same]; exact List.mem_filter.2 ⟨by decide, by simpa using none⟩
+  exact absurd (Protocol.next_eq_none.1 h _ there ["order"] (.head _) (by decide) 2 (by decide) fun expired => absurd expired none) (by decide)
+
+/-- `mail` handles the order, and requests an email. -/
+def mailed : Protocol.Batch := ⟨9, 5, loaded.states, .call "mail" none [], [handled "mail" "order" 4, set ["request", "mail", "resend", "17"] "thank you"], 5⟩
+
+example : loaded.Calls code host orders ["order"] (set ["order", "17"] "apple") 4 mailed orders.log.value where
+  after := rfl
+  last := by decide
+  states := List.Subset.refl _
+  fromPages := fun _ _ => ⟨orders, .head _, by decide, rfl⟩
+  reads := fun _ _ => rfl
+  may := by rintro _ ⟨⟩; decide
+  events := by decide
+
+/-- The batch does not contain the position of the order. -/
+example (value : Key → Option Value) : ¬ loaded.Calls code host orders ["order"] (set ["order", "17"] "apple") 4
+    { mailed with events := [set ["request", "mail", "resend", "17"] "thank you"] } value := fun h => by
+  have := h.events
+  have := congrArg (·.map (·.key)) this
+  simp [Protocol.Loaded.publishes, Examples.code, loaded, mail, Examples.set] at this
+
+/-- A batch without events does not come from an app that handles an event. -/
+example : ¬ Protocol.Batch.FromApp code host { mailed with events := [] } := fun h => by
+  obtain ⟨_, _, _, computed⟩ := h (.inl rfl)
+  obtain ⟨_, _, _, h⟩ := computed.isEmpty rfl
+  cases h
 
 end Locket.Code.Example

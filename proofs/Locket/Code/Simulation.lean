@@ -743,7 +743,7 @@ theorem compacted_step {id : Nat} {p : Process V} {files now names blobs log} (h
 
 theorem append_step {id : Nat} {p : Process V} {batch : log_rs.Batch V} {batch' : Protocol.Batch} {time now result log} (held : t.processes id = some p)
     (isBatch : IsBatch value batch batch')
-    (from' : batch' ∈ t.batches ∨ ∃ page next values, batch'.Computed code (· ∈ p.pages) page next values)
+    (from' : batch' ∈ t.batches ∨ batch'.FromApp code (· ∈ p.pages))
     (ids : ∀ other ∈ t.received, other.id = batch'.id → other = batch') (h : log_rs.Log.append clone p.log batch time now = ok (result, log)) :
     Follow value code { t.set id { p with log, replies := match result with
         | .Ok position => (batch', position) :: p.replies
