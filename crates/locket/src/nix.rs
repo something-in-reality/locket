@@ -51,9 +51,20 @@ pub(crate) struct Host {
 pub(crate) struct App {
     pub(crate) hosts: BTreeSet<HostName>,
     pub(crate) component: PathBuf,
-    pub(crate) settings: BTreeMap<String, String>,
+    pub(crate) settings: BTreeMap<String, Setting>,
     pub(crate) secrets: BTreeMap<String, PathBuf>,
     pub(crate) outputs: String,
+}
+
+/// An argument in the configuration of an app.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Setting {
+    Text(String),
+    /// The host on which the app runs programs as root.
+    Root {
+        root: HostName,
+    },
 }
 
 /// Decodes a file that describes a host or an app, and adds what builds all that it names.

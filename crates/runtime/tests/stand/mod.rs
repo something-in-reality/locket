@@ -9,7 +9,6 @@ use std::{
     io::{self, Cursor},
     path::Path,
     pin::pin,
-    process::Command,
     slice,
     sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::Duration,
@@ -18,9 +17,9 @@ use std::{
 use bytes::Bytes;
 use jiff::Timestamp;
 use locket_core::{
-    App, AppName, AppendError, Argument, Author, Batch, Call, Configuration, Declared, Digest,
-    Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Page, Position, Record,
-    SecretKey, Signed,
+    App, AppName, AppendError, Argument, Author, Batch, Call, Command, Configuration, Declared,
+    Digest, Encoded, Encrypted, Event, Failed, HostName, Input, Key, Log, Output, Page, Position,
+    Record, SecretKey, Signed,
 };
 use locket_runtime::{Outside, Result, Runtime, World, begin};
 use serde::{Deserialize, Serialize};
@@ -66,7 +65,7 @@ pub(crate) enum Probe {
 }
 
 impl Record for Probe {
-    const TYPE: &'static str = "command@1";
+    const TYPE: &'static str = "task@1";
 }
 
 /// The components by their names, built once for each test program.
@@ -78,14 +77,15 @@ static COMPONENTS: LazyLock<BTreeMap<&str, Vec<u8>>> = LazyLock::new(|| {
             "tests/apps",
             "--examples",
             "examples",
-            &["sales", "supply", "probe", "counter", "buyer"][..],
+            &["sales", "supply", "probe", "counter", "buyer", "operator"][..],
         ),
+        ("../switch", "--lib", "", &["locket_switch"]),
         ("../../example/alerts", "--lib", "", &["alerts"]),
         ("../../example/comments", "--lib", "", &["comments"]),
     ];
     let mut components = BTreeMap::new();
     for (package, targets, folder, names) in packages {
-        let status = Command::new(env!("CARGO"))
+        let status = std::process::Command::new(env!("CARGO"))
             .args(["build", "--release", "--locked", "--target", "wasm32-wasip3", targets])
             .arg("--manifest-path")
             .arg(root.join(package).join("Cargo.toml"))
@@ -162,6 +162,8 @@ struct State {
     is_lagging: bool,
     /// How often the log host has failed.
     failures: usize,
+    /// The end of the last compaction. A batch from before it is a conflict.
+    compacted: Option<Position>,
 }
 
 impl State {
@@ -197,7 +199,7 @@ impl State {
             let is_read = batch.reads.iter().any(|it| key.starts_with(it));
             *position > batch.after && (is_read || batch.events.contains_key(key))
         });
-        if conflict.is_some() {
+        if conflict.is_some() || Some(batch.after) < self.compacted {
             self.conflicts += 1;
             return Err(AppendError::Conflict);
         }
@@ -259,6 +261,12 @@ impl Memory {
     /// From now on, events are durable only after [`write`](Self::write).
     pub(crate) fn lag(&self) {
         self.state().is_lagging = true;
+    }
+
+    /// Compacts the log up to its end.
+    pub(crate) fn compact(&self) {
+        let mut state = self.state();
+        state.compacted = Some(state.end());
     }
 
     /// Makes every event durable.
@@ -460,6 +468,10 @@ impl Outside for Past {
         pending().await
     }
 
+    async fn run(&self, _: Command) -> Output {
+        pending().await
+    }
+
     fn now(&self) -> Timestamp {
         self.visit().time
     }
@@ -539,8 +551,6 @@ pub(crate) async fn repeat(log: &Memory) -> Result<usize> {
 /// Publishes the next configuration, which has `apps`, and returns its event.
 pub(crate) async fn deploy(log: &impl Log, apps: &BTreeMap<AppName, App>) -> Event {
     let key = SecretKey::from_bytes(&[1; 32]);
-    let worlds = apps.iter().map(|(name, app)| (name.clone(), &WORLDS[&app.component]));
-    let worlds = worlds.collect();
     let configuration = async || {
         let page = log.read(&[Signed::<Configuration>::key("")], None).await;
         (page.position, page.events.into_iter().next())
@@ -553,7 +563,7 @@ pub(crate) async fn deploy(log: &impl Log, apps: &BTreeMap<AppName, App>) -> Eve
         let next =
             Configuration { number, hosts: BTreeMap::new(), declared, commit: String::new() };
         let mut batch = Batch::after(position);
-        begin(log, &mut batch, &worlds).await;
+        begin(log, &mut batch, apps, &WORLDS).await;
         batch.publish("", Some(&Signed::new(&next, &key)));
         match log.append(batch).await {
             Err(AppendError::Conflict) => {}
@@ -658,12 +668,13 @@ type Sent = (Instant, http::Request<Bytes>);
 pub(crate) struct Script {
     pub(crate) statuses: Arc<Mutex<VecDeque<Option<u16>>>>,
     pub(crate) sent: Arc<Mutex<Vec<Sent>>>,
+    pub(crate) commands: Arc<Mutex<Vec<Command>>>,
 }
 
 impl Script {
     /// `None` is a failed connection.
     pub(crate) fn new(statuses: &[Option<u16>]) -> Self {
-        Self { statuses: Arc::new(Mutex::new(statuses.to_vec().into())), sent: Arc::default() }
+        Self { statuses: Arc::new(Mutex::new(statuses.to_vec().into())), ..Self::default() }
     }
 
     pub(crate) fn sent(&self) -> Vec<Sent> {
@@ -674,11 +685,21 @@ impl Script {
 impl Outside for Script {
     async fn send(&self, request: http::Request<Bytes>) -> io::Result<http::Response<Bytes>> {
         yield_now().await;
+        let is_long = request.uri().path() == "/long";
         self.sent.lock().expect("no panic").push((Instant::now(), request));
         let status = self.statuses.lock().expect("no panic").pop_front().unwrap_or(Some(200));
         let status = status.ok_or(io::ErrorKind::ConnectionRefused)?;
+        let body = if is_long { vec![0; 3_000_000].into() } else { Bytes::from_static(b"done") };
         let response = http::Response::builder().status(status).header("x-id", "7");
-        Ok(response.body(Bytes::from_static(b"done")).expect("a response"))
+        Ok(response.body(body).expect("a response"))
+    }
+
+    async fn run(&self, command: Command) -> Output {
+        yield_now().await;
+        let is_long = command.arguments == ["long"];
+        let stdout = if is_long { vec![0; 3_000_000] } else { command.input.clone() };
+        self.commands.lock().expect("no panic").push(command);
+        Output { status: Some(3), stdout, stderr: Vec::new() }
     }
 
     fn now(&self) -> Timestamp {

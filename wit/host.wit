@@ -16,6 +16,21 @@ interface account {
     withdraw: func(id: string);
 }
 
+/// The programs of a host, which it runs as root.
+///
+/// Its argument names the host, such as `{ root = "server"; }`.
+interface root {
+    use locket:events/command@1.0.0.{command};
+
+    /// Requests that the host runs `command`, and publishes its `output`. It can run more than once.
+    ///
+    /// A command replaces an earlier one with the same `id` that has no output yet, which is ended.
+    run: func(id: string, command: command);
+
+    /// Withdraws the command `id` if it has no output yet, and ends it.
+    withdraw: func(id: string);
+}
+
 /// A text.
 interface setting {
     get: func() -> string;

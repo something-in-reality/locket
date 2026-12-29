@@ -124,6 +124,8 @@ pub enum Argument {
         /// The bearer token, encrypted for each host of the app.
         token: BTreeMap<HostName, Encrypted>,
     },
+    /// The host on which the app runs programs as root.
+    Root(HostName),
 }
 
 macro_rules! names {

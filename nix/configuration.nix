@@ -144,7 +144,17 @@ in
     in
     {
       hosts = json (lib.mapAttrs hostOf config.hosts);
-      apps = json (lib.mapAttrs (appOf platform) config.apps);
+      apps = json (
+        lib.attrsets.unionOfDisjoint (lib.mapAttrs (appOf platform) config.apps) {
+          # r[switch.newest]
+          switch = {
+            hosts = lib.attrNames config.hosts;
+            component = self.packages.${platform}.switch;
+            settings = { };
+            secrets = { };
+          };
+        }
+      );
     }
   ) nixpkgs.legacyPackages;
   nixosConfigurations = lib.filterAttrs (name: _: !isDarwin config.hosts.${name}) systems;

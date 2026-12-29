@@ -7,11 +7,10 @@ use std::{
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode, Uri};
 use locket_core::{
-    self as core, Answer, AppName, AppendError, Argument, Batch, Call, Configuration, Digest,
-    Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Position, Record, Request,
-    SecretKey, Signed,
+    self as core, Answer, AppName, AppendError, Argument, Batch, Call, Command, Configuration,
+    Digest, Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Output, Position, Record,
+    Request, SecretKey, Signed, load_into,
 };
-use tokio::io::AsyncReadExt;
 use wasmtime::{
     Config, Engine, Result,
     component::{Component, ComponentExportIndex, InstancePre},
@@ -20,9 +19,9 @@ use wasmtime::{
 use wasmtime_wasi_http::p3::bindings::ServicePre;
 
 use crate::{
-    Outside, Parameter, Shape, World,
+    Outside, Shape, World,
     call::{Ended, State, Visit, linker},
-    requests::{Account, perform},
+    effects::{Account, commands, requests},
 };
 
 /// Runs the apps of a host.
@@ -65,10 +64,8 @@ impl Compiled {
         if let Some(compiled) = all().get(&digest).and_then(Weak::upgrade) {
             return Ok(compiled);
         }
-        let mut bytes = Vec::new();
-        let blob = log.load(digest, 0).await;
-        let blob = blob.with_context(|| format!("the log has no blob {digest}"))?;
-        Box::pin(blob).read_to_end(&mut bytes).await?;
+        let bytes = load_into(log, digest, || Ok(Vec::new())).await?;
+        let bytes = bytes.with_context(|| format!("the log has no blob {digest}"))?;
         let (world, component) = (World::of(&bytes)?, Component::new(&ENGINE, &bytes)?);
         let compiled = Arc::new(Self { world, component });
         let mut all = all();
@@ -85,7 +82,7 @@ struct Loaded<L: 'static> {
     component: InstancePre<State<L>>,
     service: Option<ServicePre<State<L>>>,
     handlers: BTreeMap<String, (Shape, ComponentExportIndex)>,
-    accounts: Arc<BTreeMap<String, Account>>,
+    accounts: BTreeMap<String, Account>,
 }
 
 impl<L: Log + 'static, O: Outside> Runtime<L, O> {
@@ -121,6 +118,19 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
         })
     }
 
+    /// Runs the commands of an app for this host, if a configuration contains `app` and permits them.
+    #[must_use]
+    pub fn commands(
+        &self,
+        name: AppName,
+        app: core::App,
+    ) -> Option<impl Future<Output = ()> + Send + use<L, O>> {
+        let (host, log, outside) = (self.host.clone(), self.durable.clone(), self.outside.clone());
+        let is_permitted = app.arguments.values().any(|it| *it == Argument::Root(host.clone()));
+        is_permitted
+            .then_some(async move { commands(&log, &outside, &name, &host, &app.hosts).await })
+    }
+
     async fn link(&self, name: &AppName, app: &core::App) -> Result<Loaded<L>> {
         let compiled = Compiled::load(&*self.log, app.component).await?;
         let Compiled { world, component } = &*compiled;
@@ -144,7 +154,6 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
         }
         let component = linker.instantiate_pre(component)?;
         let service = world.web.then(|| ServicePre::new(component.clone())).transpose()?;
-        let accounts = Arc::new(accounts);
         Ok(Loaded { _compiled: compiled, component, service, handlers, accounts })
     }
 }
@@ -182,7 +191,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     /// Dropping the future stops the app at any point, and running it again continues.
     pub async fn run(&self) {
         let Self { name, host, durable, outside, .. } = self;
-        let requests = perform(durable, outside, name, host, &self.loaded.accounts);
+        let requests = requests(durable, outside, name, host, &self.loaded.accounts);
         tokio::join!(self.handle(), requests);
     }
 
@@ -245,8 +254,12 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     /// there is a later configuration.
     async fn handle(&self) {
         let types = self.loaded.handlers.keys().map(|ty| {
-            // An app receives the answers to its own requests.
-            if ty == Answer::TYPE { Answer::key(&self.name) } else { ty.as_str().into() }
+            // An app receives the outcomes of its own effects.
+            match ty.as_str() {
+                Answer::TYPE => Answer::key(&self.name),
+                Output::TYPE => Output::key(&self.name),
+                ty => ty.into(),
+            }
         });
         let prefixes = types.chain(self.states()).collect::<Vec<_>>();
         let Some(mut progress) = self.progress().await else { return };
@@ -351,19 +364,32 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
 /// Adds to the batch of a deployment the state with which its apps begin.
 ///
 /// Each event type that is new to an app gets a position. The positions of the types that an app no
-/// longer handles, the requests to accounts that it no longer has, and every failure are removed.
+/// longer handles, the effects that its arguments no longer permit, and every failure are removed.
 /// The batch conflicts with a call that changes this state.
-pub async fn begin(log: &impl Log, batch: &mut Batch, apps: &BTreeMap<AppName, &World>) {
+///
+/// # Panics
+///
+/// Panics if `worlds` does not have the world of a component.
+pub async fn begin(
+    log: &impl Log,
+    batch: &mut Batch,
+    apps: &BTreeMap<AppName, core::App>,
+    worlds: &BTreeMap<Digest, World>,
+) {
     let mut kept = Vec::new();
-    for (app, world) in apps {
-        for ty in world.handles.keys() {
+    for (app, core::App { component, arguments, .. }) in apps {
+        for ty in worlds[component].handles.keys() {
             batch.publish(format_args!("{app}/{ty}"), Some(&Handled { position: None }));
         }
-        let accounts = world.parameters.iter().filter(|(_, it)| **it == Parameter::Account);
-        kept.extend(accounts.map(|(name, _)| Request::key(format_args!("{app}/{name}"))));
+        kept.extend(arguments.iter().filter_map(|(name, argument)| match argument {
+            Argument::Account { .. } => Some(Request::key(format_args!("{app}/{name}"))),
+            Argument::Root(host) => Some(Command::key(format_args!("{app}/{host}"))),
+            Argument::Setting(_) => None,
+        }));
     }
     kept.extend(batch.events.keys().filter(|key| key.type_name() == Handled::TYPE).cloned());
-    let states = [Handled::key(""), Request::key(""), Failed::key("")];
+    let revoked = [Request::key(""), Command::key(""), Failed::key("")];
+    let states = revoked.iter().cloned().chain([Handled::key("")]).collect::<Vec<_>>();
     for Event { key, .. } in log.read(&states, None).await.events {
         if kept.iter().any(|kept| key.starts_with(kept)) {
             batch.events.remove(&key);
@@ -371,8 +397,7 @@ pub async fn begin(log: &impl Log, batch: &mut Batch, apps: &BTreeMap<AppName, &
             batch.events.insert(key, None);
         }
     }
-    let [_, requests, failures] = states;
-    batch.reads.extend([requests, failures]);
+    batch.reads.extend(revoked);
 }
 
 fn status(status: StatusCode) -> http::Response<Bytes> {

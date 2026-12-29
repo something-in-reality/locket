@@ -3,30 +3,38 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
+    env, fs,
     future::pending,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    process::Command,
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::Duration,
 };
 
 use anyhow::{Result, bail};
+use futures::stream;
 use locket_core::{
-    AppendError, Archive, Batch, Digest, Encrypted, Key, Log, Outcome, Page, Position, SecretKey,
-    System,
+    self as core, App, AppName, AppendError, Archive, Author, Batch, Configuration, Declared,
+    Digest, Encoded, Encrypted, Event, Failed, HostName, Key, Log, Outcome, Page, Position, Record,
+    SecretKey, Signed, Step, Switched, System,
 };
+use locket_log::{Local, Store, storage};
+use locket_runtime::{Runtime, World as AppWorld, begin};
+use locket_switch::decide;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncWrite},
     runtime::Builder,
     select,
     sync::watch,
     task::{JoinSet, LocalSet, spawn_local},
     time::{Instant, sleep},
 };
+use tokio_util::io::StreamReader;
 
 use super::{machine::Machine, system};
+use crate::diff::{self, Nothing};
 
 const LIMIT: Duration = Duration::from_secs(600);
 /// A file of `switch-to-configuration` with the units that it has yet to start.
@@ -135,6 +143,8 @@ struct World {
     calls: Option<u32>,
     crashes: bool,
     log: Vec<String>,
+    /// Whether the host serves the log, from its own disk.
+    has_log: bool,
 }
 
 /// A machine in a boot. The machine of an earlier boot does nothing any more.
@@ -145,6 +155,52 @@ struct Simulated {
 }
 
 impl World {
+    /// Returns a machine that has only the system `first`.
+    fn new(
+        first: &str,
+        systems: BTreeMap<String, Kept>,
+        key: SecretKey,
+        has_log: bool,
+        random: StdRng,
+    ) -> Self {
+        Self {
+            systems,
+            key,
+            store: [first.into()].into(),
+            generations: [(0, Generation { system: first.into(), number: 1, is_other: false })]
+                .into(),
+            entries: [(0, Entry { system: first.into(), version: 1, left: None })].into(),
+            loader: Some(0),
+            has_leftover: false,
+            chosen: None,
+            has_chosen: false,
+            disk: BTreeMap::new(),
+            number: 0,
+            running: first.into(),
+            booted: first.into(),
+            entry: 0,
+            memory: BTreeMap::new(),
+            has_secrets: false,
+            has_services: false,
+            has_booted: false,
+            is_half: false,
+            is_stopped: false,
+            is_switching: false,
+            is_watching: false,
+            is_emergency: false,
+            connected: None,
+            has_network: true,
+            is_refused: false,
+            session: None,
+            login: Instant::now(),
+            calls: None,
+            crashes: false,
+            log: Vec::new(),
+            has_log,
+            random,
+        }
+    }
+
     fn kept(&self, system: &str) -> Kept {
         self.systems[system]
     }
@@ -192,7 +248,10 @@ impl World {
         let kept = kept.chain(self.chosen).collect::<BTreeSet<_>>();
         self.generations.retain(|id, _| kept.contains(id));
         let used = self.generations.values().map(|generation| &generation.system);
-        let used = used.chain([&self.running, &self.booted]).collect::<BTreeSet<_>>();
+        // The entry that they prefer can be older than each generation of its system.
+        let chosen = self.chosen.and_then(|id| self.entries.get(&id)).map(|entry| &entry.system);
+        let used = used.chain([&self.running, &self.booted]).chain(chosen);
+        let used = used.collect::<BTreeSet<_>>();
         self.store.retain(|system| used.contains(system));
         self.log.push("collect garbage".into());
     }
@@ -285,6 +344,7 @@ impl World {
         let entries = self.entries.iter().map(|(id, Entry { system, left, .. })| {
             serde_json::json!({
                 "id": id.to_string(), "type": "type1", "triesLeft": left,
+                "path": format!("/boot/loader/entries/{id}+"),
                 "isDefault": *id == default,
                 "options": format!("init={system}/init loglevel=4"),
             })
@@ -509,7 +569,9 @@ impl Machine for Simulated {
             }
             ("nix-store", ["--import"]) => {
                 let mut path = String::new();
-                Box::pin(input).read_to_string(&mut path).await?;
+                // Nix makes a path valid before the end of its archive.
+                let read = Box::pin(input).read_to_string(&mut path).await;
+                read.expect("the archive is complete");
                 self.world().store.insert(path);
                 Ok(String::new())
             }
@@ -517,6 +579,12 @@ impl Machine for Simulated {
                 let mut world = self.world();
                 anyhow::ensure!(world.store.contains(*path), "it is not valid");
                 world.set_profile(profile.contains("/system-profiles/"), path);
+                Ok(String::new())
+            }
+            ("mv", [from, to]) => {
+                assert_eq!(*from, format!("{to}+"), "an entry loses its limit");
+                let id = to.rsplit('/').next().expect("a name").parse::<usize>()?;
+                self.world().entries.get_mut(&id).expect("an entry").left = None;
                 Ok(String::new())
             }
             ("mkdir", _) => Ok(String::new()),
@@ -536,10 +604,6 @@ impl Machine for Simulated {
             }
             ("systemctl", ["is-active", "default.target"]) => {
                 anyhow::ensure!(self.world().has_booted, "inactive");
-                Ok(String::new())
-            }
-            ("systemctl", ["is-active", "locket-secrets"]) => {
-                anyhow::ensure!(self.world().has_secrets, "inactive");
                 Ok(String::new())
             }
             ("systemd-run", [.., program, action]) => {
@@ -604,40 +668,195 @@ impl Machine for Simulated {
         Ok(())
     }
 
+    fn temporary(&self) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Unpin> {
+        Ok(io::Cursor::new(Vec::new()))
+    }
+
     async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
         Err::<tokio::io::DuplexStream, _>(io::ErrorKind::Unsupported.into())
     }
 }
 
-/// A log with an archive for each system, whose contents are its path.
+/// The log as the daemon of a machine has it: unavailable without a network, unless the host
+/// serves it.
 #[derive(Clone)]
-struct Archives(BTreeMap<Digest, String>);
+struct Remote {
+    log: Local,
+    world: Arc<Mutex<World>>,
+}
 
-#[expect(clippy::unused_async_trait_impl, reason = "the trait has asynchronous functions")]
-impl Log for Archives {
+impl Remote {
+    async fn available(&self) {
+        let is_available = || {
+            let world = self.world.lock().expect("no panic");
+            world.has_log || world.is_online()
+        };
+        while !is_available() {
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+impl Log for Remote {
     fn ordered(&self) -> Self {
-        self.clone()
+        Self { log: self.log.ordered(), ..self.clone() }
     }
 
-    async fn read(&self, _: &[Key], _: Option<Position>) -> Page {
-        pending().await
+    async fn read(&self, prefixes: &[Key], after: Option<Position>) -> Page {
+        self.available().await;
+        let page = self.log.read(prefixes, after).await;
+        self.available().await;
+        page
     }
 
-    async fn append(&self, _: Batch) -> Result<Position, AppendError> {
-        pending().await
+    async fn append(&self, batch: Batch) -> Result<Position, AppendError> {
+        self.available().await;
+        let result = self.log.append(batch).await;
+        self.available().await;
+        result
     }
 
-    async fn store(&self, _: impl AsyncRead + Send) -> io::Result<Digest> {
-        pending().await
+    async fn store(&self, contents: impl AsyncRead + Send) -> io::Result<Digest> {
+        self.log.store(contents).await
     }
 
-    async fn load(&self, digest: Digest, _: u64) -> Option<impl AsyncRead + Send> {
-        Some(io::Cursor::new(self.0.get(&digest)?.clone().into_bytes()))
+    async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
+        self.available().await;
+        let contents = self.log.load(digest, offset).await?;
+        let is_lost = self.world.lock().expect("no panic").random.random_ratio(1, 4);
+        let limit = if is_lost { 5 } else { u64::MAX };
+        let error =
+            is_lost.then(|| Err::<&[u8], _>(io::Error::from(io::ErrorKind::ConnectionReset)));
+        Some(contents.take(limit).chain(StreamReader::new(stream::iter(error))))
     }
+}
+
+/// A configuration with one host.
+#[derive(Clone)]
+struct Deployment {
+    number: u64,
+    /// The path of the system.
+    system: String,
+    /// The event with the app `switch`, or `None` if the function that the app calls takes its place.
+    app: Option<Event>,
+}
+
+/// The components `switch` and `broken`.
+pub(crate) static COMPONENTS: LazyLock<[Vec<u8>; 2]> = LazyLock::new(|| {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = env::current_exe().expect("a test has a path").with_file_name("components");
+    let build = |manifest: &str, selected: [&str; 2], file: &str| {
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--release", "--locked", "--target", "wasm32-wasip3"])
+            .args(selected)
+            .arg("--manifest-path")
+            .arg(root.join(manifest))
+            .arg("--target-dir")
+            .arg(&target)
+            .status();
+        assert!(status.expect("cargo can be started").success(), "{file} can't be built");
+        fs::read(target.join("wasm32-wasip3/release").join(file)).expect("it has been built")
+    };
+    [
+        build("Cargo.toml", ["--package", "locket-switch"], "locket_switch.wasm"),
+        build(
+            "crates/runtime/tests/apps/Cargo.toml",
+            ["--example", "broken"],
+            "examples/broken.wasm",
+        ),
+    ]
+});
+
+fn host() -> HostName {
+    "server".parse().expect("a host name")
 }
 
 fn digest(path: &str) -> Digest {
     blake3::hash(path.as_bytes()).into()
+}
+
+/// Publishes the configuration `number`, whose app `switch` is `component`, and returns its event.
+async fn deploy(log: &Local, key: &SecretKey, number: u64, component: &[u8]) -> Event {
+    let name = "switch".parse::<AppName>().expect("an app name");
+    let app = App {
+        hosts: [host()].into(),
+        component: log.store(component).await.expect("a blob"),
+        arguments: BTreeMap::new(),
+    };
+    let worlds = [(app.component, AppWorld::of(component).expect("a component"))].into();
+    let declared = Declared { apps: [(name, app)].into(), ..Declared::default() };
+    let configuration = Configuration {
+        number,
+        hosts: BTreeMap::new(),
+        declared: Encoded::new(&declared),
+        commit: String::new(),
+    };
+    let types = [Signed::<Configuration>::key("")];
+    loop {
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        begin(log, &mut batch, &declared.apps, &worlds).await;
+        batch.publish("", Some(&Signed::new(&configuration, key)));
+        if log.append(batch).await.is_ok() {
+            return log.read(&types, None).await.events.remove(0);
+        }
+    }
+}
+
+/// Decides the steps of the host by the app of the configuration `event`, or by the function that the
+/// app calls.
+async fn decide_steps(event: Option<&Event>, key: &SecretKey, log: Remote) {
+    if let Some(event) = event {
+        let signed = event.decode::<Signed<Configuration>>().expect("a configuration");
+        let configuration = signed.expect("a value").verify(&key.public()).expect("it is signed");
+        let declared = configuration.declared.decode::<Declared>().expect("this release");
+        let runtime = Runtime::new(host(), key.clone(), log, Nothing);
+        let (name, app) = declared.apps.into_iter().next().expect("an app");
+        runtime.load(name, &app, event).await.expect("it is linked").run().await;
+    } else {
+        decide_natively(&log).await;
+    }
+}
+
+async fn decide_natively(log: &impl Log) {
+    let mut after = None;
+    loop {
+        let page = log.read(&[core::Machine::key("")], after).await;
+        for event in &page.events {
+            let machine = event.decode::<core::Machine>().expect("a machine").expect("a value");
+            let number = machine.number;
+            let (step, outcome) = decide(machine, event.position.into());
+            let mut batch = Batch::after(event.position);
+            batch.publish(host(), step.as_ref());
+            if let Some(outcome) = outcome {
+                batch.publish(host(), Some(&Switched { number, outcome }));
+            }
+            // On a conflict, the daemon has decided it before it has ended.
+            let _ = log.append(batch).await;
+        }
+        after = Some(page.position);
+    }
+}
+
+/// Adds the events of the host to what has happened.
+async fn record(log: &Local, world: &Mutex<World>) {
+    let types = [core::Machine::key(""), Step::key(""), Switched::key(""), Failed::key("")];
+    let mut after = Position::default();
+    loop {
+        let page = log.read(&types, Some(after)).await;
+        after = page.position;
+        for event in page.events {
+            let line = match event.key.type_name() {
+                Switched::TYPE => event.decode().map(|value| {
+                    value.map(|Switched { number, outcome }| format!("{number} {outcome:?}"))
+                }),
+                Step::TYPE => event.decode::<Step>().map(|step| step.map(|it| format!("{it:?}"))),
+                Failed::TYPE => event.decode::<Failed>().map(|it| it.map(|it| format!("{it:?}"))),
+                _ => event.decode::<core::Machine>().map(|it| it.map(|it| format!("{it:?}"))),
+            };
+            let line = line.expect("this release");
+            world.lock().expect("no panic").log.extend(line);
+        }
+    }
 }
 
 fn declared(path: &str, key: &SecretKey) -> System {
@@ -656,72 +875,53 @@ fn system_at(number: usize) -> String {
 
 /// Lets a host with the system 0 live through deployments of `deployed`, or else through random
 /// ones with faults. Checks how it ends, and returns what has happened.
+///
+/// If `has_app` is set, the component decides its steps, and that of a random deployment panics.
 async fn live(
     mut random: StdRng,
     systems: BTreeMap<String, Kept>,
-    deployed: &[usize],
+    deployed: &[(usize, usize)],
+    has_app: bool,
 ) -> Vec<String> {
     let paths = systems.keys().cloned().collect::<Vec<_>>();
     let first = paths[0].clone();
     let key = SecretKey::from_bytes(&[7; 32]);
-    let world = World {
-        systems,
-        key: key.clone(),
-        store: [first.clone()].into(),
-        generations: [(0, Generation { system: first.clone(), number: 1, is_other: false })].into(),
-        entries: [(0, Entry { system: first.clone(), version: 1, left: None })].into(),
-        loader: Some(0),
-        has_leftover: false,
-        chosen: None,
-        has_chosen: false,
-        disk: BTreeMap::new(),
-        number: 0,
-        running: first.clone(),
-        booted: first.clone(),
-        entry: 0,
-        memory: BTreeMap::new(),
-        has_secrets: false,
-        has_services: false,
-        has_booted: false,
-        is_half: false,
-        is_stopped: false,
-        is_switching: false,
-        is_watching: false,
-        is_emergency: false,
-        connected: None,
-        has_network: true,
-        is_refused: false,
-        session: None,
-        login: Instant::now(),
-        calls: None,
-        crashes: false,
-        log: Vec::new(),
-        random: StdRng::seed_from_u64(random.random()),
-    };
+    let has_log = deployed.is_empty() && random.random();
+    let own = StdRng::seed_from_u64(random.random());
+    let world = World::new(&first, systems, key.clone(), has_log, own);
     let world = Arc::new(Mutex::new(world));
-    let log = Arc::new(Archives(paths.iter().map(|it| (digest(it), it.clone())).collect()));
-    let (configuration, configurations) = watch::channel((0, first));
-    let outcomes = Arc::new(Mutex::new(BTreeMap::new()));
+    let store = Store::open(storage("memory:///", None).expect("a URL")).await.expect("a log");
+    let (log, locket) = (store.log(Author::Host(host())), store.log(Author::Locket));
+    for path in &paths {
+        log.store(path.as_bytes()).await.expect("a blob");
+    }
+    let first = Deployment { number: 0, system: first, app: None };
+    let (configuration, configurations) = watch::channel(first);
+    let deploy = async |number, system, component: usize| {
+        let app = async { deploy(&locket, &key, number, &COMPONENTS[component]).await };
+        let app = if has_app { Some(app.await) } else { None };
+        configuration.send_replace(Deployment { number, system: system_at(system), app });
+    };
 
-    let host = {
-        let (world, outcomes, key) = (world.clone(), outcomes.clone(), key.clone());
+    let daemon = {
+        let (world, log, key) = (world.clone(), log.clone(), key.clone());
         async move {
             loop {
                 let machine = Simulated { world: world.clone(), end: watch::Sender::new(None) };
                 let is_counted = machine.world().boot();
-                run(&machine, is_counted, &configurations, &log, &outcomes, &key).await;
+                Box::pin(run(&machine, is_counted, &configurations, &log, &key)).await;
             }
         }
     };
     let surroundings = async {
-        for (number, system) in (1..).zip(deployed) {
-            configuration.send_replace((number, system_at(*system)));
+        for (number, (system, component)) in (1..).zip(deployed) {
+            deploy(number, *system, *component).await;
             sleep(Duration::from_hours(1)).await;
         }
         let deployments = if deployed.is_empty() { random.random_range(1..6) } else { 0 };
         for number in 1..=deployments {
-            let system = random.random_range(0..paths.len());
-            configuration.send_replace((number, system_at(system)));
+            let is_broken = number < deployments && random.random_ratio(1, 3);
+            deploy(number, random.random_range(0..paths.len()), usize::from(is_broken)).await;
             for _ in 0..random.random_range(0..4) {
                 let wait = [5, 60, 900][random.random_range(0..3)];
                 sleep(Duration::from_secs(random.random_range(0..wait))).await;
@@ -740,15 +940,24 @@ async fn live(
         sleep(Duration::from_hours(4)).await;
         let world = world.lock().expect("no panic");
         let boots = boots(&world) - before;
-        assert!(boots < 12, "the host reboots without end: {boots} {:#?}", world.log);
+        // Each entry has three attempts.
+        let limit = 3 * world.entries.len() + 6;
+        assert!(boots <= limit, "the host reboots without end: {boots} {:#?}", world.log);
     };
     // The order is always the same, so that a seed has one result.
-    select! { biased; () = host => {}, () = surroundings => {} }
+    select! {
+        biased;
+        () = record(&log, &world) => {}
+        () = daemon => {}
+        () = surroundings => {}
+    }
 
+    let events = log.read(&[Switched::key("")], None).await.events;
+    let outcome = events.first().and_then(|event| event.decode::<Switched>().expect("it is one"));
     let world = world.lock().expect("no panic");
-    let (number, wanted) = &*configuration.borrow();
-    let outcome = outcomes.lock().expect("no panic").remove(number);
-    check(&world, *number, wanted, outcome.as_ref());
+    let Deployment { number, system, .. } = &*configuration.borrow();
+    let outcome = outcome.filter(|it| it.number == *number).map(|it| it.outcome);
+    check(&world, *number, system, outcome.as_ref());
     world.log.clone()
 }
 
@@ -805,9 +1014,8 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
 async fn run(
     machine: &Simulated,
     is_counted: bool,
-    configurations: &watch::Receiver<(u64, String)>,
-    log: &Arc<Archives>,
-    outcomes: &Arc<Mutex<BTreeMap<u64, Outcome>>>,
+    configurations: &watch::Receiver<Deployment>,
+    log: &Local,
     key: &SecretKey,
 ) {
     let mut units = JoinSet::new();
@@ -856,7 +1064,7 @@ async fn run(
             }
             tokio::join!(
                 mark_connected(machine),
-                follow(machine, configurations.clone(), log, outcomes, key)
+                follow(machine, configurations.clone(), log, key)
             );
         };
         let end = select! {
@@ -886,38 +1094,68 @@ async fn mark_connected(machine: &Simulated) {
 
 async fn follow(
     machine: &Simulated,
-    mut configurations: watch::Receiver<(u64, String)>,
-    log: &Arc<Archives>,
-    outcomes: &Mutex<BTreeMap<u64, Outcome>>,
+    mut configurations: watch::Receiver<Deployment>,
+    log: &Local,
     key: &SecretKey,
 ) {
+    let (host, log) = (host(), Remote { log: log.clone(), world: machine.world.clone() });
     loop {
         // A configuration arrives over the network, and the log keeps it.
-        while !machine.world().is_online() && machine.world().number != configurations.borrow().0 {
+        while !machine.world().is_online()
+            && machine.world().number != configurations.borrow().number
+        {
             sleep(Duration::from_secs(1)).await;
         }
-        let (number, path) = configurations.borrow_and_update().clone();
+        let Deployment { number, system, app } = configurations.borrow_and_update().clone();
         machine.world().number = number;
-        let report = async |outcome: Outcome| {
-            // The log is unavailable without a network.
-            while !machine.world().is_online() {
-                sleep(Duration::from_secs(1)).await;
-            }
-            if outcome == Outcome::Switched {
-                assert_eq!(machine.world().running, path, "another system runs");
-            }
-            machine.world().log.push(format!("{number} {path} {outcome:?}"));
-            outcomes.lock().expect("no panic").insert(number, outcome);
+        let system = declared(&system, key);
+        let work = async {
+            tokio::join!(
+                decide_steps(app.as_ref(), key, log.clone()),
+                system::switch(machine, key, &host, number, &system, &log),
+            )
         };
-        let system = declared(&path, key);
         let changed = select! {
             biased;
-            () = system::switch(machine, &system, &**log, report) => configurations.changed().await,
+            _ = work => unreachable!("the switch does not return"),
             changed = async { configurations.clone().changed().await } => changed,
         };
         if changed.is_err() {
             pending::<()>().await;
         }
+    }
+}
+
+/// A host takes the steps that `locket diff` prints, up to one that fails.
+#[test]
+fn a_host_takes_the_steps_of_the_diff() {
+    for seed in 0..40 {
+        let mut expected = Vec::new();
+        let life = simulate(seed, async |mut random| {
+            let kept = |random: &mut StdRng| {
+                let (kernel, inhibitor) = (random.random_range(0..2), random.random_range(0..2));
+                Kept { kind: Kind::Good, kernel, inhibitor }
+            };
+            let (old, new) = (kept(&mut random), kept(&mut random));
+            let is_same = |part: &str| match part {
+                "switch-inhibitors" => old.inhibitor == new.inhibitor,
+                _ => old.kernel == new.kernel,
+            };
+            let store = Store::open(storage("memory:///", None).expect("a URL")).await;
+            let log = store.expect("a log").log(Author::Host(host()));
+            let host = host();
+            expected = select! {
+                steps = diff::steps(&log, &host, is_same) => steps.expect("no app fails"),
+                () = decide_natively(&log) => unreachable!(),
+            };
+            let systems = [(system_at(0), old), (system_at(1), new)];
+            live(random, systems.into(), &[(1, 0)], false).await
+        });
+        let steps = life.iter().filter_map(|line| line.strip_prefix("Step { kind: StepKind::"));
+        let steps = steps.filter_map(|line| line.split(',').next()).map(str::to_lowercase);
+        let steps = steps.collect::<Vec<_>>();
+        let has_failed = life.iter().any(|line| line.starts_with("1 Outcome::Failed"));
+        assert_eq!(steps, expected[..if has_failed { steps.len() } else { expected.len() }]);
     }
 }
 
@@ -929,12 +1167,31 @@ fn simulate(seed: u64, life: impl AsyncFnOnce(StdRng) -> Vec<String>) -> Vec<Str
     runtime.expect("a runtime").block_on(life)
 }
 
-// r[host.switch] r[host.connected]
+// r[host.switch] r[host.connected] r[step.current]
 #[test]
 fn a_host_ends_on_a_system_that_works() {
+    many_lives(300, false);
+}
+
+// r[switch.newest]
+#[test]
+fn a_component_that_panics_is_replaced_by_the_next_deployment() {
+    let life = simulate(0, async |random| {
+        let good = Kept { kind: Kind::Good, kernel: 0, inhibitor: 0 };
+        let systems = [(system_at(0), good), (system_at(1), good)];
+        live(random, systems.into(), &[(1, 1), (1, 0)], true).await
+    });
+    let at = |text| life.iter().position(|line| line.starts_with(text));
+    assert!(at("Failed {").is_some() && at("1 Outcome").is_none(), "{life:#?}");
+    assert!(at("Failed {") < at("2 Outcome"), "{life:#?}");
+
+    many_lives(50, true);
+}
+
+fn many_lives(default: u64, has_app: bool) {
     let number = |name: &str| env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
     let start = number("SEED").unwrap_or_else(rand::random);
-    let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { 300 });
+    let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { default });
     for seed in (0..seeds).map(|n| start.wrapping_add(n)) {
         let life = simulate(seed, async |mut random| {
             let kinds = [
@@ -953,12 +1210,33 @@ fn a_host_ends_on_a_system_that_works() {
                 (system_at(number), Kept { kind, kernel, inhibitor })
             });
             let systems = systems.collect();
-            live(random, systems, &[]).await
+            live(random, systems, &[], has_app).await
         });
         if number("SEED").is_some() {
             println!("{}", life.join("\n"));
         }
     }
+}
+
+/// Boots without a network do not use up the boot entries of a system that has booted.
+#[tokio::test(start_paused = true)]
+async fn a_system_that_has_booted_has_no_limit_of_attempts() {
+    let paths = [0, 1, 2].map(system_at);
+    let good = Kept { kind: Kind::Good, kernel: 0, inhibitor: 0 };
+    let systems = paths.iter().map(|path| (path.clone(), good)).collect();
+    let (key, random) = (SecretKey::from_bytes(&[7; 32]), StdRng::seed_from_u64(0));
+    let world = Arc::new(Mutex::new(World::new(&paths[0], systems, key, true, random)));
+    let machine = Simulated { world, end: watch::Sender::new(None) };
+    for path in &paths[1..] {
+        machine.world().store.insert(path.clone());
+        let activate = format!("{path}/bin/switch-to-configuration");
+        system::set_next_boot(&machine, path, &activate).await.expect("no fault");
+        // This removes the generation with which the host has started.
+        machine.world().collect_garbage();
+    }
+    let world = machine.world();
+    let booted = world.entries.values().filter(|entry| entry.system == paths[0]);
+    assert_eq!(booted.map(|entry| entry.left).collect::<Vec<_>>(), [None]);
 }
 
 // r[host.connected]
@@ -968,7 +1246,7 @@ fn a_release_that_cannot_open_the_log_is_replaced() {
         let life = simulate(seed, async |random| {
             let kept = |kind| Kept { kind, kernel: 0, inhibitor: 0 };
             let systems = [(system_at(0), kept(Kind::Good)), (system_at(1), kept(Kind::NoLog))];
-            live(random, systems.into(), &[1]).await
+            live(random, systems.into(), &[(1, 0)], false).await
         });
         let boots = life.iter().filter_map(|line| line.strip_prefix("boot /nix/store/"));
         let boots = boots.filter_map(|line| line.split(' ').next()).collect::<Vec<_>>();
@@ -991,7 +1269,7 @@ fn a_switch_that_breaks_the_network_ends_with_a_reboot() {
             ];
             // The system 1 has booted successfully when the host switches to it again, and the
             // system 2 makes the host boot the system 0 before that.
-            live(random, systems.into(), &[1, 2, 0, 1]).await
+            live(random, systems.into(), &[(1, 0), (2, 0), (0, 0), (1, 0)], false).await
         });
         let outcome = life.iter().rfind(|line| line.starts_with("4 ")).expect("an outcome");
         assert!(outcome.contains("Switched"), "{outcome}");

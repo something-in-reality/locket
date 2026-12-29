@@ -11,7 +11,6 @@ use tokio::{
     sync::Mutex,
     time::sleep,
 };
-use tokio_util::io::InspectReader;
 
 use crate::{
     Net,
@@ -103,24 +102,11 @@ impl Log for Client {
     }
 
     async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
-        retry(|| async {
-            let (_to, mut from) = self.net.call(self.host, &Call::Load(digest, offset)).await?;
-            if !wire::receive(&mut from).await? {
-                return Ok(None);
-            }
-            let mut file = File::from_std(tempfile::tempfile()?);
-            let mut hasher = blake3::Hasher::new();
-            let contents = InspectReader::new(wire::receive_blob(from), |part| {
-                hasher.update(part);
-            });
-            tokio::io::copy(&mut pin!(contents), &mut file).await?;
-            if offset == 0 && Digest::from(hasher.finalize()) != digest {
-                return Err(io::Error::other("the contents do not have the digest"));
-            }
-            file.rewind().await?;
-            Ok(Some(file))
-        })
-        .await
+        let from = retry(|| async {
+            let (_, mut from) = self.net.call(self.host, &Call::Load(digest, offset)).await?;
+            Ok(wire::receive::<bool>(&mut from).await?.then_some(from))
+        });
+        Some(wire::receive_blob(from.await?, (offset == 0).then_some(digest)))
     }
 }
 
