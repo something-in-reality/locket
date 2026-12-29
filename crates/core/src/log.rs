@@ -31,6 +31,9 @@ pub trait Log: Send + Sync + Sized {
     /// contains the events that follow this position, whether current or not, and the call waits
     /// until there is one. If there are many, the page contains the first of them.
     ///
+    /// The current events are never those of an earlier position than one that this log or a clone has
+    /// returned before the call.
+    ///
     /// Reading after the position of the previous page returns every event once:
     ///
     /// ```
