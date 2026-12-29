@@ -8,10 +8,13 @@ use std::{collections::BTreeMap, future::pending, path::Path, path::PathBuf, tim
 use anyhow::{Context, Result, ensure};
 use locket_core::{
     self as core, Archive, Batch, Encrypted, Entry, Event, FailedUnit, HostName, Log, Record,
-    Running, SecretKey, Step, StepKind, System, publish,
+    Running, SecretKey, Step, StepKind, System, load_into, publish,
 };
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::{
+    io::AsyncSeekExt,
+    time::{Instant, sleep, timeout},
+};
 
 use super::{launchd, machine::Machine};
 
@@ -362,8 +365,11 @@ async fn copy(machine: &impl Machine, system: &System, log: &impl Log) -> Result
     machine.run("nix-store", &realise).await?;
     for Archive { path, contents } in &system.archives {
         let missing = || format!("the log has no archive of `{}`", path.display());
-        let contents = log.load(*contents, 0).await.with_context(missing)?;
-        machine.pipe("nix-store", &["--import"], contents).await?;
+        // Nix keeps what it has imported before its input fails, so the archive is loaded first.
+        let file = load_into(log, *contents, || machine.temporary()).await?;
+        let mut file = file.with_context(missing)?;
+        file.rewind().await?;
+        machine.pipe("nix-store", &["--import"], file).await?;
     }
     Ok(())
 }

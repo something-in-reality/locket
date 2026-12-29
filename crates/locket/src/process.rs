@@ -29,7 +29,7 @@ pub(crate) async fn output(command: &mut Command, input: impl AsyncRead) -> Resu
 }
 
 /// Runs a program with an input, and returns the first `limit` bytes of each of its outputs. Dropping
-/// the future ends it.
+/// the future ends the program, and so does an error of the input, which is returned.
 pub(crate) async fn run(
     command: &mut Command,
     input: impl AsyncRead,
@@ -39,14 +39,16 @@ pub(crate) async fn run(
     let mut child = command.kill_on_drop(true).spawn()?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let write = async {
-        if let Some(mut stdin) = stdin {
+        let Some(mut stdin) = stdin else { return Ok(()) };
+        match tokio::io::copy(&mut pin!(input), &mut stdin).await {
             // A program that fails does not read its input to the end.
-            let _ = tokio::io::copy(&mut pin!(input), &mut stdin).await;
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            copied => copied.map(drop),
         }
     };
     let (status, stdout, stderr, ()) =
-        tokio::join!(child.wait(), first(stdout, limit), first(stderr, limit), write);
-    Ok(Output { status: status?, stdout: stdout?, stderr: stderr? })
+        tokio::try_join!(child.wait(), first(stdout, limit), first(stderr, limit), write)?;
+    Ok(Output { status, stdout, stderr })
 }
 
 /// Reads `stream` to its end, and returns the first `limit` bytes.
@@ -94,6 +96,13 @@ mod tests {
         long.args(["-c", "head -c 3000000 /dev/zero; exit 3"]);
         let long = run(&mut long, tokio::io::empty(), 1000).await.unwrap();
         assert_eq!((long.status.code(), long.stdout.len()), (Some(3), 1000));
+        // The input fails after its start.
+        let input = tokio_util::io::StreamReader::new(futures::stream::iter([
+            Ok(&b"input"[..]),
+            Err(io::Error::other("lost")),
+        ]));
+        let cat = run(&mut Command::new("cat"), input, u64::MAX).await;
+        assert_eq!(cat.unwrap_err().to_string(), "lost");
         let missing = output(&mut Command::new("no-such-program"), tokio::io::empty()).await;
         assert_eq!(missing.unwrap_err().to_string(), "`no-such-program`");
     }

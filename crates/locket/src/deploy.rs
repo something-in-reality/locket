@@ -4,7 +4,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    pin::pin,
     process::ExitCode,
     time::Duration,
 };
@@ -15,14 +14,12 @@ use locket_core::{
     App, AppName, AppendError, Archive, Argument, Author, Batch, Configuration, Connected,
     Declared, Digest, Encoded, Encrypted, Failed, HostName, Log, Machine, Outcome, Position,
     Record, Route, SecretKey, Signed, Step, Switched, System, Target, derive_key, is_private,
+    load_into,
 };
 use locket_log::{Store, storage};
 use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Runtime, Shape, World, begin, link};
-use tokio::{
-    io::AsyncReadExt as _,
-    time::{Instant, sleep, timeout},
-};
+use tokio::time::{Instant, timeout};
 
 use crate::{diff, key, nix, providers};
 
@@ -86,19 +83,6 @@ pub(crate) async fn open(shows: Option<bool>) -> Result<Locket<impl Log>> {
     Ok(locket)
 }
 
-/// Returns the contents of a blob, or `None` if the log does not have it. It is loaded again if the
-/// connection is lost.
-async fn load(log: &impl Log, blob: Digest) -> Option<Vec<u8>> {
-    loop {
-        let mut contents = Vec::new();
-        match pin!(log.load(blob, 0).await?).read_to_end(&mut contents).await {
-            Ok(_) => return Some(contents),
-            Err(error) => eprintln!("the blob {blob} is loaded again: {error}"),
-        }
-        sleep(Duration::from_secs(1)).await;
-    }
-}
-
 impl<L: Log> Locket<L> {
     /// Prints what a deployment would change.
     pub(crate) async fn diff(&self) -> Result<()> {
@@ -107,7 +91,7 @@ impl<L: Log> Locket<L> {
         let steps = self.steps(&deployed.configuration.hosts, &hosts, &linked).await?;
         let Linked { declared, mut worlds, records, .. } = linked;
         for App { component, .. } in deployed.declared.apps.values() {
-            if let Some(bytes) = load(&self.log, *component).await {
+            if let Some(bytes) = load_into(&self.log, *component, || Ok(Vec::new())).await? {
                 worlds.extend(World::of(&bytes).map(|world| (*component, world)));
             }
         }

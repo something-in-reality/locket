@@ -13,6 +13,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
+use futures::stream;
 use locket_core::{
     self as core, App, AppName, AppendError, Archive, Author, Batch, Configuration, Declared,
     Digest, Encoded, Encrypted, Event, Failed, HostName, Key, Log, Outcome, Page, Position, Record,
@@ -23,13 +24,14 @@ use locket_runtime::{Runtime, World as AppWorld, begin};
 use locket_switch::decide;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncWrite},
     runtime::Builder,
     select,
     sync::watch,
     task::{JoinSet, LocalSet, spawn_local},
     time::{Instant, sleep},
 };
+use tokio_util::io::StreamReader;
 
 use super::{machine::Machine, system};
 use crate::diff::{self, Nothing};
@@ -567,7 +569,9 @@ impl Machine for Simulated {
             }
             ("nix-store", ["--import"]) => {
                 let mut path = String::new();
-                Box::pin(input).read_to_string(&mut path).await?;
+                // Nix makes a path valid before the end of its archive.
+                let read = Box::pin(input).read_to_string(&mut path).await;
+                read.expect("the archive is complete");
                 self.world().store.insert(path);
                 Ok(String::new())
             }
@@ -664,6 +668,10 @@ impl Machine for Simulated {
         Ok(())
     }
 
+    fn temporary(&self) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Unpin> {
+        Ok(io::Cursor::new(Vec::new()))
+    }
+
     async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
         Err::<tokio::io::DuplexStream, _>(io::ErrorKind::Unsupported.into())
     }
@@ -714,7 +722,12 @@ impl Log for Remote {
 
     async fn load(&self, digest: Digest, offset: u64) -> Option<impl AsyncRead + Send> {
         self.available().await;
-        self.log.load(digest, offset).await
+        let contents = self.log.load(digest, offset).await?;
+        let is_lost = self.world.lock().expect("no panic").random.random_ratio(1, 4);
+        let limit = if is_lost { 5 } else { u64::MAX };
+        let error =
+            is_lost.then(|| Err::<&[u8], _>(io::Error::from(io::ErrorKind::ConnectionReset)));
+        Some(contents.take(limit).chain(StreamReader::new(stream::iter(error))))
     }
 }
 
@@ -1113,7 +1126,7 @@ async fn follow(
     }
 }
 
-/// The steps that `locket diff` prints are those of a host without faults.
+/// A host takes the steps that `locket diff` prints, up to one that fails.
 #[test]
 fn a_host_takes_the_steps_of_the_diff() {
     for seed in 0..40 {
@@ -1140,7 +1153,9 @@ fn a_host_takes_the_steps_of_the_diff() {
         });
         let steps = life.iter().filter_map(|line| line.strip_prefix("Step { kind: StepKind::"));
         let steps = steps.filter_map(|line| line.split(',').next()).map(str::to_lowercase);
-        assert_eq!(steps.collect::<Vec<_>>(), expected);
+        let steps = steps.collect::<Vec<_>>();
+        let has_failed = life.iter().any(|line| line.starts_with("1 Outcome::Failed"));
+        assert_eq!(steps, expected[..if has_failed { steps.len() } else { expected.len() }]);
     }
 }
 
@@ -1168,7 +1183,7 @@ fn a_component_that_panics_is_replaced_by_the_next_deployment() {
     });
     let at = |text| life.iter().position(|line| line.starts_with(text));
     assert!(at("Failed {").is_some() && at("1 Outcome").is_none(), "{life:#?}");
-    assert!(at("Failed {") < at("2 Outcome::Switched"), "{life:#?}");
+    assert!(at("Failed {") < at("2 Outcome"), "{life:#?}");
 
     many_lives(50, true);
 }

@@ -9,9 +9,8 @@ use http::{HeaderValue, StatusCode, Uri};
 use locket_core::{
     self as core, Answer, AppName, AppendError, Argument, Batch, Call, Command, Configuration,
     Digest, Encoded, Event, Failed, Handled, HostName, Input, Key, Log, Output, Position, Record,
-    Request, SecretKey, Signed,
+    Request, SecretKey, Signed, load_into,
 };
-use tokio::io::AsyncReadExt;
 use wasmtime::{
     Config, Engine, Result,
     component::{Component, ComponentExportIndex, InstancePre},
@@ -65,10 +64,8 @@ impl Compiled {
         if let Some(compiled) = all().get(&digest).and_then(Weak::upgrade) {
             return Ok(compiled);
         }
-        let mut bytes = Vec::new();
-        let blob = log.load(digest, 0).await;
-        let blob = blob.with_context(|| format!("the log has no blob {digest}"))?;
-        Box::pin(blob).read_to_end(&mut bytes).await?;
+        let bytes = load_into(log, digest, || Ok(Vec::new())).await?;
+        let bytes = bytes.with_context(|| format!("the log has no blob {digest}"))?;
         let (world, component) = (World::of(&bytes)?, Component::new(&ENGINE, &bytes)?);
         let compiled = Arc::new(Self { world, component });
         let mut all = all();
