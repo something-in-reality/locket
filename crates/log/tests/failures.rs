@@ -92,17 +92,21 @@ impl Drop for Append<'_> {
     }
 }
 
-/// Appends batches with durable answers, and repeats those without an answer at any later time.
+/// Appends batches with durable answers. A batch from outside the log host is repeated at any later
+/// time if it has no answer. One of an app, which reads events that are not durable, is not.
 async fn write(store: &Store, history: &Shared, objects: &Objects, mut rng: SmallRng) {
     loop {
-        let unanswered = history.lock().unwrap().unanswered.pop();
+        let is_app = rng.random_bool(0.3);
+        let unanswered = if is_app { None } else { history.lock().unwrap().unanswered.pop() };
         let (author, batch) = if let Some(unanswered) = unanswered {
             unanswered
         } else {
             let hosts = ["server", "workstation"].map(|name| Author::Host(name.parse().unwrap()));
             let author = [&hosts[..], &[Author::Locket]].concat().choose(&mut rng).unwrap().clone();
             let reads = random_prefixes(&mut rng);
-            let page = store.log(author.clone()).read(&reads, None).await;
+            let log = store.log(author.clone());
+            let log = if is_app { log.ordered() } else { log };
+            let page = log.read(&reads, None).await;
             let mut batch = Batch::after(page.position);
             for id in ["a/x", "a/y", "b"].sample(&mut rng, 2) {
                 batch.publish(id, rng.random_bool(0.7).then_some(&Note(page.position)));
@@ -123,14 +127,17 @@ async fn write(store: &Store, history: &Shared, objects: &Objects, mut rng: Smal
             if rng.random_bool(0.5) {
                 batch.reads.extend(reads.clone());
             }
-            history.pages.push((reads, None, page, objects.now()));
+            if !is_app {
+                history.pages.push((reads, None, page, objects.now()));
+            }
             (author, batch)
         };
         let log = store.log(author.clone());
-        let mut append = Append { history, batch: Some((author, batch.clone())) };
+        let repeated = (!is_app).then(|| (author.clone(), batch.clone()));
+        let mut append = Append { history, batch: repeated };
         select! {
-            result = log.append(batch) => {
-                let (author, batch) = append.batch.take().unwrap();
+            result = log.append(batch.clone()) => {
+                append.batch = None;
                 history.lock().unwrap().answers.push((author, batch, result));
             }
             () = sleep(Duration::from_millis(rng.random_range(0..300))) => {}
@@ -306,6 +313,10 @@ async fn run(seed: u64) -> Arc<Objects> {
         match rng.random_range(0..4) {
             0 | 1 => bucket.killed.set(()).unwrap(),
             2 if is_open => {
+                // Another process can delete the file before this one reads it.
+                if rng.random_bool(0.5) {
+                    drop(timeout(Duration::from_secs(20), bucket.exists.notified()).await);
+                }
                 bucket.suspended.send_replace(true);
                 suspended.push((bucket, tasks, opened));
             }

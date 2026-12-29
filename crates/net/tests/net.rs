@@ -7,6 +7,7 @@ use std::{
     future::{Ready, ready},
     mem::forget,
     net::Ipv4Addr,
+    pin::pin,
     time::Duration,
 };
 
@@ -210,6 +211,38 @@ async fn calls_wait_while_the_log_is_unavailable() {
     assert_eq!(Some(&page.events[0].position), positions.iter().min());
     assert_eq!(Some(&position(&log).await), positions.iter().max());
     assert!(log.load(digest.unwrap(), 0).await.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blob_is_transferred_while_it_is_read() {
+    let machines = Machines::new().await;
+    let log_host = machines.serve().await;
+    let log = machines.holder().await.log(machines.server.public());
+    let contents = Vec::from_iter((0..2_000_000_u32).flat_map(u32::to_le_bytes));
+    let digest = machines.store.log(Author::Locket).store(&contents[..]).await.unwrap();
+
+    // The transfers that have ended do not count toward the 1,024 open streams.
+    let mut start = vec![0; 64 << 10];
+    let stops_early = async {
+        for _ in 0..1100 {
+            pin!(log.load(digest, 1).await.unwrap()).read_exact(&mut start).await.unwrap();
+        }
+    };
+    timeout(Duration::from_secs(60), stops_early).await.unwrap();
+    assert!(contents[1..].starts_with(&start));
+
+    let mut blob = Box::pin(log.load(digest, 0).await.unwrap());
+    blob.read_exact(&mut start).await.unwrap();
+    log_host.router.shutdown().await.unwrap();
+    let mut rest = Vec::new();
+    let read = timeout(Duration::from_secs(10), blob.read_to_end(&mut rest)).await.unwrap();
+    assert!(read.is_err(), "the contents end without an error");
+
+    let _log_host = machines.serve().await;
+    let blob = log.load(digest, start.len() as u64).await.unwrap();
+    rest.clear();
+    pin!(blob).read_to_end(&mut rest).await.unwrap();
+    assert!([start, rest].concat() == contents);
 }
 
 // r[log.order]

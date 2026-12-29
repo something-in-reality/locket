@@ -220,8 +220,10 @@ impl Shared {
                 Action::Create(name, file) => {
                     if files::create(&self.storage, name, &file).await? {
                         self.log().created();
-                    } else if let Some(file) = files::read(&self.storage, name).await? {
-                        self.log().exists(&file);
+                    } else {
+                        // Only a later process deletes the file.
+                        let file = files::read(&self.storage, name).await?;
+                        self.log().exists(&file.ok_or(Error::Replaced)?);
                     }
                 }
                 // The storage can be unavailable.
@@ -239,7 +241,7 @@ impl Shared {
     /// Runs each compaction, and deletes what it replaces.
     async fn compact(&self) -> Result<Infallible, Error> {
         loop {
-            for (name, file) in self.wait(|log| log.compact(self.now())).await {
+            for (name, file) in self.wait(protocol::Log::compact).await {
                 let file = files::encode(&file);
                 let write = || files::write(&self.storage, files::log(name), &file[..]);
                 files::retry(write).await?;
