@@ -494,7 +494,7 @@ fn check(kept: &[Event], history: &History, objects: &Objects) {
 
 #[tokio::test(start_paused = true)]
 async fn a_log_is_taken_over_while_it_is_written() {
-    // The log has 400 files then, which can't be read between two writes.
+    // The log has more than 400 files then, which can't be read between two writes.
     for seed in 0..20 {
         let objects = Arc::new(Objects::default());
         let open = async |seed| {

@@ -84,8 +84,11 @@ use crate::{Key, Position};
 /// The time between the first event that is not durable and the write that contains it.
 const WRITE_DELAY: u64 = 3;
 
-/// The time between the starts of two writes.
+/// The average time between the starts of two writes under constant load.
 const WRITE_INTERVAL: u64 = 250;
+
+/// The time by which writes can be ahead of that average, so 240 writes can follow without a pause.
+const WRITE_BURST: u64 = 240 * WRITE_INTERVAL;
 
 /// The time after which the log looks whether it was replaced, and whether something has expired.
 const LOOK: u64 = 60 * 1000;
@@ -261,7 +264,10 @@ pub struct Log<V> {
     durable: Position,
     /// The size of the events that are not durable.
     pending: usize,
-    /// The value of `now` before which no write starts.
+    /// The value of `now` before which the first event that is not durable waits for others.
+    ready_at: u64,
+    /// The value of `now` at which the next write starts at the average rate. This is the generic cell
+    /// rate algorithm: a write can start earlier by `WRITE_BURST`.
     write_at: u64,
     /// The value of `now` at which the log looks whether it was replaced.
     look_at: u64,
@@ -316,6 +322,7 @@ impl<V> Log<V> {
             position,
             durable: position,
             pending: 0,
+            ready_at: 0,
             write_at: 0,
             look_at: 0,
             write: None,
@@ -459,7 +466,7 @@ impl<V: Clone> Log<V> {
         }
         let size = self.size(&batch)?;
         if self.position == self.durable {
-            self.write_at = self.write_at.max(now + WRITE_DELAY);
+            self.ready_at = now + WRITE_DELAY;
         }
         self.pending += size;
         // A clock that is behind does not make an event older than it is.
@@ -524,8 +531,9 @@ impl<V: Clone> Log<V> {
         if self.is_replaced {
             return Action::Close;
         }
-        if now < self.write_at {
-            return Action::Wait(self.write_at);
+        let start = self.ready_at.max(self.write_at.saturating_sub(WRITE_BURST));
+        if now < start {
+            return Action::Wait(start);
         }
         let looks = now >= self.look_at;
         if looks {
@@ -540,7 +548,7 @@ impl<V: Clone> Log<V> {
         if self.position == self.durable {
             self.position = name;
         }
-        self.write_at = now + WRITE_INTERVAL;
+        self.write_at = self.write_at.max(now) + WRITE_INTERVAL;
         let start = self.following_index(self.durable);
         let (mut end, mut size) = (start, 0);
         while end < self.events.len() {
@@ -889,12 +897,12 @@ mod tests {
     }
 
     #[test]
-    fn a_write_starts_after_3_ms_and_every_250_ms() {
+    fn a_write_starts_after_3_ms_and_on_average_every_250_ms() {
         let (mut log, _) = open(BTreeMap::new());
         let mut starts = Vec::new();
-        // One event every 10 ms for a second, then a pause.
-        for now in 0..3000 {
-            if now < 1000 && now % 10 == 0 || now == 2500 {
+        // One event every 10 ms for 100 s, a pause of 10 s, and one event every 10 ms again.
+        for now in 0..120_000 {
+            if now % 10 == 0 && !(100_000..110_000).contains(&now) {
                 let batch = Batch {
                     id: now.into(),
                     after: log.position(),
@@ -908,9 +916,18 @@ mod tests {
                 log.created();
             }
         }
-        assert_eq!(starts, [3, 253, 503, 753, 1003, 2503]);
-        assert_eq!(log.poll(3000), Action::Wait(3 + LOOK));
-        assert_eq!(log.poll(3 + LOOK), Action::Look(log.durable.next()));
+        let count = |from, to| starts.iter().filter(|start| (from..to).contains(*start)).count();
+        assert_eq!(starts[..3], [3, 13, 23]);
+        // 240 writes, and those of the average rate meanwhile.
+        assert_eq!(count(0, 100_000), 240 + 400);
+        assert_eq!(count(50_000, 100_000), 200);
+        // The pause permits 40 writes more.
+        assert_eq!(count(110_000, 110_400), 40);
+        assert_eq!(count(115_000, 120_000), 20);
+        assert!(matches!(log.poll(200_000), Action::Create(..)));
+        log.created();
+        assert_eq!(log.poll(200_000), Action::Wait(200_000 + LOOK));
+        assert_eq!(log.poll(200_000 + LOOK), Action::Look(log.durable.next()));
     }
 
     #[test]
@@ -931,9 +948,9 @@ mod tests {
         let large = Rejection::TooLarge("5/8".into());
         assert_eq!(log.append(batch(5, 9), 0, 0), Err(large));
         assert!(!log.has_room());
-        for (now, end) in [(3, ends[1]), (253, ends[2]), (503, ends[3])] {
-            let Action::Create(_, file) = log.poll(now) else { panic!("no write at {now} ms") };
-            assert_eq!(file.last, end);
+        for end in &ends[1..] {
+            let Action::Create(_, file) = log.poll(3) else { panic!("no write before {end}") };
+            assert_eq!(file.last, *end);
             log.created();
         }
     }
