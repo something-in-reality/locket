@@ -7,7 +7,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use tokio::{io::AsyncRead, process::Command};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+};
 
 /// Runs a program, and returns its output without the white space at both ends.
 ///
@@ -15,7 +18,7 @@ use tokio::{io::AsyncRead, process::Command};
 /// program has printed. If a program prints nothing, it is the name and the status.
 pub(crate) async fn output(command: &mut Command, input: impl AsyncRead) -> Result<String> {
     let program = command.as_std().get_program().display().to_string();
-    let output = run(command, input).await.with_context(|| format!("`{program}`"))?;
+    let output = run(command, input, u64::MAX).await.with_context(|| format!("`{program}`"))?;
     if !output.status.success() {
         match message(&String::from_utf8_lossy(&output.stderr)) {
             "" => bail!("`{program}`: {}", output.status),
@@ -25,18 +28,35 @@ pub(crate) async fn output(command: &mut Command, input: impl AsyncRead) -> Resu
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Runs a program with an input. Dropping the future ends it.
-pub(crate) async fn run(command: &mut Command, input: impl AsyncRead) -> io::Result<Output> {
+/// Runs a program with an input, and returns the first `limit` bytes of each of its outputs. Dropping
+/// the future ends it.
+pub(crate) async fn run(
+    command: &mut Command,
+    input: impl AsyncRead,
+    limit: u64,
+) -> io::Result<Output> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.kill_on_drop(true).spawn()?;
-    let stdin = child.stdin.take();
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let write = async {
         if let Some(mut stdin) = stdin {
             // A program that fails does not read its input to the end.
             let _ = tokio::io::copy(&mut pin!(input), &mut stdin).await;
         }
     };
-    tokio::join!(child.wait_with_output(), write).0
+    let (status, stdout, stderr, ()) =
+        tokio::join!(child.wait(), first(stdout, limit), first(stderr, limit), write);
+    Ok(Output { status: status?, stdout: stdout?, stderr: stderr? })
+}
+
+/// Reads `stream` to its end, and returns the first `limit` bytes.
+async fn first(stream: Option<impl AsyncRead + Unpin>, limit: u64) -> io::Result<Vec<u8>> {
+    let mut contents = Vec::new();
+    if let Some(mut stream) = stream {
+        (&mut stream).take(limit).read_to_end(&mut contents).await?;
+        tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+    }
+    Ok(contents)
 }
 
 fn message(stderr: &str) -> &str {
@@ -70,6 +90,10 @@ mod tests {
         assert_eq!(sh.unwrap_err().to_string(), "no");
         let silent = output(Command::new("sh").args(["-c", "exit 4"]), tokio::io::empty()).await;
         assert_eq!(silent.unwrap_err().to_string(), "`sh`: exit status: 4");
+        let mut long = Command::new("sh");
+        long.args(["-c", "head -c 3000000 /dev/zero; exit 3"]);
+        let long = run(&mut long, tokio::io::empty(), 1000).await.unwrap();
+        assert_eq!((long.status.code(), long.stdout.len()), (Some(3), 1000));
         let missing = output(&mut Command::new("no-such-program"), tokio::io::empty()).await;
         assert_eq!(missing.unwrap_err().to_string(), "`no-such-program`");
     }

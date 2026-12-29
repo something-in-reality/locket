@@ -5,12 +5,12 @@ mod stand;
 use std::{collections::BTreeMap, time::Duration};
 
 use bytes::Bytes;
-use futures::future::join_all;
+use futures::future::{join_all, pending};
 use locket_core::{
     Answer, AppendError, Argument, Author, Batch, Call, Command, Connected, Event, Failed,
-    FailedUnit, Input, Log, Outcome, Request, Switched, contract,
+    FailedUnit, Input, Log, Outcome, Output, Request, Switched, contract,
 };
-use locket_runtime::{Result, World, begin, link};
+use locket_runtime::{KEPT, Result, World, begin, link};
 use tokio::time::{Instant, sleep, timeout};
 
 use stand::{
@@ -182,6 +182,38 @@ async fn a_command_runs_on_the_host_that_the_configuration_names() -> Result<()>
         Command { program: "pack".into(), arguments: vec!["tea".into()], input: b"paper".into() };
     assert_eq!(*own.commands.lock().expect("no panic"), [command]);
     assert!(other.commands.lock().expect("no panic").is_empty());
+    Ok(())
+}
+
+// r[effect.size]
+#[tokio::test(start_paused = true)]
+async fn an_outcome_that_is_too_long_is_cut() -> Result<()> {
+    let locket = Locket::new();
+    let probe = locket.app("probe", &["server"], [("service", account(&["server"]))]).await;
+    let machine = Argument::Root(host("server"));
+    let operator = locket.app("operator", &["server"], [("machine", machine)]).await;
+    let apps = [(app("probe"), probe.clone()), (app("operator"), operator.clone())];
+    let configuration = locket.deploy(&BTreeMap::from(apps)).await;
+    let runtime = locket.runtime("server", Script::default());
+    let commands = runtime.commands(app("operator"), operator.clone()).expect("it is permitted");
+    let probe = runtime.load(app("probe"), &probe, &configuration).await?;
+    let operator = runtime.load(app("operator"), &operator, &configuration).await?;
+    locket.publish("1", Some(&Probe::Send("/long".into()))).await;
+    locket.publish("1", Some(&Order { item: "long".into(), quantity: 1 })).await;
+    let outcomes = async {
+        let answer = locket.wait::<Answer>("probe/service/1").await;
+        (answer, locket.wait::<Output>("operator/server/1").await)
+    };
+    let (answer, output) = tokio::select! {
+        outcomes = outcomes => outcomes,
+        () = probe.run() => unreachable!(),
+        () = commands => unreachable!(),
+        // It does not expect this output.
+        ((), ()) = async { tokio::join!(operator.run(), pending::<()>()) } => unreachable!(),
+    };
+    assert_eq!((answer.body.len(), output.stdout.len()), (KEPT, KEPT));
+    assert_eq!(locket.current::<Request>("probe/service/1").await, None);
+    assert_eq!(locket.current::<Command>("operator/server/1").await, None);
     Ok(())
 }
 

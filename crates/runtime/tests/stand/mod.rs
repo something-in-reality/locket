@@ -685,16 +685,19 @@ impl Script {
 impl Outside for Script {
     async fn send(&self, request: http::Request<Bytes>) -> io::Result<http::Response<Bytes>> {
         yield_now().await;
+        let is_long = request.uri().path() == "/long";
         self.sent.lock().expect("no panic").push((Instant::now(), request));
         let status = self.statuses.lock().expect("no panic").pop_front().unwrap_or(Some(200));
         let status = status.ok_or(io::ErrorKind::ConnectionRefused)?;
+        let body = if is_long { vec![0; 3_000_000].into() } else { Bytes::from_static(b"done") };
         let response = http::Response::builder().status(status).header("x-id", "7");
-        Ok(response.body(Bytes::from_static(b"done")).expect("a response"))
+        Ok(response.body(body).expect("a response"))
     }
 
     async fn run(&self, command: Command) -> Output {
         yield_now().await;
-        let stdout = command.input.clone();
+        let is_long = command.arguments == ["long"];
+        let stdout = if is_long { vec![0; 3_000_000] } else { command.input.clone() };
         self.commands.lock().expect("no panic").push(command);
         Output { status: Some(3), stdout, stderr: Vec::new() }
     }

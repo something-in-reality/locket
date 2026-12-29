@@ -188,6 +188,8 @@ interface request {
 
 interface answer {
     /// The HTTP response to a request. The id is that of the request.
+    ///
+    /// It has at most the first 500,000 bytes of the headers, and as many of the body.
     record answer {
         /// The status code.
         status: u16,
@@ -223,9 +225,9 @@ interface output {
     record output {
         /// The exit code. A program that a signal has ended or that can't be started has none.
         status: option<s32>,
-        /// The standard output.
+        /// The standard output, of which the first 500,000 bytes are kept.
         stdout: list<u8>,
-        /// The standard error, or why the program can't be started.
+        /// The standard error, limited in the same way, or why the program can't be started.
         stderr: list<u8>,
     }
 }

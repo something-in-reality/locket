@@ -32,7 +32,8 @@ pub trait Outside: Send + Sync + 'static {
         request: http::Request<Bytes>,
     ) -> impl Future<Output = io::Result<http::Response<Bytes>>> + Send;
 
-    /// Runs a program of this host as root.
+    /// Runs a program of this host as root, and returns at least the first [`KEPT`] bytes of each of
+    /// its outputs, if it prints as much.
     ///
     /// Dropping the future ends the program.
     fn run(&self, command: Command) -> impl Future<Output = Output> + Send;
@@ -55,6 +56,10 @@ pub(crate) struct Account {
 
 /// The time after which another host than the publisher of a request performs it.
 const DELAY: Duration = Duration::from_secs(100);
+
+/// The number of bytes that an outcome keeps of the headers and the body of a response, and of each
+/// output of a program. Twice as much is less than the largest value of the log.
+pub const KEPT: usize = 500_000;
 
 /// Performs each effect, which is a current event of the type `E` below `prefix`, and publishes the
 /// outcome in place of it.
@@ -90,8 +95,12 @@ async fn perform<L: Log + 'static, E: Record, O: Record + Send, F>(
                     let mut batch = Batch::after(page.position);
                     batch.publish(event.key.id(), Some(&outcome));
                     batch.publish::<E>(event.key.id(), None);
-                    if !matches!(log.append(batch).await, Err(AppendError::Conflict)) {
-                        return;
+                    match log.append(batch).await {
+                        Ok(_) => return,
+                        Err(AppendError::Conflict) => {}
+                        Err(error) => {
+                            return tracing::error!("no outcome of `{}`: {error}", event.key);
+                        }
                     }
                 }
             };
@@ -136,7 +145,13 @@ pub(crate) async fn commands<L: Log + 'static, O: Outside>(
         let Author::App(call, publisher) = &event.author else { return None };
         let is_permitted = call.app == *app && hosts.contains(publisher);
         let (outside, command) = (outside.clone(), command.clone());
-        is_permitted.then_some(async move { outside.run(command).await })
+        is_permitted.then_some(async move {
+            let mut output = outside.run(command).await;
+            // r[effect.size]
+            output.stdout.truncate(KEPT);
+            output.stderr.truncate(KEPT);
+            output
+        })
     })
     .await;
 }
@@ -160,7 +175,18 @@ async fn answer<O: Outside>(
     let (head, body) = response.into_parts();
     let text = |value: &HeaderValue| String::from_utf8_lossy(value.as_bytes()).into_owned();
     let headers = head.headers.iter().map(|(name, value)| (name.to_string(), text(value)));
-    Answer { status: head.status.as_u16(), headers: headers.collect(), body: body.into() }
+    // r[effect.size]
+    let mut size = 0;
+    let headers = headers.take_while(|(name, value)| {
+        size += name.len() + value.len() + 10;
+        size <= KEPT
+    });
+    let headers = headers.collect();
+    Answer {
+        status: head.status.as_u16(),
+        headers,
+        body: body.slice(..body.len().min(KEPT)).into(),
+    }
 }
 
 fn is_temporary(status: StatusCode) -> bool {

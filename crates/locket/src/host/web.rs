@@ -7,7 +7,7 @@ use http::{Request, Response};
 use http_body_util::BodyExt;
 use jiff::Timestamp;
 use locket_core::{Command, Output};
-use locket_runtime::Outside;
+use locket_runtime::{KEPT, Outside};
 use tokio::process;
 
 use crate::process::run;
@@ -34,7 +34,7 @@ impl Outside for Internet {
     }
 
     async fn run(&self, Command { program, arguments, input }: Command) -> Output {
-        match run(process::Command::new(program).args(arguments), &input[..]).await {
+        match run(process::Command::new(program).args(arguments), &input[..], KEPT as u64).await {
             Ok(it) => Output { status: it.status.code(), stdout: it.stdout, stderr: it.stderr },
             Err(error) => {
                 Output { status: None, stdout: Vec::new(), stderr: error.to_string().into() }
