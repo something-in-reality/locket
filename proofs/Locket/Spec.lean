@@ -71,7 +71,7 @@ def App.may (app : App) (key : Key) : Bool :=
 
 /-- The events with which the apps of a configuration begin, and those that remove what the configuration no longer contains. -/
 def Configuration.begin (c : Configuration) (log : Log) : List Event :=
-  let handled := c.apps.flatMap fun (name, app) => app.handles.map (["handled", name] ++ ·)
+  let handled := (c.apps.flatMap fun (name, app) => app.handles.map (["handled", name] ++ ·)).eraseDups
   let states := (log.events.map (·.1.key)).eraseDups.filter fun key =>
     (log.value key).isSome ∧ key.head? ∈ ["handled", "failed", "request", "command"].map some
   let removed := states.filter fun key => key ∉ handled ∧ ¬ c.apps.any (·.2.may key)

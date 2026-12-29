@@ -16,13 +16,17 @@ def remove (key : Key) : Event := ⟨key, none⟩
 def handled (app type : String) (position : Nat) : Event := ⟨["handled", app, type], some (.position position)⟩
 def deployed (configuration : Configuration) : Event := ⟨["configuration"], some (.configuration configuration)⟩
 
-/-- The shop sells an apple to a visitor if there is one. The first version of `mail` fails without an address. -/
+/-- The shop sells an apple to a visitor if there is one, and fails at the request `panic`. The first version of `mail` fails at
+an order of `nobody` while the stock is empty. -/
 def code : String → Component
   | "shop", .request "deliver", _ => .ok [set ["stock", "apple"] "1"]
+  | "shop", .request "panic", _ => .error "panicked"
   | "shop", .request visitor, value =>
     if value ["stock", "apple"] = some (.data "1") then .ok [set ["order", visitor] "apple", set ["stock", "apple"] "0"]
     else .ok []
-  | "mail 1", .event _ ⟨["order", "nobody"], _⟩, _ => .error "no address"
+  | "mail 1", .event _ ⟨["order", "nobody"], _⟩, value =>
+    if value ["stock", "apple"] = some (.data "0") then .error "no stock"
+    else .ok [set ["request", "mail", "resend", "nobody"] "thank you"]
   | _, .event _ ⟨["order", visitor], _⟩, _ => .ok [set ["request", "mail", "resend", visitor] "thank you"]
   | _, _, _ => .ok []
 
@@ -55,15 +59,19 @@ theorem sold : Allowed (opened ++ [
     ⟨.answer 7 "200", [set ["answer", "mail", "resend", "alice"] "200", remove ["request", "mail", "resend", "alice"]]⟩]) := by
   decide
 
-/-- `mail` fails and stops at that order, while the shop continues. The next version begins with the order that failed. -/
+/-- `mail` fails at an order, and tries neither it nor another one again before the next version, also when the stock has
+changed. The shop continues, also after a request at which it fails. -/
 theorem failed : Allowed (opened ++ [
     ⟨.call "shop" (some "nobody"), [set ["order", "nobody"] "apple", set ["stock", "apple"] "0"]⟩,
-    ⟨.call "mail" none, [set ["failed", "mail", "order"] "no address"]⟩,
+    ⟨.call "mail" none, [set ["failed", "mail", "order"] "no stock"]⟩,
     ⟨.call "shop" (some "deliver"), [set ["stock", "apple"] "1"]⟩,
+    ⟨.call "mail" none, []⟩,
+    ⟨.call "shop" (some "panic"), [set ["failed", "shop"] "panicked"]⟩,
+    ⟨.call "shop" (some "panic"), []⟩,
     ⟨.call "shop" (some "alice"), [set ["order", "alice"] "apple", set ["stock", "apple"] "0"]⟩,
-    ⟨.deploy two, [deployed two, remove ["failed", "mail", "order"]]⟩,
+    ⟨.deploy two, [deployed two, remove ["failed", "mail", "order"], remove ["failed", "shop"]]⟩,
     ⟨.call "mail" none, [handled "mail" "order" 4, set ["request", "mail", "resend", "nobody"] "thank you"]⟩,
-    ⟨.call "mail" none, [handled "mail" "order" 8, set ["request", "mail", "resend", "alice"] "thank you"]⟩]) := by
+    ⟨.call "mail" none, [handled "mail" "order" 9, set ["request", "mail", "resend", "alice"] "thank you"]⟩]) := by
   decide
 
 /-- An app that is added begins with the events after its deployment: there is no email for Alice, who ordered before. -/
@@ -75,6 +83,17 @@ theorem added : Allowed [
     ⟨.call "shop" (some "deliver"), [set ["stock", "apple"] "1"]⟩,
     ⟨.call "shop" (some "bob"), [set ["order", "bob"] "apple", set ["stock", "apple"] "0"]⟩,
     ⟨.call "mail" none, [handled "mail" "order" 8, set ["request", "mail", "resend", "bob"] "thank you"]⟩] := by
+  decide
+
+/-- `mail` is removed before its request is answered. The request is removed too, and the answer to it is not published. -/
+theorem removed : let without (number : Nat) := { shopOnly with number := number }
+  Allowed (opened ++ [
+    ⟨.call "shop" (some "alice"), [set ["order", "alice"] "apple", set ["stock", "apple"] "0"]⟩,
+    ⟨.call "mail" none, [handled "mail" "order" 4, set ["request", "mail", "resend", "alice"] "thank you"]⟩,
+    ⟨.deploy (without 2),
+      [deployed (without 2), remove ["handled", "mail", "order"], remove ["request", "mail", "resend", "alice"]]⟩,
+    ⟨.answer 7 "200", []⟩,
+    ⟨.deploy (without 3), [deployed (without 3)]⟩]) := by
   decide
 
 /-! ## Refused -/
@@ -114,7 +133,7 @@ theorem answered_twice : Refused (opened ++ [
 theorem old_version : Refused (opened ++ [
     ⟨.call "shop" (some "nobody"), [set ["order", "nobody"] "apple", set ["stock", "apple"] "0"]⟩,
     ⟨.deploy two, [deployed two]⟩])
-    ⟨.call "mail" none, [set ["failed", "mail", "order"] "no address"]⟩
+    ⟨.call "mail" none, [set ["failed", "mail", "order"] "no stock"]⟩
     (instead := [handled "mail" "order" 4, set ["request", "mail", "resend", "nobody"] "thank you"]) := by
   decide
 
@@ -127,6 +146,35 @@ theorem same_number : Refused (opened ++ [⟨.deploy two, [deployed two]⟩])
 /-- The configuration does not permit the shop to publish `stock`. -/
 theorem not_permitted : Refused [⟨.deploy restricted, [deployed restricted]⟩]
     ⟨.call "shop" (some "deliver"), [set ["stock", "apple"] "1"]⟩
+    (instead := []) := by
+  decide
+
+/-! ## Hosts
+
+`switch` handles the state of each host and publishes a step for it. -/
+
+def switching : Configuration :=
+  ⟨1, [("server", "system 1")], [("switch", ⟨"switch", [["machine"]], [["step"], ["switched"]]⟩)]⟩
+
+/-- A host publishes its state, the app decides on a step, and the host publishes the state that follows. -/
+theorem switched : Valid (fun _ input _ => match input with
+      | .event _ ⟨["machine", host], some (.data "not stored")⟩ => .ok [set ["step", host] "copy"]
+      | _ => .ok []) [
+    ⟨.deploy switching, [deployed switching, handled "switch" "machine" 1]⟩,
+    ⟨.observe "server" [set ["machine", "server"] "not stored"], [set ["machine", "server"] "not stored"]⟩,
+    ⟨.call "switch" none, [handled "switch" "machine" 3, set ["step", "server"] "copy"]⟩,
+    ⟨.observe "server" [set ["machine", "server"] "stored"], [set ["machine", "server"] "stored"]⟩] := by
+  decide
+
+/-- A host publishes the state of another host. -/
+theorem other_host : Refused opened
+    ⟨.observe "laptop" [set ["machine", "server"] "stored"], [set ["machine", "server"] "stored"]⟩
+    (instead := []) := by
+  decide
+
+/-- A configuration has two apps that publish steps. -/
+def twoSwitches : Configuration := { switching with apps := switching.apps ++ [("other", ⟨"other", [], [["step", "server"]]⟩)] }
+theorem two_switches : Refused [] ⟨.deploy twoSwitches, [deployed twoSwitches, handled "switch" "machine" 1]⟩
     (instead := []) := by
   decide
 
