@@ -12,7 +12,7 @@ The design is a refinement in three layers: whatever a layer does, the one above
 | Protocol | `Locket/Protocol.lean` | processes that open the log, the storage, batches, lost messages, crashes, takeover, compaction, expiry |
 | Code | `Locket/Code/` | processes that call the functions of `crates/protocol`, translated by [Charon](https://github.com/AeneasVerif/charon) and [Aeneas](https://github.com/AeneasVerif/aeneas) |
 
-`Locket/Host.lean` specifies a host, which does not trust the log. `Locket/Examples.lean` contains short histories, each with the verdict of the specification. Read these first. `Locket/Run.lean` contains a run of the protocol with a takeover and a compaction, and shows for several of its rules a history that is invalid without them. `Locket/Code/System.lean` states what the callers of the code and the storage do. `Locket/App.lean` states what a host does that runs an app, and `Locket/Code/App.lean` connects it with `app.rs`. `Locket/Code/Example.lean` evaluates the translated functions in a takeover, a compaction and a call.
+`Locket/Host.lean` specifies a host, which does not trust the log. `Locket/Examples.lean` contains short histories, each with the verdict of the specification. Read these first. `Locket/Run.lean` contains a run of the protocol with a takeover and a compaction, and shows for several of its rules a history that is invalid without them. `Locket/Code/System.lean` states what the callers of the code and the storage do. `Locket/App.lean` states what a host does that runs an app, and `Locket/Code/App.lean` connects it with `app.rs`. `Locket/Code/Returns.lean` has the rules for a call that returns. `Locket/Code/Example.lean` evaluates the translated functions in a takeover, a compaction and a call.
 
 ## What is proved
 
@@ -34,7 +34,17 @@ Of every run of the functions of `log.rs`, with any number of processes (`Locket
 - `implements`: a history belongs to each state, and each step leaves it as it is or adds entries at its end. The history is valid. Every page that a host has received, and every position for which `is_durable` has returned `true` to the caller of a batch, has the properties that `durable` states. If `open` returns for the files in the storage, it returns a log, and not the error that a position is missing. This log has the current event of every key, and no value of a key that has been removed.
 - `current_ok` and `following_ok` (`Locket/Code/Read.lean`): `current` returns exactly the current events with one of the prefixes. `following` returns exactly the events with one of them after the given position and up to the position of the page.
 
-The proof covers `next`, `opening`, `open`, `append`, `poll`, `created`, `exists`, `compact`, `compacted`, `is_durable`, `current` and `following`, with all functions that they call.
+- `log_returns` (`Locket/Code/LogReturns.lean`): every call on the log of a process returns, without a panic, an overflow or an endless loop, as long as the limits below hold. So do `next` and `open` for the files in the storage.
+
+The proof covers `next`, `opening`, `open`, `append`, `poll`, `created`, `exists`, `compact`, `compacted`, `is_durable`, `current` and `following`, with all functions that they call. `log_returns` also covers `has_room` and `stored`.
+
+| Limit (`Fits`, `FilesFit`) | In practice |
+|---|---|
+| Positions are smaller than 2⁶³. | 292,000 years at a million events per second |
+| `now` is smaller than 2⁶³. | the year 292 million |
+| There are fewer than 2⁶⁴ − 1 events, and their sizes, those of the files that the next compaction replaces, and those of the batch are together at most 2⁶⁴ − 2²⁷ bytes. `open` counts 64 KiB more for each file. | 16 EiB; the events are in the memory |
+
+No input from outside the storage reaches a limit in less time or with less memory: the log assigns the positions, `crates/log` computes the size of an event from its encoding, and `now` is the time of the storage, continued by a monotonic clock. The time of a host is `time`, for which there is no limit. A build without overflow checks does not panic beyond a limit, but computes a wrong number.
 
 An app that has not handled an event within 30 days after another one has replaced it does not receive it. The transaction `call` names these events, and the specification permits this only for events that are not current.
 
@@ -44,6 +54,7 @@ Of `App::next` in `crates/protocol/src/app.rs`, for a host that follows its docu
 - `next_read`: if `next` returns `Read`, the app has handled every event up to the position that the host has read, except those that have expired. The next read begins at this position or later.
 - `next_end`: `next` returns `End` only if the app has no handler, another configuration is current, or a call has failed.
 - `state_keys` and `prefixes_keys`: `state` returns the keys of the configuration, of the positions and of the failures. `prefixes` returns these and the prefixes of the events.
+- `isOk_app_next`: `next` returns for all arguments, without a panic or an overflow. `isOk_state` and `isOk_prefixes`: the other two do so for an app with fewer than 6·10¹⁸ types (`HandlersFit`), more than a memory can contain.
 - `pages_consistent`: the pages that hosts have received show one valid history. The pages of a process do so unless another process has taken over the log. Then the batches of its apps do not become durable.
 
 Of every host, whatever it receives (`Locket/Host.lean`):
@@ -63,17 +74,15 @@ Of `switch::next` in `crates/protocol/src/switch.rs`, for every `Machine` (`Lock
 
 ## What is not proved
 
-- That the functions of `log.rs` return: a statement about them is one about the calls that return. A panic ends the process, which the protocol permits at any time.
 - That the callers in `crates/log`, the encoding of the files and the rest of the implementation do what `Locket/Code/System.lean` states. Tests check this.
 - That an event is kept for 30 days: the protocol has no time, so an event that is not current can expire at once.
 - That a blob is kept while an event references it, and that `append` returns the right error. The protocol has no blobs.
-- When `poll` writes, looks or compacts, and the sizes of the files.
+- When `poll` writes, looks or compacts, and the sizes of the files. How long a call takes, and that there is enough memory for it.
 - That a request is performed.
 - That `Copy` and `Reboot` are not repeated without an effect: `next` requests them whatever was tried.
 - That a `Machine` describes the host correctly, and that the caller of `next` performs the step that it returns.
 - That a host acts as `Host.act` does.
 - Anything about the storage, BLAKE3 or NixOS.
-- That `App::next`, `state` and `prefixes` return: like for `log.rs`, a statement about them is one about the calls that return.
 - That `crates/runtime` does what `Locket/App.lean` states. Tests check this.
 - Progress: an event that is never handled does not make a history invalid, and a run of the protocol can stop at any step.
 
@@ -94,7 +103,7 @@ The protocol has no limits on sizes. The specification has no time, author, blob
   - If the component returns, the batch contains the position of the event and what the component has published, which its arguments permit. Otherwise it contains the failure alone. The specification does not know why a call fails: a panic, an event that is not permitted, a blob that is missing and a batch that is too large are failures of the component.
 - `signed` holds only of what the holder of the key has signed (Ed25519).
 - The types of the standard library that Aeneas does not define do what `Locket/Code/TypesExternal.lean` and `Locket/Code/FunsExternal.lean` state: a `BTreeMap` is a sorted list of entries, a `BTreeSet` one of elements, and strings have the order of their code points. These are definitions, not axioms.
-- `Clone` of a value returns the same value.
+- `Clone` of a value returns, and returns the same value.
 - The translation by Charon and Aeneas preserves the meaning of the code, and `rustc` compiles it correctly.
 - The axioms of Lean: `propext`, `Classical.choice`, `Quot.sound`. The check prints those of each main theorem, and fails if there is another or a `sorry`.
 

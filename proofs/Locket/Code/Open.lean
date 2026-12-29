@@ -384,7 +384,7 @@ structure HasRead (start «end» : Nat) (files : List (key_rs.Position × log_rs
   position : log.position.val = lastIn (files.filter (taken start «end»))
   compacted : log.compacted_to.val = lastIn (files.filter (inside start «end»))
   names : ∀ n ∈ log.files.elements, ∃ file ∈ files, file.1 = n ∧ ¬ (file.2.first = file.2.last ∧ file.2.events.val = [])
-  idle : log.write = none ∧ log.compaction = none ∧ log.is_replaced = false
+  idle : log.write = none ∧ log.compaction = none ∧ log.is_replaced = false ∧ log.pending = 0#usize
 
 theorem push_events_ok {iter : alloc.vec.into_iter.IntoIter (log_rs.Ordered V)} {log log' : log_rs.Log V}
     (h : log_rs.Log.open_loop0_loop0 iter log = ok log') : ∃ events current, log' = { log with events, current } ∧
@@ -458,40 +458,40 @@ theorem read_files_ok {iter : alloc.collections.btree.map.IntoIter key_rs.Positi
         rw [← compared']; simp [inside, no]
     have first' : file₁ = file ∧ log₁.compacted_to.val = lastIn ((done ++ [(n, file)]).filter (inside start.val «end».val)) ∧
         log₁.events = log₀.events ∧ log₁.current = log₀.current ∧ log₁.position = log₀.position ∧ log₁.files = log₀.files ∧
-        log₁.write = log₀.write ∧ log₁.compaction = log₀.compaction ∧ log₁.is_replaced = log₀.is_replaced := by
+        log₁.write = log₀.write ∧ log₁.compaction = log₀.compaction ∧ log₁.is_replaced = log₀.is_replaced ∧ log₁.pending = log₀.pending := by
       rw [List.filter_append]
       split at first'
       · rename_i yes
         simp only [bind_ok_iff, ok.injEq, Prod.mk.injEq] at first'
         obtain ⟨_, _, _, _, rfl, rfl⟩ := first'
         rw [List.filter_cons_of_pos (by rw [← isInside', yes]), List.filter_nil, lastIn_append]
-        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       · rename_i no
         simp only [ok.injEq, Prod.mk.injEq] at first'
         obtain ⟨rfl, rfl⟩ := first'
         rw [List.filter_cons_of_neg (by rw [← isInside']; exact no), List.filter_nil, List.append_nil]
-        exact ⟨rfl, read.compacted, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    obtain ⟨rfl, compacted, events, current, position, names, write, compaction, replaced⟩ := first'
+        exact ⟨rfl, read.compacted, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    obtain ⟨rfl, compacted, events, current, position, names, write, compaction, replaced, pending⟩ := first'
     have isOpening := is_opening_ok isOpening
     have second : (∀ m ∈ log₂.files.elements, ∃ other ∈ done ++ [(n, file₁)], other.1 = m ∧ ¬ (other.2.first = other.2.last ∧ other.2.events.val = [])) ∧
         log₂.compacted_to = log₁.compacted_to ∧
         log₂.events = log₁.events ∧ log₂.current = log₁.current ∧ log₂.position = log₁.position ∧
-        log₂.write = log₁.write ∧ log₂.compaction = log₁.compaction ∧ log₂.is_replaced = log₁.is_replaced := by
+        log₂.write = log₁.write ∧ log₂.compaction = log₁.compaction ∧ log₂.is_replaced = log₁.is_replaced ∧ log₂.pending = log₁.pending := by
       have old : ∀ m ∈ log₁.files.elements, ∃ other ∈ done ++ [(n, file₁)], other.1 = m ∧ ¬ (other.2.first = other.2.last ∧ other.2.events.val = []) :=
         fun m member => by
           obtain ⟨other, held, rest⟩ := read.names m (names ▸ member)
           exact ⟨other, List.mem_append_left _ held, rest⟩
       split at second
       · simp only [ok.injEq] at second; subst second
-        exact ⟨old, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        exact ⟨old, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       · rename_i no
         simp only [bind_ok_iff, Prod.exists, uncurry_apply_pair, ok.injEq] at second
         obtain ⟨_, set, inserted, _, _, rfl⟩ := second
-        refine ⟨fun m member => ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        refine ⟨fun m member => ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
         rcases ((set_insert_ok position_orders inserted).1 m).1 member with rfl | member
         · exact ⟨(m, file₁), by simp, rfl, mt isOpening.2 no⟩
         · exact old m member
-    obtain ⟨names', compacted', events', current', position', write', compaction', replaced'⟩ := second
+    obtain ⟨names', compacted', events', current', position', write', compaction', replaced', pending'⟩ := second
     have split' : iter.entries = (done ++ [(n, file₁)]) ++ l := by rw [split]; simp
     -- The file is not read.
     have skip : ¬ taken start.val «end».val (n, file₁) = true → HasRead value start.val «end».val (done ++ [(n, file₁)]) log₂ := fun no => by
@@ -499,7 +499,7 @@ theorem read_files_ok {iter : alloc.collections.btree.map.IntoIter key_rs.Positi
         rw [List.filter_append, List.filter_cons_of_neg no, List.filter_nil, List.append_nil]
       exact ⟨by rw [same, events', events, read.events], by rw [current', current, events', events]; exact read.current,
         by rw [same, position', position, read.position], by rw [compacted', compacted], names',
-        by rw [write', write, compaction', compaction, replaced', replaced]; exact read.idle⟩
+        by rw [write', write, compaction', compaction, replaced', replaced, pending', pending]; exact read.idle⟩
     -- The file is read.
     have use : taken start.val «end».val (n, file₁) = true → ∀ log₃, log_rs.Log.open_loop0_loop0 file₁.events { log₂ with position := file₁.last } = ok log₃ →
         HasRead value start.val «end».val (done ++ [(n, file₁)]) log₃ := fun yes log₃ pushed => by
@@ -507,7 +507,7 @@ theorem read_files_ok {iter : alloc.collections.btree.map.IntoIter key_rs.Positi
       have same : (done ++ [(n, file₁)]).filter (taken start.val «end».val) = done.filter (taken start.val «end».val) ++ [(n, file₁)] := by
         rw [List.filter_append, List.filter_cons_of_pos yes, List.filter_nil]
       refine ⟨?_, ?_, by rw [same, lastIn_append], by rw [← compacted, ← compacted'], names',
-        by dsimp only; rw [write', write, compaction', compaction, replaced', replaced]; exact read.idle⟩
+        by dsimp only; rw [write', write, compaction', compaction, replaced', replaced, pending', pending]; exact read.idle⟩
       · dsimp only; rw [added, same, List.flatMap_append, events', events, read.events]; simp
       · have := index (viewLog value log₀.events.val) (by dsimp only; rw [current', current]; exact read.current)
         dsimp only; rw [added, events', events, viewLog, List.map_append]; exact this
@@ -668,14 +668,14 @@ theorem open_ok (stores : Stores value layout files files') (separate : Separate
         IsIndex log.current.entries (viewLog value log.events.val) ∧ (writes ≠ [] → log.position.val = Protocol.lastOf writes) ∧ log.durable = log.position ∧
         log.compacted_to.val = c.last ∧
         (∀ n ∈ log.files.elements, ∃ file ∈ files, file.1 = n ∧ ¬ (file.2.first = file.2.last ∧ file.2.events.val = [])) ∧
-        log.write = none ∧ log.compaction = none ∧ log.is_replaced = false) ∧
+        log.write = none ∧ log.compaction = none ∧ log.is_replaced = false ∧ log.pending = 0#usize) ∧
       ((∀ before w rest, writes = before ++ w :: rest → w.first = (if before = [] then c.last else Protocol.lastOf before) + 1) → ∀ n, result ≠ .Err n) := by
   simp only [log_rs.Log.open, bind_ok_iff, Prod.exists, uncurry_apply_pair, ok.injEq, alloc.collections.btree.map.BTreeMapKVGlobal.new,
     key_rs.Position.Insts.CoreDefaultDefault.default, alloc.collections.btree.set.BTreeSetTGlobal.new, exists_eq_left',
     alloc.collections.btree.map.BTreeMap.Insts.CoreIterTraitsCollectIntoIteratorPairIntoIter.into_iter] at h
   obtain ⟨start, «end», found, h⟩ := h
   obtain ⟨c, last, most⟩ := last_compaction_ok stores separate entries ascending found
-  have read := read_files_ok (value := value) ⟨by simp, by simp [IsIndex, Ascending, viewLog, Log.current], rfl, rfl, by simp, rfl, rfl, rfl⟩ h
+  have read := read_files_ok (value := value) ⟨by simp, by simp [IsIndex, Ascending, viewLog, Log.current], rfl, rfl, by simp, rfl, rfl, rfl, rfl⟩ h
   rw [show (⟨map.entries⟩ : alloc.collections.btree.map.IntoIter key_rs.Position (log_rs.File V) alloc.alloc.Global).entries = files from entries] at read
   have complete : files'.Complete c := last.imp (·.1) (·.1)
   refine ⟨c, complete, most, fun writes isRead => ?_⟩
