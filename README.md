@@ -7,7 +7,7 @@ does not start.
 **Status: 0.7.** Backup of the log, disk images other than that for Google Cloud, and servers without UEFI are missing.
 
 ## You need
-- NixOS on each host, started by UEFI, or [nix-darwin](rfcs/0005-macos.md)
+- NixOS on each host, started by UEFI, or [macOS](rfcs/0005-macos.md)
 - one host that is always on: it stores the *log*, which is the state of all hosts and apps
 - for public websites: a domain, and a host that others reach at the ports 80 and 443
 
@@ -44,6 +44,12 @@ $ locket deploy
 ```
 
 The credential is secret. `locket run <host>` opens a shell there, without an open port.
+
+On a Mac, this command is in place of the steps 1 and 4. It asks for the output of `locket key <host>`:
+
+```console
+$ bash -c "$(curl -fsSL https://raw.githubusercontent.com/something-in-reality/locket/main/nix/install.sh)"
+```
 
 ## Secrets
 - `locket secret seal modules/mail/relay.secret` asks for a secret and encrypts it. The hosts with the module `mail` have it

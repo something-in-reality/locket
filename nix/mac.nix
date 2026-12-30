@@ -18,4 +18,19 @@ in
         rustc --edition 2024 -C opt-level=2 -C strip=symbols -o $out/bin/Locket \
           ${./launcher/main.rs}
       '';
+
+  # The system that `install.sh` activates. Its daemon joins the locket and switches to the system of the host.
+  first-system =
+    (self.inputs.nix-darwin.lib.darwinSystem {
+      modules = [
+        (import ./darwin.nix { packages = self.packages.${platform}; })
+        (
+          { config, ... }:
+          {
+            nixpkgs.hostPlatform = platform;
+            system.stateVersion = config.system.maxStateVersion;
+          }
+        )
+      ];
+    }).system;
 }
