@@ -114,7 +114,11 @@ async fn connect(locket: &SecretKey, host: &HostName) -> Result<()> {
     let login =
         login.map_err(|_| anyhow!("can't connect to `{host}`: see `locket log connected`"))?;
     let (mut from, mut to) = split(login);
-    tokio::spawn(async move { copy(&mut stdin(), &mut to).await });
+    tokio::spawn(async move {
+        copy(&mut stdin(), &mut to).await?;
+        // The input also ends when `ssh` is killed. The host then ends the login.
+        to.shutdown().await
+    });
     let mut output = stdout();
     copy(&mut from, &mut output).await?;
     Ok(output.flush().await?)
