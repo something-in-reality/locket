@@ -34,6 +34,7 @@ use locket_net::{Net, Protocol, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     join,
+    net::UdpSocket,
     runtime::Builder,
     sync::oneshot,
     time::{sleep, timeout},
@@ -356,6 +357,25 @@ async fn a_host_does_not_append_a_configuration() {
 }
 
 // r[host.login]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_connects_again_when_its_addresses_change() {
+    let machines = Machines::new().await;
+    let host = machines.serve().await;
+    // At first, the host is found at an address that does not answer.
+    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = TransportAddr::Ip(silent.local_addr().unwrap());
+    let id = machines.server.public();
+    machines.addresses.set_endpoint_info(EndpointAddr::from_parts(id, [address]));
+    let holder = machines.holder().await;
+    let change = async {
+        silent.recv(&mut [0; 2048]).await.unwrap();
+        machines.find(&host.net);
+        holder.endpoint().add_external_addr("192.0.2.1:1".parse().unwrap()).await;
+    };
+    let (stream, ()) = join!(holder.stream(id, Protocol::Login), change);
+    assert!(stream.is_ok(), "{stream:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_requires_no_log() {
     let machines = Machines::new().await;

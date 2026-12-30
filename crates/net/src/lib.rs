@@ -324,8 +324,19 @@ impl Net {
     }
 
     async fn connect(&self, host: PublicKey) -> io::Result<Connection> {
-        self.use_relay_of(host).await;
-        let connection = self.endpoint.connect(host, wire::ALPN).await.map_err(io::Error::other)?;
+        // An attempt of iroh continues for 30 s with the addresses that it has found at its start. A
+        // host whose network has just come finds others only then.
+        let connection = loop {
+            let mut addresses = self.endpoint.watch_addr();
+            let attempt = async {
+                self.use_relay_of(host).await;
+                self.endpoint.connect(host, wire::ALPN).await
+            };
+            tokio::select! {
+                connection = attempt => break connection.map_err(io::Error::other)?,
+                Ok(_) = addresses.updated() => {}
+            }
+        };
         let proof = self.key.sign(&wire::proof(&connection)?);
         connection.open_uni().await?.write_all(&proof.to_bytes()).await?;
         self.note(&connection);
