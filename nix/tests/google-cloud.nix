@@ -21,6 +21,12 @@ pkgs.testers.runNixOSTest {
             prefixLength = 32;
           }
         ];
+        interfaces.eth1.ipv6.addresses = [
+          {
+            address = "fd20:ce::254";
+            prefixLength = 64;
+          }
+        ];
       };
       services.dnsmasq = {
         enable = true;
@@ -78,6 +84,10 @@ pkgs.testers.runNixOSTest {
       with subtest("only root reaches the metadata server by HTTP"):
           assert server.succeed(get) == '{"name":"server"}'
           server.fail(f"setpriv --reuid=1000 --clear-groups {get}")
+          server.succeed("ip -6 address add fd20:ce::1/64 dev $(ls /sys/class/net | grep -v lo) nodad")
+          by_ipv6 = get.replace("169.254.169.254", "[fd20:ce::254]")
+          server.wait_until_succeeds(by_ipv6)
+          server.fail(f"setpriv --reuid=1000 --clear-groups {by_ipv6}")
 
       with subtest("the file system has the size of the disk"):
           server.succeed("test $(df --output=size --block-size=1G /persist | tail -1) -ge 17")

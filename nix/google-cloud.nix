@@ -16,6 +16,7 @@ let
       chain output {
         type filter hook output priority filter;
         ip daddr ${metadata} tcp dport 80 meta skuid != 0 reject
+        ip6 daddr fd20:ce::254 tcp dport 80 meta skuid != 0 reject
       }
     }
   '';

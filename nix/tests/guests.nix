@@ -72,15 +72,14 @@ let
   image = (import ../image.nix { inherit self pkgs; }).extendModules {
     modules = [
       {
-        # Whether the gateway leads to the loopback address of `server`, and the guest reaches its link-local one, which is
-        # that of the metadata server in a cloud.
+        # Whether the gateway leads to the loopback address of `server`, and the guest reaches those of a metadata server.
         systemd.services.gateway = {
           wantedBy = [ "multi-user.target" ];
           wants = [ "network-online.target" ];
           after = [ "network-online.target" ];
           script = ''
-            for it in 10.0.2.2 169.254.169.254; do
-              if ${lib.getExe pkgs.curl} --silent --max-time 60 http://$it:8000; then
+            for it in 10.0.2.2 169.254.169.254 [fd20:ce::254]; do
+              if ${lib.getExe pkgs.curl} --silent --max-time 60 "http://$it:8000"; then
                 echo "$it answers"
               else
                 echo "$it does not answer"
@@ -117,15 +116,23 @@ pkgs.testers.runNixOSTest {
       memorySize = 3 * 1024;
     };
     networking.nameservers = [ "127.0.0.53" ];
-    networking.interfaces.lo.ipv4.addresses = [
-      {
-        address = "169.254.169.254";
-        prefixLength = 32;
-      }
-    ];
+    networking.interfaces.lo = {
+      ipv4.addresses = [
+        {
+          address = "169.254.169.254";
+          prefixLength = 32;
+        }
+      ];
+      ipv6.addresses = [
+        {
+          address = "fd20:ce::254";
+          prefixLength = 128;
+        }
+      ];
+    };
     systemd.services.loopback = {
       wantedBy = [ "multi-user.target" ];
-      serviceConfig.ExecStart = "${lib.getExe pkgs.python3Minimal} -m http.server --bind 0.0.0.0 8000";
+      serviceConfig.ExecStart = "${lib.getExe pkgs.python3Minimal} -m http.server --bind :: 8000";
     };
     systemd.tmpfiles.rules = [
       "C /run/secrets/guests/guest 0600 - - - ${credentials}/guest"
@@ -189,9 +196,9 @@ pkgs.testers.runNixOSTest {
           server.wait_until_succeeds("cat ~/output >&2; grep 'deployment 1' ~/output", timeout=long)
           server.wait_until_succeeds("cd ~/locket && locket log | grep connected@1/guest", timeout=long)
           # r[provider.metadata]
-          for it in ["10.0.2.2", "169.254.169.254"]:
+          for it in ["10.0.2.2", "169.254.169.254", "[fd20:ce::254]"]:
               server.succeed(f"curl -sSf http://{it.replace('10.0.2.2', '127.0.0.1')}:8000")
-              server.wait_until_succeeds(f"journalctl -u {unit} | grep '{it} does not answer'", timeout=long)
+              server.wait_until_succeeds(f"journalctl -u {unit} | grep -F '{it} does not answer'", timeout=long)
 
       # r[guest.disk]
       with subtest("a guest that is no longer declared stops, and its disk stays"):

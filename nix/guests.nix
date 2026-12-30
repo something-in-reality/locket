@@ -121,9 +121,10 @@ in
                 RestartSec = 10;
                 TimeoutStartSec = "infinity";
                 # QEMU connects for the guest, and to the loopback address if the guest connects to its gateway. The
-                # guest can use the resolver of systemd. The metadata server of a cloud has a link-local address.
+                # guest can use the resolver of systemd. The metadata server of a cloud has a link-local address, and at
+                # Google Cloud also the last one.
                 # r[provider.metadata]
-                IPAddressDeny = "localhost 169.254.0.0/16 fe80::/10";
+                IPAddressDeny = "localhost 169.254.0.0/16 fe80::/10 fd20:ce::254";
                 IPAddressAllow = "127.0.0.53";
               };
             }
