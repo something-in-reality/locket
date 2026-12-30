@@ -19,6 +19,8 @@ with subtest("a host with another switch inhibitor waits until nobody is logged 
     workstation.wait_for_unit("boot-complete.target", timeout=long)
     since = workstation.succeed(watched)
     commit("restart")
+    changes = locket("diff")
+    assert re.findall(r"^~ (\S+) .*; restarts$", changes, re.M) == ["server"], changes
     printed = locket("deploy")
     assert re.search(r"server +reboots when nobody is logged in", printed), printed
     assert re.search(r"workstation +switched", printed), printed

@@ -65,7 +65,7 @@ struct Linked {
     /// The hosts that build the systems of others.
     builders: BTreeMap<HostName, HostName>,
     /// The new systems, by the machine that builds them.
-    outputs: BTreeMap<nix::Builder, Vec<String>>,
+    derivations: BTreeMap<Option<HostName>, Vec<PathBuf>>,
     /// The ids of the values `saved` that the deployed hosts publish.
     saves: Vec<String>,
 }
@@ -95,10 +95,8 @@ pub(crate) async fn open() -> Result<Locket<impl Log>> {
 pub(crate) async fn apply(shows: bool, deletes: &[String]) -> Result<Locket<impl Log>> {
     let mut locket = open().await?;
     let Locket { key, nix, declared, providers, .. } = &mut locket;
-    let all = nix.providers().await?;
-    if !all.is_empty() {
-        nix.build(&None, &all.values().map(|it| &*it.outputs).collect::<Vec<_>>()).await?;
-    }
+    let all: BTreeMap<_, nix::Provider> = nix.describe("providers").await?;
+    nix.build(None, &all.values().map(|it| &it.derivation).collect::<Vec<_>>()).await?;
     *providers = providers::load(all, declared, key, shows, deletes).await?;
     if locket.answers().await {
         return Ok(locket);
@@ -147,8 +145,7 @@ impl<L: Log> Locket<L> {
         let (old, mut boot) = (&deployed.configuration.hosts, BTreeMap::new());
         for (name, System { path, .. }) in &hosts {
             if old.get(name).is_some_and(|old| old.path != *path) {
-                let builder = builders.get(name).cloned();
-                boot.insert(name, self.nix.links(&builder, path, &PARTS).await?);
+                boot.insert(name, self.nix.links(builders.get(name), path, &PARTS).await?);
             }
         }
         let mut changes = diff::lines(old, &hosts, |name, old, new| {
@@ -291,17 +288,17 @@ impl<L: Log> Locket<L> {
 
     /// Evaluates and links the configuration, whose new systems are not built yet.
     async fn check(&self, deployed: &Deployed) -> Result<(Hosts, Linked)> {
-        // Each host is evaluated by a process of its own.
-        let hosts = self.declared.hosts.keys().map(|host| self.nix.host(host));
-        let (hosts, apps) = future::try_join(future::try_join_all(hosts), self.nix.apps()).await?;
+        // Each host is evaluated by a thread of its own.
+        let hosts = self.declared.hosts.keys().map(async |host| {
+            anyhow::Ok((host.clone(), self.nix.describe(&format!("hosts.{host}")).await?))
+        });
+        let apps = self.nix.describe("apps");
+        let (hosts, apps) = future::try_join(future::try_join_all(hosts), apps).await?;
         let routes = routes(&hosts, &apps)?;
         // A host whose system is deployed keeps it.
         let old = &deployed.configuration.hosts;
-        let components: Vec<_> = apps.values().map(|app| &*app.outputs).collect();
-        // Without arguments, `nix build` builds the default package of the flake.
-        if !components.is_empty() {
-            self.nix.build(&None, &components).await?;
-        }
+        let components = apps.values().map(|app: &nix::App| &app.derivation);
+        self.nix.build(None, &components.collect::<Vec<_>>()).await?;
         let mut linked = self.link(deployed, apps)?;
         linked.declared.routes = routes;
         let public = hosts.iter().filter(|(_, host)| host.public);
@@ -309,7 +306,7 @@ impl<L: Log> Locket<L> {
         linked.declared.mirrors.clone_from(&self.declared.log.mirrors);
 
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, outputs, secrets, records, saves, .. }) in hosts {
+        for (name, nix::Host { path, derivation, secrets, records, saves, .. }) in hosts {
             linked.records.extend(records);
             linked.saves.extend(saves.into_iter().filter(|_| old.contains_key(&name)));
             let key = self.host(&name);
@@ -322,7 +319,7 @@ impl<L: Log> Locket<L> {
                 System { secrets, ..system.clone() }
             } else {
                 let builder = self.builder(&name, old).await?;
-                linked.outputs.entry(builder.clone()).or_default().push(outputs);
+                linked.derivations.entry(builder.clone()).or_default().push(derivation);
                 linked.builders.extend(builder.map(|builder| (name.clone(), builder)));
                 let (cached, archives) = (Vec::new(), Vec::new());
                 System { id: key.public(), path, cached, archives, secrets }
@@ -334,20 +331,18 @@ impl<L: Log> Locket<L> {
 
     /// Builds the new systems. A host that builds one can have a machine only now.
     async fn build(&self, hosts: &mut Hosts, deployed: &Deployed, linked: &Linked) -> Result<()> {
-        for (builder, outputs) in &linked.outputs {
-            self.nix
-                .build(builder, &outputs.iter().map(String::as_str).collect::<Vec<_>>())
-                .await?;
+        for (builder, derivations) in &linked.derivations {
+            self.nix.build(builder.as_ref(), &derivations.iter().collect::<Vec<_>>()).await?;
         }
         let old = &deployed.configuration.hosts;
         let archives = old.values().flat_map(|host| &host.archives);
-        let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
+        let known: HashMap<_, _> = archives.map(|it| (&it.path, it.contents)).collect();
         for (name, system) in hosts {
             if old.get(name).is_some_and(|old| old.path == system.path) {
                 continue;
             }
-            let builder = linked.builders.get(name).cloned();
-            let (archives, cached) = self.nix.closure(&builder, &system.path, &known).await?;
+            let builder = linked.builders.get(name);
+            let (archives, cached) = self.nix.closure(builder, &system.path).await?;
             let contents = |path: &_| known.get(path).copied().unwrap_or(ABSENT.into());
             let archive = |path| Archive { contents: contents(&path), path };
             system.archives = archives.into_iter().map(archive).collect();
@@ -358,7 +353,7 @@ impl<L: Log> Locket<L> {
 
     /// Returns the host that builds the system of `name`, or `None` if this machine does.
     // r[deploy.platform]
-    async fn builder(&self, name: &HostName, old: &Hosts) -> Result<nix::Builder> {
+    async fn builder(&self, name: &HostName, old: &Hosts) -> Result<Option<HostName>> {
         let platform = &self.declared.hosts[name].platform;
         if *platform == Nix::platform() {
             return Ok(None);
@@ -440,12 +435,9 @@ impl<L: Log> Locket<L> {
             system.archives.iter_mut().map(move |archive| (linked.builders.get(host), archive))
         });
         let archives: Vec<_> = archives.filter(|(_, it)| it.contents == ABSENT.into()).collect();
-        let paths = archives.iter().map(|(builder, it)| (it.path.clone(), builder.cloned()));
+        let paths = archives.iter().map(|(builder, it)| (it.path.clone(), *builder));
         let store = async |(path, builder): (PathBuf, _)| {
-            let mut export = self.nix.export(&builder, &path)?;
-            let contents = export.stdout.take().context("the output is a pipe")?;
-            let digest = self.log.store(contents).await?;
-            ensure!(export.wait().await?.success(), "Nix can't export `{}`", path.display());
+            let digest = self.log.store(self.nix.export(builder, &path).await?).await?;
             anyhow::Ok((path, digest))
         };
         let stored =
@@ -579,7 +571,7 @@ mod tests {
         let component = directory.join("app.wasm");
         fs::write(&component, COMPONENT).unwrap();
         let app = format!(
-            r#"{{ "blog": {{ "hosts": ["server"], "component": {component:?}, "outputs": "",
+            r#"{{ "blog": {{ "hosts": ["server"], "component": {component:?}, "derivation": "",
                 "settings": {settings}, "secrets": {secrets} }} }}"#
         );
         serde_json::from_str(&app).unwrap()
@@ -649,7 +641,7 @@ mod tests {
         let component = directory.join("switch.wasm");
         fs::write(&component, &COMPONENTS[0]).unwrap();
         let app = json!({
-            "hosts": ["server"], "component": component, "outputs": "", "settings": {},
+            "hosts": ["server"], "component": component, "derivation": "", "settings": {},
             "secrets": {},
         });
         let apps = [("switch".parse().unwrap(), serde_json::from_value(app).unwrap())].into();
@@ -735,14 +727,14 @@ mod tests {
         let error = |apps: &[(&str, &str)], service: Option<&str>, public: bool| {
             let app = |(name, address): &(&str, &str)| {
                 let app = json!({
-                    "hosts": ["server"], "component": "", "outputs": "", "secrets": {},
+                    "hosts": ["server"], "component": "", "derivation": "", "secrets": {},
                     "settings": { "address": address },
                 });
                 (name.parse().unwrap(), serde_json::from_value(app).unwrap())
             };
             let addresses = service.map(|address| (address.to_owned(), 8080));
             let host = json!({
-                "path": "", "secrets": {}, "outputs": "", "public": public, "records": [], "saves": [],
+                "path": "", "secrets": {}, "derivation": "", "public": public, "records": [], "saves": [],
                 "addresses": addresses.into_iter().collect::<BTreeMap<_, _>>(),
             });
             let host = ("server".parse().unwrap(), serde_json::from_value(host).unwrap());

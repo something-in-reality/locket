@@ -2,14 +2,6 @@ long = dt.timedelta(minutes=45)
 new = "/var/lib/locket/new"
 
 
-# The image with the credential of the workstation. The partition `esp` is the first.
-raw = workstation.state_dir / "disk.raw"
-subprocess.run(["cp", "--sparse=always", "--no-preserve=mode", IMAGE, raw], check=True)
-subprocess.run([f"{MTOOLS}/mmd", "-i", f"{raw}@@1M", "::/loader/credentials"], check=True)
-file = "::/loader/credentials/locket-host.cred"
-subprocess.run([f"{MTOOLS}/mcopy", "-i", f"{raw}@@1M", CREDENTIAL, file], check=True)
-
-
 def new_disk():
     """Gives the workstation a new disk, which is larger than the image."""
     disk = workstation.state_dir / "workstation.qcow2"
@@ -34,16 +26,19 @@ def start(host):
 
 
 def locket(arguments):
-    return f"cd ~/user && XDG_CONFIG_HOME=$PWD PATH={PATH} locket {arguments}"
+    return f"cd ~/user && XDG_CONFIG_HOME=$PWD locket {arguments}"
+
+
+def commit(version):
+    """Makes a version of the configuration the current commit."""
+    files = f"cp --no-preserve=mode {EVALUATED[version]}/* ~/user"
+    server.succeed(f"{files} && cd ~/user && git add flake.nix outputs.json && git commit -q --allow-empty -m {version}")
 
 
 def deploy(version):
     """Deploys a version of the configuration in the background."""
-    server.succeed(
-        f"ln -sfn {EVALUATED[version]} ~/evaluated",
-        f"cd ~/user && echo {version} > flake.nix && git add flake.nix && git commit -qm {version}",
-        f"({locket('deploy')} > ~/output 2>&1 &)",
-    )
+    commit(version)
+    server.succeed(f"({locket('deploy')} > ~/output 2>&1 &)")
     server.wait_until_succeeds("grep -E '^(deployment|error)' ~/output", timeout=long)
     print(server.succeed("cat ~/output"))
 
@@ -80,11 +75,22 @@ def has_state():
 
 server.start()
 connect(server)
-server.wait_for_file("/run/locket/backup", timeout=long)
 server.succeed(
-    f"cp -rL --no-preserve=mode {USER} ~/user && cd ~/user && git init -q",
+    f"mkdir -p ~/user/locket && echo {ROOT_KEY} > ~/user/locket/root.key && git init -q ~/user",
     "git config --global user.name alice && git config --global user.email alice@example.org",
 )
+commit("before")
+server.succeed(f"{locket('key server')} > /var/lib/credential.json && systemctl start locket", timeout=long)
+server.wait_for_file("/run/locket/backup", timeout=long)
+credential = workstation.state_dir / "credential.json"
+credential.write_text(server.succeed(locket("key workstation"), timeout=long))
+
+# The image with the credential of the workstation. The partition `esp` is the first.
+raw = workstation.state_dir / "disk.raw"
+subprocess.run(["cp", "--sparse=always", "--no-preserve=mode", IMAGE, raw], check=True)
+subprocess.run([f"{MTOOLS}/mmd", "-i", f"{raw}@@1M", "::/loader/credentials"], check=True)
+file = "::/loader/credentials/locket-host.cred"
+subprocess.run([f"{MTOOLS}/mcopy", "-i", f"{raw}@@1M", credential, file], check=True)
 deploy("before")
 
 with subtest("a new host starts from the image, and has nothing to restore"):
@@ -167,6 +173,8 @@ with subtest("a new disk with the image and the credential joins, and does not s
         workstation.fail("cd /srv/photos && sha256sum --check sums")
         for unit in ["counter", "dynamic", "diary", "multi-user.target", "timers.target"]:
             workstation.fail(f"systemctl is-active {unit}")
+        # `locket` can receive another system.
+        workstation.succeed("systemctl is-active nix-daemon.socket")
         workstation.succeed("systemctl start restic-backups-state")
         workstation.succeed("systemctl show --property=ConditionResult restic-backups-state | grep no")
 

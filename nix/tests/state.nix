@@ -1,75 +1,58 @@
 # The backup of two hosts, and the restore of a directory.
 #
-# `nix` and `nix-store` are stand-ins: the configuration has two hosts, and each system is in the public cache.
+# The configuration has two hosts, whose systems are empty files, and no public cache has them.
 { self, pkgs }:
 let
   inherit (pkgs) lib;
-  locket = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  platform = pkgs.stdenv.hostPlatform.system;
+  locket = self.packages.${platform}.default;
+  image = import ./image.nix { inherit self pkgs; };
   rootKey = lib.concatStringsSep " " (lib.replicate 23 "abandon" ++ [ "art" ]);
 
-  description = {
-    log = {
-      hosts = [ "server" ];
-      storage = "file:///var/lib/locket/log";
-      mirrors = [ ];
+  flake = import ./evaluated.nix {
+    inherit pkgs;
+    outputs = {
+      locket = {
+        log = {
+          hosts = [ "server" ];
+          storage = "file:///var/lib/locket/log";
+          mirrors = [ ];
+        };
+        hosts = lib.genAttrs [ "server" "workstation" ] (_: {
+          inherit platform;
+        });
+      };
+      secrets = { };
+      legacyPackages.${platform} = {
+        hosts = lib.genAttrs [ "server" "workstation" ] (name: rec {
+          path = pkgs.writeText "system-${name}" "";
+          derivation = path.drvPath;
+          secrets = { };
+          public = false;
+          addresses = { };
+          records = [ ];
+          saves = [ ];
+        });
+        apps = { };
+        providers = { };
+      };
     };
-    hosts = lib.genAttrs [ "server" "workstation" ] (_: {
-      platform = pkgs.stdenv.hostPlatform.system;
-    });
   };
-  host = {
-    path = "/nix/store/00000000000000000000000000000000-system";
-    secrets = { };
-    public = false;
-    addresses = { };
-    records = [ ];
-    saves = [ ];
-    outputs = "";
-  };
-  nix = pkgs.writeShellScriptBin "nix" ''
-    case "$*" in
-      "eval --json .#locket"*) echo '${builtins.toJSON description}' ;;
-      "eval --json .#hosts."*) echo '${builtins.toJSON host}' ;;
-      "eval --json .#apps"* | "eval --json .#providers"*) echo '{}' ;;
-      # Without arguments, it would build the default package.
-      "build --no-link "*) ;;
-      *) echo "error: nix $*" >&2; exit 1 ;;
-    esac
-  '';
-  nixStore = pkgs.writeShellScriptBin "nix-store" ''
-    if [ "$2" = --requisites ]; then echo "$3"; fi
-  '';
-
-  # The directory of the user, with the root key and the credentials of the hosts.
-  user =
-    pkgs.runCommand "user"
-      {
-        nativeBuildInputs = [
-          locket
-          nix
-        ];
-      }
-      ''
-        mkdir -p $out/locket && cd $out
-        echo ${rootKey} > locket/root.key
-        touch flake.nix
-        export XDG_CONFIG_HOME=$out
-        for host in server workstation; do locket key $host > $host.json; done
-      '';
 
   node =
-    credential:
     { modulesPath, pkgs, ... }:
     {
       imports = [
         "${modulesPath}/profiles/minimal.nix"
         ../state.nix
+        (import ./no-cache.nix { inherit (image) certificates; })
       ];
       # The console of the driver's shell. systemd waits for it only for a limited time.
       boot.initrd.kernelModules = [ "virtio_console" ];
       virtualisation = {
         cores = 2;
         memorySize = 1536;
+        additionalPaths = [ flake ];
       };
       networking = {
         firewall.enable = false;
@@ -86,13 +69,11 @@ let
         pkgs.jq
         pkgs.restic
         pkgs.xxd
-        (lib.hiPrio nix)
       ];
       systemd.services.locket = {
-        wantedBy = [ "multi-user.target" ];
         serviceConfig = {
           ExecStart = "${lib.getExe' locket "locket"} host";
-          LoadCredential = "locket:${user}/${credential}.json";
+          LoadCredential = "locket:/var/lib/credential.json";
           RuntimeDirectory = "locket";
           StateDirectory = "locket";
           StateDirectoryMode = "0700";
@@ -133,8 +114,8 @@ pkgs.testers.runNixOSTest {
   name = "state";
   globalTimeout = 60 * 60;
   nodes = {
-    server = node "server";
-    workstation = node "workstation";
+    server = node;
+    workstation = node;
   };
   testScript = ''
     import datetime as dt
@@ -144,7 +125,7 @@ pkgs.testers.runNixOSTest {
 
 
     def start(host):
-        """Starts a machine and waits for the daemon. The driver allows 300 s, and an emulated machine can need longer."""
+        """Starts a machine. The driver allows 300 s, and an emulated machine can need longer."""
         host.start()
         for _ in range(4):
             try:
@@ -152,7 +133,6 @@ pkgs.testers.runNixOSTest {
                 break
             except RuntimeError as error:
                 print(error)
-        host.wait_for_file("/run/locket/backup", timeout=long)
 
 
     def events(key):
@@ -170,15 +150,20 @@ pkgs.testers.runNixOSTest {
 
     for host in [server, workstation]:
         start(host)
+    for host in [server, workstation]:
+        host.succeed("mkdir -p ~/user/locket && cd ~/user && cp --no-preserve=mode ${flake}/* .")
+        host.succeed("echo ${rootKey} > ~/user/locket/root.key")
+        key = f"cd ~/user && XDG_CONFIG_HOME=$PWD locket key {host.name}"
+        host.succeed(f"{key} > /var/lib/credential.json && systemctl start locket", timeout=long)
+        host.wait_for_file("/run/locket/backup", timeout=long)
         host.succeed("systemctl start counter", "runuser -u alice -- sh -c 'echo 1 > /home/alice/notes'")
     workstation.succeed("mkdir -p /home/alice/.cache && echo 1 > /home/alice/.cache/file")
     workstation.succeed(
-        "cp -r --no-preserve=mode ${user} ~/user",
-        "cd ~/user && git init -q && git add flake.nix",
+        "cd ~/user && git init -q && git add flake.nix outputs.json",
         "cd ~/user && git -c user.name=alice -c user.email=alice@example.org commit -qm first",
     )
     workstation.succeed(
-        "cd ~/user && (PATH=${nixStore}/bin:$PATH XDG_CONFIG_HOME=$PWD locket deploy > ~/output 2>&1 &)"
+        "cd ~/user && (XDG_CONFIG_HOME=$PWD locket deploy > ~/output 2>&1 &)"
     )
     workstation.wait_until_succeeds("grep 'deployment 1' ~/output", timeout=long)
     workstation.wait_for_file("/var/lib/counter/c", timeout=long)
@@ -246,7 +231,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the root key and the storage suffice"):
         server.succeed(
-            "key=$(printf %02x $(cd ${user} && XDG_CONFIG_HOME=${user} locket key workstation | jq '.key[]'));"
+            "key=$(printf %02x $(cd ~/user && XDG_CONFIG_HOME=$PWD locket key workstation | jq '.key[]'));"
             " export RESTIC_PASSWORD=$({ echo $key | xxd -r -p; printf backup; }"
             " | b3sum --no-names --derive-key 'locket 2026-12-26 derived key');"
             f" {restic}",

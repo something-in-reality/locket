@@ -8,7 +8,10 @@ def comments():
 
 def systems(version):
     """Returns the path of the system of each host in a version."""
-    return {name: json.load(open(f"{evaluated[version]}/hosts.{name}"))["path"] for name in hosts}
+    outputs = json.load(open(f"{evaluated[version]}/outputs.json"))
+    # Those of the last release have no platform.
+    [described] = outputs.get("legacyPackages", {"": outputs}).values()
+    return {name: described["hosts"][name]["path"] for name in hosts}
 
 
 def wait_for_systems(version):

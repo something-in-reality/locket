@@ -7,10 +7,9 @@
 # - The storage of the log is a directory in place of a bucket.
 # - The secrets are encrypted with the key of the test.
 # - It has no vendors, whose services the test does not have.
+# - Its flake returns what this file has evaluated.
 #
 # The check `upgrade` begins with `example/` of the last release, and deploys it with this revision.
-#
-# In place of an evaluation, `nix` prints what this file has evaluated, as an emulated machine takes minutes for it.
 { self, pkgs }:
 let
   inherit (pkgs) lib;
@@ -84,6 +83,11 @@ let
       base = "released";
       source = release;
       locket = release;
+      modules = [ ./locket/released.nix ];
+      edit = ''
+        cp ${./locket/released.nix} modules/released.nix
+        sed -i 's|"test"|"test" "released"|' flake.nix
+      '';
     };
     # The same configuration with this revision.
     upgrade = {
@@ -136,41 +140,45 @@ let
     }
   ) versions;
   baseOf = name: versions.${name}.base or "example";
-  descriptions = lib.mapAttrs (name: version: {
-    inherit (outputs.${name}.legacyPackages.${platform}) apps;
-    providers = outputs.${name}.legacyPackages.${platform}.providers or { };
-    hosts =
-      outputs.${baseOf name}.legacyPackages.${platform}.hosts
-      // lib.intersectAttrs (version.hosts or { }) outputs.${name}.legacyPackages.${platform}.hosts;
-  }) versions;
-
-  # What `nix eval` prints for each version of the configuration, by attribute.
+  # The outputs of each version. A program evaluates those of its own release.
   evaluated = lib.mapAttrs (
-    version:
-    {
-      hosts,
-      apps,
-      providers,
-    }:
+    name: version:
     let
-      described =
-        file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { outputs = ""; };
-      printed = lib.mapAttrs (name: value: pkgs.writeText name (builtins.toJSON value));
+      it = outputs.${name};
+      described = {
+        providers = { };
+      }
+      // it.legacyPackages.${platform}
+      // {
+        hosts =
+          outputs.${baseOf name}.legacyPackages.${platform}.hosts
+          // lib.intersectAttrs (version.hosts or { }) it.legacyPackages.${platform}.hosts;
+      };
+      # The last release describes each host and each app by a file.
+      read = lib.mapAttrs (
+        _: file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { outputs = ""; }
+      );
     in
-    pkgs.linkFarm "evaluated" (
-      printed (
-        lib.mapAttrs' (name: host: lib.nameValuePair "hosts.${name}" (described host)) hosts
-        // {
-          inherit (outputs.${version}) locket secrets;
-          apps = lib.mapAttrs (_: described) apps;
-          providers = lib.mapAttrs (_: described) providers;
+    if version ? locket then
+      pkgs.writeTextDir "outputs.json" (
+        builtins.toJSON {
+          inherit (it) locket;
+          secrets = it.secrets or { };
+          hosts = read described.hosts;
+          apps = read described.apps;
+          providers = read described.providers;
+          # These files refer to what is built, but what is read from them does not.
+          files = map lib.attrValues (lib.attrValues described);
         }
       )
-      // {
-        default = lib.getExe' outputs.${version}.packages.${platform}.default "locket";
+    else
+      import ./evaluated.nix {
+        inherit pkgs;
+        outputs = it // {
+          legacyPackages.${platform} = described;
+        };
       }
-    )
-  ) descriptions;
+  ) versions;
 
   # A disk with what the user of the workstation has: the versions of the configuration, and what is built from them.
   builtOf =
@@ -178,12 +186,7 @@ let
     pkgs.callPackage "${pkgs.path}/nixos/lib/make-squashfs.nix" {
       fileName = "built";
       comp = "lz4";
-      storeContents =
-        lib.attrVals names repositories
-        ++ lib.attrVals names evaluated
-        ++ lib.concatMap (it: lib.concatMap lib.attrValues (lib.attrValues it)) (
-          lib.attrVals names descriptions
-        );
+      storeContents = lib.attrVals names repositories ++ lib.attrVals names evaluated;
     };
 
   # The packages of the hosts, without what the configuration generates.
@@ -213,6 +216,7 @@ let
       first = lib.head used;
       image = import ./image.nix {
         self = versions.${first}.locket or self;
+        modules = versions.${first}.modules or [ ];
         inherit pkgs;
       };
       cached = [
@@ -225,6 +229,8 @@ let
     pkgs.testers.runNixOSTest {
       inherit name;
       globalTimeout = 90 * 60;
+      # `internet` has only what is cached, and not the systems to which the script refers.
+      includeTestScriptReferences = false;
       nodes = {
         internet = import ./internet.nix {
           inherit certificates;

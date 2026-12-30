@@ -1,3 +1,5 @@
+import json
+
 with subtest("the app `comments` answers, and its event is in the log"):
     comment("Welcome!")
     assert request() == "Alice: Welcome!\n200"
@@ -89,10 +91,10 @@ with subtest("a service whose secret comes during the start of the system starts
 
 with subtest("no DNS record changes while the address of a public host is unknown"):
     # A host learns its address from the relays of iroh, which the test does not have.
-    workstation.succeed(
-        f"mkdir ~/provided && ln -s {evaluated['example']}/* ~/provided",
-        f"ln -sfn {evaluated['changed']}/providers ~/provided && ln -sfn ~/provided ~/evaluated",
-    )
+    outputs, others = [json.load(open(f"{evaluated[it]}/outputs.json")) for it in ["example", "changed"]]
+    for platform, described in outputs["legacyPackages"].items():
+        described["providers"] = others["legacyPackages"][platform]["providers"]
+    workstation.succeed(f"cat > ~/locket/example/outputs.json <<'EOF'\n{json.dumps(outputs)}\nEOF")
     workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
     error = workstation.fail("cd ~/locket/example && locket diff 2>&1")
     assert "  example.org MX mail.example.org\n" in error, error

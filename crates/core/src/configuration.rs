@@ -61,7 +61,7 @@ pub struct System {
 pub struct Archive {
     /// The store path.
     pub path: PathBuf,
-    /// The output of `nix-store --export`.
+    /// The path in the format of `nix-store --export`.
     pub contents: Digest,
 }
 

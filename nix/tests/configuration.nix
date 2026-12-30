@@ -29,7 +29,9 @@ let
   value =
     outputs: kind: name:
     builtins.fromJSON (
-      builtins.unsafeDiscardStringContext outputs.legacyPackages.${platform}.${kind}.${name}.text
+      builtins.unsafeDiscardStringContext (
+        builtins.toJSON outputs.legacyPackages.${platform}.${kind}.${name}
+      )
     );
   fails = module: kind: name: {
     expr =
@@ -158,7 +160,7 @@ let
           }
         ];
         saves = [ "server" ];
-        outputs = "${builtins.unsafeDiscardStringContext hosts.nixosConfigurations.server.config.system.build.toplevel.drvPath}^*";
+        derivation = hosts.nixosConfigurations.server.config.system.build.toplevel.drvPath;
       };
     };
     testWorkstation = {
@@ -366,9 +368,7 @@ let
       expected = {
         hosts = [ "server" ];
         component = "${components.alerts.packages.${platform}.default}";
-        outputs = "${
-          builtins.unsafeDiscardStringContext components.alerts.packages.${platform}.default.drvPath
-        }^*";
+        derivation = components.alerts.packages.${platform}.default.drvPath;
         settings = {
           resend = "https://api.resend.com";
           to = "alice@example.org";
@@ -384,7 +384,7 @@ let
           "workstation"
         ];
         component = "${self.packages.${platform}.switch}";
-        outputs = "${builtins.unsafeDiscardStringContext self.packages.${platform}.switch.drvPath}^*";
+        derivation = self.packages.${platform}.switch.drvPath;
         settings = { };
         secrets = { };
       };
@@ -488,6 +488,8 @@ let
   };
 in
 if failures == [ ] then
-  pkgs.linkFarm "configuration" apps.legacyPackages.${platform}.apps
+  pkgs.linkFarm "configuration" (
+    lib.mapAttrs (_: app: app.component) apps.legacyPackages.${platform}.apps
+  )
 else
   throw (lib.generators.toPretty { } failures)

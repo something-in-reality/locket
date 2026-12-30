@@ -565,12 +565,7 @@ impl Machine for Simulated {
         false
     }
 
-    async fn pipe(
-        &self,
-        program: &str,
-        arguments: &[&str],
-        input: impl AsyncRead,
-    ) -> Result<String> {
+    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
         self.call(format!("{program} {}", arguments.join(" "))).await;
         match (program, arguments) {
             ("readlink", ["--canonicalize-missing", links @ ..]) => {
@@ -578,28 +573,6 @@ impl Machine for Simulated {
                 Ok(links.iter().map(|it| world.resolve(it)).collect::<Vec<_>>().join("\n"))
             }
             ("bootctl", ["list", "--json=short"]) => self.world().print_entries(),
-            ("nix-store", ["--check-validity", path]) => {
-                anyhow::ensure!(self.world().store.contains(*path), "it is not valid");
-                Ok(String::new())
-            }
-            ("nix-store", ["--realise", ..]) => {
-                anyhow::ensure!(self.world().is_online(), "the cache is unavailable");
-                Ok(String::new())
-            }
-            ("nix-store", ["--import"]) => {
-                let mut path = String::new();
-                // Nix makes a path valid before the end of its archive.
-                let read = Box::pin(input).read_to_string(&mut path).await;
-                read.expect("the archive is complete");
-                self.world().store.insert(path);
-                Ok(String::new())
-            }
-            ("nix-env", ["--profile", profile, "--set", path]) => {
-                let mut world = self.world();
-                anyhow::ensure!(world.store.contains(*path), "it is not valid");
-                world.set_profile(profile.contains("/system-profiles/"), path);
-                Ok(String::new())
-            }
             ("mv", [from, to]) => {
                 assert_eq!(*from, format!("{to}+"), "an entry loses its limit");
                 let id = to.rsplit('/').next().expect("a name").parse::<usize>()?;
@@ -607,7 +580,6 @@ impl Machine for Simulated {
                 Ok(String::new())
             }
             ("find", ["/run/secrets", ..]) => Ok(self.world().print_secrets()),
-            ("mkdir", _) => Ok(String::new()),
             ("bootctl", ["--print-esp-path"]) => Ok("/boot".into()),
             ("rm", ["--force", "/boot/loader/loader.tmp"]) => {
                 self.world().has_leftover = false;
@@ -674,6 +646,34 @@ impl Machine for Simulated {
         }
     }
 
+    async fn has(&self, path: &Path) -> Result<bool> {
+        self.call(format!("has {}", path.display())).await;
+        Ok(self.world().store.contains(&*path.to_string_lossy()))
+    }
+
+    async fn realise(&self, _: &[PathBuf]) -> Result<()> {
+        self.call("realise".into()).await;
+        anyhow::ensure!(self.world().is_online(), "the cache is unavailable");
+        Ok(())
+    }
+
+    async fn import(&self, mut archive: impl AsyncRead + Send + Unpin + 'static) -> Result<()> {
+        self.call("import".into()).await;
+        let mut path = String::new();
+        // Nix makes a path valid before the end of its archive.
+        archive.read_to_string(&mut path).await.expect("the archive is complete");
+        self.world().store.insert(path);
+        Ok(())
+    }
+
+    async fn set_profile(&self, profile: &str, path: &str) -> Result<()> {
+        self.call(format!("set {profile} {path}")).await;
+        let mut world = self.world();
+        anyhow::ensure!(world.store.contains(path), "it is not valid");
+        world.set_profile(profile.contains("/system-profiles/"), path);
+        Ok(())
+    }
+
     async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         if path.starts_with("/nix/store") {
             return Ok(Some(DECLARED.into()));
@@ -691,7 +691,9 @@ impl Machine for Simulated {
         Ok(())
     }
 
-    fn temporary(&self) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Unpin> {
+    fn temporary(
+        &self,
+    ) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Send + Unpin + 'static> {
         Ok(io::Cursor::new(Vec::new()))
     }
 

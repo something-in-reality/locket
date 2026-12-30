@@ -151,30 +151,13 @@ mod tests {
             true
         }
 
-        async fn pipe(
-            &self,
-            program: &str,
-            arguments: &[&str],
-            _: impl AsyncRead,
-        ) -> Result<String> {
+        async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
             sleep(Duration::from_millis(100)).await;
             let world = &mut *self.world();
             Ok(match (program, arguments) {
                 ("readlink", [_, "/run/current-system"]) => world.running.clone(),
                 ("readlink", [_, PROFILE]) => world.profile.clone(),
                 ("readlink", [_, link]) => (*link).into(),
-                ("nix-store", ["--check-validity", system]) => {
-                    anyhow::ensure!(world.store.contains(*system), "it is not valid");
-                    String::new()
-                }
-                ("nix-store", ["--realise", system]) => {
-                    world.store.insert((*system).into());
-                    String::new()
-                }
-                ("nix-env", ["--profile", PROFILE, "--set", system]) => {
-                    (*system).clone_into(&mut world.profile);
-                    String::new()
-                }
                 ("launchctl", ["kickstart", "system/org.nixos.locket-switch"]) => {
                     if world.job.is_none() {
                         let (mac, start) = (self.clone(), world.starts);
@@ -208,6 +191,28 @@ mod tests {
                 ("tail", _) => "a step has failed".into(),
                 _ => panic!("{program} {arguments:?}"),
             })
+        }
+
+        async fn has(&self, path: &Path) -> Result<bool> {
+            sleep(Duration::from_millis(100)).await;
+            Ok(self.world().store.contains(&*path.to_string_lossy()))
+        }
+
+        async fn realise(&self, paths: &[PathBuf]) -> Result<()> {
+            sleep(Duration::from_millis(100)).await;
+            let paths = paths.iter().map(|path| path.to_string_lossy().into_owned());
+            self.world().store.extend(paths);
+            Ok(())
+        }
+
+        async fn import(&self, _: impl AsyncRead + Send + Unpin + 'static) -> Result<()> {
+            unreachable!("the caches have each system")
+        }
+
+        async fn set_profile(&self, _: &str, path: &str) -> Result<()> {
+            sleep(Duration::from_millis(100)).await;
+            path.clone_into(&mut self.world().profile);
+            Ok(())
         }
 
         async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {

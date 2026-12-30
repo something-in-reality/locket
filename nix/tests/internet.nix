@@ -69,5 +69,8 @@ in
       address = "/cache.nixos.org/${config.networking.primaryIPAddress}";
     };
   };
+  # This machine can use the cache, too.
+  networking.hosts.${config.networking.primaryIPAddress} = [ "cache.nixos.org" ];
+  security.pki.certificateFiles = [ "${certificates}/minica.pem" ];
   networking.firewall.enable = false;
 }

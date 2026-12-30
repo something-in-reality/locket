@@ -8,8 +8,8 @@ hosts = {"server": server, "workstation": workstation}
 def commit(version):
     """Makes a version of the configuration the current commit of the user's repository."""
     workstation.succeed(
-        f"ln -sfn {evaluated[version]} ~/evaluated",
-        f"cp -rT --no-preserve=mode {repositories[version]} ~/locket",
+        f"cp -rT --no-preserve=mode {repositories[version]} ~/locket && rm ~/locket/example/flake.lock",
+        f"cp --no-preserve=mode {evaluated[version]}/* ~/locket/example",
         f"cd ~/locket && git init -q && git add -A && git commit -q --allow-empty -m {version}",
     )
 

@@ -1,6 +1,7 @@
 //! The root key, and what is encrypted with the key of the locket.
 
 use std::{
+    collections::BTreeMap,
     env,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
@@ -13,7 +14,7 @@ use bip39::Mnemonic;
 use data_encoding::HEXLOWER;
 use locket_core::{Credential, Encrypted, HostName, SecretKey, Storage, derive_key};
 
-use crate::nix::{Configuration, Nix, Source};
+use crate::nix::{Configuration, Nix, Secret, Source};
 
 /// Returns the words of the root key, and makes one if there is none.
 pub(crate) fn root() -> Result<Mnemonic> {
@@ -91,7 +92,8 @@ pub(crate) async fn read_secret(path: &str) -> Result<Vec<u8>> {
     if let Some(name) = name.and_then(|name| name.strip_suffix(".secret"))
         && !Path::new(path).exists()
         && let nix = Nix::new()?
-        && let Some(secret) = nix.secrets().await?.get(name)
+        && let secrets = nix.evaluate::<BTreeMap<String, Secret>>("secrets").await?
+        && let Some(secret) = secrets.get(name)
     {
         return value(name, &secret.source, &nix.configuration().await?, &locket);
     }

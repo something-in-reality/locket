@@ -193,6 +193,15 @@ in
       };
     };
 
+    # `locket` uses the store by the Nix daemon, also in a boot that does not reach `sockets.target`.
+    systemd.sockets.nix-daemon = rec {
+      wantedBy = [
+        "locket.service"
+        "locket-connected.service"
+      ];
+      before = wantedBy;
+    };
+
     # The command for whoever deploys from this host.
     environment.systemPackages = [ package ];
     nix.extraOptions = "extra-experimental-features = nix-command flakes";

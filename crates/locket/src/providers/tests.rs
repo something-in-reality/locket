@@ -104,7 +104,7 @@ impl Run {
         let index = VENDORS.iter().position(|it| *it == self.vendor).unwrap();
         let declared = nix::Provider {
             component: COMPONENTS[index].clone(),
-            outputs: String::new(),
+            derivation: PathBuf::new(),
             accounts: accounts.collect(),
             makes: Makes::Others,
             resources: self.resources.clone(),

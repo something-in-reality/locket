@@ -22,6 +22,7 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Parser;
 use locket_core::{AppName, Encrypted, HostName};
+use tokio::runtime::Runtime;
 use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
 /// Deploys hosts and apps from one Nix configuration
@@ -108,15 +109,18 @@ enum Secret {
     Read { path: String },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let command = Command::parse();
     // `RUST_LOG=locket=info,iroh=debug` shows how machines connect.
     let default = if matches!(command, Command::Host { .. }) { "locket=info" } else { "off" };
     let targets = env::var("RUST_LOG").unwrap_or_else(|_| default.into()).parse::<Targets>();
     let messages = layer().without_time().with_writer(io::stderr);
     tracing_subscriber::registry().with(messages).with(targets.unwrap_or_default()).init();
-    Box::pin(execute(command)).await.unwrap_or_else(|error| {
+    let runtime = Runtime::new().expect("a runtime");
+    let result = runtime.block_on(execute(command));
+    // The threads that still read from the standard input or build end with the process.
+    runtime.shutdown_background();
+    result.unwrap_or_else(|error| {
         eprintln!("error: {error:#}");
         ExitCode::FAILURE
     })
@@ -129,7 +133,7 @@ async fn execute(command: Command) -> Result<ExitCode> {
             return deploy::apply(false, &deletes).await?.deploy(&deletes).await;
         }
         Command::Diff => Box::pin(deploy::apply(true, &[]).await?.diff()).await?,
-        Command::Update { input } => nix::Nix::new()?.update(input.as_deref()).await?,
+        Command::Update { input } => nix::Nix::new()?.update(input).await?,
         Command::Log { key } => events::print(key).await?,
         Command::Run { host, command } => return run::run(&host, &command).await,
         Command::App(App::New { name }) => new::app(&name.to_string()).await?,

@@ -73,8 +73,8 @@ async fn observe(machine: &impl Machine, key: &SecretKey, system: &System) -> (E
         }
     }
     let stored = machine.read(&secrets(wanted)).await.ok().flatten();
-    let is_copied =
-        stored == serde_json::to_vec(&system.secrets).ok() && has(machine, wanted).await;
+    let is_copied = stored == serde_json::to_vec(&system.secrets).ok()
+        && logged(machine.has(&system.path).await) == Some(true);
     // The entry of a system that is booting has no attempt left until the boot has succeeded.
     let has_failed = entries.iter().any(|entry| entry["triesLeft"] == 0);
     let entry = if has_failed && !is_target(machine, BOOTED, wanted).await {
@@ -95,11 +95,6 @@ async fn observe(machine: &impl Machine, key: &SecretKey, system: &System) -> (E
         _ => Running::NeedsReboot,
     };
     (entry, running)
-}
-
-/// Returns whether the store has a system.
-async fn has(machine: &impl Machine, system: &str) -> bool {
-    machine.run("nix-store", &["--check-validity", system]).await.is_ok()
 }
 
 /// Returns whether two systems have the same `part`.
@@ -136,13 +131,6 @@ async fn has_booted(machine: &impl Machine, system: &str) -> bool {
     // In emergency mode, `/boot` may not be mounted.
     let entries = logged(entries(machine, system).await).unwrap_or_default();
     entries.iter().any(|entry| entry["triesLeft"].is_null())
-}
-
-/// Keeps `system` in the store and among the boot entries until another one has booted successfully.
-async fn keep(machine: &impl Machine, system: &str) -> Result<()> {
-    machine.run("mkdir", &["--parents", "/nix/var/nix/profiles/system-profiles"]).await?;
-    machine.run("nix-env", &["--profile", KEPT, "--set", system]).await?;
-    Ok(())
 }
 
 async fn is_switching(machine: &impl Machine) -> Result<bool> {
@@ -258,14 +246,14 @@ pub(crate) async fn set_next_boot(
     activate: &str,
 ) -> Result<()> {
     if machine.is_mac() {
-        return machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await.map(drop);
+        return machine.set_profile(PROFILE, wanted).await;
     }
     let booted = target(machine, BOOTED).await?;
     let has_booted = has_booted(machine, &booted).await;
     if has_booted {
-        keep(machine, &booted).await?;
+        machine.set_profile(KEPT, &booted).await?;
     }
-    machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await?;
+    machine.set_profile(PROFILE, wanted).await?;
     // The installer of the boot loader fails if an interrupted run has left it.
     let esp = machine.run("bootctl", &["--print-esp-path"]).await?;
     machine.run("rm", &["--force", &format!("{esp}/loader/loader.tmp")]).await?;
@@ -338,7 +326,7 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
         if let Ok(Some(_)) = machine.read(Path::new(CONNECTED)).await {
             settled = Instant::now();
             if is_booted {
-                logged(keep(machine, &system).await);
+                logged(machine.set_profile(KEPT, &system).await);
             }
         } else if settled.elapsed() < limit || is_used(machine).await {
             continue;
@@ -354,22 +342,19 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
 
 /// Copies the secrets and the store paths of `system` to this host.
 async fn copy(machine: &impl Machine, system: &System, log: &impl Log) -> Result<()> {
-    let wanted = &*system.path.to_string_lossy();
-    machine.write(&secrets(wanted), &serde_json::to_vec(&system.secrets)?, None).await?;
-    if has(machine, wanted).await {
+    let secrets = secrets(&system.path.to_string_lossy());
+    machine.write(&secrets, &serde_json::to_vec(&system.secrets)?, None).await?;
+    if machine.has(&system.path).await? {
         return Ok(());
     }
-    let cached = system.cached.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>();
-    let cached = cached.iter().map(AsRef::as_ref);
-    let realise = ["--realise"].into_iter().chain(cached).collect::<Vec<_>>();
-    machine.run("nix-store", &realise).await?;
+    machine.realise(&system.cached).await?;
     for Archive { path, contents } in &system.archives {
         let missing = || format!("the log has no archive of `{}`", path.display());
         // Nix keeps what it has imported before its input fails, so the archive is loaded first.
         let file = load_into(log, *contents, || machine.temporary()).await?;
         let mut file = file.with_context(missing)?;
         file.rewind().await?;
-        machine.pipe("nix-store", &["--import"], file).await?;
+        machine.import(file).await?;
     }
     Ok(())
 }
@@ -487,7 +472,7 @@ mod tests {
 
     #[expect(clippy::unused_async_trait_impl, reason = "the trait has asynchronous functions")]
     impl Machine for Failing {
-        async fn pipe(&self, program: &str, _: &[&str], _: impl AsyncRead) -> Result<String> {
+        async fn run(&self, program: &str, _: &[&str]) -> Result<String> {
             if program == "journalctl" {
                 let mut calls = self.calls.lock().unwrap();
                 *calls += 1;
@@ -496,6 +481,22 @@ mod tests {
             let units = self.units.lock().unwrap();
             let lines = units.iter().map(|unit| format!("{unit} loaded failed failed"));
             Ok(lines.collect::<Vec<_>>().join("\n"))
+        }
+
+        async fn has(&self, _: &Path) -> Result<bool> {
+            unreachable!()
+        }
+
+        async fn realise(&self, _: &[PathBuf]) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn import(&self, _: impl AsyncRead + Send + Unpin + 'static) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn set_profile(&self, _: &str, _: &str) -> Result<()> {
+            unreachable!()
         }
 
         async fn read(&self, _: &Path) -> io::Result<Option<Vec<u8>>> {

@@ -1,6 +1,10 @@
 # The disk from which the hosts of a test start: the image with what `machine.nix` adds. It contains no system of a test, and
-# is the same for all tests. It trusts `certificates`, which `internet.nix` uses.
-{ self, pkgs }:
+# is the same for all tests of a release. It trusts `certificates`, which `internet.nix` uses.
+{
+  self,
+  pkgs,
+  modules ? [ ],
+}:
 let
   certificates = pkgs.runCommand "certificates" { nativeBuildInputs = [ pkgs.minica ]; } ''
     mkdir $out && cd $out
@@ -16,7 +20,8 @@ let
           security.pki.certificateFiles = [ "${certificates}/minica.pem" ];
           image.repart.compression.enable = pkgs.lib.mkForce false;
         }
-      ];
+      ]
+      ++ modules;
     })
     config
     ;

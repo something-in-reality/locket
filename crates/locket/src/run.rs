@@ -1,9 +1,6 @@
 //! Sessions on a host, by `ssh` over the network of the locket.
 
-use std::{
-    env, fs,
-    process::{ExitCode, exit},
-};
+use std::{env, fs, process::ExitCode};
 
 use anyhow::{Context, Result, anyhow};
 use locket_core::{HostName, SecretKey, derive_key};
@@ -97,8 +94,7 @@ pub(crate) async fn run(destination: &str, command: &[String]) -> Result<ExitCod
     let host = destination.rsplit('@').next().unwrap_or_default().parse()?;
     if env::var_os(PROXY).is_some() {
         connect(&locket, &host).await?;
-        // The end of `main` would wait for the standard input.
-        exit(0);
+        return Ok(ExitCode::SUCCESS);
     }
     let ssh = Ssh::new()?;
     let mut session = Command::new("ssh");

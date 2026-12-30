@@ -2,18 +2,22 @@
 
 use std::{
     fs::Permissions,
-    io,
+    io::{self, BufReader},
     os::unix::fs::{PermissionsExt, chown},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::Result;
-use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, empty};
+use store::{Build, DerivingPath, Store};
+use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::{fs, process::Command};
-use tokio_util::either::Either;
+use tokio_util::{either::Either, io::SyncIoBridge};
 
-use crate::process::output;
+use crate::{
+    nix::{store_path, with_store},
+    process::output,
+};
 
 /// The machine on which Locket runs. Nothing else in `host` reads or changes it.
 pub(crate) trait Machine {
@@ -22,19 +26,20 @@ pub(crate) trait Machine {
         cfg!(target_os = "macos")
     }
 
-    /// Runs a program to its end with an input, and returns its output. The error is what it has
-    /// printed.
-    async fn pipe(
-        &self,
-        program: &str,
-        arguments: &[&str],
-        input: impl AsyncRead,
-    ) -> Result<String>;
-
     /// Runs a program to its end, and returns its output. The error is what it has printed.
-    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
-        self.pipe(program, arguments, empty()).await
-    }
+    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String>;
+
+    /// Returns whether the store has a path and its closure.
+    async fn has(&self, path: &Path) -> Result<bool>;
+
+    /// Copies paths and their closures from the public caches to the store.
+    async fn realise(&self, paths: &[PathBuf]) -> Result<()>;
+
+    /// Adds the path of an archive to the store.
+    async fn import(&self, archive: impl AsyncRead + Send + Unpin + 'static) -> Result<()>;
+
+    /// Lets a profile lead to a path. The store keeps the paths of its generations.
+    async fn set_profile(&self, profile: &str, path: &str) -> Result<()>;
 
     /// Returns the contents of a file, or `None` if it does not exist.
     async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
@@ -43,7 +48,9 @@ pub(crate) trait Machine {
     async fn write(&self, path: &Path, contents: &[u8], owner: Option<&str>) -> io::Result<()>;
 
     /// Creates a file that has no name, and is removed when it is closed.
-    fn temporary(&self) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Unpin> {
+    fn temporary(
+        &self,
+    ) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Send + Unpin + 'static> {
         tempfile::tempfile().map(fs::File::from_std)
     }
 
@@ -55,13 +62,29 @@ pub(crate) trait Machine {
 pub(crate) struct Native;
 
 impl Machine for Native {
-    async fn pipe(
-        &self,
-        program: &str,
-        arguments: &[&str],
-        input: impl AsyncRead,
-    ) -> Result<String> {
-        output(Command::new(program).args(arguments), input).await
+    async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
+        output(Command::new(program).args(arguments)).await
+    }
+
+    async fn has(&self, path: &Path) -> Result<bool> {
+        let path = store_path(path)?;
+        with_store(|_| {}, move |store| Ok(store.is_valid(&path)?)).await
+    }
+
+    async fn realise(&self, paths: &[PathBuf]) -> Result<()> {
+        let paths = paths.iter().map(|path| Ok(DerivingPath::Constant(store_path(path)?)));
+        let paths = paths.collect::<Result<_>>()?;
+        with_store(|_| {}, move |store| Ok(store.realise(&paths)?)).await
+    }
+
+    async fn import(&self, archive: impl AsyncRead + Send + Unpin + 'static) -> Result<()> {
+        let mut archive = BufReader::new(SyncIoBridge::new(archive));
+        with_store(|_| {}, move |store| Ok(store::import(&store, &mut archive).map(drop)?)).await
+    }
+
+    async fn set_profile(&self, profile: &str, path: &str) -> Result<()> {
+        let (profile, path) = (PathBuf::from(profile), path.parse()?);
+        with_store(|_| {}, move |store| Ok(store::set_profile(&store, &profile, &path)?)).await
     }
 
     async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {

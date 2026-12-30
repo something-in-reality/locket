@@ -1,12 +1,14 @@
 # A user whom Nix does not trust deploys two hosts of another platform. One is a mirror, and the other one, which has the log,
 # is lost.
 #
-# `nix` prints descriptions in place of an evaluation, and builds. No public cache has the systems.
+# No public cache has the systems.
 { self, pkgs }:
 let
   inherit (pkgs) lib;
-  packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+  platform = pkgs.stdenv.hostPlatform.system;
+  packages = self.packages.${platform};
   locket = packages.default;
+  image = import ./image.nix { inherit self pkgs; };
   rootKey = lib.concatStringsSep " " (lib.replicate 23 "abandon" ++ [ "art" ]);
 
   # The configurations: with one host, with a mirror, and with the mirror as the log host.
@@ -32,90 +34,81 @@ let
   second = describe both "server" "/var/lib/locket/log";
   last = describe both "laptop" "/var/lib/locket/mirror/storage";
 
-  apps.switch = {
-    hosts = both;
-    component = packages.switch;
-    settings = { };
-    secrets = { };
-    outputs = packages.switch;
-  };
-  # A vendor that does not answer.
-  providers.google-cloud = {
-    component = packages.google-cloud;
-    outputs = packages.google-cloud;
-    accounts = lib.genAttrs [ "compute" "iam" "storage" ] (_: "http://127.0.0.1:1");
-    makes = "machines";
-    resources = {
-      project = "example";
-      zone = "us-central1-a";
-      image = "image";
-      log = null;
-      log_hosts = [ "server" ];
+  providers = {
+    # A vendor that does not answer.
+    google-cloud = {
+      component = "${packages.google-cloud}";
+      accounts = lib.genAttrs [ "compute" "iam" "storage" ] (_: "http://127.0.0.1:1");
+      makes = "machines";
+      resources = {
+        project = "example";
+        zone = "us-central1-a";
+        image = "image";
+        log = null;
+        log_hosts = [ "server" ];
+      };
+    };
+    # A provider of records that needs no request.
+    github = {
+      component = "${packages.github}";
+      accounts.api = "http://127.0.0.1:1";
+      makes = "records";
+      resources = { };
     };
   };
-  # A provider of records that needs no request.
-  providers.github = {
-    component = packages.github;
-    outputs = packages.github;
-    accounts.api = "http://127.0.0.1:1";
-    makes = "records";
-    resources = { };
-  };
-  # The directory of the configuration has `host.nix`, a derivation for each host, and `description`.
-  nix = pkgs.writeShellScriptBin "nix" ''
-    case "$*" in
-      "eval --json .#locket"*) cat description ;;
-      "eval --json .#apps"*) echo '${builtins.toJSON apps}' ;;
-      "eval --json .#providers"*)
-        if [ -e google-cloud.secret ]; then echo '${
-          builtins.toJSON { inherit (providers) google-cloud; }
-        }'
-        elif [ -e github.secret ]; then echo '${builtins.toJSON { inherit (providers) github; }}'
-        else echo '{}'; fi
-        ;;
-      "eval --json .#hosts."*)
-        name=''${3#.#hosts.}
-        drv=$(nix-instantiate host.nix --argstr name $name 2> /dev/null)
-        jq --null-input --arg path $(nix-store --query --outputs $drv) --arg outputs "$drv^*" --arg name $name \
-          --argjson public $([ -e github.secret ] && echo true || echo false) \
-          '$ARGS.named + { secrets: {}, addresses: {}, records: (if $public then [{ name: "example.org", type: "MX", content: "mail.example.org" }] else [] end), saves: ({ laptop: ["laptop", "laptop/mirror"] }[$name] // []) }'
-        ;;
-      *) exec ${lib.getExe pkgs.nix} "$@" ;;
-    esac
-  '';
-  nixStore = pkgs.writeShellScriptBin "nix-store" ''
-    if [ "$2" = https://cache.nixos.org ]; then printf '%s\n' "''${@:5}"; else exec ${pkgs.nix}/bin/nix-store "$@"; fi
-  '';
-  hostNix = pkgs.writeText "host.nix" ''
-    { name }:
-    derivation {
-      name = "system-''${name}";
-      system = builtins.currentSystem;
-      builder = "/bin/sh";
-      args = [ "-c" "echo ''${builtins.path { name = "source"; path = ./source; }} > $out" ];
+
+  # The directory has the files `description` and `source`, too, and the secret of a provider that it declares.
+  flake = pkgs.writeText "flake.nix" ''
+    {
+      outputs =
+        _:
+        let
+          read = file: builtins.fromJSON (builtins.readFile file);
+          system =
+            name:
+            derivation {
+              name = "built-''${name}";
+              system = "${platform}";
+              builder = "/bin/sh";
+              args = [ "-c" "echo ''${builtins.path { name = "source"; path = ./source; }} > $out" ];
+            };
+        in
+        {
+          locket = read ./description;
+          legacyPackages.${platform} = {
+            hosts = builtins.mapAttrs (name: _: {
+              path = system name;
+              derivation = (system name).drvPath;
+              secrets = { };
+              public = builtins.pathExists ./github.secret;
+              addresses = { };
+              records =
+                if builtins.pathExists ./github.secret then
+                  [ { name = "example.org"; type = "MX"; content = "mail.example.org"; } ]
+                else
+                  [ ];
+              saves = if name == "laptop" then [ "laptop" "laptop/mirror" ] else [ ];
+            }) (read ./description).hosts;
+            apps.switch = {
+              hosts = [ "laptop" "server" ];
+              component = "${packages.switch}";
+              derivation = (system "switch").drvPath;
+              settings = { };
+              secrets = { };
+            };
+            providers = builtins.mapAttrs (_: it: it // { derivation = (system "provider").drvPath; }) (
+              builtins.intersectAttrs {
+                ''${if builtins.pathExists ./google-cloud.secret then "google-cloud" else null} = { };
+                ''${if builtins.pathExists ./github.secret then "github" else null} = { };
+              } (builtins.fromJSON ${builtins.toJSON (builtins.toJSON providers)})
+            );
+          };
+        };
     }
   '';
 
-  credentials =
-    pkgs.runCommand "credentials"
-      {
-        nativeBuildInputs = [
-          locket
-          nix
-        ];
-      }
-      ''
-        mkdir -p $out locket && touch flake.nix
-        echo ${rootKey} > locket/root.key
-        export XDG_CONFIG_HOME=$PWD
-        cp -f ${second} description
-        for host in server laptop; do locket key $host > $out/$host.json; done
-        cp -f ${last} description
-        locket key laptop > $out/last.json
-      '';
-
   node =
-    { name, modulesPath, ... }:
+    { modulesPath, ... }:
     {
       imports = [
         "${modulesPath}/profiles/minimal.nix"
@@ -135,13 +128,7 @@ let
           interface = "eth1";
         };
       };
-      nix.settings = {
-        experimental-features = [
-          "nix-command"
-          "flakes"
-        ];
-        substituters = lib.mkForce [ ];
-      };
+      nix.settings.substituters = lib.mkForce [ ];
       environment.systemPackages = [
         locket
         pkgs.git
@@ -156,10 +143,7 @@ let
         authorizedKeysFiles = [ "/run/locket/authorized_keys" ];
       };
       systemd.sockets.sshd.listenStreams = [ "/run/sshd.socket" ];
-      systemd.tmpfiles.rules = [ "C /var/lib/credential.json 0600 - - - ${credentials}/${name}.json" ];
       systemd.services.locket = {
-        wantedBy = [ "multi-user.target" ];
-        path = [ pkgs.nix ];
         environment.LOCKET_SSHD = "/run/sshd.socket";
         serviceConfig = {
           ExecStart = "${lib.getExe' locket "locket"} host";
@@ -181,15 +165,13 @@ pkgs.testers.runNixOSTest {
       imports = [
         node
         (import ../mirror.nix { isDarwin = false; })
+        (import ./no-cache.nix { inherit (image) certificates; })
       ];
       services.locket.state = [ "/home/alice" ];
       # The test starts each backup and each copy.
       systemd.timers.restic-backups-state.wantedBy = lib.mkForce [ ];
       systemd.timers.mirror.wantedBy = lib.mkForce [ ];
-      environment.systemPackages = [
-        (lib.hiPrio nix)
-        (lib.hiPrio nixStore)
-      ];
+      virtualisation.additionalPaths = [ flake ];
     };
   };
   testScript = ''
@@ -203,6 +185,13 @@ pkgs.testers.runNixOSTest {
         """Runs a command on `laptop`, in the directory of the configuration."""
         run = laptop.succeed if check else laptop.fail
         return run(f"runuser -l alice -c 'cd locket && {command}' 2>&1", timeout=long)
+
+
+    def join(host, description):
+        """Gives a host its credential for a configuration."""
+        credential = alice(f"cp --no-preserve=mode {description} description && locket key {host.name}")
+        host.succeed(f"echo '{credential}' > /var/lib/credential.json && systemctl restart locket")
+        host.wait_for_file("/run/locket/backup", timeout=long)
 
 
     def deploy(number):
@@ -224,13 +213,16 @@ pkgs.testers.runNixOSTest {
                 break
             except RuntimeError as error:
                 print(error)
-    server.wait_for_file("/run/locket/backup", timeout=long)
     laptop.succeed("runuser -l alice -c 'mkdir -p .config/locket locket && echo ${rootKey} > .config/locket/root.key'")
-    alice("cp ${hostNix} host.nix && cp -f ${first} description && echo 1 > source && echo { } > flake.nix && git init -q")
+    alice("cp --no-preserve=mode ${flake} flake.nix && echo 1 > source")
+    alice("cp --no-preserve=mode ${second} description && git init -q && git add .")
+    join(server, "${second}")
+    join(laptop, "${second}")
+    alice("cp -f ${first} description")
 
     with subtest("a repository on a host is a source"):
-        flake = "{ inputs.blog.url = \"git+ssh://alice@server/home/alice/blog.git\"; outputs = _: { }; }"
-        laptop.succeed(f"echo '{flake}' > ~alice/locket/flake.nix")
+        url = "git+ssh://alice@server/home/alice/blog.git"
+        laptop.succeed(f"sed -i '1a inputs.blog.url = \"{url}\";' ~alice/locket/flake.nix")
         alice("locket run alice@server git init --quiet --bare -b main blog.git")
         alice("git init -q -b main ~/blog && cd ~/blog && echo { outputs = _: { }\\; } > flake.nix && git add .")
         alice("cd ~/blog && git -c user.name=alice -c user.email=alice@example.org commit -qm first")
@@ -240,14 +232,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a new host builds its own system"):
         deploy(1)
-        server.succeed("ls /nix/store | grep system-server$")
+        server.succeed("ls /nix/store | grep built-server$")
 
     with subtest("a connected host builds the system of another one, which receives it by the log"):
         alice("cp -f ${second} description")
         deploy(2)
-        server.succeed("ls /nix/store | grep system-laptop$")
-        laptop.wait_until_succeeds("ls /nix/store | grep system-laptop$", timeout=long)
-        laptop.fail("ls /nix/store | grep system-server$")
+        server.succeed("ls /nix/store | grep built-laptop$")
+        laptop.wait_until_succeeds("ls /nix/store | grep built-laptop$", timeout=long)
+        laptop.fail("ls /nix/store | grep built-server$")
 
     # r[provider.first]
     with subtest("a deployment that is refused makes no machine"):
@@ -305,8 +297,7 @@ pkgs.testers.runNixOSTest {
             "grep 1 /tmp/restored/home/alice/notes",
             timeout=long,
         )
-        laptop.succeed("cp ${credentials}/last.json /var/lib/credential.json && systemctl restart locket")
-        alice("cp -f ${last} description")
+        join(laptop, "${last}")
         log = alice("locket log")
         print(log)
         assert "deployment 3" in log and "saved@1/laptop/mirror" in log

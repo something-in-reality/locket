@@ -2,8 +2,9 @@
 #
 # - `locket`: the configuration, as `nix eval --json .#locket` prints it.
 # - `secrets`: the secrets of all hosts, by their paths below `/run/secrets`.
-# - `legacyPackages.<platform>.hosts.<name>` and `….apps.<name>`: a JSON file with the host's `System` or the app's
-#   `App`, as `nix build .#hosts.<name>` builds it. Secrets and components are store paths.
+# - `legacyPackages.<platform>`: the descriptions `hosts.<name>`, `apps.<name>` and `providers.<name>`, as `locket` on this
+#   platform deploys them. Systems, secrets and components are store paths. Nix expects programs in the output `apps`
+#   of a flake.
 # - `packages.<platform>.default`: `locket`, which `nix run . -- deploy` runs.
 # - `nixosConfigurations.<name>` and `darwinConfigurations.<name>`.
 {
@@ -169,9 +170,6 @@ let
       null
   ) machines;
 
-  # What `nix build` takes to build a package whose derivation exists.
-  outputsOf = package: "${builtins.unsafeDiscardStringContext package.drvPath}^*";
-
   hostOf = name: host: {
     path = systems.${name}.config.system.build.toplevel;
     inherit (host) public;
@@ -179,12 +177,12 @@ let
     saves =
       lib.optional (systems.${name}.config.services.locket.state != [ ]) name
       ++ lib.optional (lib.elem name config.log.mirrors) "${name}/mirror";
-    outputs = outputsOf systems.${name}.config.system.build.toplevel;
+    derivation = systems.${name}.config.system.build.toplevel.drvPath;
   };
 
   built = component: {
     inherit component;
-    outputs = outputsOf component;
+    derivation = component.drvPath;
   };
   # The component of the flake input `name`.
   componentOf =
@@ -221,27 +219,19 @@ in
   secrets = lib.concatMapAttrs (_: it: it.config.services.locket.secrets) systems;
   # r[deploy.release]
   packages = lib.mapAttrs (_: packages: { inherit (packages) default; }) self.packages;
-  legacyPackages = lib.mapAttrs (
-    platform: pkgs:
-    let
-      json = lib.mapAttrs (name: value: pkgs.writeText "${name}.json" (builtins.toJSON value));
-    in
-    {
-      hosts = json (lib.mapAttrs hostOf config.hosts);
-      # `locket deploy` evaluates them first, before it makes a machine.
-      providers = lib.deepSeq checked (json (lib.mapAttrs (providerOf platform) config.providers));
-      apps = json (
-        lib.attrsets.unionOfDisjoint (lib.mapAttrs (appOf platform) config.apps) {
-          # r[switch.newest]
-          switch = built self.packages.${platform}.switch // {
-            hosts = lib.attrNames config.hosts;
-            settings = { };
-            secrets = { };
-          };
-        }
-      );
-    }
-  ) nixpkgs.legacyPackages;
+  legacyPackages = lib.mapAttrs (platform: packages: {
+    hosts = lib.mapAttrs hostOf config.hosts;
+    # `locket deploy` evaluates them first, before it makes a machine.
+    providers = lib.deepSeq checked (lib.mapAttrs (providerOf platform) config.providers);
+    apps = lib.attrsets.unionOfDisjoint (lib.mapAttrs (appOf platform) config.apps) {
+      # r[switch.newest]
+      switch = built packages.switch // {
+        hosts = lib.attrNames config.hosts;
+        settings = { };
+        secrets = { };
+      };
+    };
+  }) self.packages;
   nixosConfigurations = lib.filterAttrs (name: _: !isDarwin config.hosts.${name}) systems;
   darwinConfigurations = lib.filterAttrs (name: _: isDarwin config.hosts.${name}) systems;
 }

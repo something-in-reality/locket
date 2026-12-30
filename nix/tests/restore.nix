@@ -1,7 +1,7 @@
 # A machine that starts from the image with a credential on its EFI partition: it joins, switches to its system, and restores
 # its state before its services start. Before that, its first disk changes from one file system to the disk with an empty root.
 #
-# `nix` prints what this file has evaluated, and `server` is the public cache, too, which has the systems.
+# The flake returns what this file has evaluated, and `server` is the public cache, too, which has the systems.
 { self, pkgs }:
 let
   inherit (pkgs) lib;
@@ -40,51 +40,22 @@ let
   ) outputs;
 
   evaluated = lib.mapAttrs (
-    _:
-    { locket, legacyPackages, ... }:
-    let
-      described =
-        file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { outputs = ""; };
-      inherit (legacyPackages.${platform}) apps hosts;
-    in
-    pkgs.linkFarm "evaluated" (
-      lib.mapAttrs (name: value: pkgs.writeText name (builtins.toJSON value)) {
-        inherit locket;
-        providers = { };
-        apps = lib.mapAttrs (_: described) apps;
-        "hosts.workstation" = described hosts.workstation;
-        # The test does not switch it.
-        "hosts.server" = described hosts.workstation // {
-          path = "/nix/store/00000000000000000000000000000000-system";
+    _: it:
+    import ./evaluated.nix {
+      inherit pkgs;
+      # The test does not switch `server`.
+      outputs = it // {
+        legacyPackages.${platform} = {
+          inherit (it.legacyPackages.${platform}) apps providers;
+          hosts = it.legacyPackages.${platform}.hosts // {
+            server = it.legacyPackages.${platform}.hosts.workstation // {
+              path = pkgs.writeText "system" "";
+            };
+          };
         };
-      }
-    )
+      };
+    }
   ) outputs;
-  nix = pkgs.writeShellScriptBin "nix" ''
-    case "$*" in
-      "eval --json .#"*) exec cat ~/evaluated/"''${3#.#}" ;;
-      # Without arguments, it would build the default package.
-      "build --no-link "*) ;;
-      *) echo "error: nix $*" >&2; exit 1 ;;
-    esac
-  '';
-  nixStore = pkgs.writeShellScriptBin "nix-store" ''
-    if [ "$2" = --requisites ]; then echo "$3"; fi
-  '';
-
-  # The root key and the credentials.
-  user =
-    pkgs.runCommand "user"
-      {
-        nativeBuildInputs = [ locket ];
-      }
-      ''
-        mkdir -p $out/locket && cd $out && touch flake.nix
-        echo ${rootKey} > locket/root.key
-        export HOME=$TMPDIR XDG_CONFIG_HOME=$out PATH=${nix}/bin:$PATH
-        ln -s ${evaluated.before} $HOME/evaluated
-        for host in server workstation; do locket key $host > $host.json; done
-      '';
 
   image = import ./image.nix { inherit self pkgs; };
 in
@@ -98,9 +69,7 @@ pkgs.testers.runNixOSTest {
         imports = [
           (import ./internet.nix {
             inherit (image) certificates;
-            paths =
-              lib.attrValues systems
-              ++ lib.concatMap (it: lib.attrValues it.legacyPackages.${platform}.apps) (lib.attrValues outputs);
+            paths = lib.attrValues systems ++ lib.attrValues evaluated;
           })
           ../state.nix
         ];
@@ -114,13 +83,11 @@ pkgs.testers.runNixOSTest {
         environment.systemPackages = [
           locket
           pkgs.git
-          (lib.hiPrio nix)
         ];
         systemd.services.locket = {
-          wantedBy = [ "multi-user.target" ];
           serviceConfig = {
             ExecStart = "${lib.getExe' locket "locket"} host";
-            LoadCredential = "locket:${user}/server.json";
+            LoadCredential = "locket:/var/lib/credential.json";
             RuntimeDirectory = "locket";
             StateDirectory = "locket";
             StateDirectoryMode = "0700";
@@ -144,10 +111,8 @@ pkgs.testers.runNixOSTest {
       import subprocess
 
       IMAGE = "${image.disk}"
-      CREDENTIAL = "${user}/workstation.json"
-      USER = "${user}"
+      ROOT_KEY = "${rootKey}"
       EVALUATED = ${builtins.toJSON evaluated}
-      PATH = "${nixStore}/bin:$PATH"
       QEMU_IMG = "${nodes.workstation.virtualisation.qemu.package}/bin/qemu-img"
       MTOOLS = "${nodes.workstation.virtualisation.host.pkgs.mtools}/bin"
     ''
