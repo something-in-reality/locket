@@ -32,6 +32,8 @@ pub(crate) struct Configuration {
 pub(crate) struct Log {
     pub(crate) hosts: Vec<HostName>,
     pub(crate) storage: String,
+    /// The hosts that copy the storage.
+    pub(crate) mirrors: BTreeSet<HostName>,
 }
 
 /// A host in the configuration.
@@ -51,6 +53,8 @@ pub(crate) struct Host {
     pub(crate) addresses: BTreeMap<String, u16>,
     /// The records of its modules.
     pub(crate) records: Vec<Value>,
+    /// The ids of the values `saved` that the host publishes.
+    pub(crate) saves: Vec<String>,
     /// What builds the system.
     pub(crate) outputs: String,
 }

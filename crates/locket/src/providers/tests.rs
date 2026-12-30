@@ -205,7 +205,7 @@ impl Vendor {
         shows: bool,
     ) -> Result<Vec<String>> {
         let configuration = json!({
-            "log": { "hosts": ["server"], "storage": "gs://log" },
+            "log": { "hosts": ["server"], "storage": "gs://log", "mirrors": [] },
             "hosts": { "server": { "platform": "" }, "web": { "platform": "" } },
             "google-cloud": { "project": "example", "zone": zone, "machines": machines,
                 "image": "projects/images/global/images/locket" },
@@ -523,7 +523,7 @@ fn a_resource_can_have_more_fields_and_another_order() {
 
 #[test]
 fn a_misspelled_field_is_named() {
-    let configuration = json!({ "log": { "hosts": [], "storage": "" }, "hosts": {},
+    let configuration = json!({ "log": { "hosts": [], "storage": "", "mirrors": [] }, "hosts": {},
         "google-cloud": { "project": "example", "zones": "us-central1-a" } });
     let error = serde_json::from_value::<Configuration>(configuration).err().unwrap().to_string();
     assert!(error.contains("unknown field `zones`"), "{error}");

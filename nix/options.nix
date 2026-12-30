@@ -35,6 +35,10 @@ in
         description = "The URL of the bucket or the directory that stores the log, such as `file:///var/lib/locket/log`.";
         example = "gs://example-log";
       };
+      mirrors = pool "log" "The hosts that copy the storage every hour." // {
+        type = types.listOf types.str;
+        default = [ ];
+      };
     };
 
     hosts = mkOption {

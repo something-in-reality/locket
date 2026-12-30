@@ -114,7 +114,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
         ["POST", "zones/1/dns_records"],
         *(["PUT", f"zones/1/rulesets/phases/{phase}/entrypoint"] for phase in phases),
     ], requests
-    assert locket("diff") == "no changes\n"
+    assert locket("diff").startswith("no changes\n")
     assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
     server.succeed("test -e /etc/changed")
     # r[secret.declared]

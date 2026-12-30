@@ -97,26 +97,63 @@ A backup that fails is the event `failed-unit/<host>/restic-backups-state.servic
 
 The daemon tries again every minute, so a host with a full disk remains accessible.
 
+### Age
+
+After each backup, the host publishes `saved/<host>`, with the time at which it ended and the size of the state. After each copy of the storage, a mirror publishes `saved/<host>/mirror`. The programs write both to `/var/lib/locket/saved/`, from which the daemon publishes them. `locket diff` names what is older than a day, or was never made:
+
+```text
+$ locket diff
+no changes
+! laptop/mirror last saved 2026-12-28 04:00
+! workstation  never saved
+```
+
+> `r[backup.age]` `locket diff` MUST name each deployed host that has state and no backup of the last day, and each mirror without a copy of the last day.
+
 ### Mirrors
 
-A mirror is a copy of the storage, made by the provider of the bucket or by `rclone copy`. Locket has no part in it. The order of the copy makes it consistent: `log/` before `blob/`, as an event is stored after the blobs that it references and a blob outlives its last reference by 30 days, and in `backup/` first `snapshots/`, then `index/`, then `data/`. A compaction that runs during the copy can delete a file before it is copied. A log that is opened from such a copy names the missing position, and the next copy completes it.
+```nix
+log = {
+  hosts = [ "server" ];
+  storage = "gs://example-log";
+  mirrors = [ "laptop" ];
+};
+```
+
+Each host in `log.mirrors` copies the storage every hour into `/var/lib/locket/mirror/storage`, by [`rclone sync`](https://rclone.org/commands/rclone_sync/). What has been deleted in the storage, or replaced, is moved to `/var/lib/locket/mirror/deleted/<date>`, and kept there for 30 days.
+
+The mirror reads the storage through the log host, in the same way in which a host reaches its repository. The daemon of the mirror connects each connection to `/run/locket/mirror` to a stream with the protocol `mirror`. On the log host, the first line at `/run/backup.socket` is then empty, and systemd starts [`rclone serve sftp --stdio --read-only`](https://rclone.org/commands/rclone_serve_sftp/) with the whole storage.
+
+> `r[mirror.read]` The log host MUST serve the storage only to the mirrors of the current configuration, and MUST NOT let them change it.
+
+The copy is a storage: `file:///var/lib/locket/mirror/storage` opens as a log, and `restic --repo /var/lib/locket/mirror/storage/backup/<host>` reads the backups of a host. The storage changes while it is copied, so the order makes the copy consistent:
+
+1. `log/`, then `blob/`. An event is stored after the blobs that it references, and a blob outlives its last reference by 30 days.
+2. In `backup/`, `snapshots/`, then `index/`, then everything else. restic writes them in the opposite order. The locks are not copied.
+
+A file that is deleted while `rclone` copies it is an error, after which `rclone` lists the files again. It deletes nothing in the copy if errors remain. If restic removes old data between the second and the third part of step 2, the index in the copy is older than the data until the next hour. `restic repair index` makes it again from the data.
+
+> `r[mirror.order]` A mirror MUST copy a file before those that it references.
 
 ## Security considerations
 
-A host can delete its own repository. The bucket retains deleted objects for the period that its provider is configured for, 30 days in the example. The log host can delete every repository, and reads only its own.
+A host can delete its own repository. The bucket retains deleted objects for the period that its provider is configured for, 30 days in the example. The log host can delete every repository, and reads only its own. A mirror can read the whole storage: the events and the blobs, which every host can read, and the backups, which are encrypted for their hosts.
 
 ## Drawbacks
 
 - A service is unavailable while its host is saved.
 - The state since the last backup is lost with the disk, and no host is saved while the log host is absent.
 - A host that is new does not restore its state by itself.
-- A host that has been off for longer than a limit is not reported, unless an app waits for this time.
+- A host that has been off is reported when somebody runs `locket diff`, unless an app waits for this time.
+- A mirror takes the space of the storage, and of what was deleted in the last 30 days.
 
 ## Rationale and alternatives
 
 **Why does a host not write to the storage itself?** Accounts and policies for a part of a bucket differ between providers. **Why not through blobs and events?** An adapter for restic's protocol on the functions of the log has 99 lines. Each object of a repository would be an event.
 
 **Why freeze, and not copy?** A copy of files that a service writes is not of one instant. In a test, Stalwart stored about 300 messages per second. Of three copies that were made while its processes were stopped with `SIGSTOP`, three opened and had every acknowledged message (23,701 to 27,515). Of three copies of the running service, none opened: the database had deleted files during the copy.
+
+**Why does a mirror not read the bucket itself?** It would need the credential of the storage, which can also delete it. **Why SFTP?** `rclone` serves and reads it, with the times of the files, and `--stdio` serves it on a stream.
 
 ## Unresolved questions
 

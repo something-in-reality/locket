@@ -113,6 +113,9 @@ let
       ]
       ++ lib.optional ((config.google-cloud.machines or { }) ? ${name}) ./google-cloud.nix
       ++ lib.optional (!isDarwin host) ./state.nix
+      ++ lib.optional (lib.elem name config.log.mirrors) (
+        import ./mirror.nix { isDarwin = isDarwin host; }
+      )
       ++ lib.optionals (host.users != [ ]) [
         hjem.${if isDarwin host then "darwinModules" else "nixosModules"}.default
         {
@@ -133,6 +136,9 @@ let
     path = systems.${name}.config.system.build.toplevel;
     inherit (host) public;
     inherit (systems.${name}.config.services.locket) addresses records secrets;
+    saves =
+      lib.optional (systems.${name}.config.services.locket.state != [ ]) name
+      ++ lib.optional (lib.elem name config.log.mirrors) "${name}/mirror";
     outputs = outputsOf systems.${name}.config.system.build.toplevel;
   };
 

@@ -54,6 +54,11 @@ let
       ];
     }).config;
 
+  macMirror = example { } {
+    hosts.laptop.platform = "aarch64-darwin";
+    log.mirrors = [ "laptop" ];
+  };
+
   # The host `server` with another module of its owner, and what is refused of it.
   changed = module: hosts.nixosConfigurations.server.extendModules { modules = [ module ]; };
   failed = config: map (it: it.message) (lib.filter (it: !it.assertion) config.assertions);
@@ -104,12 +109,16 @@ let
             priority = 10;
           }
         ];
+        saves = [ "server" ];
         outputs = "${builtins.unsafeDiscardStringContext hosts.nixosConfigurations.server.config.system.build.toplevel.drvPath}^*";
       };
     };
     testWorkstation = {
-      expr = (value hosts "hosts" "workstation").secrets;
-      expected = { inherit (secrets) "alice/github"; };
+      expr = { inherit (value hosts "hosts" "workstation") secrets saves; };
+      expected = {
+        secrets = { inherit (secrets) "alice/github"; };
+        saves = [ "workstation/mirror" ];
+      };
     };
     testSecrets = {
       expr = hosts.secrets;
@@ -262,6 +271,11 @@ let
       expected = "dmask=0077";
     };
     testNoInput = fails { apps.blog.hosts = [ "server" ]; } "apps" "blog";
+    testMacMirror = {
+      expr = lib.hasAttr "mirror" macMirror.darwinConfigurations.laptop.config.launchd.daemons;
+      expected = true;
+    };
+    testNoMirror = fails { log.mirrors = [ "none" ]; } "hosts" "server";
     testNoHost = fails { apps.alerts.hosts = [ "none" ]; } "apps" "alerts";
     testNoModule = fails { hosts.server.modules = [ "none" ]; } "hosts" "server";
   };

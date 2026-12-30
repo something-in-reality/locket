@@ -8,10 +8,10 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use http::{Request, Response};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use locket_core::{
-    App, AppendError, Batch, Command, Digest, Entry, Failed, HostName, Log, Machine, Output,
-    Record, Running, Step, StepKind, System,
+    App, AppendError, Batch, Command, Digest, Entry, Event, Failed, HostName, Log, Machine, Output,
+    Record, Running, Saved, Step, StepKind, System,
 };
 use locket_runtime::{Body, Outside, World};
 
@@ -72,6 +72,21 @@ fn changes(old: &Parts, new: &Parts) -> Vec<String> {
     });
     let removed = old.keys().filter(|name| !new.contains_key(*name));
     changed.chain(removed.map(|name| format!("no longer {name}"))).collect()
+}
+
+/// Returns a line for each of the ids whose value `saved` is older than a day or missing.
+// r[backup.age]
+pub(crate) fn unsaved(ids: &[String], saved: &[Event], now: Timestamp) -> Vec<String> {
+    let line = |id: &String| {
+        let last = saved.iter().find(|event| event.key.id() == *id);
+        let last = last.and_then(|event| event.decode::<Saved>().ok()?);
+        let Some(Saved { time, .. }) = last else { return Some(format!("! {id:<12} never saved")) };
+        let time = Timestamp::from_second(time.try_into().ok()?).ok()?;
+        let text = TimeZone::system().to_datetime(time).strftime("%F %R");
+        (now.duration_since(time) > SignedDuration::from_hours(24))
+            .then(|| format!("! {id:<12} last saved {text}"))
+    };
+    ids.iter().filter_map(line).collect()
 }
 
 /// Returns the steps of a host to a system that it does not have, if each one succeeds.
@@ -138,7 +153,7 @@ impl Outside for Nothing {
 
 #[cfg(test)]
 mod tests {
-    use locket_core::{Archive, SecretKey};
+    use locket_core::{Archive, Author, Encoded, Position, SecretKey};
 
     use super::*;
 
@@ -165,6 +180,25 @@ mod tests {
                 "+ d",
             ]
         );
+    }
+
+    // r[backup.age]
+    #[test]
+    fn a_line_names_what_is_not_saved() {
+        let now = Timestamp::from_second(1_000_000).unwrap();
+        let event = |id: &str, age: u64| Event {
+            key: Saved::key(id),
+            value: Some(Encoded::new(&Saved { time: 1_000_000 - age, size: 1 })),
+            position: Position::from(1),
+            time: now,
+            author: Author::Locket,
+        };
+        let saved = [event("server", 86_400), event("server/mirror", 86_401)];
+        let ids = ["laptop", "server", "server/mirror"].map(str::to_owned);
+        let lines = unsaved(&ids, &saved, now);
+        assert_eq!(lines[0], "! laptop       never saved");
+        assert!(lines[1].starts_with("! server/mirror last saved 1970-01-1"), "{lines:?}");
+        assert_eq!(lines.len(), 2);
     }
 
     #[test]

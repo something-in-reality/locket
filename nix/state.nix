@@ -2,10 +2,11 @@
 #
 # This module and the daemon share:
 #
-# - `/run/backup.socket`: `rclone` serves restic each connection, on the log host. The first line is the name of the host whose
-#   repository it is, which the daemon has authenticated.
+# - `/run/backup.socket`: `rclone` serves each connection, on the log host. The first line is the name of the host whose
+#   repository it serves to restic. If it is empty, `rclone` serves the storage by SFTP, which can't change it.
 # - `/run/locket/backup`: a socket that the daemon connects to the repository of this host.
 # - `/var/lib/locket/backup.key`: the password of the repository.
+# - `/var/lib/locket/saved/backup`: the time and the size of the last backup, in JSON.
 {
   config,
   lib,
@@ -47,6 +48,15 @@ in
     timerConfig.OnCalendar = "hourly";
   };
 
+  systemd.services.restic-backups-state = lib.mkIf (state != [ ]) {
+    postStart = ''
+      mkdir -p /var/lib/locket/saved && cd /var/lib/locket/saved
+      /run/current-system/sw/bin/restic-state snapshots --json latest \
+        | ${lib.getExe pkgs.jq} '{ time: (now | floor), size: .[0].summary.total_bytes_processed }' > backup.new
+      mv backup.new backup
+    '';
+  };
+
   systemd.sockets.backup = {
     wantedBy = [ "sockets.target" ];
     listenStreams = [ "/run/backup.socket" ];
@@ -66,6 +76,7 @@ in
       of() { jq --raw-output ".storage.$1 // empty" "$CREDENTIALS_DIRECTORY/locket"; }
       export RCLONE_GCS_BUCKET_POLICY_ONLY=true RCLONE_GCS_SERVICE_ACCOUNT_CREDENTIALS="$(of key)"
       storage=$(of url | sed 's|^gs://|:gcs:|; s|^file://||')
+      [ -n "$host" ] || exec rclone serve sftp --stdio --config= --read-only --dir-cache-time 0 "$storage"
       exec rclone serve restic --stdio --config= "$storage/backup/$host"
     '';
     serviceConfig = {

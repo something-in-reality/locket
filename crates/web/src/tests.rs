@@ -87,9 +87,9 @@ impl Locket {
             .iter()
             .map(|(address, host, port)| ((*address).to_owned(), route(host, Target::Port(*port))));
         let declared = Declared {
-            apps: BTreeMap::new(),
             public: ["server".parse().unwrap()].into(),
             routes: apps.chain(services).collect(),
+            ..Declared::default()
         };
         locket.deploy(1, &declared).await;
         locket.publish("server", Some(&Connected::Connected)).await;

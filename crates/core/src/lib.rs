@@ -61,5 +61,5 @@ pub use locket_protocol::{Key, Position};
 pub use log::{AppendError, Batch, Log, Page, load_into, publish};
 pub use records::{
     Address, Answer, Command, Connected, Entry, Failed, FailedUnit, Handled, Machine, Outcome,
-    Output, Request, Running, Step, StepKind, Switched,
+    Output, Request, Running, Saved, Step, StepKind, Switched,
 };

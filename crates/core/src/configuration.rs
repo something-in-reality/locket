@@ -72,6 +72,8 @@ pub struct Declared {
     pub apps: BTreeMap<AppName, App>,
     /// The hosts that accept connections from outside the locket.
     pub public: BTreeSet<HostName>,
+    /// The hosts that copy the storage of the log.
+    pub mirrors: BTreeSet<HostName>,
     /// What answers web requests, by the addresses, such as `example.org/blog`.
     pub routes: BTreeMap<String, Route>,
 }

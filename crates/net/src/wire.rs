@@ -41,6 +41,8 @@ pub enum Protocol {
     Backup,
     /// HTTP/1.1 with one web request.
     Web,
+    /// SFTP with the storage of the log, which a mirror reads.
+    Mirror,
 }
 
 /// Returns what the connecting machine signs with its key: the channel binding `tls-exporter` of
@@ -139,6 +141,7 @@ mod tests {
         sample(&Call::Stream(Protocol::Login), "000000020400").await;
         sample(&Call::Stream(Protocol::Backup), "000000020401").await;
         sample(&Call::Stream(Protocol::Web), "000000020402").await;
+        sample(&Call::Stream(Protocol::Mirror), "000000020403").await;
         sample(&Bytes::from_static(b"part"), "000000050470617274").await;
         sample(&Call::Store, "0000000102").await;
         sample(

@@ -17,7 +17,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use futures::{FutureExt as _, StreamExt as _};
+use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _};
 use jiff::Timestamp;
 use locket_core::{
     AppendError, Author, Batch, Call, Digest, Event, Input, Key, Log, Page, Position, Record,
@@ -642,11 +642,109 @@ async fn an_append_waits_while_many_events_are_not_durable() {
     }
 }
 
+/// Makes a directory of the copy equal to that of the storage, in the way of `rclone sync`: it lists
+/// the files, copies those that are missing, and begins again if one of them has been deleted. Then
+/// it deletes the others. Returns how often it has begun again.
+async fn sync(storage: &Bucket, copy: &Bucket, directory: &str) -> usize {
+    let list = async |bucket: &Bucket| -> BTreeSet<Path> {
+        let files = bucket.list(Some(&Path::from(directory)));
+        files.map_ok(|file| file.location).try_collect().await.unwrap()
+    };
+    let mut repeated = 0;
+    let files = 'list: loop {
+        let files = list(storage).await;
+        for file in files.difference(&list(copy).await) {
+            match storage.get(file).await {
+                Err(object_store::Error::NotFound { .. }) => {
+                    repeated += 1;
+                    continue 'list;
+                }
+                contents => {
+                    let contents = contents.unwrap().bytes().await.unwrap();
+                    copy.put(file, contents.into()).await.unwrap();
+                }
+            }
+        }
+        break files;
+    };
+    for file in list(copy).await.difference(&files) {
+        copy.delete(file).await.unwrap();
+    }
+    repeated
+}
+
+/// Sets one of 50 keys to a blob, again and again.
+async fn photograph(log: &impl Log, mut rng: SmallRng) {
+    loop {
+        let digest = log.store(&rng.random::<[u8; 16]>()[..]).await.unwrap();
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        batch.publish(rng.random_range(0..50), Some(&Photo(digest)));
+        log.append(batch).await.unwrap();
+        sleep(Duration::from_millis(rng.random_range(0..500))).await;
+    }
+}
+
+// r[mirror.order]
+#[tokio::test(start_paused = true)]
+async fn a_copy_has_every_event_before_it_and_their_blobs() {
+    let first = number("LOG_SEED").unwrap_or_else(rand::random);
+    let mut repeated = 0;
+    for seed in (0..10).map(|run| first.wrapping_add(run)) {
+        println!("LOG_SEED={seed}");
+        let mut rng = SmallRng::seed_from_u64(seed);
+        let bucket =
+            |objects, seed| Bucket { has_faults: false, ..Bucket::new(objects, 5..50, seed) };
+        let (objects, copied) = (Arc::new(Objects::default()), Arc::new(Objects::default()));
+        let copy = bucket(&copied, seed);
+        for _ in 0..10 {
+            let storage = bucket(&objects, rng.random());
+            let store = Store::open(Arc::new(storage.clone())).await.unwrap();
+            let log = store.log(Author::Locket).with_size_factor(SIZE_FACTOR);
+            let (pause, writer) = (rng.random_range(0..60), rng.random());
+            let mirror = async {
+                // The first compaction begins within a minute.
+                sleep(Duration::from_secs(pause)).await;
+                let before = log.read(&[Key::ALL], None).await;
+                repeated += sync(&storage, &copy, "log").await;
+                repeated += sync(&storage, &copy, "blob").await;
+                before.events
+            };
+            let before = select! {
+                () = photograph(&log, SmallRng::seed_from_u64(writer)) => continue,
+                before = mirror => before,
+            };
+            // Events and blobs expire while no process runs.
+            storage.killed.set(()).unwrap();
+            sleep(Duration::from_secs(1)).await;
+            objects.skip(11 * DAY);
+
+            let bucket = Bucket::new(&Arc::new(copied.fork()), 0..1, 0);
+            let opened = Store::open(Arc::new(bucket.clone())).await.unwrap().log(Author::Locket);
+            let after = opened.read(&[Key::ALL], None).await.events;
+            let after: BTreeMap<_, _> = after.iter().map(|it| (&it.key, it)).collect();
+            for event in &before {
+                let copied = after[&event.key];
+                assert!(copied == event || copied.position > event.position);
+            }
+            for event in after.values() {
+                let Photo(digest) = event.decode().unwrap().unwrap();
+                assert!(opened.load(digest, 0).await.is_some(), "{event:?} has no blob");
+            }
+            bucket.killed.set(()).unwrap();
+        }
+    }
+    assert!(repeated > 0, "no file was deleted while it was copied");
+}
+
+/// Returns a number in the environment.
+fn number(name: &str) -> Option<u64> {
+    env::var(name).ok().map(|text| text.parse().unwrap())
+}
+
 /// Runs `LOG_RUNS` histories, the first of which has the seed `LOG_SEED`.
 #[test]
 fn no_observed_event_is_lost() {
-    let number = |name| env::var(name).ok().map(|text| text.parse().unwrap());
-    let first: u64 = number("LOG_SEED").unwrap_or_else(rand::random);
+    let first = number("LOG_SEED").unwrap_or_else(rand::random);
     let (runs, mut late, mut parts) = (number("LOG_RUNS").unwrap_or(20), [0; 4], 0);
     for seed in (0..runs).map(|run| first.wrapping_add(run)) {
         println!("LOG_SEED={seed}");

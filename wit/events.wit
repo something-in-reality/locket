@@ -242,6 +242,23 @@ interface on-output {
     handle: async func(event: meta, value: option<output>);
 }
 
+interface saved {
+    /// The last backup of a host, whose id is `<host>`, or the last copy of the storage of the log on
+    /// a mirror, whose id is `<host>/mirror`.
+    record saved {
+        /// The time at which it ended, in seconds since 1970.
+        time: u64,
+        /// The size of the state or of the copy in bytes.
+        size: u64,
+    }
+}
+
+interface on-saved {
+    use locket:log/types@0.7.0.{meta};
+    use saved.{saved};
+    handle: async func(event: meta, value: option<saved>);
+}
+
 interface address {
     /// The IP addresses at which a public host can be reached. The id is the name of the host.
     record address {

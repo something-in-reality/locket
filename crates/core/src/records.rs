@@ -13,6 +13,7 @@ pub use wit::locket::events::{
     machine::{Entry, Machine, Running},
     output::Output,
     request::Request,
+    saved::Saved,
     step::{Step, StepKind},
     switched::{Outcome, Switched},
 };
@@ -38,6 +39,7 @@ mod wit {
                 import locket:events/machine@1.0.0;
                 import locket:events/output@1.0.0;
                 import locket:events/request@1.0.0;
+                import locket:events/saved@1.0.0;
                 import locket:events/step@1.0.0;
                 import locket:events/switched@1.0.0;
             }
@@ -87,6 +89,10 @@ impl Record for Output {
 
 impl Record for Request {
     const TYPE: &'static str = "request@1";
+}
+
+impl Record for Saved {
+    const TYPE: &'static str = "saved@1";
 }
 
 impl Record for Step {

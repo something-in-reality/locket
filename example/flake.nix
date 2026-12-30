@@ -19,6 +19,7 @@
       log = {
         hosts = [ "server" ];
         storage = "gs://example-log";
+        mirrors = [ "workstation" ];
       };
 
       google-cloud = {

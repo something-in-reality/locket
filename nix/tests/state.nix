@@ -11,6 +11,7 @@ let
     log = {
       hosts = [ "server" ];
       storage = "file:///var/lib/locket/log";
+      mirrors = [ ];
     };
     hosts = lib.genAttrs [ "server" "workstation" ] (_: {
       platform = pkgs.stdenv.hostPlatform.system;
@@ -22,6 +23,7 @@ let
     public = false;
     addresses = { };
     records = [ ];
+    saves = [ ];
     outputs = "";
   };
   nix = pkgs.writeShellScriptBin "nix" ''

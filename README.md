@@ -4,7 +4,7 @@ Locket manages a few machines with NixOS or nix-darwin, and small web apps on th
 everything on your machine. Each host then switches itself, and one with NixOS returns to its previous system if the new one
 does not start.
 
-**Status: 0.7.** Backup of the log, disk images other than that for Google Cloud, and servers without UEFI are missing.
+**Status: 0.7.** Disk images other than that for Google Cloud, and servers without UEFI are missing.
 
 ## You need
 - NixOS on each host, started by UEFI, or [macOS](rfcs/0005-macos.md)
@@ -71,7 +71,8 @@ WebAssembly component. It keeps its state in the log, and has no files. `example
 - `simulation` publishes a step of a model after each wait, and shows it in the same way.
 
 ## Keep, and what to do when something is lost
-Keep the 24 words, this repository, and a copy of the storage of the log.
+Keep the 24 words and this repository. `log.mirrors = [ "<host>" ]` in `flake.nix` keeps a copy of the storage of the log on a
+host, in `/var/lib/locket/mirror/storage`.
 
 - **Your machine:** clone the repository, and write the words to `~/.config/locket/root.key`.
 - **A host:** install NixOS, and add it again like another host. Its keys are the same.

@@ -71,6 +71,8 @@ pub(crate) async fn run() -> Result<()> {
     let file = Path::new(directory).join("authorized_keys");
     Native.write(&file, login_key.as_bytes(), None).await?;
     let log = |peer| async { STORE.wait().await.log(peer) };
+    let member = net.clone();
+    let accept = move |peer, protocol, stream| accept(member.clone(), peer, protocol, stream);
     let router = net.serve(credential.storage.as_ref().map(|_| log), accept);
     let result = tokio::select! {
         result = work(&credential, &net) => result,
@@ -152,6 +154,7 @@ async fn follow<L: Log + Clone + 'static>(
     tokio::select! {
         ended = threads.spawn_blocking(|| threads.block_on(apps.follow(follower, durable))) => Ok(ended?),
         () = system::publish_failed(&Native, &credential.name, &log) => Ok(()),
+        () = backup::publish_saved(&Native, &credential.name, &log) => Ok(()),
         () = net.follow(&log) => Ok(()),
     }
 }
@@ -184,9 +187,9 @@ async fn publish_connected(
 }
 
 // r[host.login] r[backup.own]
-/// Connects a login to `sshd`, whose address is in `LOCKET_SSHD`, a backup to the repository of the
-/// host, and a web request to its app.
-async fn accept(peer: Author, protocol: Protocol, mut stream: Stream) {
+/// Connects a login to `sshd`, whose address is in `LOCKET_SSHD`, a web request to its app, and a
+/// backup or a mirror to the storage.
+async fn accept(net: Net, peer: Author, protocol: Protocol, mut stream: Stream) {
     let connected = async {
         match (protocol, &peer) {
             (Protocol::Login, _) => {
@@ -199,10 +202,10 @@ async fn accept(peer: Author, protocol: Protocol, mut stream: Stream) {
                 threads.spawn(async move { web.answer_host(stream).await });
                 Ok(())
             }
-            (Protocol::Backup, Author::Host(host)) => {
-                backup::serve(host, &mut stream).await.map(drop)
+            (Protocol::Backup | Protocol::Mirror, Author::Host(host)) => {
+                backup::serve(&net, host, protocol, &mut stream).await.map(drop)
             }
-            (Protocol::Backup, _) => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Err(io::ErrorKind::PermissionDenied.into()),
         }
     };
     // A client ends a login by ending its connection.

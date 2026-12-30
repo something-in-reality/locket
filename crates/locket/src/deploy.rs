@@ -10,11 +10,12 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
+use jiff::Timestamp;
 use locket_core::{
     App, AppName, AppendError, Archive, Argument, Author, Batch, Configuration, Connected,
     Declared, Digest, Encoded, Encrypted, Failed, HostName, Log, Machine, Outcome, Position,
-    Record, Route, SecretKey, Signed, Step, Switched, System, Target, derive_key, is_private,
-    load_into,
+    Record, Route, Saved, SecretKey, Signed, Step, Switched, System, Target, derive_key,
+    is_private, load_into,
 };
 use locket_log::{Store, storage};
 use locket_net::{Net, Public};
@@ -62,6 +63,8 @@ struct Linked {
     records: Vec<serde_json::Value>,
     /// The hosts whose systems other hosts have built.
     builders: BTreeMap<HostName, HostName>,
+    /// The ids of the values `saved` that the deployed hosts publish.
+    saves: Vec<String>,
 }
 
 impl Linked {
@@ -97,7 +100,7 @@ impl<L: Log> Locket<L> {
         let deployed = self.deployed().await?;
         let (hosts, linked) = self.prepare(&deployed).await?;
         let steps = self.steps(&deployed.configuration.hosts, &hosts, &linked).await?;
-        let Linked { declared, mut worlds, records, .. } = linked;
+        let Linked { declared, mut worlds, records, saves, .. } = linked;
         for App { component, .. } in deployed.declared.apps.values() {
             if let Some(bytes) = load_into(&self.log, *component, || Ok(Vec::new())).await? {
                 worlds.extend(World::of(&bytes).map(|world| (*component, world)));
@@ -109,6 +112,10 @@ impl<L: Log> Locket<L> {
         }));
         changes.extend(steps);
         println!("{}", if changes.is_empty() { "no changes".into() } else { changes.join("\n") });
+        let saved = self.log.read(&[Saved::key("")], None).await.events;
+        for line in diff::unsaved(&saves, &saved, Timestamp::now()) {
+            println!("{line}");
+        }
         let account = providers::cloudflare(&self.key, true)?;
         providers::names(account.as_ref(), &self.log, &declared, &records).await
     }
@@ -249,12 +256,14 @@ impl<L: Log> Locket<L> {
         linked.declared.routes = routes;
         let public = hosts.iter().filter(|(_, host)| host.public);
         linked.declared.public = public.map(|(name, _)| name.clone()).collect();
+        linked.declared.mirrors.clone_from(&self.declared.log.mirrors);
 
         let archives = old.values().flat_map(|host| &host.archives);
         let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, records, .. }) in hosts {
+        for (name, nix::Host { path, secrets, records, saves, .. }) in hosts {
             linked.records.extend(records);
+            linked.saves.extend(saves.into_iter().filter(|_| old.contains_key(&name)));
             let key = self.host(&name);
             let secrets = secrets.into_iter().map(|(name, secret)| {
                 let value = key::value(&name, &secret.source, &self.key)?;
@@ -488,7 +497,8 @@ mod tests {
 
     async fn locket() -> Locket<Local> {
         let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
-        let declared = r#"{ "log": { "hosts": ["server"], "storage": "" }, "hosts": {} }"#;
+        let declared =
+            r#"{ "log": { "hosts": ["server"], "storage": "", "mirrors": [] }, "hosts": {} }"#;
         let declared = serde_json::from_str(declared).unwrap();
         let nix = Nix::new().unwrap();
         Locket { key: SecretKey::generate(), nix, declared, log: store.log(Author::Locket) }
@@ -611,7 +621,7 @@ mod tests {
         let hosts = hosts.into_iter().chain([("mac", "other-darwin"), ("this", &this)]);
         let hosts = hosts.map(|(name, platform)| (name, json!({ "platform": platform })));
         let declared = json!({
-            "log": { "hosts": ["log"], "storage": "" },
+            "log": { "hosts": ["log"], "storage": "", "mirrors": [] },
             "hosts": hosts.collect::<BTreeMap<_, _>>(),
         });
         locket.declared = serde_json::from_value(declared).unwrap();
@@ -688,7 +698,7 @@ mod tests {
             };
             let addresses = service.map(|address| (address.to_owned(), 8080));
             let host = json!({
-                "path": "", "secrets": {}, "outputs": "", "public": public, "records": [],
+                "path": "", "secrets": {}, "outputs": "", "public": public, "records": [], "saves": [],
                 "addresses": addresses.into_iter().collect::<BTreeMap<_, _>>(),
             });
             let host = ("server".parse().unwrap(), serde_json::from_value(host).unwrap());

@@ -9,6 +9,7 @@
 # - `/var/log/<name>.log`: what the daemon `<name>` prints. The end of it is the reason of a failure.
 # - `/run/locket/backup` and `/var/lib/locket/backup.key`: the repository of the backup, a socket that the daemon makes, and
 #   its password.
+# - `/var/lib/locket/saved/backup`: the time and the size of the last backup, in JSON.
 # - `$LOCKET_SSHD`: `sshd` serves each connection to this address, and accepts the key in `/etc/ssh/locket/authorized_keys`, a
 #   file that the daemon writes, for every user. For a Unix socket, the `sshd` of macOS can't begin a session, as its audit
 #   needs the address of the peer.
@@ -50,6 +51,10 @@ let
       )
     }
     restic-state forget --prune --keep-hourly 48 --keep-daily 14 --keep-weekly 4 --keep-monthly 6 --keep-tag keep
+    mkdir -p /var/lib/locket/saved && cd /var/lib/locket/saved
+    restic-state snapshots --json latest \
+      | ${lib.getExe pkgs.jq} '{ time: (now | floor), size: .[0].summary.total_bytes_processed }' > backup.new
+    mv backup.new backup
   '';
 in
 {
