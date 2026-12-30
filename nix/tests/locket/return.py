@@ -1,4 +1,6 @@
 with subtest("a host that loses its network returns to its previous system"):
+    # The system of the workstation has booted well, so it remains without the log host.
+    workstation.wait_for_unit("boot-complete.target", timeout=long)
     before = server.succeed("readlink -f /run/current-system").strip()
     commit("return")
     workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
