@@ -38,6 +38,12 @@ let
       };
     };
   };
+  # r[provider.token]
+  refuseToken =
+    name:
+    lib.throwIf (lib.pathExists "${root}/${name}.secret")
+      "there is `${name}.secret`, and `${name}` declares nothing: declare it, or remove the file"
+      false;
 in
 {
   options = lib.mapAttrs (
@@ -50,23 +56,10 @@ in
   ) vendors;
   config.providers = lib.mapAttrs (
     name: vendor:
-    # r[provider.token]
-    lib.mkIf
-      (
-        config.${name} != { }
-        ||
-          lib.throwIf (lib.pathExists "${root}/${name}.secret")
-            "there is `${name}.secret`, and `${name}` declares nothing: declare it, or remove the file"
-            false
-      )
-      (
-        removeAttrs vendor [
-          "description"
-          "example"
-        ]
-        // {
-          resources = config.${name} // vendor.resources or { };
-        }
-      )
+    lib.mkIf (config.${name} != { } || refuseToken name) {
+      inherit (vendor) accounts;
+      makes = vendor.makes or "others";
+      resources = config.${name} // vendor.resources or { };
+    }
   ) vendors;
 }

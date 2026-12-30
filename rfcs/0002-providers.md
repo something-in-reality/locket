@@ -31,17 +31,16 @@ github.repositories."alice/notes".description = "Notes";
 
 ```text
 $ locket diff
-+ schedule/server
++ schedule/server  snapshotSchedulePolicy {"retentionPolicy":{"maxRetentionDays":7}, …}
 + address/server
-+ machine/server
++ machine/server  machineType "zones/australia-southeast1-b/machineTypes/c4a-standard-1", …
 ~ zone/example.org  min_tls_version "1.0" -> "1.2"
-- record/example.org A 203.0.113.1
-+ record/example.org A 203.0.113.7
+~ record/example.org A 203.0.113.1  content "203.0.113.1" -> "203.0.113.7"
 ~ repository/alice/notes  description "Note" -> "Notes"
 ! repository/alice/old  is not declared
 ```
 
-A line names the kind and the name of a resource. `+` makes it, `-` deletes it, and `~` changes the settings that follow, each with its present and its declared value. `!` names what exists and is not declared, and remains. To delete it:
+A line names the kind and the name of a resource. `+` makes it with the fields that follow, `-` deletes it, and `~` changes the settings that follow, each with its present and its declared value. `!` names what exists and is not declared, and remains. To delete it:
 
 ```console
 $ locket deploy --delete repository/alice/old
@@ -160,7 +159,7 @@ The text `locket:credential/<host>` in the body of a request is replaced by the 
 
 `locket diff` sends the requests with the method `GET`. It answers every other request itself, with the status 200 and the body of the request, so the provider continues as if the change had been made. The lines are therefore those that `locket deploy` prints. A request that depends on a value that only the vendor chooses, such as an address, contains null in `locket diff`.
 
-> `r[provider.diff]` `locket diff` MUST NOT change a resource, and MUST print the changes that `locket deploy` then makes.
+> `r[provider.diff]` `locket diff` MUST NOT change a resource, and MUST print each field that `locket deploy` then changes, also one that Locket sets by itself.
 
 A provider makes one request at a time, in the order in which the resources depend on each other. A change at Compute Engine returns an operation, for whose end the provider waits.
 
@@ -177,7 +176,7 @@ It runs the providers of records before it publishes the configuration: a public
 The records contain the addresses of all public hosts, `address/<host>` in the log. A host that has only an IPv6 address can't be public if a provider makes the records.
 
 - **The first deployment.** A host publishes its address also while there is no configuration. The log host is connected before `locket deploy` can use the log, so its address is known.
-- **A new public host later.** The log accepts it only when the configuration contains it, so its address is not known. The records remain as they are, the configuration is published, and `locket deploy` makes the records after the hosts have switched. If the IPv4 address is still missing, for example since the host is offline, `locket deploy` names the host and fails, and the next deployment makes the records. In this case a name that is new in the same deployment has no record yet when its certificate is ordered. To avoid the limit of the authority, the user deploys the host first and the name second.
+- **A new public host later.** The log accepts it only when the configuration contains it, so its address is not known. The records remain as they are, the configuration is published, and `locket deploy` makes the records after the hosts have switched. If the IPv4 address is still missing, for example since the host is offline, `locket deploy` names the host and fails, and the next deployment makes the records. `locket diff` prints the records that are known, runs the other providers, and then fails with the name of the host. In this case a name that is new in the same deployment has no record yet when its certificate is ordered. To avoid the limit of the authority, the user deploys the host first and the name second.
 
 > `r[provider.address]` The records MUST NOT be changed while the IPv4 address of a public host is unknown.
 >
@@ -191,7 +190,7 @@ A provider reads everything that it can manage in a declared zone, organization 
 |---|---|---|
 | Cloudflare | `zone`; each `record` and the `rules` of a zone without the mark of Locket | `record`, `rules` |
 | GitHub | `repository` | `member` |
-| Google Cloud | everything | nothing |
+| Google Cloud | everything | the `firewall` of a machine with `allowed = [ ]`, and the `schedule` of one with `snapshots = 0` |
 
 > `r[provider.deleted]` A resource that remains MUST NOT be deleted unless `--delete` contains its name. `locket diff` and `locket deploy` MUST name it.
 
@@ -213,7 +212,7 @@ A record is declared with its whole name in ASCII, and one that is not in its zo
 >
 > `r[provider.atomic]` The records of a zone MUST change in one transaction.
 
-The transaction is a [batch](https://developers.cloudflare.com/dns/manage-dns-records/how-to/batch-record-changes/): if Cloudflare refuses one change, it makes none. The rules of a phase are declared as a whole, and a rule that has the expression of a present one keeps its fields that are not declared, such as `enabled`. A new value changes the present record with the name and type, which keeps the fields that are not declared, such as `proxied`. A batch has at most 200 changes in a zone with the plan Free, and 3,500 in others. Cloudflare refuses a larger one.
+The transaction is a [batch](https://developers.cloudflare.com/dns/manage-dns-records/how-to/batch-record-changes/): if Cloudflare refuses one change, it makes none. The rules of a phase are declared as a whole, and a rule that has the expression of a present one keeps its fields that are not declared, such as `enabled`, at every depth. A new value changes the present record with the name and type, which keeps the fields that are not declared, such as `proxied`. A batch has at most 200 changes in a zone with the plan Free, and 3,500 in others. Cloudflare refuses a larger one.
 
 The records of modules are those in `services.locket.records`, with the fields of Cloudflare's API. A record without a type has the addresses of the public hosts:
 
@@ -236,7 +235,7 @@ When the last repository of a user is no longer declared, the repositories of th
 
 ### Google Cloud
 
-The provider makes the bucket of `log.storage`, and for each of `machines` an address, a firewall rule, a machine, and a schedule of snapshots if `snapshots` is not 0. If there is a machine, it also makes the service account `locket` and the access of this account to the bucket, which remain without a machine. The access is added to the policy of the bucket, whose other members remain. The machines use the bucket without a key, and their access is limited to Cloud Storage. By default, the firewall rule permits every port, since the firewall of the host decides, as on every other machine. A rule for all machines, such as those that a new project has, is not declared, so `locket diff` names it. With `allowed = [ ]` the machine gets no rule, and one that it has is no longer declared. The same is true of `snapshots = 0` and the schedule.
+The provider makes the bucket of `log.storage`, and for each of `machines` an address, a firewall rule, a machine, and a schedule of snapshots if `snapshots` is not 0. If there is a machine, it also makes the service account `locket` and the access of this account to the bucket, which remain without a machine. The access is added to the policy of the bucket, whose other members remain. The machines use the bucket without a key, and their access is limited to Cloud Storage. By default, the firewall rule permits every port, since the firewall of the host decides, as on every other machine. A rule for all machines, such as those that a new project has, is not declared, so `locket diff` names it. `allowed = [ ]` declares that there is no rule with the name of the machine, so one that exists is deleted. The same is true of `snapshots = 0` and the schedule.
 
 The resources of a machine have its `name`, which is by default that of the host. A machine that has been made with another name is declared with it. Another disk that is attached to a machine is not declared, so it remains as it is.
 

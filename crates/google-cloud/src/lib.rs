@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use locket_provider::{Kind, Resource, Stop, Vendor};
+use locket_provider::{Kind, Resource, Stop, Vendor, added};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -116,9 +116,9 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
             keep_disks(vendor, name, machine, "")?;
         }
     }
-    vendor.delete_others(&present.machines, true, is_declared)?;
-    vendor.delete_others(&present.disks, true, is_declared)?;
-    vendor.delete_others(&present.addresses, true, is_declared)?;
+    vendor.delete_others(&present.machines, |_| true, is_declared)?;
+    vendor.delete_others(&present.disks, |_| true, is_declared)?;
+    vendor.delete_others(&present.addresses, |_| true, is_declared)?;
     for (name, address) in present.addresses.present.iter().filter(|(name, _)| !is_declared(name)) {
         let is_free =
             address.fields["status"] == "RESERVED" || vendor.may_delete(&format!("machine/{name}"));
@@ -132,10 +132,12 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
         |name: &str| machines.get(name).is_some_and(|(_, it)| it.allowed != Some(Vec::new()));
     let has_schedule =
         |name: &str| machines.get(name).is_some_and(|(_, it)| it.snapshots != Some(0));
-    vendor.delete_others(&present.firewalls, true, is_open)?;
-    vendor.delete_others(&present.schedules, true, has_schedule)?;
+    // A machine without one declares that.
+    let is_kept = |name: &str| !is_declared(name);
+    vendor.delete_others(&present.firewalls, is_kept, is_open)?;
+    vendor.delete_others(&present.schedules, is_kept, has_schedule)?;
     let is_declared = |name: &str| of.buckets.contains_key(name) || of.log.as_deref() == Some(name);
-    vendor.delete_others(&present.buckets, true, is_declared)
+    vendor.delete_others(&present.buckets, |_| true, is_declared)
 }
 
 /// Returns what the project contains.
@@ -270,18 +272,20 @@ fn apply_machine(
     vendor.make(&present.addresses, name, &json!({ "name": name }), ("POST", &new))?;
     let address = vendor.get(&format!("{new}/{name}"))?["address"].take();
     let scope = "https://www.googleapis.com/auth/devstorage.read_write";
-    let body = json!({ "name": name, "machineType": machine_type(of, machine),
+    let mut body = json!({ "name": name, "machineType": machine_type(of, machine),
         "tags": { "items": [name] },
         "disks": [{ "boot": true, "autoDelete": false, "initializeParams": {
             "diskName": name, "sourceImage": of.image, "diskSizeGb": machine.disk.to_string(),
             "resourcePolicies": days.map(|_| schedule).as_slice() } }],
         "networkInterfaces": [{ "network": "global/networks/default",
-            "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "natIP": address }] }],
+            "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "natIP": format!("address/{name}") }] }],
         "serviceAccounts": [{ "email": email(of), "scopes": [scope] }],
         "metadata": { "items": [
             { "key": "locket", "value": format!("locket:credential/{host}") }] } });
     let new = format!("{compute}/zones/{zone}/instances");
-    vendor.make(&present.machines, name, &body, ("POST", &new))
+    let line = added(&format!("machine/{name}"), &body);
+    body["networkInterfaces"][0]["accessConfigs"][0]["natIP"] = address;
+    vendor.change(line, ("POST", &new, body)).map(drop)
 }
 
 /// Returns an error if a machine can't become the declared one, or its host can have one elsewhere.

@@ -153,19 +153,17 @@ impl<L: Log> Locket<L> {
         for line in &changes {
             println!("{line}");
         }
-        if let Some(host) = self.provide(&declared, &records, Makes::Records).await? {
-            bail!("the public host `{host}` has no IPv4 address yet: run `locket deploy` again");
-        }
+        let open = self.provide(&declared, &records, Makes::Records).await?;
         self.provide(&declared, &records, Makes::Others).await?;
         let mut provided = self.providers.iter().flat_map(|it| &it.lines);
-        if changes.is_empty() && provided.all(|line| line.starts_with('!')) {
+        if changes.is_empty() && open.is_none() && provided.all(|line| line.starts_with('!')) {
             println!("no changes");
         }
         let saved = self.log.read(&[Saved::key("")], None).await.events;
         for line in diff::unsaved(&saves, &saved, Timestamp::now()) {
             println!("{line}");
         }
-        Ok(())
+        open.map_or(Ok(()), Err)
     }
 
     /// Makes the machines of the hosts.
@@ -178,31 +176,34 @@ impl<L: Log> Locket<L> {
         Ok(())
     }
 
-    /// Runs the providers that make `makes`. Returns a public host whose address is not known, for
-    /// which no record changes.
+    /// Runs the providers that make `makes`. Returns an error with a public host whose address is not
+    /// known, for which no record changes.
     ///
-    /// Without a provider of records, it prints them.
+    /// It prints the records that are known if there is no provider of them, or if some are not known.
     // r[provider.address]
     async fn provide(
         &mut self,
         declared: &Declared,
         modules: &[serde_json::Value],
         makes: Makes,
-    ) -> Result<Option<HostName>> {
+    ) -> Result<Option<anyhow::Error>> {
         let (records, unknown) = providers::records(&self.log, declared, modules).await;
-        let known = unknown.is_empty().then(|| serde_json::Value::from(records.clone()));
-        let known = known.map(|records| records.to_string());
+        let known = unknown.is_empty().then(|| serde_json::json!(records).to_string());
         let mut providers = self.providers.iter_mut().filter(|it| it.makes == makes).peekable();
-        if makes == Makes::Records && providers.peek().is_none() {
-            for record in &records {
-                println!("  {}", providers::line(record));
-            }
-            return Ok(None);
+        let open =
+            unknown.first().filter(|_| makes == Makes::Records && providers.peek().is_some());
+        let shown = makes == Makes::Records && (open.is_some() || providers.peek().is_none());
+        for record in records.iter().filter(|_| shown) {
+            println!("  {}", providers::line(record));
         }
         for provider in providers {
             provider.run(|it| it.records.clone_from(&known)).await?;
         }
-        Ok(unknown.into_iter().next())
+        Ok(open.map(|host| {
+            anyhow!(
+                "the public host `{host}` has no IPv4 address yet, so no record changes: try again"
+            )
+        }))
     }
 
     /// Returns a line with the steps of each host whose system changes. The app that decides them runs
@@ -250,9 +251,9 @@ impl<L: Log> Locket<L> {
         println!("deployment {number}");
         let succeeded = self.follow(position, &next, &linked, |line| println!("{line}")).await;
         if named?.is_some()
-            && let Some(host) = self.provide(declared, records, Makes::Records).await?
+            && let Some(error) = self.provide(declared, records, Makes::Records).await?
         {
-            bail!("the public host `{host}` has no IPv4 address yet: run `locket deploy` again");
+            return Err(error);
         }
         self.provide(declared, records, Makes::Others).await?;
         let lines: Vec<_> = self.providers.iter().flat_map(|it| &it.lines).collect();

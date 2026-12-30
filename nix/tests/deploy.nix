@@ -53,19 +53,32 @@ let
       log_hosts = [ "server" ];
     };
   };
+  # A provider of records that needs no request.
+  providers.github = {
+    component = packages.github;
+    outputs = packages.github;
+    accounts.api = "http://127.0.0.1:1";
+    makes = "records";
+    resources = { };
+  };
   # The directory of the configuration has `host.nix`, a derivation for each host, and `description`.
   nix = pkgs.writeShellScriptBin "nix" ''
     case "$*" in
       "eval --json .#locket"*) cat description ;;
       "eval --json .#apps"*) echo '${builtins.toJSON apps}' ;;
       "eval --json .#providers"*)
-        if [ -e google-cloud.secret ]; then echo '${builtins.toJSON providers}'; else echo '{}'; fi
+        if [ -e google-cloud.secret ]; then echo '${
+          builtins.toJSON { inherit (providers) google-cloud; }
+        }'
+        elif [ -e github.secret ]; then echo '${builtins.toJSON { inherit (providers) github; }}'
+        else echo '{}'; fi
         ;;
       "eval --json .#hosts."*)
         name=''${3#.#hosts.}
         drv=$(nix-instantiate host.nix --argstr name $name 2> /dev/null)
         jq --null-input --arg path $(nix-store --query --outputs $drv) --arg outputs "$drv^*" --arg name $name \
-          '$ARGS.named + { secrets: {}, public: false, addresses: {}, records: [], saves: ({ laptop: ["laptop", "laptop/mirror"] }[$name] // []) }'
+          --argjson public $([ -e github.secret ] && echo true || echo false) \
+          '$ARGS.named + { secrets: {}, addresses: {}, records: (if $public then [{ name: "example.org", type: "MX", content: "mail.example.org" }] else [] end), saves: ({ laptop: ["laptop", "laptop/mirror"] }[$name] // []) }'
         ;;
       *) exec ${lib.getExe pkgs.nix} "$@" ;;
     esac
@@ -242,6 +255,15 @@ pkgs.testers.runNixOSTest {
         error = alice("locket deploy", check=False)
         assert "there are changes without a commit" in error and "asking" not in error, error
         alice("git reset -q && rm google-cloud.secret")
+
+    # r[provider.diff]
+    with subtest("what a deployment changes is printed while the address of a public host is unknown"):
+        alice("printf token | locket secret seal github.secret")
+        lines = alice("locket diff", check=False).splitlines()
+        assert "  example.org MX mail.example.org" in lines, lines
+        assert "! laptop       never saved" in lines, lines
+        assert "the public host `laptop` has no IPv4 address yet" in lines[-1], lines
+        alice("git reset -q && rm github.secret")
 
     with subtest("names what is not saved"):
         diff = alice("locket diff")

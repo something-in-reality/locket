@@ -31,6 +31,33 @@ use crate::{
 
 const VENDORS: [&str; 3] = ["cloudflare", "github", "google-cloud"];
 
+/// The fields of a change that its line has under another name.
+const RENAMED: [&str; 5] = ["value", "status", "disks", "resourcePolicies", "bindings"];
+
+/// The fields of a new resource that its id contains, or that a vendor sets.
+const OF_VENDOR: [&str; 20] = [
+    "name",
+    "type",
+    "content",
+    "data",
+    "id",
+    "meta",
+    "phase",
+    "kind",
+    "selfLink",
+    "address",
+    "sizeGb",
+    "full_name",
+    "archived",
+    "has_wiki",
+    "has_issues",
+    "has_projects",
+    "login",
+    "is_invited",
+    "etag",
+    "accountId",
+];
+
 const CREDENTIAL: &str = "the credential of the host";
 
 static COMPONENTS: LazyLock<[PathBuf; 3]> = LazyLock::new(|| {
@@ -161,12 +188,35 @@ impl Run {
         assert_eq!(lines, diff);
 
         let after = server.state();
+        for (path, resource) in &after {
+            let old = before.get(path).unwrap_or(&Value::Null);
+            for (field, value) in resource.as_object().into_iter().flatten() {
+                let field = &**field;
+                let is_named = lines.iter().any(|line| line.contains(&format!(" {field} ")));
+                let is_of_vendor = old.is_null() && OF_VENDOR.contains(&field);
+                let is_same = &old[field] == value;
+                assert!(
+                    is_named || is_of_vendor || is_same || RENAMED.contains(&field),
+                    "{field} of {path} changes: {lines:#?}"
+                );
+            }
+        }
         let (rest, result) = self.run(server, false).await;
         result.unwrap();
         let kept = lines.iter().filter(|line| line.starts_with('!'));
         assert!(rest.iter().eq(kept), "{lines:#?} {rest:#?}");
         assert_eq!(server.state(), after);
         lines
+    }
+
+    /// Returns the lines of [`deploy`](Self::deploy), without the fields of a new resource.
+    async fn deploy_briefly(&self, server: &Server) -> Vec<String> {
+        let lines = self.deploy(server).await.into_iter();
+        let brief = |line: String| match line.split_once("  ") {
+            Some((id, _)) if line.starts_with('+') => id.to_owned(),
+            _ => line,
+        };
+        lines.map(brief).collect()
     }
 
     async fn error(&self, server: &Server) -> String {
@@ -232,7 +282,7 @@ async fn what_a_new_zone_contains_is_deleted_by_name() {
         "+ rules/example.org/http_config_settings",
         &format!("! {rules}  is not declared"),
     ];
-    assert_eq!(run.deploy(&server).await, lines);
+    assert_eq!(run.deploy_briefly(&server).await, lines);
 
     run.deletes = vec![www.to_owned()];
     assert_eq!(
@@ -248,8 +298,7 @@ async fn what_a_new_zone_contains_is_deleted_by_name() {
     run.records = json!([a("example.org", "203.0.113.8")]);
     let lines = [
         net,
-        "- record/example.org A 203.0.113.7",
-        "+ record/example.org A 203.0.113.8",
+        r#"~ record/example.org A 203.0.113.7  content "203.0.113.7" -> "203.0.113.8""#,
         "- record/old.example.org A 203.0.113.1",
     ];
     assert_eq!(run.deploy(&server).await, lines);
@@ -317,8 +366,8 @@ async fn a_record_has_one_form() {
     let records = &mut two.resources["zones"]["example.org"]["records"];
     (records[6]["priority"], records[8]["priority"]) = (10.into(), 20.into());
     let lines = [
-        "~ record/example.org MX 10 mx.example.net  priority 20 -> 10",
-        "~ record/example.org MX 20 mx.example.com  priority 10 -> 20",
+        "~ record/example.org MX 20 mx.example.net  priority 20 -> 10",
+        "~ record/example.org MX 10 mx.example.com  priority 10 -> 20",
     ];
     assert_eq!(two.deploy(&server).await, lines);
     run.deploy(&server).await;
@@ -327,14 +376,18 @@ async fn a_record_has_one_form() {
     let mut run = run;
     let mut www = json!({ "name": "www.example.org", "type": "CNAME", "content": "example.com" });
     run.resources["zones"]["example.org"]["records"][0] = www.clone();
-    let lines = [
-        "- record/www.example.org CNAME example.net",
-        "+ record/www.example.org CNAME example.com",
-    ];
-    assert_eq!(run.deploy(&server).await, lines);
+    let line =
+        r#"~ record/www.example.org CNAME example.net  content "example.net" -> "example.com""#;
+    assert_eq!(run.deploy(&server).await, [line]);
     let record = server.records().into_iter().find(|it| it["type"] == "CNAME").unwrap();
     assert_eq!([&record["ttl"], &record["proxied"]], [&json!(60), &json!(true)]);
+    (www["content"], www["proxied"]) = ("example.net".into(), false.into());
+    run.resources["zones"]["example.org"]["records"][0] = www.clone();
+    let line = "~ record/www.example.org CNAME example.com  \
+        content \"example.com\" -> \"example.net\", proxied true -> false";
+    assert_eq!(run.deploy(&server).await, [line]);
 
+    www["content"] = "example.com".into();
     for (name, error) in [
         ("www", "`www CNAME example.com` is not in its zone, or in none that is declared"),
         ("www.example.net", "`www.example.net CNAME example.com` is not in its zone, or in none"),
@@ -472,7 +525,7 @@ async fn a_repository_is_deleted_by_name() {
         "+ repository/alice/old",
         "+ repository/lab/notes",
     ];
-    assert_eq!(run.deploy(&server).await, lines);
+    assert_eq!(run.deploy_briefly(&server).await, lines);
 
     // An archived repository changes only if it no longer is.
     run.resources["repositories"]["alice/old"]["archived"] = true.into();
@@ -505,8 +558,10 @@ async fn what_is_not_declared_does_not_change() {
     assert_eq!(run.deploy(&server).await, [""; 0]);
     run.resources["repositories"] =
         json!({ "alice/new": {}, "alice/notes": { "description": "New" } });
-    let lines =
-        ["+ repository/alice/new", r#"~ repository/alice/notes  description "Old" -> "New""#];
+    let lines = [
+        "+ repository/alice/new  private true",
+        r#"~ repository/alice/notes  description "Old" -> "New""#,
+    ];
     assert_eq!(run.deploy(&server).await, lines);
     assert_eq!(server.get("repos/alice/new")["private"], true);
     let mut new = notes;
@@ -534,14 +589,19 @@ async fn what_is_not_declared_does_not_change() {
     let path = format!("client/v4/zones/example.org/rulesets/{phase}");
     let mut ruleset = server.get(&path);
     (ruleset["description"], ruleset["rules"][0]["enabled"]) = ("Mine".into(), false.into());
+    ruleset["rules"][0]["action_parameters"] =
+        json!({ "id": "waf", "overrides": { "rules": [{ "id": "1", "enabled": false }] } });
     server.insert(&path, ruleset);
     assert_eq!(declare(json!([rule("a"), rule("b")])).await, [""; 0]);
     let mut stricter = rule("a");
-    stricter["action"] = "log".into();
+    stricter["action_parameters"] =
+        json!({ "id": "other", "overrides": { "rules": [{ "id": "1", "action": "log" }] } });
     declare(json!([rule("c"), stricter])).await;
     let ruleset = server.get(&path);
     let enabled = [&ruleset["rules"][0]["enabled"], &ruleset["rules"][1]["enabled"]];
     assert_eq!(enabled, [true, false]);
+    let overrides = json!({ "rules": [{ "id": "1", "enabled": false, "action": "log" }] });
+    assert_eq!(ruleset["rules"][1]["action_parameters"]["overrides"], overrides);
     assert_eq!(ruleset["description"], "Mine");
 
     // The firewall and the snapshots of a machine.
@@ -560,8 +620,10 @@ async fn what_is_not_declared_does_not_change() {
     );
     resources["machines"]["web"] = json!({ "type": "small", "disk": 20 });
     let old = "! firewall/locket  is not declared";
-    let lines = ["+ firewall/web", "+ address/web", "+ machine/web", old];
-    assert_eq!(Run::new("google-cloud", resources).deploy(&server).await, lines);
+    let lines = Run::new("google-cloud", resources).deploy(&server).await;
+    assert_eq!(lines[0], r#"+ firewall/web  allowed [{"IPProtocol":"all"}], targetTags ["web"]"#);
+    assert!(lines[2].contains(r#""natIP":"address/web""#), "{}", lines[2]);
+    assert_eq!([&*lines[1], &*lines[3]], ["+ address/web", old]);
 }
 
 // r[provider.renamed]
@@ -569,7 +631,7 @@ async fn what_is_not_declared_does_not_change() {
 async fn a_repository_is_found_by_any_spelling() {
     let server = Server::default();
     let run = |name: &str| Run::new("github", json!({ "repositories": { name: {} } }));
-    assert_eq!(run("Alice/Notes").deploy(&server).await, ["+ repository/alice/notes"]);
+    assert_eq!(run("Alice/Notes").deploy_briefly(&server).await, ["+ repository/alice/notes"]);
     assert_eq!(server.get("repos/alice/notes")["full_name"], "alice/Notes");
     assert_eq!(run("alice/notes").deploy(&server).await, [""; 0]);
 
@@ -595,13 +657,13 @@ async fn a_machine_is_deleted_by_name() {
     let lines = [
         "+ service-account/locket",
         "+ bucket/log",
-        "+ access/log  serviceAccount:locket@example.iam.gserviceaccount.com",
+        "+ access/log",
         "+ firewall/server",
         "+ schedule/server",
         "+ address/server",
         "+ machine/server",
     ];
-    assert_eq!(run.deploy(&server).await, lines);
+    assert_eq!(run.deploy_briefly(&server).await, lines);
     let machine = server.get("zones/us-central1-a/instances/server");
     assert_eq!(machine["metadata"]["items"][0]["value"], CREDENTIAL);
     let disk = server.get("zones/us-central1-a/disks/server");
@@ -610,12 +672,18 @@ async fn a_machine_is_deleted_by_name() {
 
     let mut larger = project(zone, "small", 30, &["server"]);
     larger["machines"]["server"]["snapshots"] = 0.into();
+    larger["machines"]["server"]["allowed"] = json!([]);
     let lines = [
         r#"~ disk/server  sizeGb "20" -> "30""#,
         "~ disk/server  snapshots off",
-        "! schedule/server  is not declared",
+        "- firewall/server",
+        "- schedule/server",
     ];
+    // A machine that declares to have no rule and no snapshots.
     assert_eq!(Run::new("google-cloud", larger).deploy(&server).await, lines);
+    let mut again = run.clone();
+    again.resources["machines"]["server"]["disk"] = 30.into();
+    again.deploy(&server).await;
     let error = "`disk/server` has 30 GiB, and a disk can't become smaller than it is";
     assert_eq!(run.error(&server).await, error);
 
@@ -628,11 +696,11 @@ async fn a_machine_is_deleted_by_name() {
     let after = ["- machine/server", &all[1], &all[2], address, &all[3], &all[4]];
     assert_eq!(lines[..6], after);
     assert_eq!(server.get("zones/us-central1-a/disks/server")["sizeGb"], "30");
+    // The schedule is in use as long as the disk is there.
     let mut none = none;
-    none.deletes =
-        ["address/server", "firewall/server", "schedule/server"].map(str::to_owned).into();
-    let lines = none.deploy(&server).await;
-    assert_eq!(lines, [&all[1], "- address/server", "- firewall/server", "- schedule/server"]);
+    let rest = ["disk/server", "address/server", "firewall/server", "schedule/server"];
+    none.deletes = rest.map(str::to_owned).into();
+    assert_eq!(none.deploy(&server).await, rest.map(|id| format!("- {id}")));
 }
 
 // r[provider.first]
@@ -684,11 +752,11 @@ async fn the_machine_of_the_log_host_does_not_need_the_log() {
     resources["buckets"] = json!({ "photos": {} });
     let mut provider = Run::new("google-cloud", resources.clone()).load(&server, false).await;
     provider.run(|_| {}).await.unwrap();
-    assert_eq!(provider.lines.last().unwrap(), "+ machine/server");
+    assert!(provider.lines.last().unwrap().starts_with("+ machine/server "));
     let first = provider.lines.len();
     provider.run(|it| it.hosts = Some(Vec::new())).await.unwrap();
     assert_eq!(provider.lines[first], "+ bucket/photos");
-    assert_eq!(provider.lines.last().unwrap(), "+ machine/web");
+    assert!(provider.lines.last().unwrap().starts_with("+ machine/web "));
 
     // The machine exists, so nothing changes before the log answers.
     resources["machines"]["server"]["disk"] = 30.into();
@@ -703,11 +771,11 @@ async fn the_machine_of_the_log_host_does_not_need_the_log() {
 async fn a_machine_can_have_another_name_than_its_host() {
     let (server, zone) = (Server::default(), "us-central1-a");
     let none = Run::new("google-cloud", project(zone, "small", 20, &[]));
-    assert_eq!(none.deploy(&server).await, ["+ bucket/log"]);
+    assert_eq!(none.deploy_briefly(&server).await, ["+ bucket/log"]);
     let mut resources = project(zone, "small", 20, &["server"]);
     resources["machines"]["server"]["name"] = "lab-server".into();
     let mut run = Run::new("google-cloud", resources);
-    assert!(run.deploy(&server).await.contains(&"+ machine/lab-server".to_owned()));
+    assert!(run.deploy_briefly(&server).await.contains(&"+ machine/lab-server".to_owned()));
     let path =
         |end: &str| server.state().into_keys().find(|path| path.ends_with(end)).unwrap_or_default();
     let machine_path = path("/instances/lab-server");
@@ -809,7 +877,7 @@ async fn a_host_has_one_machine() {
     web.hosts = vec!["web".to_owned()];
     assert!(web.error(&server).await.ends_with(ELSEWHERE));
     web.hosts.clear();
-    assert!(web.deploy(&server).await.contains(&"+ machine/web".to_owned()));
+    assert!(web.deploy_briefly(&server).await.contains(&"+ machine/web".to_owned()));
 
     // A machine that the user has deleted is made again, with its disk.
     web.hosts = vec!["web".to_owned()];
@@ -820,7 +888,7 @@ async fn a_host_has_one_machine() {
     let elsewhere = Run { resources: elsewhere, ..web.clone() };
     assert!(elsewhere.run(&server, false).await.1.is_err());
     assert_eq!(server.get("zones/europe-west1-b/instances/web"), Value::Null);
-    assert!(large.run(&server, false).await.0.contains(&"+ machine/web".to_owned()));
+    assert!(large.run(&server, false).await.0.iter().any(|it| it.starts_with("+ machine/web ")));
 }
 
 // r[provider.address]

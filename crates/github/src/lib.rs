@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use locket_provider::{Kind, Resource, Stop, Vendor, contains};
+use locket_provider::{Kind, Resource, Stop, Vendor, added, contains};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -82,20 +82,20 @@ pub fn provide(declared: &Declared, vendor: &mut Vendor) -> Result<(), Stop> {
             present.insert(name, Resource { target, fields });
         }
         let present = Kind { name: "repository", present };
-        vendor.delete_others(&present, true, |name| repositories.contains_key(name))?;
+        vendor.delete_others(&present, |_| true, |name| repositories.contains_key(name))?;
         let of_owner = repositories.iter().filter(|(it, _)| it.split('/').next() == Some(owner));
         for (name, (declared_name, settings)) in of_owner {
             let (id, target) = (format!("repository/{name}"), format!("api/repos/{name}"));
             let Some(Resource { fields: now, .. }) = present.present.get(name) else {
                 refuse_renamed(vendor, &id, &target)?;
                 // A new repository does not accept all settings.
-                let private = settings.get("private").cloned().unwrap_or(true.into());
+                let mut all = (*settings).clone();
+                let private = all.entry("private").or_insert(true.into()).clone();
+                let all = Value::from(all);
                 let short = declared_name.split('/').next_back();
                 let body = json!({ "name": short, "private": private });
-                vendor.change(format!("+ {id}"), ("POST", &new, body))?;
-                if !settings.is_empty() {
-                    vendor.send("PATCH", &target, (*settings).clone().into())?;
-                }
+                vendor.change(added(&id, &all), ("POST", &new, body))?;
+                vendor.send("PATCH", &target, all)?;
                 continue;
             };
             let settings = Value::from((*settings).clone());
@@ -151,5 +151,5 @@ fn apply_members(
         vendor.make(&members, &name_of(login), &json!({ "role": role }), ("PUT", &target))?;
     }
     let names: BTreeSet<_> = declared.keys().map(|login| name_of(login)).collect();
-    vendor.delete_others(&members, false, |name| names.contains(name)).map(drop)
+    vendor.delete_others(&members, |_| false, |name| names.contains(name))
 }

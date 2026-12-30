@@ -95,7 +95,8 @@ with subtest("no DNS record changes while the address of a public host is unknow
     )
     workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
     error = workstation.fail("cd ~/locket/example && locket diff 2>&1")
-    assert "the public host `server` has no IPv4 address yet" in error, error
+    assert "  example.org MX mail.example.org\n" in error, error
+    assert "the public host `server` has no IPv4 address yet" in error.splitlines()[-1], error
     internet.fail("test -e /tmp/cloudflare")
 
 with subtest("a switch in place removes an app, and a session survives it"):
@@ -109,7 +110,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
     assert "  server       copy, boot, switch\n" in changes, changes
     # Nobody has declared this DNS record, which is there before the zone is declared.
     old = "record/example.org A 203.0.113.9"
-    new = "+ record/example.org MX 10 mail.example.org"
+    new = "+ record/example.org MX 10 mail.example.org  priority 10"
     assert {new, f"! {old}  is not declared"} <= set(changes.splitlines()), changes
     internet.fail("test -e /tmp/cloudflare")
     printed = locket(f"deploy --delete '{old}'")

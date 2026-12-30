@@ -198,9 +198,7 @@ impl Server {
         let holds_data = |path: &String| {
             let kind = path.rsplit('/').nth(1).unwrap_or_default();
             path.starts_with("repos/")
-                || kind == "zones"
-                || path.starts_with("storage/")
-                || path.starts_with(PROJECT)
+                || ["zones", "b", "disks", "instances", "addresses"].contains(&kind)
         };
         self.state().into_keys().filter(holds_data).collect()
     }

@@ -295,7 +295,7 @@ impl Vendor {
     ) -> Result<(), Stop> {
         let id = format!("{}/{name}", kind.name);
         let Some(present) = kind.present.get(name) else {
-            return self.change(format!("+ {id}"), (method, target, declared.clone())).map(drop);
+            return self.change(added(&id, declared), (method, target, declared.clone())).map(drop);
         };
         self.update(&id, &present.fields, declared, |changed| match method {
             "PUT" => (method, target.to_owned(), declared.clone()),
@@ -306,7 +306,7 @@ impl Vendor {
     // r[provider.deleted]
     /// Deletes the resources that are not declared.
     ///
-    /// Those that are `kept`, since they hold data, remain unless their names are in the deletes.
+    /// Those that are kept remain unless their names are in the deletes.
     ///
     /// # Errors
     ///
@@ -314,12 +314,12 @@ impl Vendor {
     pub fn delete_others(
         &mut self,
         kind: &Kind,
-        kept: bool,
+        is_kept: impl Fn(&str) -> bool,
         is_declared: impl Fn(&str) -> bool,
     ) -> Result<(), Stop> {
         for (name, resource) in kind.present.iter().filter(|(name, _)| !is_declared(name)) {
             let id = format!("{}/{name}", kind.name);
-            if kept && !self.may_delete(&id) {
+            if is_kept(name) && !self.may_delete(&id) {
                 self.note(format!("! {id}  is not declared"));
             } else {
                 self.change(format!("- {id}"), ("DELETE", &resource.target, Value::Null))?;
@@ -327,6 +327,19 @@ impl Vendor {
         }
         Ok(())
     }
+}
+
+/// The fields that the id of a resource contains.
+pub const IDENTITY: [&str; 4] = ["name", "type", "content", "data"];
+
+// r[provider.diff]
+/// Returns the line for a new resource with these fields, without those that an id contains.
+#[must_use]
+pub fn added(id: &str, fields: &Value) -> String {
+    let fields =
+        fields.as_object().into_iter().flatten().filter(|(name, _)| !IDENTITY.contains(&&***name));
+    let fields = fields.map(|(name, it)| format!("{name} {it}")).collect::<Vec<_>>().join(", ");
+    format!("+ {id}  {fields}").trim_end().to_owned()
 }
 
 /// Returns whether an answer, or the part of it for one place, contains all that exists. Google also

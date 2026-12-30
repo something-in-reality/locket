@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, net::Ipv6Addr};
 
-use locket_provider::{Kind, Resource, Stop, Vendor, contains};
+use locket_provider::{IDENTITY, Kind, Resource, Stop, Vendor, added, contains};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -55,7 +55,7 @@ pub fn provide(Declared { zones }: &Declared, vendor: &mut Vendor) -> Result<(),
         let target = format!("{ZONES}/{}", text(&zone, "id"));
         all.present.insert(text(&zone, "name").to_owned(), Resource { target, fields: zone });
     }
-    vendor.delete_others(&all, true, |name| zones.contains_key(name))?;
+    vendor.delete_others(&all, |_| true, |name| zones.contains_key(name))?;
     if let Some(name) = zones.keys().find(|name| !all.present.contains_key(*name)) {
         return Err(Stop::Failed(format!(
             "the token does not reach a zone `{name}`: add the domain at Cloudflare, which prints \
@@ -116,11 +116,11 @@ fn apply(
     let mut pairs = Vec::new();
     let mut pair =
         |declared: &mut Records, present: &mut Records, is: fn(&Value, &Value) -> bool| {
-            declared.retain(|id, new| {
+            declared.retain(|_, new| {
                 let old = present.iter().find(|(_, old)| is(old, new)).map(|(old, _)| old.clone());
                 let old = old.and_then(|old| present.remove_entry(&old));
                 let is_new = old.is_none();
-                pairs.extend(old.map(|old| (old, (id.clone(), new.clone()))));
+                pairs.extend(old.map(|old| (old, new.clone())));
                 is_new
             });
         };
@@ -151,17 +151,15 @@ fn apply(
 
     // r[provider.atomic]
     let (mut deletes, mut patches, mut posts) = (Vec::new(), Vec::new(), Vec::new());
-    for ((old, present), (new, record)) in pairs {
-        let mut fields = if has_identity(&present, &record) {
-            vendor.compare(&format!("record/{new}"), &present, &record)
-        } else {
-            vendor.note(format!("- record/{old}"));
-            vendor.note(format!("+ record/{new}"));
-            record.as_object().cloned().unwrap_or_default()
-        };
-        if !fields.is_empty() {
-            fields.insert("id".to_owned(), present["id"].clone());
-            patches.push(fields);
+    for ((old, present), record) in pairs {
+        let id = format!("record/{old}");
+        if !has_identity(&present, &record) && vendor.may_delete(&id) {
+            vendor.note(format!("- {id}"));
+        }
+        let mut changed = vendor.compare(&id, &present, &record);
+        if !changed.is_empty() {
+            changed.insert("id".to_owned(), present["id"].clone());
+            patches.push(changed);
         }
     }
     for (old, record) in present {
@@ -175,7 +173,7 @@ fn apply(
         declared.insert(mark, marked);
     }
     for (new, record) in declared {
-        vendor.note(format!("+ record/{new}"));
+        vendor.note(added(&format!("record/{new}"), &record));
         posts.push(record);
     }
     for old in kept.keys() {
@@ -189,34 +187,36 @@ fn apply(
     for (phase, rules) in rules {
         let name = format!("{zone}/{phase}");
         let target = format!("{path}/rulesets/phases/{phase}/entrypoint");
-        let Some(Resource { fields: now, .. }) = rulesets.present.get(&name) else {
-            vendor.make(&rulesets, &name, &json!({ "rules": rules }), ("PUT", &target))?;
-            continue;
-        };
-        vendor.update(&format!("rules/{name}"), now, &json!({ "rules": rules }), |_| {
-            let rules = with_present(rules, now);
-            ("PUT", target, json!({ "description": now["description"], "rules": rules }))
-        })?;
+        let now = rulesets.present.get(&name).map_or(&Value::Null, |it| &it.fields);
+        let rules = merged(&now["rules"], &rules.clone().into());
+        let ruleset = json!({ "description": text(now, "description"), "rules": rules });
+        vendor.make(&rulesets, &name, &ruleset, ("PUT", &target))?;
     }
-    vendor.delete_others(&rulesets, !is_managed, is_ruled)
+    vendor.delete_others(&rulesets, |_| !is_managed, is_ruled)
 }
 
 // r[provider.repeat]
-/// Returns the declared rules, each with the other fields of the present rule that it equals or that
-/// has its expression.
-fn with_present(rules: &[Value], ruleset: &Value) -> Value {
-    let mut present = ruleset["rules"].as_array().cloned().unwrap_or_default();
-    let rules = rules.iter().map(|rule| {
-        let same = present.iter().position(|it| contains(it, rule));
-        let same =
-            same.or_else(|| present.iter().position(|it| it["expression"] == rule["expression"]));
-        let mut whole = same.map_or_else(|| json!({}), |at| present.remove(at));
-        for (field, value) in rule.as_object().into_iter().flatten() {
-            whole[field] = value.clone();
+/// Returns the declared value with the fields of the present one that are not declared, at every
+/// depth. An item of a list is that which it equals, or that with its expression or `id`.
+fn merged(present: &Value, declared: &Value) -> Value {
+    match (present, declared) {
+        (Value::Object(now), Value::Object(new)) => {
+            let new = new.iter().map(|(name, it)| (name.clone(), merged(&present[name], it)));
+            now.clone().into_iter().chain(new).collect()
         }
-        whole
-    });
-    rules.collect()
+        (Value::Array(now), Value::Array(new)) => {
+            let mut now = now.clone();
+            let new = new.iter().map(|new| {
+                let keys = ["expression", "id"].into_iter().filter(|key| !new[key].is_null());
+                let is_same = |it: &Value| keys.clone().any(|key| it[key] == new[key]);
+                let same = now.iter().position(|it| contains(it, new));
+                let same = same.or_else(|| now.iter().position(is_same));
+                merged(&same.map_or(Value::Null, |at| now.remove(at)), new)
+            });
+            new.collect()
+        }
+        _ => declared.clone(),
+    }
 }
 
 /// Returns an error if a record that remains does not permit a declared one that is new.
@@ -229,20 +229,18 @@ fn refuse_conflicts(
 ) -> Result<(), Stop> {
     let mut conflicts = Vec::new();
     for (new, record) in new {
-        let foreign = foreign.iter().filter(|(_, old)| excludes(zone, old, record));
-        conflicts.extend(foreign.map(|(old, _)| {
-            format!(
+        let excludes = |old: &Value| excludes(zone, old, record);
+        for (old, _) in foreign.iter().filter(|(_, old)| excludes(old)) {
+            conflicts.push(format!(
                 "another product of Cloudflare has `record/{old}`, which excludes `record/{new}`"
-            )
-        }));
-        let kept =
-            kept.iter().filter(|(_, old)| is_same_set(old, record) || excludes(zone, old, record));
-        conflicts.extend(kept.map(|(old, _)| {
-            format!(
+            ));
+        }
+        for (old, _) in kept.iter().filter(|(_, old)| is_same_set(old, record) || excludes(old)) {
+            conflicts.push(format!(
                 "`record/{old}` is not declared, so `record/{new}` is not made: declare both, or \
                  run `locket deploy --delete 'record/{old}'`"
-            )
-        }));
+            ));
+        }
     }
     if conflicts.is_empty() { Ok(()) } else { Err(Stop::Failed(conflicts.join("\n"))) }
 }
@@ -250,8 +248,7 @@ fn refuse_conflicts(
 /// Returns whether a present record has the name, the type and the declared value of another one,
 /// whose priority can differ.
 fn has_identity(present: &Value, declared: &Value) -> bool {
-    let is_part = |name: &&str| !declared[*name].is_null();
-    let parts = ["name", "type", "content", "data"].into_iter().filter(is_part);
+    let parts = IDENTITY.into_iter().filter(|name| !declared[name].is_null());
     contains(present, &parts.map(|name| (name, declared[name].clone())).collect())
 }
 
@@ -326,14 +323,11 @@ fn joined(content: &str) -> String {
 
 /// Returns the name, the type and the value of a record as a text.
 fn id(record: &Value) -> String {
-    let part = |name| match &record[name] {
-        Value::Null => None,
-        Value::String(text) => Some(text.clone()),
-        value => Some(value.to_string()),
-    };
-    let value = part("content").or_else(|| part("data"));
-    let parts = [part("name"), part("type"), part("priority"), value];
-    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    let value = if record["content"].is_null() { "data" } else { "content" };
+    let parts = ["name", "type", "priority", value].map(|name| &record[name]);
+    let parts = parts.into_iter().filter(|part| !part.is_null());
+    let parts = parts.map(|part| part.as_str().map_or_else(|| part.to_string(), str::to_owned));
+    parts.collect::<Vec<_>>().join(" ")
 }
 
 fn text<'a>(resource: &'a Value, field: &str) -> &'a str {
