@@ -1,0 +1,6 @@
+package locket:github;
+
+world github {
+    include locket:provider/provider@1.0.0;
+    import api: locket:host/account@0.7.0;
+}

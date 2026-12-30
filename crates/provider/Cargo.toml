@@ -1,0 +1,21 @@
+[package]
+name = "locket-provider"
+description = "What the providers of a locket share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+wit-bindgen = { workspace = true, features = ["async-spawn"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+locket-core.workspace = true
+
+[lints]
+workspace = true

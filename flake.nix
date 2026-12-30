@@ -84,16 +84,21 @@
         in
         {
           package = craneLib.buildPackage (args // { doCheck = false; });
-          # The app that decides the steps of the hosts.
-          switch = craneLib.buildPackage (
-            common
-            // {
-              pname = "locket-switch";
-              cargoExtraArgs = "--locked --package locket-switch";
-              env.CARGO_BUILD_TARGET = "wasm32-wasip3";
-              doCheck = false;
-              installPhaseCommand = "cp target/wasm32-wasip3/release/locket_switch.wasm $out";
-            }
+          # The app that decides the steps of the hosts, and the providers.
+          components = lib.genAttrs [ "switch" "cloudflare" "github" "google-cloud" ] (
+            name:
+            craneLib.buildPackage (
+              common
+              // {
+                pname = "locket-${name}";
+                cargoExtraArgs = "--locked --package locket-${name}";
+                env.CARGO_BUILD_TARGET = "wasm32-wasip3";
+                doCheck = false;
+                installPhaseCommand = "cp target/wasm32-wasip3/release/${
+                  lib.replaceStrings [ "-" ] [ "_" ] "locket-${name}"
+                }.wasm $out";
+              }
+            )
           );
           checks = {
             clippy = craneLib.cargoClippy (
@@ -139,8 +144,8 @@
         pkgs:
         {
           default = (workspace pkgs).package;
-          inherit (workspace pkgs) switch;
         }
+        // (workspace pkgs).components
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           image = (import ./nix/image.nix { inherit self pkgs; }).config.system.build.image;
         }

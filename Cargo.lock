@@ -2636,6 +2636,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "locket-cloudflare"
+version = "0.8.0"
+dependencies = [
+ "locket-provider",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "locket-core"
 version = "0.8.0"
 dependencies = [
@@ -2656,6 +2666,26 @@ dependencies = [
  "tracing",
  "wit-bindgen",
  "zeroize",
+]
+
+[[package]]
+name = "locket-github"
+version = "0.8.0"
+dependencies = [
+ "locket-provider",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "locket-google-cloud"
+version = "0.8.0"
+dependencies = [
+ "locket-provider",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -2712,6 +2742,17 @@ name = "locket-protocol"
 version = "0.8.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "locket-provider"
+version = "0.8.0"
+dependencies = [
+ "locket-core",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -6336,6 +6377,7 @@ version = "0.64.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e39ee55f27363e394170791f507cfad3e6168c0ac7bd14a243c08f410855b46"
 dependencies = [
+ "futures",
  "wit-bindgen-rust-macro",
 ]
 

@@ -1,0 +1,8 @@
+package locket:google-cloud;
+
+world google-cloud {
+    include locket:provider/provider@1.0.0;
+    import compute: locket:host/account@0.7.0;
+    import iam: locket:host/account@0.7.0;
+    import storage: locket:host/account@0.7.0;
+}

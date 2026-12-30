@@ -49,10 +49,14 @@ iroh-base = { version = "1.7", features = ["key"] }
 iroh-mdns-address-lookup = "0.6"
 iroh-relay = { version = "1.7", default-features = false, features = ["server"] }
 jiff = { version = "1", features = ["serde"] }
+locket-cloudflare = { path = "crates/cloudflare" }
 locket-core = { path = "crates/core" }
+locket-github = { path = "crates/github" }
+locket-google-cloud = { path = "crates/google-cloud" }
 locket-log = { path = "crates/log" }
 locket-net = { path = "crates/net" }
 locket-protocol = { path = "crates/protocol" }
+locket-provider = { path = "crates/provider" }
 locket-runtime = { path = "crates/runtime" }
 locket-switch = { path = "crates/switch" }
 locket-web = { path = "crates/web" }
@@ -67,6 +71,7 @@ rustls-acme = { version = "0.16", default-features = false, features = ["tls12",
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_path_to_error = "0.1"
 ssh-agent-lib = "0.7.0-rc.0"
 ssh-key = { version = "0.7", default-features = false, features = ["ed25519", "std"] }
 tempfile = "3"

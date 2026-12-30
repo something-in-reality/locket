@@ -1,0 +1,59 @@
+/// The interface of a provider: an app that `locket deploy` and `locket diff` run in their own
+/// process, on a log in memory.
+package locket:provider@1.0.0;
+
+interface declared {
+    /// What the configuration declares for a provider, whose name is the id.
+    ///
+    /// It is published again when more is known.
+    record declared {
+        /// The resources as JSON.
+        resources: string,
+        /// What may be deleted although it holds data, such as `repository/alice/notes`.
+        deletes: list<string>,
+        /// The hosts that have ever been connected, once the log is known.
+        hosts: option<list<string>>,
+        /// The DNS records of the apps and modules as JSON, once the public hosts have addresses.
+        records: option<string>,
+    }
+
+    read: func(id: string) -> option<declared>;
+}
+
+interface on-declared {
+    use locket:log/types@0.7.0.{meta};
+    use declared.{declared};
+    handle: async func(event: meta, value: option<declared>);
+}
+
+interface provided {
+    /// The progress of a provider, whose name is the id.
+    record provided {
+        /// A line for each change, in the order of the requests. One that begins with `!` names what
+        /// is not declared and remains.
+        lines: list<string>,
+        /// Whether no request is without an answer. The resources are then the declared ones, as far
+        /// as `declared` is known.
+        has-ended: bool,
+        /// Why the resources can't be made the declared ones.
+        error: option<string>,
+    }
+
+    publish: func(id: string, value: option<provided>);
+}
+
+interface answer {
+    use locket:events/answer@1.0.0.{answer};
+
+    /// Returns the answers to the requests whose ids are below `id`, such as `<app>`.
+    %list: func(id: string) -> list<tuple<string, answer>>;
+}
+
+/// A provider also imports an `account` for each origin of its vendor.
+world provider {
+    export on-declared;
+    export locket:events/on-answer@1.0.0;
+    import locket:log/blob@0.7.0;
+    import answer;
+    import provided;
+}
