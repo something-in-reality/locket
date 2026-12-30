@@ -4,6 +4,7 @@
 # - `secrets`: the secrets of all hosts, by their paths below `/run/secrets`.
 # - `legacyPackages.<platform>.hosts.<name>` and `….apps.<name>`: a JSON file with the host's `System` or the app's
 #   `App`, as `nix build .#hosts.<name>` builds it. Secrets and components are store paths.
+# - `packages.<platform>.default`: `locket`, which `nix run . -- deploy` runs.
 # - `nixosConfigurations.<name>` and `darwinConfigurations.<name>`.
 {
   self,
@@ -164,6 +165,8 @@ in
 {
   locket = config;
   secrets = lib.concatMapAttrs (_: it: it.config.services.locket.secrets) systems;
+  # r[deploy.release]
+  packages = lib.mapAttrs (_: packages: { inherit (packages) default; }) self.packages;
   legacyPackages = lib.mapAttrs (
     platform: pkgs:
     let

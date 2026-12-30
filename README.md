@@ -30,6 +30,16 @@ words down.** Every other key is derived from them, and nobody can restore them.
 
 From then on: edit, commit, `locket deploy`. `locket diff` prints what would change.
 
+## Updates
+`locket update` replaces the revisions of all inputs in `flake.lock`, and `locket update nixpkgs` those of one. Another release
+of Locket is deployed with its own program, which every host has afterwards:
+
+```console
+$ locket update locket
+$ git commit --all --message "Update Locket"
+$ nix run . -- deploy
+```
+
 ## Another host
 1. Declare it in `flake.nix`: `hosts.<host> = { platform = "x86_64-linux"; users = [ "alice" ]; modules = [ "base" "<host>" ]; };`
 2. Write `modules/<host>/default.nix`, with what its hardware needs and the disk of the image:

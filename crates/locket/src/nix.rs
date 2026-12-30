@@ -148,7 +148,9 @@ impl Nix {
     async fn evaluate<T: DeserializeOwned>(&self, arguments: &[&str]) -> Result<T> {
         let mut nix = self.command("nix", &None);
         let json = output(nix.args(["eval", "--json"]).args(arguments), empty()).await?;
-        Ok(serde_json::from_str(&json)?)
+        // r[deploy.release]
+        serde_json::from_str(&json)
+            .context("the flake uses another release of Locket: run `nix run . -- deploy`")
     }
 
     /// Replaces the revisions of the inputs of the flake, or that of one of them.
