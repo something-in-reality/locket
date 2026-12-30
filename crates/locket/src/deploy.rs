@@ -219,10 +219,12 @@ impl<L: Log> Locket<L> {
         let changed = new.iter().filter_map(|(host, new)| Some((host, old.get(host)?, new)));
         let changed = changed.filter(|(_, old, new)| old.path != new.path);
         let lines = changed.map(async |(host, old, new)| {
-            // A part that this machine does not have is unknown, and counts as the same.
+            // The old system references each of its parts, and need not be in this store. A part of the
+            // new one that is not, because another host has built it, counts as the same.
             let is_same = |part: &str| {
-                let [old, new] = [old, new].map(|it| fs::canonicalize(it.path.join(part)));
-                !matches!((old, new), (Ok(old), Ok(new)) if old != new)
+                let mut paths = old.archives.iter().map(|it| &it.path).chain(&old.cached);
+                fs::canonicalize(new.path.join(part))
+                    .map_or(true, |part| paths.any(|path| part.starts_with(path)))
             };
             let steps = diff::steps(&log, host, is_same).await?;
             Ok(format!("  {:<12} {}", host.to_string(), steps.join(", ")))
@@ -680,20 +682,30 @@ mod tests {
     async fn the_steps_of_the_hosts_are_printed() {
         let (locket, directory) = (locket().await, tempfile::tempdir().unwrap());
         let next = with_switch(&locket, directory.path()).await;
-        // The kernel of each system and its name.
-        let system = |name: &str, kernel: &str| {
-            let path = directory.path().join(name);
+        let directory = directory.path().canonicalize().unwrap();
+        // The name of each system and of its initrd. The public cache has the kernel.
+        let system = |name: &str, initrd: &str| {
+            let path = directory.join(name);
             fs::create_dir(&path).unwrap();
-            fs::write(directory.path().join(kernel), "").unwrap();
-            symlink(directory.path().join(kernel), path.join("kernel")).unwrap();
-            let (cached, archives, secrets) = (Vec::new(), Vec::new(), BTreeMap::new());
-            System { id: locket.key.public(), path, cached, archives, secrets }
+            let [kernel, initrd] = [("kernel", "linux"), ("initrd", initrd)].map(|(part, name)| {
+                let package = directory.join(name);
+                fs::create_dir_all(&package).unwrap();
+                fs::write(package.join("image"), "").unwrap();
+                symlink(package.join("image"), path.join(part)).unwrap();
+                package
+            });
+            let archive = |path| Archive { path, contents: ABSENT.into() };
+            let archives = [initrd, path.clone()].map(archive).into();
+            let (id, secrets) = (locket.key.public(), BTreeMap::new());
+            System { id, path, cached: vec![kernel], archives, secrets }
         };
         let hosts = |systems: [&System; 3]| {
             let names = ["laptop", "server", "web"].map(|name| name.parse().unwrap());
             names.into_iter().zip(systems.into_iter().cloned()).collect::<Hosts>()
         };
         let (old, new, other) = (system("1", "a"), system("2", "a"), system("3", "b"));
+        // This store does not keep the system that a host runs.
+        fs::remove_dir_all(&old.path).unwrap();
         let steps =
             locket.steps(&hosts([&old; 3]), &hosts([&new, &other, &old]), &next).await.unwrap();
         assert_eq!(
