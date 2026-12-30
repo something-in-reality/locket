@@ -1,15 +1,8 @@
 # What every host has.
+{ inputs, ... }:
 {
-  fileSystems = {
-    "/" = {
-      device = "/dev/disk/by-partlabel/root";
-      fsType = "ext4";
-    };
-    "/boot" = {
-      device = "/dev/disk/by-partlabel/esp";
-      fsType = "vfat";
-    };
-  };
+  # The disk of the image: `services.locket.state` survives a restart, and nothing else.
+  imports = [ inputs.locket.nixosModules.disk ];
 
   boot.loader.systemd-boot.enable = true;
 

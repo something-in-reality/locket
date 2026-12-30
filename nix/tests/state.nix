@@ -1,4 +1,4 @@
-# The backup of two hosts, and the restore of one of them on a second machine.
+# The backup of two hosts, and the restore of a directory.
 #
 # `nix` and `nix-store` are stand-ins: the configuration has two hosts, and each system is in the public cache.
 { self, pkgs }:
@@ -58,7 +58,7 @@ let
       '';
 
   node =
-    { credential, uid }:
+    credential:
     { modulesPath, pkgs, ... }:
     {
       imports = [
@@ -104,11 +104,10 @@ let
 
       # Writes each number to one file and then to another. restic reads a large file between them.
       users.users.counter = {
-        inherit uid;
         isSystemUser = true;
         group = "counter";
       };
-      users.groups.counter.gid = uid;
+      users.groups.counter = { };
       systemd.services.counter = {
         serviceConfig = {
           User = "counter";
@@ -126,30 +125,16 @@ let
         '';
       };
       users.users.alice.isNormalUser = true;
-      services.locket.state = [
-        "/home/alice"
-        "/var/lib/counter"
-      ];
-      services.locket.exclude = [ "/home/*/.cache" ];
+      services.locket.users = [ "alice" ];
+      services.locket.state = [ "/home/alice" ];
     };
 in
 pkgs.testers.runNixOSTest {
   name = "state";
   globalTimeout = 60 * 60;
   nodes = {
-    server = node {
-      credential = "server";
-      uid = 900;
-    };
-    workstation = node {
-      credential = "workstation";
-      uid = 900;
-    };
-    # Has the credential of `workstation`, and another number for the same user.
-    replacement = node {
-      credential = "workstation";
-      uid = 901;
-    };
+    server = node "server";
+    workstation = node "workstation";
   };
   testScript = ''
     import datetime as dt
@@ -181,13 +166,6 @@ pkgs.testers.runNixOSTest {
     def snapshots(host):
         """Returns the ids of the backups, from the first to the last."""
         return host.succeed("restic-state snapshots --json | jq -r .[].short_id", timeout=long).split()
-
-
-    def is_consistent(host, directory):
-        """Asserts that the files are those of one instant."""
-        a, c = (int(host.succeed(f"cat {directory}/{name}")) for name in ["a", "c"])
-        print(directory, a, c)
-        assert a - c in [0, 1]
 
 
     for host in [server, workstation]:
@@ -274,19 +252,5 @@ pkgs.testers.runNixOSTest {
             f" {restic}",
             timeout=long,
         )
-
-    with subtest("restores a host on a second machine"):
-        workstation.shutdown()
-        start(replacement)
-        # The first connection can end while the network is still changing.
-        replacement.wait_until_succeeds("restic-state snapshots", timeout=long)
-        replacement.succeed("restic-state restore latest --target / --ownership-by-name", timeout=long)
-        is_consistent(replacement, "/var/lib/counter")
-        replacement.succeed(
-            "test $(stat -c %U /var/lib/counter/a) = counter",
-            "test $(stat -c %U /home/alice/notes) = alice",
-            "test $(stat -c %s /home/alice/large) = 300000000",
-        )
-        replacement.succeed("systemctl start counter", "sleep 5", "systemctl is-active counter")
   '';
 }

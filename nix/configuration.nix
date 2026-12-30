@@ -89,10 +89,13 @@ let
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = host.platform;
-          services.locket.secrets = lib.mkMerge (
-            map (module: sealedIn "modules" module { }) host.modules
-            ++ map (user: sealedIn "users" user { owner = user; }) host.users
-          );
+          services.locket = {
+            inherit (host) users;
+            secrets = lib.mkMerge (
+              map (module: sealedIn "modules" module { }) host.modules
+              ++ map (user: sealedIn "users" user { owner = user; }) host.users
+            );
+          };
         }
       ]
       ++ map (imported name "modules") host.modules

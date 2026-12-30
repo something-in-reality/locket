@@ -23,7 +23,6 @@
   ];
 
   services.locket.secrets."mail/admin".generated = 1;
-  services.locket.state = [ "/var/lib/stalwart" ];
 
   services.stalwart = {
     enable = true;

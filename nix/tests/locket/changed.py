@@ -37,13 +37,13 @@ with subtest("a login does not depend on the log"):
 
 with subtest("a host whose network comes after the daemon finds the log host"):
     workstation.wait_for_unit("boot-complete.target", timeout=long)
-    workstation.succeed("networkctl down eth1")
+    workstation.succeed("networkctl down eth0")
     workstation.wait_until_fails("ip route show default | grep .", timeout=long)
     workstation.succeed("systemctl restart locket")
     attempted = "journalctl --unit=locket --invocation=0 | grep 'the log is unavailable'"
     workstation.wait_until_succeeds(attempted, timeout=long)
     daemon = workstation.succeed("systemctl show --property=MainPID locket")
-    workstation.succeed("networkctl up eth1")
+    workstation.succeed("networkctl up eth0")
     workstation.wait_until_succeeds("ip route show default | grep .", timeout=long)
     workstation.wait_until_succeeds("test -e /run/locket/connected", timeout=dt.timedelta(minutes=2))
     assert workstation.succeed("systemctl show --property=MainPID locket") == daemon
@@ -63,7 +63,7 @@ with subtest("a service whose secret comes after the start of the system starts 
     server.wait_until_succeeds("systemctl is-active relay", timeout=long)
 
 with subtest("a service whose secret comes during the start of the system starts, too"):
-    server.succeed("touch /var/lib/slow-boot && rm -r /var/lib/locket/secrets")
+    server.succeed("touch /root/slow-boot && rm -r /var/lib/locket/secrets")
     # The boot entry gets its attempts back, so the next boot is counted.
     server.succeed(
         "cd /boot/loader/entries && entry=$(grep -ls init=$(readlink -f /run/current-system)/ *.conf)"
@@ -84,7 +84,7 @@ with subtest("a service whose secret comes during the start of the system starts
     # The switch does not wait for the end of the boot, which may never come.
     server.wait_until_fails("systemctl is-active locket-switch", timeout=long)
     server.fail("systemctl is-active multi-user.target")
-    server.succeed("rm /var/lib/slow-boot")
+    server.succeed("rm /root/slow-boot")
     wait_for_boot(server)
 
 with subtest("no DNS record changes while the address of a public host is unknown"):
@@ -133,6 +133,10 @@ with subtest("a switch in place removes an app, and a session survives it"):
 
 with subtest("a host whose disk is missing remains reachable, also in a boot that is not counted"):
     wait_for("failed-unit@1/workstation/missing-file-systems.service .*data.mount")
+    # Until its switch counts as good, `server` needs a machine that answers it.
+    server.wait_until_succeeds(
+        "test $(systemctl show --property=ActiveState --value locket-connected) = inactive", timeout=long
+    )
     for _ in range(2):
         workstation.shutdown()
         start(workstation)

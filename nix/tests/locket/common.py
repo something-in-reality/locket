@@ -50,7 +50,8 @@ def wait_for_boot(host):
             break
         except RuntimeError as error:
             host.log(str(error))
-    host.wait_for_unit("multi-user.target", timeout=long)
+    # A host that restores its state has another target before.
+    host.wait_until_succeeds("systemctl is-active multi-user.target", timeout=long)
 
 
 def start(host):
@@ -60,14 +61,23 @@ def start(host):
 
 # Both hosts start from the image, and receive their credentials.
 for name, host in hosts.items():
-    image, disk = f"{disks[name]}/disk.raw", host.state_dir / f"{name}.qcow2"
-    subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", image, disk], check=True)
+    overlay = host.state_dir / f"{name}.qcow2"
+    subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", disk, overlay, "20G"], check=True)
 start_all()
 wait_for_boot(internet)
 internet.wait_for_unit("nginx", timeout=long)
 for host in hosts.values():
     wait_for_boot(host)
-    host.succeed("nix-store --load-db < /registration")
+# The store of the builder has what the user has built.
+registration = f"/host/{built.removeprefix('/nix/store/')}"
+workstation.succeed(
+    "mkdir /host && mount -t virtiofs nix-store /host && mount -o remount,rw,bind /nix/store",
+    "ls /nix/store > /tmp/has",
+    f"cd /host && xargs -n 1 basename < {registration}/store-paths | grep -vxFf /tmp/has | xargs cp -a -t /nix/store",
+    f"nix-store --load-db < {registration}/registration",
+    "umount /host && mount -o remount,ro,bind /nix/store",
+    timeout=long,
+)
 workstation.succeed(
     f"mkdir -p ~/.config/locket && echo {root_key} > ~/.config/locket/root.key",
     "git config --global user.name Alice && git config --global user.email alice@example.org",
@@ -77,9 +87,12 @@ for name, host in hosts.items():
     credential = locket(f"key {name}").strip()
     host.succeed(f"mkdir -p /boot/loader/credentials && echo '{credential}' > /boot/loader/credentials/locket-host.cred")
 
+# The system of the host keeps the home of root, but the image does not.
+workstation.succeed("cp -a /root /persist/")
 # The initrd of the image is another one, so both reboot. QEMU ends at a reboot.
 workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
 workstation.wait_until_succeeds("grep -E 'deployment|error' ~/output", timeout=long)
+print(workstation.succeed("cat ~/output"))
 workstation.succeed("grep 'deployment 1' ~/output")
 for host in hosts.values():
     host.wait_for_shutdown(long)

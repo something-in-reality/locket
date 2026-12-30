@@ -1,13 +1,34 @@
 # What the modules of a host state for `locket`, on NixOS and nix-darwin.
 { config, lib, ... }:
 let
-  list =
-    description:
-    lib.mkOption {
-      inherit description;
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-    };
+  inherit (config.services.locket) users;
+  home = user: config.users.users.${user}.home;
+
+  # The users of a definition in `file`: the one whose module this is, or all.
+  usersOf =
+    file:
+    let
+      isOf = user: lib.hasInfix "/users/${user}/" file || lib.hasSuffix "/users/${user}.nix" file;
+      owners = lib.filter isOf users;
+    in
+    if owners == [ ] then users else owners;
+
+  paths = lib.types.listOf (lib.types.strMatching "~?(/[^/]+)+") // {
+    merge =
+      _: definitions:
+      lib.unique (
+        lib.concatMap (
+          { file, value }:
+          lib.concatMap (
+            path:
+            if lib.hasPrefix "~" path then
+              map (user: home user + lib.removePrefix "~" path) (usersOf (toString file))
+            else
+              [ path ]
+          ) value
+        ) definitions
+      );
+  };
 in
 {
   options.services.locket = {
@@ -59,8 +80,25 @@ in
       default = [ ];
       description = "The DNS records of the services, with the fields of Cloudflare's API. One without a `type` has the addresses of the public hosts.";
     };
-    state = list "The directories that the configuration and the log can't reproduce. The backup contains them.";
-    exclude = list "The patterns of restic for files in these directories that the backup does not contain.";
+    state = lib.mkOption {
+      type = paths;
+      default = [ ];
+      example = [
+        "~/notes"
+        "/srv/photos"
+      ];
+      description = ''
+        The directories that the configuration and the log can't reproduce. The backup contains them, and a host with
+        `nixosModules.disk` keeps nothing else. `~/<path>` is in the home of each user of the host, or of the user in
+        whose module it is. The `StateDirectory` of a service is one without being named.
+      '';
+    };
+    users = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      internal = true;
+      description = "The users of the host.";
+    };
   };
 
   # The secrets as `locket host secrets` reads them. A system with another secret is another system.

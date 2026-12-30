@@ -45,12 +45,9 @@ let
     exec > /var/log/restic-backups-state.log 2>&1
     PATH=${restic}/bin:$PATH
     restic-state cat config > /dev/null || restic-state init
-    restic-state backup ${
-      lib.escapeShellArgs (
-        map (it: "--exclude=${it}") config.services.locket.exclude ++ config.services.locket.state
-      )
-    }
-    restic-state forget --prune --keep-hourly 48 --keep-daily 14 --keep-weekly 4 --keep-monthly 6 --keep-tag keep
+    restic-state backup --group-by=host --exclude-caches --exclude=.config/locket --exclude=run/secrets --exclude=${credential} \
+      ${lib.escapeShellArgs config.services.locket.state}
+    restic-state forget --prune --group-by=host --keep-hourly 48 --keep-daily 14 --keep-weekly 4 --keep-monthly 6 --keep-tag keep
     mkdir -p /var/lib/locket/saved && cd /var/lib/locket/saved
     restic-state snapshots --json latest \
       | ${lib.getExe pkgs.jq} '{ time: (now | floor), size: .[0].summary.total_bytes_processed }' > backup.new

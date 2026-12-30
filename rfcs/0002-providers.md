@@ -126,7 +126,7 @@ One case remains. An empty storage is that of a new locket. If a server runs els
 
 ### The credential of a machine
 
-The metadata of an instance contains the credential of the host, and the image writes it to the boot partition at its first start. Every process of a machine can read the metadata, and with it also obtain a token for the bucket. The image for Google Cloud and the systems of its hosts therefore contain this rule of nftables from the first start:
+The metadata of an instance contains the credential of the host, and the image writes it to the boot partition at its first start. Every process of a machine can read the metadata, and with it also obtain a token for the bucket. The image and the systems of the hosts at Google Cloud therefore contain this rule of nftables from the first start:
 
 ```text
 ip daddr 169.254.169.254 tcp dport 80 meta skuid != 0 reject
@@ -206,4 +206,4 @@ The credentials of the vendors are encrypted in the configuration, and on no hos
 ## Unresolved questions
 
 1. Whether the vendors behave as the stand-in does. Nothing has run against an account.
-2. How the image of a release gets into Google Cloud. `nix build .#image-google-cloud` builds it.
+2. How the image of a release gets into Google Cloud. `nix build .#packages.aarch64-linux.image` builds it, and Google Cloud imports an archive of `disk.raw`, which `tar --format=oldgnu -Sczf locket.tar.gz disk.raw` makes.

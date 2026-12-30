@@ -11,6 +11,7 @@ let
       inputs
       // {
         self.outPath = "${self}/example";
+        locket.nixosModules = self.nixosModules;
         locket.lib.mkFlake =
           args: base:
           self.lib.mkFlake args {
@@ -117,7 +118,10 @@ let
       expr = { inherit (value hosts "hosts" "workstation") secrets saves; };
       expected = {
         secrets = { inherit (secrets) "alice/github"; };
-        saves = [ "workstation/mirror" ];
+        saves = [
+          "workstation"
+          "workstation/mirror"
+        ];
       };
     };
     testSecrets = {
@@ -146,6 +150,44 @@ let
           ".config/git/config"
         ];
       };
+    };
+    testState = {
+      expr = lib.mapAttrs (_: host: host.config.services.locket.state) hosts.nixosConfigurations;
+      expected = {
+        server = [
+          "/var/lib/acme"
+          "/var/lib/stalwart"
+          "/var/lib/hjem"
+        ];
+        workstation = [
+          "/var/lib/hjem"
+          "/home/alice/documents"
+          "/home/alice/.config/locket"
+        ];
+      };
+    };
+    # A module of a user is that of no other.
+    testStateOfUser = {
+      expr =
+        (changed {
+          services.locket.users = [ "bob" ];
+          users.users.bob.isNormalUser = true;
+          imports = [
+            { services.locket.state = [ "~/all" ]; }
+            {
+              _file = "/users/bob/default.nix";
+              services.locket.state = [ "~/his" ];
+            }
+          ];
+        }).config.services.locket.state;
+      expected = [
+        "/home/bob/his"
+        "/home/alice/all"
+        "/home/bob/all"
+        "/var/lib/acme"
+        "/var/lib/stalwart"
+        "/var/lib/hjem"
+      ];
     };
     testTriggers = {
       expr = hosts.nixosConfigurations.server.config.systemd.services.stalwart.restartTriggers;

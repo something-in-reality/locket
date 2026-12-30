@@ -126,6 +126,7 @@
         mkFlake = import ./nix/configuration.nix inputs;
         mkApp = import ./nix/app.nix { inherit each craneFor; };
       };
+      nixosModules.disk = ./nix/disk.nix;
       packages = each (
         pkgs:
         {
@@ -133,7 +134,7 @@
           inherit (workspace pkgs) switch;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          image-google-cloud = (import ./nix/image.nix { inherit self pkgs; }).config.system.build.image;
+          image = (import ./nix/image.nix { inherit self pkgs; }).config.system.build.image;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin (import ./nix/mac.nix { inherit self pkgs; })
       );
@@ -149,6 +150,7 @@
             browser = import ./nix/tests/browser.nix { inherit self pkgs; };
             deploy = import ./nix/tests/deploy.nix { inherit self pkgs; };
             google-cloud = import ./nix/tests/google-cloud.nix { inherit self pkgs; };
+            restore = import ./nix/tests/restore.nix { inherit self pkgs; };
             state = import ./nix/tests/state.nix { inherit self pkgs; };
           }
         )

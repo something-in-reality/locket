@@ -74,7 +74,7 @@ The list decides what is mounted, saved, frozen and restored.
 
 ### Disk
 
-`nixosModules.disk` declares the file systems of a disk with two partitions, which are found by their labels. A host that does not import it declares its own `fileSystems`, and none of this section and of "Restore" applies to it.
+`nixosModules.disk` declares the file systems of a disk with two partitions, which are found by their labels. A host that does not import it declares its own `fileSystems`, and nothing in this section applies to it.
 
 | Mounted at | From | |
 |---|---|---|
@@ -86,13 +86,15 @@ The list decides what is mounted, saved, frozen and restored.
 | `/etc/machine-id`, `/var/lib/nixos`, `/var/lib/systemd`, `/var/log`, `/var/lib/locket` | | not in the backup |
 | `/tmp`, `/var/cache`, `~/.cache` | | not in the backup, emptied at each start |
 
+The host key of `sshd` is in `/persist/etc/ssh`, and not in the backup.
+
 `persist` has every directory at the path that it has on the host. A disk whose partition `persist` was mounted at `/` is therefore used as it is.
 
 The initrd grows the partition `persist` to the end of the disk, and mounts what systemd and the activation need. The activation script `state` then creates each directory that is missing, as the user in whose home it is, and copies it to `persist`. A directory that has files when it is declared keeps them. Units of the type `mount`, which `local-fs.target` requires, mount the directories. systemd adds `RequiresMountsFor` for the `StateDirectory` of a service, so it starts after its mount, or not at all.
 
 > `r[state.kept]` A switch MUST fail before it changes the host if `persist` has a file that is in no directory of the table. It MUST name the file.
 
-This is a check of `system.preSwitchChecks`, so it runs when the system becomes that of the next boot. The outcome of the deployment is `failed` with the names, of which it prints 20. The user declares the directory or deletes the file. Empty files and `/etc`, which NixOS generates, do not count. A host changes to this layout, and from it, by a reboot, since `system.switch.inhibitors` contains the layout.
+This is a check of `system.preSwitchChecks`, so it runs when the system becomes that of the next boot. The outcome of the deployment is `failed` with the names, of which it prints 20. The user declares the directory or deletes the file. Empty files do not count, nor do those in a directory `.cache`, or those that NixOS generates, such as `/etc/passwd`. A host changes to this layout, and from it, by a reboot, since `system.switch.inhibitors` contains the layout.
 
 ### Backup
 
@@ -110,7 +112,7 @@ A service with a `StateDirectory` is therefore frozen with [`systemctl freeze`](
 
 ### Restore
 
-The image contains the file `/var/lib/locket/new`. While it exists, the state of the host has not been restored.
+The image contains the file `/var/lib/locket/new`. While it exists, the state of the host has not been restored. This also applies to a host with other file systems on the disk of the image.
 
 > `r[restore.first]` A service of the host MUST NOT start before the state is complete, unless the restore needs it.
 >
@@ -122,13 +124,13 @@ The image contains the file `/var/lib/locket/new`. While it exists, the state of
 image     locket.service ── copy ── boot ── reboot
 system    default.target = locket-restore.target
             ├─ the enabled services that are ordered before a target of the network
-            ├─ locket.service, sshd.socket, systemd-bless-boot.service
+            ├─ backup.socket, locket.service, sshd.socket, systemd-bless-boot.service
             └─ locket-restore.timer ── locket-restore.service ── rm /var/lib/locket/new ── default.target = multi-user.target
 ```
 
 1. The image waits for the credential of the host in its partition `esp`. It joins the locket, copies the system of the host, and reboots into it. The image never switches in place, since `system.switch.inhibitors` contains `image`.
-2. In the system of the host, a [generator](https://www.freedesktop.org/software/systemd/man/latest/systemd.generator.html) of systemd replaces `default.target` by `locket-restore.target` while the file exists. This target requires `sysinit.target` and wants what the host needs to be connected. It does not want `multi-user.target`, `sockets.target` or `timers.target`, so no other service starts.
-3. `locket-restore.service` waits until the host is connected, and restores the newest backup to `/persist` with the owners by name, since a new system can give a user another number. A host that has no backup is new, and nothing is restored.
+2. In the system of the host, a [generator](https://www.freedesktop.org/software/systemd/man/latest/systemd.generator.html) of systemd replaces `default.target` by `locket-restore.target` while the file exists. This target requires `sysinit.target` and wants what the host needs to be connected, and `backup.socket`, by which a log host reaches its own repository. It does not want `multi-user.target`, `sockets.target` or `timers.target`, so no other service starts.
+3. `locket-restore.service` waits until the host is connected, and restores the newest backup to the disk with the owners by name, since a new system can give a user another number. A host that has no backup is new, and nothing is restored.
 4. After the files have been written to the disk, the service removes `/var/lib/locket/new`, and starts the default target of the system.
 
 If the service fails, the timer starts it again 5 minutes after its end. It continues with the files that are there, and replaces those that differ from the backup. Until then, `failed-unit/<host>/locket-restore.service` is in the log, by `r[host.units]`, and `locket run root@<host>` opens a shell. The next deployment can replace a system whose restore fails. `restic-backups-state` does not run while the file exists, so the newest backup is never one of a part of the state.
@@ -216,9 +218,10 @@ A host can delete its own repository. The bucket retains deleted objects for the
 - A host that has been off is reported when somebody runs `locket diff`, unless an app waits for this time.
 - A mirror takes the space of the storage, and of what was deleted in the last 30 days.
 - A `StateDirectory` that is only in the unit file of a package, and not in `systemd.services`, has to be declared.
-- What is not declared is lost at a restart. This includes the host keys of `sshd` and passwords that `passwd` has set. A module declares them: `services.openssh.hostKeys` in a directory of `services.locket.state`, and `hashedPasswordFile`.
+- What is not declared is lost at a restart. This includes passwords that `passwd` has set, in place of which a module sets `hashedPasswordFile`.
 - The root file system is in memory, so a program that writes much to an undeclared directory uses memory.
 - A host that is restored is unavailable until all of its state is there.
+- The image has the drivers of NixOS without their firmware, which has 881 MB, so a machine whose network card needs firmware can't start from it. NixOS is installed there in another way.
 
 ## Rationale and alternatives
 

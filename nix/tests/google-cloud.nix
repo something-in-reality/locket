@@ -1,10 +1,8 @@
-# The image for Google Cloud starts, and stores the credential that the metadata contains.
+# The image starts in Google Cloud, and stores the credential that the metadata contains.
 { self, pkgs }:
 let
   inherit (pkgs) lib;
-  image = (import ../image.nix { inherit self pkgs; }).extendModules {
-    modules = [ "${self.inputs.nixpkgs}/nixos/modules/testing/test-instrumentation.nix" ];
-  };
+  image = import ./image.nix { inherit self pkgs; };
   # The metadata server, which answers only with the header.
   metadata = pkgs.writeText "nginx.conf" ''
     if ($http_metadata_flavor != Google) { return 403; }
@@ -46,6 +44,8 @@ pkgs.testers.runNixOSTest {
       useEFIBoot = true;
       # The only network is that of the metadata server, as in Google Cloud.
       qemu.networkingOptions = lib.mkForce [ ];
+      # `systemd-detect-virt` prints `google`.
+      qemu.options = [ "-smbios 'type=1,manufacturer=Google,product=Google Compute Engine'" ];
     };
   };
   testScript =
@@ -57,11 +57,10 @@ pkgs.testers.runNixOSTest {
 
       long = dt.timedelta(minutes=15)
       disk = server.state_dir / "server.qcow2"
-      subprocess.run(["tar", "-xzf", "${image.config.system.build.image}/locket.tar.gz", "-C", server.state_dir], check=True)
       qemu_img = "${nodes.server.virtualisation.qemu.package}/bin/qemu-img"
       # The disk of a machine is larger than the image.
-      subprocess.run([qemu_img, "convert", "-O", "qcow2", server.state_dir / "disk.raw", disk], check=True)
-      subprocess.run([qemu_img, "resize", disk, "20G"], check=True)
+      raw = "${image.disk}"
+      subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", raw, disk, "20G"], check=True)
 
       cloud.start()
       cloud.wait_for_unit("nginx")
@@ -81,7 +80,7 @@ pkgs.testers.runNixOSTest {
           server.fail(f"setpriv --reuid=1000 --clear-groups {get}")
 
       with subtest("the file system has the size of the disk"):
-          server.succeed("test $(df --output=size --block-size=1G / | tail -1) -ge 17")
+          server.succeed("test $(df --output=size --block-size=1G /persist | tail -1) -ge 17")
 
       with subtest("the credential is not replaced at the next start"):
           cloud.succeed("systemctl stop nginx")

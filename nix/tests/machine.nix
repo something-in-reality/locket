@@ -1,20 +1,15 @@
-# What a machine of a test has beside its system: the shell of the test's driver, and virtual hardware.
-{ lib, modulesPath, ... }:
+# What a machine of a test has beside its system: the shell of the test's driver, virtual hardware, and the programs of a user.
+{
+  lib,
+  modulesPath,
+  pkgs,
+  ...
+}:
 {
   imports = [
     "${modulesPath}/testing/test-instrumentation.nix"
     "${modulesPath}/profiles/minimal.nix"
   ];
-  fileSystems = {
-    "/" = {
-      device = "/dev/disk/by-partlabel/root";
-      fsType = "ext4";
-    };
-    "/boot" = {
-      device = "/dev/disk/by-partlabel/esp";
-      fsType = "vfat";
-    };
-  };
   # By this directory the driver copies files.
   fileSystems."/tmp/shared" = {
     device = "shared";
@@ -30,12 +25,26 @@
     loader.timeout = 0;
     loader.efi.canTouchEfiVariables = false;
   };
-  networking = {
-    useDHCP = false;
-    useNetworkd = true;
-    firewall.enable = false;
-  };
-  services.resolved.enable = false;
-  systemd.network.wait-online.enable = false;
+  # The hosts find each other by mDNS.
+  networking.firewall.enable = false;
+  # Without the source of nixpkgs, a machine copies less.
+  nixpkgs.flake.source = lib.mkForce null;
+  system.disableInstallerTools = true;
+  # The cache of the test does not sign.
+  nix.settings.require-sigs = false;
+  # `nix` evaluates and builds nothing: it prints what the flake check has evaluated, and everything is built.
+  environment.systemPackages = [
+    pkgs.git
+    (lib.hiPrio (
+      pkgs.writeShellScriptBin "nix" ''
+        case "$*" in
+          "eval --json .#"*) exec cat ~/evaluated/"''${3#.#}" ;;
+          # Without arguments, it would build the default package.
+          "build --no-link "*) ;;
+          *) echo "error: nix $*" >&2; exit 1 ;;
+        esac
+      ''
+    ))
+  ];
   system.stateVersion = lib.mkDefault "27.05";
 }

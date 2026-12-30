@@ -11,6 +11,10 @@ let
 in
 {
   imports = [ ./machine.nix ];
+  networking.useDHCP = false;
+  networking.useNetworkd = true;
+  services.resolved.enable = false;
+  systemd.network.wait-online.enable = false;
   # The driver numbers the machines by their names: `internet`, `server`, `workstation`.
   systemd.network.networks = lib.genAttrs' [ "2" "3" ] (number: {
     name = "vlan-${number}";
@@ -41,35 +45,21 @@ in
     };
     script = "test $(cat $CREDENTIALS_DIRECTORY/relay) = password";
   };
+  # What the user of the workstation has in the home of root.
+  services.locket.state = [ "/root" ];
+  systemd.targets.locket-restore.wants = [ "backdoor.service" ];
   # The boot does not end while this file exists.
   systemd.services.slow-boot = {
     wantedBy = [ "multi-user.target" ];
-    unitConfig.ConditionPathExists = "/var/lib/slow-boot";
+    unitConfig.ConditionPathExists = "/root/slow-boot";
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
     };
-    script = "while test -e /var/lib/slow-boot; do sleep 1; done";
+    script = "while test -e /root/slow-boot; do sleep 1; done";
   };
   # Its voices have 700 MB.
   services.speechd.enable = false;
-  # What the user of the workstation runs. `nix` evaluates and builds nothing: it prints what the flake check has
-  # evaluated, and everything is built.
-  environment.systemPackages = [
-    pkgs.git
-    (lib.hiPrio (
-      pkgs.writeShellScriptBin "nix" ''
-        case "$*" in
-          "eval --json .#"*) exec cat ~/evaluated/"''${3#.#}" ;;
-          # Without arguments, it would build the default package.
-          "build --no-link "*) ;;
-          *) echo "error: nix $*" >&2; exit 1 ;;
-        esac
-      ''
-    ))
-  ];
   system.switch.inhibitors.test = lib.mkDefault "1";
   security.pki.certificateFiles = [ ./ca.pem ];
-  # The cache of the test does not sign.
-  nix.settings.require-sigs = false;
 }

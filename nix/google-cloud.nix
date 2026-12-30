@@ -1,7 +1,4 @@
-# A host that is a machine of Google Cloud, and the image with which such a machine starts.
-#
-# The metadata of the machine contains the credential of the host. A host with a disk of another layout declares its own
-# `fileSystems`.
+# A host that is a machine of Google Cloud, and the image. The metadata of the machine contains the credential of the host.
 {
   config,
   lib,
@@ -24,19 +21,7 @@ let
   '';
 in
 {
-  fileSystems = lib.mapAttrs (_: lib.mkDefault) {
-    "/" = {
-      device = "/dev/disk/by-label/nixos";
-      fsType = "ext4";
-      autoResize = true;
-    };
-    "/boot" = {
-      device = "/dev/disk/by-label/ESP";
-      fsType = "vfat";
-    };
-  };
   boot = {
-    growPartition = config.fileSystems."/".autoResize;
     initrd.availableKernelModules = [
       "nvme"
       "virtio_pci"
@@ -69,6 +54,7 @@ in
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
       unitConfig = {
+        ConditionVirtualization = "google";
         ConditionPathExists = "!${esp}/loader/credentials/locket-host.cred";
         RequiresMountsFor = esp;
       };

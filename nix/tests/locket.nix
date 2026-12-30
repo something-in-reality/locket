@@ -15,13 +15,7 @@ let
   platform = pkgs.stdenv.hostPlatform.system;
   locket = self.packages.${platform}.default;
 
-  # A certificate for each name of the internet, and the authority that has signed them.
-  certificates = pkgs.runCommand "certificates" { nativeBuildInputs = [ pkgs.minica ]; } ''
-    mkdir $out && cd $out
-    minica --domains cache.nixos.org
-    minica --domains api.cloudflare.com
-    minica --domains api.resend.com
-  '';
+  image = import ./image.nix { inherit self pkgs; };
 
   rootKey = lib.concatStringsSep " " (lib.replicate 23 "abandon" ++ [ "art" ]);
 
@@ -37,7 +31,7 @@ let
       mkdir modules/test
       cp ${./locket/test.nix} modules/test/default.nix
       cp ${./machine.nix} modules/test/machine.nix
-      cp ${certificates}/minica.pem modules/test/ca.pem
+      cp ${image.certificates}/minica.pem modules/test/ca.pem
       export XDG_CONFIG_HOME=$TMPDIR
       mkdir $TMPDIR/locket
       echo ${rootKey} > $TMPDIR/locket/root.key
@@ -141,37 +135,18 @@ let
     )
   ) descriptions;
 
-  # What every host starts from, with `paths` in its store.
-  image =
-    paths:
-    (self.inputs.nixpkgs.lib.nixosSystem {
-      specialArgs.inputs.locket = self;
-      modules = [
-        (import ../host.nix {
-          package = locket;
-          public = false;
-        })
-        ../state.nix
-        "${repositories.example}/example/modules/test"
-        (import ./disk.nix paths)
-        { nixpkgs.hostPlatform = platform; }
-      ];
-    }).config.system.build;
-
-  # The disks, of which that of the workstation has what its user has built before.
-  disksFor = versions: {
-    server = (image [ ]).image;
-    workstation =
-      (image (
-        lib.concatMap ({ hosts, apps }: lib.attrValues hosts ++ lib.attrValues apps) (
-          lib.attrVals versions descriptions
-        )
-      )).image;
-  };
+  # What the user of the workstation has built before.
+  builtOf =
+    names:
+    pkgs.closureInfo {
+      rootPaths = lib.concatMap ({ hosts, apps }: lib.attrValues hosts ++ lib.attrValues apps) (
+        lib.attrVals names descriptions
+      );
+    };
 
   # The packages of the hosts, without what the configuration generates.
   cached = [
-    (image [ ]).toplevel
+    image.toplevel
   ]
   ++ lib.concatMap (
     { config, ... }:
@@ -188,6 +163,8 @@ let
       directBoot.enable = false;
       mountHostNixStore = false;
       useEFIBoot = true;
+      # The only network is that of `internet`.
+      qemu.networkingOptions = lib.mkForce [ ];
     };
   };
 
@@ -203,12 +180,14 @@ let
       name = "locket-${version}";
       globalTimeout = 60 * 60;
       nodes = {
-        internet = import ./locket/internet.nix {
-          inherit certificates;
+        internet = import ./internet.nix {
+          inherit (image) certificates;
           paths = cached;
         };
         server = node 1024;
-        workstation = node 1024;
+        workstation = lib.recursiveUpdate (node 1024) {
+          virtualisation.mountHostNixStore = true;
+        };
       };
       testScript =
         { nodes, ... }:
@@ -217,7 +196,8 @@ let
 
           repositories = ${builtins.toJSON (lib.getAttrs used repositories)}
           evaluated = ${builtins.toJSON (lib.getAttrs used evaluated)}
-          disks = ${builtins.toJSON (disksFor used)}
+          disk = "${image.disk}"
+          built = "${builtOf used}"
           root_key = "${rootKey}"
           qemu_img = "${nodes.server.virtualisation.qemu.package}/bin/qemu-img"
           ${builtins.readFile ./locket/common.py}

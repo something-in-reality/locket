@@ -4,7 +4,7 @@ Locket manages a few machines with NixOS or nix-darwin, and small web apps on th
 everything on your machine. Each host then switches itself, and one with NixOS returns to its previous system if the new one
 does not start.
 
-**Status: 0.7.** Disk images other than that for Google Cloud, and servers without UEFI are missing.
+**Status: 0.7.** Servers without UEFI are missing, and those whose network card needs firmware.
 
 ## You need
 - NixOS on each host, started by UEFI, or [macOS](rfcs/0005-macos.md)
@@ -31,17 +31,33 @@ words down.** Every other key is derived from them, and nobody can restore them.
 From then on: edit, commit, `locket deploy`. `locket diff` prints what would change.
 
 ## Another host
-1. On the new machine, print its hardware: `nixos-generate-config --show-hardware-config`. Write it to
-   `modules/<host>/hardware.nix`, beside a `default.nix` like that of the first host.
-2. Declare it in `flake.nix`: `hosts.<host> = { platform = "x86_64-linux"; users = [ "alice" ]; modules = [ "base" "<host>" ]; };`
+1. Declare it in `flake.nix`: `hosts.<host> = { platform = "x86_64-linux"; users = [ "alice" ]; modules = [ "base" "<host>" ]; };`
+2. Write `modules/<host>/default.nix`, with what its hardware needs and the disk of the image:
+
+```nix
+{ inputs, ... }:
+{
+  imports = [ inputs.locket.nixosModules.disk ];
+  boot.loader.systemd-boot.enable = true;
+  boot.initrd.availableKernelModules = [ "nvme" "virtio_blk" "virtio_pci" ];
+  system.stateVersion = "27.05";
+}
+```
+
 3. If it is the one that is always on, name it in `log.hosts` before the first deployment.
-4. Commit, and give it its credential and its first system:
+4. Commit, and run `locket deploy`.
+5. Write the image of its platform to its disk, and its credential to the partition `esp`:
 
 ```console
-$ locket key <host> | ssh root@<host> 'install -D -m 600 /dev/stdin /boot/loader/credentials/locket-host.cred'
-$ nixos-rebuild switch --install-bootloader --flake .#<host> --target-host root@<host>
-$ locket deploy
+$ nix build github:something-in-reality/locket#packages.x86_64-linux.image
+$ zstd -d < result/locket.raw.zst | sudo dd of=/dev/<disk> bs=4M conv=fsync
+$ sudo mount /dev/disk/by-partlabel/esp /mnt && sudo mkdir -p /mnt/loader/credentials
+$ locket key <host> | sudo tee /mnt/loader/credentials/locket-host.cred > /dev/null && sudo umount /mnt
 ```
+
+The machine that starts from this disk switches to its system. A host that already has NixOS keeps its disk: write its
+`nixos-generate-config --show-hardware-config` to `modules/<host>/hardware.nix` in place of the import, copy the credential to
+`/boot/loader/credentials/locket-host.cred`, and run `nixos-rebuild switch --install-bootloader --flake .#<host> --target-host root@<host>`.
 
 The credential is secret. `locket run <host>` opens a shell there, without an open port.
 
@@ -50,6 +66,11 @@ On a Mac, this command is in place of the steps 1 and 4. It asks for the output 
 ```console
 $ bash -c "$(curl -fsSL https://raw.githubusercontent.com/something-in-reality/locket/main/nix/install.sh)"
 ```
+
+## State
+On the disk of the image, only declared directories survive a restart: the `StateDirectory` of each service, and
+`services.locket.state = [ "/srv/photos" "~/notes" ];`. They are in an encrypted backup every hour, and a new disk is restored
+from it. [`rfcs/0004-state.md`](rfcs/0004-state.md) describes this, and how to restore a single directory.
 
 ## Secrets
 - `locket secret seal modules/mail/relay.secret` asks for a secret and encrypts it. The hosts with the module `mail` have it
@@ -75,7 +96,7 @@ Keep the 24 words and this repository. `log.mirrors = [ "<host>" ]` in `flake.ni
 host, in `/var/lib/locket/mirror/storage`.
 
 - **Your machine:** clone the repository, and write the words to `~/.config/locket/root.key`.
-- **A host:** install NixOS, and add it again like another host. Its keys are the same.
+- **A host:** write the image and its credential to a new disk. Its keys are the same, and it restores its state.
 - **The storage of the log:** put the copy in its place, and restart `locket` on the log host. Without a copy, the state of all
   apps is lost. The hosts keep running. Restart `locket` on each before the next deployment, since they expect a higher
   number than its first one.
