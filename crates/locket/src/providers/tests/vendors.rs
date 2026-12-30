@@ -198,7 +198,9 @@ impl Server {
         let holds_data = |path: &String| {
             let kind = path.rsplit('/').nth(1).unwrap_or_default();
             path.starts_with("repos/")
-                || ["zones", "b", "disks", "instances", "addresses"].contains(&kind)
+                || kind == "zones"
+                || path.starts_with("storage/")
+                || path.starts_with(PROJECT)
         };
         self.state().into_keys().filter(holds_data).collect()
     }
@@ -287,7 +289,8 @@ impl State {
         let is_same = |it: &Value| {
             ["type", "content", "priority"].iter().all(|field| it[field] == record[field])
         };
-        let is_known = ["A", "CAA", "CNAME", "MX", "NS", "TXT"].contains(&text(record, "type"));
+        let is_known =
+            ["A", "CAA", "CNAME", "MX", "NS", "SRV", "TXT"].contains(&text(record, "type"));
         !is_known || same.any(|it| is_exclusive(record) || is_exclusive(&it) || is_same(&it))
     }
 
@@ -338,6 +341,9 @@ impl State {
                 }
                 for rule in body["rules"].as_array_mut().unwrap() {
                     rule["version"] = "1".into();
+                    if rule["enabled"].is_null() {
+                        rule["enabled"] = true.into();
+                    }
                 }
                 let path = format!("{ZONES}/{zone}/rulesets/{phase}");
                 self.resources.insert(path, body.clone());
@@ -424,7 +430,7 @@ impl State {
             }
             ("PATCH", ["repos", ..]) => {
                 let is_archived = self.resources.get(path).is_some_and(|it| it["archived"] == true);
-                if is_archived && body != json!({ "archived": false }) {
+                if is_archived && body["archived"] != false {
                     let message = "Repository was archived so is read-only.";
                     return (403, json!({ "message": message }));
                 }

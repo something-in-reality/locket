@@ -262,9 +262,8 @@ async fn what_a_new_zone_contains_is_deleted_by_name() {
     assert_eq!(run.deploy(&server).await, [net, old]);
 
     run.records = json!([a("a.badexample.org", "203.0.113.7")]);
-    let error =
-        "no zone in `cloudflare.zones` contains the record `a.badexample.org A 203.0.113.7`";
-    assert_eq!(run.run(&server, false).await.1.unwrap_err().root_cause().to_string(), error);
+    let error = run.error(&server).await;
+    assert!(error.starts_with("the record `a.badexample.org A 203.0.113.7` is not in"), "{error}");
     run.resources = json!({ "zones": { "example.com": zone(&json!([]))["zones"]["example.org"] } });
     assert!(run.error(&server).await.starts_with("the token does not reach a zone `example.com`"));
 }
@@ -284,22 +283,50 @@ async fn a_record_has_one_form() {
     let caas = [caa("issue", "letsencrypt.org"), caa("iodef", "mailto:alice@example.org")];
     let alias = json!({ "name": "www.example.org", "type": "CNAME", "content": "example.net",
         "ttl": 60, "proxied": true });
-    let text = json!({ "name": "example.org", "type": "TXT", "content": "\"v=spf1\" \" -all\"" });
-    server.zone("example.org", &[alias, text, caas[0].clone(), caas[1].clone(), mx(20)]);
+    let text = |content: &str| json!({ "name": "example.org", "type": "TXT", "content": content });
+    let srv = |target: &str| {
+        json!({ "name": "_sip._tcp.example.org", "type": "SRV",
+            "data": { "priority": 0, "weight": 5, "port": 5060, "target": target } })
+    };
+    let quoted = text(r#""say \" ""#);
+    let present = [alias, text(r#""v=spf1" " -all""#), srv("sip.example.org")];
+    server.zone("example.org", &[&present[..], &caas, &[mx(20)]].concat());
+    // Email Routing manages this record.
+    let mut foreign = json!({ "name": "example.org", "type": "MX", "content": "route.example.net",
+        "priority": 5 });
+    foreign["meta"] = json!({ "read_only": true });
+    server.insert_record("example.org", &foreign);
+    foreign.as_object_mut().unwrap().remove("meta");
     let records = json!([
         { "name": "WWW.example.org.", "type": "CNAME", "content": "Example.net." },
-        { "name": "@", "type": "TXT", "content": "v=spf1 -all" },
-        caas[0], caas[1], mx(20),
+        text("v=spf1 -all"), quoted, srv("SIP.example.org."), caas[0], caas[1], mx(20), foreign,
     ]);
     let run = Run::new("cloudflare", json!({ "zones": { "example.org": { "records": records } } }));
-    assert_eq!(run.deploy(&server).await, [format!("+ record/{MARK}")]);
+    let new = r#"+ record/example.org TXT "say \" ""#;
+    assert_eq!(run.deploy(&server).await, [&format!("+ record/{MARK}"), new]);
     server.insert_record("example.org", &mx(10));
     assert_eq!(run.deploy(&server).await, ["- record/example.org MX 10 mx.example.net"]);
 
-    // A relative name, and a value that changes. What is not declared remains as it is.
+    // Two records exchange their priorities.
+    let mut other = mx(10);
+    other["content"] = "mx.example.com".into();
+    let mut two = run.clone();
+    let records = &mut two.resources["zones"]["example.org"]["records"];
+    records.as_array_mut().unwrap().push(other);
+    two.deploy(&server).await;
+    let records = &mut two.resources["zones"]["example.org"]["records"];
+    (records[6]["priority"], records[8]["priority"]) = (10.into(), 20.into());
+    let lines = [
+        "~ record/example.org MX 10 mx.example.net  priority 20 -> 10",
+        "~ record/example.org MX 20 mx.example.com  priority 10 -> 20",
+    ];
+    assert_eq!(two.deploy(&server).await, lines);
+    run.deploy(&server).await;
+
+    // A value changes. What is not declared remains as it is.
     let mut run = run;
-    run.resources["zones"]["example.org"]["records"][0] =
-        json!({ "name": "www", "type": "CNAME", "content": "example.com" });
+    let mut www = json!({ "name": "www.example.org", "type": "CNAME", "content": "example.com" });
+    run.resources["zones"]["example.org"]["records"][0] = www.clone();
     let lines = [
         "- record/www.example.org CNAME example.net",
         "+ record/www.example.org CNAME example.com",
@@ -307,6 +334,16 @@ async fn a_record_has_one_form() {
     assert_eq!(run.deploy(&server).await, lines);
     let record = server.records().into_iter().find(|it| it["type"] == "CNAME").unwrap();
     assert_eq!([&record["ttl"], &record["proxied"]], [&json!(60), &json!(true)]);
+
+    for (name, error) in [
+        ("www", "`www CNAME example.com` is not in its zone, or in none that is declared"),
+        ("www.example.net", "`www.example.net CNAME example.com` is not in its zone, or in none"),
+        ("b\u{fc}cher.example.org", "has a name that is not in ASCII"),
+    ] {
+        www["name"] = name.into();
+        run.resources["zones"]["example.org"]["records"][0] = www.clone();
+        assert!(run.error(&server).await.contains(error));
+    }
 }
 
 // r[provider.atomic]
@@ -318,8 +355,11 @@ async fn a_change_that_is_refused_leaves_all_records() {
     Run::new("cloudflare", zone(&old)).deploy(&server).await;
     let before = server.records();
     let alias = json!({ "name": "b.example.org", "type": "CNAME", "content": "example.net" });
-    let mut new =
-        [a("a.example.org", "203.0.113.2"), alias, json!({ "name": "c", "type": "NONE" })];
+    let mut new = [
+        a("a.example.org", "203.0.113.2"),
+        alias,
+        json!({ "name": "c.example.org", "type": "NONE" }),
+    ];
     let refused = Run::new("cloudflare", zone(&json!(new)));
     let error = refused.run(&server, false).await.1.unwrap_err();
     assert!(format!("{error:#}").contains("status 400"), "{error:#}");
@@ -434,12 +474,16 @@ async fn a_repository_is_deleted_by_name() {
     ];
     assert_eq!(run.deploy(&server).await, lines);
 
-    // An archived repository changes, and is archived again.
+    // An archived repository changes only if it no longer is.
     run.resources["repositories"]["alice/old"]["archived"] = true.into();
     assert_eq!(run.deploy(&server).await, ["~ repository/alice/old  archived false -> true"]);
     run.resources["repositories"]["alice/old"] = json!({ "has_wiki": false });
-    assert_eq!(run.deploy(&server).await, ["~ repository/alice/old  has_wiki true -> false"]);
-    assert_eq!(server.get("repos/alice/old")["archived"], true);
+    let error = "`repository/alice/old` is archived, so its settings can't change: declare \
+        `archived = false`";
+    assert_eq!(run.error(&server).await, error);
+    run.resources["repositories"]["alice/old"]["archived"] = false.into();
+    let line = "~ repository/alice/old  archived true -> false, has_wiki true -> false";
+    assert_eq!(run.deploy(&server).await, [line]);
 
     run.resources["repositories"].as_object_mut().unwrap().remove("lab/notes");
     assert_eq!(run.deploy(&server).await, ["! repository/lab/notes  is not declared"]);
@@ -452,7 +496,7 @@ async fn a_repository_is_deleted_by_name() {
 async fn what_is_not_declared_does_not_change() {
     let server = Server::default();
     server.organization("lab", &["alice"]);
-    let notes = json!({ "full_name": "alice/notes", "private": false, "archived": true,
+    let notes = json!({ "full_name": "alice/notes", "private": false, "archived": false,
         "has_wiki": true, "description": "Old" });
     server.insert("repos/alice/notes", notes.clone());
     let resources = json!({ "organizations": { "lab": { "members": { "alice": "admin" } } },
@@ -475,8 +519,30 @@ async fn what_is_not_declared_does_not_change() {
         "proxied": true });
     server.zone("example.org", &[www]);
     let www = json!({ "name": "www.example.org", "type": "A", "content": "203.0.113.1" });
-    let run = Run::new("cloudflare", json!({ "zones": { "example.org": { "records": [www] } } }));
+    let mut run =
+        Run::new("cloudflare", json!({ "zones": { "example.org": { "records": [www] } } }));
     assert_eq!(run.deploy(&server).await, [format!("+ record/{MARK}")]);
+
+    // A rule that is not enabled, beside another one that changes.
+    let rule = |expression: &str| json!({ "action": "block", "expression": expression });
+    let phase = "http_request_firewall_custom";
+    let mut declare = async |rules: Value| {
+        run.resources["zones"]["example.org"]["rules"] = json!({ phase: rules });
+        run.deploy(&server).await
+    };
+    declare(json!([rule("a"), rule("b")])).await;
+    let path = format!("client/v4/zones/example.org/rulesets/{phase}");
+    let mut ruleset = server.get(&path);
+    (ruleset["description"], ruleset["rules"][0]["enabled"]) = ("Mine".into(), false.into());
+    server.insert(&path, ruleset);
+    assert_eq!(declare(json!([rule("a"), rule("b")])).await, [""; 0]);
+    let mut stricter = rule("a");
+    stricter["action"] = "log".into();
+    declare(json!([rule("c"), stricter])).await;
+    let ruleset = server.get(&path);
+    let enabled = [&ruleset["rules"][0]["enabled"], &ruleset["rules"][1]["enabled"]];
+    assert_eq!(enabled, [true, false]);
+    assert_eq!(ruleset["description"], "Mine");
 
     // The firewall and the snapshots of a machine.
     let server = Server::default();
@@ -485,9 +551,16 @@ async fn what_is_not_declared_does_not_change() {
     resources["machines"]["server"] = json!({ "type": "small", "disk": 20 });
     resources["buckets"]["log"]["location"] = "EU".into();
     assert_eq!(Run::new("google-cloud", resources.clone()).deploy(&server).await, [""; 0]);
-    // A new machine has every port open, and no snapshots.
+    // A new machine has every port open, and no snapshots. The rule is that of another release.
+    let path = "compute/v1/projects/example/global/firewalls/locket";
+    server.insert(
+        path,
+        json!({ "name": "locket", "targetTags": ["locket"],
+        "selfLink": format!("https://www.googleapis.com/{path}") }),
+    );
     resources["machines"]["web"] = json!({ "type": "small", "disk": 20 });
-    let lines = ["+ firewall/web", "+ address/web", "+ machine/web"];
+    let old = "! firewall/locket  is not declared";
+    let lines = ["+ firewall/web", "+ address/web", "+ machine/web", old];
     assert_eq!(Run::new("google-cloud", resources).deploy(&server).await, lines);
 }
 
@@ -540,24 +613,52 @@ async fn a_machine_is_deleted_by_name() {
     let lines = [
         r#"~ disk/server  sizeGb "20" -> "30""#,
         "~ disk/server  snapshots off",
-        "- schedule/server",
+        "! schedule/server  is not declared",
     ];
     assert_eq!(Run::new("google-cloud", larger).deploy(&server).await, lines);
     let error = "`disk/server` has 30 GiB, and a disk can't become smaller than it is";
-    assert_eq!(run.run(&server, false).await.1.unwrap_err().root_cause().to_string(), error);
+    assert_eq!(run.error(&server).await, error);
 
     let none = Run::new("google-cloud", project(zone, "small", 20, &[]));
-    let kept = ["machine", "disk", "address", "firewall"];
-    let kept = kept.map(|kind| format!("! {kind}/server  is not declared"));
-    assert_eq!(none.deploy(&server).await[..4], kept);
+    let kept = |kind: &str| format!("! {kind}/server  is not declared");
+    let all = ["machine", "disk", "address", "firewall", "schedule"].map(kept);
+    assert_eq!(none.deploy(&server).await[..5], all);
     let lines = none.delete("machine/server").deploy(&server).await;
-    let address =
-        "! address/server  is not declared, and Locket makes a machine again for this name";
-    assert_eq!(lines[..4], ["- machine/server", &kept[1], address, "- firewall/server"]);
+    let address = "! address/server  has no machine: Locket makes one again for this name";
+    let after = ["- machine/server", &all[1], &all[2], address, &all[3], &all[4]];
+    assert_eq!(lines[..6], after);
     assert_eq!(server.get("zones/us-central1-a/disks/server")["sizeGb"], "30");
-    let lines = none.delete("address/server").deploy(&server).await;
-    let schedule = "! schedule/server  is not declared";
-    assert_eq!(lines, [&kept[1], "- address/server", schedule]);
+    let mut none = none;
+    none.deletes =
+        ["address/server", "firewall/server", "schedule/server"].map(str::to_owned).into();
+    let lines = none.deploy(&server).await;
+    assert_eq!(lines, [&all[1], "- address/server", "- firewall/server", "- schedule/server"]);
+}
+
+// r[provider.first]
+#[tokio::test(start_paused = true)]
+async fn all_machines_are_checked_before_one_changes() {
+    let (server, zone) = (Server::default(), "us-central1-a");
+    let old = project(zone, "small", 20, &["server", "web"]);
+    Run::new("google-cloud", old.clone()).deploy(&server).await;
+    let mut new = old;
+    new["machines"]["server"]["disk"] = 30.into();
+    new["machines"]["server"]["allowed"] = json!([]);
+    new["buckets"] = json!({ "photos": {} });
+    let before = server.state();
+    for (field, value, error) in [
+        ("type", json!("large"), "/small`: declare it so, or change it"),
+        ("disk", json!(10), "a disk can't become smaller than it is"),
+        ("name", json!("other"), "`web` has a machine elsewhere: declare none in this project"),
+    ] {
+        let mut wrong = Run::new("google-cloud", new.clone());
+        wrong.resources["machines"]["web"][field] = value;
+        wrong.hosts = vec!["web".to_owned()];
+        server.insert("storage/v1/b/log/o/manifest", json!({}));
+        assert!(wrong.error(&server).await.ends_with(error));
+        server.remove("storage/v1/b/log/o/manifest");
+        assert_eq!(server.state(), before);
+    }
 }
 
 // r[provider.complete]
@@ -702,9 +803,7 @@ async fn a_host_has_one_machine() {
 
     // The log host is down, so only the storage says that it exists.
     server.insert("storage/v1/b/log/o/manifest", json!({}));
-    let is_open = |server: &Server| server.state().keys().any(|path| path.contains("/firewalls/"));
     assert!(small.error(&server).await.ends_with(ELSEWHERE));
-    assert!(!is_open(&server));
     // The log knows the host.
     let mut web = Run::new("google-cloud", project(zone, "small", 20, &["web"]));
     web.hosts = vec!["web".to_owned()];
@@ -815,8 +914,8 @@ fn random_run(vendor: &'static str, random: &mut StdRng) -> Run {
                 );
                 (
                     format!("{owner}/{name}"),
-                    json!({ "private": random.random::<bool>(),
-                    "has_wiki": wiki, "archived": random.random::<bool>() }),
+                    json!({ "private": random.random::<bool>(), "has_wiki": wiki,
+                        "archived": false }),
                 )
             };
             let repositories: Value = names.iter().map(&mut repository).collect();

@@ -41,7 +41,7 @@ $ locket diff
 ! repository/alice/old  is not declared
 ```
 
-A line names the kind and the name of a resource. `+` makes it, `-` deletes it, and `~` changes the settings that follow, each with its present and its declared value. `!` names what exists and is not declared, and remains since it holds data. To delete it:
+A line names the kind and the name of a resource. `+` makes it, `-` deletes it, and `~` changes the settings that follow, each with its present and its declared value. `!` names what exists and is not declared, and remains. To delete it:
 
 ```console
 $ locket deploy --delete repository/alice/old
@@ -170,7 +170,7 @@ The runtime repeats a request after an error of the network, a status 5xx, 408, 
 
 `locket deploy` first checks the configuration: the commit, the evaluation, the links of the apps and the secrets. Then it runs the providers of machines, builds the systems, which a new machine can do, and stores them. If the log does not answer, its host can lack its machine, without which there is no deployed commit to compare. In this case the providers first make only this machine and what it needs, and `locket deploy` says so.
 
-> `r[provider.first]` `locket deploy` MUST NOT change a resource before the checks that can refuse the deployment, except that it makes the missing machine of the log host.
+> `r[provider.first]` `locket deploy` MUST NOT change a resource before the checks that can refuse the deployment, except that it makes the missing machine of the log host. A provider of machines MUST check all of them before it changes one.
 
 It runs the providers of records before it publishes the configuration: a public host orders the certificate of a new name as soon as it has the configuration, and a certificate authority limits the orders that fail because the name does not resolve. The others run after the hosts have switched, so an outage of GitHub does not prevent a deployment.
 
@@ -185,15 +185,15 @@ The records contain the addresses of all public hosts, `address/<host>` in the l
 
 ### Deleting
 
-A provider reads everything that it can manage in a declared zone, organization or project, and of each user who owns a declared repository. What is not declared there is deleted, except what holds data:
+A provider reads everything that it can manage in a declared zone, organization or project, and of each user who owns a declared repository. What is not declared there is deleted, except what holds data or can be in use by something that Locket does not know:
 
-| Vendor | Holds data | Is deleted |
+| Vendor | Remains | Is deleted |
 |---|---|---|
 | Cloudflare | `zone`; each `record` and the `rules` of a zone without the mark of Locket | `record`, `rules` |
 | GitHub | `repository` | `member` |
-| Google Cloud | `machine`, `disk`, `bucket`, `address`, which Google Cloud does not assign again | `firewall`, `schedule`, unless a machine or a disk that is not declared remains, which can use them |
+| Google Cloud | everything | nothing |
 
-> `r[provider.deleted]` A resource that holds data MUST NOT be deleted unless `--delete` contains its name. `locket diff` and `locket deploy` MUST name it.
+> `r[provider.deleted]` A resource that remains MUST NOT be deleted unless `--delete` contains its name. `locket diff` and `locket deploy` MUST name it.
 
 `--delete` takes the text after `! `, and can be repeated. If a name in it was not deleted, `locket deploy` fails. A machine is deleted without its disk.
 
@@ -205,15 +205,15 @@ A zone has `settings`, `bots`, which are the fields of [Bot Management](https://
 
 > `r[provider.names]` A declared zone MUST contain the records of the apps, the modules and `records`, and no other once it has the mark. A zone that is not declared MUST NOT be changed.
 
-The mark is a record, as [external-dns](https://kubernetes-sigs.github.io/external-dns/latest/docs/registry/txt/) uses one: `_locket.<zone>`, of the type TXT, says that Locket deletes what is not declared. Locket adds it when the zone has only declared records and rules. Until then, those that are not declared remain. If the user deletes the mark, the zone is as it was before. Records that another product of Cloudflare manages always remain, and are not printed.
+The mark is a record, as [external-dns](https://kubernetes-sigs.github.io/external-dns/latest/docs/registry/txt/) uses one: `_locket.<zone>`, of the type TXT, says that Locket deletes what is not declared. Locket adds it when the zone has only declared records and rules. Until then, those that are not declared remain. If the user deletes the mark, the zone is as it was before. Records that another product of Cloudflare manages always remain, and are not printed. One of them can be declared.
 
-Records are compared by their full names in lower case, their types and their values. The value of a TXT record is the text of all its parts. Some types [exclude](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/) others with the same name: a CNAME excludes an A, an AAAA and another CNAME, and an NS below the name of the zone excludes every other type except DS. The records with one name and type are declared as a whole, so one that remains, such as a TXT record that verifies the domain, also excludes a new one.
+A record is declared with its whole name in ASCII, and one that is not in its zone is an error. Records are compared by their names, their types and their values, without the case of a name and its final dot. The value of a TXT record is the text of all its parts. Some types [exclude](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/) others with the same name: a CNAME excludes an A, an AAAA and another CNAME, and an NS below the name of the zone excludes every other type except DS. The records with one name and type are declared as a whole, so one that remains, such as a TXT record that verifies the domain, also excludes a new one.
 
 > `r[provider.conflict]` If a record that remains excludes a declared one, the provider MUST change nothing in the zone, and MUST return an error with both names.
 >
 > `r[provider.atomic]` The records of a zone MUST change in one transaction.
 
-The transaction is a [batch](https://developers.cloudflare.com/dns/manage-dns-records/how-to/batch-record-changes/): if Cloudflare refuses one change, it makes none. A new value changes the present record with the name and type, which keeps the fields that are not declared, such as `proxied`. A batch has at most 200 changes in a zone with the plan Free, and 3,500 in others. Cloudflare refuses a larger one.
+The transaction is a [batch](https://developers.cloudflare.com/dns/manage-dns-records/how-to/batch-record-changes/): if Cloudflare refuses one change, it makes none. The rules of a phase are declared as a whole, and a rule that has the expression of a present one keeps its fields that are not declared, such as `enabled`. A new value changes the present record with the name and type, which keeps the fields that are not declared, such as `proxied`. A batch has at most 200 changes in a zone with the plan Free, and 3,500 in others. Cloudflare refuses a larger one.
 
 The records of modules are those in `services.locket.records`, with the fields of Cloudflare's API. A record without a type has the addresses of the public hosts:
 
@@ -228,7 +228,7 @@ A record belongs to the declared zone with the longest name that contains it. A 
 
 ### GitHub
 
-An organization has `settings` and `members`. A user who is invited counts as a member. An organization cannot be created by the API, so the error for a missing one names it. A repository belongs to a declared organization or to the user of the token. An archived repository is read-only: if another setting of it changes, it is unarchived for the change. GitHub does not distinguish the case of names, and neither does Locket. The old name of a renamed repository leads to the new one until another repository takes it.
+An organization has `settings` and `members`. A user who is invited counts as a member. An organization cannot be created by the API, so the error for a missing one names it. A repository belongs to a declared organization or to the user of the token. An archived repository is read-only, so a change of another setting is an error, unless `archived = false` is declared. GitHub does not distinguish the case of names, and neither does Locket. The old name of a renamed repository leads to the new one until another repository takes it.
 
 > `r[provider.renamed]` If a declared name leads to a repository with another name, the provider MUST return an error with this name, and MUST NOT make a repository.
 
@@ -236,7 +236,7 @@ When the last repository of a user is no longer declared, the repositories of th
 
 ### Google Cloud
 
-The provider makes the bucket of `log.storage`, and for each of `machines` an address, a firewall rule, a machine, and a schedule of snapshots if `snapshots` is not 0. If there is a machine, it also makes the service account `locket` and the access of this account to the bucket, which remain without a machine. The access is added to the policy of the bucket, whose other members remain. The machines use the bucket without a key, and their access is limited to Cloud Storage. By default, the firewall rule permits every port, since the firewall of the host decides, as on every other machine. A rule for all machines, such as those that a new project has, is not declared, so it is deleted.
+The provider makes the bucket of `log.storage`, and for each of `machines` an address, a firewall rule, a machine, and a schedule of snapshots if `snapshots` is not 0. If there is a machine, it also makes the service account `locket` and the access of this account to the bucket, which remain without a machine. The access is added to the policy of the bucket, whose other members remain. The machines use the bucket without a key, and their access is limited to Cloud Storage. By default, the firewall rule permits every port, since the firewall of the host decides, as on every other machine. A rule for all machines, such as those that a new project has, is not declared, so `locket diff` names it. With `allowed = [ ]` the machine gets no rule, and one that it has is no longer declared. The same is true of `snapshots = 0` and the schedule.
 
 The resources of a machine have its `name`, which is by default that of the host. A machine that has been made with another name is declared with it. Another disk that is attached to a machine is not declared, so it remains as it is.
 
@@ -255,7 +255,7 @@ In every other case `locket deploy` ends with an error, and has made no machine 
 | Situation | Result |
 |---|---|
 | A server exists elsewhere, or its machine has another `name` than the declared one | An error, also while it is down. |
-| `zone`, or the type of a machine, is changed | An error that names what is present. The user changes the type in Google Cloud, or deletes the machine, and the next deployment makes it as declared. A disk stays in its zone. |
+| `zone`, or the type of a machine, is changed | An error that names what is present. The user changes the type in Google Cloud. If the address of the machine has its name, the user can also delete the machine, and the next deployment makes it as declared. With an address of another name, it is not made again. A disk stays in its zone. |
 | `project` is changed | An error: the new project has no address with the name of the machine, or its account cannot read the bucket. |
 | The log host is down, and another host is new in `machines` | `locket deploy` waits for the log. |
 | `log.storage` is changed | A second, empty bucket. No host uses it until its credential is replaced (RFC 0001, "Hosts"). |
@@ -265,15 +265,16 @@ One case remains. An empty storage is that of a new locket. If a server runs els
 
 ### The credential of a machine
 
-The metadata of an instance contains the credential of the host, and the image writes it to the partition `esp` at its first start. A host that has a credential there does not read it from the metadata. Every process of a machine can read the metadata, and with it also obtain a token for the bucket. The image and the systems of the hosts at Google Cloud therefore contain this rule of nftables from the first start:
+The metadata of an instance contains the credential of the host, and the image writes it to the partition `esp` at its first start. A host that has a credential there does not read it from the metadata. Every process of a machine can read the metadata, and with it also obtain a token for the bucket. The image and the systems of the hosts at Google Cloud therefore contain these rules of nftables from the first start:
 
 ```text
 ip daddr 169.254.169.254 tcp dport 80 meta skuid != 0 reject
+ip6 daddr fd20:ce::254 tcp dport 80 meta skuid != 0 reject
 ```
 
-Port 53 of the same address, the DNS of the machine, remains open. The credential stays in the metadata: root of the host has it already, and so has everybody who can read the disk.
+Port 53 of the first address, the DNS of the machine, remains open. The credential stays in the metadata: root of the host has it already, and so has everybody who can read the disk.
 
-> `r[provider.metadata]` On a machine of a cloud, only root MUST be able to connect to the metadata server by HTTP. A guest of the machine ([RFC 0004](0004-state.md)) MUST NOT reach a link-local address.
+> `r[provider.metadata]` On a machine of a cloud, only root MUST be able to connect to the metadata server by HTTP. A guest of the machine ([RFC 0004](0004-state.md)) MUST NOT reach a link-local address, nor the other address of the metadata server.
 
 ### The edge
 

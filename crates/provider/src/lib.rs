@@ -139,7 +139,7 @@ impl Vendor {
         serde_json::from_str(records).map_err(|error| Stop::Failed(error.to_string()))
     }
 
-    /// Returns whether the resource `id` may be deleted although it holds data.
+    /// Returns whether the resource `id` may be deleted.
     #[must_use]
     pub fn may_delete(&self, id: &str) -> bool {
         self.declared.deletes.iter().any(|it| it == id)
@@ -304,7 +304,7 @@ impl Vendor {
     }
 
     // r[provider.deleted]
-    /// Deletes the resources that are not declared, and returns whether one remains.
+    /// Deletes the resources that are not declared.
     ///
     /// Those that are `kept`, since they hold data, remain unless their names are in the deletes.
     ///
@@ -316,18 +316,16 @@ impl Vendor {
         kind: &Kind,
         kept: bool,
         is_declared: impl Fn(&str) -> bool,
-    ) -> Result<bool, Stop> {
-        let mut remains = false;
+    ) -> Result<(), Stop> {
         for (name, resource) in kind.present.iter().filter(|(name, _)| !is_declared(name)) {
             let id = format!("{}/{name}", kind.name);
             if kept && !self.may_delete(&id) {
                 self.note(format!("! {id}  is not declared"));
-                remains = true;
             } else {
                 self.change(format!("- {id}"), ("DELETE", &resource.target, Value::Null))?;
             }
         }
-        Ok(remains)
+        Ok(())
     }
 }
 

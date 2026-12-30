@@ -63,16 +63,25 @@ pub fn provide(Declared { zones }: &Declared, vendor: &mut Vendor) -> Result<(),
         )));
     }
     let of_locket = vendor.records()?;
-    if let Some(other) = of_locket.iter().find(|record| zone_of(record, zones).is_none()) {
-        return Err(Stop::Failed(format!(
-            "no zone in `cloudflare.zones` contains the record `{}`",
-            id(other)
-        )));
+    let of_locket = of_locket.iter().map(|record| (record, zone_of(record, zones)));
+    let of_zones = zones.iter().flat_map(|(name, zone)| {
+        let records = zone.records.iter();
+        records.map(move |record| (record, Some(name).filter(|zone| is_in(record, zone))))
+    });
+    let records: Vec<_> = of_locket.chain(of_zones).collect();
+    for (record, zone) in &records {
+        let problem = if !text(record, "name").is_ascii() {
+            "has a name that is not in ASCII: write it as Cloudflare does, with `xn--`"
+        } else if zone.is_none() {
+            "is not in its zone, or in none that is declared: write its whole name"
+        } else {
+            continue;
+        };
+        return Err(Stop::Failed(format!("the record `{}` {problem}", id(record))));
     }
     for (name, zone) in zones {
-        let of_zone = of_locket.iter().filter(|record| zone_of(record, zones) == Some(name));
-        let records = zone.records.iter().chain(of_zone);
-        let records = records.map(|record| normal(record.clone(), name)).collect();
+        let records = records.iter().filter(|(_, zone)| *zone == Some(name));
+        let records = records.map(|(record, _)| normal((*record).clone())).collect();
         apply(vendor, name, zone, &all.present[name].target, records)?;
     }
     Ok(())
@@ -97,12 +106,9 @@ fn apply(
         }
     }
     let records = vendor.list(&format!("{path}/dns_records?per_page=5000"), "/result")?;
-    let records = records.into_iter().map(|record| normal(record, zone));
-    // Another product of Cloudflare, such as Email Routing, manages the foreign ones.
-    let (foreign, mut present): (Records, Records) =
-        records.partition(|(_, record)| record["meta"]["read_only"] == true);
-    let mark = json!({ "name": "_locket", "type": "TXT", "content": MANAGED });
-    let (mark, marked) = normal(mark, zone);
+    let mut present: Records = records.into_iter().map(normal).collect();
+    let mark = json!({ "name": format!("_locket.{zone}"), "type": "TXT", "content": MANAGED });
+    let (mark, marked) = normal(mark);
     let is_managed = present.remove(&mark).is_some();
     let is_kept = |vendor: &Vendor, id: &str| !is_managed && !vendor.may_delete(id);
 
@@ -118,7 +124,11 @@ fn apply(
                 is_new
             });
         };
+    pair(&mut declared, &mut present, contains);
     pair(&mut declared, &mut present, has_identity);
+    // Another product of Cloudflare, such as Email Routing, manages the foreign ones.
+    let (foreign, present): (Records, Records) =
+        present.into_iter().partition(|(_, record)| record["meta"]["read_only"] == true);
     let (kept, mut present): (Records, Records) =
         present.into_iter().partition(|(id, _)| is_kept(vendor, &format!("record/{id}")));
 
@@ -178,14 +188,35 @@ fn apply(
 
     for (phase, rules) in rules {
         let name = format!("{zone}/{phase}");
-        let mut ruleset = json!({ "rules": rules });
-        if let Some(present) = rulesets.present.get(&name) {
-            ruleset["description"] = present.fields["description"].clone();
-        }
         let target = format!("{path}/rulesets/phases/{phase}/entrypoint");
-        vendor.make(&rulesets, &name, &ruleset, ("PUT", &target))?;
+        let Some(Resource { fields: now, .. }) = rulesets.present.get(&name) else {
+            vendor.make(&rulesets, &name, &json!({ "rules": rules }), ("PUT", &target))?;
+            continue;
+        };
+        vendor.update(&format!("rules/{name}"), now, &json!({ "rules": rules }), |_| {
+            let rules = with_present(rules, now);
+            ("PUT", target, json!({ "description": now["description"], "rules": rules }))
+        })?;
     }
-    vendor.delete_others(&rulesets, !is_managed, is_ruled).map(drop)
+    vendor.delete_others(&rulesets, !is_managed, is_ruled)
+}
+
+// r[provider.repeat]
+/// Returns the declared rules, each with the other fields of the present rule that it equals or that
+/// has its expression.
+fn with_present(rules: &[Value], ruleset: &Value) -> Value {
+    let mut present = ruleset["rules"].as_array().cloned().unwrap_or_default();
+    let rules = rules.iter().map(|rule| {
+        let same = present.iter().position(|it| contains(it, rule));
+        let same =
+            same.or_else(|| present.iter().position(|it| it["expression"] == rule["expression"]));
+        let mut whole = same.map_or_else(|| json!({}), |at| present.remove(at));
+        for (field, value) in rule.as_object().into_iter().flatten() {
+            whole[field] = value.clone();
+        }
+        whole
+    });
+    rules.collect()
 }
 
 /// Returns an error if a record that remains does not permit a declared one that is new.
@@ -216,10 +247,11 @@ fn refuse_conflicts(
     if conflicts.is_empty() { Ok(()) } else { Err(Stop::Failed(conflicts.join("\n"))) }
 }
 
-/// Returns whether a present record has the name, the type and the declared value of another one.
+/// Returns whether a present record has the name, the type and the declared value of another one,
+/// whose priority can differ.
 fn has_identity(present: &Value, declared: &Value) -> bool {
     let is_part = |name: &&str| !declared[*name].is_null();
-    let parts = ["name", "type", "content", "data", "priority"].into_iter().filter(is_part);
+    let parts = ["name", "type", "content", "data"].into_iter().filter(is_part);
     contains(present, &parts.map(|name| (name, declared[name].clone())).collect())
 }
 
@@ -244,40 +276,52 @@ fn excludes(zone: &str, one: &Value, other: &Value) -> bool {
         && (is_exclusive(one_type, other_type) || is_exclusive(other_type, one_type))
 }
 
-/// Returns whether a name is that of a zone, or below it.
-fn is_in(name: &str, zone: &str) -> bool {
+/// Returns whether the name of a record is that of a zone, or below it.
+fn is_in(record: &Value, zone: &str) -> bool {
+    let name = target(text(record, "name"));
     name.strip_suffix(zone).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
-/// Returns the zone with the longest name that contains the name of a record.
+/// Returns the zone with the longest name that contains a record.
 fn zone_of<'a>(record: &Value, zones: &'a BTreeMap<String, Zone>) -> Option<&'a String> {
-    let name = text(record, "name").to_lowercase();
-    zones.keys().filter(|zone| is_in(&name, zone)).max_by_key(|zone| zone.len())
+    zones.keys().filter(|zone| is_in(record, zone)).max_by_key(|zone| zone.len())
 }
 
 /// Returns a record in the form in which Cloudflare
 /// [stores](https://developers.cloudflare.com/dns/manage-dns-records/reference/dns-record-types/)
 /// it, after its id: its name, type and value.
-fn normal(mut record: Value, zone: &str) -> (String, Value) {
-    let name = text(&record, "name").trim_end_matches('.').to_lowercase();
-    let name = match &*name {
-        "@" => zone.to_owned(),
-        _ if is_in(&name, zone) => name,
-        _ => format!("{name}.{zone}"),
-    };
+fn normal(mut record: Value) -> (String, Value) {
+    record["name"] = target(text(&record, "name")).into();
+    if let Some(name) = record["data"]["target"].as_str() {
+        record["data"]["target"] = target(name).into();
+    }
     if let Some(content) = record["content"].as_str() {
         record["content"] = match text(&record, "type") {
             "AAAA" => content.parse::<Ipv6Addr>().map_or(content.into(), |it| it.to_string()),
-            "CNAME" | "MX" | "NS" => content.trim_end_matches('.').to_lowercase(),
-            // One text can be in several parts.
-            "TXT" if content.starts_with('"') => content.replace("\" \"", ""),
-            "TXT" => format!("\"{content}\""),
+            "CNAME" | "MX" | "NS" => target(content),
+            "TXT" if content.starts_with('"') => joined(content),
+            "TXT" => format!("\"{}\"", content.replace('"', "\\\"")),
             _ => content.to_owned(),
         }
         .into();
     }
-    record["name"] = name.into();
     (id(&record), record)
+}
+
+/// Returns a domain name in lower case and without the final dot. The root remains a dot.
+fn target(name: &str) -> String {
+    name.strip_suffix('.').filter(|name| !name.is_empty()).unwrap_or(name).to_lowercase()
+}
+
+/// Returns a text in several parts, such as `"a" "b"`, as one.
+fn joined(content: &str) -> String {
+    let mut parts = content.split("\" \"");
+    let first = parts.next().unwrap_or_default().to_owned();
+    // A quote after a backslash is a part of the text.
+    parts.fold(first, |text, part| {
+        let between = if text.ends_with('\\') { "\" \"" } else { "" };
+        text + between + part
+    })
 }
 
 /// Returns the name, the type and the value of a record as a text.

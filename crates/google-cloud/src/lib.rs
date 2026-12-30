@@ -66,7 +66,6 @@ const BUCKETS: &str = "storage/storage/v1/b";
 ///
 /// Returns why it can't continue.
 pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
-    let Project { id: project, zone, .. } = of;
     let machines = of.machines.iter();
     let machines = machines.map(|(host, it)| (it.name.as_deref().unwrap_or(host), (host, it)));
     let machines: BTreeMap<&str, _> = machines.collect();
@@ -78,6 +77,70 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
         let is_running = answer["kind"] == "compute#operation" && answer["status"] != "DONE";
         is_running.then(|| format!("{}/wait", target(answer)))
     };
+    let present = present(vendor, of)?;
+
+    // Without an object in its storage, the log has never been opened.
+    let mut is_new = false;
+    if let Some(log) = of.log.as_ref().filter(|_| !machines.is_empty()) {
+        let objects = vendor.get(&format!("{BUCKETS}/{log}/o?maxResults=1"))?;
+        is_new = objects["items"].is_null() && objects["nextPageToken"].is_null();
+    }
+    for (name, (host, machine)) in &machines {
+        refuse(vendor, of, &present, (name, host, machine), is_new)?;
+    }
+
+    // r[provider.first] The log answers only when its host has a machine.
+    let (first, others): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        machines.iter().partition(|(name, (host, _))| {
+            of.log_hosts.contains(host) && !present.machines.present.contains_key(**name)
+        });
+    if first.is_empty() {
+        vendor.hosts()?;
+    }
+    apply_storage(vendor, of, &present)?;
+    for (name, (host, machine)) in &first {
+        apply_machine(vendor, of, &present, (name, host, machine))?;
+    }
+    vendor.hosts()?;
+    for (name, bucket) in of.buckets.iter().filter(|(name, _)| Some(*name) != of.log.as_ref()) {
+        apply_bucket(vendor, of, &present, name, bucket.clone())?;
+    }
+    for (name, (host, machine)) in &others {
+        apply_machine(vendor, of, &present, (name, host, machine))?;
+    }
+
+    // What is not declared can use everything else that is not.
+    let is_declared = |name: &str| machines.contains_key(name);
+    for (name, machine) in present.machines.present.iter().filter(|(name, _)| !is_declared(name)) {
+        if vendor.may_delete(&format!("machine/{name}")) {
+            keep_disks(vendor, name, machine, "")?;
+        }
+    }
+    vendor.delete_others(&present.machines, true, is_declared)?;
+    vendor.delete_others(&present.disks, true, is_declared)?;
+    vendor.delete_others(&present.addresses, true, is_declared)?;
+    for (name, address) in present.addresses.present.iter().filter(|(name, _)| !is_declared(name)) {
+        let is_free =
+            address.fields["status"] == "RESERVED" || vendor.may_delete(&format!("machine/{name}"));
+        if is_free && !vendor.may_delete(&format!("address/{name}")) {
+            vendor.note(format!(
+                "! address/{name}  has no machine: Locket makes one again for this name"
+            ));
+        }
+    }
+    let is_open =
+        |name: &str| machines.get(name).is_some_and(|(_, it)| it.allowed != Some(Vec::new()));
+    let has_schedule =
+        |name: &str| machines.get(name).is_some_and(|(_, it)| it.snapshots != Some(0));
+    vendor.delete_others(&present.firewalls, true, is_open)?;
+    vendor.delete_others(&present.schedules, true, has_schedule)?;
+    let is_declared = |name: &str| of.buckets.contains_key(name) || of.log.as_deref() == Some(name);
+    vendor.delete_others(&present.buckets, true, is_declared)
+}
+
+/// Returns what the project contains.
+fn present(vendor: &mut Vendor, of: &Project) -> Result<Present, Stop> {
+    let Project { id: project, zone, .. } = of;
     let region = region(of);
     let mut all = |kind, target: &str, at| {
         let mut present = BTreeMap::new();
@@ -107,73 +170,14 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
     };
     // r[provider.secret] The metadata of a machine contains the credential of its host.
     let fields = "machineType,tags,disks(source,deviceName,autoDelete)";
-    let present = Present {
+    Ok(Present {
         buckets,
         firewalls,
         machines: all("machine", "instances", fields)?,
         disks: all("disk", "disks", "sizeGb,resourcePolicies")?,
         addresses: all("address", "addresses", "address,status")?,
         schedules: all("schedule", "resourcePolicies", "snapshotSchedulePolicy")?,
-    };
-
-    // r[provider.first] The log answers only when its host has a machine.
-    let (first, others): (BTreeMap<_, _>, BTreeMap<_, _>) =
-        machines.iter().partition(|(name, (host, _))| {
-            of.log_hosts.contains(host) && !present.machines.present.contains_key(**name)
-        });
-    let mut is_new = false;
-    if !first.is_empty() {
-        is_new = apply_storage(vendor, of, &present)?;
-    }
-    for (name, (host, machine)) in &first {
-        apply_machine(vendor, of, &present, (name, host, machine), is_new)?;
-    }
-    vendor.hosts()?;
-    if first.is_empty() {
-        is_new = apply_storage(vendor, of, &present)?;
-    }
-    for (name, bucket) in of.buckets.iter().filter(|(name, _)| Some(*name) != of.log.as_ref()) {
-        apply_bucket(vendor, of, &present, name, bucket.clone())?;
-    }
-    for (name, (host, machine)) in &others {
-        apply_machine(vendor, of, &present, (name, host, machine), is_new)?;
-    }
-
-    // What is not declared can use everything else that is not.
-    let is_declared = |name: &str| machines.contains_key(name);
-    for (name, machine) in present.machines.present.iter().filter(|(name, _)| !is_declared(name)) {
-        if vendor.may_delete(&format!("machine/{name}")) {
-            keep_disks(vendor, name, machine, "")?;
-        }
-    }
-    let has_machines = vendor.delete_others(&present.machines, true, is_declared)?;
-    let has_disks = vendor.delete_others(&present.disks, true, is_declared)?;
-    // r[provider.data]
-    for (name, address) in present.addresses.present.iter().filter(|(name, _)| !is_declared(name)) {
-        let id = format!("address/{name}");
-        let is_free =
-            address.fields["status"] == "RESERVED" || vendor.may_delete(&format!("machine/{name}"));
-        if vendor.may_delete(&id) {
-            vendor.change(format!("- {id}"), ("DELETE", &address.target, Value::Null))?;
-        } else if is_free {
-            vendor.note(format!(
-                "! {id}  is not declared, and Locket makes a machine again for this name"
-            ));
-        } else {
-            vendor.note(format!("! {id}  is not declared"));
-        }
-    }
-    let is_open = |name: &str| {
-        machines
-            .get(name)
-            .is_some_and(|(_, it)| it.allowed.as_ref().is_none_or(|it| !it.is_empty()))
-    };
-    let has_schedule =
-        |name: &str| machines.get(name).is_some_and(|(_, it)| it.snapshots != Some(0));
-    vendor.delete_others(&present.firewalls, has_machines, is_open)?;
-    vendor.delete_others(&present.schedules, has_disks, has_schedule)?;
-    let is_declared = |name: &str| of.buckets.contains_key(name) || of.log.as_deref() == Some(name);
-    vendor.delete_others(&present.buckets, true, is_declared).map(drop)
+    })
 }
 
 /// Makes a bucket the declared one. Its location can't change.
@@ -192,9 +196,8 @@ fn apply_bucket(
     vendor.make(&present.buckets, name, &bucket.into(), ("POST", &new))
 }
 
-/// Makes the bucket of the log, and the access of the machines to it. Returns whether the log has
-/// never been opened, so the bucket contains no object.
-fn apply_storage(vendor: &mut Vendor, of: &Project, present: &Present) -> Result<bool, Stop> {
+/// Makes the bucket of the log, and the access of the machines to it.
+fn apply_storage(vendor: &mut Vendor, of: &Project, present: &Present) -> Result<(), Stop> {
     // The machines use the storage as this service account, and need no key.
     let accounts = format!("iam/v1/projects/{}/serviceAccounts", of.id);
     let email = email(of);
@@ -202,7 +205,7 @@ fn apply_storage(vendor: &mut Vendor, of: &Project, present: &Present) -> Result
         let body = json!({ "accountId": "locket" });
         vendor.change("+ service-account/locket".into(), ("POST", &accounts, body))?;
     }
-    let Some(name) = &of.log else { return Ok(false) };
+    let Some(name) = &of.log else { return Ok(()) };
     let mut bucket = of.buckets.get(name).cloned().unwrap_or_default();
     if !present.buckets.present.contains_key(name) {
         bucket.entry("location").or_insert(region(of).to_uppercase().into());
@@ -211,11 +214,9 @@ fn apply_storage(vendor: &mut Vendor, of: &Project, present: &Present) -> Result
     }
     apply_bucket(vendor, of, present, name, bucket)?;
     if of.machines.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
-    permit(vendor, name, &format!("serviceAccount:{email}"))?;
-    let objects = vendor.get(&format!("{BUCKETS}/{name}/o?maxResults=1"))?;
-    Ok(objects["items"][0].is_null() && objects["nextPageToken"].is_null())
+    permit(vendor, name, &format!("serviceAccount:{email}"))
 }
 
 /// Makes the machine `name` of a host and what belongs to it the declared ones.
@@ -224,15 +225,11 @@ fn apply_machine(
     of: &Project,
     present: &Present,
     (name, host, machine): (&str, &String, &Machine),
-    is_new: bool,
 ) -> Result<(), Stop> {
     let Project { id: project, zone, .. } = of;
     let compute = format!("compute/compute/v1/projects/{project}");
     let regional = format!("{compute}/regions/{}", region(of));
     let now = present.machines.present.get(name);
-    let machine_type = format!("zones/{zone}/machineTypes/{}", machine.ty);
-    refuse(vendor, of, present, (name, host, &machine_type), is_new)?;
-
     // r[provider.repeat]
     let all = || vec![json!({ "IPProtocol": "all" })];
     let is_open = now.is_none() && !present.firewalls.present.contains_key(name);
@@ -273,7 +270,7 @@ fn apply_machine(
     vendor.make(&present.addresses, name, &json!({ "name": name }), ("POST", &new))?;
     let address = vendor.get(&format!("{new}/{name}"))?["address"].take();
     let scope = "https://www.googleapis.com/auth/devstorage.read_write";
-    let body = json!({ "name": name, "machineType": machine_type,
+    let body = json!({ "name": name, "machineType": machine_type(of, machine),
         "tags": { "items": [name] },
         "disks": [{ "boot": true, "autoDelete": false, "initializeParams": {
             "diskName": name, "sourceImage": of.image, "diskSizeGb": machine.disk.to_string(),
@@ -287,17 +284,26 @@ fn apply_machine(
     vendor.make(&present.machines, name, &body, ("POST", &new))
 }
 
-/// Returns an error if a machine has another type, or its host can have one elsewhere.
+/// Returns an error if a machine can't become the declared one, or its host can have one elsewhere.
 fn refuse(
     vendor: &Vendor,
     of: &Project,
     present: &Present,
-    (name, host, machine_type): (&str, &String, &str),
+    (name, host, machine): (&str, &String, &Machine),
     is_new: bool,
 ) -> Result<(), Stop> {
+    // r[provider.data]
+    if let Some(disk) = present.disks.present.get(name)
+        && let Some(now) = disk.fields["sizeGb"].as_str().and_then(|size| size.parse::<u64>().ok())
+        && machine.disk < now
+    {
+        return failed(format!(
+            "`disk/{name}` has {now} GiB, and a disk can't become smaller than it is"
+        ));
+    }
     if let Some(now) = present.machines.present.get(name) {
         let ty = now.fields["machineType"].as_str().unwrap_or_default();
-        if !ty.ends_with(machine_type) {
+        if !ty.ends_with(&machine_type(of, machine)) {
             return failed(format!("`{name}` is `{ty}`: declare it so, or change it"));
         }
         return Ok(());
@@ -311,10 +317,17 @@ fn refuse(
     // user has deleted.
     let address = present.addresses.present.get(name);
     let is_new = is_new || address.is_some_and(|it| it.fields["status"] == "RESERVED");
-    if !is_new && (of.log_hosts.contains(host) || vendor.hosts()?.contains(host)) {
+    let is_known =
+        of.log_hosts.contains(host) || vendor.hosts().is_ok_and(|hosts| hosts.contains(host));
+    if !is_new && is_known {
         return failed(format!("`{host}` has a machine elsewhere: declare none in this project"));
     }
     Ok(())
+}
+
+/// Returns the end of the URL of a machine's type.
+fn machine_type(of: &Project, machine: &Machine) -> String {
+    format!("zones/{}/machineTypes/{}", of.zone, machine.ty)
 }
 
 /// Returns the region of the machines.
@@ -386,10 +399,6 @@ fn apply_disk(
     schedule: &str,
 ) -> Result<(), Stop> {
     let id = format!("disk/{name}");
-    let now = fields["sizeGb"].as_str().and_then(|size| size.parse().ok()).unwrap_or(*size);
-    if *size < now {
-        return failed(format!("`{id}` has {now} GiB, and a disk can't become smaller than it is"));
-    }
     let size = json!({ "sizeGb": size.to_string() });
     vendor.update(&id, fields, &size, |size| ("POST", format!("{target}/resize"), size))?;
     let Some(days) = snapshots else { return Ok(()) };

@@ -37,7 +37,7 @@ enum Command {
     ///
     /// Prints the outcome of each host. The deployment continues if this command is interrupted.
     Deploy {
-        /// Delete RESOURCE, such as `repository/alice/notes`, which holds data and is not declared
+        /// Delete RESOURCE, such as `repository/alice/notes`, which is not declared and remains
         #[arg(long = "delete", value_name = "RESOURCE")]
         deletes: Vec<String>,
     },

@@ -86,7 +86,6 @@ pub fn provide(declared: &Declared, vendor: &mut Vendor) -> Result<(), Stop> {
         let of_owner = repositories.iter().filter(|(it, _)| it.split('/').next() == Some(owner));
         for (name, (declared_name, settings)) in of_owner {
             let (id, target) = (format!("repository/{name}"), format!("api/repos/{name}"));
-            let mut settings = (*settings).clone();
             let Some(Resource { fields: now, .. }) = present.present.get(name) else {
                 refuse_renamed(vendor, &id, &target)?;
                 // A new repository does not accept all settings.
@@ -95,17 +94,18 @@ pub fn provide(declared: &Declared, vendor: &mut Vendor) -> Result<(), Stop> {
                 let body = json!({ "name": short, "private": private });
                 vendor.change(format!("+ {id}"), ("POST", &new, body))?;
                 if !settings.is_empty() {
-                    vendor.send("PATCH", &target, settings.into())?;
+                    vendor.send("PATCH", &target, (*settings).clone().into())?;
                 }
                 continue;
             };
-            let declared = Value::from(settings.clone());
-            // The settings of an archived repository are read-only.
-            if now["archived"] == true && !contains(now, &declared) {
-                vendor.send("PATCH", &target, json!({ "archived": false }))?;
-                settings.entry("archived").or_insert(true.into());
+            let settings = Value::from((*settings).clone());
+            if now["archived"] == true && settings["archived"] != false && !contains(now, &settings)
+            {
+                return Err(Stop::Failed(format!(
+                    "`{id}` is archived, so its settings can't change: declare `archived = false`"
+                )));
             }
-            vendor.update(&id, now, &declared, |_| ("PATCH", target, settings.into()))?;
+            vendor.update(&id, now, &settings, |changed| ("PATCH", target, changed))?;
         }
     }
     Ok(())
