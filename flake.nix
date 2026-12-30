@@ -120,6 +120,14 @@
             );
           };
         };
+
+      # The tests with machines. `pkgs.testers` runs them.
+      machines =
+        pkgs:
+        import ./nix/tests/locket.nix { inherit self pkgs; }
+        // lib.genAttrs [ "deploy" "google-cloud" "restore" "state" ] (
+          name: import ./nix/tests/${name}.nix { inherit self pkgs; }
+        );
     in
     {
       lib = {
@@ -145,14 +153,28 @@
           configuration = import ./nix/tests/configuration.nix { inherit self pkgs; };
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-          import ./nix/tests/locket.nix { inherit self pkgs; }
-          // {
-            browser = import ./nix/tests/browser.nix { inherit self pkgs; };
-            deploy = import ./nix/tests/deploy.nix { inherit self pkgs; };
-            google-cloud = import ./nix/tests/google-cloud.nix { inherit self pkgs; };
-            restore = import ./nix/tests/restore.nix { inherit self pkgs; };
-            state = import ./nix/tests/state.nix { inherit self pkgs; };
-          }
+          machines pkgs // { browser = import ./nix/tests/browser.nix { inherit self pkgs; }; }
+        )
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin (
+          machines (
+            nixpkgs.legacyPackages.aarch64-linux
+            // {
+              # The machines have an image of the store in place of a shared directory, in which the names that differ only
+              # by case are those that Nix gives them on macOS.
+              testers.runNixOSTest =
+                test:
+                pkgs.testers.runNixOSTest {
+                  imports = [ test ];
+                  defaults =
+                    { config, ... }:
+                    {
+                      virtualisation = lib.genAttrs [ "useNixStoreImage" "writableStore" ] (
+                        _: lib.mkDefault config.virtualisation.directBoot.enable
+                      );
+                    };
+                };
+            }
+          )
         )
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
           proofs = (import ./proofs { inherit pkgs rust-overlay; }).check;
