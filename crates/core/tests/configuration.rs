@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use locket_core::{
-    App, Archive, Author, Configuration, Declared, DecodeError, Digest, Encoded, Event, HostName,
-    InvalidName, Record, SecretKey, Signed, System,
+    App, AppName, Archive, Author, Configuration, Declared, DecodeError, Digest, Encoded, Event,
+    HostName, InvalidName, Record, Route, SecretKey, Signed, System, Target,
 };
+use serde::Deserialize;
 
 fn configuration(archive: Digest, component: Digest) -> Result<Configuration, InvalidName> {
     let server: HostName = "server".parse()?;
@@ -69,4 +70,32 @@ fn a_valid_configuration_is_signed_and_newer() {
     };
     assert_eq!([2, 3, 4].map(|number| accepted(&locket, number)), [None, None, Some(4)]);
     assert_eq!(accepted(&other, 4), None);
+}
+
+// r[declared.append]
+#[test]
+fn the_previous_release_reads_what_is_declared() {
+    /// `Declared` in 0.7.
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Previous {
+        apps: BTreeMap<AppName, App>,
+        public: BTreeSet<HostName>,
+        routes: BTreeMap<String, Route>,
+    }
+
+    let server: HostName = "server".parse().unwrap();
+    let hosts = BTreeSet::from([server]);
+    let name: AppName = "switch".parse().unwrap();
+    let app = App { hosts: hosts.clone(), component: [2; 32].into(), arguments: BTreeMap::new() };
+    let route = Route { hosts: hosts.clone(), target: Target::App(name.clone()) };
+    let declared = Declared {
+        apps: [(name, app)].into(),
+        public: hosts.clone(),
+        routes: [("example.org".to_owned(), route)].into(),
+        mirrors: hosts,
+    };
+
+    let previous: Previous = Encoded::new(&declared).decode().unwrap();
+    let Declared { apps, public, routes, .. } = declared;
+    assert_eq!(previous, Previous { apps, public, routes });
 }

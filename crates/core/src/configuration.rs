@@ -65,17 +65,21 @@ pub struct Archive {
     pub contents: Digest,
 }
 
-/// The part of the desired state that the running release reads, so its shape can change.
+// r[declared.append]
+/// The part of the desired state that the running release reads.
+///
+/// A new field is the last one: a host decodes the first configuration of a release with the one
+/// before it, which ignores what follows its own fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declared {
     /// The apps.
     pub apps: BTreeMap<AppName, App>,
     /// The hosts that accept connections from outside the locket.
     pub public: BTreeSet<HostName>,
-    /// The hosts that copy the storage of the log.
-    pub mirrors: BTreeSet<HostName>,
     /// What answers web requests, by the addresses, such as `example.org/blog`.
     pub routes: BTreeMap<String, Route>,
+    /// The hosts that copy the storage of the log.
+    pub mirrors: BTreeSet<HostName>,
 }
 
 /// What answers the web requests to an address.
