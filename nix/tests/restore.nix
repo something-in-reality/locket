@@ -97,7 +97,9 @@ pkgs.testers.runNixOSTest {
         imports = [
           (import ./internet.nix {
             inherit (image) certificates;
-            paths = lib.attrValues systems;
+            paths =
+              lib.attrValues systems
+              ++ lib.concatMap (it: lib.attrValues it.legacyPackages.${platform}.apps) (lib.attrValues outputs);
           })
           ../state.nix
         ];
@@ -146,7 +148,7 @@ pkgs.testers.runNixOSTest {
       EVALUATED = ${builtins.toJSON evaluated}
       PATH = "${nixStore}/bin:$PATH"
       QEMU_IMG = "${nodes.workstation.virtualisation.qemu.package}/bin/qemu-img"
-      MTOOLS = "${pkgs.mtools}/bin"
+      MTOOLS = "${nodes.workstation.virtualisation.host.pkgs.mtools}/bin"
     ''
     + builtins.readFile ./restore/test.py;
 }
