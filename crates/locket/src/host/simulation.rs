@@ -560,6 +560,10 @@ impl Simulated {
 
 #[expect(clippy::unused_async_trait_impl, reason = "the trait has asynchronous functions")]
 impl Machine for Simulated {
+    fn is_mac(&self) -> bool {
+        false
+    }
+
     async fn pipe(
         &self,
         program: &str,

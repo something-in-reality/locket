@@ -105,7 +105,7 @@ fn a_new_locket_has_this_machine_and_this_user() {
     assert!(!read("modules/base.nix").contains("hardware"));
     assert!(read(&format!("modules/{host}/hardware.nix")).contains('{'));
     assert!(read(&format!("modules/{host}/default.nix")).contains("system.stateVersion = "));
-    assert!(flake.contains("users = [ \"bob\" ];") && !flake.contains("laptop"));
+    assert!(flake.contains("users = [ \"bob\" ];") && !flake.contains("alice"));
     assert!(flake.contains(&format!("platform = \"{}-", std::env::consts::ARCH)));
     assert!(flake.contains("inputs.locket.url = \"github:something-in-reality/locket\";"));
     assert!(directory.path().join("home/.git/index").exists());
