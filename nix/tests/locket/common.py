@@ -10,7 +10,7 @@ def commit(version):
     workstation.succeed(
         f"ln -sfn {evaluated[version]} ~/evaluated",
         f"cp -rT --no-preserve=mode {repositories[version]} ~/locket",
-        f"cd ~/locket && git init -q && git add -A && git commit -qm {version}",
+        f"cd ~/locket && git init -q && git add -A && git commit -q --allow-empty -m {version}",
     )
 
 

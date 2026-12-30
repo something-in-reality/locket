@@ -17,7 +17,7 @@ let
   platform = pkgs.stdenv.hostPlatform.system;
 
   # The last release. It is no input of the flake, which a user of Locket would have in `flake.lock`.
-  release = builtins.getFlake "github:something-in-reality/locket/5d066721b7274b0d8b4dcf9d794faa508788254b"; # v0.7.0
+  release = builtins.getFlake "github:something-in-reality/locket/b333ee35f83f281aba2773389e4f37e4b93b8798"; # v0.8.0
 
   # They are the same for each release.
   inherit (import ./image.nix { inherit self pkgs; }) certificates;
@@ -42,9 +42,7 @@ let
       echo ${rootKey} > $TMPDIR/locket/root.key
       printf password | locket secret seal modules/mail/relay.secret
       printf token | locket secret seal apps/alerts/resend.secret
-      if [ -e users/alice/github.secret ]; then
-        printf token | locket secret seal users/alice/github.secret
-      fi
+      printf token | locket secret seal users/alice/github.secret
       ${edit}
     '';
   # The versions of the configuration. A version has the `example/` of `source` after `edit`, with the revision `locket` as
@@ -80,32 +78,23 @@ let
       systemd.network.networks.vlan-2.linkConfig.ActivationPolicy = "always-down";
       boot.loader.systemd-boot.bootCounting.tries = 1;
     '';
-    # The last release, on hosts whose disk has one file system.
+    # The last release.
     released = {
       base = "released";
       source = release;
       locket = release;
-      edit = plainDisk;
     };
-    # The same configuration with this revision, and with what `declared` contains since then.
+    # The same configuration with this revision.
     upgrade = {
       base = "upgrade";
       source = release;
-      edit = plainDisk + mirrors;
     };
     upgraded = {
       base = "upgrade";
       source = release;
       hosts.server = "environment.etc.changed.text = \"\";";
-      edit = plainDisk + mirrors;
     };
   };
-  plainDisk = ''
-    sed -i 's|by-partlabel/root|by-partlabel/persist|' modules/base.nix
-  '';
-  mirrors = ''
-    sed -i 's|^ *storage = .*|&\n        mirrors = [ "workstation" ];|' flake.nix
-  '';
   # The module that each host has, and no other.
   last = {
     server = "mail";
@@ -166,12 +155,11 @@ let
       printed (
         lib.mapAttrs' (name: host: lib.nameValuePair "hosts.${name}" (described host)) hosts
         // {
-          inherit (outputs.${version}) locket;
-          secrets = outputs.${version}.secrets or { };
+          inherit (outputs.${version}) locket secrets;
           apps = lib.mapAttrs (_: described) apps;
         }
       )
-      // lib.optionalAttrs (outputs.${version} ? packages) {
+      // {
         default = lib.getExe' outputs.${version}.packages.${platform}.default "locket";
       }
     )

@@ -21,9 +21,6 @@ comment("Welcome!")
 before = comments()
 assert len(before) == 1, before
 wait_for_systems("released")
-for host in hosts.values():
-    # The image has written it, for a host that restores its state.
-    host.succeed("rm /var/lib/locket/new")
 
 with subtest("the hosts of the last release switch to this one"):
     # r[declared.append] r[deploy.release]
