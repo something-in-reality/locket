@@ -15,6 +15,8 @@ with subtest("a host with another switch inhibitor waits until nobody is logged 
     server.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
     before = server.succeed("readlink -f /run/current-system").strip()
     watched = "systemctl show --property=ExecMainStartTimestampMonotonic --value locket-connected"
+    # The watch of the boot has ended, so the switch starts another one.
+    workstation.wait_for_unit("boot-complete.target", timeout=long)
     since = workstation.succeed(watched)
     commit("restart")
     printed = locket("deploy")

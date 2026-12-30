@@ -95,6 +95,8 @@ with subtest("no DNS record changes while the address of a public host is unknow
     internet.fail("test -e /tmp/cloudflare")
 
 with subtest("a switch in place removes an app, and a session survives it"):
+    # The boot counts as good, so a deployment removes the limit of attempts from each entry of the booted system.
+    server.wait_for_unit("boot-complete.target", timeout=long)
     workstation.succeed("cd ~/locket/example && (locket run alice@server 'sleep 60; echo survived' > ~/session 2>&1 &)")
     server.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
     commit("changed")
