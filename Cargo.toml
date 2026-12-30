@@ -61,6 +61,7 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.10"
 rcgen = "0.14.10"
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls", "stream"] }
+rpassword = "8"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-acme = { version = "0.16", default-features = false, features = ["tls12", "webpki-roots"] }
 rustix = { version = "1", default-features = false, features = ["std", "time"] }

@@ -12,8 +12,8 @@ The whole locket:
 
 A part of it:
   app new <NAME>        Create an app in a new directory
-  secret seal <PATH>    Encrypt the standard input into the file PATH
-  secret read <PATH>    Decrypt the file PATH to the standard output
+  secret seal <PATH>    Encrypt a secret into the file PATH
+  secret read <PATH>    Print the secret of the file PATH
   key [HOST]            Print the root key, or the credential of a host
 
 Options:

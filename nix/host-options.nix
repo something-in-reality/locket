@@ -1,5 +1,5 @@
 # What the modules of a host state for `locket`, on NixOS and nix-darwin.
-{ lib, ... }:
+{ config, lib, ... }:
 let
   list =
     description:
@@ -11,6 +11,40 @@ let
 in
 {
   options.services.locket = {
+    secrets = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            owner = lib.mkOption {
+              type = lib.types.str;
+              default = "root";
+              description = "The user who can read the secret.";
+            };
+            generated = lib.mkOption {
+              type = lib.types.nullOr lib.types.ints.unsigned;
+              default = null;
+              description = "Derives the value from the root key and this number.";
+            };
+            file = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              internal = true;
+            };
+          };
+        }
+      );
+      default = { };
+      example."mail/admin".generated = 1;
+      description = "The secrets of this host, by their paths below `/run/secrets`.";
+      # With one source for each value, as `locket` reads it.
+      apply = lib.mapAttrs (
+        name: secret:
+        if (secret.generated == null) == (secret.file == null) then
+          throw "secret `${name}`: seal its file, or set `generated`, and not both"
+        else
+          lib.filterAttrs (_: value: value != null) secret
+      );
+    };
     addresses = lib.mkOption {
       type = lib.types.attrsOf lib.types.port;
       default = { };
@@ -28,4 +62,7 @@ in
     state = list "The directories that the configuration and the log can't reproduce. The backup contains them.";
     exclude = list "The patterns of restic for files in these directories that the backup does not contain.";
   };
+
+  # The secrets as `locket host secrets` reads them. A system with another secret is another system.
+  config.environment.etc."locket/secrets.json".text = builtins.toJSON config.services.locket.secrets;
 }

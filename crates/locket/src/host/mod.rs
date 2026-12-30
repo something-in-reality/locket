@@ -69,7 +69,7 @@ pub(crate) async fn run() -> Result<()> {
     // `sshd` accepts no file below a directory that a group can write, as `/run` of macOS is.
     let directory = if cfg!(target_os = "macos") { "/etc/ssh/locket" } else { "/run/locket" };
     let file = Path::new(directory).join("authorized_keys");
-    Native.write(&file, login_key.as_bytes()).await?;
+    Native.write(&file, login_key.as_bytes(), None).await?;
     let log = |peer| async { STORE.wait().await.log(peer) };
     let router = net.serve(credential.storage.as_ref().map(|_| log), accept);
     let result = tokio::select! {
@@ -91,7 +91,7 @@ async fn mark_connected(credential: &Credential, net: &Net) -> Result<()> {
     }
     loop {
         net.online().await;
-        Native.write(Path::new(system::CONNECTED), b"").await?;
+        Native.write(Path::new(system::CONNECTED), b"", None).await?;
         sleep(Duration::from_secs(10)).await;
     }
 }

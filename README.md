@@ -46,9 +46,12 @@ $ locket deploy
 The credential is secret. `locket run <host>` opens a shell there, without an open port.
 
 ## Secrets
-`echo -n "$password" | locket secret seal modules/mail/relay.secret` encrypts a secret, and the hosts with the module `mail`
-have it at `/run/secrets/mail/relay`. Only root can read it. Give it to a service with
-`serviceConfig.LoadCredential = "relay:/run/secrets/mail/relay";`.
+- `locket secret seal modules/mail/relay.secret` asks for a secret and encrypts it. The hosts with the module `mail` have it
+  at `/run/secrets/mail/relay`. Give it to a service with `serviceConfig.LoadCredential = "relay:/run/secrets/mail/relay";`.
+- `services.locket.secrets."mail/admin".generated = 1;` in the module makes a password at `/run/secrets/mail/admin`. Another
+  number makes another one.
+- `users/alice/github.secret` is at `/run/secrets/alice/github`, and only `alice` can read it.
+- `locket secret read modules/mail/admin.secret` prints a secret.
 
 ## Apps
 `locket app new visits` makes an app that handles one type of event, and prints the lines for `flake.nix`. An app is a

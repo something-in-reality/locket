@@ -17,9 +17,7 @@ use tokio::{
 };
 
 use super::{launchd, machine::Machine};
-
-/// Whether launchd and nix-darwin take the place of systemd and NixOS.
-const IS_MAC: bool = cfg!(target_os = "macos");
+use crate::nix::Secret;
 
 const RUNNING: &str = "/run/current-system";
 const BOOTED: &str = "/run/booted-system";
@@ -30,12 +28,13 @@ const KEPT: &str = "/nix/var/nix/profiles/system-profiles/booted";
 
 /// The files that a switch leaves if it ends before it has started all units, or an activation on
 /// macOS before it has succeeded.
-const INCOMPLETE: &[&str] = if IS_MAC {
-    &["/var/lib/locket/activating"]
-} else {
+const INCOMPLETE: &[&str] = &[
     // `switch-to-configuration` removes a list when the units in it have started.
-    &["/run/nixos/start-list", "/run/nixos/restart-list", "/run/nixos/reload-list"]
-};
+    "/run/nixos/start-list",
+    "/run/nixos/restart-list",
+    "/run/nixos/reload-list",
+    "/var/lib/locket/activating",
+];
 
 /// The unit that runs `switch-to-configuration`. It continues if the switch restarts the daemon.
 const SWITCH: &str = "locket-switch";
@@ -106,7 +105,8 @@ async fn has(machine: &impl Machine, system: &str) -> bool {
 /// Returns whether two systems have the same `part`.
 async fn is_same(machine: &impl Machine, part: &str, one: &str, other: &str) -> bool {
     let other = logged(target(machine, &format!("{other}/{part}")).await);
-    IS_MAC || is_target(machine, &format!("{one}/{part}"), &other.unwrap_or_default()).await
+    machine.is_mac()
+        || is_target(machine, &format!("{one}/{part}"), &other.unwrap_or_default()).await
 }
 
 /// Returns whether a link leads to `path`.
@@ -121,7 +121,7 @@ async fn target(machine: &impl Machine, link: &str) -> Result<String> {
 
 /// Returns the boot entries of `system`. On macOS, its profile is one that has started.
 async fn entries(machine: &impl Machine, system: &str) -> Result<Vec<Value>> {
-    if IS_MAC {
+    if machine.is_mac() {
         return Ok(vec![json!({ "isDefault": target(machine, PROFILE).await? == system })]);
     }
     let entries = machine.run("bootctl", &["list", "--json=short"]).await?;
@@ -146,7 +146,7 @@ async fn keep(machine: &impl Machine, system: &str) -> Result<()> {
 }
 
 async fn is_switching(machine: &impl Machine) -> Result<bool> {
-    if IS_MAC {
+    if machine.is_mac() {
         return launchd::is_switching(machine).await;
     }
     let state = ["show", "--property=ActiveState", "--value", SWITCH];
@@ -155,7 +155,7 @@ async fn is_switching(machine: &impl Machine) -> Result<bool> {
 
 /// Returns whether a user has a session. One that is closing has ended and left processes behind.
 async fn is_used(machine: &impl Machine) -> bool {
-    if IS_MAC {
+    if machine.is_mac() {
         return false;
     }
     // Without `logind`, nobody can log in.
@@ -257,7 +257,7 @@ pub(crate) async fn set_next_boot(
     wanted: &str,
     activate: &str,
 ) -> Result<()> {
-    if IS_MAC {
+    if machine.is_mac() {
         return machine.run("nix-env", &["--profile", PROFILE, "--set", wanted]).await.map(drop);
     }
     let booted = target(machine, BOOTED).await?;
@@ -286,7 +286,7 @@ pub(crate) async fn set_next_boot(
 
 /// Starts the switch to the system whose program for it is `activate`.
 async fn start_switch(machine: &impl Machine, activate: &str) -> Result<()> {
-    if IS_MAC {
+    if machine.is_mac() {
         return launchd::switch(machine).await;
     }
     // The watch starts with the switch, as the switch can end in emergency mode, and
@@ -355,7 +355,7 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
 /// Copies the secrets and the store paths of `system` to this host.
 async fn copy(machine: &impl Machine, system: &System, log: &impl Log) -> Result<()> {
     let wanted = &*system.path.to_string_lossy();
-    machine.write(&secrets(wanted), &serde_json::to_vec(&system.secrets)?).await?;
+    machine.write(&secrets(wanted), &serde_json::to_vec(&system.secrets)?, None).await?;
     if has(machine, wanted).await {
         return Ok(());
     }
@@ -386,10 +386,23 @@ pub(crate) async fn decrypt_secrets(
     link: &str,
 ) -> Result<()> {
     let system = target(machine, link).await?;
-    let file = machine.read(&secrets(&system)).await?;
-    let file = file.with_context(|| format!("the secrets of `{system}` are missing"))?;
-    for (name, secret) in serde_json::from_slice::<BTreeMap<String, Encrypted>>(&file)? {
-        machine.write(&Path::new(DECRYPTED).join(name), &secret.decrypt(key)?).await?;
+    let missing = || format!("the secrets of `{system}` are missing");
+    let encrypted = machine.read(&secrets(&system)).await?.with_context(missing)?;
+    let encrypted = serde_json::from_slice::<BTreeMap<String, Encrypted>>(&encrypted)?;
+    let declared = machine.read(&Path::new(&system).join("etc/locket/secrets.json")).await?;
+    let declared =
+        serde_json::from_slice::<BTreeMap<PathBuf, Secret>>(&declared.with_context(missing)?)?;
+    for (name, secret) in &encrypted {
+        let name = Path::new(name);
+        let owner = &declared.get(name).with_context(missing)?.owner;
+        machine.write(&Path::new(DECRYPTED).join(name), &secret.decrypt(key)?, Some(owner)).await?;
+    }
+    // r[secret.declared]
+    for file in machine.run("find", &[DECRYPTED, "-type", "f"]).await?.lines() {
+        let name = Path::new(file).strip_prefix(DECRYPTED)?;
+        if !declared.contains_key(name) {
+            machine.run("rm", &["--force", file]).await?;
+        }
     }
     Ok(())
 }
@@ -421,7 +434,7 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
 }
 
 async fn failed_units(machine: &impl Machine) -> Result<Vec<String>> {
-    if IS_MAC {
+    if machine.is_mac() {
         return launchd::failed(machine).await;
     }
     let list = ["list-units", "--state=failed", "--plain", "--no-legend", "--full"];
@@ -442,7 +455,7 @@ async fn systemctl(machine: &impl Machine, arguments: &[&str]) -> Result<String>
 /// Returns the last messages of the last run of a unit.
 async fn journal(machine: &impl Machine, unit: &str) -> String {
     let (filter, file) = (format!("--unit={unit}"), format!("/var/log/{unit}.log"));
-    let lines = if IS_MAC {
+    let lines = if machine.is_mac() {
         machine.run("tail", &["-n", "20", &file]).await
     } else {
         let filter = [&filter, "--invocation=0", "--lines=20", "--output=cat"];
@@ -489,7 +502,7 @@ mod tests {
             unreachable!()
         }
 
-        async fn write(&self, _: &Path, _: &[u8]) -> io::Result<()> {
+        async fn write(&self, _: &Path, _: &[u8], _: Option<&str>) -> io::Result<()> {
             unreachable!()
         }
 

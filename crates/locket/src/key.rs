@@ -10,9 +10,10 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use bip39::Mnemonic;
+use data_encoding::HEXLOWER;
 use locket_core::{Credential, Encrypted, HostName, SecretKey, Storage, derive_key};
 
-use crate::nix::Configuration;
+use crate::nix::{self, Configuration, Source};
 
 /// Returns the words of the root key, and makes one if there is none.
 pub(crate) fn root() -> Result<Mnemonic> {
@@ -63,6 +64,31 @@ pub(crate) fn unseal(file: &Path, name: &str, locket: &SecretKey) -> Result<Vec<
         anyhow!("`{name}` is not encrypted for this locket: write it with `locket secret seal`")
     })?;
     Ok(secret.to_vec())
+}
+
+/// Returns the value of the secret `name` of a host.
+pub(crate) fn value(name: &str, source: &Source, locket: &SecretKey) -> Result<Vec<u8>> {
+    match source {
+        Source::File(file) => unseal(file, &format!("{name}.secret"), locket),
+        // r[key.derived]
+        Source::Generated(number) => {
+            let key = derive_key(locket, &format!("{name}/{number}")).to_bytes();
+            Ok(HEXLOWER.encode(&key[..16]).into())
+        }
+    }
+}
+
+/// Returns the value of the secret whose file is `path`, or would be if it were not generated.
+pub(crate) async fn read_secret(path: &str) -> Result<Vec<u8>> {
+    let locket = locket()?;
+    let name = path.strip_prefix("modules/").or_else(|| path.strip_prefix("users/"));
+    if let Some(name) = name.and_then(|name| name.strip_suffix(".secret"))
+        && !Path::new(path).exists()
+        && let Some(secret) = nix::secrets().await?.get(name)
+    {
+        return value(name, &secret.source, &locket);
+    }
+    unseal(path.as_ref(), path, &locket)
 }
 
 /// Returns the credential of a host, as `locket host` reads it.

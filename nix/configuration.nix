@@ -1,6 +1,7 @@
 # `lib.mkFlake`: the outputs of the flake of a locket, from its configuration.
 #
 # - `locket`: the configuration, as `nix eval --json .#locket` prints it.
+# - `secrets`: the secrets of all hosts, by their paths below `/run/secrets`.
 # - `legacyPackages.<platform>.hosts.<name>` and `….apps.<name>`: a JSON file with the host's `System` or the app's
 #   `App`, as `nix build .#hosts.<name>` builds it. Secrets and components are store paths.
 # - `nixosConfigurations.<name>` and `darwinConfigurations.<name>`.
@@ -54,11 +55,11 @@ let
         )
       );
 
-  # The secrets of the modules of a host, by `<module>/<name>`.
-  secretsOf =
-    host:
-    lib.concatMapAttrs (module: lib.mapAttrs' (secret: lib.nameValuePair "${module}/${secret}")) (
-      lib.genAttrs host.modules (module: secretsIn "modules/${module}")
+  # The secrets with the files `<directory>/<name>/*.secret`, as `services.locket.secrets` has them.
+  sealedIn =
+    directory: name: secret:
+    lib.mapAttrs' (file: path: lib.nameValuePair "${name}/${file}" (secret // { file = path; })) (
+      secretsIn "${directory}/${name}"
     );
 
   # The files below `<directory>/home`, by their path in a home directory, as `hjem.users.<name>.files` has them.
@@ -88,6 +89,10 @@ let
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = host.platform;
+          services.locket.secrets = lib.mkMerge (
+            map (module: sealedIn "modules" module { }) host.modules
+            ++ map (user: sealedIn "users" user { owner = user; }) host.users
+          );
         }
       ]
       ++ map (imported name "modules") host.modules
@@ -96,14 +101,12 @@ let
         (
           let
             packages = self.packages.${host.platform};
-            secrets = secretsOf host;
           in
           if isDarwin host then
-            import ./darwin.nix { inherit packages secrets; }
+            import ./darwin.nix { inherit packages; }
           else
             import ./host.nix {
               package = packages.default;
-              inherit secrets;
               inherit (host) public;
             }
         )
@@ -125,9 +128,8 @@ let
 
   hostOf = name: host: {
     path = systems.${name}.config.system.build.toplevel;
-    secrets = secretsOf host;
     inherit (host) public;
-    inherit (systems.${name}.config.services.locket) addresses records;
+    inherit (systems.${name}.config.services.locket) addresses records secrets;
   };
 
   appOf =
@@ -146,6 +148,7 @@ let
 in
 {
   locket = config;
+  secrets = lib.concatMapAttrs (_: it: it.config.services.locket.secrets) systems;
   legacyPackages = lib.mapAttrs (
     platform: pkgs:
     let

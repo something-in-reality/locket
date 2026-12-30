@@ -244,9 +244,9 @@ impl<L: Log> Locket<L> {
         for (name, nix::Host { path, secrets, records, .. }) in hosts {
             linked.records.extend(records);
             let key = self.host(&name);
-            let secrets = secrets.iter().map(|(secret, file)| {
-                let contents = key::unseal(file, &format!("modules/{secret}.secret"), &self.key)?;
-                Ok((secret.clone(), Encrypted::new(&contents, &key)))
+            let secrets = secrets.into_iter().map(|(name, secret)| {
+                let value = key::value(&name, &secret.source, &self.key)?;
+                Ok((name, Encrypted::new(&value, &key)))
             });
             let secrets = secrets.collect::<Result<_>>()?;
             let system = if let Some(system) = kept(&name, &path) {

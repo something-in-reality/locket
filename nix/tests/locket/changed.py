@@ -3,9 +3,23 @@ with subtest("the app `comments` answers, and its event is in the log"):
     assert request() == "Alice: Welcome!\n200"
     assert re.search(r'comments@server +comment@1/hello/000000 .*"Welcome!"', locket("log"))
 
-with subtest("a host has its secret, and a user the files of `home/`"):
+with subtest("a host has its secrets, and a user the files of `home/`"):
     server.succeed("test $(cat /run/secrets/mail/relay) = password")
+    generated = server.succeed("cat /run/secrets/mail/admin")
+    assert re.fullmatch("[0-9a-f]{32}", generated), generated
+    assert locket("secret read modules/mail/admin.secret") == generated
+    # r[secret.owner]
+    assert locket("run alice@server cat /run/secrets/alice/github") == "token"
+    workstation.fail("cd ~/locket/example && locket run alice@server cat /run/secrets/mail/relay")
+    server.fail("runuser -u nobody cat /run/secrets/alice/github")
+    server.succeed("test $(stat -c %U:%a /run/secrets/alice/github /run/secrets/mail/admin | xargs | tr ' ' ,) = alice:400,root:400")
     assert "name = Alice" in locket("run alice@server cat .config/git/config")
+
+with subtest("a secret that is typed ends at Enter"):
+    typed = "script --quiet --return --command 'locket secret seal typed.secret' /dev/null"
+    workstation.succeed(f"cd ~/locket/example && (sleep 5; echo typed) | {typed}")
+    assert locket("secret read typed.secret") == "typed"
+    workstation.succeed("cd ~/locket/example && git reset -q && rm typed.secret")
 
 with subtest("a login does not depend on the log"):
     # Without its storage, the log host opens no log. A system that has not booted well yet would be given up.
@@ -103,6 +117,9 @@ with subtest("a switch in place removes an app, and a session survives it"):
     assert locket("diff") == "no changes\n"
     assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
     server.succeed("test -e /etc/changed")
+    # r[secret.declared]
+    server.succeed("test $(find /run/secrets -type f | sort | xargs | tr ' ' ,) = /run/secrets/mail/admin,/run/secrets/mail/relay")
+    workstation.succeed("test ! -e /run/secrets")
     workstation.wait_until_succeeds("grep survived ~/session", timeout=long)
     assert request() == "404"
     assert "handled@1/comments" not in locket("log")

@@ -26,7 +26,7 @@ async fn accept(credential: &Credential, net: &Net) -> Result<Infallible> {
     // r[backup.words]
     let password = blake3::Hash::from(derive_key(&credential.key, "backup").to_bytes());
     let file = Path::new("/var/lib/locket/backup.key");
-    Native.write(file, password.to_hex().as_bytes()).await.context("backup.key")?;
+    Native.write(file, password.to_hex().as_bytes(), None).await.context("backup.key")?;
     // macOS keeps the socket of the former process.
     let _ = tokio::fs::remove_file("/run/locket/backup").await;
     let listener = UnixListener::bind("/run/locket/backup").context("/run/locket/backup")?;

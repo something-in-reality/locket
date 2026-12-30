@@ -45,6 +45,9 @@ const ANSWER: Duration = Duration::from_secs(1);
 /// A file of `switch-to-configuration` with the units that it has yet to start.
 const START_LIST: &str = "/run/nixos/start-list";
 
+/// The secrets that each system declares.
+const DECLARED: &str = r#"{ "mail/relay": { "owner": "stalwart", "generated": 1 } }"#;
+
 /// What happens to a machine with a system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -341,6 +344,11 @@ impl World {
         assert!(!is_connected, "a host that is connected is rebooted: {:#?}", self.log);
     }
 
+    fn print_secrets(&self) -> String {
+        let files = self.memory.keys().filter(|file| file.starts_with("/run/secrets"));
+        files.map(|file| file.to_string_lossy()).collect::<Vec<_>>().join("\n")
+    }
+
     fn print_entries(&self) -> Result<String> {
         if self.is_emergency {
             bail!("`/boot` is not mounted");
@@ -593,6 +601,7 @@ impl Machine for Simulated {
                 self.world().entries.get_mut(&id).expect("an entry").left = None;
                 Ok(String::new())
             }
+            ("find", ["/run/secrets", ..]) => Ok(self.world().print_secrets()),
             ("mkdir", _) => Ok(String::new()),
             ("bootctl", ["--print-esp-path"]) => Ok("/boot".into()),
             ("rm", ["--force", "/boot/loader/loader.tmp"]) => {
@@ -661,12 +670,15 @@ impl Machine for Simulated {
     }
 
     async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        if path.starts_with("/nix/store") {
+            return Ok(Some(DECLARED.into()));
+        }
         let mut world = self.world();
         let files = if path.starts_with("/run") { &mut world.memory } else { &mut world.disk };
         Ok(files.get(path).cloned())
     }
 
-    async fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+    async fn write(&self, path: &Path, contents: &[u8], _: Option<&str>) -> io::Result<()> {
         self.call(format!("write {}", path.display())).await;
         let mut world = self.world();
         let files = if path.starts_with("/run") { &mut world.memory } else { &mut world.disk };
@@ -773,7 +785,7 @@ pub(crate) static COMPONENTS: LazyLock<[Vec<u8>; 2]> = LazyLock::new(|| {
     ]
 });
 
-fn host() -> HostName {
+pub(super) fn host() -> HostName {
     "server".parse().expect("a host name")
 }
 
@@ -823,7 +835,7 @@ async fn decide_steps(event: Option<&Event>, key: &SecretKey, log: Remote) {
     }
 }
 
-async fn decide_natively(log: &impl Log) {
+pub(super) async fn decide_natively(log: &impl Log) {
     let mut after = None;
     loop {
         let page = log.read(&[core::Machine::key("")], after).await;
@@ -1097,7 +1109,7 @@ async fn mark_connected(machine: &Simulated) {
         if answered.is_some_and(|at| at.elapsed() <= ANSWER)
             && marked.is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
         {
-            drop(machine.write(Path::new(system::CONNECTED), b"").await);
+            drop(machine.write(Path::new(system::CONNECTED), b"", None).await);
             machine.world().connected = answered;
             marked = Some(Instant::now());
         }

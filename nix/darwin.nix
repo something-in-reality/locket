@@ -3,7 +3,7 @@
 # This module and `locket` share:
 #
 # - `/var/lib/locket/credential/locket`: the credential of the host.
-# - `locket host secrets <system>`: decrypts the secrets of the system into the directory `/run/secrets`.
+# - `locket host secrets <system>`: writes the secrets in `etc/locket/secrets.json` of the system to `/run/secrets`.
 # - `/var/lib/locket/activating`: exists from the start of an activation until it has succeeded. The daemon starts
 #   `locket-switch`, which activates the system of the profile `system`.
 # - `/var/log/<name>.log`: what the daemon `<name>` prints. The end of it is the reason of a failure.
@@ -12,11 +12,7 @@
 # - `$LOCKET_SSHD`: `sshd` serves each connection to this address, and accepts the key in `/etc/ssh/locket/authorized_keys`, a
 #   file that the daemon writes, for every user. For a Unix socket, the `sshd` of macOS can't begin a session, as its audit
 #   needs the address of the peer.
-{
-  packages,
-  # The encrypted secrets, by their paths in `/run/secrets`.
-  secrets,
-}:
+{ packages }:
 {
   config,
   lib,
@@ -27,6 +23,11 @@ let
   daemon = "${lib.getExe' packages.default "locket"} host";
   launcher = lib.getExe packages.launcher;
   credential = "/var/lib/locket/credential";
+  # Writes the secrets of a system. The daemon activates a system again whose secrets were missing.
+  secrets = system: ''
+    /usr/bin/install -d -m 0755 /run/secrets
+    CREDENTIALS_DIRECTORY=${credential} ${daemon} secrets ${system} || echo "the secrets are not complete" >&2
+  '';
   sshd = {
     SockNodeName = "127.0.0.1";
     SockServiceName = "23522";
@@ -58,8 +59,8 @@ in
     launchd.daemons.locket = {
       script = ''
         exec >> /var/log/locket.log 2>&1
-        /usr/bin/install -d -m 0700 /run/locket /run/secrets /var/lib/locket
-        ${daemon} secrets ${config.system.profile}
+        /usr/bin/install -d -m 0700 /run/locket /var/lib/locket
+        ${secrets config.system.profile}
         exec ${daemon}
       '';
       environment.CREDENTIALS_DIRECTORY = credential;
@@ -97,11 +98,7 @@ in
       serviceConfig.StartCalendarInterval = [ { Minute = 0; } ];
     };
 
-    # Before the daemons of the system start. The first line changes the system with its secrets.
-    system.activationScripts.extraActivation.text = ''
-      # ${toString (lib.attrValues secrets)}
-      rm -rf /run/secrets && mkdir -m 0700 /run/secrets
-      CREDENTIALS_DIRECTORY=${credential} ${daemon} secrets "$systemConfig" || true
-    '';
+    # After the users of the system exist, and before its daemons start.
+    system.activationScripts.launchd.text = lib.mkBefore (secrets "$systemConfig");
   };
 }

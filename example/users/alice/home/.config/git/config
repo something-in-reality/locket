@@ -1,3 +1,6 @@
 [user]
 	name = Alice
 	email = alice@example.org
+[credential "https://github.com"]
+	username = alice
+	helper = "!echo password=$(cat /run/secrets/alice/github); :"

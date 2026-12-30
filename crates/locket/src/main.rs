@@ -12,7 +12,12 @@ mod process;
 mod providers;
 mod run;
 
-use std::{env, fs, io, io::Read, io::Write, process::ExitCode, time::Duration};
+use std::{
+    env, fs, io,
+    io::{IsTerminal, Read, Write},
+    process::ExitCode,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -84,12 +89,18 @@ enum App {
 
 #[derive(clap::Subcommand)]
 enum Secret {
-    /// Encrypt the standard input into the file PATH
+    /// Encrypt a secret into the file PATH
+    ///
+    /// A terminal supplies one line, without its end, and any other standard input all of its bytes.
     ///
     /// `modules/mail/relay.secret` is `/run/secrets/mail/relay` on the hosts with the module `mail`,
-    /// and `apps/alerts/resend.secret` is the token of the account `resend` of the app `alerts`.
+    /// `users/alice/github.secret` is `/run/secrets/alice/github` on the hosts of `alice`, and
+    /// `apps/alerts/resend.secret` is the token of the account `resend` of the app `alerts`.
     Seal { path: String },
-    /// Decrypt the file PATH to the standard output
+    /// Print the secret of the file PATH
+    ///
+    /// A secret that the configuration generates has no file, and is printed for the PATH that it
+    /// would have.
     Read { path: String },
 }
 
@@ -120,14 +131,18 @@ async fn execute(command: Command) -> Result<ExitCode> {
         Command::App(App::New { name }) => new::app(&name.to_string()).await?,
         Command::Secret(Secret::Seal { path }) => {
             let mut secret = Vec::new();
-            io::stdin().read_to_end(&mut secret)?;
+            if io::stdin().is_terminal() {
+                secret = rpassword::prompt_password("secret: ")?.into();
+            } else {
+                io::stdin().read_to_end(&mut secret)?;
+            }
             let secret = format!("{}\n", Encrypted::new(&secret, &key::locket()?));
             fs::write(&path, secret).with_context(|| format!("`{path}`"))?;
             // Nix ignores what Git does not track in a repository.
             drop(nix::git(&["add", "--intent-to-add", &path]).await);
         }
         Command::Secret(Secret::Read { path }) => {
-            io::stdout().write_all(&key::unseal(path.as_ref(), &path, &key::locket()?)?)?;
+            io::stdout().write_all(&key::read_secret(&path).await?)?;
         }
         Command::Key { host: None } => println!("{}", key::root()?),
         Command::Key { host: Some(host) } => {

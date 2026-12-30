@@ -1,4 +1,5 @@
-# A mail server that sends through a relay, whose password is `relay.secret`.
+# A mail server that sends through a relay, whose password is `relay.secret`. The password of its administrator is
+# `locket secret read modules/mail/admin.secret`.
 {
   # The proxy answers the challenges from the directory `webroot`.
   security.acme = {
@@ -21,18 +22,24 @@
     }
   ];
 
+  services.locket.secrets."mail/admin".generated = 1;
   services.locket.state = [ "/var/lib/stalwart" ];
 
   services.stalwart = {
     enable = true;
     stateVersion = "27.05";
     credentials = {
+      admin = "/run/secrets/mail/admin";
       relay = "/run/secrets/mail/relay";
       certificate = "/var/lib/acme/mail.example.org/fullchain.pem";
       key = "/var/lib/acme/mail.example.org/key.pem";
     };
     settings = {
       server.hostname = "mail.example.org";
+      authentication.fallback-admin = {
+        user = "admin";
+        secret = "%{file:/run/credentials/stalwart.service/admin}%";
+      };
       certificate.default = {
         cert = "%{file:/run/credentials/stalwart.service/certificate}%";
         private-key = "%{file:/run/credentials/stalwart.service/key}%";

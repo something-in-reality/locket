@@ -40,11 +40,46 @@ let
   hosts = example { } { };
   apps = example components { };
   mac = example { } { hosts.laptop.platform = "aarch64-darwin"; };
+  laptop =
+    (mac.darwinConfigurations.laptop.extendModules {
+      modules = [
+        {
+          system.stateVersion = 6;
+          services.locket = {
+            addresses."photos.example.org" = 2342;
+            state = [ "/Users/alice" ];
+            secrets = { inherit (secrets) "mail/admin"; };
+          };
+        }
+      ];
+    }).config;
 
   # The host `server` with another module of its owner, and what is refused of it.
   changed = module: hosts.nixosConfigurations.server.extendModules { modules = [ module ]; };
   failed = config: map (it: it.message) (lib.filter (it: !it.assertion) config.assertions);
   refused = module: failed (changed module).config;
+  # The secrets of `server`.
+  secrets = {
+    "alice/github" = {
+      owner = "alice";
+      file = "${../../example/users/alice/github.secret}";
+    };
+    "mail/admin" = {
+      owner = "root";
+      generated = 1;
+    };
+    "mail/relay" = {
+      owner = "root";
+      file = "${../../example/modules/mail/relay.secret}";
+    };
+  };
+  isRefused = secrets: {
+    expr =
+      (builtins.tryEval (
+        builtins.toJSON (changed { services.locket = { inherit secrets; }; }).config.services.locket.secrets
+      )).success;
+    expected = false;
+  };
   # The ways in which an owner enables `sshd`.
   sshd = [
     true
@@ -57,7 +92,7 @@ let
       expr = value hosts "hosts" "server";
       expected = {
         path = "${hosts.nixosConfigurations.server.config.system.build.toplevel}";
-        secrets."mail/relay" = "${../../example/modules/mail/relay.secret}";
+        inherit secrets;
         public = true;
         addresses."mail.example.org" = 8080;
         records = [
@@ -73,13 +108,19 @@ let
     };
     testWorkstation = {
       expr = (value hosts "hosts" "workstation").secrets;
-      expected = { };
+      expected = { inherit (secrets) "alice/github"; };
+    };
+    testSecrets = {
+      expr = hosts.secrets;
+      expected = secrets;
     };
     # r[macos.launcher]
     testLauncher = {
       expr = self.packages.aarch64-darwin.launcher.outPath;
       expected = "/nix/store/hnnci4l8zkipqq4a1zsj6lv6xifaaf5a-locket-launcher";
     };
+    testSecretWithoutSource = isRefused { "mail/other".owner = "alice"; };
+    testSecretWithTwoSources = isRefused { "mail/relay".generated = 1; };
     testHome = {
       expr = lib.mapAttrs (
         _: host: lib.attrNames host.config.hjem.users.alice.files
@@ -94,7 +135,10 @@ let
     };
     testTriggers = {
       expr = hosts.nixosConfigurations.server.config.systemd.services.stalwart.restartTriggers;
-      expected = [ "${../../example/modules/mail/relay.secret}" ];
+      expected = map builtins.toJSON [
+        secrets."mail/admin"
+        secrets."mail/relay"
+      ];
     };
     testApp = {
       expr = value apps "apps" "alerts";
@@ -133,23 +177,23 @@ let
       expected = "laptop";
     };
     testMacSystem = {
-      expr =
-        let
-          laptop = mac.darwinConfigurations.laptop.extendModules {
-            modules = [
-              {
-                system.stateVersion = 6;
-                services.locket = {
-                  addresses."photos.example.org" = 2342;
-                  state = [ "/Users/alice" ];
-                  exclude = [ "/Users/alice/Library/Caches" ];
-                };
-              }
-            ];
-          };
-        in
-        lib.isString laptop.config.system.build.toplevel.drvPath;
+      expr = lib.isString laptop.system.build.toplevel.drvPath;
       expected = true;
+    };
+    # The secrets are written after the users exist, and before the daemons start.
+    testMacSecrets = {
+      expr = lib.unique (
+        lib.concatLists (
+          lib.filter lib.isList (
+            builtins.split "(up users|host secrets|up launchd)" laptop.system.activationScripts.script.text
+          )
+        )
+      );
+      expected = [
+        "up users"
+        "host secrets"
+        "up launchd"
+      ];
     };
     testServerIsAccepted = {
       expr = refused { };

@@ -33,11 +33,12 @@ pub(crate) struct Log {
     pub(crate) storage: String,
 }
 
-/// A host as Nix describes it. Each secret is the store path of an encrypted file.
+/// A host as Nix describes it.
 #[derive(Deserialize)]
 pub(crate) struct Host {
     pub(crate) path: PathBuf,
-    pub(crate) secrets: BTreeMap<String, PathBuf>,
+    /// The secrets by their path below `/run/secrets`.
+    pub(crate) secrets: BTreeMap<String, Secret>,
     pub(crate) public: bool,
     /// The local ports of the services of its modules, by their addresses.
     pub(crate) addresses: BTreeMap<String, u16>,
@@ -46,7 +47,26 @@ pub(crate) struct Host {
     pub(crate) outputs: String,
 }
 
-/// An app as Nix describes it.
+/// A secret of a host.
+#[derive(Deserialize)]
+pub(crate) struct Secret {
+    /// The user who can read it.
+    pub(crate) owner: String,
+    #[serde(flatten)]
+    pub(crate) source: Source,
+}
+
+/// Where the value of a secret comes from.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Source {
+    /// The store path of a file that `locket secret seal` has written.
+    File(PathBuf),
+    /// The key of the locket and this number.
+    Generated(u64),
+}
+
+/// An app as Nix describes it. Each secret is the store path of an encrypted file.
 #[derive(Deserialize)]
 pub(crate) struct App {
     pub(crate) hosts: BTreeSet<HostName>,
@@ -80,6 +100,11 @@ pub(crate) async fn configuration() -> Result<Configuration> {
 /// Evaluates the description of a host.
 pub(crate) async fn host(name: &HostName) -> Result<(HostName, Host)> {
     Ok((name.clone(), evaluate(&[&format!(".#hosts.{name}"), "--apply", DESCRIPTION]).await?))
+}
+
+/// Evaluates the secrets of all hosts.
+pub(crate) async fn secrets() -> Result<BTreeMap<String, Secret>> {
+    evaluate(&[".#secrets"]).await
 }
 
 /// Evaluates the descriptions of the apps.

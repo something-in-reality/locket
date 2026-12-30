@@ -3,15 +3,13 @@
 # This module and `locket` share:
 #
 # - `$CREDENTIALS_DIRECTORY/locket`: the credential of the host.
-# - `locket host secrets <system>`: decrypts the secrets of the system into the directory `/run/secrets`.
+# - `locket host secrets <system>`: writes the secrets in `etc/locket/secrets.json` of the system to `/run/secrets`.
 # - `locket-connected.service`, which runs `locket host watch <seconds>`: it ends when the host has been connected, and
 #   fails if the host has to reboot. The unit of a switch starts it.
 # - `$LOCKET_SSHD`: `sshd -i` serves each connection to this Unix socket, and accepts the keys in
 #   `/run/locket/authorized_keys`, a file that the daemon writes, for every user.
 {
   package,
-  # The encrypted secrets, by their paths in `/run/secrets`.
-  secrets,
   # Whether machines outside the locket can connect to the ports of HTTP, HTTPS and the relay.
   public,
 }:
@@ -23,6 +21,7 @@
 }:
 let
   host = config.networking.hostName;
+  inherit (config.services.locket) secrets;
   # Whether the owner of the machine has defined an option, which this module defines with the priority 1400.
   isDefined = option: option.highestPrio < 1400;
   daemon = "${lib.getExe' package "locket"} host";
@@ -55,8 +54,8 @@ in
             };
           in
           {
-            restartTriggers = lib.attrValues (
-              lib.filterAttrs (name: _: lib.hasInfix "/run/secrets/${name}" text) secrets
+            restartTriggers = map builtins.toJSON (
+              lib.attrValues (lib.filterAttrs (name: _: lib.hasInfix "/run/secrets/${name}" text) secrets)
             );
           }
         )
@@ -134,6 +133,11 @@ in
         description = "Decrypts the secrets of the system";
         wantedBy = early;
         before = early;
+        # They make the users.
+        after = [
+          "systemd-sysusers.service"
+          "userborn.service"
+        ];
         unitConfig = {
           DefaultDependencies = false;
           RequiresMountsFor = [
@@ -141,7 +145,7 @@ in
             "/var/lib/locket"
           ];
         };
-        restartTriggers = lib.attrValues secrets;
+        restartTriggers = [ config.environment.etc."locket/secrets.json".source ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
@@ -150,7 +154,7 @@ in
           RuntimeDirectory = "secrets";
           # A switch that changes a secret stops this unit, and the others keep theirs until it has started again.
           RuntimeDirectoryPreserve = true;
-          RuntimeDirectoryMode = "0700";
+          RuntimeDirectoryMode = "0755";
         };
       };
 
@@ -195,6 +199,8 @@ in
 
     # A host remains reachable without one of its file systems, and `missing-file-systems` fails.
     systemd.enableEmergencyMode = lib.mkDefault false;
+    # Removes the last secret, as `locket-secrets` does the others.
+    systemd.tmpfiles.rules = lib.mkIf (secrets == { }) [ "R /run/secrets" ];
 
     # A switch starts each active target again, and would wait for `locket-connected`.
     systemd.targets.boot-complete.unitConfig.X-OnlyManualStart = true;

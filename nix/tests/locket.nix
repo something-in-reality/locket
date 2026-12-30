@@ -43,12 +43,14 @@ let
       echo ${rootKey} > $TMPDIR/locket/root.key
       printf password | locket secret seal modules/mail/relay.secret
       printf token | locket secret seal apps/alerts/resend.secret
+      printf token | locket secret seal users/alice/github.secret
       ${edit}
     '';
   # The versions of the configuration. A version after `example` changes `hosts` by a module for each, and by `edit`.
   versions = {
     example = { };
-    # `server` has another file, `workstation` misses a disk, and the app `comments` is not declared. No host is
+    # `server` has another file, `workstation` misses a disk, and the app `comments` is not declared. `alice` has no
+    # secret, which was the only one of `workstation`. No host is
     # public, so the DNS records are those with a type, and Cloudflare has them.
     changed = {
       hosts.server = "environment.etc.changed.text = \"\";";
@@ -63,6 +65,7 @@ let
         sed -i '/apps.comments = {/,/};/d; /public = true;/d' flake.nix
         sed -i '/addresses."mail/d; /{ name = "mail.example.org"; }/d' modules/mail/default.nix
         printf token | locket secret seal cloudflare.secret
+        rm users/alice/github.secret
       '';
     };
     # `server` needs a reboot, and the kernel of `workstation` panics.
@@ -131,7 +134,7 @@ let
       printed (
         lib.mapAttrs' (name: host: lib.nameValuePair "hosts.${name}" (described host)) hosts
         // {
-          inherit (outputs.${version}) locket;
+          inherit (outputs.${version}) locket secrets;
           apps = lib.mapAttrs (_: described) apps;
         }
       )
@@ -146,7 +149,6 @@ let
       modules = [
         (import ../host.nix {
           package = locket;
-          secrets = { };
           public = false;
         })
         ../state.nix

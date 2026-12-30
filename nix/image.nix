@@ -9,7 +9,6 @@ lib.nixosSystem {
   modules = [
     (import ./host.nix {
       package = self.packages.${platform}.default;
-      secrets = { };
       public = false;
     })
     ./google-cloud.nix
