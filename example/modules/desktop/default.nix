@@ -2,9 +2,6 @@
 { pkgs, ... }:
 {
   programs.sway.enable = true;
-  services.locket.state = [
-    "~/documents"
-    "~/.config/locket"
-  ];
+  services.locket.state = [ "~/documents" ];
   environment.systemPackages = [ pkgs.foot ];
 }

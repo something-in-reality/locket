@@ -39,6 +39,9 @@ in
 {
   imports = [ ./state.nix ];
 
+  # The root key, which is not in the backup.
+  services.locket.state = [ "~/.config/locket" ];
+
   fileSystems = {
     "/" = {
       device = "none";

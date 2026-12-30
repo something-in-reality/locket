@@ -25,7 +25,7 @@ The events of a locket are in the log, and its systems follow from the configura
 services.locket.state = [ "/srv/photos" ];
 
 # users/alice/default.nix
-services.locket.state = [ "~/notes" "~/.config/locket" ];
+services.locket.state = [ "~/notes" ];
 ```
 
 `/srv/photos`, `/home/alice/notes`, the directory of the root key and the `StateDirectory` of each service survive a restart. All of them but the root key are in the backup. Everything else on the root file system is gone after a restart, and what the configuration declares is made again.
@@ -104,7 +104,7 @@ The backup does not contain the directories of the table that say so, a director
 
 > `r[backup.secrets]` A backup MUST NOT contain the root key, the credential of the host or `/run/secrets`, whichever directories are declared.
 
-The root key is each path that ends in `.config/locket`.
+The root key is each path that ends in `.config/locket`. The disk module keeps `~/.config/locket` of each user, so that a root key can't be lost by a restart.
 
 > `r[backup.consistent]` The files of a service MUST be saved as they are at one instant.
 

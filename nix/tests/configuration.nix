@@ -155,14 +155,15 @@ let
       expr = lib.mapAttrs (_: host: host.config.services.locket.state) hosts.nixosConfigurations;
       expected = {
         server = [
+          "/home/alice/.config/locket"
           "/var/lib/acme"
           "/var/lib/stalwart"
           "/var/lib/hjem"
         ];
         workstation = [
+          "/home/alice/.config/locket"
           "/var/lib/hjem"
           "/home/alice/documents"
-          "/home/alice/.config/locket"
         ];
       };
     };
@@ -181,6 +182,8 @@ let
           ];
         }).config.services.locket.state;
       expected = [
+        "/home/alice/.config/locket"
+        "/home/bob/.config/locket"
         "/home/bob/his"
         "/home/alice/all"
         "/home/bob/all"
