@@ -177,13 +177,18 @@ let
     )
   ) descriptions;
 
-  # What the user of the workstation has built before.
+  # A disk with what the user of the workstation has: the versions of the configuration, and what is built from them.
   builtOf =
     names:
-    pkgs.closureInfo {
-      rootPaths = lib.concatMap ({ hosts, apps }: lib.attrValues hosts ++ lib.attrValues apps) (
-        lib.attrVals names descriptions
-      );
+    pkgs.callPackage "${pkgs.path}/nixos/lib/make-squashfs.nix" {
+      fileName = "built";
+      comp = "lz4";
+      storeContents =
+        lib.attrVals names repositories
+        ++ lib.attrVals names evaluated
+        ++ lib.concatMap ({ hosts, apps }: lib.attrValues hosts ++ lib.attrValues apps) (
+          lib.attrVals names descriptions
+        );
     };
 
   # The packages of the hosts, without what the configuration generates.
@@ -232,7 +237,14 @@ let
         };
         server = node 1024;
         workstation = lib.recursiveUpdate (node 1024) {
-          virtualisation.mountHostNixStore = true;
+          virtualisation.qemu.drives = [
+            {
+              file = "${builtOf used}";
+              driveExtraOpts.format = "raw";
+              driveExtraOpts.readonly = "on";
+              deviceExtraOpts.serial = "built";
+            }
+          ];
         };
       };
       testScript =
@@ -243,7 +255,6 @@ let
           repositories = ${builtins.toJSON (lib.getAttrs used repositories)}
           evaluated = ${builtins.toJSON (lib.getAttrs used evaluated)}
           disk = "${image.disk}"
-          built = "${builtOf used}"
           first = "${first}"
           root_key = "${rootKey}"
           qemu_img = "${nodes.server.virtualisation.qemu.package}/bin/qemu-img"

@@ -7,11 +7,9 @@ hosts = {"server": server, "workstation": workstation}
 
 def commit(version):
     """Makes a version of the configuration the current commit of the user's repository."""
-    workstation.succeed("rm -rf ~/evaluated ~/next")
-    workstation.copy_from_host(evaluated[version], "/root/evaluated")
-    workstation.copy_from_host(repositories[version], "/root/next")
     workstation.succeed(
-        "cp -rT ~/next ~/locket",
+        f"ln -sfn {evaluated[version]} ~/evaluated",
+        f"cp -rT --no-preserve=mode {repositories[version]} ~/locket",
         f"cd ~/locket && git init -q && git add -A && git commit -qm {version}",
     )
 
@@ -68,13 +66,12 @@ wait_for_boot(internet)
 internet.wait_for_unit("nginx", timeout=long)
 for host in hosts.values():
     wait_for_boot(host)
-# The store of the builder has what the user has built.
-registration = f"/host/{built.removeprefix('/nix/store/')}"
+# The second disk has what the user has built.
 workstation.succeed(
-    "mkdir /host && mount -t virtiofs nix-store /host && mount -o remount,rw,bind /nix/store",
+    "mkdir /host && mount /dev/disk/by-id/virtio-built /host && mount -o remount,rw,bind /nix/store",
     "ls /nix/store > /tmp/has",
-    f"cd /host && xargs -n 1 basename < {registration}/store-paths | grep -vxFf /tmp/has | xargs cp -a -t /nix/store",
-    f"nix-store --load-db < {registration}/registration",
+    "cd /host && ls -I nix-path-registration | grep -vxFf /tmp/has | xargs cp -a -t /nix/store",
+    "nix-store --load-db < /host/nix-path-registration",
     "umount /host && mount -o remount,ro,bind /nix/store",
     timeout=long,
 )
