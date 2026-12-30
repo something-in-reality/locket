@@ -55,8 +55,8 @@ in
       {
         assertions = [
           {
-            assertion = guests == { } || options.services ? hypervisor;
-            message = "a guest needs the app Hypervisor: import `hypervisor.darwinModules.default`";
+            assertion = guests == { } || options.services ? hypervisor.guests;
+            message = "a guest needs the app Hypervisor with its option `guests`: import `hypervisor.darwinModules.default`";
           }
           {
             assertion = lib.all (guest: guest.cores == null) (lib.attrValues guests);
@@ -64,7 +64,7 @@ in
           }
         ];
       }
-      // lib.optionalAttrs (options.services ? hypervisor) {
+      // lib.optionalAttrs (options.services ? hypervisor.guests) {
         services.hypervisor.guests = lib.mapAttrs (_: guest: {
           memory = "${toString guest.memory}GiB";
           disk_size = "${toString guest.disk}GiB";

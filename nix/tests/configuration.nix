@@ -274,6 +274,8 @@ let
         failed
           (mac.darwinConfigurations.laptop.extendModules {
             modules = [
+              # Hypervisor before it had guests.
+              { options.services.hypervisor.enable = lib.mkEnableOption "the app"; }
               {
                 system.stateVersion = 6;
                 services.locket.guests.server = {
@@ -285,7 +287,7 @@ let
             ];
           }).config;
       expected = [
-        "a guest needs the app Hypervisor: import `hypervisor.darwinModules.default`"
+        "a guest needs the app Hypervisor with its option `guests`: import `hypervisor.darwinModules.default`"
         "Hypervisor gives each guest all but two cores of the Mac: remove `cores` from `services.locket.guests`"
       ];
     };
