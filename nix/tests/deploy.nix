@@ -39,12 +39,28 @@ let
     secrets = { };
     outputs = packages.switch;
   };
+  # A vendor that does not answer.
+  providers.google-cloud = {
+    component = packages.google-cloud;
+    outputs = packages.google-cloud;
+    accounts = lib.genAttrs [ "compute" "iam" "storage" ] (_: "http://127.0.0.1:1");
+    makes = "machines";
+    resources = {
+      project = "example";
+      zone = "us-central1-a";
+      image = "image";
+      log = null;
+      log_hosts = [ "server" ];
+    };
+  };
   # The directory of the configuration has `host.nix`, a derivation for each host, and `description`.
   nix = pkgs.writeShellScriptBin "nix" ''
     case "$*" in
       "eval --json .#locket"*) cat description ;;
       "eval --json .#apps"*) echo '${builtins.toJSON apps}' ;;
-      "eval --json .#providers"*) echo '{}' ;;
+      "eval --json .#providers"*)
+        if [ -e google-cloud.secret ]; then echo '${builtins.toJSON providers}'; else echo '{}'; fi
+        ;;
       "eval --json .#hosts."*)
         name=''${3#.#hosts.}
         drv=$(nix-instantiate host.nix --argstr name $name 2> /dev/null)
@@ -219,6 +235,13 @@ pkgs.testers.runNixOSTest {
         server.succeed("ls /nix/store | grep system-laptop$")
         laptop.wait_until_succeeds("ls /nix/store | grep system-laptop$", timeout=long)
         laptop.fail("ls /nix/store | grep system-server$")
+
+    # r[provider.first]
+    with subtest("a deployment that is refused makes no machine"):
+        alice("printf token | locket secret seal google-cloud.secret")
+        error = alice("locket deploy", check=False)
+        assert "there are changes without a commit" in error and "asking" not in error, error
+        alice("git reset -q && rm google-cloud.secret")
 
     with subtest("names what is not saved"):
         diff = alice("locket diff")

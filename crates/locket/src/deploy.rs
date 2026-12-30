@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     time::Duration,
 };
@@ -62,8 +62,10 @@ struct Linked {
     components: BTreeMap<Digest, PathBuf>,
     /// The DNS records of the modules.
     records: Vec<serde_json::Value>,
-    /// The hosts whose systems other hosts have built.
+    /// The hosts that build the systems of others.
     builders: BTreeMap<HostName, HostName>,
+    /// The new systems, by the machine that builds them.
+    outputs: BTreeMap<nix::Builder, Vec<String>>,
     /// The ids of the values `saved` that the deployed hosts publish.
     saves: Vec<String>,
 }
@@ -86,8 +88,10 @@ pub(crate) async fn open() -> Result<Locket<impl Log>> {
     Ok(Locket { key, nix, declared, log, providers: Vec::new() })
 }
 
-/// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is
-/// set.
+/// Connects to the log, and loads the providers, which only print what would change if `shows` is set.
+///
+/// A log that does not answer can lack the machine of its host, which is then made first.
+// r[provider.first]
 pub(crate) async fn apply(shows: bool, deletes: &[String]) -> Result<Locket<impl Log>> {
     let mut locket = open().await?;
     let Locket { key, nix, declared, providers, .. } = &mut locket;
@@ -96,22 +100,33 @@ pub(crate) async fn apply(shows: bool, deletes: &[String]) -> Result<Locket<impl
         nix.build(&None, &all.values().map(|it| &*it.outputs).collect::<Vec<_>>()).await?;
     }
     *providers = providers::load(all, declared, key, shows, deletes).await?;
-    // r[provider.failed]
-    for provider in providers.iter_mut().filter(|it| it.makes == Makes::Machines) {
+    if locket.answers().await {
+        return Ok(locket);
+    }
+    if !shows {
+        nix::commit("").await?;
+    }
+    for provider in locket.providers.iter_mut().filter(|it| it.makes == Makes::Machines) {
         provider.run(|_| {}).await?;
+        if !provider.lines.is_empty() {
+            println!(
+                "only the machine of the log host comes before the checks of the configuration"
+            );
+        }
     }
     locket.wait().await;
-    let hosts = providers::hosts(&locket.log).await;
-    for provider in locket.providers.iter_mut().filter(|it| it.makes == Makes::Machines) {
-        provider.run(|known| known.hosts = Some(hosts.clone())).await?;
-    }
     Ok(locket)
 }
 
 impl<L: Log> Locket<L> {
+    /// Returns whether the log answers within a few seconds.
+    async fn answers(&self) -> bool {
+        timeout(Duration::from_secs(5), self.log.read(&[], None)).await.is_ok()
+    }
+
     /// Waits until the log answers.
     pub(crate) async fn wait(&self) {
-        if timeout(Duration::from_secs(5), self.log.read(&[], None)).await.is_err() {
+        if !self.answers().await {
             eprintln!("waiting for `{}`, which serves the log", self.declared.log.hosts[0]);
             self.log.read(&[], None).await;
         }
@@ -120,7 +135,9 @@ impl<L: Log> Locket<L> {
     /// Prints what a deployment would change.
     pub(crate) async fn diff(&mut self) -> Result<()> {
         let deployed = self.deployed().await?;
-        let (hosts, linked) = self.prepare(&deployed).await?;
+        let (mut hosts, linked) = self.check(&deployed).await?;
+        self.make_machines().await?;
+        self.build(&mut hosts, &deployed, &linked).await?;
         let steps = self.steps(&deployed.configuration.hosts, &hosts, &linked).await?;
         let Linked { declared, mut worlds, records, saves, .. } = linked;
         for App { component, .. } in deployed.declared.apps.values() {
@@ -147,6 +164,16 @@ impl<L: Log> Locket<L> {
         let saved = self.log.read(&[Saved::key("")], None).await.events;
         for line in diff::unsaved(&saves, &saved, Timestamp::now()) {
             println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// Makes the machines of the hosts.
+    // r[provider.failed]
+    async fn make_machines(&mut self) -> Result<()> {
+        let hosts = providers::hosts(&self.log).await;
+        for provider in self.providers.iter_mut().filter(|it| it.makes == Makes::Machines) {
+            provider.run(|known| known.hosts = Some(hosts.clone())).await?;
         }
         Ok(())
     }
@@ -209,7 +236,9 @@ impl<L: Log> Locket<L> {
     pub(crate) async fn deploy(&mut self, deletes: &[String]) -> Result<ExitCode> {
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
-        let (mut hosts, linked) = self.prepare(&deployed).await?;
+        let (mut hosts, linked) = self.check(&deployed).await?;
+        self.make_machines().await?;
+        self.build(&mut hosts, &deployed, &linked).await?;
         self.store(&mut hosts, &deployed, &linked).await?;
         let Linked { declared, records, .. } = &linked;
 
@@ -279,27 +308,18 @@ impl<L: Log> Locket<L> {
         Ok(Deployed { position: page.position, configuration, declared, shapes })
     }
 
-    /// Evaluates, builds and links the configuration.
-    async fn prepare(&self, deployed: &Deployed) -> Result<(Hosts, Linked)> {
+    /// Evaluates and links the configuration, whose new systems are not built yet.
+    async fn check(&self, deployed: &Deployed) -> Result<(Hosts, Linked)> {
         // Each host is evaluated by a process of its own.
         let hosts = self.declared.hosts.keys().map(|host| self.nix.host(host));
         let (hosts, apps) = future::try_join(future::try_join_all(hosts), self.nix.apps()).await?;
         let routes = routes(&hosts, &apps)?;
         // A host whose system is deployed keeps it.
         let old = &deployed.configuration.hosts;
-        let kept =
-            |name: &HostName, path: &Path| old.get(name).filter(|it| it.path == path).cloned();
-        let mut builders = BTreeMap::new();
-        let components = apps.values().map(|app| &*app.outputs).collect();
-        let mut outputs = BTreeMap::<_, Vec<_>>::from([(None, components)]);
-        for (name, host) in hosts.iter().filter(|(name, host)| kept(name, &host.path).is_none()) {
-            let builder = self.builder(name, old).await?;
-            outputs.entry(builder.clone()).or_default().push(&host.outputs);
-            builders.extend(builder.map(|builder| (name.clone(), builder)));
-        }
+        let components: Vec<_> = apps.values().map(|app| &*app.outputs).collect();
         // Without arguments, `nix build` builds the default package of the flake.
-        for (builder, outputs) in outputs.iter().filter(|(_, outputs)| !outputs.is_empty()) {
-            self.nix.build(builder, outputs).await?;
+        if !components.is_empty() {
+            self.nix.build(&None, &components).await?;
         }
         let mut linked = self.link(deployed, apps)?;
         linked.declared.routes = routes;
@@ -307,10 +327,8 @@ impl<L: Log> Locket<L> {
         linked.declared.public = public.map(|(name, _)| name.clone()).collect();
         linked.declared.mirrors.clone_from(&self.declared.log.mirrors);
 
-        let archives = old.values().flat_map(|host| &host.archives);
-        let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
         let mut systems = BTreeMap::new();
-        for (name, nix::Host { path, secrets, records, saves, .. }) in hosts {
+        for (name, nix::Host { path, outputs, secrets, records, saves, .. }) in hosts {
             linked.records.extend(records);
             linked.saves.extend(saves.into_iter().filter(|_| old.contains_key(&name)));
             let key = self.host(&name);
@@ -319,20 +337,42 @@ impl<L: Log> Locket<L> {
                 Ok((name, Encrypted::new(&value, &key)))
             });
             let secrets = secrets.collect::<Result<_>>()?;
-            let system = if let Some(system) = kept(&name, &path) {
-                System { secrets, ..system }
+            let system = if let Some(system) = old.get(&name).filter(|it| it.path == path) {
+                System { secrets, ..system.clone() }
             } else {
-                let (archives, cached) =
-                    self.nix.closure(&builders.get(&name).cloned(), &path, &known).await?;
-                let contents = |path: &_| known.get(path).copied().unwrap_or(ABSENT.into());
-                let archive = |path| Archive { contents: contents(&path), path };
-                let archives = archives.into_iter().map(archive).collect();
+                let builder = self.builder(&name, old).await?;
+                linked.outputs.entry(builder.clone()).or_default().push(outputs);
+                linked.builders.extend(builder.map(|builder| (name.clone(), builder)));
+                let (cached, archives) = (Vec::new(), Vec::new());
                 System { id: key.public(), path, cached, archives, secrets }
             };
             systems.insert(name, system);
         }
-        linked.builders = builders;
         Ok((systems, linked))
+    }
+
+    /// Builds the new systems. A host that builds one can have a machine only now.
+    async fn build(&self, hosts: &mut Hosts, deployed: &Deployed, linked: &Linked) -> Result<()> {
+        for (builder, outputs) in &linked.outputs {
+            self.nix
+                .build(builder, &outputs.iter().map(String::as_str).collect::<Vec<_>>())
+                .await?;
+        }
+        let old = &deployed.configuration.hosts;
+        let archives = old.values().flat_map(|host| &host.archives);
+        let known = archives.map(|it| (it.path.clone(), it.contents)).collect();
+        for (name, system) in hosts {
+            if old.get(name).is_some_and(|old| old.path == system.path) {
+                continue;
+            }
+            let builder = linked.builders.get(name).cloned();
+            let (archives, cached) = self.nix.closure(&builder, &system.path, &known).await?;
+            let contents = |path: &_| known.get(path).copied().unwrap_or(ABSENT.into());
+            let archive = |path| Archive { contents: contents(&path), path };
+            system.archives = archives.into_iter().map(archive).collect();
+            system.cached = cached;
+        }
+        Ok(())
     }
 
     /// Returns the host that builds the system of `name`, or `None` if this machine does.
