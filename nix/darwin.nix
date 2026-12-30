@@ -67,7 +67,7 @@ in
       '';
       environment.CREDENTIALS_DIRECTORY = credential;
       environment.LOCKET_SSHD = "${sshd.SockNodeName}:${sshd.SockServiceName}";
-      environment.PATH = "${config.nix.package}/bin:${pkgs.coreutils}/bin:/usr/bin:/bin";
+      environment.PATH = "${pkgs.coreutils}/bin:/usr/bin:/bin";
       serviceConfig.KeepAlive = true;
     };
 

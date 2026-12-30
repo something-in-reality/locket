@@ -112,7 +112,6 @@ in
         description = "Locket";
         wantedBy = [ "multi-user.target" ];
         unitConfig.RequiresMountsFor = credential;
-        path = [ config.nix.package ];
         environment.LOCKET_SSHD = "/run/sshd.socket";
         # One restart at the end of a switch, if this unit has changed.
         stopIfChanged = false;
@@ -175,7 +174,6 @@ in
       # `boot-complete.target` starts it in a boot that systemd-boot counts. The unit of a switch starts it.
       locket-connected = {
         description = "Waits until the host has been connected";
-        path = [ config.nix.package ];
         # Its failure keeps the boot from counting as good.
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];
