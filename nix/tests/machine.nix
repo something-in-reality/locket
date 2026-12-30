@@ -39,6 +39,8 @@
       pkgs.writeShellScriptBin "nix" ''
         case "$*" in
           "eval --json .#"*) exec cat ~/evaluated/"''${3#.#}" ;;
+          # The default package of the flake.
+          "run . -- "*) shift 3; exec ~/evaluated/default "$@" ;;
           # Without arguments, it would build the default package.
           "build --no-link "*) ;;
           *) echo "error: nix $*" >&2; exit 1 ;;

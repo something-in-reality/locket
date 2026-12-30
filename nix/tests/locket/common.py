@@ -82,7 +82,7 @@ workstation.succeed(
     f"mkdir -p ~/.config/locket && echo {root_key} > ~/.config/locket/root.key",
     "git config --global user.name Alice && git config --global user.email alice@example.org",
 )
-commit("example")
+commit(first)
 for name, host in hosts.items():
     credential = locket(f"key {name}").strip()
     host.succeed(f"mkdir -p /boot/loader/credentials && echo '{credential}' > /boot/loader/credentials/locket-host.cred")
