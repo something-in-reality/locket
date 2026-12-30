@@ -86,6 +86,45 @@ let
       )).success;
     expected = false;
   };
+  # The guest `name` of `server`, beside the hosts of the example.
+  runs =
+    name:
+    ((example { } { hosts.vm.platform = "aarch64-linux"; }).nixosConfigurations.server.extendModules {
+      modules = [
+        {
+          services.locket.guests.${name} = {
+            memory = 4;
+            disk = 40;
+          };
+        }
+      ];
+    }).config;
+  isGuest =
+    name:
+    (builtins.tryEval (lib.isString (runs name).systemd.services."systemd-vmspawn@${name}".preStart))
+    .success;
+  # Whether `locket deploy` accepts hosts with these modules, and these machines of Google Cloud.
+  accepts =
+    hosts: machines:
+    (builtins.tryEval (
+      lib.isAttrs
+        (self.lib.mkFlake
+          {
+            inputs = {
+              self.outPath = "${self}/nix/tests/configuration";
+              locket = self;
+            };
+          }
+          {
+            log = {
+              hosts = [ "server" ];
+              storage = "file:///var/lib/locket/log";
+            };
+            hosts = lib.mapAttrs (_: modules: { inherit platform modules; }) hosts;
+            google-cloud.machines = lib.genAttrs machines (_: { });
+          }
+        ).legacyPackages.${platform}.providers
+    )).success;
   # The ways in which an owner enables `sshd`.
   sshd = [
     true
@@ -139,6 +178,82 @@ let
     };
     testSecretWithoutSource = isRefused { "mail/other".owner = "alice"; };
     testSecretWithTwoSources = isRefused { "mail/relay".generated = 1; };
+    testGuest = {
+      expr = {
+        inherit ((runs "vm").services.locket) secrets;
+        failed = failed (runs "vm");
+      };
+      expected = {
+        secrets = secrets // {
+          "guests/vm" = {
+            owner = "root";
+            credential = "vm";
+          };
+        };
+        failed = [ ];
+      };
+    };
+    # A host, and one of another platform.
+    testGuests = {
+      expr = map isGuest [
+        "vm"
+        "workstation"
+      ];
+      expected = [
+        true
+        false
+      ];
+    };
+    testMachines = {
+      expr = accepts {
+        server = [ "runs-vm" ];
+        vm = [ ];
+      } [ "server" ];
+      expected = true;
+    };
+    testGuestWithoutHost = {
+      expr = accepts { server = [ "runs-vm" ]; } [ ];
+      expected = false;
+    };
+    testMachineWithoutHost = {
+      expr = accepts { server = [ ]; } [ "servr" ];
+      expected = false;
+    };
+    testGuestOfTwoHosts = {
+      expr = accepts {
+        server = [ "runs-vm" ];
+        workstation = [ "runs-vm" ];
+        vm = [ ];
+      } [ ];
+      expected = false;
+    };
+    testGuestAndMachine = {
+      expr = accepts {
+        server = [ "runs-vm" ];
+        vm = [ ];
+      } [ "vm" ];
+      expected = false;
+    };
+    testGuestOfMac = {
+      expr =
+        failed
+          (mac.darwinConfigurations.laptop.extendModules {
+            modules = [
+              {
+                system.stateVersion = 6;
+                services.locket.guests.server = {
+                  memory = 4;
+                  cores = 2;
+                  disk = 40;
+                };
+              }
+            ];
+          }).config;
+      expected = [
+        "a guest needs the app Hypervisor: import `hypervisor.darwinModules.default`"
+        "Hypervisor gives each guest all but two cores of the Mac: remove `cores` from `services.locket.guests`"
+      ];
+    };
     testHome = {
       expr = lib.mapAttrs (
         _: host: lib.attrNames host.config.hjem.users.alice.files

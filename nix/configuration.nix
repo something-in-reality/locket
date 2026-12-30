@@ -116,6 +116,20 @@ let
             }
         )
       ]
+      ++ [
+        (import ./guests.nix {
+          isDarwin = isDarwin host;
+          definitionsFor =
+            guest:
+            if config.hosts.${guest}.platform != host.platform then
+              throw "guest `${guest}` of host `${name}`: set `hosts.${guest}.platform` to `${host.platform}`"
+            else
+              (import ./image.nix {
+                inherit self;
+                pkgs = nixpkgs.legacyPackages.${host.platform};
+              }).config.system.build.definitions;
+        })
+      ]
       ++ lib.optional ((config.google-cloud.machines or { }) ? ${name}) ./google-cloud.nix
       ++ lib.optional (!isDarwin host) ./state.nix
       ++ lib.optional (lib.elem name config.log.mirrors) (
@@ -133,6 +147,24 @@ let
       ];
     };
   systems = lib.mapAttrs system config.hosts;
+
+  # The options that declare the machine of a host, by the name of the host.
+  machines = lib.zipAttrs (
+    lib.mapAttrsToList (
+      name: system: lib.mapAttrs (_: _: "`guests` of `${name}`") system.config.services.locket.guests
+    ) systems
+    ++ [ (lib.mapAttrs (_: _: "`google-cloud.machines`") (config.google-cloud.machines or { })) ]
+  );
+  # r[guest.one]
+  checked = lib.mapAttrs (
+    name: options:
+    if !(config.hosts ? ${name}) then
+      throw "${lib.head options}: there is no host `${name}`: add `hosts.${name}`"
+    else if lib.length options > 1 then
+      throw "host `${name}` is in ${lib.concatStringsSep " and in " options}: remove all but one"
+    else
+      null
+  ) machines;
 
   # What `nix build` takes to build a package whose derivation exists.
   outputsOf = package: "${builtins.unsafeDiscardStringContext package.drvPath}^*";
@@ -193,7 +225,8 @@ in
     in
     {
       hosts = json (lib.mapAttrs hostOf config.hosts);
-      providers = json (lib.mapAttrs (providerOf platform) config.providers);
+      # `locket deploy` evaluates them first, before it makes a machine.
+      providers = lib.deepSeq checked (json (lib.mapAttrs (providerOf platform) config.providers));
       apps = json (
         lib.attrsets.unionOfDisjoint (lib.mapAttrs (appOf platform) config.apps) {
           # r[switch.newest]

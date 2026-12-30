@@ -51,6 +51,11 @@ in
               default = null;
               internal = true;
             };
+            credential = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              internal = true;
+            };
           };
         }
       );
@@ -60,10 +65,13 @@ in
       # With one source for each value, as `locket` reads it.
       apply = lib.mapAttrs (
         name: secret:
-        if (secret.generated == null) == (secret.file == null) then
+        let
+          set = lib.filterAttrs (_: value: value != null) secret;
+        in
+        if lib.length (lib.attrNames set) != 2 then
           throw "secret `${name}`: seal its file, or set `generated`, and not both"
         else
-          lib.filterAttrs (_: value: value != null) secret
+          set
       );
     };
     addresses = lib.mkOption {

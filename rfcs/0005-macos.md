@@ -48,27 +48,7 @@ launchd.daemons.sync = {
 
 ### Guests
 
-A guest is a host of its own. Its credential is a secret of the Mac that runs it:
-
-```sh
-locket key vm | locket secret seal modules/macos/vm.secret
-```
-
-With [Hypervisor](https://github.com/something-in-reality/hypervisor), the module `macos` then contains:
-
-```nix
-services.hypervisor = {
-  enable = true;
-  guests.vm = {
-    memory = "12GiB";
-    disk = "250GiB";
-    image = ./disk.raw.zst;
-    credentials.locket-host = "/run/secrets/macos/vm";
-  };
-};
-```
-
-An activation makes the disk of a guest that has none, and writes the credential to its boot partition. The guest starts, connects, and switches to its system.
+A guest of a Mac is a host of its own, which the app [Hypervisor](https://github.com/something-in-reality/hypervisor) runs. RFC 0004 describes guests and how the disk of one is made.
 
 ## Reference-level explanation
 
@@ -184,7 +164,6 @@ A program with Full Disk Access gives it to what it starts. Every launchd job th
 - The user has to give Full Disk Access by hand.
 - No public cache has Locket, so `install.sh` compiles it.
 - A system that activates and breaks the connection is repaired at the Mac.
-- The image of a guest is a part of the system of the Mac, and `locket deploy` stores it in the log if no public cache has it.
 
 ## Rationale and alternatives
 
@@ -193,8 +172,6 @@ A program with Full Disk Access gives it to what it starts. Every launchd job th
 **Why is the output of the launcher not fixed by its hash?** The path would then not depend on the compiler, but a build with another compiler would fail.
 
 **Why no way back?** nix-darwin activates in place and has no test of a system. A return would be another activation, of the previous system, with the same risk.
-
-**Why no guests in Locket?** Locket 5 made them with a program for this purpose. The modules of the hypervisor and the credential as a secret do the same.
 
 ## Unresolved questions
 

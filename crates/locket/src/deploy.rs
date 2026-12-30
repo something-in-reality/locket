@@ -315,7 +315,7 @@ impl<L: Log> Locket<L> {
             linked.saves.extend(saves.into_iter().filter(|_| old.contains_key(&name)));
             let key = self.host(&name);
             let secrets = secrets.into_iter().map(|(name, secret)| {
-                let value = key::value(&name, &secret.source, &self.key)?;
+                let value = key::value(&name, &secret.source, &self.declared, &self.key)?;
                 Ok((name, Encrypted::new(&value, &key)))
             });
             let secrets = secrets.collect::<Result<_>>()?;
@@ -534,7 +534,7 @@ fn routes(
 mod tests {
     use std::{cell::RefCell, os::unix::fs::symlink, path::Path};
 
-    use locket_core::{Author, Blob, Command, Handled, Key, Request, publish};
+    use locket_core::{Author, Blob, Command, Credential, Handled, Key, Request, publish};
     use locket_log::{Local, Store, storage};
     use serde_json::json;
 
@@ -777,6 +777,23 @@ mod tests {
         assert!(
             error(&[], service, false).starts_with("port 8080 of host `server` has the address")
         );
+    }
+
+    // r[guest.credential]
+    #[tokio::test]
+    async fn a_host_has_the_credential_of_its_guest() {
+        let mut locket = locket().await;
+        let declared = json!({
+            "log": { "hosts": ["laptop"], "storage": "", "mirrors": [] },
+            "hosts": { "vm": { "platform": "" } },
+        });
+        locket.declared = serde_json::from_value(declared).unwrap();
+        let source = serde_json::from_value(json!({ "credential": "vm" })).unwrap();
+        let value = key::value("guests/vm", &source, &locket.declared, &locket.key).unwrap();
+        let credential: Credential = serde_json::from_slice(&value).unwrap();
+        let vm = "vm".parse().unwrap();
+        assert_eq!(credential.key.public(), locket.host(&vm).public());
+        assert_eq!(credential.name, vm);
     }
 
     #[tokio::test]

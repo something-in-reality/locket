@@ -69,6 +69,10 @@ The machine that starts from this disk switches to its system. A host that alrea
 `nixos-generate-config --show-hardware-config` to `modules/<host>/hardware.nix` in place of the import, copy the credential to
 `/boot/loader/credentials/locket-host.cred`, and run `nixos-rebuild switch --install-bootloader --flake .#<host> --target-host root@<host>`.
 
+A guest needs no step 5 on a NixOS host that declares `services.locket.guests.<host> = { memory = 4; disk = 40; };`, in GiB. On a
+Mac with the app Hypervisor, step 5 makes the file `~/.hypervisor/<host>/disk.raw`, by the commands in
+[`rfcs/0004-state.md`](rfcs/0004-state.md).
+
 The credential is secret. `locket run <host>` opens a shell there, without an open port.
 
 On a Mac, this command is in place of the steps 1 and 4. It asks for the output of `locket key <host>`:

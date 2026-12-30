@@ -67,7 +67,12 @@ pub(crate) fn unseal(file: &Path, name: &str, locket: &SecretKey) -> Result<Vec<
 }
 
 /// Returns the value of the secret `name` of a host.
-pub(crate) fn value(name: &str, source: &Source, locket: &SecretKey) -> Result<Vec<u8>> {
+pub(crate) fn value(
+    name: &str,
+    source: &Source,
+    of: &Configuration,
+    locket: &SecretKey,
+) -> Result<Vec<u8>> {
     match source {
         Source::File(file) => unseal(file, &format!("{name}.secret"), locket),
         // r[key.derived]
@@ -75,6 +80,7 @@ pub(crate) fn value(name: &str, source: &Source, locket: &SecretKey) -> Result<V
             let key = derive_key(locket, &format!("{name}/{number}")).to_bytes();
             Ok(HEXLOWER.encode(&key[..16]).into())
         }
+        Source::Credential(host) => Ok(credential(host.clone(), of, locket)?.into()),
     }
 }
 
@@ -84,9 +90,10 @@ pub(crate) async fn read_secret(path: &str) -> Result<Vec<u8>> {
     let name = path.strip_prefix("modules/").or_else(|| path.strip_prefix("users/"));
     if let Some(name) = name.and_then(|name| name.strip_suffix(".secret"))
         && !Path::new(path).exists()
-        && let Some(secret) = Nix::new()?.secrets().await?.get(name)
+        && let nix = Nix::new()?
+        && let Some(secret) = nix.secrets().await?.get(name)
     {
-        return value(name, &secret.source, &locket);
+        return value(name, &secret.source, &nix.configuration().await?, &locket);
     }
     unseal(path.as_ref(), path, &locket)
 }

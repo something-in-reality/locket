@@ -17,12 +17,14 @@ let
     "/nix"
   ]
   ++ cfg.system;
-  # The mounts after it, without those that are in another. `/tmp`, `/var/cache` and the caches are emptied at a start.
+  # The mounts after it, without those that are in another. `/tmp`, `/var/cache` and the caches are emptied at a start, and
+  # `/var/lib/machines` has the disks of the guests.
   directories =
     let
       all = [
         "/tmp"
         "/var/cache"
+        "/var/lib/machines"
       ]
       ++ caches
       ++ cfg.state;

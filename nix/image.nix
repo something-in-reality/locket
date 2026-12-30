@@ -58,6 +58,14 @@ self.inputs.nixpkgs.lib.nixosSystem {
           fi
         '';
 
+        # The definitions of its partitions, from which `systemd-repart` makes the disk of a guest.
+        system.build.definitions = config.system.build.image.overrideAttrs {
+          name = "definitions";
+          dontBuild = true;
+          installPhase = "cp -rL $finalRepartDefinitions $out";
+          unsafeDiscardReferences = { };
+        };
+
         image.repart = {
           enable = true;
           name = "locket";

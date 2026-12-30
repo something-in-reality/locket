@@ -74,6 +74,8 @@ pub(crate) enum Source {
     File(PathBuf),
     /// The key of the locket and this number.
     Generated(u64),
+    /// The host whose credential it is, a guest of the host with the secret.
+    Credential(HostName),
 }
 
 /// An app as Nix describes it. Each secret is the store path of an encrypted file.

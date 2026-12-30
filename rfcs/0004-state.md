@@ -58,6 +58,15 @@ mcopy -i disk.raw@@1M locket-host.cred ::/loader/credentials/
 
 The machine that starts from `disk.raw` joins the locket, switches to its system, restores the newest backup, and starts its services. On a physical disk, the credential is copied to the mounted partition `esp`. On a machine of Google Cloud, the metadata contains it (RFC 0002).
 
+A host can run another one as a virtual machine, a guest. The guest is declared in `hosts` like every host, and the module of the host that runs it states its hardware:
+
+```nix
+# modules/server.nix
+services.locket.guests.workstation = { memory = 4; cores = 2; disk = 40; };
+```
+
+On NixOS, this makes its disk and starts it. On a Mac, the user writes `disk.raw` with the commands above to `~/.hypervisor/workstation/`, and starts the guest in the app Hypervisor.
+
 ## Reference-level explanation
 
 ### State
@@ -83,7 +92,7 @@ The list decides what is mounted, saved, frozen and restored.
 | `/persist` | the partition `persist`, ext4 | |
 | `/nix`, and each directory below | the same path in `persist` | bind mount |
 | the directories of `services.locket.state` | | in the backup |
-| `/etc/machine-id`, `/var/lib/nixos`, `/var/lib/systemd`, `/var/log`, `/var/lib/locket` | | not in the backup |
+| `/etc/machine-id`, `/var/lib/nixos`, `/var/lib/systemd`, `/var/log`, `/var/lib/locket`, `/var/lib/machines` | | not in the backup |
 | `/tmp`, `/var/cache`, `~/.cache` | | not in the backup, emptied at each start |
 
 The host key of `sshd` is in `/persist/etc/ssh`, and not in the backup.
@@ -134,6 +143,24 @@ system    default.target = locket-restore.target
 4. After the files have been written to the disk, the service removes `/var/lib/locket/new`, and starts the default target of the system.
 
 If the service fails, the timer starts it again 5 minutes after its end. It continues with the files that are there, and replaces those that differ from the backup. Until then, `failed-unit/<host>/locket-restore.service` is in the log, by `r[host.units]`, and `locket run root@<host>` opens a shell. The next deployment can replace a system whose restore fails. `restic-backups-state` does not run while the file exists, so the newest backup is never one of a part of the state.
+
+### Guests
+
+`services.locket.guests.<name>` has the memory and the size of the disk in GiB, and the number of virtual CPUs, which the runner decides if it is not set. The name is that of a host with the same platform.
+
+On NixOS, the runner is the unit `systemd-vmspawn@<name>.service` of systemd, which starts QEMU with UEFI. The disk is `/var/lib/machines/<name>.raw`, where `machinectl` lists it, also after the guest is no longer declared. The directory is kept and not in a backup, since the guest has its own. If there is none, the unit makes it with `systemd-repart` from the definitions of the partitions of the image, beside its place, and then renames it. The system of the host thus references the system of the image, most of which a public cache has, and not the file of the image.
+
+QEMU opens the connections of the guest (its network in user mode), so the host needs no interface, no address range and no rule of the firewall for it. Nothing can connect to the guest except through Locket: it opens a connection to the log host as every host does, and iroh connects other machines with it by a relay, or directly if it finds a way. `locket run <guest>`, the addresses of apps and backups work as on a host behind the router of a home, also from the host that runs the guest. A guest can't be a public host, since no visitor reaches its ports: the host that runs it, or another one, is public and answers for the apps of the guest.
+
+> `r[guest.disk]` A host MUST NOT replace, shrink or delete the disk of a guest.
+>
+> `r[guest.credential]` The credential of a guest MUST be a secret of the host that runs it, `/run/secrets/guests/<name>`, which `locket deploy` computes from the root key. It is copied to the partition `esp` when the disk is made, and without it there is no disk.
+>
+> `r[guest.one]` `locket deploy` MUST fail if a guest or a machine of Google Cloud has the name of no host, and if two of them have the same name, as two machines would have the key of the host.
+
+A guest that is no longer declared is stopped, and its disk remains until the user deletes it. If another host declares it, it starts there from a new disk, and restores its state. A switch does not restart a guest: another size holds from its next start.
+
+On nix-darwin, the app Hypervisor is the runner. Its module writes the memory and the size of the disk to the `config.toml` of the guest, and Locket neither starts nor stops it. A Mac builds its own system and can't build a system of Linux, so Locket does not make the disk. The number of CPUs can't be set, as Hypervisor gives a guest all but two cores of the Mac.
 
 ### Repository
 
@@ -211,6 +238,10 @@ A file that is deleted while `rclone` copies it is an error, after which `rclone
 
 A host can delete its own repository. The bucket retains deleted objects for the period that its provider is configured for, 30 days in the example. The log host can delete every repository, and reads only its own. A mirror can read the whole storage: the events and the blobs, which every host can read, and the backups, which are encrypted for their hosts.
 
+Root of a host that runs a guest can read the disk and the credential of the guest. A guest that is the log host therefore gives it the whole locket.
+
+The connections of a guest are connections of the host. The guest reaches what the host reaches, and the ports that are open on the addresses of the host, also those that its firewall closes to others. It can't connect to the loopback address of the host, where the services of the apps are: `IPAddressDeny=localhost` applies to QEMU. `127.0.0.53`, the resolver of systemd, is excepted. A host whose `/etc/resolv.conf` has another loopback address gives its guest no DNS, and the guest does not join.
+
 ## Drawbacks
 
 - A service is unavailable while its host is saved.
@@ -236,6 +267,8 @@ A host can delete its own repository. The bucket retains deleted objects for the
 **Why does a target replace the default one, and not an order between the restore and the services?** An order names the services that use the state. A service without a `StateDirectory`, such as one that runs in the home of a user, would be missing.
 
 **Why is a new disk marked, and not recognized by its empty directories?** After an interrupted restore they are not empty.
+
+**Why `systemd-vmspawn`, and not a module for virtual machines?** It is part of systemd, starts the disk of the image without changes, and registers the guest, so that `machinectl` lists it. microvm.nix is another input of the flake, and starts a system of the host's store. systemd calls `systemd-vmspawn` experimental, so its options can change. **Why not an interface of the host for each guest?** `--network-tap` needs systemd-networkd, a range of addresses, NAT, and an open port for DHCP on the host, whose network another program may configure. It would let the host and the guest connect without Locket, and the guest would be behind NAT all the same.
 
 ## Unresolved questions
 

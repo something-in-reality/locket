@@ -161,9 +161,8 @@
           machines pkgs // { browser = import ./nix/tests/browser.nix { inherit self pkgs; }; }
         )
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin (
-          machines (
-            nixpkgs.legacyPackages.aarch64-linux
-            // {
+          let
+            linux = nixpkgs.legacyPackages.aarch64-linux // {
               # The machines have an image of the store in place of a shared directory, in which the names that differ only
               # by case are those that Nix gives them on macOS.
               testers.runNixOSTest =
@@ -178,8 +177,15 @@
                       );
                     };
                 };
-            }
-          )
+            };
+          in
+          machines linux
+          // {
+            guests = import ./nix/tests/guests.nix {
+              inherit self;
+              pkgs = linux;
+            };
+          }
         )
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
           proofs = (import ./proofs { inherit pkgs rust-overlay; }).check;
