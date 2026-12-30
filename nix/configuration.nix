@@ -161,6 +161,8 @@ let
     name: options:
     if !(config.hosts ? ${name}) then
       throw "${lib.head options}: there is no host `${name}`: add `hosts.${name}`"
+    else if lib.elem "`guests` of `${name}`" options then
+      throw "host `${name}` is its own guest: remove it"
     else if lib.length options > 1 then
       throw "host `${name}` is in ${lib.concatStringsSep " and in " options}: remove all but one"
     else

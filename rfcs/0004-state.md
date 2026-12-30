@@ -156,9 +156,9 @@ QEMU opens the connections of the guest (its network in user mode), so the host 
 >
 > `r[guest.credential]` The credential of a guest MUST be a secret of the host that runs it, `/run/secrets/guests/<name>`, which `locket deploy` computes from the root key. It is copied to the partition `esp` when the disk is made, and without it there is no disk.
 >
-> `r[guest.one]` `locket deploy` MUST fail if a guest or a machine of Google Cloud has the name of no host, and if two of them have the same name, as two machines would have the key of the host.
+> `r[guest.one]` `locket deploy` MUST fail if a guest or a machine of Google Cloud has the name of no host, if two of them have the same name, as two machines would have the key of the host, and if a host is its own guest.
 
-A guest that is no longer declared is stopped, and its disk remains until the user deletes it. If another host declares it, it starts there from a new disk, and restores its state. A switch does not restart a guest: another size holds from its next start.
+A guest that is no longer declared is stopped, and its disk remains until the user deletes it. If another host declares it, it starts there from a new disk, and restores its state. Two limits remain. While the host that ran it is offline, the guest continues to run there, so two machines have its key. If the guest moves back later, it starts from its old disk, with the state that it had when it left. A switch does not restart a guest: another size holds from its next start.
 
 On nix-darwin, the app Hypervisor is the runner. Its module writes the memory and the size of the disk to the `config.toml` of the guest, and Locket neither starts nor stops it. A Mac builds its own system and can't build a system of Linux, so Locket does not make the disk. The number of CPUs can't be set, as Hypervisor gives a guest all but two cores of the Mac.
 

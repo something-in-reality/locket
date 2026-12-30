@@ -104,6 +104,7 @@ in
                 # The partition `esp` is the first.
                 mmd -i ${disk}.new@@1M ::/loader/credentials
                 mcopy -i ${disk}.new@@1M /run/secrets/guests/${name} ::/loader/credentials/locket-host.cred
+                sync ${disk}.new
                 mv ${disk}.new ${disk}
               '';
               serviceConfig = {
@@ -120,8 +121,9 @@ in
                 RestartSec = 10;
                 TimeoutStartSec = "infinity";
                 # QEMU connects for the guest, and to the loopback address if the guest connects to its gateway. The
-                # guest can use the resolver of systemd.
-                IPAddressDeny = "localhost";
+                # guest can use the resolver of systemd. The metadata server of a cloud has a link-local address.
+                # r[provider.metadata]
+                IPAddressDeny = "localhost 169.254.0.0/16 fe80::/10";
                 IPAddressAllow = "127.0.0.53";
               };
             }

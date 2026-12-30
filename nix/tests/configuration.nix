@@ -247,6 +247,13 @@ let
       };
       expected = false;
     };
+    testGuestOfItself = {
+      expr = accepts {
+        hosts.server = [ ];
+        hosts.vm = [ "runs-vm" ];
+      };
+      expected = false;
+    };
     # r[provider.token]
     testTokenWithoutResources = {
       expr = accepts {
@@ -254,6 +261,13 @@ let
         cloudflare = { };
       };
       expected = false;
+    };
+    # A crash of the host leaves no disk whose contents were not written.
+    testDiskOfGuest = {
+      expr =
+        lib.hasInfix "sync /var/lib/machines/vm.raw.new\nmv /var/lib/machines/vm.raw.new"
+          (runs "vm").systemd.services."systemd-vmspawn@vm".preStart;
+      expected = true;
     };
     testGuestOfMac = {
       expr =
