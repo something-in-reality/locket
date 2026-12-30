@@ -32,7 +32,7 @@ let
       cp -r --no-preserve=mode ${source} $out
       cd $out/example
       sed -i 's|x86_64-linux|${platform}|; s|gs://example-log|file:///var/lib/locket/log|; s|"base"|"base" "test"|' flake.nix
-      sed -i '/google-cloud = {/,/^      };/d; /cloudflare.zones/d; /github.repositories/d' flake.nix
+      sed -i '/google-cloud = {/,/^      };/d; /cloudflare.zones/,/^      };/d; /github.repositories/d' flake.nix
       mkdir modules/test
       cp ${./locket/test.nix} modules/test/default.nix
       cp ${./machine.nix} modules/test/machine.nix

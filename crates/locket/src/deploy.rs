@@ -137,7 +137,7 @@ impl<L: Log> Locket<L> {
             println!("{line}");
         }
         if let Some(host) = self.provide(&declared, &records, Makes::Records).await? {
-            bail!("the public host `{host}` has no address yet: run `locket deploy` again");
+            bail!("the public host `{host}` has no IPv4 address yet: run `locket deploy` again");
         }
         self.provide(&declared, &records, Makes::Others).await?;
         let mut provided = self.providers.iter().flat_map(|it| &it.lines);
@@ -223,7 +223,7 @@ impl<L: Log> Locket<L> {
         if named?.is_some()
             && let Some(host) = self.provide(declared, records, Makes::Records).await?
         {
-            bail!("the public host `{host}` has no address yet: run `locket deploy` again");
+            bail!("the public host `{host}` has no IPv4 address yet: run `locket deploy` again");
         }
         self.provide(declared, records, Makes::Others).await?;
         let lines: Vec<_> = self.providers.iter().flat_map(|it| &it.lines).collect();

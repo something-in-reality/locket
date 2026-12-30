@@ -1,6 +1,11 @@
 # The options of the vendors whose providers are a part of Locket. The type `Declared` of the component is the schema of an
-# option, and contains the defaults.
-{ config, lib, ... }:
+# option.
+{
+  config,
+  lib,
+  root,
+  ...
+}:
 let
   vendors = {
     cloudflare = {
@@ -45,14 +50,23 @@ in
   ) vendors;
   config.providers = lib.mapAttrs (
     name: vendor:
-    lib.mkIf (config.${name} != { }) (
-      removeAttrs vendor [
-        "description"
-        "example"
-      ]
-      // {
-        resources = config.${name} // vendor.resources or { };
-      }
-    )
+    # r[provider.token]
+    lib.mkIf
+      (
+        config.${name} != { }
+        ||
+          lib.throwIf (lib.pathExists "${root}/${name}.secret")
+            "there is `${name}.secret`, and `${name}` declares nothing: declare it, or remove the file"
+            false
+      )
+      (
+        removeAttrs vendor [
+          "description"
+          "example"
+        ]
+        // {
+          resources = config.${name} // vendor.resources or { };
+        }
+      )
   ) vendors;
 }

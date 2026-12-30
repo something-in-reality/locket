@@ -40,16 +40,22 @@ struct Machine {
     ty: String,
     /// The size of the disk in GiB.
     disk: u64,
-    /// The number of days for which the snapshot of each day is kept, or 0 for none.
-    #[serde(default)]
-    snapshots: u32,
-    /// The protocols and ports that reach the machine, with the fields of a firewall rule.
-    #[serde(default = "all_protocols")]
-    allowed: Vec<Value>,
+    /// The number of days for which the snapshot of each day is kept, or 0 for none, as a new
+    /// machine has it by default.
+    snapshots: Option<u32>,
+    /// The protocols and ports that reach the machine, with the fields of a firewall rule. All reach
+    /// a new machine by default.
+    allowed: Option<Vec<Value>>,
 }
 
-fn all_protocols() -> Vec<Value> {
-    vec![json!({ "IPProtocol": "all" })]
+/// What the project contains.
+struct Present {
+    buckets: Kind,
+    firewalls: Kind,
+    machines: Kind,
+    disks: Kind,
+    addresses: Kind,
+    schedules: Kind,
 }
 
 const BUCKETS: &str = "storage/storage/v1/b";
@@ -72,7 +78,7 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
         let is_running = answer["kind"] == "compute#operation" && answer["status"] != "DONE";
         is_running.then(|| format!("{}/wait", target(answer)))
     };
-    let region = zone.rsplit_once('-').map_or("", |(region, _)| region);
+    let region = region(of);
     let mut all = |kind, target: &str, at| {
         let mut present = BTreeMap::new();
         for fields in vendor.list(target, at)? {
@@ -91,134 +97,234 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
     };
 
     let compute = format!("compute/compute/v1/projects/{project}");
-    let new_bucket = format!("{BUCKETS}?project={project}");
-    let new_firewall = format!("{compute}/global/firewalls");
-    let buckets = all("bucket", &new_bucket, "/items")?;
-    let firewalls = all("firewall", &format!("{new_firewall}?maxResults=500"), "/items")?;
+    let buckets = all("bucket", &format!("{BUCKETS}?project={project}"), "/items")?;
+    let firewalls = format!("{compute}/global/firewalls?maxResults=500");
+    let firewalls = all("firewall", &firewalls, "/items")?;
     let mut all = |kind, name: &str, fields: &str| {
-        let fields = format!("nextPageToken,items/*/{name}(name,selfLink,{fields})");
-        all(kind, &format!("{compute}/aggregated/{name}?fields={fields}"), "/items")
+        let whole = "nextPageToken,unreachables,warning/code,items/*/warning/code";
+        let fields = format!("{whole},items/*/{name}(name,selfLink,{fields})");
+        all(kind, &format!("{compute}/aggregated/{name}?fields=kind,{fields}"), "/items")
     };
     // r[provider.secret] The metadata of a machine contains the credential of its host.
     let fields = "machineType,tags,disks(source,deviceName,autoDelete)";
-    let instances = all("machine", "instances", fields)?;
-    let disks = all("disk", "disks", "sizeGb,resourcePolicies")?;
-    let addresses = all("address", "addresses", "address,status")?;
-    let schedules = all("schedule", "resourcePolicies", "snapshotSchedulePolicy")?;
+    let present = Present {
+        buckets,
+        firewalls,
+        machines: all("machine", "instances", fields)?,
+        disks: all("disk", "disks", "sizeGb,resourcePolicies")?,
+        addresses: all("address", "addresses", "address,status")?,
+        schedules: all("schedule", "resourcePolicies", "snapshotSchedulePolicy")?,
+    };
 
-    // The machines use the storage as this service account, and need no key.
-    let accounts = format!("iam/v1/projects/{project}/serviceAccounts");
-    let email = format!("locket@{project}.iam.gserviceaccount.com");
-    if !machines.is_empty() && vendor.get(&format!("{accounts}/{email}"))?.is_null() {
-        let body = json!({ "accountId": "locket" });
-        vendor.change("+ service-account/locket".into(), ("POST", &accounts, body))?;
-    }
-    let mut declared_buckets = of.buckets.clone();
-    if let Some(name) = &of.log {
-        let bucket = declared_buckets.entry(name.clone()).or_default();
-        bucket.entry("location").or_insert(region.to_uppercase().into());
-        let access = json!({ "uniformBucketLevelAccess": { "enabled": true } });
-        bucket.entry("iamConfiguration").or_insert(access);
-    }
-    for (name, bucket) in &mut declared_buckets {
-        bucket.insert("name".into(), name.as_str().into());
-        vendor.make(&buckets, name, &bucket.clone().into(), ("POST", &new_bucket))?;
-    }
-    let mut is_first = false;
-    if let Some(bucket) = of.log.as_ref().filter(|_| !machines.is_empty()) {
-        permit(vendor, bucket, &format!("serviceAccount:{email}"))?;
-        let objects = vendor.get(&format!("{BUCKETS}/{bucket}/o?maxResults=1"))?;
-        is_first = objects["items"][0].is_null() && objects["nextPageToken"].is_null();
-    }
-    let regional = format!("{compute}/regions/{region}");
-    let policies = format!("{regional}/resourcePolicies");
-    let is_open = |name: &str| machines.get(name).is_some_and(|(_, it)| !it.allowed.is_empty());
-    let has_schedule = |name: &str| machines.get(name).is_some_and(|(_, it)| it.snapshots > 0);
-    for (&name, (_, Machine { allowed, snapshots, .. })) in &machines {
-        if is_open(name) {
-            let rule = json!({ "name": name, "targetTags": [name], "allowed": allowed });
-            vendor.make(&firewalls, name, &rule, ("POST", &new_firewall))?;
-        }
-        if has_schedule(name) {
-            // The time of a schedule that exists is not declared.
-            let at = "/snapshotSchedulePolicy/schedule/dailySchedule/startTime";
-            let start = schedules.present.get(name).and_then(|it| it.fields.pointer(at)?.as_str());
-            let daily = json!({ "daysInCycle": 1, "startTime": start.unwrap_or("00:00") });
-            let schedule = json!({ "name": name, "snapshotSchedulePolicy": {
-                "schedule": { "dailySchedule": daily },
-                "retentionPolicy": { "maxRetentionDays": snapshots } } });
-            vendor.make(&schedules, name, &schedule, ("POST", &policies))?;
-        }
-    }
-
-    // The log answers only when its host has a machine.
-    let mut names: Vec<_> = machines.iter().collect();
-    names.sort_by_key(|(_, (host, _))| !of.log_hosts.contains(host));
-    for (&name, &(host, Machine { ty, disk: size, .. })) in names {
-        let machine_type = format!("zones/{zone}/machineTypes/{ty}");
-        let schedule = has_schedule(name)
-            .then(|| format!("projects/{project}/regions/{region}/resourcePolicies/{name}"));
-        if let Some(present) = instances.present.get(name) {
-            let now = present.fields["machineType"].as_str().unwrap_or_default();
-            if !now.ends_with(&machine_type) {
-                return failed(format!("`{name}` is `{now}`: declare it so, or change it"));
-            }
-            tag(vendor, name, present)?;
-            keep_disks(vendor, name, present, &format!("/disks/{name}"))?;
-        }
-        if let Some(disk) = disks.present.get(name) {
-            apply_disk(vendor, name, disk, *size, schedule.as_deref())?;
-        }
-        if instances.present.contains_key(name) {
-            continue;
-        }
-        // r[provider.identity] r[provider.data] A machine or a disk can't move to another zone.
-        let mut others = [&instances, &disks].into_iter().flat_map(|kind| {
-            kind.present.iter().filter(|(it, _)| it.ends_with(&format!("/{name}")))
+    // r[provider.first] The log answers only when its host has a machine.
+    let (first, others): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        machines.iter().partition(|(name, (host, _))| {
+            of.log_hosts.contains(host) && !present.machines.present.contains_key(**name)
         });
-        if let Some((_, other)) = others.next() {
-            return failed(format!("`{}` is not in the zone `{zone}`", other.target));
-        }
-        // r[provider.identity] Without an object in its storage, the log has never been opened. An
-        // address without a machine is that of one that Locket has made and the user has deleted.
-        let address = addresses.present.get(name);
-        let is_new = is_first || address.is_some_and(|it| it.fields["status"] == "RESERVED");
-        if !is_new && (of.log_hosts.contains(host) || vendor.hosts()?.contains(host)) {
-            return failed(format!(
-                "`{host}` has a machine elsewhere: declare none in this project"
-            ));
-        }
-        let new = format!("{regional}/addresses");
-        vendor.make(&addresses, name, &json!({ "name": name }), ("POST", &new))?;
-        let address = vendor.get(&format!("{new}/{name}"))?["address"].take();
-        let scope = "https://www.googleapis.com/auth/devstorage.read_write";
-        let credential = format!("locket:credential/{host}");
-        let body = json!({ "name": name, "machineType": machine_type,
-            "tags": { "items": [name] },
-            "disks": [{ "boot": true, "autoDelete": false, "initializeParams": {
-                "diskName": name, "sourceImage": of.image, "diskSizeGb": size.to_string(),
-                "resourcePolicies": schedule.as_slice() } }],
-            "networkInterfaces": [{ "network": "global/networks/default",
-                "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "natIP": address }] }],
-            "serviceAccounts": [{ "email": email, "scopes": [scope] }],
-            "metadata": { "items": [{ "key": "locket", "value": credential }] } });
-        let new = format!("{compute}/zones/{zone}/instances");
-        vendor.make(&instances, name, &body, ("POST", &new))?;
+    let mut is_new = false;
+    if !first.is_empty() {
+        is_new = apply_storage(vendor, of, &present)?;
+    }
+    for (name, (host, machine)) in &first {
+        apply_machine(vendor, of, &present, (name, host, machine), is_new)?;
+    }
+    vendor.hosts()?;
+    if first.is_empty() {
+        is_new = apply_storage(vendor, of, &present)?;
+    }
+    for (name, bucket) in of.buckets.iter().filter(|(name, _)| Some(*name) != of.log.as_ref()) {
+        apply_bucket(vendor, of, &present, name, bucket.clone())?;
+    }
+    for (name, (host, machine)) in &others {
+        apply_machine(vendor, of, &present, (name, host, machine), is_new)?;
     }
 
     // What is not declared can use everything else that is not.
     let is_declared = |name: &str| machines.contains_key(name);
-    for (name, machine) in instances.present.iter().filter(|(name, _)| !is_declared(name)) {
+    for (name, machine) in present.machines.present.iter().filter(|(name, _)| !is_declared(name)) {
         if vendor.may_delete(&format!("machine/{name}")) {
             keep_disks(vendor, name, machine, "")?;
         }
     }
-    let has_machines = vendor.delete_others(&instances, true, is_declared)?;
-    let has_disks = vendor.delete_others(&disks, true, is_declared)?;
-    vendor.delete_others(&addresses, has_machines, is_declared)?;
-    vendor.delete_others(&firewalls, has_machines, is_open)?;
-    vendor.delete_others(&schedules, has_disks, has_schedule)?;
-    vendor.delete_others(&buckets, true, |name| declared_buckets.contains_key(name)).map(drop)
+    let has_machines = vendor.delete_others(&present.machines, true, is_declared)?;
+    let has_disks = vendor.delete_others(&present.disks, true, is_declared)?;
+    // r[provider.data]
+    for (name, address) in present.addresses.present.iter().filter(|(name, _)| !is_declared(name)) {
+        let id = format!("address/{name}");
+        let is_free =
+            address.fields["status"] == "RESERVED" || vendor.may_delete(&format!("machine/{name}"));
+        if vendor.may_delete(&id) {
+            vendor.change(format!("- {id}"), ("DELETE", &address.target, Value::Null))?;
+        } else if is_free {
+            vendor.note(format!(
+                "! {id}  is not declared, and Locket makes a machine again for this name"
+            ));
+        } else {
+            vendor.note(format!("! {id}  is not declared"));
+        }
+    }
+    let is_open = |name: &str| {
+        machines
+            .get(name)
+            .is_some_and(|(_, it)| it.allowed.as_ref().is_none_or(|it| !it.is_empty()))
+    };
+    let has_schedule =
+        |name: &str| machines.get(name).is_some_and(|(_, it)| it.snapshots != Some(0));
+    vendor.delete_others(&present.firewalls, has_machines, is_open)?;
+    vendor.delete_others(&present.schedules, has_disks, has_schedule)?;
+    let is_declared = |name: &str| of.buckets.contains_key(name) || of.log.as_deref() == Some(name);
+    vendor.delete_others(&present.buckets, true, is_declared).map(drop)
+}
+
+/// Makes a bucket the declared one. Its location can't change.
+fn apply_bucket(
+    vendor: &mut Vendor,
+    of: &Project,
+    present: &Present,
+    name: &str,
+    mut bucket: Map<String, Value>,
+) -> Result<(), Stop> {
+    bucket.insert("name".into(), name.into());
+    if present.buckets.present.contains_key(name) {
+        bucket.remove("location");
+    }
+    let new = format!("{BUCKETS}?project={}", of.id);
+    vendor.make(&present.buckets, name, &bucket.into(), ("POST", &new))
+}
+
+/// Makes the bucket of the log, and the access of the machines to it. Returns whether the log has
+/// never been opened, so the bucket contains no object.
+fn apply_storage(vendor: &mut Vendor, of: &Project, present: &Present) -> Result<bool, Stop> {
+    // The machines use the storage as this service account, and need no key.
+    let accounts = format!("iam/v1/projects/{}/serviceAccounts", of.id);
+    let email = email(of);
+    if !of.machines.is_empty() && vendor.get(&format!("{accounts}/{email}"))?.is_null() {
+        let body = json!({ "accountId": "locket" });
+        vendor.change("+ service-account/locket".into(), ("POST", &accounts, body))?;
+    }
+    let Some(name) = &of.log else { return Ok(false) };
+    let mut bucket = of.buckets.get(name).cloned().unwrap_or_default();
+    if !present.buckets.present.contains_key(name) {
+        bucket.entry("location").or_insert(region(of).to_uppercase().into());
+        let access = json!({ "uniformBucketLevelAccess": { "enabled": true } });
+        bucket.entry("iamConfiguration").or_insert(access);
+    }
+    apply_bucket(vendor, of, present, name, bucket)?;
+    if of.machines.is_empty() {
+        return Ok(false);
+    }
+    permit(vendor, name, &format!("serviceAccount:{email}"))?;
+    let objects = vendor.get(&format!("{BUCKETS}/{name}/o?maxResults=1"))?;
+    Ok(objects["items"][0].is_null() && objects["nextPageToken"].is_null())
+}
+
+/// Makes the machine `name` of a host and what belongs to it the declared ones.
+fn apply_machine(
+    vendor: &mut Vendor,
+    of: &Project,
+    present: &Present,
+    (name, host, machine): (&str, &String, &Machine),
+    is_new: bool,
+) -> Result<(), Stop> {
+    let Project { id: project, zone, .. } = of;
+    let compute = format!("compute/compute/v1/projects/{project}");
+    let regional = format!("{compute}/regions/{}", region(of));
+    let now = present.machines.present.get(name);
+    let machine_type = format!("zones/{zone}/machineTypes/{}", machine.ty);
+    refuse(vendor, of, present, (name, host, &machine_type), is_new)?;
+
+    // r[provider.repeat]
+    let all = || vec![json!({ "IPProtocol": "all" })];
+    let is_open = now.is_none() && !present.firewalls.present.contains_key(name);
+    let allowed = machine.allowed.clone().or_else(|| is_open.then(all)).unwrap_or_default();
+    if !allowed.is_empty() {
+        let rule = json!({ "name": name, "targetTags": [name], "allowed": allowed });
+        let new = format!("{compute}/global/firewalls");
+        vendor.make(&present.firewalls, name, &rule, ("POST", &new))?;
+    }
+    let days = machine.snapshots.filter(|days| *days > 0);
+    if let Some(days) = days {
+        // The time of a schedule that exists is not declared.
+        let at = "/snapshotSchedulePolicy/schedule/dailySchedule/startTime";
+        let now = present.schedules.present.get(name);
+        let start = now.and_then(|it| it.fields.pointer(at)?.as_str()).unwrap_or("00:00");
+        let daily = json!({ "daysInCycle": 1, "startTime": start });
+        let schedule = json!({ "name": name, "snapshotSchedulePolicy": {
+            "schedule": { "dailySchedule": daily },
+            "retentionPolicy": { "maxRetentionDays": days } } });
+        let new = format!("{regional}/resourcePolicies");
+        vendor.make(&present.schedules, name, &schedule, ("POST", &new))?;
+    }
+
+    if let Some(now) = now {
+        if !allowed.is_empty() {
+            tag(vendor, name, now)?;
+        }
+        keep_disks(vendor, name, now, &format!("/disks/{name}"))?;
+    }
+    let schedule = format!("projects/{project}/regions/{}/resourcePolicies/{name}", region(of));
+    if let Some(disk) = present.disks.present.get(name) {
+        apply_disk(vendor, name, disk, machine, &schedule)?;
+    }
+    if now.is_some() {
+        return Ok(());
+    }
+    let new = format!("{regional}/addresses");
+    vendor.make(&present.addresses, name, &json!({ "name": name }), ("POST", &new))?;
+    let address = vendor.get(&format!("{new}/{name}"))?["address"].take();
+    let scope = "https://www.googleapis.com/auth/devstorage.read_write";
+    let body = json!({ "name": name, "machineType": machine_type,
+        "tags": { "items": [name] },
+        "disks": [{ "boot": true, "autoDelete": false, "initializeParams": {
+            "diskName": name, "sourceImage": of.image, "diskSizeGb": machine.disk.to_string(),
+            "resourcePolicies": days.map(|_| schedule).as_slice() } }],
+        "networkInterfaces": [{ "network": "global/networks/default",
+            "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "natIP": address }] }],
+        "serviceAccounts": [{ "email": email(of), "scopes": [scope] }],
+        "metadata": { "items": [
+            { "key": "locket", "value": format!("locket:credential/{host}") }] } });
+    let new = format!("{compute}/zones/{zone}/instances");
+    vendor.make(&present.machines, name, &body, ("POST", &new))
+}
+
+/// Returns an error if a machine has another type, or its host can have one elsewhere.
+fn refuse(
+    vendor: &Vendor,
+    of: &Project,
+    present: &Present,
+    (name, host, machine_type): (&str, &String, &str),
+    is_new: bool,
+) -> Result<(), Stop> {
+    if let Some(now) = present.machines.present.get(name) {
+        let ty = now.fields["machineType"].as_str().unwrap_or_default();
+        if !ty.ends_with(machine_type) {
+            return failed(format!("`{name}` is `{ty}`: declare it so, or change it"));
+        }
+        return Ok(());
+    }
+    // r[provider.identity] r[provider.data] A machine or a disk can't move to another zone.
+    let all = [&present.machines, &present.disks].into_iter().flat_map(|kind| &kind.present);
+    if let Some((_, other)) = all.into_iter().find(|(it, _)| it.ends_with(&format!("/{name}"))) {
+        return failed(format!("`{}` is not in the zone `{}`", other.target, of.zone));
+    }
+    // r[provider.identity] An address without a machine is that of one that Locket has made and the
+    // user has deleted.
+    let address = present.addresses.present.get(name);
+    let is_new = is_new || address.is_some_and(|it| it.fields["status"] == "RESERVED");
+    if !is_new && (of.log_hosts.contains(host) || vendor.hosts()?.contains(host)) {
+        return failed(format!("`{host}` has a machine elsewhere: declare none in this project"));
+    }
+    Ok(())
+}
+
+/// Returns the region of the machines.
+fn region(of: &Project) -> &str {
+    of.zone.rsplit_once('-').map_or("", |(region, _)| region)
+}
+
+/// Returns the address of the service account of the machines.
+fn email(of: &Project) -> String {
+    format!("locket@{}.iam.gserviceaccount.com", of.id)
 }
 
 /// Permits `member` to read and write the objects of a bucket, whose other members remain.
@@ -276,19 +382,20 @@ fn apply_disk(
     vendor: &mut Vendor,
     name: &str,
     Resource { target, fields }: &Resource,
-    size: u64,
-    schedule: Option<&str>,
+    Machine { disk: size, snapshots, .. }: &Machine,
+    schedule: &str,
 ) -> Result<(), Stop> {
     let id = format!("disk/{name}");
-    let now = fields["sizeGb"].as_str().and_then(|size| size.parse().ok()).unwrap_or(size);
-    if size < now {
+    let now = fields["sizeGb"].as_str().and_then(|size| size.parse().ok()).unwrap_or(*size);
+    if *size < now {
         return failed(format!("`{id}` has {now} GiB, and a disk can't become smaller than it is"));
     }
     let size = json!({ "sizeGb": size.to_string() });
     vendor.update(&id, fields, &size, |size| ("POST", format!("{target}/resize"), size))?;
+    let Some(days) = snapshots else { return Ok(()) };
     // A disk has at most one policy.
     let old = fields["resourcePolicies"][0].as_str();
-    if schedule.is_some_and(|new| old.is_some_and(|old| old.ends_with(new))) {
+    if *days > 0 && old.is_some_and(|old| old.ends_with(schedule)) {
         return Ok(());
     }
     if let Some(old) = old {
@@ -296,8 +403,8 @@ fn apply_disk(
         let path = format!("{target}/removeResourcePolicies");
         vendor.change(format!("~ {id}  snapshots off"), ("POST", &path, body))?;
     }
-    if let Some(new) = schedule {
-        let body = json!({ "resourcePolicies": [new] });
+    if *days > 0 {
+        let body = json!({ "resourcePolicies": [schedule] });
         let path = format!("{target}/addResourcePolicies");
         vendor.change(format!("~ {id}  snapshots schedule/{name}"), ("POST", &path, body))?;
     }

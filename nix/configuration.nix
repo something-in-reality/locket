@@ -21,6 +21,7 @@ let
 
   inherit
     (lib.evalModules {
+      specialArgs = { inherit root; };
       modules = [
         ./options.nix
         ./providers.nix

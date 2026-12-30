@@ -4,14 +4,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # Nobody has declared this record.
 records = {"old": {"id": "old", "type": "A", "name": "example.org", "content": "203.0.113.9", "proxied": True, "ttl": 1}}
-rulesets = {}
-settings = {
-    "always_use_https": "off",
-    "automatic_https_rewrites": "on",
-    "min_tls_version": "1.0",
-    "ssl": "full",
-    "tls_1_3": "on",
-}
 
 
 class Cloudflare(BaseHTTPRequestHandler):
@@ -35,26 +27,16 @@ class Cloudflare(BaseHTTPRequestHandler):
                 self.answer([{"id": "1", "name": "example.org"}])
             case "GET", "zones", "1", "dns_records":
                 self.answer(list(records.values()))
-            case "POST", "zones", "1", "dns_records":
-                record = json.loads(body) | {"id": f"new{len(records)}"}
-                records[record["id"]] = record
-                self.answer(record)
-            case "DELETE", "zones", "1", "dns_records", id:
-                self.answer(records.pop(id))
-            case "GET", "zones", "1", "settings", setting:
-                self.answer({"value": settings[setting]})
-            case "PATCH", "zones", "1", "settings", setting:
-                settings[setting] = json.loads(body)["value"]
-                self.answer({"value": settings[setting]})
-            case "GET", "zones", "1", "bot_management":
-                self.answer({"fight_mode": False})
+            case "POST", "zones", "1", "dns_records", "batch":
+                batch = json.loads(body)
+                for record in batch["deletes"]:
+                    del records[record["id"]]
+                for record in batch["posts"]:
+                    id = f"new{len(records)}"
+                    records[id] = record | {"id": id}
+                self.answer(batch)
             case "GET", "zones", "1", "rulesets":
-                self.answer([{"id": it["id"], "kind": "zone", "phase": it["phase"]} for it in rulesets.values()])
-            case "GET", "zones", "1", "rulesets", phase:
-                self.answer(rulesets[phase])
-            case "PUT", "zones", "1", "rulesets", "phases", phase, "entrypoint":
-                rulesets[phase] = json.loads(body) | {"id": phase, "phase": phase}
-                self.answer(rulesets[phase])
+                self.answer([])
             case _:
                 self.answer(None, 400)
 

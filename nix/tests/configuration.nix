@@ -103,9 +103,16 @@ let
     name:
     (builtins.tryEval (lib.isString (runs name).systemd.services."systemd-vmspawn@${name}".preStart))
     .success;
-  # Whether `locket deploy` accepts hosts with these modules, and these machines of Google Cloud.
+  # Whether `locket deploy` accepts hosts with these modules, these machines of Google Cloud, and the zones for whose
+  # provider there is a token.
   accepts =
-    hosts: machines:
+    {
+      hosts,
+      machines ? [ ],
+      cloudflare ? {
+        zones = { };
+      },
+    }:
     (builtins.tryEval (
       lib.isAttrs
         (self.lib.mkFlake
@@ -116,6 +123,7 @@ let
             };
           }
           {
+            inherit cloudflare;
             log = {
               hosts = [ "server" ];
               storage = "file:///var/lib/locket/log";
@@ -206,32 +214,45 @@ let
     };
     testMachines = {
       expr = accepts {
-        server = [ "runs-vm" ];
-        vm = [ ];
-      } [ "server" ];
+        hosts.server = [ "runs-vm" ];
+        hosts.vm = [ ];
+        machines = [ "server" ];
+      };
       expected = true;
     };
     testGuestWithoutHost = {
-      expr = accepts { server = [ "runs-vm" ]; } [ ];
+      expr = accepts { hosts.server = [ "runs-vm" ]; };
       expected = false;
     };
     testMachineWithoutHost = {
-      expr = accepts { server = [ ]; } [ "servr" ];
+      expr = accepts {
+        hosts.server = [ ];
+        machines = [ "servr" ];
+      };
       expected = false;
     };
     testGuestOfTwoHosts = {
       expr = accepts {
-        server = [ "runs-vm" ];
-        workstation = [ "runs-vm" ];
-        vm = [ ];
-      } [ ];
+        hosts.server = [ "runs-vm" ];
+        hosts.workstation = [ "runs-vm" ];
+        hosts.vm = [ ];
+      };
       expected = false;
     };
     testGuestAndMachine = {
       expr = accepts {
-        server = [ "runs-vm" ];
-        vm = [ ];
-      } [ "vm" ];
+        hosts.server = [ "runs-vm" ];
+        hosts.vm = [ ];
+        machines = [ "vm" ];
+      };
+      expected = false;
+    };
+    # r[provider.token]
+    testTokenWithoutResources = {
+      expr = accepts {
+        hosts.server = [ ];
+        cloudflare = { };
+      };
       expected = false;
     };
     testGuestOfMac = {

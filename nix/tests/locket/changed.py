@@ -95,7 +95,7 @@ with subtest("no DNS record changes while the address of a public host is unknow
     )
     workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
     error = workstation.fail("cd ~/locket/example && locket diff 2>&1")
-    assert "the public host `server` has no address yet" in error, error
+    assert "the public host `server` has no IPv4 address yet" in error, error
     internet.fail("test -e /tmp/cloudflare")
 
 with subtest("a switch in place removes an app, and a session survives it"):
@@ -109,20 +109,13 @@ with subtest("a switch in place removes an app, and a session survives it"):
     assert "  server       copy, boot, switch\n" in changes, changes
     # Nobody has declared this DNS record, which is there before the zone is declared.
     old = "record/example.org A 203.0.113.9"
-    records = [f"! {old}  is not declared", "+ record/example.org MX mail.example.org"]
-    assert "\n".join(records) in changes, changes
+    new = "+ record/example.org MX 10 mail.example.org"
+    assert {new, f"! {old}  is not declared"} <= set(changes.splitlines()), changes
     internet.fail("test -e /tmp/cloudflare")
     printed = locket(f"deploy --delete '{old}'")
-    records[0] = f"- {old}"
-    assert "\n".join(records) in printed.partition("deployment 2\n")[0], printed
+    assert {new, f"- {old}"} <= set(printed.partition("deployment 2\n")[0].splitlines()), printed
     requests = [line.split()[:2] for line in internet.succeed("cat /tmp/cloudflare").splitlines()]
-    phases = ["http_config_settings", "http_request_cache_settings"]
-    assert requests == [
-        ["PATCH", "zones/1/settings/ssl"],
-        ["DELETE", "zones/1/dns_records/old"],
-        ["POST", "zones/1/dns_records"],
-        *(["PUT", f"zones/1/rulesets/phases/{phase}/entrypoint"] for phase in phases),
-    ], requests
+    assert requests == [["POST", "zones/1/dns_records/batch"]], requests
     assert locket("diff").startswith("no changes\n")
     assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
     server.succeed("test -e /etc/changed")

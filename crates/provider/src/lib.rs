@@ -146,7 +146,7 @@ impl Vendor {
     }
 
     /// Returns the body of the answer to a request, or notes the request if it has none. That of a
-    /// resource that does not exist is null.
+    /// resource that does not exist is null, and that of one that has moved is the redirect.
     ///
     /// # Errors
     ///
@@ -160,7 +160,8 @@ impl Vendor {
                 Err(Stop::Running)
             }
             Some((404, _)) if matches!(method, "GET" | "DELETE") => Ok(Value::Null),
-            Some((200..300, body)) if body["error"].is_null() => match (self.unfinished)(&body) {
+            Some((301, body)) if method == "GET" => Ok(body),
+            Some((200..=299, body)) if body["error"].is_null() => match (self.unfinished)(&body) {
                 Some(target) => self.send("POST", &target, Value::Null),
                 None => Ok(body),
             },
@@ -187,19 +188,30 @@ impl Vendor {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`send`](Self::send).
+    /// Returns the errors of [`send`](Self::send), and one if the answer is not a complete list.
+    // r[provider.complete]
     pub fn list(&mut self, target: &str, at: &str) -> Result<Vec<Value>, Stop> {
         let (mut items, mut page) = (Vec::new(), target.to_owned());
         for number in 2.. {
             let mut body = self.get(&page)?;
             let before = items.len();
+            let mut is_complete = has_all(&body);
             match body.pointer_mut(at).map(Value::take) {
                 Some(Value::Array(all)) => items.extend(all),
-                Some(Value::Object(zones)) => {
-                    let lists = zones.iter().filter_map(|(_, it)| it.as_object()).flatten();
+                Some(Value::Object(places)) => {
+                    is_complete &= places.values().all(|it| it.is_object() && has_all(it));
+                    let lists = places.values().filter_map(Value::as_object).flatten();
                     items.extend(lists.filter_map(|(_, it)| it.as_array()).flatten().cloned());
                 }
-                _ => {}
+                // Google leaves out a list without items.
+                None => {
+                    let kind = body["kind"].as_str().unwrap_or_default();
+                    is_complete &= kind.ends_with("List") || kind.ends_with("#buckets");
+                }
+                Some(_) => is_complete = false,
+            }
+            if !is_complete {
+                return Err(Stop::Failed(format!("GET {page}: the list is not complete: {body}")));
             }
             page = if let Some(token) = body["nextPageToken"].as_str() {
                 format!("{target}&pageToken={}", token.replace('+', "%2B"))
@@ -223,11 +235,29 @@ impl Vendor {
         line: String,
         (method, target, body): (&'static str, &str, Value),
     ) -> Result<Value, Stop> {
-        self.lines.push(line);
+        self.note(line);
         self.send(method, target, body)
     }
 
     // r[provider.repeat]
+    /// Notes the fields of the resource `id` that differ from the declared ones, and returns them.
+    pub fn compare(&mut self, id: &str, present: &Value, declared: &Value) -> Map<String, Value> {
+        let fields = declared.as_object().into_iter().flatten();
+        let changed = fields.filter(|(name, it)| !contains(&present[name], it));
+        let changed: Map<_, _> = changed.map(|(name, it)| (name.clone(), it.clone())).collect();
+        let values = changed.iter().map(|(name, it)| format!("{name} {} -> {it}", present[name]));
+        let values = values.collect::<Vec<_>>().join(", ");
+        if !values.is_empty() {
+            self.note(format!("~ {id}  {values}"));
+        }
+        changed
+    }
+
+    /// Notes a line, which says what changes or what remains.
+    pub fn note(&mut self, line: String) {
+        self.lines.push(line);
+    }
+
     /// Changes the fields of the resource `id` that differ from the declared ones. `request` returns
     /// the request for these fields.
     ///
@@ -241,16 +271,12 @@ impl Vendor {
         declared: &Value,
         request: impl FnOnce(Value) -> (&'static str, String, Value),
     ) -> Result<(), Stop> {
-        let fields = declared.as_object().into_iter().flatten();
-        let changed = fields.filter(|(name, it)| !contains(&present[name], it));
-        let changed: Map<_, _> = changed.map(|(name, it)| (name.clone(), it.clone())).collect();
+        let changed = self.compare(id, present, declared);
         if changed.is_empty() {
             return Ok(());
         }
-        let values = changed.iter().map(|(name, it)| format!("{name} {} -> {it}", present[name]));
-        let line = format!("~ {id}  {}", values.collect::<Vec<_>>().join(", "));
         let (method, target, body) = request(changed.into());
-        self.change(line, (method, &target, body)).map(drop)
+        self.send(method, &target, body).map(drop)
     }
 
     /// Makes a resource the declared one. If it does not exist, `method` makes it at `target`.
@@ -295,7 +321,7 @@ impl Vendor {
         for (name, resource) in kind.present.iter().filter(|(name, _)| !is_declared(name)) {
             let id = format!("{}/{name}", kind.name);
             if kept && !self.may_delete(&id) {
-                self.lines.push(format!("! {id}  is not declared"));
+                self.note(format!("! {id}  is not declared"));
                 remains = true;
             } else {
                 self.change(format!("- {id}"), ("DELETE", &resource.target, Value::Null))?;
@@ -305,14 +331,12 @@ impl Vendor {
     }
 }
 
-/// Returns the declared settings, and each default whose name is not declared.
-#[must_use]
-pub fn with_defaults<const N: usize>(
-    defaults: [(&str, Value); N],
-    declared: &Map<String, Value>,
-) -> Map<String, Value> {
-    let defaults = defaults.map(|(name, value)| (name.to_owned(), value));
-    defaults.into_iter().chain(declared.clone()).collect()
+/// Returns whether an answer, or the part of it for one place, contains all that exists. Google also
+/// warns that a place has no results.
+fn has_all(answer: &Value) -> bool {
+    let is_empty = |name| answer[name].as_array().is_none_or(Vec::is_empty);
+    let code = &answer["warning"]["code"];
+    is_empty("unreachables") && (code.is_null() || code == "NO_RESULTS_ON_PAGE")
 }
 
 /// Returns whether `present` has the fields of `declared`. The order of a list does not matter, and
@@ -416,8 +440,9 @@ mod tests {
 
     use super::*;
 
-    /// Lists `target` at a vendor whose pages are `pages`, by their targets.
-    fn list(target: &'static str, pages: &[(&str, Value)]) -> Vec<Value> {
+    /// Lists `target` at a vendor whose pages are `pages`, by their targets. Returns the items or
+    /// the error.
+    fn list(target: &'static str, pages: &[(&str, Value)]) -> Result<Vec<Value>, String> {
         let provide = |target: &String, vendor: &mut Vendor| {
             let items = vendor.list(target, "/items")?;
             Err(Stop::Failed(Value::from(items).to_string()))
@@ -428,10 +453,11 @@ mod tests {
         loop {
             let (provided, request) = run(provide, declared.clone(), answers.clone());
             let Some(Request { number, target, .. }) = request else {
-                return serde_json::from_str(&provided.error.unwrap()).unwrap();
+                let result = provided.error.unwrap();
+                return serde_json::from_str(&result).map_err(|_| result);
             };
-            let page = pages.iter().find(|(page, _)| *page == target).unwrap();
-            answers.insert(number, (200, page.1.clone()));
+            let page = pages.iter().find(|(page, _)| *page == target);
+            answers.insert(number, page.map_or((404, Value::Null), |page| (200, page.1.clone())));
         }
     }
 
@@ -443,14 +469,35 @@ mod tests {
             ("api/a?per_page=2&page=2", json!({ "items": [3, 4] })),
             ("api/a?per_page=2&page=3", json!({ "items": [] })),
         ];
-        assert_eq!(list("api/a?per_page=2", &numbered), [1, 2, 3, 4]);
+        assert_eq!(list("api/a?per_page=2", &numbered).unwrap(), [1, 2, 3, 4]);
         // https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks/aggregatedList
-        let zones = json!({ "a": { "disks": [1] }, "b": { "warning": {} } });
+        let zones =
+            json!({ "a": { "disks": [1] }, "b": { "warning": { "code": "NO_RESULTS_ON_PAGE" } } });
         let by_token = [
             ("api/a?x=1", json!({ "items": zones, "nextPageToken": "a+b" })),
             ("api/a?x=1&pageToken=a%2Bb", json!({ "items": { "b": { "disks": [2] } } })),
         ];
-        assert_eq!(list("api/a?x=1", &by_token), [1, 2]);
+        assert_eq!(list("api/a?x=1", &by_token).unwrap(), [1, 2]);
+    }
+
+    // r[provider.complete]
+    #[test]
+    fn a_list_that_is_not_complete_is_an_error() {
+        let empty = json!({ "kind": "compute#firewallList" });
+        assert_eq!(list("api/a", &[("api/a", empty)]).unwrap(), [0; 0]);
+        let unreachable = json!({ "warning": { "code": "UNREACHABLE" } });
+        for page in [
+            json!({ "message": "Moved Permanently", "url": "https://example.org" }),
+            json!({ "items": null }),
+            json!({ "items": { "message": "Moved Permanently" } }),
+            json!({ "items": { "a": unreachable } }),
+            json!({ "items": [1], "warning": { "code": "PARTIAL_SUCCESS" } }),
+            json!({ "items": {}, "unreachables": ["regions/a"] }),
+        ] {
+            let error = list("api/a", &[("api/a", page)]).unwrap_err();
+            assert!(error.starts_with("GET api/a: the list is not complete"), "{error}");
+        }
+        assert!(list("api/a", &[]).unwrap_err().contains("not complete"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use locket_provider::{Kind, Resource, Stop, Vendor, contains, with_defaults};
+use locket_provider::{Kind, Resource, Stop, Vendor, contains};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -37,32 +37,6 @@ enum Role {
     Member,
 }
 
-/// The settings that an organization has by default.
-fn of_organization() -> [(&'static str, Value); 8] {
-    [
-        ("name", "".into()),
-        ("blog", "".into()),
-        ("description", "".into()),
-        ("has_organization_projects", true.into()),
-        ("has_repository_projects", true.into()),
-        ("members_can_create_repositories", true.into()),
-        ("members_can_create_public_repositories", true.into()),
-        ("members_can_create_private_repositories", true.into()),
-    ]
-}
-
-/// The settings that a repository has by default.
-fn of_repository() -> [(&'static str, Value); 6] {
-    [
-        ("description", "".into()),
-        ("private", true.into()),
-        ("has_issues", true.into()),
-        ("has_projects", true.into()),
-        ("has_wiki", false.into()),
-        ("archived", false.into()),
-    ]
-}
-
 /// Makes the organizations and repositories the declared ones.
 ///
 /// # Errors
@@ -73,21 +47,25 @@ pub fn provide(declared: &Declared, vendor: &mut Vendor) -> Result<(), Stop> {
     for (name, Organization { settings, members }) in organizations {
         let path = format!("api/orgs/{name}");
         let present = vendor.get(&path)?;
-        if present.is_null() {
+        if present["login"].is_null() {
             return Err(Stop::Failed(format!("the token does not reach `{name}` at GitHub")));
         }
-        let settings = with_defaults(of_organization(), settings).into();
+        let settings = settings.clone().into();
         vendor.update(&format!("organization/{name}"), &present, &settings, |changed| {
             ("PATCH", path.clone(), changed)
         })?;
         apply_members(vendor, name, &path, members)?;
     }
+    let lower = str::to_lowercase;
+    let organizations: BTreeSet<_> = organizations.keys().map(|name| lower(name)).collect();
+    let repositories: BTreeMap<_, _> =
+        repositories.iter().map(|(name, settings)| (lower(name), (name, settings))).collect();
     let owners = repositories.keys().filter_map(|name| name.split('/').next());
-    let owners = owners.chain(organizations.keys().map(String::as_str));
-    for owner in owners.collect::<BTreeSet<_>>() {
-        let (all, new) = if organizations.contains_key(owner) {
+    for owner in owners.chain(organizations.iter().map(String::as_str)).collect::<BTreeSet<_>>() {
+        let (all, new) = if organizations.contains(owner) {
             (format!("api/orgs/{owner}/repos?per_page=100"), format!("api/orgs/{owner}/repos"))
-        } else if vendor.get("api/user")?["login"] == owner {
+        } else if vendor.get("api/user")?["login"].as_str().is_some_and(|user| lower(user) == owner)
+        {
             ("api/user/repos?affiliation=owner&per_page=100".into(), "api/user/repos".into())
         } else {
             return Err(Stop::Failed(format!(
@@ -96,7 +74,7 @@ pub fn provide(declared: &Declared, vendor: &mut Vendor) -> Result<(), Stop> {
         };
         let mut present = BTreeMap::new();
         for mut fields in vendor.list(&all, "")? {
-            let name = fields["full_name"].as_str().unwrap_or_default().to_owned();
+            let name = lower(fields["full_name"].as_str().unwrap_or_default());
             let target = format!("api/repos/{name}");
             if repositories.contains_key(&name) {
                 fields = vendor.get(&target)?;
@@ -106,25 +84,44 @@ pub fn provide(declared: &Declared, vendor: &mut Vendor) -> Result<(), Stop> {
         let present = Kind { name: "repository", present };
         vendor.delete_others(&present, true, |name| repositories.contains_key(name))?;
         let of_owner = repositories.iter().filter(|(it, _)| it.split('/').next() == Some(owner));
-        for (name, declared) in of_owner {
+        for (name, (declared_name, settings)) in of_owner {
             let (id, target) = (format!("repository/{name}"), format!("api/repos/{name}"));
-            let declared = Value::from(with_defaults(of_repository(), declared));
+            let mut settings = (*settings).clone();
             let Some(Resource { fields: now, .. }) = present.present.get(name) else {
+                refuse_renamed(vendor, &id, &target)?;
                 // A new repository does not accept all settings.
-                let short = name.split('/').next_back();
-                let body = json!({ "name": short, "private": declared["private"] });
+                let private = settings.get("private").cloned().unwrap_or(true.into());
+                let short = declared_name.split('/').next_back();
+                let body = json!({ "name": short, "private": private });
                 vendor.change(format!("+ {id}"), ("POST", &new, body))?;
-                vendor.send("PATCH", &target, declared)?;
+                if !settings.is_empty() {
+                    vendor.send("PATCH", &target, settings.into())?;
+                }
                 continue;
             };
+            let declared = Value::from(settings.clone());
             // The settings of an archived repository are read-only.
             if now["archived"] == true && !contains(now, &declared) {
                 vendor.send("PATCH", &target, json!({ "archived": false }))?;
+                settings.entry("archived").or_insert(true.into());
             }
-            vendor.update(&id, now, &declared, |_| ("PATCH", target, declared.clone()))?;
+            vendor.update(&id, now, &declared, |_| ("PATCH", target, settings.into()))?;
         }
     }
     Ok(())
+}
+
+/// Returns an error if the name of a repository leads to one with another name.
+// r[provider.renamed]
+fn refuse_renamed(vendor: &mut Vendor, id: &str, target: &str) -> Result<(), Stop> {
+    // The answer can be a redirect: https://api.github.com/repositories/1
+    let found = vendor.get(target)?;
+    let Some((_, path)) = found["url"].as_str().and_then(|url| url.split_once(".com/")) else {
+        return Ok(());
+    };
+    let now = vendor.get(&format!("api/{path}"))?;
+    let name = now["full_name"].as_str().unwrap_or(path);
+    Err(Stop::Failed(format!("`{id}` has now the name `{name}`: declare it so")))
 }
 
 /// Makes the members of an organization, and those who are invited, the declared ones.

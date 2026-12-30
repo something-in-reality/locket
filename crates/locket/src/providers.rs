@@ -15,8 +15,8 @@ use http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
 use jiff::Timestamp;
 use locket_core::{
-    Address, AppName, Argument, Batch, Command, Connected, Declared, Encrypted, Failed, HostName,
-    Log, Output, Record, SecretKey, Switched, is_private,
+    Address, AppName, Argument, Batch, Command, Connected, Declared, Encrypted, Event, Failed,
+    HostName, Log, Output, Record, SecretKey, Switched, is_private,
 };
 use locket_log::Local;
 use locket_provider::Provided;
@@ -223,7 +223,7 @@ pub(crate) async fn hosts(log: &impl Log) -> Vec<String> {
 }
 
 /// Returns the records of the public addresses, which are `proxied`, and those of `modules`, and the
-/// public hosts whose addresses are not known.
+/// public hosts whose IPv4 addresses are not known.
 ///
 /// A record of a module without a type has the addresses of the public hosts, and is not proxied.
 pub(crate) async fn records(
@@ -233,9 +233,11 @@ pub(crate) async fn records(
 ) -> (Vec<Value>, Vec<HostName>) {
     let keys = declared.public.iter().map(|host| Address::key(host.to_string()));
     let events = log.read(&keys.collect::<Vec<_>>(), None).await.events;
+    let address = |event: &Event| Some((event.key.id(), event.decode::<Address>().ok()??));
+    let hosts = events.iter().filter_map(address).filter(|(_, it)| it.ipv4.is_some());
+    let hosts: BTreeMap<_, _> = hosts.collect();
     let mut unknown: Vec<_> = declared.public.iter().cloned().collect();
-    unknown.retain(|host| events.iter().all(|event| event.key.id() != host.to_string()));
-    let hosts: Vec<_> = events.iter().filter_map(|event| event.decode::<Address>().ok()?).collect();
+    unknown.retain(|host| !hosts.contains_key(&host.to_string()));
 
     let names = declared.routes.keys().filter_map(|address| address.split('/').next());
     let names = names.filter(|name| !is_private(name)).map(|name| (name, true));
@@ -243,7 +245,7 @@ pub(crate) async fn records(
         modules.iter().cloned().partition(|record| record["type"].is_string());
     let others = others.iter().filter_map(|record| Some((record["name"].as_str()?, false)));
     for (name, proxied) in names.chain(others).collect::<BTreeMap<_, _>>() {
-        let addresses = hosts.iter().flat_map(|it| [("A", &it.ipv4), ("AAAA", &it.ipv6)]);
+        let addresses = hosts.values().flat_map(|it| [("A", &it.ipv4), ("AAAA", &it.ipv6)]);
         records.extend(addresses.filter(|(_, address)| address.is_some()).map(|(ty, address)| {
             json!({ "name": name, "type": ty, "content": address, "proxied": proxied })
         }));

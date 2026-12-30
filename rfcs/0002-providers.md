@@ -37,7 +37,7 @@ $ locket diff
 ~ zone/example.org  min_tls_version "1.0" -> "1.2"
 - record/example.org A 203.0.113.1
 + record/example.org A 203.0.113.7
-~ repository/alice/notes  description null -> "Notes"
+~ repository/alice/notes  description "Note" -> "Notes"
 ! repository/alice/old  is not declared
 ```
 
@@ -49,17 +49,19 @@ $ locket deploy --delete repository/alice/old
 
 What exists at a vendor is declared in the same way: the user declares the zone, the organization or the project, and adds to the configuration what `locket diff` prints until it prints `no changes`.
 
-The names and values of settings are those of the API of the vendor. The common ones have a default, which `locket diff` compares, and any other can be declared. One that is neither is not compared. A wrong name or type in the rest of the configuration is an error with its path:
+The names and values of settings are those of the API of the vendor. One that is not declared is neither compared nor changed. A wrong name or type in the rest of the configuration is an error with its path:
 
 ```text
 error: the provider `google-cloud`: machines.server.snapshot: unknown field `snapshot`, expected one of `name`, `type`, `disk`, `snapshots`, `allowed`
 ```
 
-The token of a provider is in `<provider>.secret` beside `flake.nix`, which `locket secret seal` writes:
+The token of a provider is in `<provider>.secret` beside `flake.nix`, which `locket secret seal` writes. They have these rights:
 
-- `cloudflare.secret` can read zones, and edit their settings, bot management, DNS, configuration rules and cache rules. It has to permit each other phase of rules that a zone has.
+- `cloudflare.secret` can read zones and edit their DNS, and edit what else is declared: settings, bot management, and each phase of rules. It can read each phase that a zone has.
 - `github.secret` can administer the organizations and repositories, and delete a repository if `--delete` names one.
 - `google-cloud.secret` is the key of a service account with the role Owner of the project, in which the APIs of Compute Engine and IAM are enabled.
+
+> `r[provider.token]` A token of a provider for which nothing is declared MUST be an error.
 
 Without `google-cloud`, a host is any installed NixOS that has received its credential, and `log.storage` is any URL. Without a provider that makes records, `locket deploy` and `locket diff` print the records with the addresses that are known, and the user enters them where the domain is managed.
 
@@ -123,11 +125,17 @@ fn provide(declared: &Declared, vendor: &mut Vendor) -> Result<(), Stop>
 
 `Vendor` contains all answers, in the order of the requests. After each answer, the function runs again from the beginning, and the first request without an answer ends it and is sent. The function therefore reads like a program that waits for each answer, and has no state. It is deterministic, so it makes the same requests in each run. If it needs the hosts or the records before they are known, it waits, and continues when `declared/<provider>` is published again. `Vendor` also has what all vendors share: the pages of a list, the comparison of the declared fields with the present ones, and the deletion of what is not declared.
 
-The type `Declared` is the schema of `resources`. The options in Nix are JSON without a type, so the defaults are those of the component, and `locket diff` prints the error for a wrong field. The fields that Locket names, such as `machines`, are those of the type, and the settings of the vendor are JSON in it.
+The type `Declared` is the schema of `resources`. The options in Nix are JSON without a type, and `locket diff` prints the error for a wrong field. The fields that Locket names, such as `machines`, are those of the type, and the settings of the vendor are JSON in it.
 
 > `r[provider.schema]` In `resources`, a field that the type does not have, and a value of another type, MUST be an error with the path of the field.
 
 > `r[provider.repeat]` A provider MUST make no change if the resources are the declared ones. It MUST NOT compare or change a field that is not declared.
+>
+> `r[provider.complete]` A provider MUST NOT change anything after a list that is not complete, or an answer that is no list.
+
+A default is only in the request that makes a resource: a new repository is private, and a new machine has every port open and no snapshots. One field is an exception. Google Cloud can delete the disk of a machine with it, and the user deletes a machine to change its type. Locket therefore always sets `autoDelete` of the disk with the name of a declared machine to false.
+
+A list is not complete if Google Cloud names an unreachable place or warns of missing results. Two answers of Google Cloud look like this and are complete: the warning `NO_RESULTS_ON_PAGE` for a place without resources, and a list without the field `items`, which has none.
 
 ### Another vendor
 
@@ -160,14 +168,18 @@ The runtime repeats a request after an error of the network, a status 5xx, 408, 
 
 ### Order
 
-`locket deploy` runs the providers of machines first, and then waits for the log. It runs those of records before it publishes the configuration: a public host orders the certificate of a new name as soon as it has the configuration, and a certificate authority limits the orders that fail because the name does not resolve. The others run after the hosts have switched, so an outage of GitHub does not prevent a deployment.
+`locket deploy` first checks the configuration: the commit, the evaluation, the links of the apps and the secrets. Then it runs the providers of machines, builds the systems, which a new machine can do, and stores them. If the log does not answer, its host can lack its machine, without which there is no deployed commit to compare. In this case the providers first make only this machine and what it needs, and `locket deploy` says so.
 
-The records contain the addresses of all public hosts, `address/<host>` in the log:
+> `r[provider.first]` `locket deploy` MUST NOT change a resource before the checks that can refuse the deployment, except that it makes the missing machine of the log host.
+
+It runs the providers of records before it publishes the configuration: a public host orders the certificate of a new name as soon as it has the configuration, and a certificate authority limits the orders that fail because the name does not resolve. The others run after the hosts have switched, so an outage of GitHub does not prevent a deployment.
+
+The records contain the addresses of all public hosts, `address/<host>` in the log. A host that has only an IPv6 address can't be public if a provider makes the records.
 
 - **The first deployment.** A host publishes its address also while there is no configuration. The log host is connected before `locket deploy` can use the log, so its address is known.
-- **A new public host later.** The log accepts it only when the configuration contains it, so its address is not known. The records remain as they are, the configuration is published, and `locket deploy` makes the records after the hosts have switched. If the address is still missing, for example since the host is offline, `locket deploy` names the host and fails, and the next deployment makes the records. In this case a name that is new in the same deployment has no record yet when its certificate is ordered. To avoid the limit of the authority, the user deploys the host first and the name second.
+- **A new public host later.** The log accepts it only when the configuration contains it, so its address is not known. The records remain as they are, the configuration is published, and `locket deploy` makes the records after the hosts have switched. If the IPv4 address is still missing, for example since the host is offline, `locket deploy` names the host and fails, and the next deployment makes the records. In this case a name that is new in the same deployment has no record yet when its certificate is ordered. To avoid the limit of the authority, the user deploys the host first and the name second.
 
-> `r[provider.address]` The records MUST NOT be changed while the address of a public host is unknown.
+> `r[provider.address]` The records MUST NOT be changed while the IPv4 address of a public host is unknown.
 >
 > `r[provider.failed]` `locket deploy` MUST NOT publish a configuration if the machines could not be made, and MUST fail if another provider could not make its resources.
 
@@ -177,9 +189,9 @@ A provider reads everything that it can manage in a declared zone, organization 
 
 | Vendor | Holds data | Is deleted |
 |---|---|---|
-| Cloudflare | `zone`; each `record` of a zone that is declared for the first time | `record`, `rules` |
+| Cloudflare | `zone`; each `record` and the `rules` of a zone without the mark of Locket | `record`, `rules` |
 | GitHub | `repository` | `member` |
-| Google Cloud | `machine`, `disk`, `bucket` | `address`, `firewall`, `schedule`, unless a machine or a disk that is not declared remains, which can use them |
+| Google Cloud | `machine`, `disk`, `bucket`, `address`, which Google Cloud does not assign again | `firewall`, `schedule`, unless a machine or a disk that is not declared remains, which can use them |
 
 > `r[provider.deleted]` A resource that holds data MUST NOT be deleted unless `--delete` contains its name. `locket diff` and `locket deploy` MUST name it.
 
@@ -191,13 +203,17 @@ A provider reads everything that it can manage in a declared zone, organization 
 
 A zone has `settings`, `bots`, which are the fields of [Bot Management](https://developers.cloudflare.com/api/resources/bot_management/), `records` and `rules`. Locket does not create a zone, since the nameservers that Cloudflare chooses have to be entered at the registrar. The error names the domain.
 
-> `r[provider.names]` A declared zone MUST contain the records of the apps, the modules and `records`, and no other after the first time. A zone that is not declared MUST NOT be changed.
+> `r[provider.names]` A declared zone MUST contain the records of the apps, the modules and `records`, and no other once it has the mark. A zone that is not declared MUST NOT be changed.
 
-Cloudflare has no field for what Locket knows about a zone. The rules of a zone therefore have a description, which says that Locket manages the records. Locket writes it when the zone has only declared records. Until then, a record that is not declared remains. Records that another product of Cloudflare manages always remain, and are not printed.
+The mark is a record, as [external-dns](https://kubernetes-sigs.github.io/external-dns/latest/docs/registry/txt/) uses one: `_locket.<zone>`, of the type TXT, says that Locket deletes what is not declared. Locket adds it when the zone has only declared records and rules. Until then, those that are not declared remain. If the user deletes the mark, the zone is as it was before. Records that another product of Cloudflare manages always remain, and are not printed.
 
-Some records [exclude](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/) others with the same name: a CNAME excludes an A, an AAAA and another CNAME, and an NS below the name of the zone excludes every other type except DS.
+Records are compared by their full names in lower case, their types and their values. The value of a TXT record is the text of all its parts. Some types [exclude](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/) others with the same name: a CNAME excludes an A, an AAAA and another CNAME, and an NS below the name of the zone excludes every other type except DS. The records with one name and type are declared as a whole, so one that remains, such as a TXT record that verifies the domain, also excludes a new one.
 
 > `r[provider.conflict]` If a record that remains excludes a declared one, the provider MUST change nothing in the zone, and MUST return an error with both names.
+>
+> `r[provider.atomic]` The records of a zone MUST change in one transaction.
+
+The transaction is a [batch](https://developers.cloudflare.com/dns/manage-dns-records/how-to/batch-record-changes/): if Cloudflare refuses one change, it makes none. A new value changes the present record with the name and type, which keeps the fields that are not declared, such as `proxied`. A batch has at most 200 changes in a zone with the plan Free, and 3,500 in others. Cloudflare refuses a larger one.
 
 The records of modules are those in `services.locket.records`, with the fields of Cloudflare's API. A record without a type has the addresses of the public hosts:
 
@@ -212,7 +228,11 @@ A record belongs to the declared zone with the longest name that contains it. A 
 
 ### GitHub
 
-An organization has `settings` and `members`. A user who is invited counts as a member. An organization cannot be created by the API, so the error for a missing one names it. A repository belongs to a declared organization or to the user of the token. An archived repository is read-only: if another setting of it changes, it is unarchived for the change. When the last repository of a user is no longer declared, the repositories of this user are no longer read.
+An organization has `settings` and `members`. A user who is invited counts as a member. An organization cannot be created by the API, so the error for a missing one names it. A repository belongs to a declared organization or to the user of the token. An archived repository is read-only: if another setting of it changes, it is unarchived for the change. GitHub does not distinguish the case of names, and neither does Locket. The old name of a renamed repository leads to the new one until another repository takes it.
+
+> `r[provider.renamed]` If a declared name leads to a repository with another name, the provider MUST return an error with this name, and MUST NOT make a repository.
+
+When the last repository of a user is no longer declared, the repositories of this user are no longer read.
 
 ### Google Cloud
 
@@ -227,10 +247,10 @@ The disk of a machine remains when the machine is deleted. It becomes larger whe
 A second machine would have the key of the host, and that of the log host would also open the log, which takes it from the first. Whether a host answers at the moment decides nothing. Locket makes a machine for a host if the project contains no machine and no disk with the name of the machine in another zone, and one of these holds:
 
 1. The storage of the log contains no object. The log has then never been opened, so no host has joined the locket.
-2. The project contains an address with the name of the machine that no machine uses. Locket has made the machine before, and the user has deleted it, or the previous deployment was interrupted.
+2. The project contains an address with the name of the machine that no machine uses. Locket has made the machine before, and the user has deleted it, or the previous deployment was interrupted. An address that is not declared remains, and `locket diff` says that Locket makes a machine again for its name.
 3. The host is not the log host, and the log contains neither `connected/<host>` nor `switched/<host>`.
 
-In every other case `locket deploy` ends with an error, and has made no machine for the host. For the second condition, a user who moves a host from Google Cloud to another place also removes it from `machines`. For the first one, the log of a host in `machines` has to be in a bucket, since a log in a directory cannot be seen from outside.
+In every other case `locket deploy` ends with an error, and has made no machine for the host. For the second condition, a user who moves a host from Google Cloud to another place also removes it from `machines` and deletes its address by name. If the address remains and the machine is declared again later, Locket makes a second machine with the key of the host. For the first one, the log of a host in `machines` has to be in a bucket, since a log in a directory cannot be seen from outside.
 
 | Situation | Result |
 |---|---|
@@ -253,15 +273,15 @@ ip daddr 169.254.169.254 tcp dport 80 meta skuid != 0 reject
 
 Port 53 of the same address, the DNS of the machine, remains open. The credential stays in the metadata: root of the host has it already, and so has everybody who can read the disk.
 
-> `r[provider.metadata]` On a machine of a cloud, only root MUST be able to connect to the metadata server by HTTP.
+> `r[provider.metadata]` On a machine of a cloud, only root MUST be able to connect to the metadata server by HTTP. A guest of the machine ([RFC 0004](0004-state.md)) MUST NOT reach a link-local address.
 
 ### The edge
 
 The records of the addresses of apps and services are `proxied`. A name that a module states as a record is not, since the proxy passes on only HTTP. A visitor connects to Cloudflare, which connects to the public host, checks its certificate, and passes the request on. The host does the same with and without the edge ([RFC 0003](0003-addresses.md)): it obtains its certificates with the challenge `http-01`, which passes through the proxy, and an app receives nothing that identifies a visitor.
 
-The defaults of a zone are right, except these. `ssl` is one of its `settings`, and the others are in one configuration rule and one cache rule, which `rules` can replace:
+The defaults of a zone are right, except these. [`example/`](../example/flake.nix) declares them: `ssl` in `settings`, and the others in one configuration rule and one cache rule. Locket sets none of them by itself.
 
-| Setting | Default | Value | Reason |
+| Setting | Default | Recommended | Reason |
 |---|---|---|---|
 | `ssl` | chosen by a scan | `strict` | Without it, Cloudflare may accept any certificate of the host. |
 | `email_obfuscation` | on | off | It inserts a script into pages. |
@@ -296,7 +316,7 @@ The credentials of the vendors are encrypted in the configuration, and on no hos
 
 **Why a store, and not Nix's setting `builders`?** The daemon of Nix opens the connection to a builder, as root and with the `ssh` of root, and takes the setting only from a [trusted user](https://nix.dev/manual/nix/latest/command-ref/conf-file#conf-trusted-users). Both would have to be configured on each machine from which the user deploys. The process of the user opens a store.
 
-**Why the names and values of the vendors?** A type for each setting would have to follow every release of an API. The common settings have defaults, and the vendor checks the values.
+**Why the names and values of the vendors?** A type for each setting would have to follow every release of an API. The vendor checks the values.
 
 **Why not the client libraries of the vendors?** They need their own access to the network, and have a type for each resource, so that nothing is written once for all. The token of Google Cloud is signed by `object_store`, which the log already uses.
 

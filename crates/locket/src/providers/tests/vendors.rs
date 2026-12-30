@@ -34,6 +34,10 @@ struct State {
     is_busy: bool,
     /// Decides which requests fail.
     faults: Option<StdRng>,
+    /// The new paths of the renamed repositories, by the old ones.
+    moved: BTreeMap<String, String>,
+    /// A zone or region of Google Cloud that does not answer.
+    unreachable: Option<&'static str>,
 }
 
 /// The status and the body of an answer.
@@ -104,13 +108,7 @@ impl Server {
     pub(super) fn zone(&self, name: &str, records: &[Value]) {
         let path = format!("{ZONES}/{name}");
         self.insert(&path, json!({ "id": name, "name": name }));
-        for (setting, value) in [
-            ("ssl", "full"),
-            ("always_use_https", "off"),
-            ("automatic_https_rewrites", "on"),
-            ("min_tls_version", "1.0"),
-            ("tls_1_3", "on"),
-        ] {
+        for (setting, value) in [("ssl", "full"), ("min_tls_version", "1.0")] {
             self.insert(&format!("{path}/settings/{setting}"), json!({ "value": value }));
         }
         // An unknown field is one that the provider does not declare.
@@ -130,19 +128,9 @@ impl Server {
         assert_eq!(answer.0, 200);
     }
 
-    /// Creates an organization with the defaults of GitHub and these owners.
+    /// Creates an organization with these owners.
     pub(super) fn organization(&self, name: &str, owners: &[&str]) {
-        let mut organization = json!({ "login": name, "company": "Example" });
-        for setting in [
-            "has_organization_projects",
-            "has_repository_projects",
-            "members_can_create_repositories",
-            "members_can_create_public_repositories",
-            "members_can_create_private_repositories",
-        ] {
-            organization[setting] = true.into();
-        }
-        self.insert(&format!("orgs/{name}"), organization);
+        self.insert(&format!("orgs/{name}"), json!({ "login": name, "company": "Example" }));
         for login in owners {
             let member = json!({ "login": login, "role": "admin", "is_invited": false });
             self.insert(&format!("orgs/{name}/memberships/{login}"), member);
@@ -151,6 +139,30 @@ impl Server {
 
     pub(super) fn insert(&self, path: &str, resource: Value) {
         self.0.lock().unwrap().resources.insert(path.to_owned(), resource);
+    }
+
+    /// Renames a repository of `alice`, whose old name then leads to the new one.
+    pub(super) fn rename(&self, old: &str, new: &str) {
+        let [old, new] = [old, new].map(|name| format!("repos/alice/{name}"));
+        let mut state = self.0.lock().unwrap();
+        let mut repository = state.resources.remove(&old).unwrap();
+        repository["full_name"] = new.trim_start_matches("repos/").into();
+        state.resources.insert(new.to_lowercase(), repository);
+        state.moved.insert(old, new.to_lowercase());
+    }
+
+    pub(super) fn remove(&self, path: &str) {
+        self.0.lock().unwrap().resources.remove(path).unwrap();
+    }
+
+    /// Lets a zone or region of Google Cloud not answer.
+    pub(super) fn hide(&self, place: Option<&'static str>) {
+        self.0.lock().unwrap().unreachable = place;
+    }
+
+    /// Returns the DNS records of the zone `example.org`.
+    pub(super) fn records(&self) -> Vec<Value> {
+        self.0.lock().unwrap().below(&format!("{ZONES}/example.org/dns_records"))
     }
 
     /// Returns the resource whose path ends with `end`.
@@ -185,7 +197,8 @@ impl Server {
     pub(super) fn data(&self) -> BTreeSet<String> {
         let holds_data = |path: &String| {
             let kind = path.rsplit('/').nth(1).unwrap_or_default();
-            path.starts_with("repos/") || ["zones", "b", "disks", "instances"].contains(&kind)
+            path.starts_with("repos/")
+                || ["zones", "b", "disks", "instances", "addresses"].contains(&kind)
         };
         self.state().into_keys().filter(holds_data).collect()
     }
@@ -236,6 +249,15 @@ impl Server {
     }
 }
 
+/// Returns an answer of Google, which leaves out a list without items.
+fn list(kind: &str, items: &[Value]) -> Value {
+    if items.is_empty() { json!({ "kind": kind }) } else { json!({ "kind": kind, "items": items }) }
+}
+
+fn text<'a>(resource: &'a Value, field: &str) -> &'a str {
+    resource[field].as_str().unwrap_or_default()
+}
+
 impl State {
     /// Returns the resources directly below a path.
     fn below(&self, path: &str) -> Vec<Value> {
@@ -255,6 +277,41 @@ impl State {
         Some(resource.clone().into())
     }
 
+    /// Returns whether a zone can't have a record beside the others:
+    /// <https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/>
+    fn refuses(&self, path: &str, zone: &str, record: &Value) -> bool {
+        let is_exclusive =
+            |it: &Value| it["type"] == "CNAME" || it["type"] == "NS" && it["name"] != *zone;
+        let others = self.below(path).into_iter().filter(|it| it["id"] != record["id"]);
+        let mut same = others.filter(|it| it["name"] == record["name"]);
+        let is_same = |it: &Value| {
+            ["type", "content", "priority"].iter().all(|field| it[field] == record[field])
+        };
+        let is_known = ["A", "CAA", "CNAME", "MX", "NS", "TXT"].contains(&text(record, "type"));
+        !is_known || same.any(|it| is_exclusive(record) || is_exclusive(&it) || is_same(&it))
+    }
+
+    /// Makes the changes of a batch, or none if one is refused.
+    fn batch(&mut self, path: &str, zone: &str, batch: &Value) -> Option<Value> {
+        let before = self.resources.clone();
+        let all = |kind: &str| batch[kind].as_array().cloned().unwrap();
+        let mut is_done = [all("deletes"), all("patches"), all("posts")].concat().len() <= 200;
+        for it in all("deletes") {
+            is_done &= self.resources.remove(&format!("{path}/{}", text(&it, "id"))).is_some();
+        }
+        for it in all("patches") {
+            let record = self.patch(&format!("{path}/{}", text(&it, "id")), it);
+            is_done &= record.is_some_and(|it| !self.refuses(path, zone, &it));
+        }
+        for it in all("posts") {
+            is_done &= self.cloudflare("POST", path, it).0 == 200;
+        }
+        if !is_done {
+            self.resources = before;
+        }
+        is_done.then(|| batch.clone())
+    }
+
     /// <https://developers.cloudflare.com/api/>
     fn cloudflare(&mut self, method: &str, path: &str, mut body: Value) -> Answer {
         let segments: Vec<_> = path.split('/').skip(3).collect();
@@ -269,13 +326,16 @@ impl State {
                 Some(all.into())
             }
             ("GET", _) => self.resources.get(path).cloned(),
-            ("PATCH", [_, "settings" | "dns_records", _]) | ("PUT", [_, "bot_management"]) => {
+            ("PATCH", [_, "settings", _]) | ("PUT", [_, "bot_management"]) => {
                 self.patch(path, body)
             }
             ("PUT", [zone, "rulesets", "phases", phase, "entrypoint"]) => {
                 body["id"] = (*phase).into();
                 body["phase"] = (*phase).into();
                 body["kind"] = "zone".into();
+                if body["description"].is_null() {
+                    body["description"] = "".into();
+                }
                 for rule in body["rules"].as_array_mut().unwrap() {
                     rule["version"] = "1".into();
                 }
@@ -283,20 +343,24 @@ impl State {
                 self.resources.insert(path, body.clone());
                 Some(body)
             }
+            ("POST", [zone, "dns_records", "batch"]) => {
+                let path = path.trim_end_matches("/batch");
+                match self.batch(path, zone, &body) {
+                    None => {
+                        return (400, json!({ "success": false, "errors": [{ "code": 81053 }] }));
+                    }
+                    done => done,
+                }
+            }
             ("POST", [zone, "dns_records"]) => {
-                // https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/
-                let is_exclusive = |it: &Value| {
-                    it["type"] == "CNAME" || it["type"] == "NS" && it["name"] != **zone
-                };
-                let all = self.below(path);
-                let mut same = all.iter().filter(|it| it["name"] == body["name"]);
-                let is_same =
-                    |it: &Value| it["type"] == body["type"] && it["content"] == body["content"];
-                if same.any(|it| is_exclusive(&body) || is_exclusive(it) || is_same(it)) {
+                if let Some(data) = body["data"].as_object() {
+                    let parts = data.values().map(Value::to_string).collect::<Vec<_>>();
+                    body["content"] = parts.join(" ").into();
+                }
+                if self.refuses(path, zone, &body) {
                     return (400, json!({ "success": false, "errors": [{ "code": 81053 }] }));
                 }
-                let text = format!("{}-{}-{}", body["name"], body["type"], body["content"]);
-                body["id"] = blake3::hash(text.as_bytes()).to_hex()[..32].into();
+                body["id"] = blake3::hash(body.to_string().as_bytes()).to_hex()[..32].into();
                 if body["meta"].is_null() {
                     body["meta"] = json!({});
                 }
@@ -304,7 +368,7 @@ impl State {
                 self.resources.insert(path, body.clone());
                 Some(body)
             }
-            ("DELETE", [_, "dns_records" | "rulesets", _]) => self.resources.remove(path),
+            ("DELETE", [_, "rulesets", _]) => self.resources.remove(path),
             _ => panic!("{method} {path}"),
         };
         let status = if result.is_some() { 200 } else { 404 };
@@ -313,6 +377,14 @@ impl State {
 
     /// <https://docs.github.com/en/rest>
     fn github(&mut self, method: &str, path: &str, query: &str, mut body: Value) -> Answer {
+        // Names have no case.
+        let path = &*path.to_lowercase();
+        if method == "GET"
+            && let Some(new) = self.moved.get(path)
+        {
+            let url = format!("https://api.github.com/repositories/{new}");
+            return (301, json!({ "message": "Moved Permanently", "url": url }));
+        }
         let segments: Vec<_> = path.split('/').collect();
         let answer = match (method, &segments[..]) {
             ("GET", ["user"]) => Some(json!({ "login": "alice" })),
@@ -335,11 +407,11 @@ impl State {
             }
             ("GET", ["orgs", owner, "repos"]) => Some(self.below(&format!("repos/{owner}")).into()),
             ("GET", ["user", "repos"]) => Some(self.below("repos/alice").into()),
-            ("GET", _) => self.resources.get(path).cloned(),
+            ("GET", _) => self.resources.get(path.trim_start_matches("repositories/")).cloned(),
             ("POST", ["orgs", _, "repos"] | ["user", "repos"]) => {
                 let owner = if segments[0] == "orgs" { segments[1] } else { "alice" };
                 let name = format!("{owner}/{}", body["name"].as_str().unwrap());
-                let path = format!("repos/{name}");
+                let path = format!("repos/{}", name.to_lowercase());
                 if self.resources.contains_key(&path) {
                     return (422, json!({ "message": "Repository creation failed." }));
                 }
@@ -387,7 +459,7 @@ impl State {
                 Some(policy.unwrap_or_else(|| json!({ "etag": "CAE=", "bindings": [] })))
             }
             ("GET", _) if path.ends_with("/b") || path.ends_with("/o") => {
-                Some(json!({ "items": self.below(path) }))
+                Some(list("storage#buckets", &self.below(path)))
             }
             ("GET", _) => self.resources.get(path).cloned(),
             ("PUT", Some(_)) => {
@@ -446,7 +518,7 @@ impl State {
         if method == "GET" {
             let answer = match segments[..] {
                 ["aggregated", kind] => Some(self.aggregated(kind, query)),
-                [.., "firewalls"] => Some(json!({ "items": self.below(path) })),
+                [.., "firewalls"] => Some(list("compute#firewallList", &self.below(path))),
                 _ => self.resources.get(path).cloned(),
             };
             return answer.map_or((404, json!({ "error": { "code": 404 } })), |it| (200, it));
@@ -511,7 +583,9 @@ impl State {
             let [_, area, place, of_kind, _] = rest.split('/').collect::<Vec<_>>()[..] else {
                 continue;
             };
-            if of_kind == kind {
+            if of_kind == kind && self.unreachable == Some(place) {
+                places[format!("{area}/{place}")]["warning"] = json!({ "code": "UNREACHABLE" });
+            } else if of_kind == kind {
                 let mut resource = resource.clone();
                 let mut fields = query.split(|it: char| !it.is_alphabetic());
                 resource
@@ -526,7 +600,11 @@ impl State {
                 all.as_array_mut().unwrap().push(resource);
             }
         }
-        json!({ "items": places })
+        if !query.contains("items/*/warning/code") {
+            let places = places.as_object_mut().into_iter().flatten();
+            places.for_each(|(_, it)| drop(it.as_object_mut().unwrap().remove("warning")));
+        }
+        json!({ "kind": "compute#aggregatedList", "items": places })
     }
 
     /// A disk with the name of the new machine is attached to it:
